@@ -1,6 +1,8 @@
 #include "surface/surface_compositor.h"
 #include "transport/connect_proxy.h"
 
+#include "shutdown_flag.h"
+
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -74,7 +76,7 @@ class connect_proxy final
 
  private:
   void on_browser_text(const std::string& text) {
-    if (closed_) return;
+    if (closed_ || shutting_down()) return;
     // The page cannot reach a console here; it tunnels decoder failures over
     // this channel so the core's log can carry the WebKit error text.
     if (text.find("\"client-log\"") != std::string::npos) {
@@ -221,7 +223,7 @@ class connect_proxy final
   /// axes the UI labels separately (a relayed QUIC session is path=relay,
   /// protocol=quic).
   void send_transport(const char* mode) {
-    if (browser_ == nullptr) return;
+    if (browser_ == nullptr || shutting_down()) return;
     const char* path = transport_ ? transport_->path() : mode;
     const char* protocol = transport_ ? transport_->name() : "websocket";
     const std::string message =
@@ -262,7 +264,7 @@ class connect_proxy final
                 self->forward_bridge_->handle_text(text)) {
               return;
             }
-            if (self->browser_ != nullptr) {
+            if (self->browser_ != nullptr && !shutting_down()) {
               self->browser_->send_text(text.data(), text.size());
             }
           }
@@ -334,6 +336,9 @@ class connect_proxy final
 
   void deliver_binary(const uint8_t* data, std::size_t len) {
     if (closed_ || browser_ == nullptr || data == nullptr) return;
+    // 退出流程里不再往页面推帧：那时 uvcpp 已经在销毁 tcp 客户端，而它自己
+    // 还会泵几轮循环，排队的 QUIC 包会走到这里（见 shutdown_flag.h）。
+    if (shutting_down()) return;
     // FORWARD_DATA is the controller's tunnel to the target, not picture data
     // or input the page knows how to parse.
     if (forward_bridge_ && forward_bridge_->handle_binary(data, len)) return;
