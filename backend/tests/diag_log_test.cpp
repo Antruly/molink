@@ -1,10 +1,16 @@
 // Diagnostics: daily file naming, 7-day retention with a fake clock, size
-// rotation, tail truncation and redaction. No libuvcpp, no network.
+// rotation, tail truncation, redaction, and the asynchronous batch writer.
+// No libuvcpp, no network.
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "diag_log.h"
@@ -87,6 +93,7 @@ void test_rotation_and_retention() {
   log.log(molink::diag_level::info, "first", "alpha");
   log.log(molink::diag_level::info, "second", "beta");
   log.log(molink::diag_level::info, "third", "gamma");
+  log.flush();
   expect(file_count(dir, "molink-") >= 2,
          "an oversized day rolls over into .1");
 
@@ -95,6 +102,7 @@ void test_rotation_and_retention() {
     now = noon - static_cast<int64_t>(days) * kDayMs;
     log.log(molink::diag_level::info, "old", "day " + std::to_string(days));
   }
+  log.flush();
   now = noon;
   const std::size_t removed = log.cleanup_old_files();
   expect(removed >= 1, "files older than seven days are removed");
@@ -112,7 +120,8 @@ void test_default_32_mib_roll() {
   const fs::path dir = make_temp_dir("32mib");
   // The production default: a day file may not grow past 32 MiB.
   molink::diag_log log(dir.string(), true, 7, 32ull * 1024 * 1024,
-                       [&now] { return now; }, 50);
+                       [&now] { return now; }, 50, molink::diag_level::info,
+                       /*queue_lines=*/20000);
   // A message is capped at 1000 characters, so fill the line with ordinary
   // fields as well: ~4.6 KiB per line, ~41 MiB total.
   std::vector<molink::diag_field> fields;
@@ -123,6 +132,7 @@ void test_default_32_mib_roll() {
   for (int i = 0; i < 9000; ++i) {
     log.log(molink::diag_level::info, "bulk", payload, fields);
   }
+  log.flush();
   const std::string name = molink::diag_log::file_name_for_day(noon);
   std::error_code ec;
   const auto base_size = fs::file_size(dir / name, ec);
@@ -144,6 +154,7 @@ void test_tail_limits_and_truncation() {
     log.log(molink::diag_level::info, "filler",
             "line " + std::to_string(i) + " " + payload);
   }
+  log.flush();
   const std::string tail = log.tail(500);
   expect(tail.size() <= 256ull * 1024 + 64,
          "tail stays within the 256 KiB budget");
@@ -218,6 +229,7 @@ void test_disabled_never_writes() {
 
   log.set_enabled(true);
   log.log(molink::diag_level::info, "loud", "file now");
+  log.flush();
   expect(fs::exists(target), "enabling creates the directory on demand");
   expect(contains(log.tail(10), "file now"), "the enabled line is readable");
   std::error_code ec;
@@ -263,6 +275,7 @@ void test_info() {
   molink::diag_log log(dir.string(), true, 7, 1024 * 1024,
                        [&now] { return now; }, 50);
   log.log(molink::diag_level::info, "hello", "world");
+  log.flush();
   const auto info = log.describe();
   expect(info.enabled, "info reports the recording switch");
   expect(info.retention_days == 7, "info reports the retention window");
@@ -270,6 +283,139 @@ void test_info() {
   expect(info.current_bytes > 0, "info reports the current file size");
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+/// Four concurrent producers, 25 000 lines each. The queue is generously
+/// sized so nothing is dropped: after stop() the file must hold exactly
+/// 100 000 complete, non-interleaved lines, and the enqueue call itself must
+/// stay in the microsecond range (the old implementation opened, flushed and
+/// closed the file on every line, under the shared mutex).
+void test_async_batch_write() {
+  const fs::path dir = make_temp_dir("async");
+  constexpr int kThreads = 4;
+  constexpr int kPerThread = 25000;
+  constexpr int kTotal = kThreads * kPerThread;
+  molink::diag_log log(dir.string(), true, 7, 64ull * 1024 * 1024, {},
+                       /*ring_lines=*/256, molink::diag_level::info,
+                       /*queue_lines=*/kTotal + 1);
+
+  std::vector<std::vector<int64_t>> samples(kThreads);
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int t = 0; t < kThreads; ++t) {
+    workers.emplace_back([&log, &samples, t] {
+      samples[t].reserve(kPerThread);
+      for (int i = 0; i < kPerThread; ++i) {
+        const auto begin = std::chrono::steady_clock::now();
+        log.log(molink::diag_level::info, "stress", "async",
+                {{"t", std::to_string(t)}, {"i", std::to_string(i)}});
+        samples[t].push_back(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - begin)
+                .count());
+      }
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  log.stop();
+
+  const molink::diag_log::stats stats = log.metrics();
+  expect(stats.lines == static_cast<uint64_t>(kTotal),
+         "every log() call is counted");
+  expect(stats.dropped == 0, "a queue larger than the burst drops nothing");
+  expect(stats.pending == 0, "stop() drains the queue");
+
+  // Read whichever day file the logger created.
+  std::vector<std::string> lines;
+  std::error_code ec;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    if (!it->is_regular_file(ec)) continue;
+    const std::string name = it->path().filename().string();
+    if (name.rfind("molink-", 0) != 0) continue;
+    std::ifstream in(it->path(), std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+  }
+
+  // Parse `... INFO stress t=<t> i=<i> :: async` and mark every pair seen.
+  const std::string marker = " INFO stress t=";
+  std::vector<char> seen(static_cast<std::size_t>(kTotal), 0);
+  int invalid = 0;
+  int duplicates = 0;
+  for (const std::string& line : lines) {
+    if (line.empty() || line[0] < '0' || line[0] > '9') {
+      ++invalid;
+      continue;
+    }
+    const std::size_t at = line.find(marker);
+    if (at == std::string::npos) {
+      ++invalid;
+      continue;
+    }
+    std::size_t pos = at + marker.size();
+    std::size_t t = 0;
+    while (pos < line.size() && line[pos] >= '0' && line[pos] <= '9') {
+      t = t * 10 + static_cast<std::size_t>(line[pos] - '0');
+      ++pos;
+    }
+    if (line.compare(pos, 3, " i=") != 0) {
+      ++invalid;
+      continue;
+    }
+    pos += 3;
+    std::size_t i = 0;
+    while (pos < line.size() && line[pos] >= '0' && line[pos] <= '9') {
+      i = i * 10 + static_cast<std::size_t>(line[pos] - '0');
+      ++pos;
+    }
+    if (line.compare(pos, std::string::npos, " :: async") != 0) {
+      ++invalid;
+      continue;
+    }
+    if (t >= static_cast<std::size_t>(kThreads) ||
+        i >= static_cast<std::size_t>(kPerThread)) {
+      ++invalid;
+      continue;
+    }
+    char& slot = seen[t * kPerThread + i];
+    if (slot != 0) {
+      ++duplicates;
+    } else {
+      slot = 1;
+    }
+  }
+  std::size_t missing = 0;
+  for (char slot : seen) {
+    if (slot == 0) ++missing;
+  }
+  expect(lines.size() == static_cast<std::size_t>(kTotal),
+         "the file holds exactly one line per log() call");
+  expect(invalid == 0, "every line has a complete, well-formed shape");
+  expect(duplicates == 0, "no line was written twice");
+  expect(missing == 0, "no producer line was lost");
+
+  // Merge the per-call latencies and take p50 / p99.
+  std::vector<int64_t> latency;
+  latency.reserve(static_cast<std::size_t>(kTotal));
+  for (const std::vector<int64_t>& thread_samples : samples) {
+    latency.insert(latency.end(), thread_samples.begin(),
+                   thread_samples.end());
+  }
+  std::sort(latency.begin(), latency.end());
+  const std::size_t p50 = latency[latency.size() / 2];
+  const std::size_t p99 = latency[latency.size() * 99 / 100];
+  const std::size_t max = latency.back();
+  std::printf(
+      "async log: %d lines, enqueue p50=%.1fus p99=%.1fus max=%.1fus, "
+      "last flush=%.2fms\n",
+      kTotal, static_cast<double>(p50) / 1000.0,
+      static_cast<double>(p99) / 1000.0, static_cast<double>(max) / 1000.0,
+      stats.flush_ms);
+  expect(p99 < 200000, "p99 log() latency is under 200us");
+
+  std::error_code remove_ec;
+  fs::remove_all(dir, remove_ec);
 }
 
 }  // namespace
@@ -283,6 +429,7 @@ int main() {
   test_disabled_never_writes();
   test_level_filter();
   test_info();
+  test_async_batch_write();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
