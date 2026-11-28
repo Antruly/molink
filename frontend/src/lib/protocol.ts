@@ -148,6 +148,8 @@ export function isDeflatedCodec(codec: number): boolean {
 export const FrameFlag = {
   keyframe: 1 << 0,
   partial: 1 << 1,
+  /** The tile bodies are zlib streams; the header and tile table are not. */
+  deflated: 1 << 2,
 } as const
 
 export const TileFlag = {

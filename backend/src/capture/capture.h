@@ -295,6 +295,12 @@ class capture_source {
   virtual int stream_format_override() const { return -1; }
   virtual tile_format quality_format() const { return tile_format::bgra; }
 
+  /// Whether the send thread may deflate a tile frame for a viewer that
+  /// negotiated `tile-deflate`. `--no-compress` and the "raw" preset turn this
+  /// off; the capture-side compressor obeys the same switch, so a host told
+  /// not to compress never spends zlib CPU in either place.
+  virtual bool tile_compress_allowed() const { return true; }
+
   /// Allow AV1 patches for the current session set. The session layer turns
   /// this on only when every watching session can decode AV1; the preset must
   /// also be a lossy one, since AV1 cannot preserve pixels bit-exactly.
@@ -555,6 +561,11 @@ class capture_base : public capture_source {
   }
   bool quality_compress() const {
     return quality_profile_for(effective_quality()).compress;
+  }
+  bool tile_compress_allowed() const override {
+    // The `raw` preset deliberately avoids zlib; `--no-compress` is applied
+    // by the session options (the base class does not own capture_options).
+    return quality_compress();
   }
   /// Apply the preset's bounds to the configured change threshold.
   int quality_change_threshold(int configured) const;

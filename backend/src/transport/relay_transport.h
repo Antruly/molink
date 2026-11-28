@@ -49,6 +49,7 @@ class relay_transport final : public relay_session {
   bool send_binary(transport_channel channel, const uint8_t* data,
                    std::size_t len) override;
   uint64_t take_video_drops() override;
+  std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -79,7 +80,7 @@ class relay_transport final : public relay_session {
   /// Count bytes awaiting write completion; relay_write_budget.h applies
   /// the shared window while reserving room for control and audio.
 
-  std::mutex send_mutex_;
+  mutable std::mutex send_mutex_;
   channel_scheduler sends_;
   std::atomic<std::size_t> inflight_bytes_{0};
 

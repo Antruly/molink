@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -15,6 +16,26 @@ namespace molink {
 
 class session_controller;
 class rtc_session;
+class deflate_encoder;
+
+/// Send-side tile-compression counters and pressure. Shared through a
+/// shared_ptr so session snapshots (which copy the record) observe the same
+/// numbers, and so the app-loop send path and the supervisor's push clock can
+/// read them without a data race.
+struct tile_send_state {
+  /// FRAME payload bytes before the send-side compressor (raw capture payload).
+  std::atomic<uint64_t> in_bytes{0};
+  /// Wire FRAME bytes after the send-side compressor (plus the MOLK packet
+  /// header, counted the same way as `in_bytes` so the ratio is honest).
+  std::atomic<uint64_t> out_bytes{0};
+  /// Tile frames handed to the transport.
+  std::atomic<uint64_t> frames{0};
+  /// Time spent in the send-side compressor for the newest tile frame, us.
+  std::atomic<uint64_t> encode_us{0};
+  /// True when the newest frame this session received was a tile frame (not a
+  /// low-delay stream frame), so the push clock only throttles tiles.
+  std::atomic<bool> last_tiles{false};
+};
 
 struct session_info {
   uint32_t id = 0;
@@ -46,6 +67,15 @@ struct session_info {
   /// The client advertised `seq_clock` in hello: it understands the per-cell
   /// applied-sequence map and can name the cells it missed.
   bool seq_clock = false;
+  /// The client advertised `tile_deflate` in hello: it can inflate the
+  /// per-tile zlib streams the send thread now produces. A client that does
+  /// not advertise it receives the same raw/interleaved frames as before.
+  bool tile_deflate = false;
+  /// Send-thread tile compression counters and the zlib stream reused across
+  /// frames. The encoder is touched only on the app-loop send path.
+  std::shared_ptr<tile_send_state> tile_state =
+      std::make_shared<tile_send_state>();
+  std::shared_ptr<deflate_encoder> tile_encoder;
   /// The client advertised `clipboard_stream` in hello: it can answer a
   /// range fetch for a file on its clipboard. The host then offers virtual
   /// files (FileGroupDescriptorW + FileContents) and never stages them under

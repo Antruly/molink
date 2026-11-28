@@ -170,6 +170,11 @@ uint64_t relay_ladder::take_video_drops() {
   return active_->take_video_drops();
 }
 
+std::size_t relay_ladder::video_backlog_bytes() const {
+  if (!active_) return 0;
+  return active_->video_backlog_bytes();
+}
+
 void relay_ladder::close(int code, const std::string& reason) {
   (void)code;
   (void)reason;

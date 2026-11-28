@@ -173,12 +173,69 @@ enum class codec : uint8_t {
 enum frame_flags : uint8_t {
   kFrameFlagKeyframe = 1u << 0,
   kFrameFlagPartial = 1u << 1,  ///< only changed tiles are present
+  /// The tile bodies are zlib streams. Redundant with the deflate_* codec
+  /// values (which older clients already decode), and kept as an explicit
+  /// `encoding=deflate` bit for diagnostics: the frame header and the tile
+  /// table themselves are never compressed, only the bytes after them.
+  kFrameFlagDeflated = 1u << 2,
 };
 
 enum tile_flags : uint8_t {
   kTileFlagChanged = 1u << 0,
   kTileFlagKeyframe = 1u << 1,
 };
+
+/// True when @p value is one of the deflate_* codecs: every tile's
+/// `byte_length` is a zlib stream rather than raw pixels.
+inline bool codec_is_deflated(uint8_t value) {
+  switch (static_cast<codec>(value)) {
+    case codec::deflate_bgra:
+    case codec::deflate_rgb24:
+    case codec::deflate_rgb565:
+    case codec::deflate_gray8:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/// True when the codec is one of the stateful low-delay stream codecs. A
+/// stream frame references the previous picture; the send clock must never
+/// apply tile backpressure to it.
+inline bool codec_is_stream(uint8_t value) {
+  switch (static_cast<codec>(value)) {
+    case codec::av1_stream:
+    case codec::h264_stream:
+    case codec::vp8_stream:
+    case codec::vp9_stream:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/// The deflate codec that carries the same pixels as a raw pixel codec, or
+/// false when @p value is not a raw pixel codec (already deflated, a stream
+/// frame, JPEG, ...). The send path only deflates raw pixel tiles; anything
+/// else is left exactly as the capture produced it.
+inline bool deflate_variant_of(uint8_t value, uint8_t& out) {
+  switch (static_cast<codec>(value)) {
+    case codec::bgra:
+      out = static_cast<uint8_t>(codec::deflate_bgra);
+      return true;
+    case codec::rgb24:
+      out = static_cast<uint8_t>(codec::deflate_rgb24);
+      return true;
+    case codec::rgb565:
+      out = static_cast<uint8_t>(codec::deflate_rgb565);
+      return true;
+    case codec::gray8:
+      out = static_cast<uint8_t>(codec::deflate_gray8);
+      return true;
+    default:
+      return false;
+  }
+}
 
 struct packet {
   uint8_t version = kProtocolVersion;

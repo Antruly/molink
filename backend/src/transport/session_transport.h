@@ -95,6 +95,12 @@ class session_transport {
   /// `dropped` summary; a transport with no local video queue reports zero.
   virtual uint64_t take_video_drops() { return 0; }
 
+  /// Bytes currently queued for the video channel. The push clock uses this to
+  /// throttle the tile rate before a backlog turns into latency. Transports
+  /// that hand bytes straight to the socket without a local queue report zero
+  /// (their backpressure shows up as a refused send or viewer feedback).
+  virtual std::size_t video_backlog_bytes() const { return 0; }
+
   virtual void close(int code, const std::string& reason) = 0;
 
   /// Installs the inbound handlers. Passing empty handlers is allowed and

@@ -289,6 +289,7 @@ set(MOLINK_CORE_SOURCES
   src/test_pattern.cpp
   src/transport/ws_transport.cpp
   src/transport/video_send.cpp
+  src/transport/tile_deflate.cpp
   src/transport/juice_transport.cpp
   src/transport/relay_transport.cpp
   src/transport/channel_scheduler.cpp
@@ -1800,6 +1801,26 @@ target_include_directories(molink-core-video-send-test PRIVATE src)
 set_target_properties(molink-core-video-send-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME video_send COMMAND molink-core-video-send-test)
+
+# Send-thread tile deflate: capability gate, raw fallback and the exact
+# per-tile round trip. Exits 77 when the build has no zlib.
+find_package(ZLIB MODULE QUIET)
+add_executable(molink-core-tile-deflate-test
+  tests/tile_deflate_test.cpp
+  src/transport/tile_deflate.cpp
+  src/compression.cpp
+  src/protocol/frame_packet.cpp
+)
+target_include_directories(molink-core-tile-deflate-test PRIVATE src)
+if(ZLIB_FOUND)
+  target_compile_definitions(molink-core-tile-deflate-test PRIVATE
+    MOLINK_HAVE_ZLIB=1)
+  target_link_libraries(molink-core-tile-deflate-test PRIVATE ZLIB::ZLIB)
+endif()
+set_target_properties(molink-core-tile-deflate-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME tile_deflate COMMAND molink-core-tile-deflate-test)
+set_tests_properties(tile_deflate PROPERTIES SKIP_RETURN_CODE 77)
 
 # Channel queues are transport-independent and enforce Phase 1 backpressure.
 add_executable(molink-core-channel-scheduler-test
