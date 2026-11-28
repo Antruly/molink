@@ -218,6 +218,7 @@ endif()
 set(MOLINK_CORE_SOURCES
   src/main.cpp
   src/crash_dump.cpp
+  src/shutdown_flag.cpp
   src/api.cpp
   src/chat_hub.cpp
   src/directory_listing.cpp
