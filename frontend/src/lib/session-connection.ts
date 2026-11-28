@@ -1134,6 +1134,13 @@ export class SessionConnection {
     this.client.sendInput(payload)
   }
 
+  /// Sends several input events in one protocol message. The pointer queue
+  /// uses it to keep a drag to one message per frame and to put the press or
+  /// release next to the position it belongs to.
+  sendInputEvents(events: Record<string, unknown>[]): void {
+    this.client.sendInputEvents(events)
+  }
+
   /// Queues the viewer-owned preset. Before the welcome it is held; after it,
   /// rapid clicks are coalesced into one message (well under the one-second
   /// ceiling) so only the final tier rebuilds the encoder.

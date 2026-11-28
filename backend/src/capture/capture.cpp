@@ -307,8 +307,8 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   // does not pin the mode. An encoder over its frame budget only bars
   // *entering* the stream: leaving it is the repair, and vetoing that pinned a
   // slow encoder in "streaming" long after the screen settled.
-  const bool dragging =
-      pointer_down_.load() || now < drag_until_ms_.load();
+  const bool dragging = pointer_drag_active(
+      pointer_down_.load(), drag_until_ms_.load(), now);
   const bool congested = now < switch_inhibit_until_ms_.load();
   const uint64_t frame_budget = frame_budget_us(target_fps_.load());
   const bool encoder_blocked =
