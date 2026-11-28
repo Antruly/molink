@@ -1,5 +1,7 @@
 #include "transport/quic_relay_transport.h"
 
+#include "shutdown_flag.h"
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -204,7 +206,9 @@ void quic_relay_transport::become_ready() {
   inner_->set_handlers(
       [weak](const std::string& text) {
         auto self = weak.lock();
-        if (self && self->text_) self->text_(text);
+        // 退出时排队的 QUIC 包仍会走到这里；上抛出去就会碰到已经销毁的浏览器
+        // 连接（见 shutdown_flag.h 的说明）。
+        if (self && self->text_ && !shutting_down()) self->text_(text);
       },
       [weak](const uint8_t* data, std::size_t len) {
         auto self = weak.lock();
