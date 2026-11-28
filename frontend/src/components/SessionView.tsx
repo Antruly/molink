@@ -50,13 +50,13 @@ import {
 import { useTranslation } from 'react-i18next'
 import { MIN_FPS, fpsPlan, nextFpsUp } from '../lib/frame-rate'
 import {
-  buttonReleaseEvents,
   createWheelAccumulator,
   movePoint,
   PressedButtons,
   remoteButton,
   wheelNotches,
 } from '../lib/pointer'
+import { PointerInputQueue } from '../lib/pointer-batch'
 import {
   ADVANCED_FPS_MAX,
   ADVANCED_FPS_MIN,
@@ -521,10 +521,12 @@ export function SessionView({
   /// Mirror of the shell's pointer-in-picture condition. Only used to stop
   /// forwarding in X11 grab mode; elsewhere it stays out of the decision.
   const pointerInSurface = useRef(false)
-  const pendingMove = useRef<{ x: number; y: number } | null>(null)
-  const moveScheduled = useRef(false)
   const pressedKeys = useRef<Set<string>>(new Set())
   const pressedButtons = useRef(new PressedButtons())
+  /// Pointer moves are coalesced to one per animation frame. A drag can
+  /// report hundreds of moves a second; sending each one put a burst of JSON
+  /// ahead of the video frames and made the picture look frozen.
+  const pointerQueue = useRef<PointerInputQueue | null>(null)
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 })
   /// First-use dialog for combo forwarding. `combo` is the toolbar sequence
   /// that opened it (null when the trigger was a physical Win key, which is
@@ -763,6 +765,20 @@ export function SessionView({
     () => sessionConnection(tab.id),
     [tab.id],
   )
+  /// The queue outlives reconnects (same tab id); its send callback resolves
+  /// the live connection every time so a reconnect needs no new queue.
+  const pointerInput = useCallback(() => {
+    if (pointerQueue.current === null || pointerQueue.current.isClosed) {
+      pointerQueue.current = new PointerInputQueue(
+        (events) => connection()?.sendInputEvents(events),
+        {
+          request: (callback) => window.requestAnimationFrame(callback),
+          cancel: (handle) => window.cancelAnimationFrame(handle),
+        },
+      )
+    }
+    return pointerQueue.current
+  }, [connection])
 
   const clipboardOffer = tab.clipboardOffer ?? null
   const clipboardOfferPercent =
@@ -1594,11 +1610,11 @@ export function SessionView({
 
   /// Releases every button the host still believes is down. Pointer capture
   /// can end without a matching pointerup (cancel, lost capture, window
-  /// blur), and a stuck drag button would eat the next gesture.
+  /// blur), and a stuck drag button would eat the next gesture. The queue
+  /// first flushes the last position, so the release lands where the pointer
+  /// stopped instead of at the previous frame.
   const releasePressedButtons = () => {
-    for (const event of buttonReleaseEvents(pressedButtons.current.drain())) {
-      connection()?.sendInput(event)
-    }
+    pointerInput().release(pressedButtons.current.drain())
   }
 
   const sendVirtualMove = () => {
@@ -2152,12 +2168,11 @@ export function SessionView({
     // clicking after the local escape combo must re-arm the grab explicitly.
     if (grabEligible) setKeyboardGrab(true)
     event.currentTarget.setPointerCapture(event.pointerId)
-    connection()?.sendInput({ k: 'move', ...point })
     const button = remoteButton(event.button)
-    if (button !== null) {
-      pressedButtons.current.press(button)
-      connection()?.sendInput({ k: 'button', button, down: true })
-    }
+    if (button !== null) pressedButtons.current.press(button)
+    // The press position and the button travel in one message, so the host
+    // cannot apply the click at a stale hover position.
+    pointerInput().press(point, button)
   }
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -2184,9 +2199,24 @@ export function SessionView({
     releasePressedButtons()
   }
 
-  const onLostPointerCapture = () => {
-    // No further moves (and no pointerup) are guaranteed from this element,
-    // so nothing it pressed may stay held on the host.
+  const onLostPointerCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // A pointerup/cancel already drained the set, and this notification
+    // follows it; there is nothing left to release.
+    if (pressedButtons.current.size === 0) return
+    // Capture can also be lost while the button is still down (the surface
+    // was re-created, or the browser dropped the capture). Without capture
+    // the moves stop arriving and the host drag freezes. Take it back while
+    // the pointer is still pressed; if that is impossible, the button cannot
+    // be released by a pointerup any more, so send the release ourselves
+    // instead of leaving the host stuck in a drag.
+    if (event.buttons !== 0) {
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+        return
+      } catch {
+        // The pointer is no longer active (the browser already ended it).
+      }
+    }
     releasePressedButtons()
   }
 
@@ -2212,14 +2242,9 @@ export function SessionView({
       pressedButtons.current.size > 0,
     )
     if (!point) return
-    pendingMove.current = point
-    if (moveScheduled.current) return
-    moveScheduled.current = true
-    window.requestAnimationFrame(() => {
-      moveScheduled.current = false
-      const next = pendingMove.current
-      if (next) connection()?.sendInput({ k: 'move', ...next })
-    })
+    // Several moves in one frame collapse to the last position. This is what
+    // keeps a fast drag from queueing a message per event ahead of video.
+    pointerInput().move(point)
   }
 
   useEffect(() => {
@@ -2319,9 +2344,8 @@ export function SessionView({
         connection()?.sendInput({ k: 'key', code, down: false })
       }
       keys.clear()
-      for (const event of buttonReleaseEvents(buttons.drain())) {
-        connection()?.sendInput(event)
-      }
+      // Flush the last position and lift every held button in one batch.
+      pointerInput().release(buttons.drain())
     }
     // The shell's escape combo (Ctrl+Alt+Shift+Escape) swallows the Escape
     // key, so without this the remote would keep the modifiers held. The
@@ -2349,12 +2373,16 @@ export function SessionView({
       // choice: this effect also unwinds when the view is unmounted for a tab
       // switch, and turning control off there made every switch lose it.
       releaseAll()
+      // The release above used the queue; stop its frame callback from
+      // sending anything after the view (or control) is gone. pointerInput()
+      // builds a fresh queue if control comes back.
+      pointerQueue.current?.close()
       const bridge = window as unknown as { __molinkReleaseKeys?: () => void }
       if (bridge.__molinkReleaseKeys === releaseAll) {
         delete bridge.__molinkReleaseKeys
       }
     }
-  }, [tab.controlEnabled, tab.id, connection])
+  }, [tab.controlEnabled, tab.id, connection, pointerInput])
 
   // Keyboard capture is global, but focusing the surface when control starts
   // (or when the window regains focus) keeps the remote page the active

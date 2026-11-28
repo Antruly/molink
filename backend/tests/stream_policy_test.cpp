@@ -145,6 +145,22 @@ void test_slow_encoder_only_blocks_entering() {
          "a healthy idle session may enter");
 }
 
+void test_drag_veto_covers_the_whole_drag() {
+  using molink::pointer_drag_active;
+  // A held button keeps the veto even after the 300 ms move lease expired:
+  // a pause in the middle of a drag must not restart the encoder.
+  expect(pointer_drag_active(/*button_down=*/true, /*drag_until=*/900,
+                             /*now=*/5000),
+         "a held button vetoes with an expired move lease");
+  // After the release the settle deadline takes over, then the veto ends.
+  expect(pointer_drag_active(false, 1200, 1000),
+         "the settle window after a release still vetoes");
+  expect(!pointer_drag_active(false, 1000, 1000),
+         "the veto ends at the settle deadline");
+  expect(!pointer_drag_active(false, 900, 1000),
+         "no button and no settle window is not a drag");
+}
+
 void test_force_and_rollback() {
   molink::stream_policy policy;
   expect(policy.force(true, 1000), "force enters the stream");
@@ -207,6 +223,7 @@ int main() {
   test_movement_resets_the_exit_clock();
   test_cooldown_blocks_an_immediate_switch_back();
   test_veto_drops_the_dwell();
+  test_drag_veto_covers_the_whole_drag();
   test_slow_encoder_only_blocks_entering();
   test_force_and_rollback();
   test_video_codec_choice();

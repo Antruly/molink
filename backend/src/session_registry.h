@@ -111,6 +111,13 @@ struct session_info {
   /// Last input message from this viewer. Used to pick the active session for
   /// clipboard routing when the viewer has no fresh foreground lease.
   uint64_t last_input_ms = 0;
+  /// Last normalized pointer position this viewer reported (0..1) and whether
+  /// its primary button is down. The capture veto keeps its own copy on the
+  /// capture thread (see capture_source::note_pointer); these fields exist so
+  /// the `input.drag` diagnostic can say where a drag started and ended.
+  double pointer_x = 0;
+  double pointer_y = 0;
+  bool pointer_primary_down = false;
   uint64_t frames_sent = 0;
   /// Sequence on the wire (one per frame sent to this session).
   uint32_t out_seq = 0;

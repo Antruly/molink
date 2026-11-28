@@ -252,6 +252,20 @@ inline bool stream_switch_allowed(bool dragging, bool congested,
   return streaming || !encoder_blocked;
 }
 
+/// Whether a pointer drag vetoes the tile <-> stream switch on this frame.
+///
+/// A held button vetoes every switch for the *whole* drag, not just for
+/// `drag_hold` after the last move. A user can pause the pointer in the
+/// middle of a window drag for longer than the hold; letting the veto expire
+/// there restarts the encoder and sends a full-screen keyframe, which the
+/// user sees as the picture freezing or the session dropping. After the
+/// release the deadline still covers a short settle window, so the drop
+/// animation is not mistaken for a still screen.
+inline bool pointer_drag_active(bool button_down, uint64_t drag_until_ms,
+                                uint64_t now_ms) {
+  return button_down || now_ms < drag_until_ms;
+}
+
 /// Which codec the low-delay stream should use for the current viewer set.
 enum class stream_choice : uint8_t {
   none,
