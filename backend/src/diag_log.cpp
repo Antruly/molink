@@ -1,8 +1,10 @@
 #include "diag_log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +14,9 @@
 #include <regex>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace molink {
 namespace {
@@ -23,6 +28,21 @@ constexpr std::size_t kFieldLimit = 300;
 constexpr std::size_t kPathLimit = 120;
 constexpr std::size_t kMessageLimit = 1000;
 constexpr std::size_t kLineLimit = 4096;
+
+/// The writer wakes for a full batch immediately; otherwise it waits this
+/// long for more lines. The delay is the worst-case latency for a line to
+/// reach the file, without keeping the disk busy for one line at a time.
+constexpr std::size_t kBatchLines = 64;
+constexpr std::chrono::milliseconds kFlushInterval(200);
+constexpr std::chrono::seconds kStopTimeout(2);
+
+/// Events whose loss at shutdown would erase the crash timeline. These are
+/// written on the caller's thread instead of the queue.
+bool critical_event(const std::string& event) {
+  return event.compare(0, 9, "app.start") == 0 ||
+         event.compare(0, 8, "app.exit") == 0 ||
+         event.compare(0, 9, "app.crash") == 0;
+}
 
 const char* kFilePrefix = "molink-";
 const char* kFileSuffix = ".log";
@@ -365,7 +385,7 @@ bool diag_level_from_name(const std::string& name, diag_level& out) {
 diag_log::diag_log(std::string directory, bool enabled, int retention_days,
                    uint64_t max_file_bytes,
                    std::function<int64_t()> now_ms, std::size_t ring_lines,
-                   diag_level min_level)
+                   diag_level min_level, std::size_t queue_lines)
     : directory_(std::move(directory)),
       enabled_(enabled),
       retention_days_(std::max(1, retention_days)),
@@ -373,10 +393,13 @@ diag_log::diag_log(std::string directory, bool enabled, int retention_days,
                                          : 32ull * 1024 * 1024),
       now_ms_(std::move(now_ms)),
       ring_capacity_(std::max<std::size_t>(1, ring_lines)),
-      min_level_(min_level) {}
+      queue_capacity_(std::max<std::size_t>(1, queue_lines)),
+      min_level_(min_level) {
+  writer_ = std::thread([this] { writer_loop(); });
+}
 
 diag_log::~diag_log() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  stop();
   // The ofstream closes itself; keeping the destructor explicit makes the
   // "close on disable" contract visible.
   current_path_.clear();
@@ -388,19 +411,70 @@ int64_t diag_log::now_ms() const {
 
 void diag_log::set_enabled(bool enabled) {
   std::lock_guard<std::mutex> lock(mutex_);
-  enabled_ = enabled;
+  enabled_.store(enabled, std::memory_order_relaxed);
+  // Wait for an in-flight batch so the file handle state is stable before it
+  // is reset. The queue stays intact: lines logged while recording is off
+  // still reach the ring buffer.
+  std::lock_guard<std::mutex> io(io_mutex_);
   if (!enabled) {
     // Already-written files stay; only the write handle closes.
     current_path_.clear();
     current_bytes_ = 0;
     open_day_ = -1;
-    file_broken_ = false;
+    file_broken_.store(false, std::memory_order_relaxed);
   }
 }
 
 bool diag_log::enabled() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return enabled_;
+  return enabled_.load(std::memory_order_relaxed);
+}
+
+void diag_log::flush() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  const uint64_t target = enqueued_seq_;
+  if (written_seq_ >= target || writer_finished_) return;
+  cv_.notify_all();
+  flush_cv_.wait_for(lock, kStopTimeout, [this, target] {
+    return written_seq_ >= target || writer_finished_ ||
+           !enabled_.load(std::memory_order_relaxed);
+  });
+}
+
+void diag_log::stop() {
+  // join() is not idempotent; guard the whole sequence so a second stop()
+  // (explicit call followed by the destructor) is a no-op.
+  std::lock_guard<std::mutex> join_lock(stop_mutex_);
+  if (!writer_.joinable()) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_ = true;
+  }
+  cv_.notify_all();
+
+  uint64_t lost = 0;
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!flush_cv_.wait_for(lock, kStopTimeout,
+                            [this] { return writer_finished_; })) {
+      // The writer is stuck in a write. Count what it has not taken yet and
+      // let it exit with whatever it already has in hand.
+      lost = queue_.size();
+      dropped_ += lost;
+      queue_.clear();
+      cv_.notify_all();
+    }
+  }
+  writer_.join();
+
+  if (lost > 0) {
+    const int64_t now = now_ms();
+    std::vector<pending_line> one;
+    one.push_back({format_line(now, diag_level::warn, "log.dropped",
+                               "shutdown timed out",
+                               {{"lines", std::to_string(lost)}}),
+                   now, 0});
+    write_batch(one);
+  }
 }
 
 void diag_log::set_min_level(diag_level level) {
@@ -428,21 +502,25 @@ std::string diag_log::sanitize_message(const std::string& message) {
   // whole reason the input-rejection diagnostic exists. Park the phrase, run
   // the credential rules, then put it back.
   const std::string guard = "\x01KEYCODE\x01";
-  static const std::regex key_phrase(R"(key\s+code)",
-                                     std::regex_constants::icase);
+  // Function-local statics would be destroyed before the process-wide logger
+  // (whose destructor can still write a `log.dropped` line), so keep these
+  // alive for the process lifetime.
+  static const std::regex& key_phrase =
+      *new std::regex(R"(key\s+code)", std::regex_constants::icase);
   out = std::regex_replace(out, key_phrase, guard);
-  static const std::regex labelled(
+  static const std::regex& labelled = *new std::regex(
       R"((token|session|code|password|passwd|secret)\s*[=:]\s*[^\s,;]+)",
       std::regex_constants::icase);
   out = std::regex_replace(out, labelled, "$1=***");
   // A session token is 32+ hex characters. Hiding any such run is cheap and
   // errs on the safe side.
-  static const std::regex hex_run(R"(\b[0-9a-fA-F]{32,}\b)");
+  static const std::regex& hex_run = *new std::regex(R"(\b[0-9a-fA-F]{32,}\b)");
   out = std::regex_replace(out, hex_run, "***");
   // Verification codes look like ABC-DEF-GHI. Device IDs share the shape, so
   // free-text IDs are hidden too; they are still available in dedicated
   // fields such as device_name.
-  static const std::regex code_shape(R"(\b[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}\b)");
+  static const std::regex& code_shape = *new std::regex(
+      R"(\b[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}\b)");
   out = std::regex_replace(out, code_shape, "***");
   // Restore every guard without touching the other text.
   std::size_t at = 0;
@@ -519,7 +597,10 @@ void diag_log::push_ring_locked(const std::string& line) {
 }
 
 void diag_log::open_for_day_locked(int64_t now) {
-  if (!enabled_ || file_broken_ || directory_.empty()) return;
+  if (!enabled_.load(std::memory_order_relaxed) ||
+      file_broken_.load(std::memory_order_relaxed) || directory_.empty()) {
+    return;
+  }
   const int day = day_number(now);
   if (open_day_ == day && !current_path_.empty()) return;
 
@@ -530,7 +611,7 @@ void diag_log::open_for_day_locked(int64_t now) {
   std::error_code ec;
   fs::create_directories(directory_, ec);
   if (ec) {
-    file_broken_ = true;
+    file_broken_.store(true, std::memory_order_relaxed);
     last_error_ = ec.message();
     return;
   }
@@ -567,29 +648,102 @@ void diag_log::rotate_locked() {
   current_bytes_ = 0;
 }
 
-void diag_log::write_locked(const std::string& line, int64_t now) {
-  if (!enabled_ || file_broken_) return;
-  open_for_day_locked(now);
-  if (current_path_.empty() || file_broken_) return;
+/// Writes one batch with a single open/write/flush/close. Rotation closes and
+/// reopens mid-batch, and a day change does the same on the new day's file.
+/// File state and the stream are serialised through `io_mutex_`.
+void diag_log::write_batch(const std::vector<pending_line>& batch) {
+  if (batch.empty()) return;
+  const auto started = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> io(io_mutex_);
+    if (!enabled_.load(std::memory_order_relaxed) ||
+        file_broken_.load(std::memory_order_relaxed)) {
+      last_flush_us_.store(0, std::memory_order_relaxed);
+      return;
+    }
 
-  const uint64_t needed = static_cast<uint64_t>(line.size() + 1);
-  if (current_bytes_ > 0 && current_bytes_ + needed > max_file_bytes_) {
-    rotate_locked();
+    std::ofstream out;
+    std::string out_path;
+    for (const pending_line& item : batch) {
+      if (!enabled_.load(std::memory_order_relaxed) ||
+          file_broken_.load(std::memory_order_relaxed)) {
+        break;
+      }
+      open_for_day_locked(item.now);
+      if (current_path_.empty() ||
+          file_broken_.load(std::memory_order_relaxed)) {
+        continue;
+      }
+      // A day change means the stream still points at yesterday's file.
+      if (out.is_open() && out_path != current_path_) {
+        out.flush();
+        out.close();
+      }
+      const uint64_t needed = static_cast<uint64_t>(item.text.size() + 1);
+      if (current_bytes_ > 0 && current_bytes_ + needed > max_file_bytes_) {
+        if (out.is_open()) {
+          out.flush();
+          out.close();
+        }
+        rotate_locked();
+      }
+      if (!out.is_open()) {
+        out.open(current_path_,
+                 std::ios::binary | std::ios::app | std::ios::out);
+        if (!out) {
+          file_broken_.store(true, std::memory_order_relaxed);
+          break;
+        }
+        out_path = current_path_;
+      }
+      out.write(item.text.data(),
+                static_cast<std::streamsize>(item.text.size()));
+      out.put('\n');
+      if (!out) {
+        file_broken_.store(true, std::memory_order_relaxed);
+        break;
+      }
+      current_bytes_ += needed;
+    }
+    if (out.is_open()) {
+      out.flush();
+      if (!out) file_broken_.store(true, std::memory_order_relaxed);
+      out.close();
+    }
   }
-  std::ofstream out(current_path_,
-                    std::ios::binary | std::ios::app | std::ios::out);
-  if (!out) {
-    file_broken_ = true;
-    return;
+  last_flush_us_.store(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - started)
+          .count(),
+      std::memory_order_relaxed);
+}
+
+void diag_log::writer_loop() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  for (;;) {
+    cv_.wait_for(lock, kFlushInterval, [this] {
+      return stop_ || queue_.size() >= kBatchLines;
+    });
+    if (queue_.empty()) {
+      if (stop_) break;
+      continue;
+    }
+    const std::size_t take = std::min(queue_.size(), kBatchLines);
+    std::vector<pending_line> batch;
+    batch.reserve(take);
+    for (std::size_t i = 0; i < take; ++i) {
+      batch.push_back(std::move(queue_.front()));
+      queue_.pop_front();
+    }
+    const uint64_t last_seq = batch.back().seq;
+    lock.unlock();
+    write_batch(batch);
+    lock.lock();
+    if (last_seq > written_seq_) written_seq_ = last_seq;
+    flush_cv_.notify_all();
   }
-  out.write(line.data(), static_cast<std::streamsize>(line.size()));
-  out.put('\n');
-  out.flush();
-  if (!out) {
-    file_broken_ = true;
-    return;
-  }
-  current_bytes_ += needed;
+  writer_finished_ = true;
+  flush_cv_.notify_all();
 }
 
 void diag_log::log(diag_level level, const std::string& event,
@@ -603,9 +757,54 @@ void diag_log::log(diag_level level, const std::string& event,
   }
   const int64_t now = now_ms();
   const std::string line = format_line(now, level, event, message, fields);
-  std::lock_guard<std::mutex> lock(mutex_);
-  push_ring_locked(line);
-  write_locked(line, now);
+
+  // Shutdown events and anything logged after stop() are written on this
+  // thread: the writer may already be gone, and the exit/crash line is the
+  // one line that must reach the file.
+  const bool direct = critical_event(event);
+  std::vector<pending_line> direct_batch;
+  uint64_t direct_last_seq = 0;
+  bool notify_writer = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    push_ring_locked(line);
+    ++lines_logged_;
+    const bool stopped = stop_;
+    if (!direct && !stopped &&
+        !enabled_.load(std::memory_order_relaxed)) {
+      // Recording is off: keep the ring line, skip the queue entirely.
+      return;
+    }
+    if (direct || stopped) {
+      // Preserve order: hand the writer's remaining lines and this line to
+      // one synchronous batch instead of racing the queue.
+      direct_batch.reserve(queue_.size() + 1);
+      while (!queue_.empty()) {
+        direct_batch.push_back(std::move(queue_.front()));
+        queue_.pop_front();
+      }
+      direct_last_seq = ++enqueued_seq_;
+      direct_batch.push_back({line, now, direct_last_seq});
+    } else {
+      if (queue_.size() >= queue_capacity_) {
+        // Never block the caller: discard the oldest line.
+        queue_.pop_front();
+        ++dropped_;
+      }
+      queue_.push_back({line, now, ++enqueued_seq_});
+      notify_writer = queue_.size() >= kBatchLines;
+    }
+  }
+  if (!direct_batch.empty()) {
+    write_batch(direct_batch);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (direct_last_seq > written_seq_) written_seq_ = direct_last_seq;
+    }
+    flush_cv_.notify_all();
+    return;
+  }
+  if (notify_writer) cv_.notify_one();
 }
 
 std::string diag_log::tail(int lines) const {
@@ -685,12 +884,25 @@ std::string diag_log::tail(int lines) const {
   return out;
 }
 
+diag_log::stats diag_log::metrics() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  stats result;
+  result.lines = lines_logged_;
+  result.dropped = dropped_;
+  result.pending = queue_.size();
+  result.flush_ms =
+      static_cast<double>(last_flush_us_.load(std::memory_order_relaxed)) /
+      1000.0;
+  return result;
+}
+
 diag_log::info diag_log::describe() const {
   std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::mutex> io(io_mutex_);
   info result;
   result.directory = directory_;
   result.retention_days = retention_days_;
-  result.enabled = enabled_;
+  result.enabled = enabled_.load(std::memory_order_relaxed);
   result.current_file = current_path_;
   if (!current_path_.empty()) {
     result.current_bytes = current_bytes_;
@@ -729,7 +941,8 @@ std::size_t diag_log::cleanup_old_files() {
   std::lock_guard<std::mutex> lock(mutex_);
   // "Switched off" also means "do not delete what is already there": the
   // user keeps the old files until they clear them by hand.
-  if (!enabled_) return 0;
+  if (!enabled_.load(std::memory_order_relaxed)) return 0;
+  std::lock_guard<std::mutex> io(io_mutex_);
   return cleanup_old_files_locked(day_number(now_ms()));
 }
 

@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include "diag_log.h"
 #include "service_control.h"
 
 #ifdef _WIN32
@@ -927,6 +928,18 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["avatar"] = current_settings.avatar;
             j["platform"] = device_platform();
             j["session_type"] = deps.session_type;
+            {
+              // Diagnostics writer health: how many lines were accepted,
+              // dropped because the queue was full, still queued, and how
+              // long the most recent disk batch took.
+              const diag_log::stats log_stats = diag().metrics();
+              uvcpp_json log_json;
+              log_json["lines"] = log_stats.lines;
+              log_json["dropped"] = log_stats.dropped;
+              log_json["pending"] = log_stats.pending;
+              log_json["flush_ms"] = log_stats.flush_ms;
+              j["log"] = log_json;
+            }
             if (deps.server) {
               const server_status status = deps.server->status();
               uvcpp_json server;

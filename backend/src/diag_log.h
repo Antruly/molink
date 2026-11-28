@@ -1,11 +1,14 @@
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace molink {
@@ -41,6 +44,13 @@ bool diag_level_from_name(const std::string& name, diag_level& out);
 /// * Nothing is ever uploaded. The line builder redacts credentials and
 ///   clipboard content before anything reaches the file or the ring.
 ///
+/// Lines are formatted on the caller's thread and appended to a bounded queue;
+/// a background thread batches them into one open/write/flush/close. A full
+/// queue drops its oldest line and increments `dropped`, so `log()` never
+/// blocks on the disk. `app.start`/`app.exit`/`app.crash` bypass the queue and
+/// are written synchronously (the writer may already have stopped during
+/// shutdown).
+///
 /// `now_ms` is injectable so retention and rotation can be tested with a
 /// fake clock. All methods are thread-safe.
 class diag_log {
@@ -50,16 +60,26 @@ class diag_log {
                     uint64_t max_file_bytes = 32ull * 1024 * 1024,
                     std::function<int64_t()> now_ms = {},
                     std::size_t ring_lines = 2000,
-                    diag_level min_level = diag_level::info);
+                    diag_level min_level = diag_level::info,
+                    std::size_t queue_lines = 8192);
   ~diag_log();
 
   diag_log(const diag_log&) = delete;
   diag_log& operator=(const diag_log&) = delete;
 
-  /// Switching off keeps the ring buffer and closes the file. It never
-  /// creates the directory and never deletes existing files.
+  /// Switches recording on or off. Switching off keeps the ring buffer and
+  /// leaves existing files alone; it never creates the directory.
   void set_enabled(bool enabled);
   bool enabled() const;
+
+  /// Waits (bounded at 2 s) until every line enqueued before the call has
+  /// reached the file. Used by tests and by callers that want a stable file.
+  void flush();
+
+  /// Drains the queue, stops the writer thread and joins it. Bounded at 2 s;
+  /// on timeout the remaining lines are counted as dropped and a
+  /// `log.dropped` line is written. Idempotent.
+  void stop();
 
   /// Lines below this level are dropped before formatting. Defaults to info;
   /// MOLINK_DIAG_LEVEL=debug (or MOLINK_DIAG_DEBUG=1) lowers it for the
@@ -90,6 +110,17 @@ class diag_log {
   };
   info describe() const;
 
+  /// Counters for `/api/state`: every accepted `log()` call (`lines`), lines
+  /// lost to a full queue or a shutdown timeout (`dropped`), lines still
+  /// queued (`pending`) and the duration of the most recent batch write.
+  struct stats {
+    uint64_t lines = 0;
+    uint64_t dropped = 0;
+    uint64_t pending = 0;
+    double flush_ms = 0.0;
+  };
+  stats metrics() const;
+
   /// Removes `molink-YYYYMMDD.log*` files whose day is older than the
   /// retention window. Does nothing when the directory does not exist.
   std::size_t cleanup_old_files();
@@ -107,23 +138,49 @@ class diag_log {
   static int day_number(int64_t epoch_ms);
 
  private:
+  struct pending_line {
+    std::string text;
+    int64_t now = 0;
+    uint64_t seq = 0;
+  };
+
   int64_t now_ms() const;
-  void write_locked(const std::string& line, int64_t now);
+  void writer_loop();
+  void write_batch(const std::vector<pending_line>& batch);
   void open_for_day_locked(int64_t now);
   void rotate_locked();
   void push_ring_locked(const std::string& line);
   std::size_t cleanup_old_files_locked(int today);
 
   std::string directory_;
-  bool enabled_;
+  std::atomic<bool> enabled_;
   int retention_days_;
   uint64_t max_file_bytes_;
   std::function<int64_t()> now_ms_;
   std::size_t ring_capacity_;
+  std::size_t queue_capacity_;
   diag_level min_level_;
 
+  /// Protects the ring, the queue, the sequence counters and the metrics.
+  /// Never held across file I/O.
   mutable std::mutex mutex_;
+  std::condition_variable cv_;
+  std::condition_variable flush_cv_;
+  /// Serialises file state and the actual open/write/flush/close calls.
+  mutable std::mutex io_mutex_;
+  std::mutex stop_mutex_;
+  std::thread writer_;
+
   std::deque<std::string> ring_;
+  std::deque<pending_line> queue_;
+  bool stop_ = false;
+  bool writer_finished_ = false;
+  uint64_t enqueued_seq_ = 0;
+  uint64_t written_seq_ = 0;
+  uint64_t lines_logged_ = 0;
+  uint64_t dropped_ = 0;
+  std::atomic<int64_t> last_flush_us_{0};
+
   /// Open stream state. Empty path means no file is open.
   std::string current_path_;
   uint64_t current_bytes_ = 0;
@@ -131,7 +188,7 @@ class diag_log {
   int last_cleanup_day_ = -1;
   /// Set after a filesystem error so a broken directory does not retry on
   /// every line (the ring buffer keeps working).
-  bool file_broken_ = false;
+  std::atomic<bool> file_broken_{false};
   mutable std::string last_error_;
 };
 
