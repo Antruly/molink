@@ -1736,11 +1736,27 @@ export class MolinkClient {
   }
 
   sendInput(payload: Record<string, unknown>): void {
-    // Record what actually left the page. Without this a `bad_input` reply
-    // cannot be traced back to the key that caused it -- the diagnostic log is
-    // the only console a WebView user can export. Pointer moves arrive at the
-    // frame rate, so only one sample per five seconds is kept; typing is
-    // summarised by length rather than stored verbatim.
+    this.logInputEvent(payload)
+    this.sendJson({ type: 'input', ...payload })
+  }
+
+  /// One protocol message carrying a batch of input events (protocol §4.3).
+  /// The pointer queue uses this to send a press/release together with its
+  /// position, and it bounds a drag to at most one message per frame instead
+  /// of one per raw pointer event. The host applies the events in order and
+  /// keeps going after a rejected one.
+  sendInputEvents(events: Record<string, unknown>[]): void {
+    if (events.length === 0) return
+    for (const event of events) this.logInputEvent(event)
+    this.sendJson({ type: 'input', events })
+  }
+
+  /// Records what actually left the page. Without this a `bad_input` reply
+  /// cannot be traced back to the key that caused it -- the diagnostic log is
+  /// the only console a WebView user can export. Pointer moves arrive at the
+  /// frame rate, so only one sample per five seconds is kept; typing is
+  /// summarised by length rather than stored verbatim.
+  private logInputEvent(payload: Record<string, unknown>): void {
     const kind = typeof payload.k === 'string' ? payload.k : ''
     if (kind === 'move') {
       const now = performance.now()
@@ -1750,19 +1766,18 @@ export class MolinkClient {
           load: JSON.stringify({ type: 'input', ...payload }),
         })
       }
-    } else {
-      const record: Record<string, unknown> = { type: 'input', ...payload }
-      if (kind === 'text' && typeof record.text === 'string') {
-        record.text = `<${record.text.length} chars>`
-      }
-      const load = JSON.stringify(record)
-      logDiag('info', 'input.send', undefined, { load })
-      // Keep the last few events so a legacy `bad_input` reply can still say
-      // which codes were in flight.
-      this.recentInputPayloads.push(JSON.stringify(payload))
-      if (this.recentInputPayloads.length > 12) this.recentInputPayloads.shift()
+      return
     }
-    this.sendJson({ type: 'input', ...payload })
+    const record: Record<string, unknown> = { type: 'input', ...payload }
+    if (kind === 'text' && typeof record.text === 'string') {
+      record.text = `<${record.text.length} chars>`
+    }
+    const load = JSON.stringify(record)
+    logDiag('info', 'input.send', undefined, { load })
+    // Keep the last few events so a legacy `bad_input` reply can still say
+    // which codes were in flight.
+    this.recentInputPayloads.push(JSON.stringify(payload))
+    if (this.recentInputPayloads.length > 12) this.recentInputPayloads.shift()
   }
 
   /** Asks for the next capture to be a full keyframe (resync after a loss). */

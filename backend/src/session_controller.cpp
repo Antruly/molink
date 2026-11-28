@@ -482,6 +482,15 @@ bool bool_field(const uvcpp_json& j, const char* key, bool fallback) {
   return it->get<bool>();
 }
 
+/// A normalized pointer coordinate as a stable log field. Five decimals is
+/// the precision the wire uses, so a diagnostic line can be compared with
+/// what the viewer logged.
+std::string coord_field(double value) {
+  char text[24];
+  std::snprintf(text, sizeof text, "%.5f", value);
+  return text;
+}
+
 /// `MOLINK_CLIPBOARD_STREAM=0` is the kill switch for the virtual-file path:
 /// even a viewer that advertises the capability falls back to the eager
 /// upload, without needing another build.
@@ -5054,6 +5063,20 @@ void session_controller::on_text(const std::string& text) {
       if (!options_.capture) return;
       const std::string kind = string_field(event, "k");
       if (kind == "move") {
+        // Remember the position so a button event (which carries no
+        // coordinates) can report where the drag began and ended.
+        number_field(event, "x", session->pointer_x);
+        number_field(event, "y", session->pointer_y);
+        if (session->pointer_primary_down &&
+            diag().would_log(diag_level::debug)) {
+          // Per-event only with debug logging on: a drag can be hundreds of
+          // moves, and this is the line a synthetic-drag test counts.
+          diag().log(diag_level::debug, "input.drag", "drag move",
+                     {{"phase", "move"},
+                      {"x", coord_field(session->pointer_x)},
+                      {"y", coord_field(session->pointer_y)},
+                      {"session_id", session->public_id}});
+        }
         options_.capture->note_pointer(false, true, now_ms());
         return;
       }
@@ -5062,6 +5085,15 @@ void session_controller::on_text(const std::string& text) {
       number_field(event, "button", button);
       if (static_cast<int>(button) != 1) return;
       const bool down = bool_field(event, "down", true);
+      session->pointer_primary_down = down;
+      // The move and the button travel together from the page, so the
+      // position recorded above is the press/release point.
+      diag().log(diag_level::info, "input.drag",
+                 down ? "drag started" : "drag ended",
+                 {{"phase", down ? "start" : "end"},
+                  {"x", coord_field(session->pointer_x)},
+                  {"y", coord_field(session->pointer_y)},
+                  {"session_id", session->public_id}});
       if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
         std::fprintf(stderr, "host: input primary button=%s\n",
                      down ? "down" : "up");
