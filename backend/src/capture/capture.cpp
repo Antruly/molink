@@ -342,14 +342,21 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     mode_changed = stream_policy_.force(true, now);
   } else {
     // An explicit mode request ("video encoding", a viewer picking a codec,
-    // the join window) or a starved tile path holds the stream for its
-    // window. The heuristic is still fed so its 500 ms average and armed flag
-    // stay warm, but it may not switch: letting the heuristic exit during the
-    // join window and the nudge immediately force it back produced a
-    // stream -> tile -> stream cycle every few seconds.
+    // the join window, or a viewer dragging) or a starved tile path holds the
+    // stream for its window. The heuristic is still fed so its 500 ms average
+    // and armed flag stay warm, but it may not switch: letting the heuristic
+    // exit during the join window and the nudge immediately force it back
+    // produced a stream -> tile -> stream cycle every few seconds.
+    //
+    // An explicit nudge is the one thing allowed to enter the stream while a
+    // drag is in flight (issue #177: a drag changes most of the screen, so
+    // tiles are the expensive path). The drag veto still keeps the clock from
+    // *leaving* the stream mid-drag, and a congested transport still vetoes
+    // both directions.
     const bool starved = rate_starved_.load();
-    const bool hold_stream = !dragging && !congested && any_stream_codec &&
-                             (explicit_stream || starved);
+    const bool drag_override = explicit_stream && !congested;
+    const bool hold_stream = (!dragging || drag_override) && !congested &&
+                             any_stream_codec && (explicit_stream || starved);
     if (hold_stream) {
       switch_trigger = explicit_stream ? "explicit" : "starved";
       stream_policy_.note(moving, now, /*allow_switch=*/false);

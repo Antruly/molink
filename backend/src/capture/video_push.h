@@ -24,6 +24,10 @@ class video_push_clock {
  public:
   static constexpr int kMinFps = 5;
   static constexpr int kDefaultFps = 30;
+  /// Pressure must be gone this long before the clock recovers: the issue asks
+  /// for hysteresis so a queue that crosses the threshold for one tick does
+  /// not make the picture flap between 10 and 5 fps.
+  static constexpr uint64_t kPressureRecoverMs = 2000;
 
   explicit video_push_clock(int target_fps = kDefaultFps)
       : base_fps_(clamp_fps(target_fps)), fps_(base_fps_) {}
@@ -33,10 +37,19 @@ class video_push_clock {
   void set_target_fps(int target_fps) {
     base_fps_ = clamp_fps(target_fps);
     fps_ = limited_ ? std::min(fps_, base_fps_) : base_fps_;
+    // A pressure episode keeps the cap it entered with: raising the capture
+    // ceiling while a queue is still draining must not raise the tile rate.
+    if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
   }
 
   int target_fps() const { return base_fps_; }
   int fps() const { return fps_; }
+
+  /// True when the send-side backlog or a single frame's encode cost is
+  /// throttling the tile clock (issue #177). The frame rate is held at half
+  /// the capture rate -- 10 fps becomes 5 -- and only recovers after
+  /// kPressureRecoverMs without pressure.
+  bool pressure_limited() const { return pressure_limited_; }
 
   /// True when a frame is due at @p now_ms. A due call advances the clock, so
   /// a skipped send (nothing new to show, or a refused transport) does not
@@ -68,6 +81,28 @@ class video_push_clock {
       fps_ = std::min(base_fps_, fps_ + std::max(1, base_fps_ / 4));
       if (fps_ >= base_fps_) limited_ = false;
     }
+    if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
+  }
+
+  /// Send-queue backlog / per-frame encode pressure from the app-loop send
+  /// path (issue #177). Enter immediately at half the capture rate; leave only
+  /// after kPressureRecoverMs without pressure. Called from the push-clock
+  /// thread with the backlog sampled from each session's transport.
+  void note_backpressure(bool pressured, uint64_t now_ms) {
+    if (pressured) {
+      last_pressure_ms_ = now_ms;
+      pressure_fps_ = pressure_cap();
+      pressure_limited_ = true;
+      fps_ = std::max(kMinFps, std::min(fps_, pressure_fps_));
+      return;
+    }
+    if (!pressure_limited_) return;
+    if (now_ms < last_pressure_ms_ ||
+        now_ms - last_pressure_ms_ < kPressureRecoverMs) {
+      return;
+    }
+    pressure_limited_ = false;
+    fps_ = limited_ ? std::max(kMinFps, base_fps_ / 2) : base_fps_;
   }
 
   /// Milliseconds between frames at the current rate.
@@ -80,11 +115,19 @@ class video_push_clock {
     return std::clamp(fps, kMinFps, 120);
   }
 
+  /// Half the capture rate, floored at kMinFps: 10 fps -> 5 fps.
+  int pressure_cap() const { return std::max(kMinFps, base_fps_ / 2); }
+
   int base_fps_;
   int fps_;
   /// A viewer pulled the clock below the capture rate; only that viewer's
   /// recovery may put it back, not an unrelated settings change.
   bool limited_ = false;
+  /// Send-queue/encode pressure is throttling the tile clock. Kept separate
+  /// from `limited_` so viewer recovery does not clear a real backlog.
+  bool pressure_limited_ = false;
+  int pressure_fps_ = kMinFps;
+  uint64_t last_pressure_ms_ = 0;
   bool started_ = false;
   uint64_t last_ms_ = 0;
   uint64_t last_viewer_ms_ = 0;

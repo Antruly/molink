@@ -960,6 +960,9 @@ int main(int argc, char** argv) {
   session_opts.bound_port = bound_port;
   session_opts.http2_available = deps.http2_available;
   session_opts.tile_size = capture_opts.tile_size;
+  // `--no-compress` disables zlib everywhere, including the send-thread tile
+  // deflate added for issue #177.
+  session_opts.tile_compress_allowed = !cfg.no_compress;
 
   // The QUIC listener starts on the app loop after start(), so capability
   // reporting and the welcome read a shared flag instead of a copied bool.

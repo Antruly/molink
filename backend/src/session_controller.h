@@ -69,6 +69,10 @@ struct session_options {
   /// The HTTP/3 WebSocket listener (`http3_port`) is up.
   std::shared_ptr<std::atomic<bool>> http3_available;
   int tile_size = 0;
+  /// Host-wide switch (`--no-compress`): the send thread may not deflate tile
+  /// frames either. The active quality preset's own `compress` flag is checked
+  /// separately through the capture source.
+  bool tile_compress_allowed = true;
   std::string device_id;
   std::string device_name;
   /// Host certificate fingerprint advertised to clients for pinning.

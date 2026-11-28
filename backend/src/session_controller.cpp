@@ -43,6 +43,7 @@
 #include "session_intent.h"
 #include "session_preset.h"
 #include "transport/switchable_transport.h"
+#include "transport/tile_deflate.h"
 #include "transport/video_send.h"
 #include "transport/ws_transport.h"
 #include "util.h"
@@ -866,14 +867,79 @@ bool send_frame_payload(const std::shared_ptr<session_info>& session,
                         const std::vector<uint8_t>& payload,
                         const session_options* opt = nullptr) {
   const uint64_t now = now_ms();
+  const uint8_t codec = payload.size() > 6 ? payload[6] : 0;
+  const bool stream_frame = protocol::codec_is_stream(codec);
+  uint8_t unused_deflate = 0;
+  const bool pixel_tiles =
+      protocol::deflate_variant_of(codec, unused_deflate) ||
+      protocol::codec_is_deflated(codec);
+  if (session->tile_state) {
+    // An empty frame says "nothing changed" and carries no mode information:
+    // leave the previous verdict alone so a stream session is not mistaken
+    // for a tile one by an idle answer.
+    if (stream_frame) {
+      session->tile_state->last_tiles.store(false);
+    } else if (payload.size() > protocol::kFrameHeaderSize) {
+      session->tile_state->last_tiles.store(true);
+    }
+  }
+
+  // Send-thread tile compression (issue #177). The capture payload is shared
+  // by every viewer, so a per-viewer compressed copy is built here, on the
+  // app-loop send thread -- never on the capture thread. Only viewers that
+  // advertised `tile-deflate` get it; everyone else receives the exact bytes
+  // an older host produced. Already-deflated capture payloads are skipped.
+  const std::vector<uint8_t>* wire = &payload;
+  std::vector<uint8_t> compressed;
+  uint64_t encode_us = 0;
+  const bool may_compress =
+      pixel_tiles && session->tile_deflate && opt != nullptr &&
+      opt->tile_compress_allowed && opt->capture != nullptr &&
+      opt->capture->tile_compress_allowed();
+  if (may_compress) {
+    if (!session->tile_encoder) {
+      // Z_BEST_SPEED: the send path runs at the frame cadence and a 1080p
+      // keyframe must not hold the loop. The stream is reused across frames
+      // so zlib does not allocate its window per frame.
+      session->tile_encoder = std::make_shared<deflate_encoder>(1);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    tile_deflate_stats stats;
+    std::string deflate_error;
+    if (deflate_tile_frame(payload, /*negotiated=*/true, /*enabled=*/true,
+                           *session->tile_encoder, compressed, stats,
+                           deflate_error)) {
+      wire = &compressed;
+    }
+    encode_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count());
+  }
+
   // The transport-facing half locks the session's weak reference and skips the
   // frame when it is gone. Nothing below may touch a connection before that
   // lock succeeded.
   const video_packet_result packet =
-      send_frame_packet(session, flags, ts_us, payload);
+      send_frame_packet(session, flags, ts_us, *wire);
   switch (packet.status) {
-    case video_packet_status::sent:
+    case video_packet_status::sent: {
+      if (session->tile_state) {
+        if (pixel_tiles) {
+          // Count the whole MOLK packet on both sides so `tile_in_bytes` and
+          // `tile_out_bytes` are directly comparable with the viewer's `rx`.
+          session->tile_state->in_bytes.fetch_add(
+              payload.size() + protocol::kPacketHeaderSize);
+          session->tile_state->out_bytes.fetch_add(
+              wire->size() + protocol::kPacketHeaderSize);
+          session->tile_state->frames.fetch_add(1);
+          session->tile_state->encode_us.store(encode_us);
+        } else {
+          session->tile_state->encode_us.store(0);
+        }
+      }
       return true;
+    }
     case video_packet_status::no_transport: {
       // A push tick can win the race against teardown; that is expected, but a
       // broken session must not flood the log once per frame.
@@ -1711,6 +1777,14 @@ void send_welcome(session_transport* transport, const session_info& session,
   // `video_push` in hello stops polling `request-frame`; clients that never
   // ask keep the pull path, which stays the compatibility default.
   j["video_push"] = true;
+  // The host can deflate tile frames on the send path. A viewer that
+  // advertised `tile_deflate` in hello gets compressed tile payloads; every
+  // other client keeps the raw/interleaved frames it always received.
+  // `--no-compress` and the `raw` quality preset turn it off host-wide too,
+  // so do not offer a capability the send path is configured to refuse.
+  j["tile_deflate"] =
+      compression_available() && opt.tile_compress_allowed &&
+      (!opt.capture || opt.capture->tile_compress_allowed());
   // The host can encode a low-delay H.264 stream on the GPU as well. A viewer
   // that advertises `h264_stream` in hello gets one when not every viewer can
   // decode AV1; clients that do not ask never see it.
@@ -3113,6 +3187,12 @@ void session_controller::on_text(const std::string& text) {
       session->av1_stream =
           bool_field(j, "av1_stream", false) || hello_av1_native;
       session->seq_clock = bool_field(j, "seq_clock", false);
+      // Issue #177: the viewer can inflate per-tile zlib streams. The field is
+      // optional, so a client that never sends it keeps the old raw path. The
+      // hyphenated spelling is accepted because the issue named it
+      // `tile-deflate`; JSON field names in hello are otherwise snake_case.
+      session->tile_deflate = bool_field(j, "tile_deflate", false) ||
+                              bool_field(j, "tile-deflate", false);
       session->clipboard_stream = clipboard_stream_capable(j);
       session->clipboard_pull = bool_field(j, "clipboard_pull", false);
       // `video_push` only says "the host may drive my frame clock". It does
@@ -3132,6 +3212,7 @@ void session_controller::on_text(const std::string& text) {
         session->h264_stream = false;
         session->vp9_stream = false;
         session->vp8_stream = false;
+        session->tile_deflate = false;
         session->push_enabled = false;
         session->webrtc = false;
       }
@@ -5059,6 +5140,11 @@ void session_controller::on_text(const std::string& text) {
     // must not pay an encoder restart or a full-screen keyframe, and a release
     // keeps the veto for a short settle window. This reuses the existing input
     // channel; no new event stream is introduced.
+    //
+    // The one exception is the drag itself: `request_stream` below renews a
+    // short nudge on every move, which the capture policy honours even while
+    // the button is down. A paused drag renews it again on its next move.
+    constexpr uint64_t kDragStreamMs = 2000;
     const auto note_pointer = [&](const uvcpp_json& event) {
       if (!options_.capture) return;
       const std::string kind = string_field(event, "k");
@@ -5067,6 +5153,23 @@ void session_controller::on_text(const std::string& text) {
         // coordinates) can report where the drag began and ended.
         number_field(event, "x", session->pointer_x);
         number_field(event, "y", session->pointer_y);
+        if (session->pointer_primary_down && !options_.capture->stream_on()) {
+          // Issue #177: a drag changes a large part of the screen on every
+          // move. Keep the capture on the video stream for this drag instead
+          // of sending a fresh full-screen tile block at 10 fps. This is the
+          // existing `request_stream` entry point; the capture policy now lets
+          // an explicit nudge override its drag veto, while a congested
+          // transport still wins.
+          //
+          // Only nudge when the stream is not already on: `request_stream`
+          // also asks for a keyframe, and a drag can deliver over a hundred
+          // move events a second. Re-nudging per move would mark every
+          // encoded frame a keyframe -- far more expensive than the tiles the
+          // drag is trying to avoid. While the stream is live the drag veto
+          // already holds it; if a nudge expires mid-drag the next move
+          // restarts it once.
+          options_.capture->request_stream(kDragStreamMs);
+        }
         if (session->pointer_primary_down &&
             diag().would_log(diag_level::debug)) {
           // Per-event only with debug logging on: a drag can be hundreds of
@@ -5683,6 +5786,37 @@ void session_supervisor::run_push_clock() {
     if (!any) continue;
     clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
 
+    // Tile backpressure (issue #177): a queue that is already holding frames,
+    // or a single send-side deflate that overran its frame budget, halves the
+    // tile cadence (10 -> 5 fps). Only tile frames count: a stream frame has
+    // no tile payload and its encoder has its own budget. The clock leaves the
+    // reduced rate only after kPressureRecoverMs without pressure, so a queue
+    // hovering at the threshold does not make the picture flap.
+    const uint64_t frame_budget_us =
+        options_.capture->target_fps() > 0
+            ? 1000000ull / static_cast<uint64_t>(options_.capture->target_fps())
+            : 0;
+    constexpr std::size_t kTileBacklogBytes = 512 * 1024;
+    bool tile_pressured = false;
+    for (const session_info& peer : registry_->snapshot()) {
+      if (!peer.authenticated || !peer.push_enabled ||
+          peer.transport.expired() || !peer.tile_state) {
+        continue;
+      }
+      if (!peer.tile_state->last_tiles.load()) continue;
+      const std::shared_ptr<session_transport> transport =
+          peer.transport.lock();
+      if (transport &&
+          transport->video_backlog_bytes() > kTileBacklogBytes) {
+        tile_pressured = true;
+      }
+      const uint64_t encode_us = peer.tile_state->encode_us.load();
+      if (frame_budget_us != 0 && encode_us > frame_budget_us) {
+        tile_pressured = true;
+      }
+    }
+    clock.note_backpressure(tile_pressured, now_ms);
+
     auto registry_ref = registry_;
     auto post = options_.post;
     session_options options = options_;
@@ -6065,10 +6199,23 @@ void session_supervisor::run() {
           if (!peer.authenticated) continue;
           std::fprintf(stderr,
                        "host: stats viewer %u paint=%.1f dropped=%d rx=%.0f "
-                       "image=%d seq=%lld\n",
+                       "image=%d seq=%lld tile_in_bytes=%llu "
+                       "tile_out_bytes=%llu tile_frames=%llu\n",
                        peer.id, peer.viewer_paint_fps, peer.viewer_dropped,
                        peer.viewer_rx_rate, peer.has_image ? 1 : 0,
-                       static_cast<long long>(peer.last_capture_seq));
+                       static_cast<long long>(peer.last_capture_seq),
+                       static_cast<unsigned long long>(
+                           peer.tile_state
+                               ? peer.tile_state->in_bytes.load()
+                               : 0),
+                       static_cast<unsigned long long>(
+                           peer.tile_state
+                               ? peer.tile_state->out_bytes.load()
+                               : 0),
+                       static_cast<unsigned long long>(
+                           peer.tile_state
+                               ? peer.tile_state->frames.load()
+                               : 0));
         }
       }
       options_.capture->set_vp9_stream_allowed(stream == stream_choice::vp9);

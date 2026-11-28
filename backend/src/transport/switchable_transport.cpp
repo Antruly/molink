@@ -156,6 +156,11 @@ uint64_t switchable_transport::take_video_drops() {
   return drops;
 }
 
+std::size_t switchable_transport::video_backlog_bytes() const {
+  if (active_) return active_->video_backlog_bytes();
+  return 0;
+}
+
 bool switchable_transport::send_binary(transport_channel channel,
                                        const uint8_t* data,
                                        std::size_t len) {

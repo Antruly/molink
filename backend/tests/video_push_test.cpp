@@ -86,6 +86,31 @@ void test_drops_only_without_paint_loss() {
   expect(clock.fps() == 30, "a silent viewer is ignored");
 }
 
+void test_tile_pressure_halves_and_recovers_with_hysteresis() {
+  molink::video_push_clock clock(10);
+  clock.due(0);
+  expect(clock.fps() == 10, "tiles start at the capture rate");
+  clock.note_backpressure(true, 1000);
+  expect(clock.fps() == 5, "a backlog or over-budget deflate halves 10 to 5");
+  expect(clock.pressure_limited(), "the clock reports tile pressure");
+  // The queue drains, but one quiet tick is not enough: the issue asks for
+  // hysteresis so the rate does not flap around the threshold.
+  clock.note_backpressure(false, 1500);
+  expect(clock.fps() == 5, "pressure is held inside the recovery window");
+  clock.note_backpressure(false, 2999);
+  expect(clock.fps() == 5, "the window is measured from the last pressure");
+  clock.note_backpressure(false, 3000);
+  expect(clock.fps() == 10, "no pressure for 2 s restores the tile rate");
+  expect(!clock.pressure_limited(), "the clock clears its pressure flag");
+  // A target-rate change while pressure is on must not raise the rate.
+  clock.note_backpressure(true, 4000);
+  expect(clock.fps() == 5, "pressure re-enters immediately");
+  clock.set_target_fps(30);
+  expect(clock.fps() == 5, "a new capture ceiling keeps the pressure cap");
+  clock.note_backpressure(false, 6000);
+  expect(clock.fps() == 30, "recovery follows the new ceiling");
+}
+
 }  // namespace
 
 int main() {
@@ -94,6 +119,7 @@ int main() {
   test_viewer_backpressure();
   test_viewer_recovery();
   test_drops_only_without_paint_loss();
+  test_tile_pressure_halves_and_recovers_with_hysteresis();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
