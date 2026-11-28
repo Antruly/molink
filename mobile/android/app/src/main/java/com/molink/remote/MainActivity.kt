@@ -10,8 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -37,9 +35,6 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingChooser: ValueCallback<Array<Uri>>? = null
     private var pendingDownload: DownloadRequest? = null
-    private var autoLoginDone = false
-    private var autoLoginRunning = false
-    private val autoLoginHandler = Handler(Looper.getMainLooper())
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -124,13 +119,12 @@ class MainActivity : AppCompatActivity() {
             view.onDownload = ::onDownload
             view.onPageChanged = ::onPageChanged
         }
-        sessionView.load(destination, clientToken)
+        sessionView.load(destination, clientToken, loginCode)
 
         findViewById<Button>(R.id.button_keyboard).setOnClickListener {
             sessionView.toggleKeyboard()
         }
         findViewById<Button>(R.id.button_reload).setOnClickListener {
-            autoLoginDone = false
             sessionView.reload()
         }
         findViewById<Button>(R.id.button_host).setOnClickListener {
@@ -160,7 +154,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        autoLoginHandler.removeCallbacksAndMessages(null)
         if (::sessionView.isInitialized) sessionView.destroy()
         super.onDestroy()
     }
@@ -173,37 +166,6 @@ class MainActivity : AppCompatActivity() {
                 PageState.ERROR -> R.string.status_error
             },
         )
-        if (state == PageState.READY) tryAutoLogin()
-    }
-
-    /**
-     * The host's remote login screen is the AuthGate with `#auth-code`. When
-     * the setup screen collected a code, fill and submit that form instead of
-     * making the user type it twice. Stops after a bounded number of retries:
-     * a wrong code must not turn into a login-lockout loop.
-     */
-    private fun tryAutoLogin() {
-        if (loginCode.isEmpty() || autoLoginDone || autoLoginRunning) return
-        autoLoginRunning = true
-        var attempts = 0
-        val task = object : Runnable {
-            override fun run() {
-                if (autoLoginDone || attempts >= 20 || isFinishing || isDestroyed) {
-                    autoLoginRunning = false
-                    return
-                }
-                attempts += 1
-                sessionView.fillLogin(loginCode) { accepted ->
-                    if (accepted) {
-                        autoLoginDone = true
-                        autoLoginRunning = false
-                    } else {
-                        autoLoginHandler.postDelayed(this, 700)
-                    }
-                }
-            }
-        }
-        autoLoginHandler.postDelayed(task, 400)
     }
 
     private fun showFileChooser(

@@ -85,15 +85,20 @@ sources for the file manager). The launcher entry is **moLink Remote**.
 
 ## Using it
 
-1. On the host, enable remote web access in **Security** (`allow_remote_access`,
-   and `allow_web_client` if you want the UI served to non-loopback peers).
-   Note the address (`IP:port`, usually `:28418`) and the current verification
-   code.
+1. On the host, enable **remote access** (`allow_remote_access`) **and** the
+   **web client** (`allow_web_client`) in **Security**. The phone loads the
+   host's own Web UI, so a non-loopback page must be allowed. Note the address
+   (`IP:port`, usually `:28418`) and the current verification code. Without
+   these two switches the WebView receives HTTP 403 and the app says so.
 2. In the app enter `192.168.1.10:28418` (the port defaults to 28418) and the
    code, then tap **Connect**.
-3. The shell opens `http://<host>:<port>/`. If it has a code, it fills the
-   host's login field (`#auth-code`) once and submits that form; a wrong code
-   is left on screen so it can be corrected normally.
+3. The shell opens the host UI's **popout session entry point**:
+   `http://<host>:<port>/?popout=1&host=...&port=...&token=<code>`.
+   That is the same URL the desktop shell uses for a session window: it skips
+   the host home screen and the login form and creates one desktop session
+   immediately, so the picture appears without typing the address and code a
+   second time. (The plain root `/` is only the host's home screen; it first
+   asks for the code and then still needs a connect form submission.)
 4. The top bar has **Keyboard** (focus the remote IME input and show the system
    keyboard), **Reload**, and **Host** (back to the address screen).
 
@@ -101,30 +106,37 @@ The Web UI is not modified. Everything it already supports (session control,
 file drawer, clipboard panel, virtual keyboard button, quality panel, ...)
 stays available and uses normal touch input.
 
+The app does not need (and cannot obtain) the host's per-launch `client`
+token. `/api/device` serves it to loopback peers only, so a phone is never
+allowed to read it; non-loopback UI access is governed by the host's
+`allow_web_client` + `allow_remote_access` switches instead.
+
 ### Optional `?client=` token
 
-The host's Web UI only needs `client` when `allow_web_client` is off and the
-page is loaded over loopback. A phone normally connects remotely and does not
-need it. If you do have the host's per-launch client token, pass it when
-starting the setup activity:
+The client token only gates the host's UI for a **loopback** page. If you are
+testing with the host and the phone on the same machine (adb port forwarding,
+an emulator), pass it when starting the setup activity:
 
 ```bash
 adb shell am start -n com.molink.remote/.HostSetupActivity \
   --es client_token <token> --es host 192.168.1.10 --ei port 28418 --es code 123456
 ```
 
-When no token is supplied the shell opens the plain root path.
+The token is added as `&client=` to the popout URL. Without it the popout URL
+carries no `client` parameter.
 
 ## Gestures
 
 All gestures apply **only on the remote picture**. Touches on toolbars,
-dialogs, the login form and the file drawer go to the WebView normally.
+dialogs, the file drawer and the page's own mobile dock go to the WebView
+normally.
 
 | Gesture | Remote action |
 | --- | --- |
 | One-finger tap | left click |
 | One-finger drag | `mousemove` (no button held) |
-| Long press (500 ms) | right click |
+| Long press, then drag | left button held for a drag |
+| Two-finger tap | right click |
 | Two-finger swipe | wheel (20 px of finger travel = one notch) |
 | Two-finger pinch | Ctrl held + wheel (host zoom, no local WebView zoom) |
 
@@ -133,21 +145,26 @@ where the fingers are.
 
 ### How it is implemented
 
-The shell injects one JavaScript bridge into the page (from both
-`onPageStarted` and `onPageFinished`; it is idempotent). The bridge:
+The gesture decisions live in `TouchGestures.kt` — plain Kotlin with no
+Android types, covered by JVM unit tests (`TouchGesturesTest`). The WebView
+side is a thin JavaScript bridge injected on both `onPageStarted` and
+`onPageFinished` (it is idempotent). The bridge:
 
 1. Installs **capture-phase** `pointerdown/move/up/cancel` listeners on
    `window`.
 2. Recognises the remote picture by its stable Tailwind markers
    `touch-none select-none outline-none`; a touch that starts anywhere else is
-   not consumed, so the normal UI keeps working.
+   not consumed, so the normal UI keeps working. Overlays that live inside the
+   picture (`data-local-input`, buttons, the draggable call/quick handles) are
+   treated as local too.
 3. Consumes the raw touch pointer events (`preventDefault`,
    `stopImmediatePropagation`) so React never sees the touch as a held left
    button.
-4. Dispatches **synthetic** `PointerEvent`s (`pointerType: 'touch'`,
-   `pointerId: 1`) straight at the picture element for hover moves, left/right
-   clicks and button transitions. React's delegated handlers turn those into
-   the existing `{k:"move"}` / `{k:"button"}` input messages.
+4. Forwards pointer id/position/time to `MoLinkTouch` (`@JavascriptInterface`)
+   and applies the returned action list by dispatching **synthetic**
+   `PointerEvent`s (`pointerType: 'touch'`, `pointerId: 1`) straight at the
+   picture element. React's delegated handlers turn those into the existing
+   `{k:"move"}` / `{k:"button"}` input messages.
 5. Dispatches synthetic `WheelEvent`s (`deltaMode: 0`, 100 px per notch) on the
    picture; the Web UI's existing wheel listener sends `{k:"wheel"}`.
 6. For pinch, dispatches synthetic `KeyboardEvent`s for `ControlLeft` around
@@ -156,12 +173,12 @@ The shell injects one JavaScript bridge into the page (from both
 
 Why not `WebView.dispatchTouchEvent`? Forwarding raw touches produces real
 touch/pointer events, and the page interprets a touch as button-down drag and
-two fingers as its own pinch/scroll paths. That is not the requested touchpad
-mapping. Dispatching our own pointer events gives exact control and keeps
-non-picture UI untouched. The only compatibility shim needed is a no-op wrapper
-around `Element.setPointerCapture`/`releasePointerCapture`: a synthesised
-pointer has no active pointer id, and Chromium would otherwise throw before the
-page's button-down code runs.
+two fingers as its own pinch/scroll paths. That is not the touchpad mapping.
+Dispatching our own pointer events gives exact control and keeps non-picture UI
+untouched. The only compatibility shim needed is a no-op wrapper around
+`Element.setPointerCapture`/`releasePointerCapture`: a synthesised pointer has
+no active pointer id, and Chromium would otherwise throw before the page's
+button-down code runs.
 
 Three-finger gestures and physical mice/keyboards are **not** implemented in
 M1.
@@ -196,12 +213,17 @@ M1.
 Verified on the build machine (no emulator or physical device was available):
 
 - `./gradlew :app:assembleDebug` succeeds and produces an installable APK.
-- `aapt2 dump badging` reports the expected package, SDK levels and version.
+- `./gradlew :app:testDebugUnitTest` passes the JVM tests for URL building and
+  the gesture recogniser.
+- `aapt2 dump badging` reports package `com.molink.remote`, versionName
+  `0.12.33`, minSdk 24 / targetSdk 34.
 
 Not verified on hardware:
 
-- Touch gesture behaviour, IME show/hide, the file chooser, and downloads.
-  These are implemented but have not been exercised on a phone.
+- **Connecting to a real host and seeing a picture.** The popout URL, the
+  session handshake, the touch gestures, IME show/hide, the file chooser, and
+  downloads are implemented and unit/compile verified, but no phone or
+  emulator was available to exercise them end to end.
 
 Not implemented in M1:
 
@@ -213,6 +235,4 @@ Not implemented in M1:
 - Pop-out windows (`window.open`): the mobile Web UI uses tabs.
 - Self-signed HTTPS: the shell talks plain HTTP; a host with a self-signed
   certificate would show a WebView certificate error.
-- The host must allow remote web access; with both switches off the WebView
-  shows the core's `web_client_disabled` error instead of the UI.
 - Physical mouse/keyboard (OTG) mapping and an orientation lock.

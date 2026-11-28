@@ -50,4 +50,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.0")
+
+    // HostTarget and TouchGestures are plain Kotlin, so the URL builder and
+    // the gesture mapping run as JVM tests (no device needed).
+    testImplementation("junit:junit:4.13.2")
 }

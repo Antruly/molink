@@ -1,7 +1,5 @@
 package com.molink.remote
 
-import android.net.Uri
-
 /** A validated `host:port` target for one remote moLink core. */
 data class HostTarget(val host: String, val port: Int) {
 
@@ -10,13 +8,39 @@ data class HostTarget(val host: String, val port: Int) {
         get() = if (host.contains(':')) "[$host]:$port" else "$host:$port"
 
     /**
-     * Base URL for the Web UI. The per-launch `client` token is only needed
-     * when the host gates its loopback UI; without one we open the plain root.
+     * URL of the host's own Web UI, opened directly on the session.
+     *
+     * The plain root (`/`) is the home screen: it first asks for the host's
+     * verification code, then makes the user type the same address and code
+     * again before a session exists. The popout entry point is what the
+     * desktop shell uses for a session window (frontend `App.tsx` and
+     * `windows.ts`): it takes `host`/`port`/`token`, skips the local UI and
+     * creates the session immediately.
+     *
+     * `token` is the host's verification code. It travels in the query, just
+     * like the desktop popout, and is consumed by the host's session handshake;
+     * it is never stored by the app.
+     *
+     * The per-launch `client` token is only needed when the host gates its
+     * loopback UI (`allow_web_client` off). A phone is not a loopback peer, so
+     * it cannot obtain that token from `/api/device` (loopback-only) and does
+     * not need it; the argument exists for the same-machine/adb case.
      */
-    fun url(clientToken: String?): String {
-        val base = "http://$authority/"
-        val token = clientToken?.trim().orEmpty()
-        return if (token.isEmpty()) base else "$base?client=${Uri.encode(token)}"
+    fun sessionUrl(clientToken: String?, code: String): String {
+        val params = mutableListOf(
+            "popout=1",
+            "host=${encode(host)}",
+            "port=$port",
+            "token=${encode(code.trim())}",
+            "intent=desktop",
+            // The page's mobile controls (touch text input and its own dock)
+            // are what the shell's keyboard button and gestures assume.
+            "touch=1",
+        )
+        clientToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            params.add("client=${encode(it)}")
+        }
+        return "http://$authority/?${params.joinToString("&")}"
     }
 
     companion object {
@@ -89,5 +113,33 @@ data class HostTarget(val host: String, val port: Int) {
             val port = portText.toIntOrNull() ?: return true
             return port !in 1..65535
         }
+
+        /**
+         * Percent-encodes one query-component value. Only RFC 3986 unreserved
+         * characters survive; everything else is UTF-8 hex. Keeping this in
+         * plain Kotlin (instead of `android.net.Uri`) is what lets the URL
+         * builder run under the JVM unit tests.
+         */
+        fun encode(value: String): String {
+            if (value.isEmpty()) return value
+            val out = StringBuilder(value.length)
+            for (byte in value.toByteArray(Charsets.UTF_8)) {
+                val c = byte.toInt() and 0xff
+                val unreserved = (c in 'A'.code..'Z'.code) ||
+                    (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code
+                if (unreserved) {
+                    out.append(c.toChar())
+                } else {
+                    out.append('%')
+                    out.append(HEX[c shr 4])
+                    out.append(HEX[c and 0x0f])
+                }
+            }
+            return out.toString()
+        }
+
+        private const val HEX = "0123456789ABCDEF"
     }
 }
