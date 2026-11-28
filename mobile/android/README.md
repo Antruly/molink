@@ -216,7 +216,7 @@ Verified on the build machine (no emulator or physical device was available):
 - `./gradlew :app:testDebugUnitTest` passes the JVM tests for URL building and
   the gesture recogniser.
 - `aapt2 dump badging` reports package `com.molink.remote`, versionName
-  `0.12.33`, minSdk 24 / targetSdk 34.
+  `0.12.34`, minSdk 24 / targetSdk 34.
 
 Not verified on hardware:
 
