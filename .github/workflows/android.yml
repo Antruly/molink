@@ -45,6 +45,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
 
+      - name: Run JVM unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
 

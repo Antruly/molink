@@ -42,13 +42,15 @@ data class DownloadRequest(
  * The WebView half of the shell: page configuration, the touch-to-mouse
  * bridge and the native file/download endpoints.
  *
- * Touch gestures are synthesised in JavaScript rather than fed to the WebView
- * as MotionEvents. The page's desktop surface listens for pointer events and
- * treats a touch as a held left button, so forwarding raw touches would drag
- * with a button down instead of moving the pointer. Injecting pointer events
- * lets the shell keep touchpad semantics (single finger = move, long press =
- * right click, two fingers = wheel, pinch = Ctrl+wheel) while every touch
- * outside the picture still goes to the normal Web UI untouched.
+ * Raw touches over the picture are intercepted in JavaScript, forwarded to
+ * [TouchGestures] (pure Kotlin, unit-tested), and turned back into synthetic
+ * pointer events on the picture. The page's desktop surface listens for
+ * pointer events and treats a touch as a held left button, so forwarding raw
+ * touches would drag with a button down instead of moving the pointer.
+ * Injecting pointer events lets the shell keep touchpad semantics (single
+ * finger = move, long press = held left button, two-finger tap = right click,
+ * two fingers = wheel/pinch) while every touch outside the picture still goes
+ * to the normal Web UI untouched.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class SessionView @JvmOverloads constructor(
@@ -76,6 +78,7 @@ class SessionView @JvmOverloads constructor(
 
     private val downloadSinks = ConcurrentHashMap<String, Downloads.Sink>()
     private val nextDownloadId = AtomicLong(1)
+    private val touchBridge = TouchBridge()
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -83,6 +86,7 @@ class SessionView @JvmOverloads constructor(
         addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         configure(webView)
         webView.addJavascriptInterface(DownloadBridge(), "MoLinkDownload")
+        webView.addJavascriptInterface(touchBridge, "MoLinkTouch")
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -135,10 +139,10 @@ class SessionView @JvmOverloads constructor(
         }
     }
 
-    fun load(target: HostTarget, clientToken: String?) {
+    fun load(target: HostTarget, clientToken: String?, code: String) {
         allowedHost = target.host
         allowedPort = target.port
-        webView.loadUrl(target.url(clientToken))
+        webView.loadUrl(target.sessionUrl(clientToken, code))
     }
 
     fun reload() {
@@ -173,15 +177,6 @@ class SessionView @JvmOverloads constructor(
             JSONObject.quote(fallbackName) + "," +
             JSONObject.quote(mime) + ")"
         webView.evaluateJavascript(script, null)
-    }
-
-    /** Fills the host's `#auth-code` field and submits its form once. */
-    fun fillLogin(code: String, onResult: (Boolean) -> Unit) {
-        val script = "(function(){try{return !!(window.__molinkFillLogin && " +
-            "window.__molinkFillLogin(" + JSONObject.quote(code) + "));}catch(e){return false;}})()"
-        webView.evaluateJavascript(script) { value ->
-            onResult(value == "true")
-        }
     }
 
     fun destroy() {
@@ -223,6 +218,9 @@ class SessionView @JvmOverloads constructor(
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             updateTrusted(url)
+            // The previous document is going away; a held button from it must
+            // not leak into the new one.
+            touchBridge.reset()
             onPageChanged?.invoke(PageState.LOADING)
             // Inject early so the capture listeners exist before the SPA
             // starts; onPageFinished injects again as a fallback.
@@ -284,12 +282,16 @@ class SessionView @JvmOverloads constructor(
             if (request?.isForMainFrame != true) return
             onPageChanged?.invoke(PageState.ERROR)
             val status = errorResponse?.statusCode ?: 0
+            // With remote web access off the core answers 403
+            // (web_client_disabled) instead of the UI. The bare status is
+            // useless to a phone user, so name the setting to change.
+            val message = if (status == 401 || status == 403) {
+                context.getString(R.string.web_http_forbidden)
+            } else {
+                context.getString(R.string.web_http_error, status)
+            }
             mainHandler.post {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.web_http_error, status),
-                    Toast.LENGTH_LONG,
-                ).show()
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -309,6 +311,80 @@ class SessionView @JvmOverloads constructor(
                 return true
             }
             return handler(params, callback)
+        }
+    }
+
+    /**
+     * Receives the page's raw pointer stream and answers with the synthetic
+     * events to dispatch. Calls arrive on WebView's JavaScript bridge thread;
+     * the recogniser is synchronized because page teardown can reset it from
+     * the UI thread.
+     */
+    private inner class TouchBridge {
+        private val gestures = TouchGestures()
+        private val lock = Any()
+
+        @JavascriptInterface
+        fun down(id: Int, x: Double, y: Double, now: Double): String =
+            synchronized(lock) {
+                format(gestures.down(id, x.toFloat(), y.toFloat(), now.toLong()))
+            }
+
+        @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
+        fun move(id: Int, x: Double, y: Double, now: Double): String =
+            synchronized(lock) {
+                format(gestures.move(id, x.toFloat(), y.toFloat()))
+            }
+
+        @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
+        fun up(id: Int, x: Double, y: Double, now: Double): String =
+            synchronized(lock) {
+                format(gestures.up(id, x.toFloat(), y.toFloat(), now.toLong()))
+            }
+
+        @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
+        fun cancel(id: Int, x: Double, y: Double, now: Double): String =
+            synchronized(lock) { format(gestures.cancel()) }
+
+        @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
+        fun longPress(id: Int, x: Double, y: Double, now: Double): String =
+            synchronized(lock) {
+                format(gestures.longPress(now.toLong()))
+            }
+
+        fun reset() {
+            synchronized(lock) { gestures.reset() }
+        }
+
+        private fun format(actions: List<TouchAction>): String {
+            if (actions.isEmpty()) return ""
+            val out = StringBuilder()
+            for (action in actions) {
+                if (out.isNotEmpty()) out.append(';')
+                when (action) {
+                    is TouchAction.Move ->
+                        out.append("m|").append(action.x).append('|').append(action.y)
+                    is TouchAction.Click ->
+                        out.append("c|").append(action.x).append('|').append(action.y)
+                            .append('|').append(action.button)
+                    is TouchAction.ButtonDown ->
+                        out.append("d|").append(action.x).append('|').append(action.y)
+                            .append('|').append(action.button)
+                    is TouchAction.ButtonUp ->
+                        out.append("u|").append(action.x).append('|').append(action.y)
+                            .append('|').append(action.button)
+                    is TouchAction.Wheel ->
+                        out.append("w|").append(action.x).append('|').append(action.y)
+                            .append('|').append(action.dx).append('|').append(action.dy)
+                    is TouchAction.Control ->
+                        out.append("k|").append(if (action.down) 1 else 0)
+                }
+            }
+            return out.toString()
         }
     }
 
@@ -371,10 +447,17 @@ class SessionView @JvmOverloads constructor(
          * Everything is one IIFE with an idempotence guard because it is
          * evaluated from both onPageStarted and onPageFinished, and a reload
          * starts a fresh page context.
+         *
+         * The gestures themselves live in [TouchGestures]; this script only
+         * recognises touches that start on the remote picture, forwards them
+         * to `MoLinkTouch`, and synthesises the events the answer asks for.
          */
         private const val BRIDGE_JS = """
 (function () {
   if (window.__molinkTouchpad) return;
+  // Very old WebViews (before Pointer Events) keep the page's own touch
+  // handling instead of swallowing touches the bridge cannot replay.
+  if (typeof PointerEvent === 'undefined') return;
   var S = { installed: true };
   window.__molinkTouchpad = S;
 
@@ -395,6 +478,17 @@ class SessionView @JvmOverloads constructor(
   function isSurface(el) {
     var node = el;
     while (node && node !== document.documentElement) {
+      // Overlays laid over the picture (the mobile dock, call banner, drag
+      // handles, any local form control) own their touches. Check this before
+      // the surface match so a touch on a button is never turned into a
+      // remote click.
+      var tag = node.tagName;
+      if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' ||
+          tag === 'SELECT' || node.isContentEditable ||
+          (node.hasAttribute && node.hasAttribute('data-local-input')) ||
+          (node.classList && node.classList.contains('cursor-move'))) {
+        return null;
+      }
       if (node.classList &&
           node.classList.contains('touch-none') &&
           node.classList.contains('select-none') &&
@@ -458,23 +552,6 @@ class SessionView @JvmOverloads constructor(
     sendPointer('pointerup', x, y, 0, button);
   }
 
-  var pointers = new Map();
-  var surface = null;
-  var startX = 0;
-  var startY = 0;
-  var startedAt = 0;
-  var moved = false;
-  var suppressTap = false;
-  var longPress = null;
-  var mode = 'single';
-  var scrollX = 0;
-  var scrollY = 0;
-  var lastX = 0;
-  var lastY = 0;
-  var pinchStart = 0;
-  var pinchNotches = 0;
-  var ctrlHeld = false;
-
   function controlKey(type) {
     var event = new KeyboardEvent(type, {
       key: 'Control',
@@ -489,6 +566,8 @@ class SessionView @JvmOverloads constructor(
     return event;
   }
 
+  var ctrlHeld = false;
+
   function ctrlDown() {
     if (ctrlHeld) return;
     ctrlHeld = true;
@@ -501,209 +580,127 @@ class SessionView @JvmOverloads constructor(
     window.dispatchEvent(controlKey('keyup'));
   }
 
+  var surface = null;
+  var active = new Set();
+  var longPressTimer = null;
+
   function clearLongPress() {
-    if (longPress !== null) {
-      clearTimeout(longPress);
-      longPress = null;
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
     }
   }
 
-  function centroid() {
-    var x = 0;
-    var y = 0;
-    var n = 0;
-    pointers.forEach(function (p) {
-      x += p.x;
-      y += p.y;
-      n += 1;
-    });
-    return { x: n ? x / n : 0, y: n ? y / n : 0 };
+  function call(name, id, x, y, now) {
+    if (!window.MoLinkTouch) return '';
+    try {
+      return window.MoLinkTouch[name](id, x, y, now) || '';
+    } catch (e) {
+      return '';
+    }
   }
 
-  function span() {
-    var first = null;
-    var second = null;
-    pointers.forEach(function (p) {
-      if (first === null) first = p;
-      else if (second === null) second = p;
-    });
-    if (first === null || second === null) return 0;
-    var dx = first.x - second.x;
-    var dy = first.y - second.y;
-    return Math.sqrt(dx * dx + dy * dy);
-  }
-
-  function longPressNow() {
-    longPress = null;
-    if (pointers.size !== 1 || moved) return;
-    suppressTap = true;
-    var point = pointers.values().next().value;
-    click(point.x, point.y, 2);
-    if (navigator.vibrate) navigator.vibrate(12);
+  // "m|x|y;c|x|y|button;d|x|y|button;u|x|y|button;w|x|y|dx|dy;k|0|1"
+  function applyActions(text) {
+    if (!text || !surface) return;
+    var list = text.split(';');
+    for (var i = 0; i < list.length; i++) {
+      if (!list[i]) continue;
+      var f = list[i].split('|');
+      switch (f[0]) {
+        case 'm':
+          sendPointer('pointermove', +f[1], +f[2], 0, 0);
+          break;
+        case 'c':
+          click(+f[1], +f[2], +f[3]);
+          break;
+        case 'd':
+          var b = +f[3];
+          sendPointer('pointerdown', +f[1], +f[2], b === 2 ? 2 : 1, b);
+          break;
+        case 'u':
+          sendPointer('pointerup', +f[1], +f[2], 0, +f[3]);
+          break;
+        case 'w':
+          // The recogniser reports notches; the page turns a 100 px
+          // pixel-mode delta into one notch.
+          wheel(+f[1], +f[2], (+f[3]) * 100, (+f[4]) * 100);
+          break;
+        case 'k':
+          if (+f[1]) ctrlDown(); else ctrlUp();
+          break;
+      }
+    }
   }
 
   function down(event) {
     if (event.__molinkSynthetic || event.pointerType !== 'touch') return;
+    // Without the Kotlin bridge the shell cannot replay the gesture; letting
+    // the page see the raw touch beats swallowing it.
+    if (!window.MoLinkTouch) return;
     var found = isSurface(event.target);
     if (!found) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
 
-    if (pointers.size === 0) {
-      surface = found;
-      startX = event.clientX;
-      startY = event.clientY;
-      startedAt = Date.now();
-      moved = false;
-      suppressTap = false;
-      mode = 'single';
-      scrollX = 0;
-      scrollY = 0;
-      lastX = event.clientX;
-      lastY = event.clientY;
-      pinchStart = 0;
-      pinchNotches = 0;
-      clearLongPress();
-      longPress = setTimeout(longPressNow, 500);
-    } else {
-      clearLongPress();
-      suppressTap = true;
-      if (mode === 'single') {
-        mode = 'scroll';
-        var center = centroid();
-        lastX = center.x;
-        lastY = center.y;
-        pinchStart = 0;
-        pinchNotches = 0;
-      }
-    }
+    if (active.size === 0) surface = found;
+    active.add(event.pointerId);
+    applyActions(call('down', event.pointerId | 0,
+                       event.clientX, event.clientY, Date.now()));
 
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.size === 2) {
-      pinchStart = span();
-      var twoFingerCenter = centroid();
-      lastX = twoFingerCenter.x;
-      lastY = twoFingerCenter.y;
+    clearLongPress();
+    if (active.size === 1) {
+      // A second finger cancels the pending long press; the recogniser also
+      // refuses to fire one when the finger moved meanwhile.
+      longPressTimer = setTimeout(function () {
+        longPressTimer = null;
+        var actions = call('longPress', 0, 0, 0, Date.now());
+        applyActions(actions);
+        if (actions && navigator.vibrate) navigator.vibrate(12);
+      }, 500);
     }
   }
 
   function move(event) {
     if (event.__molinkSynthetic || event.pointerType !== 'touch') return;
-    var point = pointers.get(event.pointerId);
-    if (!point || !surface) return;
+    if (!active.has(event.pointerId)) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-    point.x = event.clientX;
-    point.y = event.clientY;
-
-    if (pointers.size === 1) {
-      if (!moved) {
-        var dx = event.clientX - startX;
-        var dy = event.clientY - startY;
-        if (dx * dx + dy * dy > 64) {
-          moved = true;
-          clearLongPress();
-        }
-      }
-      // A one-finger drag is pointer movement, not a held mouse button.
-      if (moved) sendPointer('pointermove', event.clientX, event.clientY, 0, 0);
-      return;
-    }
-
-    clearLongPress();
-    suppressTap = true;
-    var center = centroid();
-
-    if (mode !== 'pinch') {
-      if (pinchStart <= 0) pinchStart = span();
-      if (pinchStart > 0 && Math.abs(span() / pinchStart - 1) > 0.12) {
-        mode = 'pinch';
-        ctrlDown();
-        // The host zooms at the cursor; put it under the pinch centre.
-        sendPointer('pointermove', center.x, center.y, 0, 0);
-        pinchNotches = 0;
-      }
-    }
-
-    if (mode === 'pinch') {
-      var ratio = pinchStart > 0 ? span() / pinchStart : 1;
-      var notches = Math.trunc((ratio - 1) * 10);
-      if (notches !== pinchNotches) {
-        var delta = notches - pinchNotches;
-        pinchNotches = notches;
-        wheel(center.x, center.y, 0, -delta * 100);
-      }
-      return;
-    }
-
-    scrollX += center.x - lastX;
-    scrollY += center.y - lastY;
-    lastX = center.x;
-    lastY = center.y;
-    var step = 20;
-    var nx = Math.trunc(scrollX / step);
-    var ny = Math.trunc(scrollY / step);
-    if (nx !== 0 || ny !== 0) {
-      scrollX -= nx * step;
-      scrollY -= ny * step;
-      // Fingers moving down scroll the remote view up (touchpad direction).
-      // Send a real 0 rather than -0 for the axis that did not move.
-      wheel(
-        center.x,
-        center.y,
-        nx === 0 ? 0 : -nx * 100,
-        ny === 0 ? 0 : -ny * 100
-      );
-    }
+    applyActions(call('move', event.pointerId | 0,
+                       event.clientX, event.clientY, Date.now()));
   }
 
-  function finish(event, cancelled) {
+  function up(event) {
     if (event.__molinkSynthetic || event.pointerType !== 'touch') return;
-    var point = pointers.get(event.pointerId);
-    if (!point || !surface) {
-      pointers.delete(event.pointerId);
-      return;
-    }
+    if (!active.has(event.pointerId)) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-    pointers.delete(event.pointerId);
-    clearLongPress();
-
-    if (mode === 'pinch') ctrlUp();
-
-    if (pointers.size === 0) {
-      var quick = Date.now() - startedAt < 500;
-      if (!cancelled && mode !== 'pinch' && !suppressTap && !moved && quick) {
-        click(event.clientX, event.clientY, 0);
-      }
+    active.delete(event.pointerId);
+    applyActions(call('up', event.pointerId | 0,
+                       event.clientX, event.clientY, Date.now()));
+    if (active.size === 0) {
+      clearLongPress();
       surface = null;
-      moved = false;
-      suppressTap = false;
-      mode = 'single';
-      scrollX = 0;
-      scrollY = 0;
-      lastX = 0;
-      lastY = 0;
-      pinchStart = 0;
-      pinchNotches = 0;
-    } else {
-      // One finger of a two-finger gesture lifted: never make that a tap.
-      suppressTap = true;
-      moved = true;
-      mode = 'single';
-      pinchStart = 0;
-      pinchNotches = 0;
-      var center = centroid();
-      lastX = center.x;
-      lastY = center.y;
     }
   }
 
-  function up(event) { finish(event, false); }
-  function cancel(event) { finish(event, true); }
+  function cancel(event) {
+    if (event.__molinkSynthetic || event.pointerType !== 'touch') return;
+    if (!active.has(event.pointerId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    active.delete(event.pointerId);
+    applyActions(call('cancel', event.pointerId | 0,
+                       event.clientX, event.clientY, Date.now()));
+    if (active.size === 0) {
+      clearLongPress();
+      surface = null;
+    }
+  }
 
   // Capture phase: the shell owns touches over the remote picture before the
   // page's React handlers see them. Everything outside the picture is left
@@ -788,33 +785,10 @@ class SessionView @JvmOverloads constructor(
   };
 
   window.__molinkFocusKeyboard = function () {
-    var input = document.querySelector('input[data-remote-ime="true"]');
+    var input = document.querySelector('input[data-remote-ime="true"]') ||
+                document.querySelector('textarea[data-remote-ime="true"]');
     if (!input) return false;
     input.focus();
-    return true;
-  };
-
-  window.__molinkFillLogin = function (code) {
-    var input = document.getElementById('auth-code');
-    if (!input) return false;
-    var descriptor = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value'
-    );
-    if (descriptor && descriptor.set) descriptor.set.call(input, code);
-    else input.value = code;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    var form = input.form;
-    if (form) {
-      if (form.requestSubmit) {
-        form.requestSubmit();
-      } else {
-        form.dispatchEvent(
-          new Event('submit', { bubbles: true, cancelable: true })
-        );
-      }
-    }
     return true;
   };
 })();

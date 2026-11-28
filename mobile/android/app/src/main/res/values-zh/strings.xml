@@ -9,7 +9,7 @@
     <string name="setup_code">验证码</string>
     <string name="setup_code_hint">主机上显示的验证码</string>
     <string name="setup_connect">连接</string>
-    <string name="setup_note">格式：host:port，端口默认 28418。只会记住地址。</string>
+    <string name="setup_note">格式：host:port，端口默认 28418。只会记住地址。请先在被控端「安全」设置中开启远程访问和网页客户端。</string>
     <string name="setup_error_address">请输入有效的主机地址。</string>
     <string name="setup_error_port">端口必须在 1 到 65535 之间。</string>
 
@@ -31,4 +31,5 @@
 
     <string name="web_error">页面加载失败：%1$s</string>
     <string name="web_http_error">主机返回 HTTP %1$d</string>
+    <string name="web_http_forbidden">主机拒绝了网页端。请在被控端「安全」设置中开启远程访问和网页客户端。</string>
 </resources>
