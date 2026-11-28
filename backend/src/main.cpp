@@ -36,6 +36,7 @@
 #include "clipboard_lazy.h"
 #include "config.h"
 #include "crash_dump.h"
+#include "shutdown_flag.h"
 #include "surface/frame_surface.h"
 #include "diag_log.h"
 #include "display/session_type.h"
@@ -1383,6 +1384,10 @@ int main(int argc, char** argv) {
   while (g_stop == 0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
+
+  // 退出流程一开始就置位：后面销毁 uvcpp 对象时，排队的 QUIC 包还会被投递进
+  // 回调，那些回调不能再去碰浏览器的 ws_connection（对方的 tcp 客户端已经没了）。
+  begin_shutdown();
 
   // Record the exit before the shutdown sequence runs: a crash or a timeout
   // while releasing capture/transport must still leave the reason behind.
