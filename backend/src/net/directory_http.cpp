@@ -1,0 +1,489 @@
+#include "net/directory_http.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <web/uvcpp_http_client.h>
+#include <web/uvcpp_http_request.h>
+#include <web/uvcpp_http_response.h>
+
+#if UVCPP_OPENSSL_ENABLE
+#include <ssl/uvcpp_ssl_context.h>
+#endif
+
+// getaddrinfo / getnameinfo / freeaddrinfo. Kept local so the macOS and
+// Windows builds get the declarations from the same place libuvcpp does.
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netdb.h>
+#include <sys/socket.h>
+#endif
+
+namespace molink {
+namespace {
+
+using steady_clock = std::chrono::steady_clock;
+
+struct parsed_url {
+  std::string host;
+  int port = 80;
+  std::string base;
+  bool tls = false;
+};
+
+bool parse_url(const std::string& raw, parsed_url& out, std::string& err) {
+  std::string rest;
+  if (raw.rfind("http://", 0) == 0) {
+    out.port = 80;
+    rest = raw.substr(7);
+  } else if (raw.rfind("https://", 0) == 0) {
+    out.port = 443;
+    out.tls = true;
+    rest = raw.substr(8);
+  } else {
+    err = "server URL must start with http:// or https://";
+    return false;
+  }
+  while (!rest.empty() && rest.back() == '/') rest.pop_back();
+  if (rest.empty()) {
+    err = "server URL has no host";
+    return false;
+  }
+  const std::size_t slash = rest.find('/');
+  const std::string authority =
+      slash == std::string::npos ? rest : rest.substr(0, slash);
+  out.base = slash == std::string::npos ? std::string() : rest.substr(slash);
+  std::string port_text;
+  if (!authority.empty() && authority.front() == '[') {
+    const std::size_t close = authority.find(']');
+    if (close == std::string::npos) {
+      err = "server URL has an invalid IPv6 host";
+      return false;
+    }
+    out.host = authority.substr(1, close - 1);
+    if (close + 1 < authority.size() && authority[close + 1] == ':') {
+      port_text = authority.substr(close + 2);
+    }
+  } else {
+    const std::size_t colon = authority.rfind(':');
+    if (colon != std::string::npos && authority.find(':') == colon) {
+      out.host = authority.substr(0, colon);
+      port_text = authority.substr(colon + 1);
+    } else {
+      out.host = authority;
+    }
+  }
+  if (out.host.empty()) {
+    err = "server URL has no host";
+    return false;
+  }
+  if (!port_text.empty()) {
+    try {
+      out.port = std::stoi(port_text);
+    } catch (...) {
+      err = "server URL has an invalid port";
+      return false;
+    }
+    if (out.port <= 0 || out.port > 65535) {
+      err = "server URL has an invalid port";
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Per-thread HTTP client cache. Every `uvcpp_http_client` owns its own uv
+/// loop, and the heartbeat used to build and tear one down (loop included) for
+/// every request. The client and its TLS context are kept until the thread
+/// exits and rebuilt only when the endpoint changes or a request failed.
+///
+/// The context is declared before the client because the client keeps a raw
+/// pointer to it: members are destroyed in reverse order, so the client goes
+/// first (issue #56).
+struct cached_http_client {
+#if UVCPP_OPENSSL_ENABLE
+  uvcpp::uvcpp_ssl_context tls_context{uvcpp::tls_mode::CLIENT};
+#endif
+  uvcpp::uvcpp_http_client client;
+  std::string host;
+  int port = 0;
+  bool tls = false;
+#if UVCPP_OPENSSL_ENABLE
+  std::string ca_path;
+#endif
+  bool configured = false;
+};
+
+// ---------------------------------------------------------------------------
+// Bounded name resolution
+// ---------------------------------------------------------------------------
+
+/// Result handed from the resolver thread to the caller.
+struct resolve_job {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool done = false;
+  std::vector<std::string> addresses;
+};
+
+/// At most one detached lookup may be in flight. A resolver that never answers
+/// must not grow a thread per heartbeat retry; while the first lookup is stuck
+/// every later request fails the same way without spawning another thread. The
+/// flag clears once the stuck getaddrinfo returns, so a recovered resolver is
+/// used again on the next attempt.
+std::atomic<bool> g_resolve_in_flight{false};
+
+bool numeric_address(const std::string& host, std::vector<std::string>& out) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_NUMERICHOST;
+  addrinfo* result = nullptr;
+  if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 ||
+      result == nullptr) {
+    if (result != nullptr) freeaddrinfo(result);
+    return false;
+  }
+  for (addrinfo* it = result; it != nullptr; it = it->ai_next) {
+    char text[NI_MAXHOST] = {};
+    if (getnameinfo(it->ai_addr, it->ai_addrlen, text, sizeof(text), nullptr, 0,
+                    NI_NUMERICHOST) == 0 &&
+        text[0] != '\0') {
+      out.emplace_back(text);
+    }
+  }
+  freeaddrinfo(result);
+  return !out.empty();
+}
+
+/// Resolve `host` to numeric addresses within `timeout_ms`.
+///
+/// Callers that already pass a literal address (the common case for a
+/// retrying heartbeat after the first failure) never touch the resolver
+/// thread. A timeout abandons the lookup: the helper thread owns its state
+/// through a shared_ptr, so it may finish later without the caller.
+bool resolve_host(const std::string& host, int port, int timeout_ms,
+                  std::vector<std::string>& addresses, std::string& error) {
+  addresses.clear();
+  if (numeric_address(host, addresses)) return true;
+
+  if (g_resolve_in_flight.exchange(true)) {
+    error = "could not resolve the server host: a previous lookup is still "
+            "in flight";
+    return false;
+  }
+
+  auto job = std::make_shared<resolve_job>();
+  char service[16] = {};
+  std::snprintf(service, sizeof(service), "%d", port);
+  try {
+    std::thread([job, host, service] {
+      addrinfo hints{};
+      hints.ai_family = AF_UNSPEC;
+      hints.ai_socktype = SOCK_STREAM;
+      hints.ai_protocol = IPPROTO_TCP;
+      addrinfo* result = nullptr;
+      std::vector<std::string> found;
+      const int rc = getaddrinfo(host.c_str(), service, &hints, &result);
+      if (rc == 0 && result != nullptr) {
+        for (addrinfo* it = result; it != nullptr; it = it->ai_next) {
+          char text[NI_MAXHOST] = {};
+          if (getnameinfo(it->ai_addr, it->ai_addrlen, text, sizeof(text),
+                          nullptr, 0, NI_NUMERICHOST) != 0 ||
+              text[0] == '\0') {
+            continue;
+          }
+          if (std::find(found.begin(), found.end(), text) == found.end()) {
+            found.emplace_back(text);
+          }
+        }
+        freeaddrinfo(result);
+      }
+      {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        job->addresses = std::move(found);
+        job->done = true;
+      }
+      g_resolve_in_flight.store(false);
+      job->cv.notify_all();
+    }).detach();
+  } catch (...) {
+    g_resolve_in_flight.store(false);
+    error = "could not resolve the server host";
+    return false;
+  }
+
+  std::unique_lock<std::mutex> lock(job->mutex);
+  if (!job->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                        [&job] { return job->done; })) {
+    error = "could not resolve the server host (timed out)";
+    return false;
+  }
+  addresses = job->addresses;
+  lock.unlock();
+  if (addresses.empty()) {
+    error = "could not resolve the server host";
+    return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Driving libuvcpp's async client to a deadline
+// ---------------------------------------------------------------------------
+
+template <typename Done>
+bool pump_until(uvcpp::uvcpp_http_client& client, Done done,
+                steady_clock::time_point deadline) {
+  while (!done()) {
+    if (steady_clock::now() >= deadline) return false;
+    client.run(UV_RUN_NOWAIT);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+struct connect_completion {
+  std::atomic<bool> done{false};
+  std::atomic<int> status{0};
+};
+
+/// Describe why the last connect failed, preferring the TLS reason (a
+/// certificate/handshake failure is not a reachability problem).
+std::string connect_error(const cached_http_client& candidate, bool tls) {
+#if UVCPP_OPENSSL_ENABLE
+  if (tls) {
+    const std::string verify = candidate.client.peer_verify_error();
+    const int code = candidate.client.get_last_error();
+    // X509_V_OK renders as "ok": the chain verified, so it is not the reason
+    // the connection failed (a protocol error / timeout is).
+    if (!verify.empty() && verify != "ok") {
+      return "could not connect to the server: " + verify;
+    }
+    if (code != 0) {
+      return "could not connect to the server (code " +
+             std::to_string(code) + ")";
+    }
+    return "could not connect to the server (TLS handshake failed)";
+  }
+#endif
+  (void)candidate;
+  (void)tls;
+  return "could not connect to the server";
+}
+
+/// Connect `candidate` to one already-resolved numeric address.
+///
+/// The connect is asynchronous on the client's own loop; the caller pumps that
+/// loop until the callback fires or the deadline passes. Passing a literal
+/// address keeps libuv's asynchronous getaddrinfo (which cannot be cancelled)
+/// out of the loop, so destroying the client after a timeout can always close
+/// it.
+int connect_address(cached_http_client& candidate, const parsed_url& parsed,
+                    const std::string& address, steady_clock::time_point deadline,
+                    std::string& error) {
+#if UVCPP_OPENSSL_ENABLE
+  if (parsed.tls) {
+    // The TLS session must see the directory's name even though the socket
+    // goes to the pre-resolved address: SNI and PEER_STRICT both key off it.
+    if (uvcpp::uvcpp_tcp_client* tcp = candidate.client.get_tcp_client()) {
+      tcp->set_tls_server_name(parsed.host);
+      // libuvcpp's own handshake timer is armed with a uv timer handle that is
+      // only closed inside ~uvcpp_tcp_client. The enclosing http client then
+      // calls uv_loop_close() without pumping again, so a handshake abandoned
+      // on that path leaves the timer in "closing" state and the whole loop
+      // (epoll, signal pipes, eventfd...) is leaked. This driver owns the
+      // deadline and destroys the client between loop iterations, so disable
+      // the library timer: no timer handle, nothing left to close late.
+      tcp->set_tls_handshake_timeout_ms(0);
+    }
+  }
+#endif
+  auto completion = std::make_shared<connect_completion>();
+  const int rc = candidate.client.connect(
+      address.c_str(), parsed.port, [completion](int status) {
+        completion->status.store(status);
+        completion->done.store(true);
+      });
+  if (rc != 0) {
+    error = connect_error(candidate, parsed.tls);
+    return rc;
+  }
+  if (!pump_until(candidate.client,
+                  [&completion] { return completion->done.load(); },
+                  deadline)) {
+    error = "could not connect to the server (timed out)";
+    return UV_ETIMEDOUT;
+  }
+  const int status = completion->status.load();
+  if (status != 0) {
+    error = connect_error(candidate, parsed.tls);
+    return status;
+  }
+  return 0;
+}
+
+struct send_completion {
+  std::atomic<bool> done{false};
+  std::atomic<int> status{0};
+  std::shared_ptr<uvcpp::uvcpp_http_response> response;
+};
+
+}  // namespace
+
+bool directory_http_execute(const directory_http_request& request,
+                            std::string& body, int& http_status,
+                            std::string& error) {
+  parsed_url parsed;
+  if (!parse_url(request.url, parsed, error)) return false;
+  std::string target = parsed.base + request.path;
+  if (!request.query.empty()) target += "?" + request.query;
+
+#if !UVCPP_OPENSSL_ENABLE
+  if (parsed.tls) {
+    error = "this build has no TLS support; use an http:// server URL";
+    return false;
+  }
+#endif
+
+  const int timeout_ms = request.timeout_ms > 0 ? request.timeout_ms : 5000;
+
+  // One client per thread, kept until the thread ends. libuvcpp's client is
+  // not safe to drive from two threads at once; the per-thread cache also
+  // keeps a successful keep-alive connection around for the next request.
+  thread_local std::unique_ptr<cached_http_client> cached;
+
+  const auto matches_endpoint = [&](const cached_http_client& candidate) {
+    if (!candidate.configured || candidate.host != parsed.host ||
+        candidate.port != parsed.port || candidate.tls != parsed.tls) {
+      return false;
+    }
+#if UVCPP_OPENSSL_ENABLE
+    // A settings change can swap the CA file; reload it with a fresh context.
+    if (candidate.ca_path != request.ca_path) return false;
+#endif
+    return true;
+  };
+
+  const auto configure = [&](cached_http_client& candidate) {
+    candidate.host = parsed.host;
+    candidate.port = parsed.port;
+    candidate.tls = parsed.tls;
+#if UVCPP_OPENSSL_ENABLE
+    candidate.ca_path = request.ca_path;
+    if (parsed.tls) {
+      candidate.tls_context.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
+      if (!request.ca_path.empty() &&
+          !candidate.tls_context.load_ca_file(request.ca_path)) {
+        error = "could not load the server CA file";
+        return false;
+      }
+      candidate.client.set_ssl_context(&candidate.tls_context);
+    }
+#endif
+    candidate.configured = true;
+    return true;
+  };
+
+  // A connected keep-alive connection can carry the next request. Anything
+  // else needs a new client: libuvcpp's client owns exactly one TCP handle and
+  // cannot reconnect it once it closed (UV_EALREADY), so a dead idle
+  // connection forces a rebuild. Exactly one request is sent per call; a
+  // failed write is reported to the caller rather than retried, so
+  // non-idempotent POSTs (a domain rotate, a signaling create) are never
+  // delivered twice.
+  const bool reuse_connection =
+      cached && matches_endpoint(*cached) &&
+      cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
+  if (!reuse_connection) {
+    // Resolve first: no libuv handle exists yet, so a resolver timeout leaves
+    // nothing behind for the loop to wait on.
+    std::vector<std::string> addresses;
+    if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses, error)) {
+      cached.reset();
+      return false;
+    }
+
+    cached.reset();
+    const steady_clock::time_point deadline =
+        steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    bool connected = false;
+    for (const std::string& address : addresses) {
+      cached.reset(new cached_http_client());
+      if (!configure(*cached)) {
+        cached.reset();
+        return false;
+      }
+      if (connect_address(*cached, parsed, address, deadline, error) == 0) {
+        connected = true;
+        break;
+      }
+      cached.reset();
+      if (steady_clock::now() >= deadline) break;
+    }
+    if (!connected) {
+      if (error.empty()) error = "could not connect to the server";
+      return false;
+    }
+  }
+
+  auto outgoing = request.post
+                      ? uvcpp::uvcpp_http_request::make_post(
+                            target.c_str(), request.payload.c_str(),
+                            request.payload.size(), "application/json")
+                      : uvcpp::uvcpp_http_request::make_get(target.c_str());
+  // The connection was made to a resolved address, so libuvcpp would otherwise
+  // stamp the Host header with that address. Keep the name the URL carried.
+  outgoing.set_header("host", parsed.host);
+
+  auto completion = std::make_shared<send_completion>();
+  completion->response = std::make_shared<uvcpp::uvcpp_http_response>();
+  const int rc = cached->client.send(
+      outgoing, [completion](const uvcpp::uvcpp_http_response& response,
+                             int status) {
+        *completion->response = response;
+        completion->status.store(status);
+        completion->done.store(true);
+      });
+  if (rc != 0) {
+    cached.reset();
+    error = "server request failed (" + std::to_string(rc) + ")";
+    return false;
+  }
+
+  const steady_clock::time_point send_deadline =
+      steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  if (!pump_until(cached->client,
+                  [&completion] { return completion->done.load(); },
+                  send_deadline)) {
+    cached.reset();
+    error = "server request timed out";
+    return false;
+  }
+  const int status = completion->status.load();
+  if (status != 0) {
+    // Drop the cached client: after a failed request libuvcpp's handle cannot
+    // be reconnected, and the next request starts from a clean context.
+    cached.reset();
+    error = "server request failed (" + std::to_string(status) + ")";
+    return false;
+  }
+  http_status = static_cast<int>(completion->response->status_code);
+  body = completion->response->body.to_string();
+  error.clear();
+  return true;
+}
+
+}  // namespace molink
