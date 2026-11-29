@@ -57,11 +57,11 @@ void test_version_compare() {
   using molink::update::is_newer;
   using molink::update::normalize_version;
 
-  expect_eq_int(compare_versions("0.12.36", "0.12.35"), 1,
+  expect_eq_int(compare_versions("0.12.36", "0.12.36"), 1,
                 "a newer patch compares higher");
-  expect_eq_int(compare_versions("0.12.35", "0.12.36"), -1,
+  expect_eq_int(compare_versions("0.12.36", "0.12.36"), -1,
                 "an older patch compares lower");
-  expect_eq_int(compare_versions("v0.12.35", "0.12.35"), 0,
+  expect_eq_int(compare_versions("v0.12.36", "0.12.36"), 0,
                 "a leading v is accepted");
   expect_eq_int(compare_versions("0.13.0", "0.12.99"), 1,
                 "minor beats patch");
@@ -75,11 +75,11 @@ void test_version_compare() {
                 "leading zeroes do not change the number");
   expect_eq_int(compare_versions("0.12", "0.12.0"), 0,
                 "missing components count as zero");
-  expect(is_newer("0.12.36", "0.12.35"), "is_newer on a later release");
-  expect(!is_newer("0.12.35", "0.12.35"), "is_newer is false on equality");
-  expect(!is_newer("0.12.34", "0.12.35"), "is_newer is false on an older tag");
-  expect_eq(normalize_version("v0.12.35"), "0.12.35", "normalize strips v");
-  expect_eq(normalize_version("V0.12.35"), "0.12.35",
+  expect(is_newer("0.12.36", "0.12.36"), "is_newer on a later release");
+  expect(!is_newer("0.12.36", "0.12.36"), "is_newer is false on equality");
+  expect(!is_newer("0.12.34", "0.12.36"), "is_newer is false on an older tag");
+  expect_eq(normalize_version("v0.12.36"), "0.12.36", "normalize strips v");
+  expect_eq(normalize_version("V0.12.36"), "0.12.36",
             "normalize strips an uppercase V");
 }
 

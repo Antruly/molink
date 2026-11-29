@@ -4,32 +4,38 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * The comparator decides "is this release newer than the one I run".
+ * The cases stay on versions that never ship (1.2.x) on purpose: the release
+ * script rewrites every literal of the current version across the tree, so a
+ * test pinned to the current version turns red on every bump.
+ */
 class VersionTest {
 
     @Test
     fun newerPatchMinorAndMajorAreNewer() {
-        assertTrue(Version.isNewer("0.12.36", "0.12.35"))
-        assertTrue(Version.isNewer("0.13.0", "0.12.99"))
-        assertTrue(Version.isNewer("1.0.0", "0.99.99"))
+        assertTrue(Version.isNewer("1.2.4", "1.2.3"))
+        assertTrue(Version.isNewer("1.3.0", "1.2.99"))
+        assertTrue(Version.isNewer("2.0.0", "1.99.99"))
     }
 
     @Test
     fun equalAndOlderVersionsAreNotNewer() {
-        assertFalse(Version.isNewer("0.12.35", "0.12.35"))
-        assertFalse(Version.isNewer("0.12.34", "0.12.35"))
-        assertFalse(Version.isNewer("0.12", "0.12.0"))
+        assertFalse(Version.isNewer("1.2.3", "1.2.3"))
+        assertFalse(Version.isNewer("1.2.2", "1.2.3"))
+        assertFalse(Version.isNewer("1.2", "1.2.0"))
     }
 
     @Test
     fun leadingVAndMissingComponentsAreAccepted() {
-        assertTrue(Version.isNewer("v0.12.36", "0.12.35"))
-        assertFalse(Version.isNewer("v0.12.35", "0.12.35"))
-        assertTrue(Version.isNewer("0.13", "0.12.35"))
+        assertTrue(Version.isNewer("v1.2.4", "1.2.3"))
+        assertFalse(Version.isNewer("v1.2.3", "1.2.3"))
+        assertTrue(Version.isNewer("1.3", "1.2.3"))
     }
 
     @Test
     fun preReleaseIsOlderThanTheRelease() {
-        assertFalse(Version.isNewer("0.12.36-rc1", "0.12.36"))
-        assertTrue(Version.isNewer("0.12.36", "0.12.36-rc1"))
+        assertFalse(Version.isNewer("1.2.3-rc1", "1.2.3"))
+        assertTrue(Version.isNewer("1.2.3", "1.2.3-rc1"))
     }
 }
