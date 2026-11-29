@@ -897,23 +897,16 @@ add_test(NAME download_root COMMAND molink-core-download-root-test)
 # chosen for each install shape, digest verification and installer command
 # lines. No network and no installation: the service that performs those is
 # not linked here.
+# update_logic.cpp needs <nlohmann/json.hpp>, which arrives with libuvcpp. The
+# protocol job configures with MOLINK_BUILD_CORE=OFF and has no uvcpp at all, so
+# this target lives under the same switch: it runs in every core build, and the
+# protocol job keeps its stock-runner build.
+if(MOLINK_BUILD_CORE)
 add_executable(molink-core-update-logic-test
   tests/update_logic_test.cpp
   src/update_logic.cpp
 )
 target_include_directories(molink-core-update-logic-test PRIVATE src)
-# update_logic.cpp includes <nlohmann/json.hpp>. It ships with the uvcpp
-# package (molink-core gets it through the same target), so reuse that target's
-# include dirs instead of guessing a prefix: CI finds uvcpp via
-# CMAKE_PREFIX_PATH while local builds use MOLINK_UVCPP_PREFIX.
-if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
-  get_target_property(_upd_test_includes ${UVP_UVCPP_TARGET}
-    INTERFACE_INCLUDE_DIRECTORIES)
-  if(_upd_test_includes)
-    target_include_directories(molink-core-update-logic-test PRIVATE
-      ${_upd_test_includes})
-  endif()
-endif()
 target_compile_definitions(molink-core-update-logic-test PRIVATE
   MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 set_target_properties(molink-core-update-logic-test PROPERTIES
@@ -924,6 +917,7 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME update_logic COMMAND molink-core-update-logic-test)
+endif()  # MOLINK_BUILD_CORE
 
 # check() end-to-end against a local HTTP server that serves the fake GitHub
 # response. The test never calls apply(): no download and no install run.
@@ -934,14 +928,7 @@ if(MOLINK_BUILD_CORE)
     src/update_logic.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
-  if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
-    get_target_property(_upd_test_includes ${UVP_UVCPP_TARGET}
-      INTERFACE_INCLUDE_DIRECTORIES)
-    if(_upd_test_includes)
-      target_include_directories(molink-core-update-service-test PRIVATE
-        ${_upd_test_includes})
-    endif()
-  endif()
+
   target_compile_definitions(molink-core-update-service-test PRIVATE
     MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   target_link_libraries(molink-core-update-service-test PRIVATE uvcpp_prebuilt)
