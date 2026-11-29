@@ -168,9 +168,11 @@ class HostSetupActivity : AppCompatActivity() {
         recentList.visibility = visible
         for (entry in entries) {
             val row = layoutInflater.inflate(R.layout.recent_host_row, recentList, false)
+            // One line: "设备名 · host:port", or the address alone when the
+            // host never told us its name.
             row.findViewById<TextView>(R.id.text_recent_name).text =
-                RecentHosts.displayName(entry)
-            row.findViewById<TextView>(R.id.text_recent_address).text = entry.authority
+                RecentHosts.displayLine(entry)
+            row.findViewById<TextView>(R.id.text_recent_address).visibility = View.GONE
             row.setOnClickListener {
                 addressField.setText(entry.authority)
                 addressField.setSelection(addressField.text.length)

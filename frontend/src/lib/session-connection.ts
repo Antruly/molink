@@ -35,6 +35,11 @@ import {
   normalizeSessionIntent,
   type SessionIntent,
 } from './session-intent'
+import { shellSession } from './shell-session'
+import {
+  localClipboardReadable,
+  readLocalClipboardText,
+} from './shell-clipboard'
 
 export interface Stats {
   /** Frames that were actually painted in the last second. */
@@ -298,6 +303,9 @@ export class SessionConnection {
       },
       onWelcome: (welcome) => {
         this.lastWelcome = welcome
+        // The session is live again (first connect or a reconnect after the
+        // page gave up); the next terminal end may release the shell again.
+        shellSession.markLive()
         this.clipboardLazy = lazyCapability(welcome)
         this.clipboardPull = welcome.clipboard_pull === true
         if (welcome.clipboard_nested_rdp === true) {
@@ -324,6 +332,9 @@ export class SessionConnection {
         // The computer name is the user-facing identity. The device ID is a
         // phase-2 server registration concept and is only a fallback.
         const label = welcome.device_name || welcome.device_id
+        // The shell names the recent-host row after the machine, not the
+        // address the user typed. An empty name leaves the stored label alone.
+        shellSession.notifyHostName(welcome.device_name ?? '')
         logDiag('info', 'session.welcome', label || this.target, {
           target: this.target || undefined,
           host: label || undefined,
@@ -975,6 +986,9 @@ export class SessionConnection {
     this.stopFileSync()
     this.stopClipboardSync()
     this.client.disconnect()
+    // Closing the tab (or logging out) is the user deciding the session is
+    // over; the Android shell can release the foreground service.
+    shellSession.notifyEnded('user')
   }
 
   /// Called when this tab becomes (or stops being) the visible one. The
@@ -1064,16 +1078,22 @@ export class SessionConnection {
   /// session leaked into all of them.
   private syncLocalClipboard(force: boolean): void {
     if (!this.clipboardEnabled) return
-    const clipboard = navigator.clipboard
-    if (!clipboard?.readText) return
+    // `navigator.clipboard` is usually absent inside the Android WebView
+    // (`http://host:port` is not a secure context); the shell exposes
+    // `MolinkClipboard` instead, which [readLocalClipboardText] prefers.
+    if (!localClipboardReadable()) return
     // Browsers require focus (and sometimes a gesture) for clipboard reads.
     // A hidden window would only produce permission errors.
     if (document.visibilityState === 'hidden') return
     if (!this.foreground) return
     if (Date.now() < this.clipboardRetryAt) return
-    clipboard.readText().then((text) => {
+    readLocalClipboardText().then((text) => {
       this.clipboardFailures = 0
       this.clipboardRetryAt = 0
+      // An empty read is not "the clipboard was cleared". Android 10+ can
+      // answer with nothing while the app is not the focused one, and
+      // forwarding that as a clear would wipe the host's clipboard. Keep the
+      // last value and let the next poll try again.
       if (text !== '' && (force || text !== this.lastClipboard)) {
         this.lastClipboard = text
         this.client.sendClipboardSync(text)
@@ -1098,7 +1118,7 @@ export class SessionConnection {
   private startClipboardSync(): void {
     this.stopClipboardSync()
     if (!this.clipboardEnabled) return
-    if (!navigator.clipboard?.readText) return
+    if (!localClipboardReadable()) return
     this.syncLocalClipboard(false)
     this.clipboardTimer = window.setInterval(
       () => this.syncLocalClipboard(false), 1000)

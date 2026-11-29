@@ -36,6 +36,7 @@
     <string name="status_loading">正在加载…</string>
     <string name="status_ready">已就绪</string>
     <string name="status_error">加载失败</string>
+    <string name="status_disconnected">已断开</string>
 
     <string name="download_started">开始下载</string>
     <string name="download_saved">已保存到 Download 目录</string>

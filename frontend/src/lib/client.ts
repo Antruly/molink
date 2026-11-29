@@ -46,6 +46,7 @@ import {
   normalizeSessionIntent,
   type SessionIntent,
 } from './session-intent'
+import { shellSession } from './shell-session'
 
 export type ClientPhase = 'idle' | 'connecting' | 'live' | 'error' | 'disconnected'
 
@@ -1067,6 +1068,7 @@ export class MolinkClient {
       ws = new WebSocket(url)
     } catch {
       this.handlers.onPhase?.('error', 'invalid endpoint')
+      shellSession.notifyEnded('close')
       return
     }
     ws.binaryType = 'arraybuffer'
@@ -1204,6 +1206,10 @@ export class MolinkClient {
         })
         this.handlers.onError?.('host_only_mode', 'host_only_mode')
         this.handlers.onPhase?.('error', 'host_only_mode')
+        // The local core refused this session outright; it will not come
+        // back on its own, so the Android shell can release its foreground
+        // service here instead of keeping a dead session alive.
+        shellSession.notifyEnded('unauthorized')
         return
       }
       const reasonAuth = /invalid token|unauthorized|locked|too many|banned|access denied/i
@@ -1246,6 +1252,7 @@ export class MolinkClient {
         )
         this.handlers.onPhase?.('error',
                                 this.lastErrorMessage || this.lastErrorCode)
+        shellSession.notifyEnded('unauthorized')
         return
       }
       if (this.transportPath === 'p2p' && closeReason === 'ICE path failed' &&
@@ -1285,6 +1292,7 @@ export class MolinkClient {
             target: `${host}:${port}`,
           })
           this.handlers.onPhase?.('error', 'the relay is unavailable')
+          shellSession.notifyEnded('close')
           return
         }
         if (this.directFailed) {
@@ -1292,6 +1300,7 @@ export class MolinkClient {
             target: `${host}:${port}`,
           })
           this.handlers.onPhase?.('error', 'could not reach the device')
+          shellSession.notifyEnded('close')
           return
         }
         logDiag('warn', 'transport.fallback', 'proxy failed', {
@@ -1309,6 +1318,9 @@ export class MolinkClient {
       // 1000/1008 are deliberate closes (host denied access, session ended).
       if (event.code === 1000 || event.code === 1008) {
         this.handlers.onPhase?.('error', `closed (${event.code})${reason}`)
+        // The host ended the session on purpose; retrying would only bounce
+        // off the same policy answer.
+        shellSession.notifyEnded('close')
         return
       }
       this.scheduleRetry(event.code)
@@ -1341,6 +1353,11 @@ export class MolinkClient {
     })
     this.handlers.onPhase?.('disconnected', `closed (${code})`)
     this.handlers.onRetryScheduled?.(deadline)
+    // The quick reconnects all failed, so the user is looking at the
+    // disconnected overlay. The page keeps retrying once a minute, but the
+    // Android shell should not keep a foreground service for a session that
+    // is not delivering anything.
+    shellSession.notifyEnded('gave_up')
     this.autoRetryTimer = window.setTimeout(() => {
       this.autoRetryTimer = null
       if (this.closedByUser) return
