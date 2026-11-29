@@ -182,7 +182,12 @@ bool parse_release_json(const std::string& text, std::string& tag,
         item["browser_download_url"].is_string()) {
       parsed.url = item["browser_download_url"].get<std::string>();
     }
-    if (parsed.name.empty() || parsed.url.empty()) continue;
+    if (item.contains("url") && item["url"].is_string()) {
+      parsed.api_url = item["url"].get<std::string>();
+    }
+    if (parsed.name.empty() || (parsed.url.empty() && parsed.api_url.empty())) {
+      continue;
+    }
     if (item.contains("size") && item["size"].is_number_unsigned()) {
       parsed.size = item["size"].get<std::uint64_t>();
     } else if (item.contains("size") && item["size"].is_number_integer()) {
@@ -199,6 +204,10 @@ bool parse_release_json(const std::string& text, std::string& tag,
     return false;
   }
   return true;
+}
+
+const std::string& download_url(const asset& item) {
+  return item.api_url.empty() ? item.url : item.api_url;
 }
 
 int select_asset(const std::vector<asset>& assets, install_form form,
