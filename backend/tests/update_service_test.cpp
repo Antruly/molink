@@ -161,7 +161,7 @@ void test_check_against_fake_github() {
   std::exit(77);
 #else
   std::string path = MOLINK_UPDATE_TEST_DATA_DIR;
-  path += "/github_release_v0.12.36.json";
+  path += "/github_release_9.9.9.json";
   const std::string fixture = read_file(path);
   expect(!fixture.empty(), "the fake release fixture is readable");
 
@@ -173,15 +173,15 @@ void test_check_against_fake_github() {
   molink::update_service::set_release_api_url_for_tests(url);
 
   {
-    molink::update_service updater(linux_settings("0.12.36"));
+    molink::update_service updater(linux_settings("1.2.3"));
     const molink::update_result result = updater.check_blocking();
     expect(result == molink::update_result::ok,
            "check() reports an update for an older build");
     const molink::update_snapshot state = updater.snapshot();
     expect(state.update_available, "the state says an update is available");
-    expect_eq(state.current, "0.12.36", "the current version is reported");
-    expect_eq(state.latest, "0.12.36", "the latest version comes from tag_name");
-    expect_eq(state.asset.name, "moLink-0.12.36-x86_64.AppImage",
+    expect_eq(state.current, "1.2.3", "the current version is reported");
+    expect_eq(state.latest, "9.9.9", "the latest version comes from tag_name");
+    expect_eq(state.asset.name, "moLink-9.9.9-x86_64.AppImage",
               "check() selected the AppImage artifact");
     expect(state.asset.size == 104857607ull,
            "the selected asset keeps its size");
@@ -193,7 +193,7 @@ void test_check_against_fake_github() {
   }
 
   {
-    molink::update_service updater(linux_settings("0.12.36"));
+    molink::update_service updater(linux_settings("9.9.9"));
     const molink::update_result result = updater.check_blocking();
     expect(result == molink::update_result::up_to_date,
            "check() reports up_to_date for the same version");
@@ -218,10 +218,10 @@ void test_check_against_fake_github() {
         molink::update_service::set_release_api_url_for_tests(
             "http://127.0.0.1:" + std::to_string(redirector.port()) +
             "/latest.json");
-        molink::update_service updater(linux_settings("0.12.36"));
+        molink::update_service updater(linux_settings("1.2.3"));
         expect(updater.check_blocking() == molink::update_result::ok,
                "check() follows a cross-origin redirect");
-        expect_eq(updater.snapshot().latest, "0.12.36",
+        expect_eq(updater.snapshot().latest, "9.9.9",
                   "the redirected response is parsed");
       }
     }
@@ -231,7 +231,7 @@ void test_check_against_fake_github() {
   {
     molink::update_service::set_release_api_url_for_tests(
         "http://127.0.0.1:1/latest.json");
-    molink::update_service updater(linux_settings("0.12.36"));
+    molink::update_service updater(linux_settings("1.2.3"));
     const molink::update_result result = updater.check_blocking();
     expect(result == molink::update_result::network,
            "a refused connection is a network failure");

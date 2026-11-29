@@ -57,35 +57,35 @@ void test_version_compare() {
   using molink::update::is_newer;
   using molink::update::normalize_version;
 
-  expect_eq_int(compare_versions("0.12.36", "0.12.36"), 1,
+  expect_eq_int(compare_versions("1.2.4", "1.2.3"), 1,
                 "a newer patch compares higher");
-  expect_eq_int(compare_versions("0.12.36", "0.12.36"), -1,
+  expect_eq_int(compare_versions("1.2.2", "1.2.3"), -1,
                 "an older patch compares lower");
-  expect_eq_int(compare_versions("v0.12.36", "0.12.36"), 0,
+  expect_eq_int(compare_versions("v1.2.3", "1.2.3"), 0,
                 "a leading v is accepted");
-  expect_eq_int(compare_versions("0.13.0", "0.12.99"), 1,
+  expect_eq_int(compare_versions("1.3.0", "1.2.99"), 1,
                 "minor beats patch");
-  expect_eq_int(compare_versions("1.0.0", "0.99.99"), 1,
+  expect_eq_int(compare_versions("2.0.0", "1.99.99"), 1,
                 "major beats minor");
-  expect_eq_int(compare_versions("0.12.36-rc1", "0.12.36"), -1,
+  expect_eq_int(compare_versions("1.2.3-rc1", "1.2.3"), -1,
                 "a pre-release sorts before the release");
-  expect_eq_int(compare_versions("0.12.36", "0.12.36-rc1"), 1,
+  expect_eq_int(compare_versions("1.2.3", "1.2.3-rc1"), 1,
                 "the release sorts after its pre-release");
-  expect_eq_int(compare_versions("0.12.036", "0.12.36"), 0,
+  expect_eq_int(compare_versions("1.02.3", "1.2.3"), 0,
                 "leading zeroes do not change the number");
-  expect_eq_int(compare_versions("0.12", "0.12.0"), 0,
+  expect_eq_int(compare_versions("1.2", "1.2.0"), 0,
                 "missing components count as zero");
-  expect(is_newer("0.12.36", "0.12.36"), "is_newer on a later release");
-  expect(!is_newer("0.12.36", "0.12.36"), "is_newer is false on equality");
-  expect(!is_newer("0.12.34", "0.12.36"), "is_newer is false on an older tag");
-  expect_eq(normalize_version("v0.12.36"), "0.12.36", "normalize strips v");
-  expect_eq(normalize_version("V0.12.36"), "0.12.36",
+  expect(is_newer("1.2.4", "1.2.3"), "is_newer on a later release");
+  expect(!is_newer("1.2.3", "1.2.3"), "is_newer is false on equality");
+  expect(!is_newer("1.2.2", "1.2.3"), "is_newer is false on an older tag");
+  expect_eq(normalize_version("v1.2.3"), "1.2.3", "normalize strips v");
+  expect_eq(normalize_version("V1.2.3"), "1.2.3",
             "normalize strips an uppercase V");
 }
 
 void test_release_json() {
   std::string path = MOLINK_UPDATE_TEST_DATA_DIR;
-  path += "/github_release_v0.12.36.json";
+  path += "/github_release_9.9.9.json";
   const std::string json = read_file(path);
   expect(!json.empty(), "the fake release JSON is readable");
 
@@ -94,10 +94,10 @@ void test_release_json() {
   std::string error;
   expect(molink::update::parse_release_json(json, tag, assets, error),
          "the fake release parses");
-  expect_eq(tag, "v0.12.36", "tag_name is parsed");
+  expect_eq(tag, "v9.9.9", "tag_name is parsed");
   expect_eq_int(static_cast<int>(assets.size()), 11,
                 "every published asset is parsed");
-  expect(assets[0].url.find("moLink-0.12.36-setup-x64.exe") != std::string::npos,
+  expect(assets[0].url.find("moLink-9.9.9-setup-x64.exe") != std::string::npos,
          "browser_download_url is parsed");
   expect(assets[0].size == 104857601ull, "size is parsed");
   expect_eq(assets[0].digest,
@@ -116,7 +116,7 @@ void test_release_json() {
 
 void test_asset_selection() {
   std::string path = MOLINK_UPDATE_TEST_DATA_DIR;
-  path += "/github_release_v0.12.36.json";
+  path += "/github_release_9.9.9.json";
   std::string tag;
   std::vector<molink::update::asset> assets;
   std::string error;
@@ -128,58 +128,58 @@ void test_asset_selection() {
 
   const int appimage =
       select_asset(assets, install_form::appimage, "x64");
-  expect_eq(asset_name(assets, appimage), "moLink-0.12.36-x86_64.AppImage",
+  expect_eq(asset_name(assets, appimage), "moLink-9.9.9-x86_64.AppImage",
             "AppImage install picks the x86_64 AppImage");
 
   const int deb = select_asset(assets, install_form::deb, "x64");
-  expect_eq(asset_name(assets, deb), "molink_0.12.36_amd64.deb",
+  expect_eq(asset_name(assets, deb), "molink_9.9.9_amd64.deb",
             "deb install picks the amd64 package");
 
   const int rpm = select_asset(assets, install_form::rpm, "x64");
-  expect_eq(asset_name(assets, rpm), "molink-0.12.36-1.x86_64.rpm",
+  expect_eq(asset_name(assets, rpm), "molink-9.9.9-1.x86_64.rpm",
             "rpm install picks the x86_64 package");
 
   const int setup =
       select_asset(assets, install_form::windows_setup, "x64");
-  expect_eq(asset_name(assets, setup), "moLink-0.12.36-setup-x64.exe",
+  expect_eq(asset_name(assets, setup), "moLink-9.9.9-setup-x64.exe",
             "an installed x64 WebView2 build picks the plain setup");
 
   const int native_setup =
       select_asset(assets, install_form::windows_setup, "x64", true);
   expect_eq(asset_name(assets, native_setup),
-            "moLink-0.12.36-native-setup-x64.exe",
+            "moLink-9.9.9-native-setup-x64.exe",
             "an installed x64 native shell picks the native setup");
 
   const int setup_x86 =
       select_asset(assets, install_form::windows_setup, "x86");
   expect_eq(asset_name(assets, setup_x86),
-            "moLink-0.12.36-native-setup-x86.exe",
+            "moLink-9.9.9-native-setup-x86.exe",
             "an x86 install picks the Win7/x86 setup");
 
   const int portable =
       select_asset(assets, install_form::windows_portable, "x64");
   expect_eq(asset_name(assets, portable),
-            "moLink-0.12.36-portable-x64.exe",
+            "moLink-9.9.9-portable-x64.exe",
             "a portable x64 install picks the portable exe");
 
   const int native_portable =
       select_asset(assets, install_form::windows_portable, "x64", true);
   expect_eq(asset_name(assets, native_portable),
-            "moLink-0.12.36-native-portable-x64.exe",
+            "moLink-9.9.9-native-portable-x64.exe",
             "a native portable x64 install picks the native portable exe");
 
   const int portable_x86 =
       select_asset(assets, install_form::windows_portable, "x86");
   expect_eq(asset_name(assets, portable_x86),
-            "moLink-0.12.36-native-portable-x86.zip",
+            "moLink-9.9.9-native-portable-x86.zip",
             "a portable x86 install picks the x86 zip");
 
   const int apk = select_asset(assets, install_form::android_apk, "arm64");
-  expect_eq(asset_name(assets, apk), "moLink-0.12.36-android.apk",
+  expect_eq(asset_name(assets, apk), "moLink-9.9.9-android.apk",
             "Android picks the APK");
 
   const int dmg = select_asset(assets, install_form::macos_dmg, "arm64");
-  expect_eq(asset_name(assets, dmg), "moLink-0.12.36-arm64.dmg",
+  expect_eq(asset_name(assets, dmg), "moLink-9.9.9-arm64.dmg",
             "macOS picks the arm64 dmg");
 
   expect_eq_int(select_asset(assets, install_form::unknown, "x64"), -1,
@@ -318,7 +318,7 @@ void test_portable_batch() {
   using molink::update::portable_batch;
 
   const std::string zip = portable_batch(
-      4242, "C:\\Temp\\moLink-0.12.36-native-portable-x86.zip",
+      4242, "C:\\Temp\\moLink-9.9.9-native-portable-x86.zip",
       "C:\\Users\\me\\moLink", "moLink-native.exe");
   expect(zip.find("PID eq 4242") != std::string::npos,
          "the helper waits for the current pid");
@@ -333,16 +333,16 @@ void test_portable_batch() {
          "the helper deletes itself");
 
   const std::string exe = portable_batch(
-      7, "C:\\Temp\\moLink-0.12.36-portable-x64.exe", "C:\\Users\\me\\moLink",
+      7, "C:\\Temp\\moLink-9.9.9-portable-x64.exe", "C:\\Users\\me\\moLink",
       "moLink.exe");
-  expect(exe.find("start \"\" \"C:\\Temp\\moLink-0.12.36-portable-x64.exe\"") !=
+  expect(exe.find("start \"\" \"C:\\Temp\\moLink-9.9.9-portable-x64.exe\"") !=
              std::string::npos,
          "the single-file portable is launched after the pid exits");
   expect(exe.find("Expand-Archive") == std::string::npos,
          "the single-file portable does not try to unzip");
 
   const std::string with_parent = portable_batch(
-      7, "C:\\Temp\\moLink-0.12.36-portable-x64.exe", "C:\\Users\\me\\moLink",
+      7, "C:\\Temp\\moLink-9.9.9-portable-x64.exe", "C:\\Users\\me\\moLink",
       "moLink.exe", 99);
   expect(with_parent.find("PID eq 99") != std::string::npos,
          "the helper also waits for the shell that holds the portable exe");

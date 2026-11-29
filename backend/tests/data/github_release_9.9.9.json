@@ -1,0 +1,74 @@
+{
+  "tag_name": "v9.9.9",
+  "name": "moLink 9.9.9",
+  "html_url": "https://github.com/Antruly/molink/releases/tag/v9.9.9",
+  "published_at": "2026-11-29T10:00:00Z",
+  "assets": [
+    {
+      "name": "moLink-9.9.9-setup-x64.exe",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-setup-x64.exe",
+      "size": 104857601,
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "name": "moLink-9.9.9-native-setup-x64.exe",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-native-setup-x64.exe",
+      "size": 104857602,
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "name": "moLink-9.9.9-portable-x64.exe",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-portable-x64.exe",
+      "size": 104857603,
+      "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "name": "moLink-9.9.9-native-portable-x64.exe",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-native-portable-x64.exe",
+      "size": 104857604,
+      "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    {
+      "name": "moLink-9.9.9-native-portable-x86.zip",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-native-portable-x86.zip",
+      "size": 104857605,
+      "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "name": "moLink-9.9.9-native-setup-x86.exe",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-native-setup-x86.exe",
+      "size": 104857606,
+      "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    {
+      "name": "moLink-9.9.9-x86_64.AppImage",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-x86_64.AppImage",
+      "size": 104857607,
+      "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    {
+      "name": "molink_9.9.9_amd64.deb",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/molink_9.9.9_amd64.deb",
+      "size": 104857608,
+      "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+    },
+    {
+      "name": "molink-9.9.9-1.x86_64.rpm",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/molink-9.9.9-1.x86_64.rpm",
+      "size": 104857609,
+      "digest": null
+    },
+    {
+      "name": "moLink-9.9.9-android.apk",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-android.apk",
+      "size": 104857610,
+      "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+    },
+    {
+      "name": "moLink-9.9.9-arm64.dmg",
+      "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-arm64.dmg",
+      "size": 104857611,
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}
