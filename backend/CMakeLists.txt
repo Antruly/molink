@@ -902,12 +902,17 @@ add_executable(molink-core-update-logic-test
   src/update_logic.cpp
 )
 target_include_directories(molink-core-update-logic-test PRIVATE src)
-# update_logic.cpp includes <nlohmann/json.hpp>; the header ships with the
-# uvcpp prefix (same include dir molink-core uses), so the standalone test
-# target must see it too.
-if(NOT "${UVP_UVCPP_PREFIX}" STREQUAL "")
-  target_include_directories(molink-core-update-logic-test PRIVATE
-    "${UVP_UVCPP_PREFIX}/include")
+# update_logic.cpp includes <nlohmann/json.hpp>. It ships with the uvcpp
+# package (molink-core gets it through the same target), so reuse that target's
+# include dirs instead of guessing a prefix: CI finds uvcpp via
+# CMAKE_PREFIX_PATH while local builds use MOLINK_UVCPP_PREFIX.
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  get_target_property(_upd_test_includes ${UVP_UVCPP_TARGET}
+    INTERFACE_INCLUDE_DIRECTORIES)
+  if(_upd_test_includes)
+    target_include_directories(molink-core-update-logic-test PRIVATE
+      ${_upd_test_includes})
+  endif()
 endif()
 target_compile_definitions(molink-core-update-logic-test PRIVATE
   MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -929,9 +934,13 @@ if(MOLINK_BUILD_CORE)
     src/update_logic.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
-  if(NOT "${UVP_UVCPP_PREFIX}" STREQUAL "")
-    target_include_directories(molink-core-update-service-test PRIVATE
-      "${UVP_UVCPP_PREFIX}/include")
+  if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+    get_target_property(_upd_test_includes ${UVP_UVCPP_TARGET}
+      INTERFACE_INCLUDE_DIRECTORIES)
+    if(_upd_test_includes)
+      target_include_directories(molink-core-update-service-test PRIVATE
+        ${_upd_test_includes})
+    endif()
   endif()
   target_compile_definitions(molink-core-update-service-test PRIVATE
     MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
