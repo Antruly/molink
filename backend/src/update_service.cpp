@@ -323,6 +323,24 @@ struct has_peer_verify_error<
     T, std::void_t<decltype(std::declval<T&>().peer_verify_error())>>
     : std::true_type {};
 
+/// The `if constexpr` must live inside a template: in a plain function the
+/// discarded branch is still name-looked-up, and the Windows 7 toolchain
+/// rejects the call before the trait can switch it off.
+template <typename Client>
+void set_no_follow_redirects(Client& client) {
+  if constexpr (has_follow_redirects<Client>::value) {
+    client.set_follow_redirects(false);
+  }
+}
+
+template <typename Client>
+std::string peer_verify_or_empty(Client& client) {
+  if constexpr (has_peer_verify_error<Client>::value) {
+    return client.peer_verify_error();
+  }
+  return std::string();
+}
+
 bool http_get(const std::string& url,
               const std::vector<std::pair<std::string, std::string>>& headers,
               int timeout_ms, http_result& out) {
@@ -352,17 +370,12 @@ bool http_get(const std::string& url,
     // layers silently disagreeing about which origin may be followed. The
     // Windows 7 (MinGW) build links an older libuvcpp that predates this
     // setter, so call it only when the member exists.
-    if constexpr (has_follow_redirects<uvcpp::uvcpp_http_client>::value) {
-      client.set_follow_redirects(false);
-    }
+    set_no_follow_redirects(client);
     const int connected = client.connect_wait(parsed.host.c_str(), parsed.port,
                                               kConnectTimeoutMs);
     if (connected != 0) {
 #if UVCPP_OPENSSL_ENABLE
-      std::string verify;
-      if constexpr (has_peer_verify_error<uvcpp::uvcpp_http_client>::value) {
-        verify = client.peer_verify_error();
-      }
+      const std::string verify = peer_verify_or_empty(client);
       if (!verify.empty()) {
         out.error = "connect failed: " + verify;
       } else {
