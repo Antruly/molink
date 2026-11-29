@@ -10,11 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <type_traits>
 #include <utility>
 
 #include "sha256.h"
-#include "version.h"
+#include "update_http.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,16 +29,6 @@
 extern char** environ;
 #endif
 
-#include <web/uvcpp_http_client.h>
-#include <web/uvcpp_http_common.h>
-#include <web/uvcpp_http_request.h>
-#include <web/uvcpp_http_response.h>
-
-#if UVCPP_OPENSSL_ENABLE
-#include <ssl/uvcpp_ssl.h>
-#include <ssl/uvcpp_ssl_context.h>
-#endif
-
 namespace molink {
 namespace {
 
@@ -48,7 +37,6 @@ namespace fs = std::filesystem;
 constexpr const char* kReleaseApi =
     "https://api.github.com/repos/Antruly/molink/releases/latest";
 constexpr std::uint64_t kChunkBytes = 4ull * 1024 * 1024;
-constexpr int kConnectTimeoutMs = 15000;
 constexpr int kRequestTimeoutMs = 120000;
 
 std::string g_release_api = kReleaseApi;
@@ -164,275 +152,6 @@ std::string parent_process_name(long pid) {
   return out;
 }
 #endif
-
-struct parsed_url {
-  bool tls = true;
-  std::string host;
-  int port = 443;
-  std::string target = "/";
-  std::string host_header;
-};
-
-bool parse_url(const std::string& raw, parsed_url& out, std::string& error) {
-  std::string rest;
-  if (raw.rfind("https://", 0) == 0) {
-    out.tls = true;
-    out.port = 443;
-    rest = raw.substr(8);
-  } else if (raw.rfind("http://", 0) == 0) {
-    out.tls = false;
-    out.port = 80;
-    rest = raw.substr(7);
-  } else {
-    error = "only http:// and https:// URLs are supported";
-    return false;
-  }
-  const std::size_t slash = rest.find('/');
-  const std::string authority =
-      slash == std::string::npos ? rest : rest.substr(0, slash);
-  out.target = slash == std::string::npos ? "/" : rest.substr(slash);
-  std::string port_text;
-  if (!authority.empty() && authority.front() == '[') {
-    const std::size_t close = authority.find(']');
-    if (close == std::string::npos) {
-      error = "invalid IPv6 host";
-      return false;
-    }
-    out.host = authority.substr(1, close - 1);
-    if (close + 1 < authority.size() && authority[close + 1] == ':') {
-      port_text = authority.substr(close + 2);
-    }
-  } else {
-    const std::size_t colon = authority.rfind(':');
-    if (colon != std::string::npos && authority.find(':') == colon) {
-      out.host = authority.substr(0, colon);
-      port_text = authority.substr(colon + 1);
-    } else {
-      out.host = authority;
-    }
-  }
-  if (out.host.empty()) {
-    error = "URL has no host";
-    return false;
-  }
-  if (!port_text.empty()) {
-    try {
-      out.port = std::stoi(port_text);
-    } catch (...) {
-      error = "URL has an invalid port";
-      return false;
-    }
-    if (out.port <= 0 || out.port > 65535) {
-      error = "URL has an invalid port";
-      return false;
-    }
-  }
-  const bool default_port = (out.tls && out.port == 443) ||
-                            (!out.tls && out.port == 80);
-  out.host_header = out.host.find(':') != std::string::npos
-                        ? "[" + out.host + "]"
-                        : out.host;
-  if (!default_port) out.host_header += ":" + std::to_string(out.port);
-  return true;
-}
-
-struct http_result {
-  int status = 0;
-  std::string body;
-  std::string content_range;
-  std::string location;
-  std::string error;
-};
-
-/// The system trust bundle, in the places OpenSSL-based builds usually find
-/// it. libuvcpp's CLIENT context is supposed to load the system store, but the
-/// release archive built against a minimal OpenSSL did not, which turned every
-/// GitHub request into "unable to get local issuer certificate".
-[[maybe_unused]] std::string ca_bundle_path() {
-  for (const char* name : {"SSL_CERT_FILE", "CURL_CA_BUNDLE"}) {
-    const std::string value = env_value(name);
-    if (!value.empty()) {
-      std::error_code ec;
-      if (fs::is_regular_file(value, ec)) return value;
-    }
-  }
-#if defined(_WIN32)
-  // No portable PEM path is guaranteed on Windows; the OpenSSL build linked
-  // into the release kit reads the Windows certificate store itself.
-  return std::string();
-#else
-  for (const char* path : {
-           "/etc/ssl/certs/ca-certificates.crt",
-           "/etc/pki/tls/certs/ca-bundle.crt",
-           "/etc/ssl/ca-bundle.pem",
-           "/etc/pki/tls/cacert.pem",
-           "/etc/ssl/cert.pem",
-       }) {
-    std::error_code ec;
-    if (fs::is_regular_file(path, ec)) return path;
-  }
-  return std::string();
-#endif
-}
-
-std::string resolve_location(const std::string& base,
-                             const std::string& location) {
-  if (location.rfind("http://", 0) == 0 ||
-      location.rfind("https://", 0) == 0) {
-    return location;
-  }
-  const std::size_t scheme_end = base.find("://");
-  if (scheme_end == std::string::npos) return location;
-  const std::string scheme = base.substr(0, scheme_end);
-  if (location.rfind("//", 0) == 0) return scheme + ":" + location;
-  const std::string rest = base.substr(scheme_end + 3);
-  const std::size_t slash = rest.find('/');
-  const std::string authority =
-      slash == std::string::npos ? rest : rest.substr(0, slash);
-  if (!location.empty() && location.front() == '/') {
-    return scheme + "://" + authority + location;
-  }
-  const std::string dir =
-      slash == std::string::npos ? "/" : rest.substr(0, slash + 1);
-  return scheme + "://" + authority + dir + location;
-}
-
-/// One blocking request, following redirects by hand.
-///
-/// libuvcpp's automatic following is same-origin only (deliberately, as an
-/// SSRF guard), and GitHub release assets always redirect from github.com to
-/// release-assets.githubusercontent.com. Each hop therefore gets its own
-/// client: that is also what makes the Host header and TLS context correct for
-/// the new origin.
-/// The 32-bit Windows 7 build links a libuvcpp that predates
-/// `set_follow_redirects` and `peer_verify_error`. Detect the members instead
-/// of requiring them: a plain `...` fallback cannot be used here because
-/// passing a non-copyable client through varargs needs its deleted copy
-/// constructor.
-template <typename T, typename = void>
-struct has_follow_redirects : std::false_type {};
-template <typename T>
-struct has_follow_redirects<
-    T, std::void_t<decltype(std::declval<T&>().set_follow_redirects(false))>>
-    : std::true_type {};
-
-template <typename T, typename = void>
-struct has_peer_verify_error : std::false_type {};
-template <typename T>
-struct has_peer_verify_error<
-    T, std::void_t<decltype(std::declval<T&>().peer_verify_error())>>
-    : std::true_type {};
-
-/// The `if constexpr` must live inside a template: in a plain function the
-/// discarded branch is still name-looked-up, and the Windows 7 toolchain
-/// rejects the call before the trait can switch it off.
-template <typename Client>
-void set_no_follow_redirects(Client& client) {
-  if constexpr (has_follow_redirects<Client>::value) {
-    client.set_follow_redirects(false);
-  }
-}
-
-template <typename Client>
-std::string peer_verify_or_empty(Client& client) {
-  if constexpr (has_peer_verify_error<Client>::value) {
-    return client.peer_verify_error();
-  }
-  return std::string();
-}
-
-bool http_get(const std::string& url,
-              const std::vector<std::pair<std::string, std::string>>& headers,
-              int timeout_ms, http_result& out) {
-#if UVCPP_OPENSSL_ENABLE
-  uvcpp::uvcpp_ssl_context tls_context(uvcpp::tls_mode::CLIENT);
-  tls_context.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
-  const std::string ca_path = ca_bundle_path();
-  if (!ca_path.empty()) tls_context.load_ca_file(ca_path);
-#endif
-
-  std::string current = url;
-  for (int hop = 0; hop <= 5; ++hop) {
-    parsed_url parsed;
-    if (!parse_url(current, parsed, out.error)) return false;
-    if (parsed.tls) {
-#if !UVCPP_OPENSSL_ENABLE
-      out.error = "this build has no TLS support";
-      return false;
-#endif
-    }
-
-    uvcpp::uvcpp_http_client client;
-#if UVCPP_OPENSSL_ENABLE
-    if (parsed.tls) client.set_ssl_context(&tls_context);
-#endif
-    // Cross-origin redirects are handled below; leaving this off avoids two
-    // layers silently disagreeing about which origin may be followed. The
-    // Windows 7 (MinGW) build links an older libuvcpp that predates this
-    // setter, so call it only when the member exists.
-    set_no_follow_redirects(client);
-    const int connected = client.connect_wait(parsed.host.c_str(), parsed.port,
-                                              kConnectTimeoutMs);
-    if (connected != 0) {
-#if UVCPP_OPENSSL_ENABLE
-      const std::string verify = peer_verify_or_empty(client);
-      if (!verify.empty()) {
-        out.error = "connect failed: " + verify;
-      } else {
-        out.error = "connect failed (code " + std::to_string(connected) + ")";
-      }
-#else
-      out.error = "connect failed (code " + std::to_string(connected) + ")";
-#endif
-      return false;
-    }
-
-    uvcpp::uvcpp_http_request request =
-        uvcpp::uvcpp_http_request::make_get(parsed.target.c_str());
-    request.set_header("Host", parsed.host_header);
-    request.set_header("User-Agent", "molink/" MOLINK_VERSION);
-    request.set_header("Accept", "application/vnd.github+json");
-    request.set_header("Connection", "close");
-    for (const auto& header : headers) {
-      request.set_header(header.first, header.second);
-    }
-
-    uvcpp::uvcpp_http_response response;
-    int rc = 0;
-#if UVCPP_OPENSSL_ENABLE
-    if (parsed.tls) {
-      rc = client.send_wait_ssl(request, response, timeout_ms);
-    } else {
-      rc = client.send_wait(request, response, timeout_ms);
-    }
-#else
-    rc = client.send_wait(request, response, timeout_ms);
-#endif
-    if (rc != 0) {
-      out.error = "request failed (code " + std::to_string(rc) + ")";
-      return false;
-    }
-    const int status = static_cast<int>(response.status_code);
-    if (status == 301 || status == 302 || status == 303 || status == 307 ||
-        status == 308) {
-      const std::string location =
-          uvcpp::http_get_header(response.headers, "location", std::string());
-      if (!location.empty()) {
-        current = resolve_location(current, location);
-        continue;
-      }
-    }
-    out.status = status;
-    out.content_range = uvcpp::http_get_header(
-        response.headers, "content-range", std::string());
-    out.location =
-        uvcpp::http_get_header(response.headers, "location", std::string());
-    out.body = response.body.to_string();
-    return true;
-  }
-  out.error = "too many redirects";
-  return false;
-}
 
 std::string sha256_file(const fs::path& path, std::string& error) {
   std::ifstream in(path, std::ios::binary);
@@ -837,8 +556,8 @@ update_result update_service::check_locked(bool settle) {
     std::lock_guard<std::mutex> lock(mutex_);
     state_.current = settings_.current_version;
   }
-  http_result response;
-  if (!http_get(release_api_url(), {}, kRequestTimeoutMs, response)) {
+  update_http::result response;
+  if (!update_http::get(release_api_url(), {}, kRequestTimeoutMs, response)) {
     set_phase(update_phase::error, "network",
               response.error.empty() ? "network request failed"
                                      : response.error);
@@ -923,8 +642,8 @@ bool update_service::download(const update::asset& asset,
       headers.push_back({"Range", "bytes=" + std::to_string(offset) + "-" +
                                       std::to_string(end)});
     }
-    http_result response;
-    if (!http_get(asset.url, headers, kRequestTimeoutMs, response)) {
+    update_http::result response;
+    if (!update_http::get(asset.url, headers, kRequestTimeoutMs, response)) {
       error_code = "network";
       error = response.error.empty() ? "download request failed"
                                      : response.error;

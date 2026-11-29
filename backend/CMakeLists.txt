@@ -281,6 +281,7 @@ set(MOLINK_CORE_SOURCES
   src/identity.cpp
   src/update_logic.cpp
   src/update_service.cpp
+  src/update_http.cpp
   src/tls_identity.cpp
   src/lock_state.cpp
   src/net/ip_allowlist.cpp
@@ -935,6 +936,7 @@ if(MOLINK_BUILD_CORE)
   add_executable(molink-core-update-service-test
     tests/update_service_test.cpp
     src/update_service.cpp
+    src/update_http.cpp
     src/update_logic.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
@@ -964,6 +966,53 @@ if(MOLINK_BUILD_CORE)
   endforeach()
   add_test(NAME update_service COMMAND molink-core-update-service-test)
   set_tests_properties(update_service PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Live network test for the updater's HTTPS path: the GitHub release API, the
+# asset redirect and the asset host itself. It needs the public internet, so it
+# exits 77 (ctest SKIP) unless MOLINK_NET_TESTS=1. The same update_http::get()
+# the updater calls is exercised, so a regression in redirects, TLS setup or the
+# retry loop shows up here rather than in the release.
+if(MOLINK_BUILD_CORE)
+  add_executable(molink-core-update-network-test
+    tests/update_network_test.cpp
+    src/update_http.cpp
+  )
+  target_include_directories(molink-core-update-network-test PRIVATE src)
+  if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+    get_target_property(_net_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_net_inc)
+      target_include_directories(molink-core-update-network-test PRIVATE ${_net_inc})
+    endif()
+    target_link_libraries(molink-core-update-network-test PRIVATE ${UVP_UVCPP_TARGET})
+  endif()
+  # The raw TLS report is a diagnostic only. Link OpenSSL when the build has
+  # it; the test then prints SNI, ALPN and the OpenSSL error string. Without
+  # it the production GET path (which pins http/1.1 inside libuvcpp) is still
+  # tested.
+  find_package(OpenSSL QUIET)
+  if(OpenSSL_FOUND)
+    target_link_libraries(molink-core-update-network-test PRIVATE
+      OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(molink-core-update-network-test PRIVATE
+      MOLINK_NET_TEST_OPENSSL=1)
+  endif()
+  if(WIN32)
+    target_link_libraries(molink-core-update-network-test PRIVATE ws2_32)
+  endif()
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+     CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+    target_link_libraries(molink-core-update-network-test PRIVATE stdc++fs)
+  endif()
+  set_target_properties(molink-core-update-network-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-update-network-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  add_test(NAME update_network COMMAND molink-core-update-network-test)
+  set_tests_properties(update_network PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # TCP port forwarding: mapping persistence, a real local listener paired with a
