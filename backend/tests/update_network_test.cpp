@@ -27,7 +27,7 @@
 
 #include "update_http.h"
 
-#if defined(MOLINK_NET_TEST_OPENSSL)
+#if defined(MOLINK_NET_TEST_OPENSSL) && !defined(_WIN32)
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
@@ -92,7 +92,7 @@ void print_result(const char* label, const molink::update_http::result& r) {
               first_bytes(r.body, 64).c_str());
 }
 
-#if defined(MOLINK_NET_TEST_OPENSSL)
+#if defined(MOLINK_NET_TEST_OPENSSL) && !defined(_WIN32)
 /// One raw TLS handshake, only to report what the wire negotiated. The
 /// production path is update_http::get(); this probe is informational and its
 /// failures do not fail the test — the same host may be unreachable for both.
@@ -232,7 +232,7 @@ int main() {
 
   std::printf("== A: release API\n");
   expect_http("A api.github.com", kApiUrl, {}, 5, false);
-#if defined(MOLINK_NET_TEST_OPENSSL)
+#if defined(MOLINK_NET_TEST_OPENSSL) && !defined(_WIN32)
   raw_tls_probe("api.github.com", 443, {"http/1.1"});
 #endif
 
@@ -251,7 +251,7 @@ int main() {
     std::printf("FAIL: cannot parse C target: %s\n", parse_error.c_str());
     return 1;
   }
-#if defined(MOLINK_NET_TEST_OPENSSL)
+#if defined(MOLINK_NET_TEST_OPENSSL) && !defined(_WIN32)
   raw_tls_probe("github.com", 443, {"http/1.1"});
   // github.com also speaks h2. Demonstrating that the server offers it does
   // not make it the cause of -71: the synchronous client pins http/1.1, which
@@ -262,7 +262,7 @@ int main() {
   std::printf("== C: asset host from the Location\n");
   expect_http("C release-assets", target,
               {{"Range", "bytes=0-1023"}}, 5, false);
-#if defined(MOLINK_NET_TEST_OPENSSL)
+#if defined(MOLINK_NET_TEST_OPENSSL) && !defined(_WIN32)
   raw_tls_probe(parsed.host, parsed.port, {"http/1.1"});
 #endif
 
