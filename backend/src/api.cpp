@@ -2866,6 +2866,162 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              service_action(req, resp, "restart");
            });
 
+  // ---- Self-update -----------------------------------------------------
+  // check/apply return immediately with the current state; the actual work
+  // happens on the update worker, so a slow GitHub request never blocks the
+  // capture/input loop. The page polls /api/update/state (and may listen on
+  // /ws/update).
+  auto update_json = [](const update_snapshot& state) {
+    uvcpp_json j;
+    j["phase"] = update_phase_name(state.phase);
+    j["current"] = state.current;
+    j["latest"] = state.latest;
+    j["update_available"] = state.update_available;
+    j["asset_index"] = state.asset_index;
+    j["bytes"] = static_cast<long long>(state.bytes);
+    j["total_bytes"] = static_cast<long long>(state.total_bytes);
+    j["progress"] = state.progress;
+    j["form"] = state.form;
+    j["error_code"] = state.error_code;
+    j["message"] = state.message;
+    j["exit_code"] = state.exit_code;
+    if (state.asset_index >= 0 && !state.asset.name.empty()) {
+      uvcpp_json asset;
+      asset["name"] = state.asset.name;
+      asset["url"] = state.asset.url;
+      asset["size"] = static_cast<long long>(state.asset.size);
+      asset["sha256"] = state.asset.digest;
+      j["asset"] = std::move(asset);
+    } else {
+      j["asset"] = nullptr;
+    }
+    return j;
+  };
+
+  app.get("/api/update/state",
+          [deps, update_json](uvcpp_web_request&, uvcpp_web_response& resp,
+                              uvcpp_web_next) {
+            if (!deps.updater) {
+              resp.status(503).json_str(R"({"code":"update_unavailable"})");
+              resp.end();
+              return;
+            }
+            resp.set_header("Cache-Control", "no-store")
+                .json(update_json(deps.updater->snapshot()));
+            resp.end();
+          });
+
+  app.get("/api/update/check",
+          [deps, update_json](uvcpp_web_request&, uvcpp_web_response& resp,
+                              uvcpp_web_next) {
+            if (!deps.updater) {
+              resp.status(503).json_str(R"({"code":"update_unavailable"})");
+              resp.end();
+              return;
+            }
+            deps.updater->start_check();
+            resp.status(202)
+                .set_header("Cache-Control", "no-store")
+                .json(update_json(deps.updater->snapshot()));
+            resp.end();
+          });
+
+  app.post("/api/update/apply",
+           [deps, update_json](uvcpp_web_request& req,
+                               uvcpp_web_response& resp,
+                               uvcpp_web_next) {
+             if (!deps.updater) {
+               resp.status(503).json_str(R"({"code":"update_unavailable"})");
+               resp.end();
+               return;
+             }
+             int asset_index = -1;
+             bool restart = true;
+             if (req.body_size() > 0) {
+               try {
+                 const uvcpp_json body = uvcpp_json::parse(req.body_str());
+                 if (body.is_object()) {
+                   if (body.contains("asset") && body["asset"].is_number_integer()) {
+                     asset_index = body["asset"].get<int>();
+                   }
+                   if (body.contains("restart") && body["restart"].is_boolean()) {
+                     restart = body["restart"].get<bool>();
+                   }
+                 }
+               } catch (...) {
+                 resp.status(400).json_str(R"({"code":"invalid_body"})");
+                 resp.end();
+                 return;
+               }
+             }
+             if (asset_index < -1) {
+               resp.status(400).json_str(R"({"code":"invalid_asset"})");
+               resp.end();
+               return;
+             }
+             if (deps.updater->busy()) {
+               resp.status(409)
+                   .json(update_json(deps.updater->snapshot()));
+               resp.end();
+               return;
+             }
+             deps.updater->start_apply(asset_index, restart);
+             resp.status(202)
+                 .set_header("Cache-Control", "no-store")
+                 .json(update_json(deps.updater->snapshot()));
+             resp.end();
+           });
+
+  // State changes for an open page. Subscribe while the socket is alive and
+  // post every send back to the app loop: the worker must not touch a
+  // connection the loop owns.
+  app.websocket(
+      "/ws/update",
+      [&app, deps, update_json](uvcpp::uvcpp_web_ws_request& ws) {
+        if (!deps.updater) return;
+        uvcpp::uvcpp_ws_connection* conn = ws.connection();
+        if (conn == nullptr) return;
+        // A browser WebSocket cannot send an Authorization header, so the
+        // session token travels in the query (the same arrangement as the
+        // relay sockets). Never stream update state to an unauthenticated
+        // peer, even on loopback.
+        const std::string* token = ws.query("token");
+        if (token == nullptr || token->empty() || !deps.auth ||
+            !deps.auth->valid_session(*token)) {
+          conn->close(uvcpp::ws_close_code::POLICY_VIOLATION,
+                      "missing or invalid token");
+          return;
+        }
+        auto alive = std::make_shared<std::atomic<bool>>(true);
+        auto send_state = [alive, conn, update_json](
+                              const update_snapshot& state) {
+          if (!alive->load()) return;
+          uvcpp_json j = update_json(state);
+          j["type"] = "update";
+          const std::string text = uvcpp::uvcpp_json_dump(j);
+          conn->send_text(text.data(), text.size());
+        };
+        const int id = deps.updater->subscribe(
+            [&app, alive, send_state](const update_snapshot& state) {
+              app.post([alive, send_state, state] {
+                if (!alive->load()) return;
+                send_state(state);
+              });
+            });
+        conn->on_close([deps, alive, id](uvcpp::ws_close_code,
+                                         const std::string&) {
+          alive->store(false);
+          deps.updater->unsubscribe(id);
+        });
+        // The current state once the upgrade has completed, so a page that
+        // opens the socket late does not wait for the next transition.
+        const update_snapshot initial = deps.updater->snapshot();
+        app.post([alive, send_state, initial] {
+          if (!alive->load()) return;
+          send_state(initial);
+        });
+      });
+
   // ---- AV1 encoder settings -------------------------------------------
   // Host-only: the encoder lives on the machine producing the picture. The
   // active quality preset still supplies the defaults, so "auto" keeps the

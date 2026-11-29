@@ -53,6 +53,20 @@ cmake --build build && ctest --test-dir build --output-on-failure
 | `--web-root <dir>` | 在 `/` 托管构建好的前端（默认自动查找 `frontend/dist`） |
 | `--lock-timeout <s>` | 空闲锁定秒数，默认 60；0 = 从不（也可由界面修改并持久化） |
 | `--print-ready` | 就绪后向 stdout 输出一行 JSON |
+| `--update` | 不启动服务，检查并安装最新版本后退出；`--check-only` 只检查并输出 JSON，`--asset <name>` 指定产物，`--restart` 安装后拉起新版本 |
+| `--silent-update` | 等价于 `--update --restart`；桌面壳 `moLink --silent-update` 会透传给核心 |
+
+`--update` 的退出码是脚本接口：`0` 成功、`2` 已是最新、`3` 校验失败、
+`4` 权限不足（pkexec 被取消）、`5` 网络失败。安装形态按运行中的产物判断：
+`$APPIMAGE`、`dpkg -S`/`rpm -qf`、Windows 的安装目录/可写目录与
+`moLink-native.exe` 父进程。`MOLINK_UPDATE_API` 可把检查地址指向镜像或本地
+测试服务器（默认 `https://api.github.com/repos/Antruly/molink/releases/latest`）。
+
+界面「关于 → 检查更新」走同一套后端：`GET /api/update/check` 启动后台检查，
+`GET /api/update/state` 轮询状态，`POST /api/update/apply` 下载、校验 SHA-256
+并安装；`/ws/update?token=<session_token>` 推送同样的状态。AppImage 原地替换、
+deb/rpm 通过 `pkexec`、Windows 安装版用 Inno 静默参数、便携版用批处理等待进程
+退出后覆盖并启动。Android 客户端在自己的启动页检查 APK 并调用系统安装器。
 
 `MOLINK_DISPLAY` 可指定 X display（默认沿用 `DISPLAY`）。
 

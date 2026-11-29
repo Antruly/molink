@@ -279,6 +279,8 @@ set(MOLINK_CORE_SOURCES
   src/input/text_encoding.cpp
   src/config.cpp
   src/identity.cpp
+  src/update_logic.cpp
+  src/update_service.cpp
   src/tls_identity.cpp
   src/lock_state.cpp
   src/net/ip_allowlist.cpp
@@ -891,6 +893,78 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME download_root COMMAND molink-core-download-root-test)
+
+# Self-update rules: version ordering, release/asset parsing, the artifact
+# chosen for each install shape, digest verification and installer command
+# lines. No network and no installation: the service that performs those is
+# not linked here.
+# update_logic.cpp needs <nlohmann/json.hpp>, which arrives with libuvcpp. The
+# protocol job configures with MOLINK_BUILD_CORE=OFF and has no uvcpp at all, so
+# this target lives under the same switch: it runs in every core build, and the
+# protocol job keeps its stock-runner build.
+if(MOLINK_BUILD_CORE)
+add_executable(molink-core-update-logic-test
+  tests/update_logic_test.cpp
+  src/update_logic.cpp
+)
+target_include_directories(molink-core-update-logic-test PRIVATE src)
+# <nlohmann/json.hpp> arrives with the uvcpp package; reuse that target's
+# include dirs. Only core builds get here (see the MOLINK_BUILD_CORE guard),
+# so UVP_UVCPP_TARGET is always defined.
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  get_target_property(_upd_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+  if(_upd_inc)
+    target_include_directories(molink-core-update-logic-test PRIVATE ${_upd_inc})
+  endif()
+endif()
+target_compile_definitions(molink-core-update-logic-test PRIVATE
+  MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+set_target_properties(molink-core-update-logic-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-update-logic-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME update_logic COMMAND molink-core-update-logic-test)
+endif()  # MOLINK_BUILD_CORE
+
+# check() end-to-end against a local HTTP server that serves the fake GitHub
+# response. The test never calls apply(): no download and no install run.
+if(MOLINK_BUILD_CORE)
+  add_executable(molink-core-update-service-test
+    tests/update_service_test.cpp
+    src/update_service.cpp
+    src/update_logic.cpp
+  )
+  target_include_directories(molink-core-update-service-test PRIVATE src)
+  if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+    get_target_property(_upd_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_upd_inc)
+      target_include_directories(molink-core-update-service-test PRIVATE ${_upd_inc})
+    endif()
+  endif()
+
+  target_compile_definitions(molink-core-update-service-test PRIVATE
+    MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  target_link_libraries(molink-core-update-service-test PRIVATE uvcpp_prebuilt)
+  if(WIN32)
+    target_link_libraries(molink-core-update-service-test PRIVATE ws2_32)
+  endif()
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+     CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+    target_link_libraries(molink-core-update-service-test PRIVATE stdc++fs)
+  endif()
+  set_target_properties(molink-core-update-service-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-update-service-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  add_test(NAME update_service COMMAND molink-core-update-service-test)
+  set_tests_properties(update_service PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # TCP port forwarding: mapping persistence, a real local listener paired with a
 # fake session bridge, byte counters, port release and the capability gate.

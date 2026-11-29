@@ -2554,9 +2554,12 @@ void show_startup_error(const std::string& primary,
 }
 
 int main(int argc, char** argv) {
+  bool silent_update = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--smoke-test") == 0) {
       g_smoke = true;
+    } else if (std::strcmp(argv[i], "--silent-update") == 0) {
+      silent_update = true;
     } else if (std::strcmp(argv[i], "--url") == 0 && i + 1 < argc) {
       g_url_override = argv[++i];
     } else if (std::strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
@@ -2569,6 +2572,34 @@ int main(int argc, char** argv) {
     }
   }
   g_url_mode = !g_url_override.empty();
+
+  if (silent_update) {
+    // Headless update for scripts and schedulers: run the core's documented
+    // --update path and return its exit code (0/2/3/4/5).
+    const std::string core = find_core();
+    if (core.empty()) {
+      std::fprintf(stderr,
+                   "moLink shell: molink-core not found; set MOLINK_CORE\n");
+      return 1;
+    }
+    const pid_t pid = fork();
+    if (pid < 0) {
+      std::fprintf(stderr, "moLink shell: could not start molink-core\n");
+      return 1;
+    }
+    if (pid == 0) {
+      execl(core.c_str(), core.c_str(), "--update", "--restart",
+            static_cast<char*>(nullptr));
+      _exit(127);
+    }
+    int status = 0;
+    pid_t waited = -1;
+    do {
+      waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) return 1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+  }
 
   if (!g_url_mode && !g_smoke && g_surface_path.empty()) {
     const std::string instance_path = instance_socket_path();

@@ -187,7 +187,42 @@ bool parse_args(int argc, char** argv, core_config& cfg, std::string& err) {
       cfg.lock_timeout_explicit = true;
       continue;
     }
+    if (arg == "--update" || arg == "--silent-update") {
+      cfg.update = true;
+      // The shell form means "install and come back with the new build".
+      if (arg == "--silent-update") cfg.update_restart = true;
+      continue;
+    }
+    if (arg == "--check-only") {
+      cfg.update_check_only = true;
+      continue;
+    }
+    if (arg == "--restart") {
+      cfg.update_restart = true;
+      continue;
+    }
+    if (arg.rfind("--asset=", 0) == 0) {
+      cfg.update_asset = arg.substr(8);
+      if (cfg.update_asset.empty()) {
+        err = "--asset needs an artifact name";
+        return false;
+      }
+      continue;
+    }
+    if (arg == "--asset") {
+      if (!value(cfg.update_asset)) return false;
+      if (cfg.update_asset.empty()) {
+        err = "--asset needs an artifact name";
+        return false;
+      }
+      continue;
+    }
     err = "unknown argument: " + arg;
+    return false;
+  }
+
+  if (cfg.update_check_only && !cfg.update) {
+    err = "--check-only only makes sense with --update";
     return false;
   }
 

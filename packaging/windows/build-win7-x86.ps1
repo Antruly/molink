@@ -379,5 +379,8 @@ if ($iscc) {
 }
 $nativeZip = Join-Path $Out "moLink-$Version-native-portable-x86.zip"
 Remove-Item -Force $nativeZip -ErrorAction SilentlyContinue
+# The updater's portable marker: the same file portable.nsi writes into the
+# x64 launcher's extraction directory.
+Set-Content -Path (Join-Path $pkg 'portable') -Value ''
 [System.IO.Compression.ZipFile]::CreateFromDirectory($pkg, $nativeZip)
 Write-Host "native zip: $nativeZip"

@@ -20,6 +20,7 @@
 #include "network_settings.h"
 #include "port_forward.h"
 #include "session_registry.h"
+#include "update_service.h"
 
 namespace uvcpp {
 class uvcpp_web_app;
@@ -55,6 +56,9 @@ struct api_deps {
   std::shared_ptr<server_client> server;
   std::shared_ptr<discovery_service> discovery;
   std::shared_ptr<ui_store> ui;
+  /// Self-updater. Null when this build has updates disabled (the API then
+  /// answers 503 instead of pretending to check).
+  std::shared_ptr<update_service> updater;
   /// Controller-side TCP mappings owned by this core. Null when this build
   /// has no forwarding support.
   std::shared_ptr<port_forward_manager> port_forward;
