@@ -23,6 +23,10 @@ struct asset {
   std::uint64_t size = 0;
   /// `sha256:<hex>` when GitHub published a digest, otherwise empty.
   std::string digest;
+  /// GitHub API asset endpoint (`assets[].url`). It answers
+  /// `Accept: application/octet-stream` with a redirect straight to the CDN,
+  /// so the download never has to reach github.com itself.
+  std::string api_url;
 };
 
 /// How this core was installed. The updater must replace the same artifact the
@@ -76,6 +80,10 @@ struct runtime_environment {
   bool android = false;
   bool macos = false;
 };
+
+/// The URL the downloader should request: the API asset endpoint when the
+/// release JSON published one, otherwise the browser download URL.
+const std::string& download_url(const asset& item);
 
 install_form detect_form(const runtime_environment& env);
 

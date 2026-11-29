@@ -99,6 +99,16 @@ void test_release_json() {
                 "every published asset is parsed");
   expect(assets[0].url.find("moLink-9.9.9-setup-x64.exe") != std::string::npos,
          "browser_download_url is parsed");
+  expect_eq(assets[0].api_url,
+            "https://api.github.com/repos/Antruly/molink/releases/assets/1111111",
+            "the API asset URL is parsed");
+  expect_eq(molink::update::download_url(assets[0]),
+            "https://api.github.com/repos/Antruly/molink/releases/assets/1111111",
+            "the download prefers the API asset endpoint");
+  expect_eq(assets[1].api_url, "",
+            "an asset without url keeps an empty api_url");
+  expect_eq(molink::update::download_url(assets[1]), assets[1].url,
+            "the browser URL is the fallback");
   expect(assets[0].size == 104857601ull, "size is parsed");
   expect_eq(assets[0].digest,
             "sha256:1111111111111111111111111111111111111111111111111111111111111111",

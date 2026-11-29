@@ -633,9 +633,15 @@ bool update_service::download(const update::asset& asset,
     }
   }
   const std::uint64_t total = asset.size;
+  // `assets[].url` returns the binary only when this header is present; it
+  // redirects to the CDN without touching github.com, which is unreachable on
+  // some networks even while api.github.com works (issue #198).
+  const bool via_api = !asset.api_url.empty();
+  const std::string& url = via_api ? asset.api_url : asset.url;
   std::uint64_t offset = 0;
   while (total == 0 || offset < total) {
     std::vector<std::pair<std::string, std::string>> headers;
+    if (via_api) headers.push_back({"Accept", "application/octet-stream"});
     if (total > 0) {
       const std::uint64_t end =
           (std::min)(total, offset + kChunkBytes) - 1;
@@ -643,7 +649,7 @@ bool update_service::download(const update::asset& asset,
                                       std::to_string(end)});
     }
     update_http::result response;
-    if (!update_http::get(asset.url, headers, kRequestTimeoutMs, response)) {
+    if (!update_http::get(url, headers, kRequestTimeoutMs, response)) {
       error_code = "network";
       error = response.error.empty() ? "download request failed"
                                      : response.error;

@@ -6,6 +6,7 @@
   "assets": [
     {
       "name": "moLink-9.9.9-setup-x64.exe",
+      "url": "https://api.github.com/repos/Antruly/molink/releases/assets/1111111",
       "browser_download_url": "https://github.com/Antruly/molink/releases/download/v9.9.9/moLink-9.9.9-setup-x64.exe",
       "size": 104857601,
       "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
