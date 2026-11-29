@@ -173,13 +173,13 @@ void test_check_against_fake_github() {
   molink::update_service::set_release_api_url_for_tests(url);
 
   {
-    molink::update_service updater(linux_settings("0.12.35"));
+    molink::update_service updater(linux_settings("0.12.36"));
     const molink::update_result result = updater.check_blocking();
     expect(result == molink::update_result::ok,
            "check() reports an update for an older build");
     const molink::update_snapshot state = updater.snapshot();
     expect(state.update_available, "the state says an update is available");
-    expect_eq(state.current, "0.12.35", "the current version is reported");
+    expect_eq(state.current, "0.12.36", "the current version is reported");
     expect_eq(state.latest, "0.12.36", "the latest version comes from tag_name");
     expect_eq(state.asset.name, "moLink-0.12.36-x86_64.AppImage",
               "check() selected the AppImage artifact");
@@ -218,7 +218,7 @@ void test_check_against_fake_github() {
         molink::update_service::set_release_api_url_for_tests(
             "http://127.0.0.1:" + std::to_string(redirector.port()) +
             "/latest.json");
-        molink::update_service updater(linux_settings("0.12.35"));
+        molink::update_service updater(linux_settings("0.12.36"));
         expect(updater.check_blocking() == molink::update_result::ok,
                "check() follows a cross-origin redirect");
         expect_eq(updater.snapshot().latest, "0.12.36",
@@ -231,7 +231,7 @@ void test_check_against_fake_github() {
   {
     molink::update_service::set_release_api_url_for_tests(
         "http://127.0.0.1:1/latest.json");
-    molink::update_service updater(linux_settings("0.12.35"));
+    molink::update_service updater(linux_settings("0.12.36"));
     const molink::update_result result = updater.check_blocking();
     expect(result == molink::update_result::network,
            "a refused connection is a network failure");
