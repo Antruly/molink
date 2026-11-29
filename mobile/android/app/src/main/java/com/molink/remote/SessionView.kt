@@ -68,6 +68,15 @@ class SessionView @JvmOverloads constructor(
 
     var onPageChanged: ((PageState) -> Unit)? = null
 
+    /**
+     * Read by the clipboard bridge from WebView's JavaBridge thread. Set by
+     * MainActivity to "the activity is resumed"; Android 10+ only lets the
+     * focused app read the clipboard, so an unfocused shell reports a
+     * background error instead of an empty string.
+     */
+    @Volatile
+    var isForeground: () -> Boolean = { false }
+
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var allowedHost = ""
     private var allowedPort = 0
@@ -87,6 +96,11 @@ class SessionView @JvmOverloads constructor(
         configure(webView)
         webView.addJavascriptInterface(DownloadBridge(), "MoLinkDownload")
         webView.addJavascriptInterface(touchBridge, "MoLinkTouch")
+        // Responses are JSON strings; the page side is lib/shell-clipboard.ts.
+        webView.addJavascriptInterface(
+            MolinkClipboard(context, trusted = { trustedPage }, foreground = { isForeground() }),
+            "MolinkClipboard",
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -164,6 +178,19 @@ class SessionView @JvmOverloads constructor(
                 manager.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)
             }, 80)
         }
+    }
+
+    /**
+     * Hands one toolbar press to the page (`window.molinkKeys`), which turns it
+     * into the keydown/keyup pairs the existing key forwarding already sends
+     * to the host. A plain key with no modifier arrives as an ordinary press.
+     */
+    fun sendKeyPress(press: KeyPress) {
+        if (press.key.isEmpty()) return
+        // Tapping a native toolbar button can move view focus away from the
+        // WebView; the page's key forwarding requires document.hasFocus().
+        webView.requestFocus()
+        webView.evaluateJavascript(ModifierKeys.callScript(press), null)
     }
 
     /**

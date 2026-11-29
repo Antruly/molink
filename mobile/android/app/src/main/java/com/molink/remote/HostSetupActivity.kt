@@ -6,7 +6,9 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 /**
@@ -24,6 +26,10 @@ class HostSetupActivity : AppCompatActivity() {
     private lateinit var errorText: TextView
     private lateinit var updateStatus: TextView
     private lateinit var updateButton: Button
+    private lateinit var recentTitle: TextView
+    private lateinit var recentHint: TextView
+    private lateinit var recentList: LinearLayout
+    private lateinit var recentStore: RecentHostStore
     private var clientToken: String? = null
     private var pendingUpdate: Updater.Release? = null
     private var awaitingInstallPermission = false
@@ -37,6 +43,10 @@ class HostSetupActivity : AppCompatActivity() {
         errorText = findViewById(R.id.text_error)
         updateStatus = findViewById(R.id.text_update_status)
         updateButton = findViewById(R.id.button_update)
+        recentTitle = findViewById(R.id.text_recent_title)
+        recentHint = findViewById(R.id.text_recent_hint)
+        recentList = findViewById(R.id.recent_hosts)
+        recentStore = RecentHostStore(this)
         updateStatus.text = getString(R.string.update_current, BuildConfig.VERSION_NAME)
         updateButton.setOnClickListener { onUpdateButton() }
 
@@ -46,6 +56,7 @@ class HostSetupActivity : AppCompatActivity() {
         clientToken = intent.getStringExtra(MainActivity.EXTRA_CLIENT_TOKEN)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+        renderRecentHosts()
 
         findViewById<Button>(R.id.button_connect).setOnClickListener { connect() }
         addressField.setOnEditorActionListener { _, actionId, _ ->
@@ -83,6 +94,9 @@ class HostSetupActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // The list may have been reordered by a session that just started or
+        // by a row removed elsewhere; it is cheap to rebuild.
+        renderRecentHosts()
         val release = pendingUpdate ?: return
         // The user may have just granted "install unknown apps"; continue the
         // download they asked for instead of making them tap again.
@@ -145,6 +159,39 @@ class HostSetupActivity : AppCompatActivity() {
         return if (mb >= 1) String.format("%.1f MB", mb) else "${bytes / 1024} KB"
     }
 
+    private fun renderRecentHosts() {
+        val entries = recentStore.load()
+        recentList.removeAllViews()
+        val visible = if (entries.isEmpty()) View.GONE else View.VISIBLE
+        recentTitle.visibility = visible
+        recentHint.visibility = visible
+        recentList.visibility = visible
+        for (entry in entries) {
+            val row = layoutInflater.inflate(R.layout.recent_host_row, recentList, false)
+            row.findViewById<TextView>(R.id.text_recent_name).text =
+                RecentHosts.displayName(entry)
+            row.findViewById<TextView>(R.id.text_recent_address).text = entry.authority
+            row.setOnClickListener {
+                addressField.setText(entry.authority)
+                addressField.setSelection(addressField.text.length)
+                codeField.requestFocus()
+            }
+            row.setOnLongClickListener {
+                // Only the address is stored, so deleting a row cannot leave
+                // a credential behind.
+                recentStore.remove(entry.authority)
+                renderRecentHosts()
+                Toast.makeText(
+                    this,
+                    getString(R.string.recent_host_removed, entry.authority),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                true
+            }
+            recentList.addView(row)
+        }
+    }
+
     private fun connect() {
         val raw = addressField.text.toString()
         val target = HostTarget.parse(raw)
@@ -164,6 +211,9 @@ class HostSetupActivity : AppCompatActivity() {
             .edit()
             .putString(KEY_ADDRESS, target.authority)
             .apply()
+        // The verification code never reaches this list, or any disk.
+        recentStore.record(target)
+        renderRecentHosts()
 
         val intent = Intent(this, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_HOST, target.host)

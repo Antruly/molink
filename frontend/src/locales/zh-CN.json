@@ -541,6 +541,7 @@
     "clipboard_read_failed": "无法读取本机剪贴板",
     "clipboard_write_failed": "无法写入本机剪贴板",
     "clipboard_unavailable": "当前浏览器环境不提供剪贴板",
+    "clipboard_android_empty": "本机剪贴板为空。Android 10 及以上首次读取需要先在本机复制一次内容，再点「从本机粘贴」。",
     "keyboard_grab_released": "已释放键盘抓取，本地快捷键恢复",
     "self_connect": "本机不能连接自己。",
     "host_only_mode": "此设备为被控端专用模式，不能连接其他设备。",

@@ -541,6 +541,7 @@
     "clipboard_read_failed": "Could not read the local clipboard",
     "clipboard_write_failed": "Could not write to the local clipboard",
     "clipboard_unavailable": "The browser does not expose the clipboard here",
+    "clipboard_android_empty": "The phone's clipboard is empty. On Android 10+ the first read can return nothing; copy something on the phone first, then tap Paste from this device again.",
     "keyboard_grab_released": "Keyboard grab released; local shortcuts work again",
     "self_connect": "This device cannot connect to itself.",
     "host_only_mode": "This device is host-only and cannot connect to other devices.",

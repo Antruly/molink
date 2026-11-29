@@ -2,9 +2,14 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { initialTheme } from './store/app'
+import { installShellKeys } from './lib/shell-keys'
 import './i18n'
 import './lib/diag-log'
 import './index.css'
+
+// The Android shell's key strip calls window.molinkKeys. Installing it in a
+// plain browser is harmless: nothing invokes it there.
+installShellKeys()
 
 // Apply the persisted theme before the first paint: the core uses a new port
 // every launch, so localStorage is empty on a fresh origin and the theme comes

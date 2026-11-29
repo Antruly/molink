@@ -44,6 +44,10 @@ import {
   type ComboForwardChoice,
 } from '../lib/combo-forward'
 import { logDiag } from '../lib/diag-log'
+import {
+  localClipboardWritable,
+  writeLocalClipboardText,
+} from '../lib/shell-clipboard'
 import type { ClipboardOfferPrompt } from '../lib/remote-clipboard'
 import type { Frame } from '../lib/protocol'
 import { forgetSessionScreenBuffer } from '../lib/screen-buffer'
@@ -1868,15 +1872,17 @@ export const useAppStore = create<AppState>((set, get) => {
           }
         },
         onClipboard: (text) => {
-          if (!navigator.clipboard?.writeText) {
+          if (!localClipboardWritable()) {
             // A local clipboard failure is not a session failure: the link is
             // healthy, so show a transient toast instead of the red banner.
             pushToast(id, 'clipboard_unavailable', 'warn')
             return
           }
+          // The Android shell exposes MolinkClipboard because the page is not
+          // a secure context; the desktop keeps using navigator.clipboard.
           // A rejected write (unfocused or permissionless browser) is not
           // actionable; do not cover the session with an error banner.
-          navigator.clipboard.writeText(text).catch(() => undefined)
+          void writeLocalClipboardText(text)
         },
         onFailure: (message, code, tone) => {
           reportFailure(id, message, code ?? null, tone)

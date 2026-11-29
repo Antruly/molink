@@ -12,10 +12,26 @@
     <string name="setup_note">Format: host:port. The port defaults to 28418. Only the address is remembered. On the host, enable remote access and the web client under Security.</string>
     <string name="setup_error_address">Enter a valid host address.</string>
     <string name="setup_error_port">The port must be between 1 and 65535.</string>
+    <string name="recent_hosts_title">Recent hosts</string>
+    <string name="recent_hosts_hint">Long-press to remove</string>
+    <string name="recent_host_removed">Removed %1$s</string>
 
     <string name="action_keyboard">Keyboard</string>
     <string name="action_reload">Reload</string>
     <string name="action_host">Host</string>
+
+    <string name="keys_title">Keys</string>
+    <string name="keys_show">Show</string>
+    <string name="keys_hide">Hide</string>
+    <string name="key_ctrl">Ctrl</string>
+    <string name="key_alt">Alt</string>
+    <string name="key_shift">Shift</string>
+    <string name="key_win">Win</string>
+
+    <string name="session_channel_name">Session</string>
+    <string name="session_channel_description">Keeps a remote-control session running</string>
+    <string name="session_notification_title">Remote session</string>
+    <string name="session_notification_text">Controlling %1$s</string>
 
     <string name="status_loading">Loading…</string>
     <string name="status_ready">Ready</string>

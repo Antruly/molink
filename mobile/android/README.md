@@ -1,9 +1,10 @@
-# moLink Android shell (M1)
+# moLink Android shell (M1 / M1.5)
 
 A Kotlin + WebView **control-side** client. It loads the existing moLink Web UI
 from a host's core (`http://<host>:<port>/`) and adds the parts a browser cannot
-do by itself: touchpad-style gestures, the system file picker, and downloads
-into `Download/`.
+do by itself: touchpad-style gestures, the system file picker, downloads into
+`Download/`, a recent-host list, a foreground keep-alive service, an on-screen
+key strip and a clipboard bridge.
 
 This is stage A of the mobile plan (roadmap §7): no native decoder, no
 `MediaCodec`, and the phone is not a host. The Web UI's existing tile/stream
@@ -17,10 +18,15 @@ mobile/android/
   app/src/main/
     AndroidManifest.xml
     java/com/molink/remote/
-      HostSetupActivity.kt     address + verification code (launcher)
-      MainActivity.kt          WebView activity, file chooser, downloads
-      SessionView.kt           WebView config + JS gesture bridge
+      HostSetupActivity.kt     address + verification code + recent hosts
+      MainActivity.kt          WebView activity, file chooser, downloads,
+                               foreground service, key strip
+      SessionView.kt           WebView config + JS gesture/clipboard bridges
       HostTarget.kt            host:port parsing / URL building
+      RecentHosts.kt           recent-host rules + SharedPreferences JSON
+      ModifierKeys.kt          key-strip modifiers -> molinkKeys() call
+      SessionService.kt        dataSync foreground service + notification
+      ClipboardBridge.kt       MolinkClipboard JSON protocol
       Downloads.kt             Download/ writer (MediaStore + legacy)
     res/                       layouts, English + Chinese strings, theme, icon
 ```
@@ -101,10 +107,25 @@ sources for the file manager). The launcher entry is **moLink Remote**.
    asks for the code and then still needs a connect form submission.)
 4. The top bar has **Keyboard** (focus the remote IME input and show the system
    keyboard), **Reload**, and **Host** (back to the address screen).
+5. The address screen lists the last 12 hosts, most recent first. Tapping one
+   fills the address field; long-pressing removes it. Only the address, port
+   and (once known) device name are stored — never the verification code.
+6. The collapsible **Keys** strip at the bottom toggles Ctrl/Alt/Shift/Win and
+   sends Esc/Tab/arrows/Enter/Backspace plus Ctrl+C/V/X/Z, Alt+Tab and
+   Ctrl+Shift+Esc. Each press goes through `window.molinkKeys(modifiers, key)`
+   in the page, which dispatches the same keydown/keyup sequence a physical
+   keyboard would.
+7. A live session runs a `dataSync` foreground service with a low-priority
+   `Controlling <host>` notification. Leaving the app or locking the screen
+   does not pause the WebView; closing the activity (Host button, back, task
+   removal) stops the service.
 
-The Web UI is not modified. Everything it already supports (session control,
-file drawer, clipboard panel, virtual keyboard button, quality panel, ...)
-stays available and uses normal touch input.
+The Web UI's layout and touch handling are not changed. Everything it already
+supports (session control, file drawer, clipboard panel, virtual keyboard
+button, quality panel, ...) stays available and uses normal touch input. The
+page gains one small shell hook (`window.molinkKeys` for the native key strip)
+and looks for the native `window.MolinkClipboard` object on its clipboard
+buttons.
 
 The app does not need (and cannot obtain) the host's per-launch `client`
 token. `/api/device` serves it to loopback peers only, so a phone is never
@@ -189,11 +210,15 @@ M1.
   picture focuses the page's hidden IME input (the Web UI's normal touch
   behaviour); the top-bar **Keyboard** button does the same explicitly and
   shows the system IME.
-- **Clipboard**: nothing is disabled. WebView's clipboard works with
-  `ClipboardManager` as usual (text selection / copy / paste in the page). The
-  Web UI's clipboard panel is unchanged. Note that a plain `http://` origin is
-  not a secure context, so the async Clipboard API may fall back to the Web
-  UI's own panel/commands.
+- **Clipboard**: the page is served over plain `http://`, which is not a secure
+  context, so `navigator.clipboard` is usually unavailable. The shell adds
+  `window.MolinkClipboard` (`getText()` / `setText()` returning JSON); the Web
+  UI's "copy from remote" and "paste to remote" buttons use it when present and
+  keep the old browser path otherwise. Reads are only attempted while the
+  activity is resumed. Android 10+ may return an empty clipboard on the first
+  read (the page then asks the user to copy something on the phone first);
+  automatic phone→host clipboard polling still uses `navigator.clipboard` and
+  therefore stays inactive inside the WebView. Text only — files are unchanged.
 - **Upload**: `WebChromeClient.onShowFileChooser` opens `ACTION_OPEN_DOCUMENT`
   with the page's MIME filters and multiple selection when requested.
 - **Download**:
@@ -213,10 +238,13 @@ M1.
 Verified on the build machine (no emulator or physical device was available):
 
 - `./gradlew :app:assembleDebug` succeeds and produces an installable APK.
-- `./gradlew :app:testDebugUnitTest` passes the JVM tests for URL building and
-  the gesture recogniser.
-- `aapt2 dump badging` reports package `com.molink.remote`, versionName
-  `0.12.41`, minSdk 24 / targetSdk 34.
+- `./gradlew :app:testDebugUnitTest` passes the JVM tests for URL building,
+  the gesture recogniser, recent-host ordering/dedup/limit, the modifier→key
+  mapping and the clipboard JSON envelope.
+- `aapt2 dump badging` on the debug APK reports `com.molink.remote` 0.12.41,
+  minSdk 24 / targetSdk 34, and the foreground-service permissions. The merged
+  manifest declares `.SessionService` with `foregroundServiceType="dataSync"`
+  (`0x1`).
 
 Not verified on hardware:
 
@@ -224,12 +252,18 @@ Not verified on hardware:
   session handshake, the touch gestures, IME show/hide, the file chooser, and
   downloads are implemented and unit/compile verified, but no phone or
   emulator was available to exercise them end to end.
+- **Foreground keep-alive, the key strip and the clipboard bridge.** They
+  compile and their pure logic is unit-tested, but no device confirmed that
+  the service survives a locked screen, that the synthetic key events reach
+  the host, or that `MolinkClipboard` reads/writes the real clipboard.
 
-Not implemented in M1:
+Not implemented yet:
 
 - Native decoding / `MediaCodec` (stage B), `SurfaceView` rendering.
 - Phone-as-host (screen capture / input injection, stage C).
-- Foreground service / keep-alive.
+- Stopping the service on a mid-session disconnect: the page has no "session
+  ended" signal to the shell yet, so the service runs until the activity is
+  destroyed or the task is removed.
 - Camera/microphone `onPermissionRequest` handling (the Web UI's voice call
   will not get microphone permission yet).
 - Pop-out windows (`window.open`): the mobile Web UI uses tabs.

@@ -96,6 +96,11 @@ import {
   shellInfo,
   windowAction,
 } from '../lib/shell'
+import {
+  localClipboardReadable,
+  nativeClipboardBridge,
+  readLocalClipboardText,
+} from '../lib/shell-clipboard'
 import { openSessionWindow } from '../lib/windows'
 import { QualityPanel } from './QualityPanel'
 import {
@@ -2495,14 +2500,31 @@ export function SessionView({
   }
 
   const sendToRemote = () => {
-    if (!navigator.clipboard?.readText) {
+    if (!localClipboardReadable()) {
       pushToast(tab.id, 'clipboard_unavailable', 'warn')
       return
     }
-    navigator.clipboard
-      .readText()
-      .then((text) => connection()?.setClipboard(text))
-      .catch(() => pushToast(tab.id, 'clipboard_read_failed', 'warn'))
+    readLocalClipboardText()
+      .then((text) => {
+        if (text === '') {
+          // An empty Android 10+ read is usually a permission/focus quirk on
+          // the first try, not an empty clipboard. Say how to retry instead of
+          // clearing the remote clipboard.
+          if (nativeClipboardBridge() !== null) {
+            pushToast(tab.id, 'clipboard_android_empty', 'warn')
+            return
+          }
+        }
+        connection()?.setClipboard(text)
+      })
+      .catch((error: unknown) => {
+        const code = error instanceof Error ? error.message : ''
+        if (nativeClipboardBridge() !== null && code === 'background') {
+          pushToast(tab.id, 'clipboard_android_empty', 'warn')
+          return
+        }
+        pushToast(tab.id, 'clipboard_read_failed', 'warn')
+      })
   }
 
   // The desktop eats Win/Alt shortcuts before the page sees them, so these are
