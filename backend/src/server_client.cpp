@@ -10,9 +10,8 @@
 #include <utility>
 
 #include <nlohmann/json.hpp>
-#include <web/uvcpp_http_client.h>
-#include <web/uvcpp_http_request.h>
-#include <web/uvcpp_http_response.h>
+
+#include "net/directory_http.h"
 
 // directory_address() opens a probe socket; keep the platform headers local to
 // this file so the macOS build gets close()/getaddrinfo() declarations too.
@@ -26,12 +25,8 @@
 #include <unistd.h>
 #endif
 
-// The config macro comes from the web headers above. Windows dependency builds
-// may omit OpenSSL entirely, in which case HTTPS reports a clear error.
-#if UVCPP_OPENSSL_ENABLE
-#include <openssl/err.h>
-#include <ssl/uvcpp_ssl_context.h>
-#endif
+// The HTTP transport (including its TLS context) lives in
+// net/directory_http.cpp; this file only decides *what* to request.
 
 #include "auth_state.h"
 #include "identity.h"
@@ -69,102 +64,11 @@ std::string trim(std::string value) {
   return value.substr(start);
 }
 
-struct parsed_url {
-  std::string host;
-  int port = 80;
-  std::string base;
-  bool tls = false;
-};
-
-bool parse_url(const std::string& raw, parsed_url& out, std::string& err) {
-  std::string rest;
-  if (raw.rfind("http://", 0) == 0) {
-    out.port = 80;
-    rest = raw.substr(7);
-  } else if (raw.rfind("https://", 0) == 0) {
-    out.port = 443;
-    out.tls = true;
-    rest = raw.substr(8);
-  } else {
-    err = "server URL must start with http:// or https://";
-    return false;
-  }
-  while (!rest.empty() && rest.back() == '/') rest.pop_back();
-  if (rest.empty()) {
-    err = "server URL has no host";
-    return false;
-  }
-  const std::size_t slash = rest.find('/');
-  const std::string authority =
-      slash == std::string::npos ? rest : rest.substr(0, slash);
-  out.base = slash == std::string::npos ? std::string() : rest.substr(slash);
-  std::string port_text;
-  if (!authority.empty() && authority.front() == '[') {
-    const std::size_t close = authority.find(']');
-    if (close == std::string::npos) {
-      err = "server URL has an invalid IPv6 host";
-      return false;
-    }
-    out.host = authority.substr(1, close - 1);
-    if (close + 1 < authority.size() && authority[close + 1] == ':') {
-      port_text = authority.substr(close + 2);
-    }
-  } else {
-    const std::size_t colon = authority.rfind(':');
-    if (colon != std::string::npos &&
-        authority.find(':') == colon) {
-      out.host = authority.substr(0, colon);
-      port_text = authority.substr(colon + 1);
-    } else {
-      out.host = authority;
-    }
-  }
-  if (out.host.empty()) {
-    err = "server URL has no host";
-    return false;
-  }
-  if (!port_text.empty()) {
-    try {
-      out.port = std::stoi(port_text);
-    } catch (...) {
-      err = "server URL has an invalid port";
-      return false;
-    }
-    if (out.port <= 0 || out.port > 65535) {
-      err = "server URL has an invalid port";
-      return false;
-    }
-  }
-  return true;
-}
-
 std::string credentials_path() {
   const std::string dir = config_directory();
   if (dir.empty()) return std::string();
   return (std::filesystem::path(dir) / "server.json").string();
 }
-
-/// Per-thread HTTP client cache. Every `uvcpp_http_client` owns its own uv
-/// loop, and the heartbeat used to build and tear one down (loop included) for
-/// every request. The client and its TLS context are kept until the thread
-/// exits and rebuilt only when the endpoint changes.
-///
-/// The context is declared before the client because the client keeps a raw
-/// pointer to it: members are destroyed in reverse order, so the client goes
-/// first (issue #56).
-struct cached_http_client {
-#if UVCPP_OPENSSL_ENABLE
-  uvcpp::uvcpp_ssl_context tls_context{uvcpp::tls_mode::CLIENT};
-#endif
-  uvcpp::uvcpp_http_client client;
-  std::string host;
-  int port = 0;
-  bool tls = false;
-#if UVCPP_OPENSSL_ENABLE
-  std::string ca_path;
-#endif
-  bool configured = false;
-};
 
 }  // namespace
 
@@ -927,139 +831,18 @@ bool server_client::request(bool post_method, const std::string& base_url,
                             const std::string& payload, std::string& body,
                             int& http_status, std::string& error) {
   std::lock_guard<std::mutex> http_lock(http_mutex_);
-  parsed_url parsed;
-  if (!parse_url(base_url, parsed, error)) return false;
-  std::string target = parsed.base + path;
-  if (!query.empty()) target += "?" + query;
-
-#if UVCPP_OPENSSL_ENABLE
-  const std::string ca_path =
-      parsed.tls && auth_ ? effective_server_ca(auth_->settings())
-                          : std::string();
-#else
-  if (parsed.tls) {
-    error = "this build has no TLS support; use an http:// server URL";
-    return false;
-  }
-#endif
-
-  // One client per thread, alive until the thread ends. libuvcpp's client is
-  // not safe to drive from two threads at once, which the http_mutex_ above
-  // also guarantees; the cache is worth it because each client brings its own
-  // uv loop, and heartbeat failures used to build and destroy one per retry.
-  thread_local std::unique_ptr<cached_http_client> cached;
-
-  const auto matches_endpoint = [&](const cached_http_client& candidate) {
-    if (!candidate.configured || candidate.host != parsed.host ||
-        candidate.port != parsed.port || candidate.tls != parsed.tls) {
-      return false;
-    }
-#if UVCPP_OPENSSL_ENABLE
-    // A settings change can swap the CA file; reload it with a fresh context.
-    if (candidate.ca_path != ca_path) return false;
-#endif
-    return true;
-  };
-
-  const auto configure = [&](cached_http_client& candidate) {
-    candidate.host = parsed.host;
-    candidate.port = parsed.port;
-    candidate.tls = parsed.tls;
-#if UVCPP_OPENSSL_ENABLE
-    candidate.ca_path = ca_path;
-    if (parsed.tls) {
-      candidate.tls_context.set_verify_mode(
-          uvcpp::tls_verify_mode::PEER_STRICT);
-      if (!ca_path.empty() &&
-          !candidate.tls_context.load_ca_file(ca_path)) {
-        error = "could not load the server CA file";
-        return false;
-      }
-      candidate.client.set_ssl_context(&candidate.tls_context);
-    }
-#endif
-    candidate.configured = true;
-    return true;
-  };
-
-  const auto connect_client = [&](cached_http_client& candidate) {
-    if (candidate.client.connect_wait(parsed.host.c_str(), parsed.port,
-                                      kHttpTimeoutMs) == 0) {
-      return true;
-    }
-#if UVCPP_OPENSSL_ENABLE
-    if (parsed.tls) {
-      // Surface the TLS reason: "could not connect" alone cannot tell a
-      // reachability problem from a certificate/handshake failure.
-      const std::string verify = candidate.client.peer_verify_error();
-      const int code = candidate.client.get_last_error();
-      if (!verify.empty()) {
-        error = "could not connect to the server: " + verify;
-      } else if (code != 0) {
-        error = "could not connect to the server (code " +
-                std::to_string(code) + ")";
-      } else {
-        error = "could not connect to the server (TLS handshake failed)";
-      }
-    } else {
-      error = "could not connect to the server";
-    }
-#else
-    error = "could not connect to the server";
-#endif
-    return false;
-  };
-
-  // A connected keep-alive connection can carry the next request. Anything
-  // else needs a new client: libuvcpp's client owns exactly one TCP handle and
-  // cannot reconnect it once it closed (UV_EALREADY), so a dead idle connection
-  // forces a rebuild. That is the one exception to "rebuild only when the URL
-  // changes". Exactly one request is sent per call; a failed write is reported
-  // to the caller rather than retried, so non-idempotent POSTs (a domain
-  // rotate, a signaling create) are never delivered twice.
-  const bool reuse_connection =
-      cached && matches_endpoint(*cached) &&
-      cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
-  if (!reuse_connection) {
-    // Rebuild when the endpoint changed, when this is the thread's first
-    // request, or when the previous keep-alive connection is gone.
-    cached.reset(new cached_http_client());
-    if (!configure(*cached)) {
-      cached.reset();
-      return false;
-    }
-    if (!connect_client(*cached)) {
-      cached.reset();
-      return false;
-    }
-  }
-
-  auto outgoing = post_method
-                      ? uvcpp::uvcpp_http_request::make_post(
-                            target.c_str(), payload.c_str(), payload.size(),
-                            "application/json")
-                      : uvcpp::uvcpp_http_request::make_get(target.c_str());
-  uvcpp::uvcpp_http_response response;
-  int rc = 0;
-#if UVCPP_OPENSSL_ENABLE
-  if (parsed.tls) {
-    rc = cached->client.send_wait_ssl(outgoing, response, kHttpTimeoutMs);
-  } else {
-    rc = cached->client.send_wait(outgoing, response, kHttpTimeoutMs);
-  }
-#else
-  rc = cached->client.send_wait(outgoing, response, kHttpTimeoutMs);
-#endif
-  if (rc != 0) {
-    // Drop the cached client: after a failed request libuvcpp's handle cannot
-    // be reconnected, and the next request starts from a clean context.
-    cached.reset();
-    error = "server request failed (" + std::to_string(rc) + ")";
-    return false;
-  }
-  http_status = static_cast<int>(response.status_code);
-  body = response.body.to_string();
-  return true;
+  directory_http_request outgoing;
+  outgoing.post = post_method;
+  outgoing.url = base_url;
+  outgoing.path = path;
+  outgoing.query = query;
+  outgoing.payload = payload;
+  outgoing.timeout_ms = kHttpTimeoutMs;
+  // The transport only loads this for https URLs. Handing it over
+  // unconditionally keeps the "is the URL TLS?" question in one place.
+  outgoing.ca_path =
+      auth_ ? effective_server_ca(auth_->settings()) : std::string();
+  return directory_http_execute(outgoing, body, http_status, error);
 }
 
 namespace {

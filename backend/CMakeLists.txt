@@ -283,6 +283,7 @@ set(MOLINK_CORE_SOURCES
   src/lock_state.cpp
   src/net/ip_allowlist.cpp
   src/net/outbound_policy.cpp
+  src/net/directory_http.cpp
   src/session_registry.cpp
   src/session_preset.cpp
   src/service_control.cpp
@@ -2118,6 +2119,42 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
   endif()
   add_test(NAME quic_loopback COMMAND molink-core-quic-loopback-test)
   set_tests_properties(quic_loopback PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Directory HTTP transport (issue #163): a heartbeat retrying against an
+# unreachable directory used to leak one uv loop (epoll + signal pipes) per
+# attempt because libuv's asynchronous getaddrinfo cannot be cancelled. After
+# a few hours the descriptor table was exhausted, uv_loop_init failed halfway
+# and the next uv_run dereferenced a NULL internal_fields. This test hangs a
+# sentinel hostname in the resolver, drops RLIMIT_NOFILE, and requires the
+# request path to survive 20000 failing rounds without growing its fd table.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-directory-http-test
+    tests/directory_http_test.cpp
+    src/net/directory_http.cpp
+  )
+  target_include_directories(molink-core-directory-http-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-directory-http-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-directory-http-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-directory-http-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-directory-http-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-directory-http-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-directory-http-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME directory_http COMMAND molink-core-directory-http-test)
 endif()
 
 # Slow-receiver pressure on the real relay transport: a loopback WebSocket
