@@ -126,4 +126,14 @@ class RecentHostsTest {
         assertEquals("Office PC", RecentHosts.displayName(entry("host", label = " Office PC ")))
         assertEquals("[fe80::1]:28418", RecentHosts.displayName(entry("fe80::1")))
     }
+
+    @Test
+    fun displayLinePutsTheDeviceNameBeforeTheAddress() {
+        assertEquals(
+            "Office PC · host:28418",
+            RecentHosts.displayLine(entry("host", label = " Office PC ")),
+        )
+        // Unnamed rows keep only the address, never a dangling separator.
+        assertEquals("[fe80::1]:28418", RecentHosts.displayLine(entry("fe80::1")))
+    }
 }

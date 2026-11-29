@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -150,6 +151,8 @@ class MainActivity : AppCompatActivity() {
             view.onFileChooser = ::showFileChooser
             view.onDownload = ::onDownload
             view.onPageChanged = ::onPageChanged
+            view.onSessionEnded = ::onSessionEnded
+            view.onHostName = ::onHostName
             view.isForeground = { inForeground }
         }
         sessionView.load(destination, clientToken, loginCode)
@@ -317,6 +320,44 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * The page reports a terminal session end (host closed it, the code was
+     * rejected, reconnects were abandoned, or the user closed the tab).
+     * Transient disconnects never get here: the page retries them itself.
+     *
+     * Without this the foreground service lived until the activity was
+     * destroyed, keeping the notification (and the process) alive for a
+     * session that was already over. `serviceStarted` is cleared so a
+     * reconnect within this activity can take the service back.
+     */
+    private fun onSessionEnded(reason: SessionEndReason) {
+        Log.i(TAG, "session ended: ${reason.wire}")
+        serviceStarted = false
+        SessionService.stop(this)
+        statusLabel.setText(R.string.status_disconnected)
+    }
+
+    /**
+     * The host's own device name from the welcome. It labels the recent-host
+     * row (`设备名 · host:port`) instead of the address the user typed. The
+     * store keeps a previous label when the name is blank.
+     */
+    private fun onHostName(name: String) {
+        val destination = target ?: return
+        // A welcome means the page is connected again; if the service was
+        // released after a previous end, take it back — but only while the
+        // activity is visible, since Android 12+ blocks background starts.
+        if (inForeground) maybeStartSessionService()
+        statusLabel.setText(R.string.status_ready)
+        Thread {
+            try {
+                RecentHostStore(this).record(destination, name)
+            } catch (error: Exception) {
+                Log.w(TAG, "could not store host name", error)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     private fun showFileChooser(
         params: WebChromeClient.FileChooserParams,
         callback: ValueCallback<Array<Uri>>,
@@ -422,6 +463,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "MainActivity"
+
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_CODE = "code"

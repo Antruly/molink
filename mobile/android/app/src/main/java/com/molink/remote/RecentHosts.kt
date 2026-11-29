@@ -40,6 +40,16 @@ object RecentHosts {
         entry.label.trim().ifEmpty { entry.authority }
 
     /**
+     * The recent-host row: `Device · host:port` once the host reported its
+     * name, and just `host:port` before that (the setup screen never knows a
+     * name). [displayName] is kept for callers that only want the name.
+     */
+    fun displayLine(entry: RecentHost): String {
+        val name = entry.label.trim()
+        return if (name.isEmpty()) entry.authority else "$name · ${entry.authority}"
+    }
+
+    /**
      * Drops invalid rows, merges equal authorities (host names are
      * case-insensitive), sorts newest first and cuts the list to [LIMIT].
      */

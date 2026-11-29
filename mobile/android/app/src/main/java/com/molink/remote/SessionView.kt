@@ -69,6 +69,18 @@ class SessionView @JvmOverloads constructor(
     var onPageChanged: ((PageState) -> Unit)? = null
 
     /**
+     * Set by MainActivity: the host page reported a terminal session end
+     * (`window.MolinkSession.ended`). Called on the main thread.
+     */
+    var onSessionEnded: ((SessionEndReason) -> Unit)? = null
+
+    /**
+     * Set by MainActivity: the host page reported its `device_name` from the
+     * welcome (`window.MolinkSession.hostName`). Called on the main thread.
+     */
+    var onHostName: ((String) -> Unit)? = null
+
+    /**
      * Read by the clipboard bridge from WebView's JavaBridge thread. Set by
      * MainActivity to "the activity is resumed"; Android 10+ only lets the
      * focused app read the clipboard, so an unfocused shell reports a
@@ -100,6 +112,16 @@ class SessionView @JvmOverloads constructor(
         webView.addJavascriptInterface(
             MolinkClipboard(context, trusted = { trustedPage }, foreground = { isForeground() }),
             "MolinkClipboard",
+        )
+        // The page tells the shell when a session really ended and, once
+        // connected, what the host machine is called. See lib/shell-session.ts.
+        webView.addJavascriptInterface(
+            MolinkSessionBridge(
+                trusted = { trustedPage },
+                onEnded = { reason -> mainHandler.post { onSessionEnded?.invoke(reason) } },
+                onHostName = { name -> mainHandler.post { onHostName?.invoke(name) } },
+            ),
+            "MolinkSession",
         )
     }
 

@@ -36,6 +36,7 @@
     <string name="status_loading">Loading…</string>
     <string name="status_ready">Ready</string>
     <string name="status_error">Load failed</string>
+    <string name="status_disconnected">Disconnected</string>
 
     <string name="download_started">Download started</string>
     <string name="download_saved">Saved to Download</string>
