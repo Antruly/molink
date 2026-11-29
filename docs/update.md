@@ -25,7 +25,7 @@ moLink --silent-update               # 桌面壳透传给 core
 `--check-only` 的输出示例：
 
 ```json
-{"asset":null,"current":"0.12.44","form":"unknown","latest":"0.12.44","update_available":false}
+{"asset":null,"current":"0.12.45","form":"unknown","latest":"0.12.45","update_available":false}
 ```
 
 `form` 是当前运行形态（`appimage` / `deb` / `rpm` / `installer` / `portable` / `android` / `unknown`），它决定安装时选哪个资产。
