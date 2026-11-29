@@ -8,6 +8,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <type_traits>
+#include <utility>
 #include <string>
 #include <thread>
 #include <utility>
@@ -260,13 +262,109 @@ struct connect_completion {
   std::atomic<int> status{0};
 };
 
+/// The 32-bit Windows 7 build links a libuvcpp that predates the TLS accessors
+/// used below (`get_tcp_client`, `peer_verify_error`, `get_last_error`,
+/// `set_tls_server_name`, `set_tls_handshake_timeout_ms`). Each call is wrapped
+/// in a trait so that build still compiles: it simply loses the SNI override
+/// and the handshake-timer workaround.
+template <typename T, typename = void>
+struct has_get_tcp_client : std::false_type {};
+template <typename T>
+struct has_get_tcp_client<
+    T, std::void_t<decltype(std::declval<T&>().get_tcp_client())>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_peer_verify_error : std::false_type {};
+template <typename T>
+struct has_peer_verify_error<
+    T, std::void_t<decltype(std::declval<T&>().peer_verify_error())>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_get_last_error : std::false_type {};
+template <typename T>
+struct has_get_last_error<
+    T, std::void_t<decltype(std::declval<T&>().get_last_error())>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_tls_server_name : std::false_type {};
+template <typename T>
+struct has_tls_server_name<
+    T, std::void_t<decltype(std::declval<T&>().set_tls_server_name(
+           std::declval<const std::string&>()))>> : std::true_type {};
+
+template <typename T, typename = void>
+struct has_handshake_timeout : std::false_type {};
+template <typename T>
+struct has_handshake_timeout<
+    T, std::void_t<decltype(std::declval<T&>().set_tls_handshake_timeout_ms(0))>>
+    : std::true_type {};
+
+template <typename Tcp>
+void set_sni_if_available(Tcp* tcp, const std::string& host) {
+  if constexpr (has_tls_server_name<Tcp>::value) {
+    tcp->set_tls_server_name(host);
+  } else {
+    (void)tcp;
+    (void)host;
+  }
+}
+
+/// libuvcpp's own handshake timer is armed with a uv timer handle that is only
+/// closed inside ~uvcpp_tcp_client; the enclosing http client then calls
+/// uv_loop_close() without pumping again, so a handshake abandoned on that path
+/// leaves the timer in "closing" state and the whole loop leaks. This driver
+/// owns the deadline and destroys the client between loop iterations, so
+/// disabling the library timer is safe - when the build has the setter.
+template <typename Tcp>
+void disable_handshake_timer_if_available(Tcp* tcp) {
+  if constexpr (has_handshake_timeout<Tcp>::value) {
+    tcp->set_tls_handshake_timeout_ms(0);
+  } else {
+    (void)tcp;
+  }
+}
+
+/// Point the TLS session at `host` even though the socket is already connected
+/// to a literal address: SNI and PEER_STRICT both key off the name.
+template <typename Client>
+void configure_tls_target_if_available(Client& client, const std::string& host) {
+  if constexpr (has_get_tcp_client<Client>::value) {
+    if (auto* tcp = client.get_tcp_client()) {
+      set_sni_if_available(tcp, host);
+      disable_handshake_timer_if_available(tcp);
+    }
+  } else {
+    (void)client;
+    (void)host;
+  }
+}
+
+template <typename Client>
+std::string peer_verify_or_empty(Client& client) {
+  if constexpr (has_peer_verify_error<Client>::value) {
+    return client.peer_verify_error();
+  }
+  return std::string();
+}
+
+template <typename Client>
+int last_error_or_zero(Client& client) {
+  if constexpr (has_get_last_error<Client>::value) {
+    return client.get_last_error();
+  }
+  return 0;
+}
+
 /// Describe why the last connect failed, preferring the TLS reason (a
 /// certificate/handshake failure is not a reachability problem).
-std::string connect_error(const cached_http_client& candidate, bool tls) {
+std::string connect_error(cached_http_client& candidate, bool tls) {
 #if UVCPP_OPENSSL_ENABLE
   if (tls) {
-    const std::string verify = candidate.client.peer_verify_error();
-    const int code = candidate.client.get_last_error();
+    const std::string verify = peer_verify_or_empty(candidate.client);
+    const int code = last_error_or_zero(candidate.client);
     // X509_V_OK renders as "ok": the chain verified, so it is not the reason
     // the connection failed (a protocol error / timeout is).
     if (!verify.empty() && verify != "ok") {
@@ -298,17 +396,7 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
   if (parsed.tls) {
     // The TLS session must see the directory's name even though the socket
     // goes to the pre-resolved address: SNI and PEER_STRICT both key off it.
-    if (uvcpp::uvcpp_tcp_client* tcp = candidate.client.get_tcp_client()) {
-      tcp->set_tls_server_name(parsed.host);
-      // libuvcpp's own handshake timer is armed with a uv timer handle that is
-      // only closed inside ~uvcpp_tcp_client. The enclosing http client then
-      // calls uv_loop_close() without pumping again, so a handshake abandoned
-      // on that path leaves the timer in "closing" state and the whole loop
-      // (epoll, signal pipes, eventfd...) is leaked. This driver owns the
-      // deadline and destroys the client between loop iterations, so disable
-      // the library timer: no timer handle, nothing left to close late.
-      tcp->set_tls_handshake_timeout_ms(0);
-    }
+    configure_tls_target_if_available(candidate.client, parsed.host);
   }
 #endif
   auto completion = std::make_shared<connect_completion>();
