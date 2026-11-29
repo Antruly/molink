@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -17,6 +18,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
@@ -29,12 +31,40 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sessionView: SessionView
     private lateinit var hostLabel: TextView
     private lateinit var statusLabel: TextView
+    private lateinit var keyStateLabel: TextView
 
     private var target: HostTarget? = null
     private var loginCode: String = ""
 
+    /**
+     * The old shell paused the WebView in onPause, which freezes the remote
+     * picture as soon as the phone locks or the user switches apps. Keeping it
+     * alive is the default; a caller can still opt into the old behaviour.
+     */
+    private var pauseWebViewInBackground = false
+
+    /** True between onResume and onPause; read by the clipboard bridge. */
+    @Volatile
+    private var inForeground = false
+
+    private var serviceStarted = false
+
+    private val modifierLatched = linkedMapOf(
+        ModifierKeys.CTRL to false,
+        ModifierKeys.ALT to false,
+        ModifierKeys.SHIFT to false,
+        ModifierKeys.WIN to false,
+    )
+    private val modifierButtons = mutableMapOf<String, Button>()
+
     private var pendingChooser: ValueCallback<Array<Uri>>? = null
     private var pendingDownload: DownloadRequest? = null
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // The foreground service runs either way; the notification is just
+            // hidden when the user declines on Android 13+.
+        }
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -94,6 +124,7 @@ class MainActivity : AppCompatActivity() {
             finish()
             return
         }
+        pauseWebViewInBackground = intent.getBooleanExtra(EXTRA_PAUSE_IN_BACKGROUND, false)
         val destination = HostTarget(host, port)
         target = destination
         loginCode = intent.getStringExtra(EXTRA_CODE).orEmpty().trim()
@@ -103,6 +134,7 @@ class MainActivity : AppCompatActivity() {
 
         hostLabel = findViewById(R.id.text_host)
         statusLabel = findViewById(R.id.text_status)
+        keyStateLabel = findViewById(R.id.text_key_state)
         hostLabel.text = destination.authority
         statusLabel.setText(R.string.status_loading)
 
@@ -118,8 +150,10 @@ class MainActivity : AppCompatActivity() {
             view.onFileChooser = ::showFileChooser
             view.onDownload = ::onDownload
             view.onPageChanged = ::onPageChanged
+            view.isForeground = { inForeground }
         }
         sessionView.load(destination, clientToken, loginCode)
+        setupKeyBar()
 
         findViewById<Button>(R.id.button_keyboard).setOnClickListener {
             sessionView.toggleKeyboard()
@@ -140,22 +174,137 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Android 12+ refuses a foreground-service start from the background;
+        // the activity is visible here, which is the one safe moment.
+        maybeStartSessionService()
+    }
+
     override fun onResume() {
         super.onResume()
+        inForeground = true
         if (::sessionView.isInitialized) sessionView.webView.onResume()
     }
 
     override fun onPause() {
+        inForeground = false
         if (::sessionView.isInitialized) {
-            sessionView.webView.onPause()
+            // Keep the renderer alive while the screen is off or another app
+            // is in front; the session is still supposed to be running. Only
+            // callers that ask for the old behaviour pause rendering here.
+            if (pauseWebViewInBackground) sessionView.webView.onPause()
             CookieManager.getInstance().flush()
         }
         super.onPause()
     }
 
+    override fun onStop() {
+        inForeground = false
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        SessionService.stop(this)
         if (::sessionView.isInitialized) sessionView.destroy()
         super.onDestroy()
+    }
+
+    private fun maybeStartSessionService() {
+        if (serviceStarted) return
+        val destination = target ?: return
+        serviceStarted = true
+        SessionService.start(this, destination, loginCode)
+        requestNotificationPermission()
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /**
+     * Bottom key strip: four latched modifiers, a row of single keys and a row
+     * of common combinations. Every press goes to the page's `molinkKeys`
+     * bridge (see lib/shell-keys.ts), which dispatches the keyboard events the
+     * existing forwarding path already understands.
+     */
+    private fun setupKeyBar() {
+        val body = findViewById<View>(R.id.key_bar_body)
+        val toggle = findViewById<Button>(R.id.button_keys_toggle)
+        toggle.setOnClickListener {
+            val show = body.visibility != View.VISIBLE
+            body.visibility = if (show) View.VISIBLE else View.GONE
+            toggle.setText(if (show) R.string.keys_hide else R.string.keys_show)
+        }
+
+        val modifiers = findViewById<LinearLayout>(R.id.key_row_modifiers)
+        addModifierButton(modifiers, ModifierKeys.CTRL, R.string.key_ctrl)
+        addModifierButton(modifiers, ModifierKeys.ALT, R.string.key_alt)
+        addModifierButton(modifiers, ModifierKeys.SHIFT, R.string.key_shift)
+        addModifierButton(modifiers, ModifierKeys.WIN, R.string.key_win)
+
+        val keys = findViewById<LinearLayout>(R.id.key_row_keys)
+        for (label in listOf("Esc", "Tab", "↑", "↓", "←", "→", "Enter", "⌫")) {
+            addKeyButton(keys, label) { sendKey(label) }
+        }
+
+        val combos = findViewById<LinearLayout>(R.id.key_row_combos)
+        for (combo in ModifierKeys.COMBOS) {
+            addKeyButton(combos, ModifierKeys.displayLabel(combo)) {
+                sessionView.sendKeyPress(combo)
+            }
+        }
+        refreshModifiers()
+    }
+
+    private fun addModifierButton(parent: LinearLayout, modifier: String, labelRes: Int) {
+        val button = inflateKey(parent)
+        button.setText(labelRes)
+        button.setOnClickListener {
+            modifierLatched[modifier] = !(modifierLatched[modifier] ?: false)
+            refreshModifiers()
+        }
+        modifierButtons[modifier] = button
+        parent.addView(button)
+    }
+
+    private fun addKeyButton(parent: LinearLayout, label: String, onPress: () -> Unit) {
+        val button = inflateKey(parent)
+        button.text = label
+        button.setOnClickListener { onPress() }
+        parent.addView(button)
+    }
+
+    private fun inflateKey(parent: LinearLayout): Button =
+        layoutInflater.inflate(R.layout.key_button, parent, false) as Button
+
+    private fun refreshModifiers() {
+        for ((modifier, button) in modifierButtons) {
+            button.isSelected = modifierLatched[modifier] == true
+        }
+        val active = ModifierKeys.ORDER.filter { modifierLatched[it] == true }
+        keyStateLabel.text = active.joinToString("+") { ModifierKeys.modifierLabel(it) }
+        keyStateLabel.visibility = if (active.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** A key tap with whatever modifiers are latched right now. */
+    private fun sendKey(label: String) {
+        sessionView.sendKeyPress(
+            ModifierKeys.press(
+                ctrl = modifierLatched[ModifierKeys.CTRL] == true,
+                alt = modifierLatched[ModifierKeys.ALT] == true,
+                shift = modifierLatched[ModifierKeys.SHIFT] == true,
+                win = modifierLatched[ModifierKeys.WIN] == true,
+                label = label,
+            ),
+        )
     }
 
     private fun onPageChanged(state: PageState) {
@@ -277,5 +426,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_PORT = "port"
         const val EXTRA_CODE = "code"
         const val EXTRA_CLIENT_TOKEN = "client_token"
+
+        /** Opt back into the old "pause the WebView in onPause" behaviour. */
+        const val EXTRA_PAUSE_IN_BACKGROUND = "pause_in_background"
     }
 }
