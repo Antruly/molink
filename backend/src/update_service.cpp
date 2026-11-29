@@ -11,6 +11,7 @@
 #include <fstream>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 #include "sha256.h"
 #include "version.h"
@@ -303,25 +304,24 @@ std::string resolve_location(const std::string& base,
 /// release-assets.githubusercontent.com. Each hop therefore gets its own
 /// client: that is also what makes the Host header and TLS context correct for
 /// the new origin.
-/// `set_follow_redirects` arrived in libuvcpp after the 32-bit Windows 7 build
-/// pinned its version; that build must still compile.
-template <typename Client>
-auto disable_redirect_following(Client& client)
-    -> decltype(client.set_follow_redirects(false), void()) {
-  client.set_follow_redirects(false);
-}
+/// The 32-bit Windows 7 build links a libuvcpp that predates
+/// `set_follow_redirects` and `peer_verify_error`. Detect the members instead
+/// of requiring them: a plain `...` fallback cannot be used here because
+/// passing a non-copyable client through varargs needs its deleted copy
+/// constructor.
+template <typename T, typename = void>
+struct has_follow_redirects : std::false_type {};
+template <typename T>
+struct has_follow_redirects<
+    T, std::void_t<decltype(std::declval<T&>().set_follow_redirects(false))>>
+    : std::true_type {};
 
-inline void disable_redirect_following(...) {}
-
-/// Same story for the TLS verification message: older libuvcpp builds do not
-/// expose it, and the Windows 7 target must still compile without it.
-template <typename Client>
-auto peer_verify_error_or_empty(Client& client, std::string& out)
-    -> decltype(client.peer_verify_error(), void()) {
-  out = client.peer_verify_error();
-}
-
-inline void peer_verify_error_or_empty(...) {}
+template <typename T, typename = void>
+struct has_peer_verify_error : std::false_type {};
+template <typename T>
+struct has_peer_verify_error<
+    T, std::void_t<decltype(std::declval<T&>().peer_verify_error())>>
+    : std::true_type {};
 
 bool http_get(const std::string& url,
               const std::vector<std::pair<std::string, std::string>>& headers,
@@ -352,13 +352,17 @@ bool http_get(const std::string& url,
     // layers silently disagreeing about which origin may be followed. The
     // Windows 7 (MinGW) build links an older libuvcpp that predates this
     // setter, so call it only when the member exists.
-    disable_redirect_following(client);
+    if constexpr (has_follow_redirects<uvcpp::uvcpp_http_client>::value) {
+      client.set_follow_redirects(false);
+    }
     const int connected = client.connect_wait(parsed.host.c_str(), parsed.port,
                                               kConnectTimeoutMs);
     if (connected != 0) {
 #if UVCPP_OPENSSL_ENABLE
       std::string verify;
-      peer_verify_error_or_empty(client, verify);
+      if constexpr (has_peer_verify_error<uvcpp::uvcpp_http_client>::value) {
+        verify = client.peer_verify_error();
+      }
       if (!verify.empty()) {
         out.error = "connect failed: " + verify;
       } else {
