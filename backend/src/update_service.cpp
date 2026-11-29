@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <type_traits>
 
 #include "sha256.h"
 #include "version.h"
@@ -302,6 +303,26 @@ std::string resolve_location(const std::string& base,
 /// release-assets.githubusercontent.com. Each hop therefore gets its own
 /// client: that is also what makes the Host header and TLS context correct for
 /// the new origin.
+/// `set_follow_redirects` arrived in libuvcpp after the 32-bit Windows 7 build
+/// pinned its version; that build must still compile.
+template <typename Client>
+auto disable_redirect_following(Client& client)
+    -> decltype(client.set_follow_redirects(false), void()) {
+  client.set_follow_redirects(false);
+}
+
+inline void disable_redirect_following(...) {}
+
+/// Same story for the TLS verification message: older libuvcpp builds do not
+/// expose it, and the Windows 7 target must still compile without it.
+template <typename Client>
+auto peer_verify_error_or_empty(Client& client, std::string& out)
+    -> decltype(client.peer_verify_error(), void()) {
+  out = client.peer_verify_error();
+}
+
+inline void peer_verify_error_or_empty(...) {}
+
 bool http_get(const std::string& url,
               const std::vector<std::pair<std::string, std::string>>& headers,
               int timeout_ms, http_result& out) {
@@ -328,13 +349,16 @@ bool http_get(const std::string& url,
     if (parsed.tls) client.set_ssl_context(&tls_context);
 #endif
     // Cross-origin redirects are handled below; leaving this off avoids two
-    // layers silently disagreeing about which origin may be followed.
-    client.set_follow_redirects(false);
+    // layers silently disagreeing about which origin may be followed. The
+    // Windows 7 (MinGW) build links an older libuvcpp that predates this
+    // setter, so call it only when the member exists.
+    disable_redirect_following(client);
     const int connected = client.connect_wait(parsed.host.c_str(), parsed.port,
                                               kConnectTimeoutMs);
     if (connected != 0) {
 #if UVCPP_OPENSSL_ENABLE
-      const std::string verify = client.peer_verify_error();
+      std::string verify;
+      peer_verify_error_or_empty(client, verify);
       if (!verify.empty()) {
         out.error = "connect failed: " + verify;
       } else {
