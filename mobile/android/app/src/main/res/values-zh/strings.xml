@@ -9,7 +9,7 @@
     <string name="setup_code">验证码</string>
     <string name="setup_code_hint">主机上显示的验证码</string>
     <string name="setup_connect">连接</string>
-    <string name="setup_note">格式：host:port，端口默认 28418。只会记住地址。请先在被控端「安全」设置中开启远程访问和网页客户端。</string>
+    <string name="setup_note">格式：host:port，端口默认 28418。只会记住地址。请先在被控端「安全」设置中开启「允许局域网 / IP 访问」和「允许浏览器客户端」。</string>
     <string name="setup_error_address">请输入有效的主机地址。</string>
     <string name="setup_error_port">端口必须在 1 到 65535 之间。</string>
     <string name="recent_hosts_title">最近设备</string>
@@ -18,6 +18,7 @@
 
     <string name="action_keyboard">键盘</string>
     <string name="action_reload">重连</string>
+    <string name="action_retry">重试</string>
     <string name="action_host">主机</string>
 
     <string name="keys_title">按键</string>
@@ -47,8 +48,12 @@
     <string name="file_picker_unavailable">没有可用的文件选择器</string>
 
     <string name="web_error">页面加载失败：%1$s</string>
+    <string name="web_error_title">页面加载失败</string>
     <string name="web_http_error">主机返回 HTTP %1$d</string>
-    <string name="web_http_forbidden">主机拒绝了网页端。请在被控端「安全」设置中开启远程访问和网页客户端。</string>
+    <string name="web_http_error_code">主机返回 HTTP %1$d（%2$s）</string>
+    <string name="web_client_disabled">主机未允许浏览器客户端：请在被控端「设置 → 安全」打开「允许浏览器客户端」，再重试。</string>
+    <string name="web_connect_failed">连不上主机：确认「允许局域网 / IP 访问」已开、地址端口正确、防火墙放行。</string>
+    <string name="web_https_required">主机的「局域网会话加密」开着，当前版本 App 只支持 http：请先在主机上关闭局域网会话加密，或用桌面客户端。</string>
 
     <string name="update_check">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
