@@ -1478,6 +1478,28 @@ std::wstring find_core_exe() {
   return std::wstring();
 }
 
+/// `moLink-native --silent-update`: run the core's headless update and return
+/// its exit code. No window is created, so this works from a script.
+int run_silent_update() {
+  const std::wstring core = find_core_exe();
+  if (core.empty()) return 1;
+  std::wstring command = L"\"" + core + L"\" --update --restart";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                      &process)) {
+    return 1;
+  }
+  WaitForSingleObject(process.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(process.hProcess, &code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return static_cast<int>(code);
+}
+
 /// %LOCALAPPDATA%\moLink\native-core.log — the core's stderr. The shell owns
 /// the process, so without this a failed directory registration (TLS, DNS,
 /// ip_denied) is invisible after the fact.
@@ -13305,7 +13327,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g.local_core_token = client_token;
   }
   bool standalone = false;
+  bool silent_update = false;
   for (int i = 1; i < __argc; ++i) {
+    if (wcscmp(__wargv[i], L"--silent-update") == 0) {
+      silent_update = true;
+      continue;
+    }
     if (wcscmp(__wargv[i], L"--rename-test") == 0) {
       g.rename_test = true;
       continue;
@@ -13368,6 +13395,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                           ? app_state::theme_mode::dark
                           : app_state::theme_mode::automatic);
     }
+  }
+  if (silent_update) {
+    CoUninitialize();
+    return run_silent_update();
   }
   // One shell per session. Two instances would each start a host core from
   // the same configuration directory, so the directory would see the same

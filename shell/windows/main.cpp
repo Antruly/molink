@@ -239,6 +239,32 @@ std::wstring find_core() {
   return std::wstring();
 }
 
+/// `moLink --silent-update`: hand the update to the core and wait, so a script
+/// or scheduled task sees the core's documented exit code. No window is
+/// created and no WebView2 runtime is needed.
+int run_silent_update() {
+  const std::wstring core = find_core();
+  if (core.empty()) {
+    SetLastError(ERROR_FILE_NOT_FOUND);
+    return 1;
+  }
+  std::wstring command = L"\"" + core + L"\" --update --restart";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                      &process)) {
+    return 1;
+  }
+  WaitForSingleObject(process.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(process.hProcess, &code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return static_cast<int>(code);
+}
+
 std::wstring find_web_root() {
   wchar_t env[MAX_PATH * 4] = {};
   const DWORD env_length = GetEnvironmentVariableW(
@@ -2080,11 +2106,14 @@ int run(HINSTANCE instance) {
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
   int argc = 0;
+  bool silent_update = false;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argv != nullptr) {
     for (int i = 1; i < argc; ++i) {
       if (wcscmp(argv[i], L"--smoke-test") == 0) {
         g_smoke = true;
+      } else if (wcscmp(argv[i], L"--silent-update") == 0) {
+        silent_update = true;
       } else if (wcscmp(argv[i], L"--url") == 0 && i + 1 < argc) {
         g_url_override = argv[++i];
       } else if (wcscmp(argv[i], L"--host") == 0 && i + 1 < argc) {
@@ -2107,6 +2136,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     }
     LocalFree(argv);
   }
+  if (silent_update) return run_silent_update();
   g_url_mode = !g_url_override.empty();
   g_instance = instance;
   return run(instance);

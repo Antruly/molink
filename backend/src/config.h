@@ -60,6 +60,15 @@ struct core_config {
   int lock_timeout_seconds = 60;
   /// True when --lock-timeout was given, so a persisted UI setting is ignored.
   bool lock_timeout_explicit = false;
+  /// Headless self-update: check (and install) the latest release, then exit.
+  bool update = false;
+  bool update_check_only = false;
+  /// --asset=<name> overrides the artifact chosen for this installation.
+  std::string update_asset;
+  /// Relaunch moLink after a successful install. `moLink --silent-update`
+  /// passes this through; a bare `molink-core --update` leaves the new build
+  /// for the next launch unless the flag is present.
+  bool update_restart = false;
 };
 
 /// Parse command-line arguments. Unknown arguments are reported through

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- DownloadManager destinations on Android 9 and older. On Android 10+
+         the updater uses DownloadManager's own content:// URI instead. -->
+    <external-path name="downloads" path="Download/" />
+    <external-files-path name="app_downloads" path="Download/" />
+</paths>

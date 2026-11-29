@@ -1434,3 +1434,69 @@ export function deletePortMapping(
     token,
   )
 }
+
+// ---- self-update ---------------------------------------------------------
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'needs_restart'
+  | 'needs_privilege'
+  | 'done'
+  | 'error'
+
+export interface UpdateAssetInfo {
+  name: string
+  url: string
+  size: number
+  /// `sha256:<hex>` when the release published a digest; empty otherwise.
+  sha256: string
+}
+
+export interface UpdateState {
+  phase: UpdatePhase
+  current: string
+  latest: string
+  update_available: boolean
+  asset_index: number
+  asset: UpdateAssetInfo | null
+  bytes: number
+  total_bytes: number
+  /// 0..1; stays 0 when the total is unknown.
+  progress: number
+  form: string
+  error_code: string
+  message: string
+  exit_code: number
+}
+
+/// Starts a background release check on the core and returns the initial
+/// state; poll fetchUpdateState() until the phase leaves `checking`.
+export function checkCoreUpdate(token: string): Promise<UpdateState> {
+  return request<UpdateState>('/api/update/check', {}, token)
+}
+
+/// Starts downloading, verifying and installing. The response is immediate;
+/// progress comes from fetchUpdateState().
+export function applyCoreUpdate(
+  token: string,
+  assetIndex = -1,
+  restart = true,
+): Promise<UpdateState> {
+  return request<UpdateState>(
+    '/api/update/apply',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset: assetIndex, restart }),
+    },
+    token,
+  )
+}
+
+export function fetchUpdateState(token: string): Promise<UpdateState> {
+  return request<UpdateState>('/api/update/state', {}, token)
+}

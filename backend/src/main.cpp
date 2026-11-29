@@ -270,6 +270,12 @@ void print_usage() {
       << "  --print-ready        print one JSON line on stdout when ready\n"
       << "  --open-ui            open the local web UI in the default browser\n"
       << "                       (the URL carries the per-run client token)\n"
+      << "  --update             check for a newer release; install it when the\n"
+      << "                       current installation form is supported\n"
+      << "  --check-only         with --update: print the result and exit\n"
+      << "                       (0 = update available, 2 = already current)\n"
+      << "  --asset <name>       override the selected release artifact\n"
+      << "  --restart            relaunch moLink after a successful install\n"
       << "  --version            print version and exit\n"
       << "  --help               show this help\n";
 }
@@ -428,6 +434,116 @@ class adaptive_input final : public input_injector {
 };
 #endif
 
+int update_exit_code(molink::update_result result) {
+  switch (result) {
+    case molink::update_result::ok:
+      return 0;
+    case molink::update_result::up_to_date:
+      return 2;
+    case molink::update_result::checksum:
+      return 3;
+    case molink::update_result::privilege:
+      return 4;
+    case molink::update_result::network:
+      return 5;
+    case molink::update_result::failed:
+      break;
+  }
+  return 1;
+}
+
+uvcpp::uvcpp_json update_asset_json(const molink::update::asset& asset) {
+  uvcpp::uvcpp_json item;
+  item["name"] = asset.name;
+  item["url"] = asset.url;
+  item["size"] = static_cast<long long>(asset.size);
+  item["sha256"] = asset.digest;
+  return item;
+}
+
+/// Headless `--update`. Never starts the web server, so it can be run from a
+/// script or a scheduler while moLink is closed. Exit codes are part of the
+/// interface: 0 success, 2 current, 3 checksum, 4 privilege, 5 network.
+int run_update_cli(const molink::core_config& cfg) {
+  molink::update_settings settings;
+  settings.current_version = MOLINK_VERSION;
+  std::string core_path;
+  settings.env = molink::update_service::detect_environment(cfg.parent_pid,
+                                                            &core_path);
+  settings.core_path = core_path;
+  const char* appimage = std::getenv("APPIMAGE");
+  if (appimage != nullptr) settings.appimage_path = appimage;
+  settings.parent_pid = cfg.parent_pid;
+  // An explicit artifact name is the caller's decision; the install step
+  // still refuses a form it cannot handle.
+  settings.require_form_asset = cfg.update_asset.empty();
+  // The CLI returns after the new build has been launched; the process is
+  // about to exit on its own, so there is nothing extra to stop.
+  settings.request_exit = [] {};
+
+  auto service = std::make_shared<molink::update_service>(std::move(settings));
+  const molink::update_result checked = service->check_blocking();
+  const molink::update_snapshot state = service->snapshot();
+  if (checked == molink::update_result::network ||
+      checked == molink::update_result::failed) {
+    std::cerr << "molink update: "
+              << (state.message.empty() ? "update check failed"
+                                        : state.message)
+              << "\n";
+    return update_exit_code(checked == molink::update_result::network
+                                ? checked
+                                : molink::update_result::failed);
+  }
+
+  int asset_index = state.asset_index;
+  if (!cfg.update_asset.empty()) {
+    asset_index = service->asset_index_by_name(cfg.update_asset);
+    if (asset_index < 0) {
+      std::cerr << "molink update: no release asset named "
+                << cfg.update_asset << "\n";
+      return 1;
+    }
+  }
+  const std::vector<molink::update::asset> assets =
+      service->available_assets();
+  const molink::update::asset selected =
+      asset_index >= 0 && asset_index < static_cast<int>(assets.size())
+          ? assets[static_cast<std::size_t>(asset_index)]
+          : molink::update::asset{};
+
+  if (cfg.update_check_only) {
+    uvcpp::uvcpp_json j;
+    j["current"] = state.current;
+    j["latest"] = state.latest;
+    j["update_available"] = state.update_available;
+    j["form"] = state.form;
+    if (!selected.name.empty()) {
+      j["asset"] = update_asset_json(selected);
+    } else {
+      j["asset"] = nullptr;
+    }
+    std::cout << uvcpp::uvcpp_json_dump(j) << "\n";
+    return state.update_available ? 0 : 2;
+  }
+
+  if (!state.update_available) {
+    std::cerr << "molink update: already up to date (v" << state.current
+              << ")\n";
+    return 2;
+  }
+  std::cerr << "molink update: installing v" << state.latest << " ("
+            << selected.name << ")\n";
+  const molink::update_result applied =
+      service->apply_blocking(asset_index, cfg.update_restart);
+  const molink::update_snapshot done = service->snapshot();
+  if (applied == molink::update_result::ok) {
+    std::cerr << "molink update: " << done.message << "\n";
+  } else if (!done.message.empty()) {
+    std::cerr << "molink update: " << done.message << "\n";
+  }
+  return update_exit_code(applied);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -485,6 +601,9 @@ int main(int argc, char** argv) {
   if (cfg.show_version) {
     std::cout << "molink-core " MOLINK_VERSION " (protocol 1)\n";
     return 0;
+  }
+  if (cfg.update) {
+    return run_update_cli(cfg);
   }
 
   std::string identity_error;
@@ -913,6 +1032,26 @@ int main(int argc, char** argv) {
   }
 
   api_deps deps;
+  {
+    // Detect the install shape once: the asset choice must match the running
+    // artifact (AppImage vs deb vs rpm, installed vs portable on Windows).
+    update_settings update_options;
+    update_options.current_version = MOLINK_VERSION;
+    std::string update_core_path;
+    update_options.env =
+        update_service::detect_environment(cfg.parent_pid, &update_core_path);
+    update_options.core_path = update_core_path;
+    const char* appimage = std::getenv("APPIMAGE");
+    if (appimage != nullptr) update_options.appimage_path = appimage;
+    update_options.parent_pid = cfg.parent_pid;
+    update_options.request_exit = [&app] {
+      begin_shutdown();
+      g_stop = 1;
+      app.stop();
+    };
+    deps.updater =
+        std::make_shared<update_service>(std::move(update_options));
+  }
   deps.bound_port = bound_port;
   deps.tls_enabled = tls_enabled;
   deps.ui = ui_preferences;

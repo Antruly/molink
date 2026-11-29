@@ -37,5 +37,9 @@ VIAddVersionKey "LegalCopyright" "MIT"
 Section
   SetOutPath "$INSTDIR"
   File /r "${PKG_DIR}\*.*"
+  ; The updater reads this marker to tell a portable tree from an installed
+  ; copy (together with the writable directory check).
+  FileOpen $0 "$INSTDIR\portable" w
+  FileClose $0
   Exec "$INSTDIR\${APP_EXE}"
 SectionEnd

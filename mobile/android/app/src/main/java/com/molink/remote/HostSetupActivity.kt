@@ -22,7 +22,11 @@ class HostSetupActivity : AppCompatActivity() {
     private lateinit var addressField: EditText
     private lateinit var codeField: EditText
     private lateinit var errorText: TextView
+    private lateinit var updateStatus: TextView
+    private lateinit var updateButton: Button
     private var clientToken: String? = null
+    private var pendingUpdate: Updater.Release? = null
+    private var awaitingInstallPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +35,10 @@ class HostSetupActivity : AppCompatActivity() {
         addressField = findViewById(R.id.input_address)
         codeField = findViewById(R.id.input_code)
         errorText = findViewById(R.id.text_error)
+        updateStatus = findViewById(R.id.text_update_status)
+        updateButton = findViewById(R.id.button_update)
+        updateStatus.text = getString(R.string.update_current, BuildConfig.VERSION_NAME)
+        updateButton.setOnClickListener { onUpdateButton() }
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         addressField.setText(initialAddress(prefs.getString(KEY_ADDRESS, null)))
@@ -71,6 +79,70 @@ class HostSetupActivity : AppCompatActivity() {
             return if (host.contains(':')) "[$host]:$port" else "$host:$port"
         }
         return saved.orEmpty()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val release = pendingUpdate ?: return
+        // The user may have just granted "install unknown apps"; continue the
+        // download they asked for instead of making them tap again.
+        if (awaitingInstallPermission && Updater.canInstallPackages(this)) {
+            awaitingInstallPermission = false
+            startUpdateDownload(release)
+        }
+    }
+
+    private fun onUpdateButton() {
+        pendingUpdate?.let {
+            startUpdateDownload(it)
+            return
+        }
+        updateButton.isEnabled = false
+        updateStatus.setText(R.string.update_checking)
+        Updater.check(this, BuildConfig.VERSION_NAME) { result ->
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                updateButton.isEnabled = true
+                when (result) {
+                    is Updater.CheckResult.Newer -> {
+                        pendingUpdate = result.release
+                        updateStatus.text = getString(
+                            R.string.update_available,
+                            result.release.version,
+                            formatSize(result.release.size),
+                        )
+                        updateButton.setText(R.string.update_download_install)
+                    }
+                    Updater.CheckResult.Current -> {
+                        updateStatus.setText(R.string.update_up_to_date)
+                        updateButton.setText(R.string.update_check)
+                    }
+                    is Updater.CheckResult.Failed -> {
+                        updateStatus.text = result.message
+                        updateButton.setText(R.string.update_check)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startUpdateDownload(release: Updater.Release) {
+        if (!Updater.canInstallPackages(this)) {
+            awaitingInstallPermission = true
+            updateStatus.setText(R.string.update_install_permission)
+            Updater.openInstallSettings(this)
+            return
+        }
+        awaitingInstallPermission = false
+        Updater.downloadAndInstall(this, release)
+        updateStatus.setText(R.string.update_download_started)
+        updateButton.setText(R.string.update_download_install)
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes <= 0) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1) String.format("%.1f MB", mb) else "${bytes / 1024} KB"
     }
 
     private fun connect() {

@@ -32,4 +32,22 @@
     <string name="web_error">Page failed to load: %1$s</string>
     <string name="web_http_error">The host returned HTTP %1$d</string>
     <string name="web_http_forbidden">The host refused the web UI. Enable remote access and the web client in the host\'s Security settings.</string>
+
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_current">moLink %1$s</string>
+    <string name="update_available">Version %1$s is available (%2$s). Download the APK, then confirm the install in the system dialog.</string>
+    <string name="update_download_install">Download and install</string>
+    <string name="update_downloading">Downloading the moLink update</string>
+    <string name="update_download_started">Download started. When it finishes, tap Install in the system dialog.</string>
+    <string name="update_download_failed">Could not download the update</string>
+    <string name="update_up_to_date">You are running the latest version</string>
+    <string name="update_error_network">Could not reach GitHub. Check the network and try again.</string>
+    <string name="update_error_http">GitHub returned HTTP %1$d</string>
+    <string name="update_error_parse">The release information could not be read</string>
+    <string name="update_error_no_apk">The latest release has no Android APK</string>
+    <string name="update_install_permission">Allow moLink to install unknown apps, then tap Download and install again.</string>
+    <string name="update_install_blocked">Android requires one confirmation: the system installer will ask before installing.</string>
+    <string name="update_installer_unavailable">No package installer is available</string>
+    <string name="update_settings_unavailable">Could not open the install permission settings</string>
 </resources>
