@@ -26,7 +26,7 @@ signal=11 SIGSEGV
 addr=0x3e8000ff3f7
 pid=1045017
 started=2026-11-28T21:03:38+0800
-version=0.12.37
+version=0.12.38
 frames=8
 frame0=0x5c180d7a962e
 frame1=0x728dfa045330
@@ -59,10 +59,10 @@ cdb -z core-50948-1795871038.dmp -c ".ecxr; kb"
 2. 同时刻的日志（`%APPDATA%\moLink\logs\molink-*.log` 或 `~/.config/moLink/logs/`）
 3. 崩溃前在做什么：有没有远程会话、是否长时间空闲、ID 服务器是否连得上
 
-## 已知会崩溃的路径（截至 0.12.37）
+## 已知会崩溃的路径（截至 0.12.38）
 
 - **WS 发帧**（已修）：会话断开后仍向已释放连接发视频帧，崩在 zlib。0.12.32 起用 libuvcpp 1.12.0 的 `retired` 守卫 + 会话侧先停推送。
-- **ID 服务器心跳**（未结案）：服务器连不上时，心跳线程里 `uvcpp_http_client::connect_wait` 的 `uv_run` 偶发 SIGSEGV（issue #163）。0.12.37 起会留下 `crash-*.txt`，下次出现请按上面三样一起提。
+- **ID 服务器心跳**（未结案）：服务器连不上时，心跳线程里 `uvcpp_http_client::connect_wait` 的 `uv_run` 偶发 SIGSEGV（issue #163）。0.12.38 起会留下 `crash-*.txt`，下次出现请按上面三样一起提。
 
 ## 服务模式没有桌面会话时
 
