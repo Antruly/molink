@@ -9,7 +9,7 @@
     <string name="setup_code">Verification code</string>
     <string name="setup_code_hint">Code shown on the host</string>
     <string name="setup_connect">Connect</string>
-    <string name="setup_note">Format: host:port. The port defaults to 28418. Only the address is remembered. On the host, enable remote access and the web client under Security.</string>
+    <string name="setup_note">Format: host:port. The port defaults to 28418. Only the address is remembered. On the host, enable “Allow LAN / IP access” and “Allow browser clients” under Security.</string>
     <string name="setup_error_address">Enter a valid host address.</string>
     <string name="setup_error_port">The port must be between 1 and 65535.</string>
     <string name="recent_hosts_title">Recent hosts</string>
@@ -18,6 +18,7 @@
 
     <string name="action_keyboard">Keyboard</string>
     <string name="action_reload">Reload</string>
+    <string name="action_retry">Retry</string>
     <string name="action_host">Host</string>
 
     <string name="keys_title">Keys</string>
@@ -47,8 +48,12 @@
     <string name="file_picker_unavailable">No file picker is available</string>
 
     <string name="web_error">Page failed to load: %1$s</string>
+    <string name="web_error_title">Page failed to load</string>
     <string name="web_http_error">The host returned HTTP %1$d</string>
-    <string name="web_http_forbidden">The host refused the web UI. Enable remote access and the web client in the host\'s Security settings.</string>
+    <string name="web_http_error_code">The host returned HTTP %1$d (%2$s)</string>
+    <string name="web_client_disabled">The host does not allow browser clients. On the controlled machine, open Settings → Security and turn on “Allow browser clients”, then retry.</string>
+    <string name="web_connect_failed">Cannot reach the host. Make sure “Allow LAN / IP access” is on, the address and port are correct, and the firewall allows the connection.</string>
+    <string name="web_https_required">The host has “Encrypt LAN sessions” enabled, but this app version only supports http. Turn off LAN encryption on the host, or use the desktop client.</string>
 
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking for updates…</string>

@@ -60,7 +60,43 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="#000000" />
+        android:background="#000000">
+
+        <!-- Opaque error page. MainActivity adds the WebView at index 0 so
+             this panel stays above it; the diagnosis message and the retry
+             button replace the old toast-only failure path. -->
+        <LinearLayout
+            android:id="@+id/error_panel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/canvas"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="28dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/text_error"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/web_error_title"
+                android:textColor="@color/ink"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/button_retry"
+                style="@style/Widget.MoLink.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginTop="20dp"
+                android:minWidth="120dp"
+                android:text="@string/action_retry" />
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Collapsible key strip: latched modifiers, single keys and common
          combinations. Collapsed by default so the picture keeps the height. -->

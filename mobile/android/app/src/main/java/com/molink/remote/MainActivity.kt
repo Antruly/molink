@@ -33,6 +33,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hostLabel: TextView
     private lateinit var statusLabel: TextView
     private lateinit var keyStateLabel: TextView
+    private lateinit var errorPanel: View
+    private lateinit var errorLabel: TextView
 
     private var target: HostTarget? = null
     private var loginCode: String = ""
@@ -136,13 +138,18 @@ class MainActivity : AppCompatActivity() {
         hostLabel = findViewById(R.id.text_host)
         statusLabel = findViewById(R.id.text_status)
         keyStateLabel = findViewById(R.id.text_key_state)
+        errorPanel = findViewById(R.id.error_panel)
+        errorLabel = findViewById(R.id.text_error)
         hostLabel.text = destination.authority
         statusLabel.setText(R.string.status_loading)
 
         val container = findViewById<FrameLayout>(R.id.session_container)
         sessionView = SessionView(this).also { view ->
+            // Index 0: the error panel comes from the layout and must stay
+            // above the WebView.
             container.addView(
                 view,
+                0,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -151,6 +158,7 @@ class MainActivity : AppCompatActivity() {
             view.onFileChooser = ::showFileChooser
             view.onDownload = ::onDownload
             view.onPageChanged = ::onPageChanged
+            view.onLoadError = ::onLoadError
             view.onSessionEnded = ::onSessionEnded
             view.onHostName = ::onHostName
             view.isForeground = { inForeground }
@@ -166,6 +174,10 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.button_host).setOnClickListener {
             finish()
+        }
+        findViewById<Button>(R.id.button_retry).setOnClickListener {
+            hideError()
+            sessionView.retry()
         }
 
         onBackPressedDispatcher.addCallback(this) {
@@ -318,6 +330,30 @@ class MainActivity : AppCompatActivity() {
                 PageState.ERROR -> R.string.status_error
             },
         )
+        when (state) {
+            // Show the panel immediately; the background diagnosis replaces
+            // this placeholder message when it arrives.
+            PageState.ERROR -> showError(getString(R.string.web_error_title))
+            PageState.LOADING, PageState.READY -> hideError()
+        }
+    }
+
+    /**
+     * The main frame failed and [SessionView] resolved an actionable message
+     * (which host switch to enable, or the HTTP status/code).
+     */
+    private fun onLoadError(message: String) {
+        showError(message)
+    }
+
+    private fun showError(message: String? = null) {
+        if (message != null) errorLabel.text = message
+        errorPanel.visibility = View.VISIBLE
+        errorPanel.bringToFront()
+    }
+
+    private fun hideError() {
+        errorPanel.visibility = View.GONE
     }
 
     /**

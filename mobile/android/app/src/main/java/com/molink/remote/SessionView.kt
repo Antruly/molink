@@ -25,6 +25,10 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -69,6 +73,14 @@ class SessionView @JvmOverloads constructor(
     var onPageChanged: ((PageState) -> Unit)? = null
 
     /**
+     * Set by MainActivity: the main frame failed and this is the actionable
+     * message to show above the picture. Always called on the main thread.
+     * The diagnosis runs on a background thread, so this can arrive a little
+     * after [onPageChanged] reported [PageState.ERROR].
+     */
+    var onLoadError: ((String) -> Unit)? = null
+
+    /**
      * Set by MainActivity: the host page reported a terminal session end
      * (`window.MolinkSession.ended`). Called on the main thread.
      */
@@ -92,6 +104,27 @@ class SessionView @JvmOverloads constructor(
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var allowedHost = ""
     private var allowedPort = 0
+
+    /** The URL the session was opened with; [retry] reloads exactly this. */
+    private var sessionUrl: String? = null
+
+    /** True once destroy() ran; background probes must not touch the UI then. */
+    @Volatile
+    private var destroyed = false
+
+    /**
+     * Set by onPageStarted and cleared only by a new main-frame load. A 403
+     * body still finishes loading, and its onPageFinished must not mark the
+     * page READY and hide the error panel again.
+     */
+    private var mainFrameFailed = false
+
+    /**
+     * Bumped on every main-frame start. A probe captures it and its result is
+     * dropped when a newer load (for example the Retry button) has begun, so
+     * a slow old probe cannot cover a fresh, possibly successful page.
+     */
+    private var loadGeneration = 0
 
     /** True while the WebView is on the host page the bridge is allowed to serve. */
     @Volatile
@@ -178,11 +211,27 @@ class SessionView @JvmOverloads constructor(
     fun load(target: HostTarget, clientToken: String?, code: String) {
         allowedHost = target.host
         allowedPort = target.port
-        webView.loadUrl(target.sessionUrl(clientToken, code))
+        val url = target.sessionUrl(clientToken, code)
+        sessionUrl = url
+        webView.loadUrl(url)
     }
 
     fun reload() {
         webView.reload()
+    }
+
+    /**
+     * The error panel's Retry button. [webView.reload] would reload whatever
+     * error document Chromium committed, so go back to the URL the session was
+     * opened with instead.
+     */
+    fun retry() {
+        val url = sessionUrl
+        if (url.isNullOrEmpty()) {
+            webView.reload()
+        } else {
+            webView.loadUrl(url)
+        }
     }
 
     fun toggleKeyboard() {
@@ -229,6 +278,7 @@ class SessionView @JvmOverloads constructor(
     }
 
     fun destroy() {
+        destroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         downloadSinks.values.forEach { it.abort() }
         downloadSinks.clear()
@@ -263,6 +313,119 @@ class SessionView @JvmOverloads constructor(
         }
     }
 
+    private data class ProbeResult(
+        val statusCode: Int,
+        val body: String?,
+        val error: Throwable?,
+    )
+
+    /**
+     * One short GET of the page that just failed, run off the main thread.
+     * It is only used to read the host's JSON error `code` (403 bodies) and to
+     * learn whether the failure was a refused connection or a TLS handshake,
+     * so a few kilobytes are enough and redirects are followed.
+     */
+    private fun probe(url: String): ProbeResult {
+        var connection: HttpURLConnection? = null
+        return try {
+            val opened = URL(url).openConnection() as HttpURLConnection
+            connection = opened
+            opened.connectTimeout = PROBE_TIMEOUT_MS
+            opened.readTimeout = PROBE_TIMEOUT_MS
+            opened.instanceFollowRedirects = true
+            opened.requestMethod = "GET"
+            opened.setRequestProperty("Accept", "application/json, text/plain, */*")
+            val status = opened.responseCode
+            val stream = if (status >= 400) opened.errorStream else opened.inputStream
+            val body = stream?.use { readLimited(it) }
+            ProbeResult(status, body, null)
+        } catch (error: Throwable) {
+            ProbeResult(0, null, error)
+        } finally {
+            try {
+                connection?.disconnect()
+            } catch (_: Throwable) {
+                // Closing an already-failed connection is not interesting.
+            }
+        }
+    }
+
+    private fun readLimited(stream: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(1024)
+        var total = 0
+        while (total < MAX_ERROR_BODY) {
+            val read = stream.read(buffer, 0, minOf(buffer.size, MAX_ERROR_BODY - total))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            total += read
+        }
+        return out.toString("UTF-8")
+    }
+
+    /** Resolves a [ConnectDiagnosis.Result] to the string the panel shows. */
+    private fun diagnosisMessage(
+        statusCode: Int,
+        body: String?,
+        error: Throwable?,
+    ): String? {
+        val result = ConnectDiagnosis.diagnose(statusCode, body, error) ?: return null
+        return context.getString(result.messageRes, *result.args.toTypedArray())
+    }
+
+    private fun postLoadError(message: String, generation: Int) {
+        mainHandler.post {
+            if (!destroyed && generation == loadGeneration) onLoadError?.invoke(message)
+        }
+    }
+
+    /** A 4xx/5xx response: read the body for its `code` field, then explain. */
+    private fun diagnoseHttpError(url: String?, statusCode: Int) {
+        val generation = loadGeneration
+        if (statusCode <= 0) {
+            postLoadError(context.getString(R.string.web_error_title), generation)
+            return
+        }
+        if (url.isNullOrEmpty()) {
+            postLoadError(context.getString(R.string.web_http_error, statusCode), generation)
+            return
+        }
+        Thread {
+            val probe = probe(url)
+            val message = diagnosisMessage(statusCode, probe.body, null)
+                ?: context.getString(R.string.web_http_error, statusCode)
+            postLoadError(message, generation)
+        }.apply { isDaemon = true }.start()
+    }
+
+    /**
+     * A transport-level failure: probe the same URL so the exception type can
+     * tell a refused connection from a TLS handshake. The WebView's own error
+     * code is the fallback for the cases the probe cannot reproduce.
+     */
+    private fun diagnoseLoadFailure(url: String?, errorCode: Int, detail: String) {
+        val generation = loadGeneration
+        val fallback = context.getString(R.string.web_error, detail)
+        if (url.isNullOrEmpty()) {
+            postLoadError(fallbackFor(errorCode, fallback), generation)
+            return
+        }
+        Thread {
+            val probe = probe(url)
+            val message = diagnosisMessage(probe.statusCode, probe.body, probe.error)
+                ?: fallbackFor(errorCode, fallback)
+            postLoadError(message, generation)
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun fallbackFor(errorCode: Int, fallback: String): String = when (errorCode) {
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE ->
+            context.getString(R.string.web_https_required)
+        WebViewClient.ERROR_CONNECT, WebViewClient.ERROR_HOST_LOOKUP ->
+            context.getString(R.string.web_connect_failed)
+        else -> fallback
+    }
+
     private inner class ShellClient : WebViewClient() {
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -270,6 +433,8 @@ class SessionView @JvmOverloads constructor(
             // The previous document is going away; a held button from it must
             // not leak into the new one.
             touchBridge.reset()
+            mainFrameFailed = false
+            loadGeneration++
             onPageChanged?.invoke(PageState.LOADING)
             // Inject early so the capture listeners exist before the SPA
             // starts; onPageFinished injects again as a fallback.
@@ -279,7 +444,9 @@ class SessionView @JvmOverloads constructor(
         override fun onPageFinished(view: WebView?, url: String?) {
             updateTrusted(url)
             injectBridge()
-            onPageChanged?.invoke(PageState.READY)
+            // An HTTP error still "finishes" with the host's error body on
+            // screen; reporting READY here would hide the error panel.
+            if (!mainFrameFailed) onPageChanged?.invoke(PageState.READY)
         }
 
         override fun shouldOverrideUrlLoading(
@@ -312,15 +479,17 @@ class SessionView @JvmOverloads constructor(
             error: WebResourceError?,
         ) {
             if (request?.isForMainFrame != true) return
+            mainFrameFailed = true
             onPageChanged?.invoke(PageState.ERROR)
-            val detail = error?.description?.toString().orEmpty()
-            mainHandler.post {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.web_error, detail),
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
+            // A refused connection or a TLS handshake never reaches
+            // onReceivedHttpError, and the WebView only reports a terse
+            // description. Probe the same URL on a worker thread, then name
+            // the host setting that explains it.
+            diagnoseLoadFailure(
+                url = request.url?.toString(),
+                errorCode = error?.errorCode ?: 0,
+                detail = error?.description?.toString().orEmpty(),
+            )
         }
 
         override fun onReceivedHttpError(
@@ -329,19 +498,14 @@ class SessionView @JvmOverloads constructor(
             errorResponse: WebResourceResponse?,
         ) {
             if (request?.isForMainFrame != true) return
+            mainFrameFailed = true
             onPageChanged?.invoke(PageState.ERROR)
             val status = errorResponse?.statusCode ?: 0
-            // With remote web access off the core answers 403
-            // (web_client_disabled) instead of the UI. The bare status is
-            // useless to a phone user, so name the setting to change.
-            val message = if (status == 401 || status == 403) {
-                context.getString(R.string.web_http_forbidden)
-            } else {
-                context.getString(R.string.web_http_error, status)
-            }
-            mainHandler.post {
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            }
+            // With remote web access off the core answers 403 with a JSON
+            // `code` (for example web_client_disabled). The bare status is
+            // useless to a phone user, so read the body off the main thread
+            // and name the setting to change.
+            diagnoseHttpError(request.url?.toString(), status)
         }
     }
 
@@ -489,6 +653,12 @@ class SessionView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "SessionView"
+
+        /** Short enough that a dead host does not hold the retry UI forever. */
+        private const val PROBE_TIMEOUT_MS = 3_000
+
+        /** The host's error bodies are tiny; cap a misbehaving one. */
+        private const val MAX_ERROR_BODY = 16 * 1024
 
         /**
          * Injected into every document.
