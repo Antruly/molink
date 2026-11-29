@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -112,6 +113,37 @@ std::string with_peer_verify(std::string message, const std::string& verify) {
   return message;
 }
 
+/// Human-readable text for a libuv status code.
+///
+/// uv_strerror() cannot be used here: the Windows release kit ships a
+/// libuvcpp archive that statically links libuv without exporting it, so the
+/// symbol is an unresolved external at link time (LNK2019 on windows-core).
+/// The transport failures that matter on this path are a small fixed set;
+/// everything else falls back to strerror() on Unix and to the numeric code.
+std::string transport_reason(int code) {
+  switch (code) {
+    case UV_EPROTO: return "protocol error";
+    case UV_ETIMEDOUT: return "connection timed out";
+    case UV_ECONNREFUSED: return "connection refused";
+    case UV_ECONNRESET: return "connection reset by peer";
+    case UV_ECONNABORTED: return "connection aborted";
+    case UV_EPIPE: return "broken pipe";
+    case UV_ENOTCONN: return "socket is not connected";
+    case UV_EHOSTUNREACH: return "host unreachable";
+    case UV_ENETUNREACH: return "network unreachable";
+    case UV_ENOENT: return "host not found";
+    case UV_EACCES: return "permission denied";
+    case UV_EOF: return "connection closed";
+    case UV_ECANCELED: return "operation canceled";
+    default: break;
+  }
+#if !defined(_WIN32)
+  const char* text = std::strerror(code < 0 ? -code : code);
+  if (text != nullptr && *text != '\0') return text;
+#endif
+  return "error code " + std::to_string(code);
+}
+
 /// A transport-level failure worth retrying: DNS, TCP or TLS setup, or a
 /// connection that died between the request and the response. A malformed
 /// URL, an unsupported scheme and a redirect loop are not retried.
@@ -164,7 +196,7 @@ bool get_once(const std::string& url,
     const std::string verify = peer_verify_or_empty(client);
     if (connected != 0) {
       out.peer_verify = verify;
-      const std::string reason = uv_strerror(connected);
+      const std::string reason = transport_reason(connected);
       out.error = with_peer_verify(
           "connect to " + parsed.host + " failed: " + reason + " (code " +
               std::to_string(connected) + ")",
@@ -196,7 +228,7 @@ bool get_once(const std::string& url,
 #endif
     out.peer_verify = peer_verify_or_empty(client);
     if (rc != 0) {
-      const std::string reason = uv_strerror(rc);
+      const std::string reason = transport_reason(rc);
       out.error = with_peer_verify(
           "request to " + parsed.host + " failed: " + reason + " (code " +
               std::to_string(rc) + ")",
