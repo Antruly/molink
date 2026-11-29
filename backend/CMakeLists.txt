@@ -907,6 +907,15 @@ add_executable(molink-core-update-logic-test
   src/update_logic.cpp
 )
 target_include_directories(molink-core-update-logic-test PRIVATE src)
+# <nlohmann/json.hpp> arrives with the uvcpp package; reuse that target's
+# include dirs. Only core builds get here (see the MOLINK_BUILD_CORE guard),
+# so UVP_UVCPP_TARGET is always defined.
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  get_target_property(_upd_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+  if(_upd_inc)
+    target_include_directories(molink-core-update-logic-test PRIVATE ${_upd_inc})
+  endif()
+endif()
 target_compile_definitions(molink-core-update-logic-test PRIVATE
   MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 set_target_properties(molink-core-update-logic-test PROPERTIES
@@ -928,6 +937,12 @@ if(MOLINK_BUILD_CORE)
     src/update_logic.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
+  if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+    get_target_property(_upd_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_upd_inc)
+      target_include_directories(molink-core-update-service-test PRIVATE ${_upd_inc})
+    endif()
+  endif()
 
   target_compile_definitions(molink-core-update-service-test PRIVATE
     MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

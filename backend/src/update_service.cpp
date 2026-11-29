@@ -728,7 +728,7 @@ void update_service::set_progress(std::uint64_t bytes, std::uint64_t total) {
     state_.total_bytes = total;
     state_.progress =
         total == 0 ? 0.0
-                   : std::min(1.0, static_cast<double>(bytes) /
+                   : (std::min)(1.0, static_cast<double>(bytes) /
                                        static_cast<double>(total));
     snapshot_copy = state_;
   }
@@ -878,7 +878,7 @@ bool update_service::download(const update::asset& asset,
     std::vector<std::pair<std::string, std::string>> headers;
     if (total > 0) {
       const std::uint64_t end =
-          std::min(total, offset + kChunkBytes) - 1;
+          (std::min)(total, offset + kChunkBytes) - 1;
       headers.push_back({"Range", "bytes=" + std::to_string(offset) + "-" +
                                       std::to_string(end)});
     }
@@ -933,7 +933,7 @@ bool update_service::download(const update::asset& asset,
       }
     }
     offset += response.body.size();
-    set_progress(total == 0 ? offset : std::min(offset, total), total);
+    set_progress(total == 0 ? offset : (std::min)(offset, total), total);
     if (response.status == 200) {
       // The server ignored Range; the body is the whole file.
       break;
