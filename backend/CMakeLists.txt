@@ -940,6 +940,12 @@ if(MOLINK_BUILD_CORE)
     src/update_logic.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-update-service-test BEFORE PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-update-service-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib" "${UVP_UVCPP_PREFIX}/bin")
+  endif()
   if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
     get_target_property(_upd_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
     if(_upd_inc)
@@ -949,7 +955,8 @@ if(MOLINK_BUILD_CORE)
 
   target_compile_definitions(molink-core-update-service-test PRIVATE
     MOLINK_UPDATE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
-  target_link_libraries(molink-core-update-service-test PRIVATE uvcpp_prebuilt)
+  target_link_libraries(molink-core-update-service-test PRIVATE
+    ${UVP_UVCPP_TARGET})
   if(WIN32)
     target_link_libraries(molink-core-update-service-test PRIVATE ws2_32)
   endif()
@@ -958,7 +965,8 @@ if(MOLINK_BUILD_CORE)
     target_link_libraries(molink-core-update-service-test PRIVATE stdc++fs)
   endif()
   set_target_properties(molink-core-update-service-test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
   foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     string(TOUPPER "${uvp_config}" uvp_config_upper)
     set_target_properties(molink-core-update-service-test PROPERTIES
@@ -979,6 +987,14 @@ if(MOLINK_BUILD_CORE)
     src/update_http.cpp
   )
   target_include_directories(molink-core-update-network-test PRIVATE src)
+  # Bare `uv` in uvcpp's interface is not on the default search path on macOS,
+  # where libuv is installed into the same prefix as libuvcpp.
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-update-network-test BEFORE PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-update-network-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib" "${UVP_UVCPP_PREFIX}/bin")
+  endif()
   if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
     get_target_property(_net_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
     if(_net_inc)
@@ -1005,7 +1021,8 @@ if(MOLINK_BUILD_CORE)
     target_link_libraries(molink-core-update-network-test PRIVATE stdc++fs)
   endif()
   set_target_properties(molink-core-update-network-test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
   foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     string(TOUPPER "${uvp_config}" uvp_config_upper)
     set_target_properties(molink-core-update-network-test PROPERTIES
