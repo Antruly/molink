@@ -16,6 +16,12 @@
 # linked into libuvcpp.dll; only zlib is taken from the kit. Without it, the
 # kit's prebuilt/ is used; only a kit older than 1.8.5 (no prebuilt full
 # profile) falls back to building libuvcpp from source.
+#
+# -HostOnly builds the host-only (被控端专用) half instead of the normal
+# package: a core configured with -DMOLINK_HOST_ONLY_BUILD=ON in its own
+# build-win7x86-core-hostonly directory, moLink-host, the service and the
+# helper. It then returns; packaging/windows/build-host-only.ps1 -Arch x86
+# stages them.
 param(
   [Parameter(Mandatory = $true)][string]$Kit,
   [Parameter(Mandatory = $true)][string]$Gcc,
@@ -29,6 +35,11 @@ param(
   # browser-UI packages (the six-artifact release matrix ships native only for
   # Win7 x86).
   [switch]$NativeOnly = $false,
+  # Host-only (被控端专用): build the host-only core, the moLink-host shell and
+  # the service/helper, then stop. build-host-only.ps1 collects them. The
+  # ordinary x86 core in build-win7x86-gcc13 is left untouched (this uses its
+  # own build-win7x86-core-hostonly directory).
+  [switch]$HostOnly = $false,
   [string]$Repo = "",
   [string]$Version = "0.12.46",
   [string]$Out = ""
@@ -97,7 +108,8 @@ if ($Dav1dPrefix) {
   Write-Host "dav1d: $Dav1dPrefix"
 }
 
-function Invoke-CMake([string]$Source, [string]$Build, [string[]]$Extra) {
+function Invoke-CMake([string]$Source, [string]$Build, [string[]]$Extra,
+                       [string]$Target = '') {
   Remove-Item -Recurse -Force $Build -ErrorAction SilentlyContinue
   $cmakeArgs = @(
     '-S', $Source, '-B', $Build, '-G', 'MinGW Makefiles',
@@ -110,7 +122,11 @@ function Invoke-CMake([string]$Source, [string]$Build, [string[]]$Extra) {
   ) + $Extra
   & $cmake @cmakeArgs
   if ($LASTEXITCODE -ne 0) { throw "configure failed: $Source" }
-  & $cmake --build $Build --parallel 8
+  if ($Target) {
+    & $cmake --build $Build --target $Target --parallel 8
+  } else {
+    & $cmake --build $Build --parallel 8
+  }
   if ($LASTEXITCODE -ne 0) { throw "build failed: $Source" }
 }
 
@@ -174,6 +190,55 @@ if ($UvcppPrefix) {
   )
 }
 $coreFlags += $codecFlags
+
+if ($HostOnly) {
+  # Host-only product (被控端专用). Same source and kit as the normal x86
+  # build, but a separate core directory so the ordinary x86 core is not
+  # overwritten, and with the host_only default compiled in.
+  Write-Host '== molink-core (host-only)'
+  $hostOnlyCoreFlags = $coreFlags + @('-DMOLINK_HOST_ONLY_BUILD=ON')
+  Invoke-CMake (Join-Path $Repo 'backend') `
+    (Join-Path $Repo 'build-win7x86-core-hostonly') $hostOnlyCoreFlags
+  $hostCoreCache = Join-Path $Repo 'build-win7x86-core-hostonly\CMakeCache.txt'
+  if (-not (Select-String -Path $hostCoreCache `
+        -Pattern '^MOLINK_HOST_ONLY_BUILD:BOOL=ON$' -Quiet)) {
+    throw 'the Win7 x86 host-only core was not configured with MOLINK_HOST_ONLY_BUILD=ON'
+  }
+  # Same codec guarantee as the normal x86 core: a host-only package without
+  # libvpx/dav1d sends tiles only, which is not an acceptable release.
+  $hostCoreFlagsFile = Join-Path $Repo 'build-win7x86-core-hostonly\CMakeFiles\molink-core.dir\flags.make'
+  if (Test-Path $hostCoreFlagsFile) {
+    $hostCoreDefines = Get-Content $hostCoreFlagsFile -Raw
+    if ($VpxPrefix -and $hostCoreDefines -notmatch 'MOLINK_HAVE_VPX=1') {
+      throw 'the Win7 x86 host-only core was built without libvpx (no MOLINK_HAVE_VPX)'
+    }
+    if ($Dav1dPrefix -and $hostCoreDefines -notmatch 'MOLINK_HAVE_DAV1D=1') {
+      throw 'the Win7 x86 host-only core was built without dav1d (no MOLINK_HAVE_DAV1D)'
+    }
+  }
+
+  # moLink-host only: the WebView2 shell (moLink.exe) is not part of the
+  # host-only product, and -WebView2 is optional here.
+  Write-Host '== moLink-host shell (host-only)'
+  $shellFlags = @('-DMOLINK_CXX_STANDARD=17')
+  if ($WebView2) {
+    $shellFlags += "-DWEBVIEW2_SDK=$(To-CMakePath $WebView2)"
+  }
+  Invoke-CMake -Source (Join-Path $Repo 'shell\windows') `
+    -Build (Join-Path $Repo 'build-win7x86-shell') `
+    -Extra $shellFlags -Target 'moLink-host'
+  if (-not (Test-Path (Join-Path $Repo 'build-win7x86-shell\moLink-host.exe'))) {
+    throw 'moLink-host.exe was not produced by the Win7 x86 shell build'
+  }
+
+  Write-Host '== service and helper (host-only)'
+  Invoke-CMake (Join-Path $Repo 'shell\windows\service') `
+    (Join-Path $Repo 'build-win7x86-service') @()
+  Invoke-CMake (Join-Path $Repo 'shell\windows\helper') `
+    (Join-Path $Repo 'build-win7x86-helper') @()
+  return
+}
+
 Invoke-CMake (Join-Path $Repo 'backend') (Join-Path $Repo 'build-win7x86-gcc13') $coreFlags
 # The configure step only prints availability; the flags prove what the
 # compiler actually got. A package that silently lost libvpx/dav1d sends tiles

@@ -127,10 +127,23 @@ def check_identity(iss: str, full_scripts: list[str]) -> None:
         raise Failure("DefaultDirName must be {autopf}\\moLinkHost")
     if not re.search(r"^MinVersion=6\.1sp1\s*$", iss, re.M):
         raise Failure("MinVersion must be 6.1sp1")
-    if not re.search(r"^ArchitecturesAllowed=x64\s*$", iss, re.M):
-        raise Failure("ArchitecturesAllowed must be x64")
-    if not re.search(r"^ArchitecturesInstallIn64BitMode=x64\s*$", iss, re.M):
-        raise Failure("ArchitecturesInstallIn64BitMode must be x64")
+    # The script is compiled per architecture: the default (x64) installs in
+    # 64-bit mode, /DHostX86=1 makes a 32-bit package that also runs on 64-bit
+    # Windows in 32-bit mode.
+    if "ArchitecturesAllowed={#ArchAllowed}" not in iss:
+        raise Failure("ArchitecturesAllowed must use {#ArchAllowed}")
+    if "ArchitecturesInstallIn64BitMode={#Arch64Mode}" not in iss:
+        raise Failure("ArchitecturesInstallIn64BitMode must use {#Arch64Mode}")
+    if not re.search(r"^#if HostX86\s*$", iss, re.M):
+        raise Failure("host-only.iss must select the architecture on HostX86")
+    if '#define ArchAllowed "x64"' not in iss:
+        raise Failure("the default (x64) package must allow x64")
+    if '#define ArchAllowed "x86compatible"' not in iss:
+        raise Failure("the HostX86 package must allow x86compatible")
+    if '#define Arch64Mode "x64"' not in iss:
+        raise Failure("the default (x64) package must install in 64-bit mode")
+    if '#define Arch64Mode ""' not in iss:
+        raise Failure("the HostX86 package must install in 32-bit mode")
 
     # The full product uses moLinkSession; the host-only product must never
     # touch that service.
@@ -190,15 +203,24 @@ def check_uninstall(iss: str) -> None:
 def check_x86(ps1: str, iss: str) -> None:
     if "ValidateSet('x64', 'x86')" not in ps1 and 'ValidateSet("x64", "x86")' not in ps1:
         raise Failure("build-host-only.ps1 must accept an -Arch parameter")
-    if "x86" not in ps1:
-        raise Failure("build-host-only.ps1 does not mention the unsupported x86 path")
-    if "暂不支持" not in ps1 and "not supported" not in ps1.lower():
-        raise Failure("build-host-only.ps1 must fail explicitly for x86")
-    if "throw" not in ps1:
-        raise Failure("build-host-only.ps1 must throw for x86 rather than continue")
-    setup = section(iss, "Setup")
-    if re.search(r"^ArchitecturesAllowed=.*x86", setup, re.M | re.I):
-        raise Failure("host-only.iss must not advertise an x86 architecture")
+    # The x86 packages are staged from the Win7 GCC build trees, not the MSVC
+    # ones. A stale default would silently stage the x64 (or a missing) build.
+    for marker in ("build-win7x86-core-hostonly", "build-win7x86-shell",
+                   "build-win7x86-service", "build-win7x86-helper"):
+        if marker not in ps1:
+            raise Failure(f"build-host-only.ps1 x86 defaults are missing {marker}")
+    if "GccRoot" not in ps1 or "libstdc++-6.dll" not in ps1:
+        raise Failure("build-host-only.ps1 must stage the GCC runtime for x86")
+    if "libuvcpp.dll" not in ps1:
+        raise Failure("build-host-only.ps1 must stage libuvcpp.dll for x86")
+    if "VCPKG_INSTALLATION_ROOT is ignored for -Arch x86" not in ps1:
+        raise Failure("build-host-only.ps1 must not use the x64 vcpkg runtime for x86")
+    if "#define ArchAllowed \"x86compatible\"" not in iss:
+        raise Failure("host-only.iss must advertise x86compatible for HostX86=1")
+    # The old script rejected x86; a revived rejection would break the release
+    # job only after the (long) MinGW build, so keep it out of the script.
+    if "x86 构建暂不支持" in ps1:
+        raise Failure("build-host-only.ps1 must not reject the x86 build")
 
 
 def main() -> int:

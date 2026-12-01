@@ -4,10 +4,13 @@
 界面上没有“去连接别人”的入口。它和全功能版 `moLink` 是两个独立产品，可以装在同一台机器上，
 但共享用户配置这一项目前还没有隔离（见 [与全功能版并存](#与全功能版并存)）。
 
-- 安装目录：`C:\Program Files\moLinkHost`（`{autopf}\moLinkHost`）
+- 安装目录：`C:\Program Files\moLinkHost`（x86 包在 32 位系统上是
+  `C:\Program Files\moLinkHost`，在 64 位系统上以 32 位模式安装到
+  `C:\Program Files (x86)\moLinkHost`）
 - 服务名：`moLinkHost`
 - 服务数据：`%ProgramData%\moLinkHost\service`
-- 安装包：`moLinkHost-<version>-x64.exe`
+- 安装包：`moLinkHost-<version>-x64.exe`（MSVC x64）和
+  `moLinkHost-<version>-x86.exe`（Win7 / 32 位，GCC MinGW）
 - 主程序：`moLink-host.exe`（Direct2D 1.0 极简窗口，不依赖 WebView2）
 
 ## 组成
@@ -22,7 +25,7 @@
 | `molink-helper.exe` | 服务在登录会话中托管 core（含安全桌面支持） |
 | `web\` | Web 客户端产物，供 `http://127.0.0.1:<port>/` 使用 |
 | `molink.ico` | 安装器与快捷方式图标 |
-| 其余 `*.dll` | MSVC 运行库、libuvcpp、OpenSSL、vcpkg 编解码/WebRTC 依赖 |
+| 其余 `*.dll` | x64：MSVC 运行库、libuvcpp、OpenSSL、vcpkg 编解码/WebRTC 依赖；x86：GCC 13 运行库（`libstdc++-6` / `libgcc_s_dw2-1` / `libwinpthread-1`）与 libuvcpp |
 
 `molink-helper.exe` 不是可选的：服务本身只负责启动 helper，helper 才负责拉起并守护
 `molink-core.exe`。没有 helper 时服务能安装成功，但不会有可被远程的 core。
@@ -66,12 +69,31 @@ cmake --build backend/build-host-only --config Release --parallel
 
 ### 生成 stage
 
+x64（MSVC CI 构建）：
+
 ```powershell
 ./packaging/windows/build-host-only.ps1 `
-  -Version 0.12.24 `
+  -Version 0.12.46 `
   -Arch x64 `
   -CoreBuild .\backend\build-host-only `
   -Stage .\build\host-only\stage
+```
+
+x86（Win7 / 32 位，GCC 13 MinGW）。先由 `build-win7-x86.ps1 -HostOnly` 编出
+host-only core、`moLink-host.exe`、service 和 helper：
+
+```powershell
+./packaging/windows/build-win7-x86.ps1 `
+  -Kit .\kit\libuvcpp-1.8.5-mingw32 `
+  -Gcc .\gcc13\mingw32 `
+  -VpxPrefix <codecs> -Dav1dPrefix <codecs> `
+  -HostOnly -Version 0.12.46
+
+./packaging/windows/build-host-only.ps1 `
+  -Version 0.12.46 -Arch x86 `
+  -GccRoot .\gcc13\mingw32 `
+  -KitRoot .\kit\libuvcpp-1.8.5-mingw32 `
+  -Stage .\build\host-only\stage-x86
 ```
 
 脚本会：
@@ -81,47 +103,82 @@ cmake --build backend/build-host-only --config Release --parallel
   host-only 包）；
 - 清空并重建 `-Stage`（如果它包含仓库根目录则拒绝执行，避免误删）；
 - 复制上面四个 exe、`molink.ico` 和 `web\`；
-- 从 build 目录、libuvcpp 前缀、vcpkg、OpenSSL 和最新的 MSVC redist 收集运行时 DLL；
+- 收集运行时 DLL：
+  - x64：build 目录、libuvcpp 前缀、vcpkg、OpenSSL 和最新的 MSVC redist；
+  - x86：GCC 的 `bin\`（`libstdc++-6.dll` / `libgcc_s_dw2-1.dll` /
+    `libwinpthread-1.dll`）和 libuvcpp kit 的 `prebuilt\bin`（或源码构建的
+    `out\gcc13\bin`）里的 `libuvcpp.dll`；**不会**使用 vcpkg 的 x64 运行时；
 - 校验 `moLink-host.exe` / `molink-core.exe` / `molink-service.exe` / `molink-helper.exe` /
-  `molink.ico` / `web\index.html` / `msvcp140.dll` / `vcruntime140.dll` 都存在，否则失败。
+  `molink.ico` / `web\index.html` 都存在，另外 x64 要求 `msvcp140.dll` /
+  `vcruntime140.dll`，x86 要求 `libstdc++-6.dll` / `libgcc_s_dw2-1.dll` /
+  `libwinpthread-1.dll` / `libuvcpp.dll`。
 
 可用参数：`-Repo`、`-CoreBuild`、`-ShellBuild`、`-ServiceBuild`、`-HelperBuild`、
-`-FrontendDist`、`-UvcppRoot`、`-VcpkgRoot`。`-CoreBuild` 默认是
-`backend\build-host-only`（全功能版用 `backend\build`，两者不能混用）；其余默认值对应 CI 的构建目录；
-libuvcpp 默认取 `$env:UVCPP_ROOT` 或 `$env:RUNNER_TEMP\uvcpp`，
+`-FrontendDist`、`-UvcppRoot`、`-VcpkgRoot`、`-GccRoot`、`-KitRoot`。
+x64 的 `-CoreBuild` 默认是 `backend\build-host-only`；x86 的默认值分别是
+`build-win7x86-core-hostonly` / `build-win7x86-shell` / `build-win7x86-service` /
+`build-win7x86-helper`（由 `build-win7-x86.ps1 -HostOnly` 生成）。
+x86 的 `-GccRoot` / `-KitRoot` 也可用环境变量 `MOLINK_WIN7_GCC` /
+`MOLINK_WIN7_KIT` 提供。
+x64 的 libuvcpp 默认取 `$env:UVCPP_ROOT` 或 `$env:RUNNER_TEMP\uvcpp`，
 vcpkg 默认取 `$env:VCPKG_INSTALLATION_ROOT`。
 
-### x86 / Windows 7 现状
+### x86 / Windows 7 包
 
-**x86 构建暂不支持。** `build-host-only.ps1 -Arch x86` 会直接报错退出，
-不会产出一个缺 core 或缺 shell 的半成品。原因：
+发布资产里同时有 `moLinkHost-<version>-x86.exe`，与 x64 包功能相同（同一套
+core/shell/service/helper 和 web UI），区别是：
 
-- `moLink-host.exe` 目前只有 MSVC x64 目标；
-- Win7 x86 需要走现有的 GCC 13 + libuvcpp 1.8.5 MinGW kit（或等价的 GDI/D2D 兼容构建），
-  这条链路还没有接到 host-only 产品上；
-- 安装脚本里的 `MinVersion=6.1sp1`、Direct2D 1.0 和不使用 8.1+ API 是为将来的
-  Win7 包准备的。当前 x64 包的核心仍是 MSVC 构建，核心里有 Win8+ 的导入
-  （如 `CreateFile2`），所以**当前的 x64 包不要在 Windows 7 上运行**；
-  真正的 Win7 包要等 x86 构建接通后用 x86 产物验证。
+- 32 位 GCC 13 MinGW 构建，可在 32 位 Windows 7 SP1 及以上的老工控机、
+  瘦客户端上运行；在 64 位 Windows 上以 32 位模式安装（Program Files (x86)）；
+- 不依赖 WebView2：`moLink-host.exe` 是 Direct2D 1.0 原生窗口，Win7 自带；
+- x86 包的核心使用 GDI 采集（与 Win7 x86 全功能版同一构建链），带有
+  VP9/AV1 解码所需的静态 libvpx / dav1d；安装包内的运行库是 GCC 运行库，
+  不需要 MSVC redist。
+
+限制：
+
+- **x86 包目前只做过交叉编译和 CI 构建验证，尚未在真机安装验证**；
+- x64 包仍然是 MSVC 构建，核心里有 Win8+ 的导入（如 `CreateFile2`），
+  **x64 包不要在 Windows 7 上运行**；Win7 请用 x86 包；
+- x86 包与 x64 包使用同一个 `AppId`，同一台机器上只能装其中一个架构
+  （这与 x64 包覆盖升级的行为一致）。
 
 ### 用 Inno Setup 出安装包
 
 ```bat
-ISCC.exe /DAppVersion=0.12.24 ^
+ISCC.exe /DAppVersion=0.12.46 ^
          /DPkgDir=C:\path\to\build\host-only\stage ^
          /DOutputDir=C:\path\to\build\host-only\package ^
          /DLangFile=packaging\windows\ChineseSimplified.isl ^
-         /DOutputName=moLinkHost-0.12.24-x64 ^
+         /DOutputName=moLinkHost-0.12.46-x64 ^
          packaging\windows\host-only.iss
 ```
 
-产物：`moLinkHost-0.12.24-x64.exe`。
+产物：`moLinkHost-0.12.46-x64.exe`。x86 包加 `/DHostX86=1`，输出名用
+`-x86`；脚本里的 `ArchitecturesAllowed` / `ArchitecturesInstallIn64BitMode`
+会随 `HostX86` 切换（x64：`x64`/`x64`，x86：`x86compatible`/空）。
+
+```bat
+ISCC.exe /DAppVersion=0.12.46 ^
+         /DPkgDir=C:\path\to\build\host-only\stage-x86 ^
+         /DOutputDir=C:\path\to\build\host-only\package ^
+         /DLangFile=packaging\windows\ChineseSimplified.isl ^
+         /DHostX86=1 ^
+         /DOutputName=moLinkHost-0.12.46-x86 ^
+         packaging\windows\host-only.iss
+```
 
 CI 的 `windows` job 里顺序是：编译 core/shell/service/helper/frontend →
 `Stage the host-only package` → `Build the host-only installer`（ISCC）→
 `upload-artifact`。产物名单独使用 `moLinkHost-<ver>-x64.exe`，artifact 名为
 `moLink-windows-host-only`，不使用全功能版的 `moLink-*setup-x64` 名称。
 release job 按 `moLink-*` 收集 artifact，所以这个新 artifact 会自动进入发布资产。
+
+x86 包在 `win7-x86` job 里生成：同一 job 先编 native x86 包，再用
+`build-win7-x86.ps1 -HostOnly` 编 host-only core/shell/service/helper，
+`build-host-only.ps1 -Arch x86` 收集 stage，ISCC 用 `/DHostX86=1` 出
+`moLinkHost-<ver>-x86.exe`，并随 `moLink-win7-x86` artifact 上传
+（artifact 名以 `moLink-` 开头，release job 能收到）。
 
 ### Linux 上的静态检查
 
@@ -139,7 +196,9 @@ python3 tools/check-inno-script.py packaging/windows/host-only.iss
 - `AppId` 与全功能版不同，且不引用 `moLinkSession`；
 - 服务安装后设置为 `delayed-auto`（不是 `demand`）；
 - 卸载说明包含保留 `%ProgramData%\moLinkHost`，且脚本里没有删除该目录的动作；
-- `-Arch x86` 会明确失败。
+- `host-only.iss` 按 `HostX86` 切换架构，x86 分支允许 `x86compatible`；
+- `build-host-only.ps1` 的 x86 分支使用 Win7 GCC 构建目录、GCC 运行库和
+  libuvcpp，且不会误用 vcpkg 的 x64 运行时。
 
 ## 安装行为
 
@@ -272,8 +331,11 @@ python3 tools/check-inno-script.py packaging/windows/host-only.iss
 
 - [ ] `python3 tools/check-native-build-lists.py` 通过
 - [ ] `python3 tools/check-inno-script.py packaging/windows/host-only.iss` 通过
-- [ ] `build-host-only.ps1 -Arch x86` 明确失败
 - [ ] CI `windows` job 产出 `moLinkHost-<ver>-x64.exe` 并上传
       `moLink-windows-host-only`
+- [ ] CI `win7-x86` job 产出 `moLinkHost-<ver>-x86.exe` 并随
+      `moLink-win7-x86` 上传
+- [ ] x86 包在真机（Windows 7 SP1 32 位）安装、开机自启、可被远程
+      （**尚未验证**，等下次打 tag 后补测）
 - [ ] 安装后 `sc query moLinkHost` 为 `RUNNING`，未登录时可被远程
 - [ ] 卸载后服务消失、`%ProgramData%\moLinkHost` 保留

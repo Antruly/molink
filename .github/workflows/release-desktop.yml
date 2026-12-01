@@ -893,6 +893,54 @@ jobs:
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
+      # Host-only (被控端专用) x86 package. It reuses the same kit, GCC 13 and
+      # cross-built codecs, but builds a separate host-only core (so the normal
+      # x86 core above is untouched) plus moLink-host, the service and the
+      # helper. build-host-only.ps1 then stages and host-only.iss packages it.
+      - name: Build the Win7 x86 host-only artifacts
+        shell: pwsh
+        run: |
+          $version = '${{ env.PKG_VERSION }}' -replace '^v',''
+          ./packaging/windows/build-win7-x86.ps1 `
+            -Kit "$PWD\kit\libuvcpp-1.8.5-mingw32" `
+            -Gcc "$PWD\gcc13\mingw32" `
+            -VpxPrefix "$env:RUNNER_TEMP\codecs" `
+            -Dav1dPrefix "$env:RUNNER_TEMP\codecs" `
+            -HostOnly `
+            -Version $version `
+            -Out "$PWD\build\package"
+
+      - name: Stage and package the host-only x86 installer
+        shell: pwsh
+        run: |
+          $version = '${{ env.PKG_VERSION }}' -replace '^v',''
+          $stage = "$PWD\build\host-only\stage-x86"
+          $out = "$PWD\build\host-only\package"
+          ./packaging/windows/build-host-only.ps1 `
+            -Version $version -Arch x86 `
+            -CoreBuild "$PWD\build-win7x86-core-hostonly" `
+            -ShellBuild "$PWD\build-win7x86-shell" `
+            -ServiceBuild "$PWD\build-win7x86-service" `
+            -HelperBuild "$PWD\build-win7x86-helper" `
+            -GccRoot "$PWD\gcc13\mingw32" `
+            -KitRoot "$PWD\kit\libuvcpp-1.8.5-mingw32" `
+            -Stage $stage
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'Inno Setup compiler not found' }
+          & $iscc "/DAppVersion=$version" "/DPkgDir=$stage" `
+            "/DOutputDir=$out" `
+            "/DLangFile=$PWD\packaging\windows\ChineseSimplified.isl" `
+            "/DHostX86=1" "/DOutputName=moLinkHost-$version-x86" `
+            "$PWD\packaging\windows\host-only.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compile failed (host-only x86)' }
+          $exe = Join-Path $out "moLinkHost-$version-x86.exe"
+          if (-not (Test-Path $exe)) { throw "missing host-only x86 artifact: $exe" }
+          Get-Item $exe | Format-List Name,Length
+
       - name: Build Win7 x86 package
         shell: pwsh
         run: |
@@ -951,9 +999,12 @@ jobs:
         with:
           name: moLink-win7-x86
           if-no-files-found: error
+          # The artifact name must start with moLink- so the release job's
+          # moLink-* download picks up the host-only installer too.
           path: |
             build/package/*native-portable-x86.zip
             build/package/*native-setup-x86.exe
+            build/host-only/package/moLinkHost-*-x86.exe
 
   android:
     # The mobile shell is a plain Gradle project (mobile/android) and shares
