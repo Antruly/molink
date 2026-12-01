@@ -5,6 +5,8 @@
 ;            /DPkgDir=C:\path\to\staged\host-only \
 ;            /DOutputDir=C:\path\to\build\package \
 ;            host-only.iss
+; Add /DHostX86=1 (and /DOutputName=moLinkHost-<ver>-x86) for the Win7 x86
+; package; the default is the x64 package.
 ;
 ; This is an independent product, not a variant of installer.iss:
 ;   * its own AppId (so it can be installed next to the full product),
@@ -28,8 +30,24 @@
 #ifndef LangFile
   #define LangFile "ChineseSimplified.isl"
 #endif
+; Set HostX86=1 for the Win7 x86 package (build with /DHostX86=1). The two
+; architectures use the same script but different install-mode directives:
+; the x64 payload is a 64-bit MSVC build, the x86 payload is a 32-bit GCC
+; build that also runs on 64-bit Windows in 32-bit mode.
+#ifndef HostX86
+  #define HostX86 0
+#endif
+#if HostX86
+  #define ArchAllowed "x86compatible"
+  #define Arch64Mode ""
+  #define ArchName "x86"
+#else
+  #define ArchAllowed "x64"
+  #define Arch64Mode "x64"
+  #define ArchName "x64"
+#endif
 #ifndef OutputName
-  #define OutputName "moLinkHost-" + AppVersion + "-x64"
+  #define OutputName "moLinkHost-" + AppVersion + "-" + ArchName
 #endif
 
 #define AppName "moLink Host"
@@ -55,14 +73,14 @@ DisableProgramGroupPage=yes
 ; A system service needs an elevated install.
 PrivilegesRequired=admin
 ; The installer and its Pascal code stay on the Windows 7 SP1 API surface.
-; NOTE: the current x64 payload is an MSVC build and its core still imports
-; Win8+ APIs (CreateFile2). The real Windows 7 package must come from the
-; pending x86 build; see docs/host-only.md.
+; NOTE: the x64 payload is an MSVC build and its core still imports Win8+ APIs
+; (CreateFile2); the Windows 7 package is the x86 one (GCC/MinGW). See
+; docs/host-only.md.
 MinVersion=6.1sp1
-; moLink-host.exe currently has only the MSVC x64 target. build-host-only.ps1
-; fails explicitly for -Arch x86 instead of producing a half package.
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+; x64 installs in 64-bit mode; x86 is a 32-bit payload and may run on 32-bit
+; and 64-bit Windows (32-bit mode) alike.
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#Arch64Mode}
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
 SetupIconFile={#PkgDir}\molink.ico
