@@ -100,7 +100,7 @@ bool server_client::lookup_device(const std::string& id, device_lan_info& out,
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    error = "not registered with the directory";
+    error = registration_unavailable_error();
     return false;
   }
   std::string body;
@@ -163,7 +163,31 @@ void server_client::set_state(bool registered, bool online,
   status_.registered = registered;
   status_.online = online;
   status_.last_error = error;
+  if (error.empty()) {
+    status_.last_error_at.clear();
+  } else {
+    status_.last_error_at = id_register_diagnostics::now_iso8601_utc();
+  }
   if (online) status_.last_heartbeat_ms = epoch_ms();
+}
+
+void server_client::apply_register_diagnostics(bool registered, bool online) {
+  const id_register_status diagnostics = diagnostics_.status();
+  std::lock_guard<std::mutex> lock(mutex_);
+  status_.registered = registered;
+  status_.online = online;
+  status_.last_error = diagnostics.last_error;
+  status_.last_error_at = diagnostics.last_error_at;
+  status_.consecutive_failures = diagnostics.consecutive_failures;
+  if (online) status_.last_heartbeat_ms = epoch_ms();
+}
+
+std::string server_client::registration_unavailable_error() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (status_.last_error.empty()) {
+    return "not registered with the directory";
+  }
+  return "not registered with the directory: " + status_.last_error;
 }
 
 bool server_client::load_credentials(const std::string& url) {
@@ -185,16 +209,21 @@ bool server_client::load_credentials(const std::string& url) {
   const std::string domain = document.value("domain", std::string());
   const bool domain_valid = document.value("domain_valid", false);
   if (id.empty() || token.empty()) return false;
-  std::lock_guard<std::mutex> lock(mutex_);
-  token_ = token;
-  status_.device_id = id;
-  status_.display_id = display;
-  status_.domain = domain;
-  status_.domain_valid = domain_valid && !domain.empty();
-  status_.registered = true;
-  status_.online = false;
-  status_.last_heartbeat_ms = 0;
-  status_.last_error.clear();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    token_ = token;
+    status_.device_id = id;
+    status_.display_id = display;
+    status_.domain = domain;
+    status_.domain_valid = domain_valid && !domain.empty();
+    status_.registered = true;
+    status_.online = false;
+    status_.last_heartbeat_ms = 0;
+    status_.last_error.clear();
+    status_.last_error_at.clear();
+    status_.consecutive_failures = 0;
+  }
+  diagnostics_.reset();
   return true;
 }
 
@@ -259,7 +288,7 @@ bool server_client::set_domain(const std::string& action,
     url = active_url_;
   }
   if (id.empty() || token.empty() || url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -314,7 +343,7 @@ bool server_client::list_domain_devices(std::vector<domain_peer>& out,
     url = active_url_;
   }
   if (id.empty() || token.empty() || url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   const std::string query =
@@ -432,7 +461,7 @@ bool server_client::signal_create(const std::string& target,
   }
   if (credentials.url.empty() || credentials.device_id.empty() ||
       credentials.token.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -477,7 +506,7 @@ bool server_client::signal_pending(std::vector<signal_session_info>& out,
   }
   if (credentials.url.empty() || credentials.device_id.empty() ||
       credentials.token.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   const std::string query =
@@ -520,7 +549,7 @@ bool server_client::signal_answer(const std::string& connect_id,
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -554,7 +583,7 @@ bool server_client::signal_status(const std::string& connect_id,
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   const std::string query =
@@ -599,7 +628,7 @@ bool server_client::signal_candidates(
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -630,7 +659,7 @@ bool server_client::signal_close(const std::string& connect_id,
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    err = "not registered with the directory";
+    err = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -661,7 +690,7 @@ bool server_client::directory_lookup(const std::string& query,
     credentials = signaling_credentials_locked();
   }
   if (credentials.url.empty()) {
-    error = "not registered with the directory";
+    error = registration_unavailable_error();
     return false;
   }
   return get(credentials.url, "/v1/devices", query, body, http_status, error);
@@ -708,7 +737,7 @@ bool server_client::relay_create(const std::string& connect_id,
   }
   if (credentials.url.empty() || credentials.device_id.empty() ||
       credentials.token.empty()) {
-    error = "not registered with the directory";
+    error = registration_unavailable_error();
     return false;
   }
   json payload;
@@ -829,7 +858,8 @@ bool server_client::get(const std::string& base_url, const std::string& path,
 bool server_client::request(bool post_method, const std::string& base_url,
                             const std::string& path, const std::string& query,
                             const std::string& payload, std::string& body,
-                            int& http_status, std::string& error) {
+                            int& http_status, std::string& error,
+                            directory_http_result* detailed) {
   std::lock_guard<std::mutex> http_lock(http_mutex_);
   directory_http_request outgoing;
   outgoing.post = post_method;
@@ -842,7 +872,17 @@ bool server_client::request(bool post_method, const std::string& base_url,
   // unconditionally keeps the "is the URL TLS?" question in one place.
   outgoing.ca_path =
       auth_ ? effective_server_ca(auth_->settings()) : std::string();
-  return directory_http_execute(outgoing, body, http_status, error);
+  directory_http_result result;
+  const bool ok = directory_http_execute(outgoing, result, error);
+  if (detailed != nullptr) *detailed = result;
+  if (!ok) {
+    body.clear();
+    http_status = 0;
+    return false;
+  }
+  body = std::move(result.body);
+  http_status = result.status;
+  return true;
 }
 
 namespace {
@@ -962,18 +1002,30 @@ bool server_client::try_register(const std::string& url,
   if (!settings.avatar.empty()) payload["avatar"] = settings.avatar;
   if (!invite.empty()) payload["invite"] = invite;
 
+  const auto record_failure = [this](const id_register_attempt& attempt) {
+    diagnostics_.fail(attempt);
+    apply_register_diagnostics(false, false);
+  };
+
   std::string body;
   std::string error;
   int http_status = 0;
-  if (!post(url, "/v1/devices/register", query, payload.dump(), body,
-            http_status, error)) {
-    set_state(false, false, error);
+  directory_http_result detailed;
+  if (!request(true, url, "/v1/devices/register", query, payload.dump(), body,
+               http_status, error, &detailed)) {
+    id_register_attempt attempt;
+    attempt.transport_ok = false;
+    attempt.transport_error = error;
+    record_failure(attempt);
     return false;
   }
   if (http_status != 200) {
-    set_state(false, false,
-              "server returned HTTP " + std::to_string(http_status) +
-                  (body.empty() ? std::string() : ": " + body.substr(0, 200)));
+    id_register_attempt attempt;
+    attempt.transport_ok = true;
+    attempt.status = http_status;
+    attempt.body_code = detailed.body_code;
+    attempt.retry_after = detailed.retry_after;
+    record_failure(attempt);
     return false;
   }
   std::string id;
@@ -987,11 +1039,19 @@ bool server_client::try_register(const std::string& url,
     display = response.value("display_id", std::string());
     domain = response.value("domain", std::string());
   } catch (...) {
-    set_state(false, false, "server response was not valid JSON");
+    id_register_attempt attempt;
+    attempt.transport_ok = true;
+    attempt.status = http_status;
+    attempt.body_code = "invalid_response";
+    record_failure(attempt);
     return false;
   }
   if (id.empty() || token.empty()) {
-    set_state(false, false, "server response did not contain a device token");
+    id_register_attempt attempt;
+    attempt.transport_ok = true;
+    attempt.status = http_status;
+    attempt.body_code = "missing_token";
+    record_failure(attempt);
     return false;
   }
   {
@@ -1002,11 +1062,11 @@ bool server_client::try_register(const std::string& url,
     status_.url = url;
     status_.domain = domain;
     status_.domain_valid = !domain.empty();
-    status_.last_error.clear();
   }
   active_url_ = url;
   save_credentials(url);
-  set_state(true, true, "");
+  diagnostics_.succeed(id, http_status);
+  apply_register_diagnostics(true, true);
   std::fprintf(stderr, "molink-server: registered as %s\n", id.c_str());
   return true;
 }
@@ -1128,7 +1188,11 @@ void server_client::run() {
           status_.domain_valid = false;
           token_.clear();
         }
+        status_.last_error.clear();
+        status_.last_error_at.clear();
+        status_.consecutive_failures = 0;
       }
+      diagnostics_.reset();
       for (int i = 0; i < 5 && running_.load(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
       }
@@ -1136,6 +1200,13 @@ void server_client::run() {
     }
     if (url != active_url_) {
       clear_credentials();
+      diagnostics_.reset();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_.last_error.clear();
+        status_.last_error_at.clear();
+        status_.consecutive_failures = 0;
+      }
       active_url_ = url;
       failures_ = 0;
       last_attempt_ms_ = 0;

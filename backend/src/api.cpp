@@ -51,6 +51,7 @@
 #include "identity.h"
 #include "net/ip_allowlist.h"
 #include "portmap_api.h"
+#include "server_status_json.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
@@ -957,6 +958,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               server["domain"] = status.domain;
               server["domain_valid"] = status.domain_valid;
               server["last_error"] = status.last_error;
+              server["last_error_at"] = status.last_error_at;
+              server["consecutive_failures"] = status.consecutive_failures;
               j["server"] = server;
             }
             if (local && deps.access_requests) {
@@ -1193,22 +1196,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     const app_settings set = deps.auth ? deps.auth->settings() : app_settings{};
     const server_status status =
         deps.server ? deps.server->status() : server_status{};
-    uvcpp_json j;
-    j["url"] = effective_server_url(set);
-    j["custom_url"] = set.server_url;
-    j["default_url"] = default_server_url();
-    j["invite"] = set.server_invite;
-    j["ca"] = set.server_ca;
-    j["enabled"] = set.server_enabled;
-    j["using_default"] = set.server_enabled && set.server_url.empty();
-    j["registered"] = status.registered;
-    j["online"] = status.online;
-    j["device_id"] = status.device_id;
-    j["display_id"] = status.display_id;
-    j["domain"] = status.domain;
-    j["domain_valid"] = status.domain_valid;
-    j["last_error"] = status.last_error;
-    return j;
+    return server_status_json(set, status);
   };
   app.get("/api/server",
           [deps, server_json](uvcpp_web_request& req, uvcpp_web_response& resp,

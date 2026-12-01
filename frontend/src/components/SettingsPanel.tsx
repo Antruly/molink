@@ -889,7 +889,7 @@ function ServerControls() {
             </div>
           ) : null}
           {status.last_error ? (
-            <div className="mt-2 break-words text-warn">
+            <div className="mt-2 break-words rounded-lg border border-danger/35 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
               {status.last_error}
             </div>
           ) : null}

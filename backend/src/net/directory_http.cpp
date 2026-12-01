@@ -2,18 +2,25 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <iomanip>
 #include <memory>
 #include <mutex>
+#include <regex>
+#include <sstream>
 #include <type_traits>
 #include <utility>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include <web/uvcpp_http_client.h>
 #include <web/uvcpp_http_request.h>
@@ -429,11 +436,213 @@ struct send_completion {
   std::shared_ptr<uvcpp::uvcpp_http_response> response;
 };
 
+// ---------------------------------------------------------------------------
+// Log-safe failure details
+// ---------------------------------------------------------------------------
+
+std::string trim_copy(std::string value) {
+  while (!value.empty() &&
+         (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' ||
+          value.back() == '\n')) {
+    value.pop_back();
+  }
+  std::size_t start = 0;
+  while (start < value.size() &&
+         (value[start] == ' ' || value[start] == '\t')) {
+    ++start;
+  }
+  return value.substr(start);
+}
+
+/// Keys whose value must never reach a log line: the request carries the
+/// device token and the invite code, and a directory error may echo them back.
+bool secret_key(const std::string& key) {
+  std::string lower;
+  lower.reserve(key.size());
+  for (char c : key) {
+    lower.push_back(
+        static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  static const char* const kSecretKeys[] = {
+      "token",   "access_token", "refresh_token", "relay_token",
+      "invite",  "secret",       "password",      "passwd",
+      "authorization", "cookie", "device_id",     "id",
+      "ca"};
+  for (const char* secret : kSecretKeys) {
+    if (lower == secret) return true;
+  }
+  return false;
+}
+
+/// Redact values of sensitive JSON keys: `"token":"abc"` -> `"token":"***"`.
+std::string redact_json_pairs(const std::string& text) {
+  static const std::regex pair(
+      R"re("([A-Za-z0-9_.-]+)"\s*:\s*"([^"]*)")re");
+  std::string out;
+  std::size_t last = 0;
+  for (std::sregex_iterator it(text.begin(), text.end(), pair), end;
+       it != end; ++it) {
+    const std::smatch& match = *it;
+    out.append(text, last,
+               static_cast<std::size_t>(match.position()) - last);
+    if (secret_key(match[1].str())) {
+      out += '"' + match[1].str() + "\":\"***\"";
+    } else {
+      out += match.str();
+    }
+    last = static_cast<std::size_t>(match.position() + match.length());
+  }
+  out.append(text, last, std::string::npos);
+  return out;
+}
+
+/// Redact values of sensitive `key=value` pairs (query strings, form bodies).
+std::string redact_query_pairs(const std::string& text) {
+  static const std::regex pair(R"re(([A-Za-z0-9_.-]+)=([^&\s"']+))re");
+  std::string out;
+  std::size_t last = 0;
+  for (std::sregex_iterator it(text.begin(), text.end(), pair), end;
+       it != end; ++it) {
+    const std::smatch& match = *it;
+    out.append(text, last,
+               static_cast<std::size_t>(match.position()) - last);
+    if (secret_key(match[1].str())) {
+      out += match[1].str() + "=***";
+    } else {
+      out += match.str();
+    }
+    last = static_cast<std::size_t>(match.position() + match.length());
+  }
+  out.append(text, last, std::string::npos);
+  return out;
+}
+
+/// Flatten a response body into one short log-safe line: redact credentials,
+/// collapse whitespace and cut at 120 bytes on a UTF-8 boundary.
+std::string sanitize_body_snippet(const std::string& body) {
+  const std::string redacted = redact_query_pairs(redact_json_pairs(body));
+  std::string out;
+  bool pending_space = false;
+  for (char raw : redacted) {
+    const unsigned char c = static_cast<unsigned char>(raw);
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c < 0x20 ||
+        c == 0x7f) {
+      if (!out.empty()) pending_space = true;
+      continue;
+    }
+    if (pending_space) {
+      out.push_back(' ');
+      pending_space = false;
+    }
+    out.push_back(raw);
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+
+  constexpr std::size_t kMaxBytes = 120;
+  if (out.size() > kMaxBytes) {
+    // `out[kMaxBytes]` is the first excluded byte. If it is a UTF-8
+    // continuation, the character it belongs to started before the cut, so
+    // back up to that lead byte (which `resize` then drops whole).
+    std::size_t length = kMaxBytes;
+    while (length > 0 &&
+           (static_cast<unsigned char>(out[length]) & 0xc0) == 0x80) {
+      --length;
+    }
+    out.resize(length);
+  }
+  return out;
+}
+
+/// Restrict a server-provided code to a single log token. `device_limit`
+/// survives unchanged; a message becomes `Bad_Request`.
+std::string sanitize_code(const std::string& raw) {
+  std::string out;
+  bool last_underscore = false;
+  for (char c : raw) {
+    const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9');
+    if (alnum || c == '-' || c == '_' || c == '.' || c == ':') {
+      out.push_back(c);
+      last_underscore = false;
+    } else if (!out.empty() && !last_underscore) {
+      out.push_back('_');
+      last_underscore = true;
+    }
+    if (out.size() >= 64) break;
+  }
+  while (!out.empty() && out.back() == '_') out.pop_back();
+  return out;
+}
+
+std::string extract_body_code(const std::string& body) {
+  if (body.empty()) return std::string();
+  try {
+    const nlohmann::json document = nlohmann::json::parse(body);
+    if (document.is_object()) {
+      for (const char* key : {"code", "error"}) {
+        const auto field = document.find(key);
+        if (field == document.end()) continue;
+        std::string raw;
+        if (field->is_string()) {
+          raw = field->get<std::string>();
+        } else if (field->is_number_integer()) {
+          raw = std::to_string(field->get<long long>());
+        }
+        const std::string code = sanitize_code(raw);
+        if (!code.empty()) return code;
+      }
+    }
+  } catch (...) {
+    // Not JSON: fall through to the sanitized snippet.
+  }
+  return sanitize_body_snippet(body);
+}
+
+/// `Retry-After` is either delta-seconds or an HTTP-date; both are accepted.
+int parse_retry_after(const std::string& raw) {
+  const std::string value = trim_copy(raw);
+  if (value.empty()) return 0;
+  constexpr int kMaxSeconds = 7 * 24 * 60 * 60;
+  bool digits = true;
+  for (char c : value) {
+    if (!std::isdigit(static_cast<unsigned char>(c))) {
+      digits = false;
+      break;
+    }
+  }
+  if (digits) {
+    try {
+      const long seconds = std::stol(value);
+      if (seconds <= 0) return 0;
+      return static_cast<int>(std::min<long>(seconds, kMaxSeconds));
+    } catch (...) {
+      return 0;
+    }
+  }
+  std::tm parsed{};
+  std::istringstream stream(value);
+  stream >> std::get_time(&parsed, "%a, %d %b %Y %H:%M:%S GMT");
+  if (stream.fail()) return 0;
+#if defined(_WIN32)
+  const std::time_t when = _mkgmtime(&parsed);
+#else
+  const std::time_t when = timegm(&parsed);
+#endif
+  if (when == static_cast<std::time_t>(-1)) return 0;
+  const std::time_t now = std::time(nullptr);
+  if (when <= now) return 0;
+  const double seconds = std::difftime(when, now);
+  return static_cast<int>(std::min<double>(seconds, kMaxSeconds));
+}
+
 }  // namespace
 
 bool directory_http_execute(const directory_http_request& request,
-                            std::string& body, int& http_status,
+                            directory_http_result& result,
                             std::string& error) {
+  result = directory_http_result{};
+  std::string body;
+  int http_status = 0;
   parsed_url parsed;
   if (!parse_url(request.url, parsed, error)) return false;
   std::string target = parsed.base + request.path;
@@ -570,7 +779,26 @@ bool directory_http_execute(const directory_http_request& request,
   }
   http_status = static_cast<int>(completion->response->status_code);
   body = completion->response->body.to_string();
+  result.status = http_status;
+  result.body = body;
+  result.body_code = extract_body_code(body);
+  result.retry_after =
+      parse_retry_after(completion->response->get_header("retry-after"));
   error.clear();
+  return true;
+}
+
+bool directory_http_execute(const directory_http_request& request,
+                            std::string& body, int& http_status,
+                            std::string& error) {
+  directory_http_result result;
+  if (!directory_http_execute(request, result, error)) {
+    body.clear();
+    http_status = 0;
+    return false;
+  }
+  body = std::move(result.body);
+  http_status = result.status;
   return true;
 }
 
