@@ -696,8 +696,9 @@
 - 增加 `clipboard_pull(id, offset, length)`；`handle_binary` 增加 `0x18` 解析，
   按 offset 顺序落盘（可复用 `download_state` 的“等 eof 再完成”思路，
   `session_client.cpp:1131-1162`）。
-- UI 增加“接收全部”与单项下载（Web 的 F10），落盘到用户选择目录或
-  `~/Downloads/moLink`。
+- UI 增加“接收全部”与单项下载（Web 的 F10），落盘到下载根目录
+  （默认 `~/moLink`，Windows 为 `%USERPROFILE%\moLink`）下的
+  `<远端设备 ID>/<YYYY-MM-DD>/`。
 
 ---
 
