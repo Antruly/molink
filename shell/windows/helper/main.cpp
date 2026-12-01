@@ -837,7 +837,17 @@ void serve_terminal(HANDLE pipe, const std::string& request) {
                            " user=" + user_text);
 
   std::atomic<bool> stop{false};
+  // `CancelSynchronousIo` needs a real thread HANDLE. On 64-bit MinGW and MSVC
+  // `std::thread::native_handle()` is one, but on 32-bit MinGW it is only the
+  // thread id, so the input thread publishes a duplicate of its own handle.
+  std::atomic<HANDLE> input_thread_handle{nullptr};
   std::thread input_thread([&] {
+    HANDLE self = nullptr;
+    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
+                        GetCurrentProcess(), &self, 0, FALSE,
+                        DUPLICATE_SAME_ACCESS)) {
+      input_thread_handle.store(self);
+    }
     std::vector<char> buffer(64 * 1024);
     while (!stop.load()) {
       DWORD read = 0;
@@ -916,7 +926,17 @@ void serve_terminal(HANDLE pipe, const std::string& request) {
 
   stop.store(true);
   // Wake the input thread out of ReadFile(pipe).
-  CancelSynchronousIo(input_thread.native_handle());
+  HANDLE reader = input_thread_handle.exchange(nullptr);
+  if (reader != nullptr) {
+    CancelSynchronousIo(reader);
+    CloseHandle(reader);
+  } else {
+    // 64-bit toolchains hand out a real HANDLE here; 32-bit MinGW hands out
+    // the thread id, which CancelSynchronousIo cannot use.
+#if defined(_WIN64)
+    CancelSynchronousIo(input_thread.native_handle());
+#endif
+  }
   input_thread.join();
 
   DWORD exit_code = 0;
