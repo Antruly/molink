@@ -940,6 +940,12 @@ jobs:
           $exe = Join-Path $out "moLinkHost-$version-x86.exe"
           if (-not (Test-Path $exe)) { throw "missing host-only x86 artifact: $exe" }
           Get-Item $exe | Format-List Name,Length
+          # upload-artifact keeps the least common ancestor of the listed paths
+          # as the archive root. Adding build/host-only/... above would push
+          # everything one directory down and the release job's `artifacts/*`
+          # glob would silently skip the x86 files, so stage a copy next to the
+          # other x86 packages instead.
+          Copy-Item $exe (Join-Path "$PWD\build\package" (Split-Path $exe -Leaf)) -Force
 
       - name: Build Win7 x86 package
         shell: pwsh
@@ -1004,7 +1010,7 @@ jobs:
           path: |
             build/package/*native-portable-x86.zip
             build/package/*native-setup-x86.exe
-            build/host-only/package/moLinkHost-*-x86.exe
+            build/package/moLinkHost-*-x86.exe
 
   android:
     # The mobile shell is a plain Gradle project (mobile/android) and shares
