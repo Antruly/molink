@@ -241,7 +241,7 @@ Verified on the build machine (no emulator or physical device was available):
 - `./gradlew :app:testDebugUnitTest` passes the JVM tests for URL building,
   the gesture recogniser, recent-host ordering/dedup/limit, the modifier→key
   mapping and the clipboard JSON envelope.
-- `aapt2 dump badging` on the debug APK reports `com.molink.remote` 0.12.47,
+- `aapt2 dump badging` on the debug APK reports `com.molink.remote` 0.12.48,
   minSdk 24 / targetSdk 34, and the foreground-service permissions. The merged
   manifest declares `.SessionService` with `foregroundServiceType="dataSync"`
   (`0x1`).
