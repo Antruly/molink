@@ -47,6 +47,8 @@ import {
   type SessionIntent,
 } from './session-intent'
 import { shellSession } from './shell-session'
+import { ConnectWatchdog, kWatchdogMessages } from './connect-watchdog'
+import { isSameOriginTarget } from './same-origin'
 
 export type ClientPhase = 'idle' | 'connecting' | 'live' | 'error' | 'disconnected'
 
@@ -579,6 +581,7 @@ const kKeyframeRecoveryMs = 3000
 const kHelloRetryMs = 2000
 const kHelloAttempts = 5
 
+
 /// A session whose pings go unanswered is dead even if the socket never
 /// reports a close: relay and NAT connections go half-open exactly like that,
 /// leaving a frozen picture and dead input until the user reconnects.
@@ -839,6 +842,14 @@ export class MolinkClient {
   private missedFrameResponses = 0
   private closedByUser = false
   private hasImage = false
+  /// Connect watchdog: a socket with no welcome, or a session with no first
+  /// picture, is reported instead of spinning forever.
+  private readonly connectWatchdog = new ConnectWatchdog((kind) => {
+    this.failFast(kWatchdogMessages[kind])
+  })
+  /// Set by failFast() so the socket close handler does not overwrite the
+  /// error with a neutral "idle" phase.
+  private failFastReason = ''
   // Decompression is asynchronous; chaining keeps frames applied in order.
   private frameQueue: Promise<void> = Promise.resolve()
   /// Work items currently in that chain (queued or running).
@@ -959,6 +970,8 @@ export class MolinkClient {
     // the next close look like a rejection even when the code is fine.
     this.lastErrorCode = ''
     this.lastErrorMessage = ''
+    this.failFastReason = ''
+    this.clearConnectWatchdogs()
     this.handlers.onPhase?.('connecting')
     this.openSocket()
   }
@@ -1036,8 +1049,15 @@ export class MolinkClient {
     // A typed address also goes through the local core so it can decode AV1
     // patches; if that proxy is unavailable (remote UI, older core) the
     // direct socket below still works, just without AV1.
+    // A page served by the host it is connecting to must open /ws/session on
+    // its own origin: /ws/direct would ask the host to dial itself, which dies
+    // behind NAT without hairpin (and for emulator aliases like 10.0.2.2).
+    const sameOrigin = typeof window !== 'undefined' &&
+        isSameOriginTarget(window.location.hostname, window.location.port, host,
+                           port)
     const useDirectProxy = targetId === '' && !this.directProxyFailed &&
-        typeof window !== 'undefined' && window.location.host !== ''
+        typeof window !== 'undefined' && window.location.host !== '' &&
+        !sameOrigin
     this.usedDirectProxy = useDirectProxy
     const directProxyUrl =
         `${wsScheme}://${window.location.host}/ws/direct?host=${encodeURIComponent(host)}` +
@@ -1073,6 +1093,7 @@ export class MolinkClient {
     }
     ws.binaryType = 'arraybuffer'
     this.ws = ws
+    this.armHandshakeWatchdog()
 
     ws.onopen = () => {
       if (this.ws !== ws) return
@@ -1311,7 +1332,7 @@ export class MolinkClient {
         return
       }
       if (this.closedByUser) {
-        this.handlers.onPhase?.('idle')
+        if (this.failFastReason === '') this.handlers.onPhase?.('idle')
         return
       }
       const reason = event.reason ? `: ${event.reason}` : ''
@@ -1377,8 +1398,51 @@ export class MolinkClient {
     }
   }
 
+  /// Fails the current attempt instead of waiting forever. Used by the
+  /// connect watchdogs: a user who cannot reach the host must be told why, not
+  /// left watching a spinner.
+  private failFast(detail: string): void {
+    this.closedByUser = true
+    this.failFastReason = detail
+    this.clearConnectWatchdogs()
+    this.stopRetryTimers()
+    this.stopHelloRetry()
+    const ws = this.ws
+    this.ws = null
+    if (ws !== null) {
+      try {
+        ws.close(1000, 'connect watchdog')
+      } catch {
+        // A socket that never opened throws here; nothing left to close.
+      }
+    }
+    logDiag('error', 'connect.failed', detail, {
+      target: `${this.lastConnect?.host ?? ''}:${this.lastConnect?.port ?? 0}`,
+    })
+    this.handlers.onPhase?.('error', detail)
+    shellSession.notifyEnded('close')
+  }
+
+  private armHandshakeWatchdog(): void {
+    this.connectWatchdog.armHandshake()
+  }
+
+  private armFirstFrameWatchdog(): void {
+    if (this.intent !== 'desktop') return
+    this.connectWatchdog.armFirstFrame()
+  }
+
+  private clearConnectWatchdogs(): void {
+    this.connectWatchdog.clear()
+  }
+
+  private noteFramePainted(): void {
+    this.connectWatchdog.noteFrame()
+  }
+
   disconnect(): void {
     this.closedByUser = true
+    this.clearConnectWatchdogs()
     this.stopRetryTimers()
     this.stopPing()
     this.stopHelloRetry()
@@ -1980,6 +2044,7 @@ export class MolinkClient {
           }
         }
         this.stopHelloRetry()
+        this.armFirstFrameWatchdog()
         if (typeof welcome.transport_path === 'string' && this.transportPath === '') {
           this.transportPath = welcome.transport_path
         }
@@ -2992,6 +3057,7 @@ export class MolinkClient {
     const painted = tiles === frame.tiles ? frame : { ...frame, tiles }
 
     this.noteApplied(painted, tsUs)
+    this.noteFramePainted()
     this.handlers.onFrame?.(painted, byteLength)
   }
 
@@ -3583,6 +3649,7 @@ export class MolinkClient {
             this.noteFrameLuma(picture, streamCodecKey, keyframe)
             this.lastStreamPaintAt = performance.now()
             try {
+              this.noteFramePainted()
               this.handlers.onFrame?.(frame, bytes, [picture])
             } finally {
               picture.close()
