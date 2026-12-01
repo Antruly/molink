@@ -490,7 +490,9 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 - 上传：`{"type":"file","action":"offer","name":"a.txt","size":123}` →
   `{"type":"file","action":"accept","id":N,"chunk":262144,"dir":"..."}`；随后用包类型
   `0x12` 按 offset 顺序发送数据，最后 `{"action":"complete","id":N}` →
-  `{"action":"done","id":N,"path":"..."}`。文件保存在远程主机 `~/Downloads/moLink`。
+  `{"action":"done","id":N,"path":"..."}`。文件保存在远程主机的下载根目录下、
+  每次传输一个子目录：`<download_root>/<远端设备 ID>/<YYYY-MM-DD>/`。
+  下载根默认是 `~/moLink`（Windows 为 `%USERPROFILE%\moLink`），可在设置里改。
 - 目录结构：`offer` 的 `name` 可以是 `/` 分隔的相对路径（`photos/a.jpg`），可选的
   `dest` 指定目标目录（缺省 = 主机的 `~/moLink`）；宿主在目标目录下创建相对父目录。
   空目录单独发送 `{"type":"file","action":"mkdir","path":"photos/empty","dest":"..."}`
