@@ -91,7 +91,7 @@ install_form detect_form(const runtime_environment& env);
 /// `-prerelease` suffix (a pre-release sorts before the same release).
 int compare_versions(const std::string& left, const std::string& right);
 
-/// `v0.12.45` -> `0.12.45`.
+/// `v0.12.46` -> `0.12.46`.
 std::string normalize_version(const std::string& tag);
 
 bool is_newer(const std::string& candidate, const std::string& current);
