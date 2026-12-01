@@ -227,6 +227,7 @@ set(MOLINK_CORE_SOURCES
   src/portmap_api.cpp
   src/call_hub.cpp
   src/server_client.cpp
+  src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
   src/audio/windows_voice.cpp
@@ -287,6 +288,7 @@ set(MOLINK_CORE_SOURCES
   src/net/ip_allowlist.cpp
   src/net/outbound_policy.cpp
   src/net/directory_http.cpp
+  src/net/id_register_diagnostics.cpp
   src/session_registry.cpp
   src/session_preset.cpp
   src/service_control.cpp
@@ -2295,6 +2297,52 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
       "LINKER:--disable-new-dtags")
   endif()
   add_test(NAME directory_http COMMAND molink-core-directory-http-test)
+endif()
+
+# ID-registration diagnostics (issue #157): a failed registration used to be
+# reported only as "not registered with the directory" from the p2p layer. The
+# transport now carries the status/code/Retry-After up, the registration path
+# logs one structured line per attempt, and /api/server exposes last_error.
+# This test runs a local fake directory through 200 / 409+code / 500 text /
+# timeout, checks the formatted lines through an injected sink, and drives a
+# real server_client through failure and success.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
+  add_executable(molink-core-id-register-test
+    tests/id_register_diagnostics_test.cpp
+    src/net/directory_http.cpp
+    src/net/id_register_diagnostics.cpp
+    src/server_status_json.cpp
+    src/server_client.cpp
+    src/auth_state.cpp
+    src/settings.cpp
+    src/config.cpp
+    src/download_root.cpp
+    src/identity.cpp
+    src/totp.cpp
+    src/util.cpp
+    src/transport/tls_pin.cpp
+  )
+  target_include_directories(molink-core-id-register-test PRIVATE
+    src ${UVP_UVCPP_PREFIX}/include)
+  target_link_directories(molink-core-id-register-test PRIVATE
+    ${UVP_UVCPP_PREFIX}/lib)
+  target_compile_definitions(molink-core-id-register-test PRIVATE
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-id-register-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-id-register-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-id-register-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-id-register-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME id_register COMMAND molink-core-id-register-test)
 endif()
 
 # Slow-receiver pressure on the real relay transport: a loopback WebSocket

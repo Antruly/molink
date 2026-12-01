@@ -64,7 +64,13 @@ export interface ServerInfo {
   domain_valid?: boolean
   device_id: string
   display_id: string
+  /// Structured registration failure, e.g.
+  /// `id.register failed status=409 code=device_limit retry_in=30s attempt=3`.
   last_error: string
+  /// ISO-8601 UTC timestamp of last_error; cleared after a successful attempt.
+  last_error_at?: string
+  /// Consecutive ID-registration failures; 0 after success.
+  consecutive_failures?: number
 }
 
 export interface ServerConfig extends ServerInfo {

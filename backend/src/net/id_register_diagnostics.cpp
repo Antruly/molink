@@ -1,0 +1,152 @@
+#include "net/id_register_diagnostics.h"
+
+#include <cstdio>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <utility>
+
+namespace molink {
+namespace {
+
+/// Keep a server-provided value inside the `key=value` shape of the log line.
+std::string log_token(const std::string& raw, std::size_t max_length) {
+  std::string out;
+  bool last_underscore = false;
+  for (char c : raw) {
+    const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9');
+    if (alnum || c == '-' || c == '_' || c == '.' || c == ':') {
+      out.push_back(c);
+      last_underscore = false;
+    } else if (!out.empty() && !last_underscore) {
+      out.push_back('_');
+      last_underscore = true;
+    }
+    if (out.size() >= max_length) break;
+  }
+  while (!out.empty() && out.back() == '_') out.pop_back();
+  return out;
+}
+
+std::string failure_code(const id_register_attempt& attempt) {
+  if (attempt.transport_ok) {
+    const std::string code = log_token(attempt.body_code, 64);
+    return code.empty() ? std::string("http_error") : code;
+  }
+  if (attempt.transport_error.find("timed out") != std::string::npos ||
+      attempt.transport_error.find("timeout") != std::string::npos) {
+    return "timeout";
+  }
+  return "network";
+}
+
+}  // namespace
+
+id_register_diagnostics::id_register_diagnostics(log_sink sink)
+    : sink_(std::move(sink)) {
+  if (!sink_) {
+    sink_ = [](bool warn, const std::string& line) {
+      (void)warn;
+      std::fprintf(stderr, "%s\n", line.c_str());
+      std::fflush(stderr);
+    };
+  }
+}
+
+void id_register_diagnostics::fail(const id_register_attempt& attempt) {
+  std::string line;
+  log_sink sink;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++attempts_;
+    ++consecutive_failures_;
+    last_error_ = format_failure(attempt, attempts_);
+    last_error_at_ = now_iso8601_utc();
+    line = last_error_;
+    sink = sink_;
+  }
+  // The sink runs outside the lock: it writes to stderr or a test captures it.
+  if (sink) sink(true, line);
+}
+
+void id_register_diagnostics::succeed(const std::string& device_id,
+                                      int status) {
+  std::string line;
+  log_sink sink;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int attempts = attempts_ + 1;
+    line = format_success(device_id, status, attempts);
+    attempts_ = 0;
+    consecutive_failures_ = 0;
+    last_error_.clear();
+    last_error_at_.clear();
+    sink = sink_;
+  }
+  if (sink) sink(false, line);
+}
+
+void id_register_diagnostics::reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  attempts_ = 0;
+  consecutive_failures_ = 0;
+  last_error_.clear();
+  last_error_at_.clear();
+}
+
+id_register_status id_register_diagnostics::status() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  id_register_status out;
+  out.last_error = last_error_;
+  out.last_error_at = last_error_at_;
+  out.consecutive_failures = consecutive_failures_;
+  return out;
+}
+
+std::string id_register_diagnostics::format_failure(
+    const id_register_attempt& attempt, int attempt_number) {
+  std::string line = "id.register failed status=";
+  line += std::to_string(attempt.transport_ok ? attempt.status : 0);
+  line += " code=";
+  line += failure_code(attempt);
+  if (attempt.retry_after > 0) {
+    line += " retry_in=" + std::to_string(attempt.retry_after) + "s";
+  }
+  line += " attempt=" + std::to_string(attempt_number);
+  return line;
+}
+
+std::string id_register_diagnostics::format_success(const std::string& device_id,
+                                                    int status, int attempts) {
+  std::string line = "id.register ok device=";
+  const std::string device = log_token(device_id, 32);
+  line += device.empty() ? std::string("unknown") : device;
+  line += " status=" + std::to_string(status);
+  line += " attempts=" + std::to_string(attempts);
+  return line;
+}
+
+std::string id_register_diagnostics::iso8601_utc(std::time_t when) {
+  // std::gmtime reuses one static buffer, and the MSVC/MinGW `_s` flavours
+  // disagree on argument order; converting under a lock keeps both out.
+  static std::mutex time_mutex;
+  std::tm parts{};
+  {
+    std::lock_guard<std::mutex> lock(time_mutex);
+    const std::tm* converted = std::gmtime(&when);
+    if (converted == nullptr) return std::string();
+    parts = *converted;
+  }
+  char text[32] = {};
+  if (std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &parts) == 0) {
+    return std::string();
+  }
+  return std::string(text);
+}
+
+std::string id_register_diagnostics::now_iso8601_utc() {
+  return iso8601_utc(std::time(nullptr));
+}
+
+}  // namespace molink

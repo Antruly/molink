@@ -23,8 +23,30 @@ struct directory_http_request {
   int timeout_ms = 5000;
 };
 
-/// Execute one request. Returns false and fills `error` on failure; on success
-/// `http_status` and `body` describe the response.
+/// One HTTP response, including the parts the registration diagnostics need.
+///
+/// `body` is the verbatim response for the caller to parse. `body_code` is the
+/// log-safe reason to report: the JSON `code` (or `error`) field when the body
+/// has one, otherwise the first 120 bytes of the sanitized body. Credentials
+/// (`token`, `invite`, `device_id`, ...) are redacted before that fallback is
+/// kept, so it is safe to put into a log line or the status endpoint.
+struct directory_http_result {
+  /// HTTP status; 0 when no response was received (transport failure).
+  int status = 0;
+  std::string body;
+  /// Error code from the directory, or a sanitized/truncated body snippet.
+  std::string body_code;
+  /// `Retry-After` in seconds; 0 when the header is absent/unparseable.
+  int retry_after = 0;
+};
+
+/// Execute one request. Returns false and fills `error` on failure; on a
+/// received response (including a 4xx/5xx) it returns true and fills `result`.
+bool directory_http_execute(const directory_http_request& request,
+                            directory_http_result& result,
+                            std::string& error);
+
+/// Compatibility overload for callers that only need the status and body.
 ///
 /// DNS is resolved here rather than inside libuvcpp (issue #163): libuv's
 /// asynchronous getaddrinfo cannot be cancelled, so an http client destroyed

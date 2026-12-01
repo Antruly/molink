@@ -8,6 +8,9 @@
 #include <thread>
 #include <vector>
 
+#include "net/directory_http.h"
+#include "net/id_register_diagnostics.h"
+
 namespace molink {
 
 class auth_state;
@@ -23,7 +26,13 @@ struct server_status {
   std::string default_url;   ///< Built-in directory URL.
   std::string device_id;
   std::string display_id;
+  /// Most recent failure, e.g.
+  /// `id.register failed status=409 code=device_limit retry_in=30s attempt=3`.
   std::string last_error;
+  /// ISO-8601 UTC time `last_error` was recorded; cleared on success.
+  std::string last_error_at;
+  /// Consecutive ID-registration failures; cleared on success.
+  int consecutive_failures = 0;
   /// 9-character group code ("channel") issued by the directory.
   std::string domain;
   /// False when the code was revoked, e.g. its owner rotated it.
@@ -170,7 +179,8 @@ class server_client {
   bool request(bool post_method, const std::string& base_url,
                const std::string& path, const std::string& query,
                const std::string& payload, std::string& body,
-               int& http_status, std::string& error);
+               int& http_status, std::string& error,
+               directory_http_result* detailed = nullptr);
   bool post(const std::string& base_url, const std::string& path,
             const std::string& query, const std::string& payload,
             std::string& body, int& http_status, std::string& error);
@@ -178,6 +188,11 @@ class server_client {
            const std::string& query, std::string& body, int& http_status,
            std::string& error);
   void set_state(bool registered, bool online, const std::string& error);
+  /// Copy the diagnostics state into `status_` (and set the online flags).
+  void apply_register_diagnostics(bool registered, bool online);
+  /// The "not registered" error shown by callers, now carrying the reason the
+  /// last registration attempt failed (when there is one).
+  std::string registration_unavailable_error() const;
   bool load_credentials(const std::string& url);
   void save_credentials(const std::string& url);
   void clear_credentials();
@@ -201,6 +216,7 @@ class server_client {
   /// worker share this directory client, so every request is serialised.
   std::mutex http_mutex_;
   server_status status_;
+  id_register_diagnostics diagnostics_;
   std::string token_;
   std::string active_url_;
   uint64_t last_attempt_ms_ = 0;
