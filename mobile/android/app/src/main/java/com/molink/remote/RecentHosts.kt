@@ -8,7 +8,8 @@ import org.json.JSONObject
  * One target the user connected to, as listed under the address field.
  *
  * The verification code is deliberately absent: only the address, the device
- * name learned from the host, and the time of the last use reach the disk.
+ * name learned from the host, the ID the user typed, and the time of the last
+ * use reach the disk.
  */
 data class RecentHost(
     /** Bare host, IPv6 without brackets. */
@@ -18,6 +19,9 @@ data class RecentHost(
      * address, so it stays empty there. */
     val label: String,
     val lastUsedAtMillis: Long,
+    /** The raw ID the user typed, when this row was reached through the
+     * directory. Empty for rows that were connected by address. */
+    val deviceId: String = "",
 ) {
     /** `host:port`, bracketed when [address] is an IPv6 literal. */
     val authority: String
@@ -60,6 +64,7 @@ object RecentHosts {
             val entry = raw.copy(
                 address = raw.address.trim().removePrefix("[").removeSuffix("]"),
                 label = raw.label.trim(),
+                deviceId = raw.deviceId.trim(),
             )
             if (entry.address.isEmpty() || entry.port !in 1..65535) continue
             val key = entry.authority.lowercase()
@@ -79,8 +84,9 @@ object RecentHosts {
     }
 
     /**
-     * Records a connection. An existing row's device name survives a connect
-     * that has no name yet (the setup screen knows only the address).
+     * Records a connection. An existing row's device name and ID survive a
+     * connect that does not know them (the setup screen knows only the
+     * address, and the host's welcome only knows the name).
      */
     fun record(
         entries: List<RecentHost>,
@@ -88,12 +94,16 @@ object RecentHosts {
         port: Int,
         label: String,
         nowMillis: Long,
+        deviceId: String = "",
     ): List<RecentHost> {
         val bare = address.trim().removePrefix("[").removeSuffix("]")
         val authority = RecentHost(bare, port, "", 0).authority.lowercase()
         val previous = entries.firstOrNull { it.authority.lowercase() == authority }
         val mergedLabel = label.trim().ifEmpty { previous?.label.orEmpty() }
-        return normalize(entries + RecentHost(bare, port, mergedLabel, nowMillis))
+        val mergedId = deviceId.trim().ifEmpty { previous?.deviceId.orEmpty() }
+        return normalize(
+            entries + RecentHost(bare, port, mergedLabel, nowMillis, mergedId),
+        )
     }
 
     /** Removes one authority; unknown values are a no-op. */
@@ -116,8 +126,13 @@ class RecentHostStore(context: Context) {
 
     fun load(): List<RecentHost> = parse(prefs.getString(KEY_RECENT, null))
 
-    fun record(target: HostTarget, label: String = "", nowMillis: Long = System.currentTimeMillis()): List<RecentHost> {
-        val next = RecentHosts.record(load(), target.host, target.port, label, nowMillis)
+    fun record(
+        target: HostTarget,
+        label: String = "",
+        deviceId: String = "",
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<RecentHost> {
+        val next = RecentHosts.record(load(), target.host, target.port, label, nowMillis, deviceId)
         save(next)
         return next
     }
@@ -157,6 +172,7 @@ class RecentHostStore(context: Context) {
                         port = port,
                         label = item.optString("label", "").trim(),
                         lastUsedAtMillis = item.optLong("lastUsedAtMillis", 0L),
+                        deviceId = item.optString("deviceId", "").trim(),
                     ),
                 )
             }
@@ -171,7 +187,8 @@ class RecentHostStore(context: Context) {
                         .put("address", entry.address)
                         .put("port", entry.port)
                         .put("label", entry.label)
-                        .put("lastUsedAtMillis", entry.lastUsedAtMillis),
+                        .put("lastUsedAtMillis", entry.lastUsedAtMillis)
+                        .put("deviceId", entry.deviceId),
                 )
             }
             return array.toString()

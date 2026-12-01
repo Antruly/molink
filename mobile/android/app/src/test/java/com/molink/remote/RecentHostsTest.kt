@@ -103,12 +103,30 @@ class RecentHostsTest {
         val after = RecentHosts.record(emptyList(), "host.lan", 28418, "Desk", 5)
         assertEquals("Desk", after.single().label)
         assertEquals(
-            listOf("address", "port", "label", "lastUsedAtMillis").sorted(),
+            listOf("address", "port", "label", "lastUsedAtMillis", "deviceId").sorted(),
             RecentHost::class.java.declaredFields
                 .filterNot { it.isSynthetic }
                 .map { it.name }
                 .sorted(),
         )
+    }
+
+    @Test
+    fun theRawDeviceIdSurvivesALaterNameUpdate() {
+        val byId = RecentHosts.record(
+            emptyList(),
+            address = "203.0.113.7",
+            port = 28418,
+            label = "",
+            nowMillis = 10,
+            deviceId = "GHQE8K9SG",
+        )
+        assertEquals("GHQE8K9SG", byId.single().deviceId)
+
+        // The welcome carries the device name but not the ID; both stay.
+        val named = RecentHosts.record(byId, "203.0.113.7", 28418, "Office PC", 20)
+        assertEquals("Office PC", named.single().label)
+        assertEquals("GHQE8K9SG", named.single().deviceId)
     }
 
     @Test

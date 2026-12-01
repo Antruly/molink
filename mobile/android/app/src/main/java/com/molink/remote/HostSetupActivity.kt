@@ -24,15 +24,21 @@ class HostSetupActivity : AppCompatActivity() {
     private lateinit var addressField: EditText
     private lateinit var codeField: EditText
     private lateinit var errorText: TextView
+    private lateinit var lookupStatus: TextView
+    private lateinit var connectButton: Button
     private lateinit var updateStatus: TextView
     private lateinit var updateButton: Button
     private lateinit var recentTitle: TextView
     private lateinit var recentHint: TextView
     private lateinit var recentList: LinearLayout
     private lateinit var recentStore: RecentHostStore
+    private lateinit var directoryLookup: DirectoryLookup
     private var clientToken: String? = null
     private var pendingUpdate: Updater.Release? = null
     private var awaitingInstallPermission = false
+
+    /** True while the directory lookup runs; Connect is disabled meanwhile. */
+    private var lookingUp = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,12 +47,21 @@ class HostSetupActivity : AppCompatActivity() {
         addressField = findViewById(R.id.input_address)
         codeField = findViewById(R.id.input_code)
         errorText = findViewById(R.id.text_error)
+        lookupStatus = findViewById(R.id.text_lookup_status)
+        connectButton = findViewById(R.id.button_connect)
         updateStatus = findViewById(R.id.text_update_status)
         updateButton = findViewById(R.id.button_update)
         recentTitle = findViewById(R.id.text_recent_title)
         recentHint = findViewById(R.id.text_recent_hint)
         recentList = findViewById(R.id.recent_hosts)
         recentStore = RecentHostStore(this)
+        // The directory defaults to the public one; a test build can point the
+        // app elsewhere with `adb shell am start ... -e directory <url>`.
+        val directory = intent.getStringExtra(EXTRA_DIRECTORY)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DirectoryLookup.DEFAULT_DIRECTORY
+        directoryLookup = DirectoryLookup(directory)
         updateStatus.text = getString(R.string.update_current, BuildConfig.VERSION_NAME)
         updateButton.setOnClickListener { onUpdateButton() }
 
@@ -58,7 +73,7 @@ class HostSetupActivity : AppCompatActivity() {
             ?.takeIf { it.isNotEmpty() }
         renderRecentHosts()
 
-        findViewById<Button>(R.id.button_connect).setOnClickListener { connect() }
+        connectButton.setOnClickListener { connect() }
         addressField.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_NEXT) {
                 codeField.requestFocus()
@@ -195,7 +210,14 @@ class HostSetupActivity : AppCompatActivity() {
     }
 
     private fun connect() {
+        if (lookingUp) return
         val raw = addressField.text.toString()
+        // A bare ID with no dot/colon is resolved through the directory first;
+        // everything else keeps the existing address behaviour untouched.
+        if (DeviceId.looksLikeId(raw)) {
+            connectById(raw.trim())
+            return
+        }
         val target = HostTarget.parse(raw)
         if (target == null) {
             if (HostTarget.hasInvalidPort(raw)) {
@@ -206,16 +228,7 @@ class HostSetupActivity : AppCompatActivity() {
             }
             return
         }
-        errorText.visibility = View.GONE
-        addressField.error = null
-
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-            .edit()
-            .putString(KEY_ADDRESS, target.authority)
-            .apply()
-        // The verification code never reaches this list, or any disk.
-        recentStore.record(target)
-        renderRecentHosts()
+        startSession(target)
 
         val intent = Intent(this, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_HOST, target.host)
@@ -226,8 +239,78 @@ class HostSetupActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
+    /**
+     * Looks the ID up off the main thread, then continues through exactly the
+     * same path as a typed address.
+     */
+    private fun connectById(id: String) {
+        lookingUp = true
+        connectButton.isEnabled = false
+        addressField.error = null
+        errorText.visibility = View.GONE
+        lookupStatus.setText(R.string.directory_looking_up)
+        lookupStatus.visibility = View.VISIBLE
+
+        Thread {
+            val result = directoryLookup.lookup(id)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                lookingUp = false
+                connectButton.isEnabled = true
+                lookupStatus.visibility = View.GONE
+                when (result) {
+                    is DirectoryLookup.Result.Found -> {
+                        val target = HostTarget(result.host, result.port)
+                        startSession(target, id)
+                        startActivity(
+                            Intent(this, MainActivity::class.java).apply {
+                                putExtra(MainActivity.EXTRA_HOST, target.host)
+                                putExtra(MainActivity.EXTRA_PORT, target.port)
+                                putExtra(MainActivity.EXTRA_CODE, codeField.text.toString().trim())
+                                clientToken?.let { putExtra(MainActivity.EXTRA_CLIENT_TOKEN, it) }
+                            },
+                        )
+                    }
+                    else -> {
+                        errorText.text = when (result) {
+                            is DirectoryLookup.Result.Failed -> getString(
+                                R.string.directory_unavailable,
+                                result.detail,
+                            )
+                            else -> getString(directoryLookup.messageRes(result))
+                        }
+                        errorText.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** Persists and records the target, shared by the address and ID paths. */
+    private fun startSession(target: HostTarget, deviceId: String = "") {
+        errorText.visibility = View.GONE
+        addressField.error = null
+
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ADDRESS, target.authority)
+            .apply()
+        // The verification code never reaches this list, or any disk. The raw
+        // ID is kept alongside the address so an ID connection stays
+        // recognisable after the host reports its name.
+        recentStore.record(target, deviceId = deviceId)
+        renderRecentHosts()
+    }
+
     companion object {
         private const val PREFS = "molink.android"
         private const val KEY_ADDRESS = "last_address"
+
+        /**
+         * Optional directory-server override, e.g.
+         * `adb shell am start -n com.molink.remote/.HostSetupActivity \
+         *   -e directory http://192.168.2.110:9000`.
+         */
+        const val EXTRA_DIRECTORY = "directory"
     }
 }
