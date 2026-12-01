@@ -260,6 +260,18 @@ export class ApiError extends Error {
   }
 }
 
+/// The core answers `loopback_only` when a setting may only be changed on the
+/// host machine itself (codes, directory registration, service install). It is
+/// a 403, but it is not an authentication failure: the settings page shows a
+/// "host machine only" note next to the control instead of an error.
+export function isLoopbackOnlyError(caught: unknown): boolean {
+  return (
+    caught instanceof ApiError &&
+    caught.status === 403 &&
+    caught.code === 'loopback_only'
+  )
+}
+
 const params = new URLSearchParams(window.location.search)
 /// Per-launch token injected by the desktop shell. The core requires it for
 /// loopback UI/state/device access when allow_web_client is off.

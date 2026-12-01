@@ -74,6 +74,7 @@ function SecurityControls({
   onCustomCode,
   code,
   onCodePolicy,
+  local,
 }: {
   settings: SecuritySettings
   onSave: (values: {
@@ -94,6 +95,9 @@ function SecurityControls({
   onCustomCode: (uses: number, value: string) => Promise<AuthCode | null>
   code: AuthCode | null
   onCodePolicy: (single: boolean, multi: boolean) => Promise<AuthCode | null>
+  /// Verification codes (long-term, single/multi, policy) stay loopback-only;
+  /// a remote session sees the current values but not the edit controls.
+  local: boolean
 }) {
   const { t } = useTranslation()
   const [allowRemote, setAllowRemote] = useState(settings.allow_remote_access)
@@ -389,6 +393,11 @@ function SecurityControls({
       <div className="space-y-2 rounded-lg border border-line bg-panel/60 p-3">
         <div className="text-[12px] text-ink">{t('settings.longTermCode')}</div>
         <div className="text-[11px] text-muted">{t('settings.longTermHint')}</div>
+        {!local ? (
+          <div className="text-[10px] leading-relaxed text-muted">
+            {t('settings.codeLocalOnly')}
+          </div>
+        ) : null}
         <div className="flex items-center gap-2">
           <div className="flex-1 truncate rounded-md border border-line bg-surface px-2 py-1.5 font-mono text-[12px]">
             {showLongTerm ? settings.long_term_code : '••••••••'}
@@ -404,9 +413,10 @@ function SecurityControls({
           </button>
           <button
             type="button"
+            disabled={!local}
             onClick={() => void applyLongTerm('')}
-            className="btn btn-quiet h-8 w-8 !px-0"
-            title={t('settings.generate')}
+            className="btn btn-quiet h-8 w-8 !px-0 disabled:opacity-40"
+            title={local ? t('settings.generate') : t('settings.codeLocalOnly')}
             aria-label={t('settings.generate')}
           >
             <RefreshCw size={14} />
@@ -416,13 +426,16 @@ function SecurityControls({
           <input
             value={longTerm}
             onChange={(event) => setLongTerm(event.target.value)}
-            placeholder={t('settings.newLongTerm')}
+            placeholder={
+              local ? t('settings.newLongTerm') : t('settings.codeLocalOnly')
+            }
+            disabled={!local}
             className="field font-mono"
           />
           <button
             type="button"
             onClick={() => void applyLongTerm(longTerm)}
-            disabled={longTerm.trim() === ''}
+            disabled={!local || longTerm.trim() === ''}
             className="btn"
           >
             {t('settings.apply')}
@@ -443,7 +456,7 @@ function SecurityControls({
           <input
             type="checkbox"
             checked={singleEnabled}
-            disabled={!settings.long_term_code}
+            disabled={!local || !settings.long_term_code}
             onChange={(event) =>
               void applyPolicy(event.target.checked, multiEnabled)
             }
@@ -457,6 +470,7 @@ function SecurityControls({
           <input
             type="checkbox"
             checked={multiEnabled}
+            disabled={!local}
             onChange={(event) =>
               void applyPolicy(singleEnabled, event.target.checked)
             }
@@ -487,7 +501,12 @@ function SecurityControls({
             className="field font-mono"
             aria-label={t('settings.uses')}
           />
-          <button type="button" onClick={() => void applyCustomCode()} className="btn">
+          <button
+            type="button"
+            onClick={() => void applyCustomCode()}
+            disabled={!local}
+            className="btn"
+          >
             {t('settings.apply')}
           </button>
         </div>
@@ -646,6 +665,7 @@ function TwoFactorCard() {
 function ServerControls() {
   const { t } = useTranslation()
   const token = useAppStore((state) => state.token)
+  const localMode = useAppStore((state) => state.localMode)
   const setServerEnabled = useAppStore((state) => state.setServerEnabled)
   const setDomain = useAppStore((state) => state.setDomain)
   const [url, setUrl] = useState('')
@@ -730,7 +750,7 @@ function ServerControls() {
       : domainCode
 
   const toggleServer = async (next: boolean) => {
-    if (serverBusy) return
+    if (serverBusy || !localMode) return
     setServerBusy(true)
     const ok = await setServerEnabled(next)
     setServerBusy(false)
@@ -836,24 +856,31 @@ function ServerControls() {
           {t('settings.serverCaHint')}
         </span>
       </label>
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void save(url)}
-          className="btn btn-primary h-8 px-3 text-[11px]"
-        >
-          {t('settings.serverSave')}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void save('')}
-          className="btn h-8 px-3 text-[11px]"
-        >
-          {t('settings.serverClear')}
-        </button>
-      </div>
+    <div className="flex flex-wrap gap-2">
+      <button
+        type="button"
+        disabled={busy || !localMode}
+        title={localMode ? undefined : t('settings.serverLocalOnly')}
+        onClick={() => void save(url)}
+        className="btn btn-primary h-8 px-3 text-[11px]"
+      >
+        {t('settings.serverSave')}
+      </button>
+      <button
+        type="button"
+        disabled={busy || !localMode}
+        title={localMode ? undefined : t('settings.serverLocalOnly')}
+        onClick={() => void save('')}
+        className="btn h-8 px-3 text-[11px]"
+      >
+        {t('settings.serverClear')}
+      </button>
+      {!localMode ? (
+        <span className="self-center text-[10px] text-muted">
+          {t('settings.serverLocalOnly')}
+        </span>
+      ) : null}
+    </div>
       {note ? <div className="text-[11px] text-muted">{note}</div> : null}
       {status ? (
         <div className="rounded-lg border border-line bg-panel/50 p-3 text-[11px]">
@@ -899,12 +926,14 @@ function ServerControls() {
         <div className="min-w-0">
           <div className="text-[11px] text-ink">{t('settings.serverEnabled')}</div>
           <div className="text-[10px] leading-relaxed text-muted">
-            {t('settings.serverEnabledHint')}
+            {localMode
+              ? t('settings.serverEnabledHint')
+              : t('settings.serverLocalOnly')}
           </div>
         </div>
         <Switch
           checked={enabled}
-          disabled={serverBusy}
+          disabled={serverBusy || !localMode}
           onChange={(value) => void toggleServer(value)}
           label={t('settings.serverEnabled')}
         />
@@ -927,8 +956,12 @@ function ServerControls() {
               type="button"
               className="grid h-6 w-6 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink disabled:opacity-40"
               onClick={() => void rotateDomain()}
-              title={t('settings.domainRotate')}
-              disabled={!enabled || !registered || domainBusy}
+              title={
+                localMode
+                  ? t('settings.domainRotate')
+                  : t('settings.serverLocalOnly')
+              }
+              disabled={!localMode || !enabled || !registered || domainBusy}
             >
               <RefreshCw size={12} />
             </button>
@@ -967,21 +1000,25 @@ function ServerControls() {
             placeholder={t('settings.domainJoinPlaceholder')}
             maxLength={13}
             spellCheck={false}
-            disabled={!enabled || !registered || domainBusy}
+            disabled={!localMode || !enabled || !registered || domainBusy}
           />
           <button
             type="button"
             className="btn h-7 shrink-0 px-2 text-[10px]"
             onClick={() => void joinDomain()}
             disabled={
-              !enabled || !registered || domainBusy || domainInput.trim() === ''
+              !localMode ||
+              !enabled ||
+              !registered ||
+              domainBusy ||
+              domainInput.trim() === ''
             }
           >
             {t('settings.domainJoin')}
           </button>
         </div>
         <div className="mt-1 text-[10px] leading-relaxed text-muted">
-          {t('settings.domainHint')}
+          {localMode ? t('settings.domainHint') : t('settings.serverLocalOnly')}
         </div>
       </div>
 
@@ -1042,8 +1079,8 @@ export function SettingsPanel() {
   }, [open, setOpen])
 
   useEffect(() => {
-    if (open && localMode) void refreshSecurity()
-  }, [open, localMode, refreshSecurity])
+    if (open) void refreshSecurity()
+  }, [open, refreshSecurity])
 
   if (!open) return null
 
@@ -1098,7 +1135,7 @@ export function SettingsPanel() {
             ) : null}
 
             {section === 'security' ? (
-              localMode && security ? (
+              security ? (
                 <SecurityControls
                   key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
                   settings={security}
@@ -1109,6 +1146,7 @@ export function SettingsPanel() {
                   }
                   code={device?.code ?? null}
                   onCodePolicy={setCodePolicy}
+                  local={localMode}
                 />
               ) : (
                 <p className="text-[12px] leading-relaxed text-muted">
@@ -1118,40 +1156,20 @@ export function SettingsPanel() {
             ) : null}
 
             {section === 'network' ? (
-              localMode ? (
-                <div className="space-y-5">
-                  <PreferencesControls section="network" />
-                  <ServerControls />
-                </div>
-              ) : (
-                <p className="text-[12px] leading-relaxed text-muted">
-                  {t('settings.localOnly')}
-                </p>
-              )
+              <div className="space-y-5">
+                <PreferencesControls section="network" />
+                <ServerControls />
+              </div>
             ) : null}
 
-            {section === 'portmap' ? (
-              localMode ? (
-                <PortMapPanel />
-              ) : (
-                <p className="text-[12px] leading-relaxed text-muted">
-                  {t('settings.localOnly')}
-                </p>
-              )
-            ) : null}
+            {section === 'portmap' ? <PortMapPanel /> : null}
 
             {section === 'display' ? (
               <PreferencesControls section="display" />
             ) : null}
 
             {section === 'service' ? (
-              localMode ? (
-                <PreferencesControls section="service" />
-              ) : (
-                <p className="text-[12px] leading-relaxed text-muted">
-                  {t('settings.localOnly')}
-                </p>
-              )
+              <PreferencesControls section="service" />
             ) : null}
 
             {section === 'about' ? <AboutPanel /> : null}

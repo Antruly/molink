@@ -366,6 +366,32 @@ std::string bearer_token(const uvcpp_web_request& req) {
   return std::string();
 }
 
+/// The settings page is open to an authenticated remote session. Whoever holds
+/// a session token can already drive this desktop, so answering its settings
+/// request with 403 only leaves the phone/browser staring at an empty page.
+/// An unauthenticated remote peer is still refused (and the /api/*
+/// bearer-token middleware has already rejected one that reached a route that
+/// is not exempt from it).
+bool remote_ok(const uvcpp_web_request& req, const api_deps& deps) {
+  if (is_loopback_peer(req.peer_ip())) return true;
+  return deps.auth && deps.auth->valid_session(bearer_token(req));
+}
+
+/// One diagnostic line per successful remote settings change. Only the peer,
+/// the path and the setting names are recorded: never the new value, which may
+/// be a lockout code or a path that names someone. Loopback writes are not
+/// logged here; the local user already knows what they changed.
+void log_remote_setting_change(const uvcpp_web_request& req,
+                               const std::string& key) {
+  if (is_loopback_peer(req.peer_ip())) return;
+  std::vector<diag_field> fields;
+  fields.push_back({"peer", req.peer_ip()});
+  fields.push_back({"path", req.path()});
+  fields.push_back({"key", key});
+  diag().log(diag_level::info, "settings.remote", "remote settings changed",
+             fields);
+}
+
 long current_pid() { return static_cast<long>(MOLINK_GETPID()); }
 
 int effective_port(const api_deps& deps) {
@@ -1191,7 +1217,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              resp.status(204).end();
            });
 
-  // Phase-2 directory configuration and status (local host UI only).
+  // Phase-2 directory configuration and status. Any authenticated session may
+  // read it (the settings page shows the registration state); changing it
+  // stays local-only below.
   auto server_json = [deps]() {
     const app_settings set = deps.auth ? deps.auth->settings() : app_settings{};
     const server_status status =
@@ -1201,7 +1229,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/api/server",
           [deps, server_json](uvcpp_web_request& req, uvcpp_web_response& resp,
                               uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip()) || !deps.auth) {
+            if (!remote_ok(req, deps) || !deps.auth) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -2501,6 +2529,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.post("/api/network",
            [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                   uvcpp_web_next) {
+             if (!remote_ok(req, deps)) {
+               resp.status(403).json_str(R"({"code":"loopback_only"})");
+               resp.end();
+               return;
+             }
              if (!deps.network) {
                resp.status(503).json_str(R"({"error":"network settings unavailable"})");
                resp.end();
@@ -2533,6 +2566,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              deps.network->udp_port.store(udp);
              save_port_setting("tcp_port", tcp);
              save_port_setting("udp_port", udp);
+             log_remote_setting_change(req, "network_ports");
              const int bound = effective_port(deps);
              uvcpp_json j;
              j["tcp_port"] = tcp;
@@ -2580,14 +2614,31 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                                             uvcpp_web_response& resp,
                                             uvcpp_web_next) {
             // Loopback-only, and the local UI is exempt from the idle lock.
+            // /api/device is exempt from the bearer-token middleware (a shell
+            // adopts a core it did not spawn), so a remote session verifies
+            // its token here instead. A remote caller never receives the
+            // loopback token or client token, and there is no Host check on
+            // this branch because the reader is not on the same machine.
             const std::string peer = req.peer_ip();
             const bool loopback = is_loopback_peer(peer);
-            if (!loopback || !loopback_host_header(req)) {
+            if (loopback) {
+              if (!loopback_host_header(req)) {
+                uvcpp_json body;
+                body["type"] = "error";
+                body["code"] = "loopback_only";
+                body["message"] =
+                    "device credentials are only served to loopback";
+                resp.status(403).json(body);
+                resp.end();
+                return;
+              }
+            } else if (!deps.auth ||
+                       !deps.auth->valid_session(bearer_token(req))) {
               uvcpp_json body;
               body["type"] = "error";
-              body["code"] = "loopback_only";
-              body["message"] = "device credentials are only served to loopback";
-              resp.status(403).json(body);
+              body["code"] = "unauthorized";
+              body["message"] = "a session token is required";
+              resp.status(401).json(body);
               resp.end();
               return;
             }
@@ -2600,12 +2651,17 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["pid"] = current_pid();
     j["session_id"] = current_session_id();
             j["tls"] = deps.tls_enabled;
-            j["token"] = deps.auth ? deps.auth->local_session_token()
-                                   : std::string();
+            // Device credentials are loopback-only: `deps.auth->local_session_token()`
+            // authenticates every request on this core, so handing it (or
+            // `deps.client_token`, which bypasses the shell gate) to a remote
+            // page would let that page adopt the local identity.
+            j["token"] = loopback && deps.auth
+                             ? deps.auth->local_session_token()
+                             : std::string();
             // The desktop shell needs this to build the UI URL when it adopts
             // a core that another process (the service or helper) started.
             // The peer and Host checks above confine it to the local machine.
-            j["client_token"] = deps.client_token;
+            j["client_token"] = loopback ? deps.client_token : std::string();
             const code_view code =
                 deps.auth ? deps.auth->view() : code_view{};
             if (deps.auth) deps.auth->refresh_daily();
@@ -2645,7 +2701,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/api/discovery",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -2673,11 +2729,12 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             resp.end();
           });
 
-  // Security settings and code management are local-only. Remote peers can
-  // authenticate, but must never read or change the host's long-term code.
+  // Security settings and code management. The settings page is readable and
+  // writable from an authenticated remote session; the verification-code and
+  // directory-registration routes below stay local-only.
   auto access_decision = [deps](uvcpp_web_request& req,
                                 uvcpp_web_response& resp, bool allow) {
-    if (!is_loopback_peer(req.peer_ip())) {
+    if (!remote_ok(req, deps)) {
       resp.status(403).json_str(R"({"code":"loopback_only"})");
       resp.end();
       return;
@@ -2701,6 +2758,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
         deps.access_requests != nullptr &&
         (allow ? deps.access_requests->approve(id, policy)
                : deps.access_requests->deny(id));
+    if (ok) {
+      log_remote_setting_change(req,
+                                allow ? "access.approve" : "access.deny");
+    }
     uvcpp_json j;
     j["ok"] = ok;
     resp.status(ok ? 200 : 404).json(j);
@@ -2719,9 +2780,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
            });
 
   app.get("/api/windows/sessions",
-          [](uvcpp_web_request& req, uvcpp_web_response& resp,
-             uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
+                 uvcpp_web_next) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -2731,10 +2792,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             resp.end();
           });
 
-  auto windows_session_action = [](uvcpp_web_request& req,
-                                   uvcpp_web_response& resp,
-                                   const char* action) {
-    if (!is_loopback_peer(req.peer_ip())) {
+  auto windows_session_action = [deps](uvcpp_web_request& req,
+                                       uvcpp_web_response& resp,
+                                       const char* action) {
+    if (!remote_ok(req, deps)) {
       resp.status(403).json_str(R"({"code":"loopback_only"})");
       resp.end();
       return;
@@ -2745,6 +2806,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       resp.status(400).json_str(R"({"ok":false,"error":"bad_session_id"})");
       resp.end();
       return;
+    }
+    if (!is_loopback_peer(req.peer_ip())) {
+      log_remote_setting_change(req, std::string("windows.session.") + action);
     }
     resp.set_header("Cache-Control", "no-store")
         .json_str(windows_session_command(std::string(action) + " " + id));
@@ -2766,7 +2830,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/api/service/status",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -2795,6 +2859,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             resp.end();
           });
 
+  // Installing, stopping or uninstalling the service changes how the host
+  // starts up, so those actions stay local-only even for an authenticated
+  // remote session. The status above is readable remotely.
   auto service_action = [deps](uvcpp_web_request& req,
                                uvcpp_web_response& resp,
                                const char* action) {
@@ -3106,9 +3173,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     return j;
   };
   app.get("/api/encoding",
-          [encoding_json](uvcpp_web_request& req, uvcpp_web_response& resp,
+          [deps, encoding_json](uvcpp_web_request& req, uvcpp_web_response& resp,
                           uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -3120,7 +3187,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
            [deps, encoding_json](uvcpp_web_request& req,
                                  uvcpp_web_response& resp,
                                  uvcpp_web_next) {
-             if (!is_loopback_peer(req.peer_ip())) {
+             if (!remote_ok(req, deps)) {
                resp.status(403).json_str(R"({"code":"loopback_only"})");
                resp.end();
                return;
@@ -3227,6 +3294,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                    keyframe_interval > 0 ? keyframe_interval * 1000 : 120000);
                deps.capture->set_stream_enter_percent(stream_enter);
              }
+             log_remote_setting_change(req, "encoding");
              resp.set_header("Cache-Control", "no-store").json(encoding_json());
              resp.end();
            });
@@ -3234,7 +3302,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/api/settings",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -3278,7 +3346,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.post("/api/settings",
            [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                   uvcpp_web_next) {
-             if (!is_loopback_peer(req.peer_ip())) {
+             if (!remote_ok(req, deps)) {
                resp.status(403).json_str(R"({"code":"loopback_only"})");
                resp.end();
                return;
@@ -3454,6 +3522,46 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              j["device_name"] = after.device_name;
              j["audio_quality"] = after.audio_quality;
              j["restart_required"] = false;
+             // One line per remote save, naming only the fields that actually
+             // changed. Values (which can be a code or a path) are never
+             // written; names are enough to audit a remote settings change.
+             std::string changed;
+             const auto note = [&changed](bool same, const char* key) {
+               if (same) return;
+               if (!changed.empty()) changed += ",";
+               changed += key;
+             };
+             note(before.allow_remote_access == after.allow_remote_access,
+                  "allow_remote_access");
+             note(before.host_only == after.host_only, "host_only");
+             note(before.allow_web_client == after.allow_web_client,
+                  "allow_web_client");
+             note(before.discovery_enabled == after.discovery_enabled,
+                  "discovery_enabled");
+             note(before.allow_access_requests == after.allow_access_requests,
+                  "allow_access_requests");
+             note(before.access_policy == after.access_policy, "access_policy");
+             note(before.allow_sync_between_sessions ==
+                      after.allow_sync_between_sessions,
+                  "allow_sync_between_sessions");
+             note(before.encrypt_remote == after.encrypt_remote,
+                  "encrypt_remote");
+             note(before.encrypt_lan == after.encrypt_lan, "encrypt_lan");
+             note(before.file_sandbox == after.file_sandbox, "file_sandbox");
+             note(before.file_sandbox_roots == after.file_sandbox_roots,
+                  "file_sandbox_roots");
+             note(before.download_root == after.download_root,
+                  "download_root");
+             note(before.terminal_enabled == after.terminal_enabled,
+                  "terminal_enabled");
+             note(before.port_forward_enabled == after.port_forward_enabled,
+                  "port_forward_enabled");
+             note(before.ip_allowlist == after.ip_allowlist, "ip_allowlist");
+             note(before.stun_server == after.stun_server, "stun_server");
+             note(before.device_name == after.device_name, "device_name");
+             note(before.audio_quality == after.audio_quality,
+                  "audio_quality");
+             log_remote_setting_change(req, changed.empty() ? "-" : changed);
              resp.set_header("Cache-Control", "no-store").json(j);
              resp.end();
            });
@@ -3463,13 +3571,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   // UI preferences (UI mode, saved devices, recents) live in ui.json because
   // the core port changes every launch and localStorage is origin-scoped.
   // ---- Port mapping (controller side) ---------------------------------
-  // The local listener belongs to this machine, so these routes share the
-  // loopback-only rule of /api/fs/*. The bearer-token guard above still runs
-  // first; a remote page cannot reach them.
+  // The listener belongs to the host that owns the tunnel, so the bearer-token
+  // guard above decides who may reach these routes: the local UI, or a remote
+  // session authenticated with /api/login. Ports never travel as secrets, and
+  // the manager still gates every forward-open per session.
   app.get("/api/portmap",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -3491,9 +3600,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
           });
 
   app.get("/api/portmap/presets",
-          [](uvcpp_web_request& req, uvcpp_web_response& resp,
+          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
              uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -3517,7 +3626,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.post("/api/portmap",
            [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                   uvcpp_web_next) {
-             if (!is_loopback_peer(req.peer_ip())) {
+             if (!remote_ok(req, deps)) {
                resp.status(403).json_str(R"({"code":"loopback_only"})");
                resp.end();
                return;
@@ -3600,6 +3709,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              // Kept top-level for callers that only need the OS-assigned
              // port after asking for 0.
              out["listen_port"] = mapping.listen_port;
+             log_remote_setting_change(req, "portmap.add");
              resp.set_header("Cache-Control", "no-store").json(out);
              resp.end();
            });
@@ -3607,7 +3717,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.patch("/api/portmap/:id",
             [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                    uvcpp_web_next) {
-              if (!is_loopback_peer(req.peer_ip())) {
+              if (!remote_ok(req, deps)) {
                 resp.status(403).json_str(R"({"code":"loopback_only"})");
                 resp.end();
                 return;
@@ -3700,6 +3810,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               uvcpp_json out;
               out["code"] = "ok";
               out["mapping"] = port_mapping_json(updated);
+              std::string changed;
+              if (has_enabled) changed += "enabled";
+              if (has_target_host || has_target_port) {
+                if (!changed.empty()) changed += ",";
+                changed += "target";
+              }
+              log_remote_setting_change(req,
+                                        "portmap.update:" + changed);
               resp.set_header("Cache-Control", "no-store").json(out);
               resp.end();
             });
@@ -3707,7 +3825,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.del("/api/portmap/:id",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip())) {
+            if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -3733,6 +3851,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             }
             uvcpp_json out;
             out["code"] = "ok";
+            log_remote_setting_change(req, "portmap.remove");
             resp.set_header("Cache-Control", "no-store").json(out);
             resp.end();
           });
@@ -3780,7 +3899,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.post("/api/avatar",
            [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                   uvcpp_web_next) {
-             if (!is_loopback_peer(req.peer_ip()) || !deps.auth) {
+             if (!remote_ok(req, deps) || !deps.auth) {
                resp.status(403).json_str(R"({"code":"loopback_only"})");
                resp.end();
                return;
@@ -3811,6 +3930,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              }
              uvcpp_json out;
              out["avatar"] = deps.auth->settings().avatar;
+             log_remote_setting_change(req, "avatar");
              resp.set_header("Cache-Control", "no-store").json(out);
              resp.end();
            });
@@ -4008,9 +4128,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              resp.end();
            });
 
-  // Two-factor authentication (TOTP, RFC 6238). These routes are local-only:
-  // the URI carries the shared secret, and only the person at the machine may
-  // enroll or remove an authenticator.
+  // Two-factor authentication (TOTP, RFC 6238). Enrollment stays local-only:
+  // the URI carries the shared secret, and confirming or removing the second
+  // factor can lock the person at the machine out. Only the status (enabled or
+  // not) is readable from an authenticated remote session so the settings page
+  // can render the card.
   auto totp_body_field = [](uvcpp_web_request& req, const char* key,
                             const char* query_name) -> std::string {
     std::string value;
@@ -4037,7 +4159,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/api/2fa",
           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next) {
-            if (!is_loopback_peer(req.peer_ip()) || !deps.auth) {
+            if (!remote_ok(req, deps) || !deps.auth) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
               return;
@@ -4045,7 +4167,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             const totp_view view = deps.auth->totp_status();
             uvcpp_json j;
             j["enabled"] = view.enabled;
-            j["uri"] = view.uri;
+            // The otpauth URI embeds the TOTP shared secret. A remote session
+            // may learn whether 2FA is on (the status card needs that), but
+            // only the loopback copy may read the secret itself.
+            j["uri"] = is_loopback_peer(req.peer_ip()) ? view.uri : "";
             j["issuer"] = view.issuer;
             j["account"] = view.account;
             resp.set_header("Cache-Control", "no-store").json(j);
@@ -4107,9 +4232,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
            });
 
   app.get("/api/info",
-          [deps, virtual_clipboard_service](uvcpp_web_request&,
+          [deps, virtual_clipboard_service](uvcpp_web_request& req,
                                             uvcpp_web_response& resp,
                                             uvcpp_web_next) {
+            if (!remote_ok(req, deps)) {
+              resp.status(403).json_str(R"({"code":"loopback_only"})");
+              resp.end();
+              return;
+            }
             uvcpp_json j;
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;

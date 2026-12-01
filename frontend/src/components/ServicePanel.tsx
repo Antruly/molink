@@ -29,9 +29,14 @@ type ServiceAction = 'install' | 'uninstall' | 'start' | 'stop' | 'restart'
 export function ServicePanel({
   token,
   showUnavailable = false,
+  local = true,
 }: {
   token: string
   showUnavailable?: boolean
+  /// The settings page is open on the host's own browser. Service install and
+  /// start/stop stay loopback-only (the core answers 403 `loopback_only`), so
+  /// a remote session sees the status but gets a note instead of the buttons.
+  local?: boolean
 }) {
   const { t } = useTranslation()
   const [status, setStatus] = useState<ServiceStatus | null>(null)
@@ -148,71 +153,85 @@ export function ServicePanel({
           </span>
         </p>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        {hints.showReregister ? (
-          <button
-            type="button"
-            className={
-              'btn h-8 gap-1 px-2 text-[11px]' +
-              (status.installed ? '' : ' btn-primary')
-            }
-            disabled={busy}
-            onClick={() => void act('install')}
-          >
-            <RefreshCw size={12} />
-            {hints.reregisterLabel === 'install'
-              ? t('service.install')
-              : t('service.reregister')}
-          </button>
-        ) : !status.installed ? (
-          <button
-            type="button"
-            className="btn h-8 px-2 text-[11px]"
-            disabled={busy}
-            onClick={() => void act('install')}
-          >
-            {autostart ? t('service.enableAutostart') : t('service.install')}
-          </button>
-        ) : null}
-        {hints.showUacHint ? (
-          <span className="text-[10px] text-muted">{t('service.uacHint')}</span>
-        ) : null}
-        {status.installed ? (
-          <>
-            <button
-              type="button"
-              aria-pressed={status.running}
-              className={
-                'btn h-8 gap-1 px-2 text-[11px]' +
-                (status.running ? '' : ' btn-primary')
-              }
-              disabled={busy}
-              onClick={() => void act(status.running ? 'stop' : 'start')}
-            >
-              {status.running ? <Square size={12} /> : <Play size={12} />}
-              {status.running ? t('service.stop') : t('service.start')}
-            </button>
-            <button
-              type="button"
-              className="btn h-8 gap-1 px-2 text-[11px]"
-              disabled={busy}
-              onClick={() => void act('restart')}
-            >
-              <RotateCcw size={12} />
-              {t('service.restart')}
-            </button>
-            <button
-              type="button"
-              className="btn h-8 gap-1 px-2 text-[11px]"
-              disabled={busy}
-              onClick={() => void act('uninstall')}
-            >
-              <Trash2 size={12} />
-              {autostart ? t('service.disableAutostart') : t('service.uninstall')}
-            </button>
-          </>
-        ) : null}
-      </div>
+      {local ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            {hints.showReregister ? (
+              <button
+                type="button"
+                className={
+                  'btn h-8 gap-1 px-2 text-[11px]' +
+                  (status.installed ? '' : ' btn-primary')
+                }
+                disabled={busy}
+                onClick={() => void act('install')}
+              >
+                <RefreshCw size={12} />
+                {hints.reregisterLabel === 'install'
+                  ? t('service.install')
+                  : t('service.reregister')}
+              </button>
+            ) : !status.installed ? (
+              <button
+                type="button"
+                className="btn h-8 px-2 text-[11px]"
+                disabled={busy}
+                onClick={() => void act('install')}
+              >
+                {autostart
+                  ? t('service.enableAutostart')
+                  : t('service.install')}
+              </button>
+            ) : null}
+            {hints.showUacHint ? (
+              <span className="text-[10px] text-muted">
+                {t('service.uacHint')}
+              </span>
+            ) : null}
+            {status.installed ? (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={status.running}
+                  className={
+                    'btn h-8 gap-1 px-2 text-[11px]' +
+                    (status.running ? '' : ' btn-primary')
+                  }
+                  disabled={busy}
+                  onClick={() => void act(status.running ? 'stop' : 'start')}
+                >
+                  {status.running ? <Square size={12} /> : <Play size={12} />}
+                  {status.running ? t('service.stop') : t('service.start')}
+                </button>
+                <button
+                  type="button"
+                  className="btn h-8 gap-1 px-2 text-[11px]"
+                  disabled={busy}
+                  onClick={() => void act('restart')}
+                >
+                  <RotateCcw size={12} />
+                  {t('service.restart')}
+                </button>
+                <button
+                  type="button"
+                  className="btn h-8 gap-1 px-2 text-[11px]"
+                  disabled={busy}
+                  onClick={() => void act('uninstall')}
+                >
+                  <Trash2 size={12} />
+                  {autostart
+                    ? t('service.disableAutostart')
+                    : t('service.uninstall')}
+                </button>
+              </>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <p className="text-[10px] leading-relaxed text-muted">
+          {t('settings.serviceLocalOnly')}
+        </p>
+      )}
       {note ? (
         <p className="break-words text-[11px] text-warn">{note}</p>
       ) : null}
