@@ -345,7 +345,12 @@
     "twoFactorDisabled": "两步验证已关闭",
     "twoFactorBadCode": "验证失败，请检查验证器时间是否准确",
     "enable": "启用",
-    "disable": "关闭"
+    "disable": "关闭",
+    "serverLocalOnly": "此项只能在被控端本机修改。",
+    "av1HostHint": "编码在本机运行，这些设置作用于本机发送的画面。",
+    "av1RemoteHint": "编码在被控端运行；保存后会影响被控端发给所有人的画面。",
+    "codeLocalOnly": "验证码只能在被控端本机修改。",
+    "serviceLocalOnly": "安装、启动或卸载服务只能在被控端本机进行。"
   },
   "session": {
     "connecting": "连接中…",

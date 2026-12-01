@@ -371,7 +371,16 @@ const AV1_SPEEDS: { value: Av1Settings['speed']; label: string }[] = [
 
 /// Host-side AV1 encoder preferences. The encoder runs on the machine that
 /// produces the picture, so this panel is only rendered for the local core.
-function Av1Controls({ token }: { token: string }) {
+function Av1Controls({
+  token,
+  local,
+}: {
+  token: string
+  /// The settings page runs on the host's own browser. A remote session can
+  /// read and save the encoder preferences too (the core gates writes by the
+  /// bearer token); the flag only changes the wording around the panel.
+  local: boolean
+}) {
   const { t } = useTranslation()
   const [data, setData] = useState<Av1Settings | null>(null)
   const [videoMode, setVideoMode] = useState<VideoMode>(DEFAULT_VIDEO_MODE)
@@ -455,6 +464,9 @@ function Av1Controls({ token }: { token: string }) {
 
   return (
     <div className="space-y-3 border-t border-line-soft pt-4">
+      <div className="text-[11px] leading-relaxed text-muted">
+        {local ? t('settings.av1HostHint') : t('settings.av1RemoteHint')}
+      </div>
       <div className="space-y-2">
         <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
           <Cpu size={14} className="text-accent" />
@@ -896,12 +908,11 @@ export function PreferencesControls({
             />
           </div>
 
-          {/* The storage root is a host setting: /api/settings is loopback
-              only, so a remote page cannot read or change another machine's
-              receive folder. */}
-          {localMode && security ? (
-            <StorageControls security={security} />
-          ) : null}
+          {/* The storage root is a host setting. The /api/settings route
+              answers the remote session too, and the core validates the path
+              on the host before saving, so a remote browser edits the host's
+              receive folder exactly as the host's own page does. */}
+          {security ? <StorageControls security={security} /> : null}
         </>
       ) : null}
 
@@ -1086,7 +1097,9 @@ export function PreferencesControls({
             </div>
           </div>
 
-          {server?.local && token ? <Av1Controls token={token} /> : null}
+          {token ? (
+            <Av1Controls token={token} local={localMode} />
+          ) : null}
         </>
       ) : null}
 
@@ -1100,7 +1113,7 @@ export function PreferencesControls({
 
       {showService ? (
         <>
-          <ServicePanel token={token} showUnavailable />
+          <ServicePanel token={token} showUnavailable local={localMode} />
           {server?.local ? <WindowsSessionsPanel token={token} /> : null}
         </>
       ) : null}

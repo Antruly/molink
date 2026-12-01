@@ -547,40 +547,52 @@ export function HomeView() {
                       </button>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void setAuthCode('single', 1)}
-                        className={
-                          'btn h-7 px-2 text-[11px] ' +
-                          (device.code.mode === 'single' ? 'btn-primary' : '')
-                        }
-                      >
-                        {t('home.singleUse')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void setAuthCode('multi', 20)}
-                        className={
-                          'btn h-7 px-2 text-[11px] ' +
-                          (device.code.mode === 'multi' ? 'btn-primary' : '')
-                        }
-                      >
-                        {t('home.multiUse')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void setAuthCode(
-                            device.code!.mode,
-                            device.code!.uses,
-                          )
-                        }
-                        className="btn btn-quiet h-7 w-7 !px-0"
-                        title={t('home.refreshCode')}
-                        aria-label={t('home.refreshCode')}
-                      >
-                        <RefreshCw size={12} />
-                      </button>
+                      {localMode ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void setAuthCode('single', 1)}
+                            className={
+                              'btn h-7 px-2 text-[11px] ' +
+                              (device.code.mode === 'single'
+                                ? 'btn-primary'
+                                : '')
+                            }
+                          >
+                            {t('home.singleUse')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void setAuthCode('multi', 20)}
+                            className={
+                              'btn h-7 px-2 text-[11px] ' +
+                              (device.code.mode === 'multi'
+                                ? 'btn-primary'
+                                : '')
+                            }
+                          >
+                            {t('home.multiUse')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void setAuthCode(
+                                device.code!.mode,
+                                device.code!.uses,
+                              )
+                            }
+                            className="btn btn-quiet h-7 w-7 !px-0"
+                            title={t('home.refreshCode')}
+                            aria-label={t('home.refreshCode')}
+                          >
+                            <RefreshCw size={12} />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[10px] text-muted">
+                          {t('settings.codeLocalOnly')}
+                        </span>
+                      )}
                     </div>
                   </div>
                 ) : null}

@@ -345,7 +345,12 @@
     "twoFactorDisabled": "Two-factor is off",
     "twoFactorBadCode": "That did not verify; check the authenticator's clock",
     "enable": "Enable",
-    "disable": "Disable"
+    "disable": "Disable",
+    "serverLocalOnly": "This can only be changed on the host machine itself.",
+    "av1HostHint": "Encoding runs on this computer; these settings apply to the picture it sends.",
+    "av1RemoteHint": "Encoding runs on the host; a saved change applies to the picture the host sends to everyone.",
+    "codeLocalOnly": "Verification codes can only be changed on the host machine itself.",
+    "serviceLocalOnly": "Installing, starting or removing the service can only be done on the host machine itself."
   },
   "session": {
     "connecting": "Connecting…",
