@@ -593,7 +593,9 @@ const kHelloAttempts = 5
 /// reports a close: relay and NAT connections go half-open exactly like that,
 /// leaving a frozen picture and dead input until the user reconnects.
 const kPingIntervalMs = 3000
-const kPingMissLimit = 6
+// Three misses (~9 s of silence) is enough to call a half-open socket dead.
+// Six misses kept a dead picture on screen for 18 s before reconnecting.
+const kPingMissLimit = 3
 
 
 /// Unanswered frame requests before the host is treated as unresponsive. The

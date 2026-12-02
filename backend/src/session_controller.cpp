@@ -5923,7 +5923,10 @@ void session_supervisor::run() {
       // stale codec list vetoed the codec every live viewer could take. A
       // viewer that sent nothing (no pong, no frame request, no stats) for
       // this long no longer counts.
-      constexpr uint64_t kViewerIdleMs = 30000;
+      // A reconnecting viewer used to keep its dead predecessor in the codec
+      // intersection for 30 s, which forced a codec switch for the new one.
+      // Ten seconds of silence is enough to stop counting it.
+      constexpr uint64_t kViewerIdleMs = 10000;
       const uint64_t seen_now = now_ms();
       const auto still_watching = [seen_now](const session_info& peer) {
         const uint64_t last = peer.last_seen_ms != 0 ? peer.last_seen_ms
@@ -6169,12 +6172,11 @@ void session_supervisor::run() {
           stream = pinned != stream_choice::none
                        ? pinned
                        : choose_video_codec(
-                             // Auto never picks AV1. One viewer without AV1
-                             // (or a reconnect that reports it differently)
-                             // forces an encoder rebuild plus a keyframe wait,
-                             // which showed up as a 10+ s freeze on a LAN.
-                             // AV1 still runs when the viewer pins it.
-                             false && allow && host_av1, all_stream,
+                             // Original priority: AV1 (hardware) > VP9 > VP8 >
+                             // H.264. A viewer set without AV1 still switches
+                             // the running stream, so the cost of this order is
+                             // a keyframe wait on such a join.
+                             allow && host_av1, all_stream,
                              all_h264_stream && host_h264,
                              all_vp9_stream && host_vp9,
                              all_vp8_stream && host_vp8, av1_hardware);
