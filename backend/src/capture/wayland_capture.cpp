@@ -18,6 +18,7 @@
 
 #include "capture/frame_encode.h"
 #include "diag_log.h"
+#include "wayland/wayland_math.h"
 #include "protocol/frame_packet.h"
 #include "wayland/portal.h"
 
@@ -47,14 +48,14 @@ void copy_bgra_rows(const uint8_t* source, int stride, int width, int height,
       continue;
     }
     for (int x = 0; x < width; ++x) {
-      const uint8_t r = input[x * 4 + 0];
-      const uint8_t g = input[x * 4 + 1];
-      const uint8_t b = input[x * 4 + 2];
-      const uint8_t a = has_alpha ? input[x * 4 + 3] : 0xff;
-      output[x * 4 + 0] = swap_red_blue ? r : b;
-      output[x * 4 + 1] = g;
-      output[x * 4 + 2] = swap_red_blue ? b : r;
-      output[x * 4 + 3] = a;
+      const uint8_t* pixel = input + x * 4;
+      const wayland::bgra_pixel out = wayland::to_bgra(
+          pixel[0], pixel[1], pixel[2],
+          has_alpha ? pixel[3] : static_cast<uint8_t>(0xff), swap_red_blue);
+      output[x * 4 + 0] = out.b;
+      output[x * 4 + 1] = out.g;
+      output[x * 4 + 2] = out.r;
+      output[x * 4 + 3] = out.a;
     }
   }
 }
