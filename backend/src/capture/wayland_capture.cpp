@@ -95,7 +95,10 @@ class wayland_capture final : public capture_base {
 
   std::string backend() const override { return "wayland-portal"; }
   bool is_real() const override { return true; }
-  bool embedded_cursor() const override { return true; }
+  // The portal paints the pointer into the stream when cursor_mode is
+  // embedded; with the setting off it is hidden there instead.
+  bool embedded_cursor() const override { return options_.show_remote_cursor; }
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(display_mutex_);
@@ -124,6 +127,7 @@ class wayland_capture final : public capture_base {
   void thread_main(std::promise<std::string>& ready) {
     std::string err;
     wayland::portal& portal = wayland::portal::instance();
+    portal.set_embed_cursor(options_.show_remote_cursor);
     if (!portal.start(err)) {
       running_.store(false);
       ready.set_value(err);

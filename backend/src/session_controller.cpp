@@ -1964,6 +1964,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   // same position.
   j["tiles"]["embedded_cursor"] =
       opt.capture ? opt.capture->embedded_cursor() : false;
+  // False by default: the viewer keeps its own cursor, which follows input
+  // without waiting for a frame.
+  j["tiles"]["remote_cursor"] =
+      opt.capture ? opt.capture->remote_cursor() : false;
   // Clients use this to offer the resolution menu only where it can work.
   j["tiles"]["can_set_display_mode"] =
       opt.capture && opt.capture->supports_display_mode();

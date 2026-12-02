@@ -85,6 +85,10 @@ struct app_settings {
   /// Remote terminal (`/ws/terminal`, host PTY). Off by default: a terminal is
   /// full access to the host user's account, so it is an explicit opt-in.
   bool terminal_enabled = false;
+  /// Draw the host pointer into the stream. Off by default: the controller's
+  /// own cursor moves immediately, while a cursor that travels with the frames
+  /// always trails by a frame. Applies to the next capture start.
+  bool show_remote_cursor = false;
   /// Whitespace-separated CIDR list for incoming peers. Empty means no
   /// restriction. Loopback is always allowed. Read per connection/request, so
   /// a change applies to the next one and never drops an established session.

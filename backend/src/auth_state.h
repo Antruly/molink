@@ -139,6 +139,9 @@ class auth_state {
   void set_download_root(std::string root);
   /// Remote terminal opt-in. Off by default.
   void set_terminal_enabled(bool enabled);
+  /// Include the host pointer in the captured picture. Off by default; the
+  /// next capture start picks it up.
+  void set_show_remote_cursor(bool enabled);
   /// Port-forward opt-in: allow a viewer to open TCP tunnels to targets on
   /// this host. Off by default; the per-open gate reads it live.
   void set_port_forward_enabled(bool enabled);
