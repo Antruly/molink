@@ -5,6 +5,8 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -49,15 +51,26 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/// The app's colour scheme mirrors the desktop shells: near-black canvas with a
-/// single accent, so the remote picture is the only thing that draws the eye.
+/// Mirrors the desktop web palette (`frontend/src/index.css`): blue-slate
+/// canvas, raised panels with a 1px line, teal accent with dark text on it.
 private val MolinkDark = darkColorScheme(
-    primary = Color(0xFF4DA3FF),
-    onPrimary = Color.Black,
-    background = Color(0xFF0B0D10),
-    onBackground = Color(0xFFE6E8EB),
-    surface = Color(0xFF14171C),
-    onSurface = Color(0xFFE6E8EB),
+    primary = Color(0xFF5EEAD4),
+    onPrimary = Color(0xFF052E28),
+    primaryContainer = Color(0xFF2DD4BF),
+    background = Color(0xFF151D2B),
+    onBackground = Color(0xFFEEF3FA),
+    surface = Color(0xFF1E2938),
+    onSurface = Color(0xFFEEF3FA),
+    surfaceVariant = Color(0xFF283649),
+    onSurfaceVariant = Color(0xFFA8B5C7),
+    outline = Color(0xFF3A4C62),
+    error = Color(0xFFFF8F87),
+)
+
+private val MolinkShapes = androidx.compose.material3.Shapes(
+    small = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
 )
 
 class MainActivity : ComponentActivity() {
@@ -67,7 +80,7 @@ class MainActivity : ComponentActivity() {
         // rather than cover it (the toolbar stays reachable).
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContent {
-            MaterialTheme(colorScheme = MolinkDark) {
+            MaterialTheme(colorScheme = MolinkDark, shapes = MolinkShapes) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     MoLinkApp()
                 }
@@ -132,7 +145,8 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
                     onConnect(Host(value, value))
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(50),
         ) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null)
             Spacer(Modifier.width(8.dp))
@@ -151,7 +165,10 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
                 items(recents) { host ->
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
