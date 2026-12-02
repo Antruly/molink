@@ -84,7 +84,7 @@ export function TabBar({
   const setActiveTab = useAppStore((state) => state.setActiveTab)
   const closeTab = useAppStore((state) => state.closeTab)
   const setTabMinimized = useAppStore((state) => state.setTabMinimized)
-  const localMode = useAppStore((state) => state.localMode)
+
   // `YQYX-OFFICE01 · 文件` for a files tab; the bare label for desktop.
   const labelFor = (tab: SessionTab): string => {
     const key = intentSuffixKey(tab.intent)
@@ -170,7 +170,10 @@ export function TabBar({
               event.clientY <= 0 ||
               event.clientX >= window.innerWidth ||
               event.clientY >= window.innerHeight
-            if (!outside || !localMode) return
+            // Dropping a tab outside the window detaches it into its own
+            // window. Works in the session window too, so a tab can be
+            // pulled out of the shared strip.
+            if (!outside) return
             if (
               openSessionWindow({
                 host: tab.host,
@@ -180,7 +183,12 @@ export function TabBar({
                 intent: tab.intent,
               })
             ) {
+              const last = tabs.length === 1
               closeTab(tab.id)
+              if (last && isSessionsWindow()) {
+                focusMainWindow()
+                closeSessionWindow()
+              }
             }
           }}
           className={
