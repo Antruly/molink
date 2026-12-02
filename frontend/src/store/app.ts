@@ -180,6 +180,8 @@ export interface SessionTab {
   approvalDeadline: number | null
   /// Epoch ms of the next automatic reconnect attempt after a disconnect.
   retryAt: number | null
+  /// Pings are going unanswered but the session has not been torn down yet.
+  unresponsive?: boolean
   controlEnabled: boolean
   mode: SessionMode
   /// What the simple home asked for before the session started.

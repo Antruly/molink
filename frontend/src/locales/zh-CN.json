@@ -451,6 +451,7 @@
     "qualityHigh": "清晰",
     "qualityAuto": "自适应",
     "disconnected": "连接已断开",
+    "unresponsive": "主机无响应，正在重试…",
     "retryIn": "{{seconds}} 秒后自动重连",
     "retryNow": "立即重连",
     "stopRetry": "停止重连",

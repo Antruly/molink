@@ -451,6 +451,7 @@
     "qualityHigh": "Quality",
     "qualityAuto": "Auto",
     "disconnected": "Connection lost",
+    "unresponsive": "Host is not responding, retrying…",
     "retryIn": "Reconnecting in {{seconds}}s",
     "retryNow": "Reconnect now",
     "stopRetry": "Stop retrying",

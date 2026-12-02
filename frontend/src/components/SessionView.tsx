@@ -3093,6 +3093,19 @@ export function SessionView({
             </div>
           )}
 
+          {tab.phase === 'live' && tab.unresponsive ? (
+            <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/40 bg-surface/95 px-3 py-1.5 text-[12px] text-warn shadow-lg backdrop-blur">
+              <span>{t('session.unresponsive')}</span>
+              <button
+                type="button"
+                className="underline decoration-dotted underline-offset-2"
+                onClick={() => connection()?.reconnectNow()}
+              >
+                {t('session.retryNow')}
+              </button>
+            </div>
+          ) : null}
+
           {tab.phase === 'disconnected' ? (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/65 px-4 text-center">
               <div className="text-base font-semibold text-ink">
