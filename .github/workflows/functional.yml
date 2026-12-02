@@ -170,6 +170,25 @@ jobs:
             -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
           cmake --build backend/build --parallel
 
+      # The Android shell is a WebView pointed at the host's own page, so a
+      # host without a web root serves nothing to connect through. A real
+      # install always ships frontend/dist; this job must too.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build the web client the host serves
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
       - name: Install SDK packages
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
