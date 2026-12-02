@@ -187,24 +187,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            set -e
-            mkdir -p "$RUNNER_TEMP/host"
-            printf 'allow_remote_access=1\nallow_web_client=1\nterminal_enabled=1\n' \
-              > "$RUNNER_TEMP/host/settings"
-            MOLINK_CONFIG_DIR="$RUNNER_TEMP/host" \
-              "$GITHUB_WORKSPACE/backend/build/molink-core" --port 28418 \
-              > "$RUNNER_TEMP/host/core.log" 2>&1 &
-            host_pid=$!
-            trap 'kill $host_pid 2>/dev/null || true' EXIT
-            for _ in $(seq 1 40); do
-              curl -fsS http://127.0.0.1:28418/healthz >/dev/null && break
-              sleep 0.5
-            done
-            adb install -r -g mobile/android/app/build/outputs/apk/debug/app-debug.apk
-            python3 tools/android_functional.py \
-              --apk mobile/android/app/build/outputs/apk/debug/app-debug.apk \
-              --host 10.0.2.2 --port 28418
+          script: bash tools/ci_android_session.sh
 
       - name: Upload the emulator screenshot
         if: always()

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs inside reactivecircus/android-emulator-runner's script step.
+#
+# That action feeds the script to `sh` one line at a time, so a multi-line
+# command with backslash continuations falls apart ("\: not found"). Keeping
+# the logic in a real file also means the same steps can be replayed by hand.
+set -euo pipefail
+
+host_dir="${RUNNER_TEMP:-/tmp}/host"
+mkdir -p "$host_dir"
+printf 'allow_remote_access=1\nallow_web_client=1\nterminal_enabled=1\n' > "$host_dir/settings"
+
+MOLINK_CONFIG_DIR="$host_dir" "$GITHUB_WORKSPACE/backend/build/molink-core" --port 28418 \
+  > "$host_dir/core.log" 2>&1 &
+host_pid=$!
+trap 'kill "$host_pid" 2>/dev/null || true' EXIT
+
+ready=0
+for _ in $(seq 1 60); do
+  if curl -fsS http://127.0.0.1:28418/healthz > /dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$ready" != 1 ]; then
+  echo "host core did not answer /healthz" >&2
+  tail -20 "$host_dir/core.log" >&2 || true
+  exit 1
+fi
+echo "host core is up on 28418"
+
+cd "$GITHUB_WORKSPACE"
+apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+python3 tools/android_functional.py --apk "$apk" --host 10.0.2.2 --port 28418
