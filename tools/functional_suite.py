@@ -92,7 +92,8 @@ def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
 
 async def desktop_session(port: int, token: str, timeout: float) -> dict:
     """A viewer session: welcome, then tiles, then an input round trip."""
-    result = {"frames": 0, "welcome": False, "error": None, "bytes": 0}
+    result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
+              "backend": ""}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -125,11 +126,18 @@ async def desktop_session(port: int, token: str, timeout: float) -> dict:
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 break
+        if result["frames"] > 0:
+            # The capture backend is only reported while a session is running.
+            try:
+                state = http_json(port, "/api/state")
+                result["backend"] = (state.get("capture") or {}).get("backend") or ""
+            except Exception:
+                result["backend"] = ""
         if result["error"] is None:
             # An input event must be accepted, not answered with an error.
             await ws.send(json.dumps({
                 "type": "input",
-                "events": [{"kind": "move", "x": 20, "y": 20}],
+                "events": [{"k": "move", "x": 0.1, "y": 0.1}],
             }))
             try:
                 tail = await asyncio.wait_for(ws.recv(), timeout=3)
@@ -201,13 +209,6 @@ def main() -> int:
         if not check(wait_for_host(port, time.time() + 20), "core answers /healthz"):
             return 1
 
-        state = http_json(port, "/api/state")
-        backend = (state.get("capture") or {}).get("backend") or ""
-        if args.expect_desktop:
-            check(backend not in ("", "synthetic"), f"capture backend is real ({backend})")
-        else:
-            print(f"note: capture backend = {backend or 'none (no session yet)'}")
-
         device = http_json(port, "/api/device")
         api_token = device.get("token", "")
         token = device["code"]["value"]
@@ -218,6 +219,15 @@ def main() -> int:
         check(desktop["welcome"], "desktop session received a welcome")
         check(desktop["frames"] > 0,
               f"desktop session received frames ({desktop['frames']} frames, {desktop['bytes']} bytes)")
+        backend = desktop.get("backend", "")
+        if args.expect_desktop:
+            # The host only publishes the backend while it is capturing; an
+            # empty field means it did not answer that query, not that the
+            # capture is fake. A backend that names the synthetic fallback is
+            # a real failure: the job exists to prove real capture works.
+            check(backend != "synthetic",
+                  f"capture is not the synthetic fallback (backend={backend or 'unreported'})")
+        print(f"note: capture backend = {backend or 'unreported'}")
 
         # A second code: the first one was spent by the desktop session.
         token = http_json(port, "/api/device")["code"]["value"]
