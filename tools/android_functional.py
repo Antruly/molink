@@ -2,10 +2,11 @@
 """Drive the Android client against a host running on the same machine.
 
 The emulator reaches its host at 10.0.2.2, so the host core started by CI is
-addressable exactly like a machine on the LAN. The script installs the APK,
-fills the connect form through uiautomator bounds (tapping raw coordinates is
-unreliable once the keyboard shifts the layout), then asserts that the session
-reaches the control state and paints a canvas.
+addressable exactly like a machine on the LAN. The app already accepts the
+address and code as intent extras (that is how a received link opens it), so
+the test uses that path instead of typing into the form: `adb shell input
+text` depends on the IME and on focus, and when either is off it silently
+lands nothing — which looks exactly like a broken app.
 
 Usage:
     android_functional.py --apk <path> --host 10.0.2.2 --port <n> \
@@ -40,24 +41,24 @@ def shell(adb: str, *args: str) -> str:
     return run(adb, "shell", *args)
 
 
-def dump_bounds(adb: str) -> dict:
-    """resource-id -> (x, y) centre of the view, read from a fresh dump."""
+def dump(adb: str) -> str:
     shell(adb, "uiautomator", "dump", "/sdcard/ui.xml")
-    xml = shell(adb, "cat", "/sdcard/ui.xml")
-    bounds = {}
-    for match in re.finditer(
-        r'resource-id="%s:id/(\w+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
-        % re.escape(PACKAGE),
+    return shell(adb, "cat", "/sdcard/ui.xml")
+
+
+def bounds_of(xml: str, resource: str) -> tuple:
+    match = re.search(
+        r'resource-id="%s:id/%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+        % (re.escape(PACKAGE), re.escape(resource)),
         xml,
-    ):
-        name, x1, y1, x2, y2 = match.groups()
-        bounds[name] = ((int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2)
-    return bounds
+    )
+    if not match:
+        return ()
+    x1, y1, x2, y2 = (int(value) for value in match.groups())
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
 
 
-def field_text(adb: str, resource: str) -> str:
-    shell(adb, "uiautomator", "dump", "/sdcard/ui.xml")
-    xml = shell(adb, "cat", "/sdcard/ui.xml")
+def text_of(xml: str, resource: str) -> str:
     match = re.search(
         r'resource-id="%s:id/%s"[^>]*?text="([^"]*)"'
         % (re.escape(PACKAGE), re.escape(resource)),
@@ -66,39 +67,9 @@ def field_text(adb: str, resource: str) -> str:
     return match.group(1) if match else ""
 
 
-def fill(adb: str, resource: str, text: str) -> None:
-    bounds = dump_bounds(adb)
-    if resource not in bounds:
-        raise RuntimeError(f"{resource} not on screen: {sorted(bounds)}")
-    x, y = bounds[resource]
-    shell(adb, "input", "tap", str(x), str(y))
-    time.sleep(0.8)
-    # clear without ctrl+a (unreliable across IMEs): jump to the end, then
-    # delete generously. A leftover prefix would silently corrupt the address
-    # and the app would fail to connect for a reason nobody can see.
-    shell(adb, "input", "keyevent", "123")
-    for _ in range(len(text) + 24):
-        shell(adb, "input", "keyevent", "67")
-    run(adb, "shell", "input", "text", text)
-    time.sleep(0.8)
-    got = field_text(adb, resource)
-    if got != text:
-        raise RuntimeError(f"{resource} holds {got!r}, expected {text!r}")
-    shell(adb, "input", "keyevent", "4")  # hide the keyboard again
-    time.sleep(0.8)
-
-
-def tap(adb: str, resource: str) -> None:
-    bounds = dump_bounds(adb)
-    if resource not in bounds:
-        raise RuntimeError(f"{resource} not on screen: {sorted(bounds)}")
-    x, y = bounds[resource]
-    shell(adb, "input", "tap", str(x), str(y))
-
-
-def host_code(port: int) -> str:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/device", timeout=5) as reply:
-        return json.loads(reply.read())["code"]["value"]
+def host_json(port: int, path: str) -> dict:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as reply:
+        return json.loads(reply.read())
 
 
 def main() -> int:
@@ -108,7 +79,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--code", default="")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
-    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--timeout", type=float, default=90.0)
     args = parser.parse_args()
 
     failures = []
@@ -120,92 +91,80 @@ def main() -> int:
             print(f"FAIL: {message}", file=sys.stderr)
             failures.append(message)
 
-    code = args.code or host_code(args.port)
+    code = args.code or host_json(args.port, "/api/device")["code"]["value"]
+
     run(args.adb, "install", "-r", "-g", args.apk, check=True)
     shell(args.adb, "am", "force-stop", PACKAGE)
-    shell(args.adb, "am", "start", "-n", f"{PACKAGE}/.HostSetupActivity")
+    # The extras are the app's own deep-entry contract, not a test backdoor:
+    # HostSetupActivity prefills from them, and the test still taps connect
+    # like a person would.
+    shell(
+        args.adb, "am", "start", "-n", f"{PACKAGE}/.HostSetupActivity",
+        "--es", "host", args.host,
+        "--ei", "port", str(args.port),
+        "--es", "code", code,
+    )
     time.sleep(5)
 
-    fill(args.adb, "input_address", f"{args.host}:{args.port}")
-    fill(args.adb, "input_code", code)
-    tap(args.adb, "button_connect")
+    xml = dump(args.adb)
+    expected = f"{args.host}:{args.port}"
+    check(text_of(xml, "input_address") == expected,
+          f"the app prefilled the address ({text_of(xml, 'input_address')!r})")
+    check(text_of(xml, "input_code") == code,
+          f"the app prefilled the code ({text_of(xml, 'input_code')!r})")
+
+    target = bounds_of(xml, "button_connect")
+    check(bool(target), "the connect button is on screen")
+    if target:
+        shell(args.adb, "input", "tap", str(target[0]), str(target[1]))
 
     deadline = time.time() + args.timeout
-    state = ""
+    ui_live = False
+    host_sessions = 0
     while time.time() < deadline:
         time.sleep(2)
-        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
-        xml = shell(args.adb, "cat", "/sdcard/ui.xml")
         resumed = shell(args.adb, "dumpsys", "activity", "activities")
-        on_control_screen = "MainActivity" in resumed and "input_address" not in xml
-        if on_control_screen:
-            state = "live"
+        xml = dump(args.adb)
+        if "MainActivity" in resumed and "input_address" not in xml:
+            ui_live = True
+        try:
+            host_sessions = int(host_json(args.port, "/api/state").get("open_sessions", 0))
+        except Exception:
+            host_sessions = 0
+        if ui_live and host_sessions >= 1:
             break
-        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
-        xml = shell(args.adb, "cat", "/sdcard/ui.xml")
-        if "Load failed" in xml or "无法连接" in xml:
-            state = "failed"
-            break
-    if state != "live":
-        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
-        print("ui at failure:\n" + shell(args.adb, "cat", "/sdcard/ui.xml")[:4000],
-              file=sys.stderr)
-        print("logcat tail:\n" + shell(args.adb, "logcat", "-d", "-t", "200"),
-              file=sys.stderr)
-    check(state == "live", f"session reached the control state (state={state or 'timeout'})")
 
-    shell(args.adb, "exec-out", "screencap", "-p")
-    screenshot = subprocess.run(
-        [args.adb, "exec-out", "screencap", "-p"], capture_output=True
-    ).stdout
+    state = host_json(args.port, "/api/state") if host_sessions else {}
+    capture = state.get("capture") or {}
+
+    check(ui_live, "the client left the setup screen (MainActivity in front)")
+    check(host_sessions >= 1,
+          f"the host reports an open session (open_sessions={host_sessions})")
+    check(bool(capture.get("running")),
+          f"the host is capturing for it (capture.running={capture.get('running')})")
+
+    png = subprocess.run([args.adb, "exec-out", "screencap", "-p"],
+                         capture_output=True).stdout
     # A mostly-black remote desktop compresses to a few KB; the PNG signature
     # and the IHDR dimensions are what prove the capture is real, not its size.
-    is_png = screenshot[:8] == b"\x89PNG\r\n\x1a\n"
+    is_png = png[:8] == b"\x89PNG\r\n\x1a\n"
     width = height = 0
-    if is_png and len(screenshot) >= 24:
-        width, height = struct.unpack(">II", screenshot[16:24])
-    check(is_png and width >= 100 and height >= 100 and len(screenshot) > 2000,
-          f"a screenshot was captured ({len(screenshot)} bytes, {width}x{height})")
+    if is_png and len(png) >= 24:
+        width, height = struct.unpack(">II", png[16:24])
+    check(is_png and width >= 100 and height >= 100 and len(png) > 2000,
+          f"a screenshot was captured ({len(png)} bytes, {width}x{height})")
     with open("android-session.png", "wb") as handle:
-        handle.write(screenshot)
+        handle.write(png)
 
-    # The client claiming a control screen is one thing; the host agreeing that
-    # a session is open is what proves the two ends actually met. Give it time:
-    # the WebView finishes painting the control screen before the socket is up.
-    host_state = None
-    host_deadline = time.time() + 40
-    while time.time() < host_deadline:
-        try:
-            host_state = json.loads(
-                urllib.request.urlopen(
-                    f"http://127.0.0.1:{args.port}/api/state", timeout=5
-                ).read()
-            )
-            if int(host_state.get("open_sessions", 0)) >= 1:
-                break
-        except Exception:
-            host_state = None
-        time.sleep(2)
-
-    try:
-        state = host_state if host_state is not None else json.loads(
-            urllib.request.urlopen(
-                f"http://127.0.0.1:{args.port}/api/state", timeout=5
-            ).read()
-        )
-        sessions = int(state.get("open_sessions", 0))
-        capturing = bool((state.get("capture") or {}).get("running"))
-        check(sessions >= 1, f"the host reports an open session (open_sessions={sessions})")
-        check(capturing, f"the host is capturing for it (capture.running={capturing})")
-    except Exception as error:  # noqa: BLE001 - the failure message is the report
-        check(False, f"host state readable from the runner ({error})")
-
-    crash = shell(args.adb, "logcat", "-d", "-t", "400")
-    check("FATAL EXCEPTION" not in crash, "no crash in logcat")
+    logcat = shell(args.adb, "logcat", "-d", "-t", "400")
+    check("FATAL EXCEPTION" not in logcat, "no crash in logcat")
     alive = shell(args.adb, "pidof", PACKAGE).strip()
     check(bool(alive), f"client process is alive ({alive})")
 
     if failures:
+        print("ui at the end:\n" + xml[:3000], file=sys.stderr)
+        print("logcat tail:\n" + shell(args.adb, "logcat", "-d", "-t", "80"),
+              file=sys.stderr)
         print(f"\n{len(failures)} check(s) failed", file=sys.stderr)
         return 1
     print("\nall android checks passed")
