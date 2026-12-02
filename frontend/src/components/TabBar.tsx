@@ -1,6 +1,11 @@
 import { House, Maximize2, Minus, Plus, ShieldCheck, ShieldOff, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { openSessionWindow } from '../lib/windows'
+import {
+  closeSessionWindow,
+  focusMainWindow,
+  isSessionsWindow,
+  openSessionWindow,
+} from '../lib/windows'
 import { formatDisplayId } from '../lib/format'
 import { intentSuffixKey, tabTitle } from '../lib/session-intent'
 import { useAppStore, type SessionTab } from '../store/app'
@@ -162,7 +167,16 @@ export function TabBar({
           </button>
           <button
             type="button"
-            onClick={() => closeTab(tab.id)}
+            onClick={() => {
+              // Closing the last tab of the session window would leave an
+              // empty window; close it and put the connect window in front.
+              const last = tabs.length === 1
+              closeTab(tab.id)
+              if (last && isSessionsWindow()) {
+                focusMainWindow()
+                closeSessionWindow()
+              }
+            }}
             aria-label={t('tabs.close')}
             title={t('tabs.close')}
             className="grid h-5 w-5 place-items-center rounded text-muted/60 transition hover:bg-danger/15 hover:text-danger"

@@ -1,4 +1,4 @@
-import { shellInfo } from './shell'
+import { shellInfo, windowAction } from './shell'
 
 export interface SessionWindowTarget {
   host: string
@@ -45,6 +45,26 @@ export function isSessionsWindow(): boolean {
   return (
     new URLSearchParams(window.location.search).get('sessions') === '1'
   )
+}
+
+/// Brings the window that opened this session window back to the front, so a
+/// new connection can be started without hunting for it.
+export function focusMainWindow(): boolean {
+  const opener = window.opener as Window | null
+  if (opener === null || opener.closed) return false
+  try {
+    opener.focus()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/// Closes the session window itself: the shell handles it natively, a browser
+/// popup can close itself because a script opened it.
+export function closeSessionWindow() {
+  if (shellInfo.enabled) windowAction('close')
+  else window.close()
 }
 
 /// A dedicated tabbed session window: the first session opens it, later

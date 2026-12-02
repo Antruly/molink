@@ -1,4 +1,4 @@
-import { Maximize2, Minimize2, Minus, X } from 'lucide-react'
+import { Link2, Maximize2, Minimize2, Minus, X } from 'lucide-react'
 import {
   useRef,
   useState,
@@ -9,7 +9,11 @@ import { useTranslation } from 'react-i18next'
 import { Logo } from './Logo'
 import { TabBar } from './TabBar'
 import { shellInfo, windowAction } from '../lib/shell'
-import { isSessionsWindow } from '../lib/windows'
+import {
+  closeSessionWindow,
+  focusMainWindow,
+  isSessionsWindow,
+} from '../lib/windows'
 import { useAppStore } from '../store/app'
 
 function WindowButton({
@@ -62,6 +66,7 @@ export function TitleBar() {
   const setCloseBehavior = useAppStore((state) => state.setWindowCloseBehavior)
   const sessions = isSessionsWindow()
   const [prompt, setPrompt] = useState(false)
+  const [sessionsPrompt, setSessionsPrompt] = useState(false)
   const [remember, setRemember] = useState(false)
   // null = centred by CSS; once dragged, explicit viewport coordinates.
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
@@ -81,7 +86,23 @@ export function TitleBar() {
           : ''
     if (id !== '') closeTab(id)
   }
+  // Closing the shared session window drops every remote session. With one
+  // session there is nothing to ask: close it, close the window and hand the
+  // focus back to the connect window.
+  const closeAllSessions = () => {
+    for (const tab of tabs) closeTab(tab.id)
+    focusMainWindow()
+    closeSessionWindow()
+  }
   const requestClose = () => {
+    if (sessions) {
+      if (tabs.length <= 1) {
+        closeAllSessions()
+        return
+      }
+      setSessionsPrompt(true)
+      return
+    }
     if (tabs.length === 0 || closeBehavior === 'tray') {
       windowAction('close')
       return
@@ -92,6 +113,20 @@ export function TitleBar() {
     }
     setPos(null)
     setPrompt(true)
+  }
+  const chooseSessions = (choice: 'tab' | 'all') => {
+    setSessionsPrompt(false)
+    if (choice === 'all') {
+      closeAllSessions()
+      return
+    }
+    closeSessionTab()
+    // The tab that was just closed was the last one: leave no empty window
+    // behind, and put the connect window back in front.
+    if (tabs.length <= 1) {
+      focusMainWindow()
+      closeSessionWindow()
+    }
   }
   const choose = (choice: 'tray' | 'tab') => {
     if (remember) setCloseBehavior(choice)
@@ -130,6 +165,41 @@ export function TitleBar() {
 
   return (
     <>
+      {sessionsPrompt ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40">
+          <div className="w-[340px] rounded-xl border border-line-soft bg-surface p-4 shadow-xl">
+            <div className="text-[13px] font-medium text-ink">
+              {t('window.closeSessionsTitle')}
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              {t('window.closeSessionsBody', { count: tabs.length })}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md px-3 py-1.5 text-[12px] text-muted hover:bg-panel"
+                onClick={() => setSessionsPrompt(false)}
+              >
+                {t('window.cancel')}
+              </button>
+              <button
+                type="button"
+                className="rounded-md px-3 py-1.5 text-[12px] text-muted hover:bg-panel"
+                onClick={() => chooseSessions('tab')}
+              >
+                {t('window.closeCurrentTab')}
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-danger/15 px-3 py-1.5 text-[12px] text-danger"
+                onClick={() => chooseSessions('all')}
+              >
+                {t('window.closeAll')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {prompt ? (
         <div className="fixed inset-0 z-50 bg-black/40">
           <div
@@ -220,6 +290,14 @@ export function TitleBar() {
       )}
 
       <div className="flex items-center gap-1">
+        {sessions ? (
+          <WindowButton
+            label={t('window.focusMain')}
+            onClick={() => focusMainWindow()}
+          >
+            <Link2 size={14} />
+          </WindowButton>
+        ) : null}
         <WindowButton
           label={t('window.minimize')}
           onClick={() => windowAction('minimize')}

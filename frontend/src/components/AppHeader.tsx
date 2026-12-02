@@ -1,4 +1,5 @@
-import { Moon, Settings2, Sun } from 'lucide-react'
+import { Link2, Moon, Settings2, Sun } from 'lucide-react'
+import { focusMainWindow, isSessionsWindow } from '../lib/windows'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '../store/app'
 import { Logo } from './Logo'
@@ -24,6 +25,17 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
       <div className="mx-1 h-5 w-px shrink-0 bg-line" />
       <TabBar inline showHome={showHome} />
       <div className="ml-1 flex shrink-0 items-center gap-1">
+        {isSessionsWindow() ? (
+          <button
+            type="button"
+            onClick={() => focusMainWindow()}
+            title={t('window.focusMain')}
+            aria-label={t('window.focusMain')}
+            className="btn btn-quiet h-8 w-8 !px-0"
+          >
+            <Link2 size={15} />
+          </button>
+        ) : null}
         <UpdateNotice />
         {home ? (
           <>
