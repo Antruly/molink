@@ -18,6 +18,7 @@
 
 #include "capture/frame_encode.h"
 #include "diag_log.h"
+#include "wayland/wayland_math.h"
 #include "protocol/frame_packet.h"
 #include "wayland/portal.h"
 
@@ -47,14 +48,14 @@ void copy_bgra_rows(const uint8_t* source, int stride, int width, int height,
       continue;
     }
     for (int x = 0; x < width; ++x) {
-      const uint8_t r = input[x * 4 + 0];
-      const uint8_t g = input[x * 4 + 1];
-      const uint8_t b = input[x * 4 + 2];
-      const uint8_t a = has_alpha ? input[x * 4 + 3] : 0xff;
-      output[x * 4 + 0] = swap_red_blue ? r : b;
-      output[x * 4 + 1] = g;
-      output[x * 4 + 2] = swap_red_blue ? b : r;
-      output[x * 4 + 3] = a;
+      const uint8_t* pixel = input + x * 4;
+      const wayland::bgra_pixel out = wayland::to_bgra(
+          pixel[0], pixel[1], pixel[2],
+          has_alpha ? pixel[3] : static_cast<uint8_t>(0xff), swap_red_blue);
+      output[x * 4 + 0] = out.b;
+      output[x * 4 + 1] = out.g;
+      output[x * 4 + 2] = out.r;
+      output[x * 4 + 3] = out.a;
     }
   }
 }
@@ -95,7 +96,10 @@ class wayland_capture final : public capture_base {
 
   std::string backend() const override { return "wayland-portal"; }
   bool is_real() const override { return true; }
-  bool embedded_cursor() const override { return true; }
+  // The portal paints the pointer into the stream when cursor_mode is
+  // embedded; with the setting off it is hidden there instead.
+  bool embedded_cursor() const override { return options_.show_remote_cursor; }
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(display_mutex_);
@@ -124,6 +128,7 @@ class wayland_capture final : public capture_base {
   void thread_main(std::promise<std::string>& ready) {
     std::string err;
     wayland::portal& portal = wayland::portal::instance();
+    portal.set_embed_cursor(options_.show_remote_cursor);
     if (!portal.start(err)) {
       running_.store(false);
       ready.set_value(err);
@@ -457,6 +462,13 @@ class wayland_capture final : public capture_base {
                                            header.screen_h, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    // A viewer that cannot decode the primary gets the second rung of the
+    // ladder from the same picture. The encoder is built once and kept; the
+    // tile set is copied before the primary encode consumes it.
+    const bool want_secondary =
+        encoding.av1_stream != nullptr && secondary_stream_possible();
+    std::vector<protocol::tile_blob> tiles_backup;
+    if (want_secondary) tiles_backup = tiles;
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
 
@@ -464,6 +476,37 @@ class wayland_capture final : public capture_base {
     if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride,
                               payload, &av1_payload, err, &av1_only)) {
       return false;
+    }
+    std::vector<captured_frame::stream_variant> variants;
+    bool secondary_keyframe = false;
+    av1_stream_encoder* secondary =
+        (want_secondary && av1_only) ? secondary_stream_encoder(secondary_keyframe)
+                                     : nullptr;
+    if (av1_only && secondary != nullptr) {
+      std::vector<protocol::tile_blob> tiles_second = tiles_backup;
+      encode_options second = encoding;
+      second.av1_stream = secondary;
+      second.av1_stream_keyframe = secondary_keyframe;
+      protocol::frame_header second_header = header;
+      if (secondary_keyframe) {
+        second_header.flags |= protocol::kFrameFlagKeyframe;
+      } else {
+        second_header.flags &= ~protocol::kFrameFlagKeyframe;
+      }
+      std::vector<uint8_t> second_payload;
+      std::vector<uint8_t> second_stream;
+      std::string second_error;
+      bool second_only = false;
+      if (encode_capture_frame(second_header, tiles_second, second,
+                               frame_.data(), stride, second_payload,
+                               &second_stream, second_error, &second_only) &&
+          second_only && second_stream.size() > 6) {
+        captured_frame::stream_variant variant;
+        variant.codec = second_stream[6];
+        variant.keyframe = secondary_keyframe;
+        variant.payload = std::move(second_stream);
+        variants.push_back(std::move(variant));
+      }
     }
     const uint64_t encode_end_us = epoch_us();
     note_build_time(static_cast<uint64_t>(
@@ -489,6 +532,7 @@ class wayland_capture final : public capture_base {
     frame->payload = std::move(payload);
     frame->av1_payload = std::move(av1_payload);
     frame->av1_only = av1_only;
+    frame->variants = std::move(variants);
     publish(std::move(frame));
 
     have_previous_ = true;

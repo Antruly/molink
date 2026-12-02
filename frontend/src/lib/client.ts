@@ -103,6 +103,8 @@ export interface Welcome {
     backend?: string
     /** The host pointer is part of the picture (Wayland portal); hide ours. */
     embedded_cursor?: boolean
+    /** The host reports its pointer at all. Off by default: use our own. */
+    remote_cursor?: boolean
     /** The capture backend implements set_display_mode. */
     can_set_display_mode?: boolean
   }
@@ -438,6 +440,9 @@ export interface ClientHandlers {
   onFrameDropped?: () => void
   /** All quick retries failed; the next automatic attempt is at `atMs`. */
   onRetryScheduled?: (atMs: number) => void
+  /** The link went quiet (missing pongs) before it is declared dead, so the
+   *  page can show a reconnect watermark while the picture is still there. */
+  onUnresponsive?: (unresponsive: boolean) => void
 }
 
 interface ControlMessage {
@@ -588,7 +593,9 @@ const kHelloAttempts = 5
 /// reports a close: relay and NAT connections go half-open exactly like that,
 /// leaving a frozen picture and dead input until the user reconnects.
 const kPingIntervalMs = 3000
-const kPingMissLimit = 6
+// Three misses (~9 s of silence) is enough to call a half-open socket dead.
+// Six misses kept a dead picture on screen for 18 s before reconnecting.
+const kPingMissLimit = 3
 
 
 /// Unanswered frame requests before the host is treated as unresponsive. The
@@ -840,6 +847,8 @@ export class MolinkClient {
   /// way to notice it.
   private pendingPingAt = 0
   private missedPongs = 0
+  /** True while pings go unanswered but the session is not dead yet. */
+  private unresponsive = false
   /// Frame requests that timed out in a row, reset by every arriving frame.
   private missedFrameResponses = 0
   private closedByUser = false
@@ -3253,6 +3262,10 @@ export class MolinkClient {
   private noteInbound(): void {
     this.pendingPingAt = 0
     this.missedPongs = 0
+    if (this.unresponsive) {
+      this.unresponsive = false
+      this.handlers.onUnresponsive?.(false)
+    }
   }
 
   private startPing(): void {
@@ -3262,12 +3275,22 @@ export class MolinkClient {
       if (this.checkP2pVideo()) return
       if (this.pendingPingAt !== 0) {
         this.missedPongs += 1
+        // Two misses (~6 s of silence) is enough to warn the user; the link
+        // is only torn down at the full miss limit.
+        if (this.missedPongs >= 2 && !this.unresponsive) {
+          this.unresponsive = true
+          this.handlers.onUnresponsive?.(true)
+        }
         if (this.missedPongs >= kPingMissLimit) {
           this.recoverStalledSession('the link stopped responding')
           return
         }
       } else {
         this.missedPongs = 0
+        if (this.unresponsive) {
+          this.unresponsive = false
+          this.handlers.onUnresponsive?.(false)
+        }
       }
       this.pendingPingAt = Date.now()
       this.sendJson({ type: 'ping', t: performance.now() })

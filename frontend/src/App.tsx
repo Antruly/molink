@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AppHeader } from './components/AppHeader'
 import { AuthGate } from './components/AuthGate'
@@ -12,6 +12,7 @@ import { PaneTabPage } from './components/PaneTabPage'
 import { ResizeFrame } from './components/ResizeFrame'
 import { SessionView } from './components/SessionView'
 import { normalizeSessionIntent, pageFeatures } from './lib/session-intent'
+import { shellInfo } from './lib/shell'
 import { SettingsPanel } from './components/SettingsPanel'
 import { TitleBar } from './components/TitleBar'
 import { useAppStore } from './store/app'
@@ -49,8 +50,11 @@ export default function App() {
   const immersive = useAppStore((state) => state.immersive)
   const created = useRef(false)
 
-  const popout =
-    new URLSearchParams(window.location.search).get('popout') === '1'
+  const params = useMemo(() => new URLSearchParams(window.location.search), [])
+  const popout = params.get('popout') === '1'
+  // A dedicated tabbed window: the home window stays a connect form, and every
+  // session opened from it lands here as a tab.
+  const sessions = params.get('sessions') === '1'
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -130,12 +134,12 @@ export default function App() {
   }, [authPhase, touchActivity])
 
   useEffect(() => {
-    // A popout only needs the remote connection parameters. Waiting for the
-    // local UI to finish booting (and to pass its own auth gate) made a
-    // remote popout show the local login page instead of the session.
-    if (!popout || created.current) return
+    // A popout or session window only needs the remote connection parameters.
+    // Waiting for the local UI to finish booting (and to pass its own auth
+    // gate) made a remote popout show the local login page instead of the
+    // session.
+    if ((!popout && !sessions) || created.current) return
     created.current = true
-    const params = new URLSearchParams(window.location.search)
     const token = params.get('token') ?? ''
     // An empty token means "ask the host for approval" rather than a hard
     // failure; the core decides whether that flow is enabled.
@@ -149,12 +153,48 @@ export default function App() {
       undefined,
       normalizeSessionIntent(params.get('intent')),
     )
-  }, [popout, createSession])
+  }, [popout, sessions, createSession, params])
+
+  // Later connections from the home window are posted here and become tabs;
+  // nothing is reloaded, so an existing session keeps its picture.
+  useEffect(() => {
+    if (!sessions) return
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      const data = event.data as {
+        type?: string
+        target?: {
+          host?: string
+          port?: number
+          token?: string
+          label?: string
+          intent?: 'desktop' | 'files' | 'chat' | 'terminal'
+        }
+      }
+      if (data?.type !== 'molink:open-session' || !data.target?.host) return
+      const target = data.target
+      const token = target.token ?? ''
+      createSession(
+        target.host ?? '',
+        Number(target.port ?? 28418),
+        token,
+        target.label,
+        false,
+        token.trim() === '',
+        undefined,
+        normalizeSessionIntent(target.intent),
+      )
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [sessions, createSession])
 
   const ready = authPhase === 'ready'
   const active = tabs.find((tab) => tab.id === activeTabId) ?? null
   const showHome =
-    !popout && (activeTabId === 'home' || active === null || active.minimized)
+    !popout &&
+    !sessions &&
+    (activeTabId === 'home' || active === null || active.minimized)
 
   // One tab, one page. A desktop tab owns the canvas; a files/chat/terminal
   // tab renders its panel through PaneHost and never mounts SessionView.
@@ -181,6 +221,28 @@ export default function App() {
           <main className="flex min-h-0 flex-1 flex-col">
             {active ? renderTab(active) : <PopoutFallback />}
           </main>
+        </>
+      ) : sessions ? (
+        <>
+          {/* The native shell's TitleBar already carries the tab strip on its
+              own row; a browser window has no such chrome and keeps AppHeader. */}
+          {shellInfo.enabled && shellInfo.platform !== 'macos' ? null : (
+            <AppHeader showHome={false} />
+          )}
+          <main className="flex min-h-0 flex-1 flex-col">
+            {activeTabId === 'home' ? (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <SimpleHomeView />
+              </div>
+            ) : active ? (
+              renderTab(active)
+            ) : (
+              <div className="grid flex-1 place-items-center text-sm text-muted">
+                {t('tabs.home')}
+              </div>
+            )}
+          </main>
+          <SettingsPanel />
         </>
       ) : authPhase === 'booting' ? (
         <BootSplash />

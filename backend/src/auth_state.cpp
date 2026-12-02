@@ -658,6 +658,12 @@ void auth_state::set_terminal_enabled(bool enabled) {
   persist_locked();
 }
 
+void auth_state::set_show_remote_cursor(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  settings_.show_remote_cursor = enabled;
+  persist_locked();
+}
+
 void auth_state::set_server_insecure_tls(bool enabled) {
   std::lock_guard<std::mutex> lock(mutex_);
   settings_.server_insecure_tls = enabled;

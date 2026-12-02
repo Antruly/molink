@@ -1034,6 +1034,20 @@ bool can_decode_stream(const std::shared_ptr<session_info>& session,
   }
 }
 
+/// True when the session can decode at least one stream variant of @p frame.
+/// Frames captured before the multi-encoder change carry only `av1_payload`,
+/// so an empty variant list keeps the old single-codec check.
+bool frame_decodable(const std::shared_ptr<session_info>& session,
+                     const captured_frame& frame) {
+  if (frame.variants.empty()) {
+    return can_decode_stream(session, frame.av1_payload);
+  }
+  for (const auto& variant : frame.variants) {
+    if (can_decode_stream(session, variant.payload)) return true;
+  }
+  return false;
+}
+
 /// Audio and voice take the realtime channel when the session has one: the
 /// WebRTC audio channel is unreliable and unordered, so a packet never queues
 /// behind video, file bytes or retransmissions.
@@ -1088,18 +1102,27 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
                 {"bytes", std::to_string(bytes)}});
   };
   if (frame.av1_only) {
-    if (!can_decode_stream(session, frame.av1_payload)) return false;
+    const std::vector<uint8_t>* stream_bytes = &frame.av1_payload;
+    bool stream_keyframe = frame.keyframe;
+    for (const auto& variant : frame.variants) {
+      if (can_decode_stream(session, variant.payload)) {
+        stream_bytes = &variant.payload;
+        stream_keyframe = stream_keyframe || variant.keyframe;
+        break;
+      }
+    }
+    if (!can_decode_stream(session, *stream_bytes)) return false;
 #if MOLINK_HAVE_WEBRTC
     // WebRTC path: the H.264 stream goes out as RTP on the video track, which
     // the browser decodes natively. The MOLK packet stays off the wire, so the
     // same picture is not paid for twice.
     if (session->rtc && session->rtc->video_open() &&
-        frame_payload_codec(frame.av1_payload) ==
+        frame_payload_codec(*stream_bytes) ==
             static_cast<uint8_t>(protocol::codec::h264_stream)) {
       protocol::parsed_frame parsed;
       std::string parse_error;
-      if (protocol::parse_frame_payload(frame.av1_payload.data(),
-                                        frame.av1_payload.size(), parsed,
+      if (protocol::parse_frame_payload(stream_bytes->data(),
+                                        stream_bytes->size(), parsed,
                                         parse_error) &&
           !parsed.tiles.empty()) {
         const protocol::tile_view& view = parsed.tiles.front();
@@ -1112,9 +1135,9 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
     }
 #endif
     const bool sent = send_frame_payload(
-        session, frame.keyframe ? protocol::kPacketFlagKeyframe : 0,
-        frame.ts_us, frame.av1_payload, opt);
-    if (sent) note_sent(frame.av1_payload.size() +
+        session, stream_keyframe ? protocol::kPacketFlagKeyframe : 0,
+        frame.ts_us, *stream_bytes, opt);
+    if (sent) note_sent(stream_bytes->size() +
                         protocol::kPacketHeaderSize);
     return sent;
   }
@@ -1596,7 +1619,7 @@ void send_capture_frame(session_transport* transport,
       send_empty_frame(transport, session, latest->width, latest->height, false);
       return;
     }
-    if (frame->av1_only && !can_decode_stream(session, frame->av1_payload)) {
+    if (frame->av1_only && !frame_decodable(session, *frame)) {
       // A viewer that cannot decode AV1 joined while the capture was already
       // building AV1-only frames. Drop back to "no picture" so the next poll
       // replays a tile keyframe; the supervisor turns AV1 off for the next
@@ -1964,6 +1987,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   // same position.
   j["tiles"]["embedded_cursor"] =
       opt.capture ? opt.capture->embedded_cursor() : false;
+  // False by default: the viewer keeps its own cursor, which follows input
+  // without waiting for a frame.
+  j["tiles"]["remote_cursor"] =
+      opt.capture ? opt.capture->remote_cursor() : false;
   // Clients use this to offer the resolution menu only where it can work.
   j["tiles"]["can_set_display_mode"] =
       opt.capture && opt.capture->supports_display_mode();
@@ -5919,7 +5946,10 @@ void session_supervisor::run() {
       // stale codec list vetoed the codec every live viewer could take. A
       // viewer that sent nothing (no pong, no frame request, no stats) for
       // this long no longer counts.
-      constexpr uint64_t kViewerIdleMs = 30000;
+      // A reconnecting viewer used to keep its dead predecessor in the codec
+      // intersection for 30 s, which forced a codec switch for the new one.
+      // Ten seconds of silence is enough to stop counting it.
+      constexpr uint64_t kViewerIdleMs = 10000;
       const uint64_t seen_now = now_ms();
       const auto still_watching = [seen_now](const session_info& peer) {
         const uint64_t last = peer.last_seen_ms != 0 ? peer.last_seen_ms
@@ -6165,6 +6195,10 @@ void session_supervisor::run() {
           stream = pinned != stream_choice::none
                        ? pinned
                        : choose_video_codec(
+                             // Original priority: AV1 (hardware) > VP9 > VP8 >
+                             // H.264. A viewer set without AV1 still switches
+                             // the running stream, so the cost of this order is
+                             // a keyframe wait on such a join.
                              allow && host_av1, all_stream,
                              all_h264_stream && host_h264,
                              all_vp9_stream && host_vp9,

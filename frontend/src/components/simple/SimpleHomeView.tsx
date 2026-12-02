@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError, lookupDevice } from '../../lib/api'
 import { homeLayout } from '../../lib/host-only'
 import { parseTarget } from '../../lib/target'
+import { addSessionToWindow, isSessionsWindow } from '../../lib/windows'
 import { useAppStore, type SessionIntent } from '../../store/app'
 import { ServiceNotice } from '../ServiceNotice'
 import { WaylandNotice } from '../WaylandNotice'
@@ -19,6 +20,7 @@ export function SimpleHomeView() {
   const server = useAppStore((state) => state.server)
   const token = useAppStore((state) => state.token)
   const createSession = useAppStore((state) => state.createSession)
+  const newConnectionMode = useAppStore((state) => state.newConnectionMode)
   const preferredMode = useAppStore((state) => state.preferredMode)
   const device = useAppStore((state) => state.device)
   const forceRelay = useAppStore((state) => state.forceRelay)
@@ -49,6 +51,27 @@ export function SimpleHomeView() {
   const connect = (item: DeviceItem, intent: SessionIntent, tokenValue?: string) => {
     const token = (tokenValue ?? code).trim()
     const requestAccess = token === ''
+    const target = {
+      host: item.host,
+      port: item.port,
+      token,
+      label: item.label,
+      intent,
+    }
+    // `sessions` is the shared tabbed window that stays open for later
+    // connections; `tab` keeps everything in this window. A blocked popup
+    // falls through to a tab here.
+    // Inside the session window the connect page is one of its tabs, so the
+    // new session belongs here instead of another window.
+    const opened =
+      newConnectionMode === 'sessions' && !isSessionsWindow()
+        ? addSessionToWindow(target)
+        : false
+    if (opened) {
+      if (requestAccess) flash(t('simple.requestSent'))
+      setError(null)
+      return
+    }
     createSession(
       item.host,
       item.port,

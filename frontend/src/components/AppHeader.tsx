@@ -1,4 +1,5 @@
-import { Moon, Settings2, Sun } from 'lucide-react'
+import { Link2, Moon, Settings2, Sun } from 'lucide-react'
+import { focusMainWindow, isSessionsWindow } from '../lib/windows'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '../store/app'
 import { Logo } from './Logo'
@@ -11,6 +12,7 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
   const activeTabId = useAppStore((state) => state.activeTabId)
   const toggleTheme = useAppStore((state) => state.toggleTheme)
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen)
+  const setActiveTab = useAppStore((state) => state.setActiveTab)
   // Inside a session the floating toolbar owns theme and settings; the home
   // page keeps them here so they remain reachable without a session.
   const home = activeTabId === 'home' || !showHome
@@ -22,8 +24,21 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
         <span className="text-[15px] font-semibold tracking-tight">moLink</span>
       </div>
       <div className="mx-1 h-5 w-px shrink-0 bg-line" />
-      <TabBar inline />
+      <TabBar inline showHome={showHome} />
       <div className="ml-1 flex shrink-0 items-center gap-1">
+        {isSessionsWindow() ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (!focusMainWindow()) setActiveTab('home')
+            }}
+            title={t('window.focusMain')}
+            aria-label={t('window.focusMain')}
+            className="btn btn-quiet h-8 w-8 !px-0"
+          >
+            <Link2 size={15} />
+          </button>
+        ) : null}
         <UpdateNotice />
         {home ? (
           <>

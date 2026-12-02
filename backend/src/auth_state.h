@@ -139,6 +139,9 @@ class auth_state {
   void set_download_root(std::string root);
   /// Remote terminal opt-in. Off by default.
   void set_terminal_enabled(bool enabled);
+  /// Include the host pointer in the captured picture. Off by default; the
+  /// next capture start picks it up.
+  void set_show_remote_cursor(bool enabled);
   /// Skip certificate verification when talking to the directory. Off by
   /// default; the next request builds a fresh TLS context.
   void set_server_insecure_tls(bool enabled);

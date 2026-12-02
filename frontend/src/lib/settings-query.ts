@@ -8,33 +8,44 @@
 /// * Every other field is only sent when the caller changed it, so a save
 ///   from one panel never overwrites a setting it does not own.
 export interface SettingsSaveValues {
-  allowRemote: boolean
-  allowWeb: boolean
-  discovery: boolean
-  allowAccessRequests: boolean
+  allowRemote?: boolean
+  allowWeb?: boolean
+  discovery?: boolean
+  allowAccessRequests?: boolean
   syncBetweenSessions?: boolean
   encryptRemote?: boolean
   encryptLan?: boolean
-  name: string
+  name?: string
   stunServer?: string
   ipAllowlist?: string
   audioQuality?: 'high' | 'balanced' | 'low'
   /// Only sent when the caller changes it, so the other settings keep their
   /// current values.
   portForwardEnabled?: boolean
+  /// Remote terminal opt-in. Only sent when the switch was touched.
+  terminalEnabled?: boolean
+  /// Paint the host pointer into the stream. Only sent when touched.
+  showRemoteCursor?: boolean
   /// Skip the directory's certificate check. Off by default; only sent when
   /// the switch was touched.
   serverInsecureTls?: boolean
 }
 
 export function settingsSaveQuery(values: SettingsSaveValues): URLSearchParams {
-  const query = new URLSearchParams({
-    allow_remote: values.allowRemote ? '1' : '0',
-    allow_web: values.allowWeb ? '1' : '0',
-    discovery: values.discovery ? '1' : '0',
-    access_requests: values.allowAccessRequests ? '1' : '0',
-    name: values.name,
-  })
+  const query = new URLSearchParams()
+  if (values.allowRemote !== undefined) {
+    query.set('allow_remote', values.allowRemote ? '1' : '0')
+  }
+  if (values.allowWeb !== undefined) {
+    query.set('allow_web', values.allowWeb ? '1' : '0')
+  }
+  if (values.discovery !== undefined) {
+    query.set('discovery', values.discovery ? '1' : '0')
+  }
+  if (values.allowAccessRequests !== undefined) {
+    query.set('access_requests', values.allowAccessRequests ? '1' : '0')
+  }
+  if (values.name !== undefined) query.set('name', values.name)
   if (values.syncBetweenSessions !== undefined) {
     query.set('sync_between_sessions', values.syncBetweenSessions ? '1' : '0')
   }
@@ -53,6 +64,12 @@ export function settingsSaveQuery(values: SettingsSaveValues): URLSearchParams {
   }
   if (values.portForwardEnabled !== undefined) {
     query.set('port_forward_enabled', values.portForwardEnabled ? '1' : '0')
+  }
+  if (values.terminalEnabled !== undefined) {
+    query.set('terminal_enabled', values.terminalEnabled ? '1' : '0')
+  }
+  if (values.showRemoteCursor !== undefined) {
+    query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
   }
   if (values.serverInsecureTls !== undefined) {
     query.set('server_insecure_tls', values.serverInsecureTls ? '1' : '0')

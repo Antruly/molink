@@ -94,6 +94,7 @@ export interface TabPatch {
   notice?: string | null
   approvalDeadline?: number | null
   retryAt?: number | null
+  unresponsive?: boolean
   controlEnabled?: boolean
   clipboardEnabled?: boolean
   /// Remote clipboard selection behind the "取出" banner, or its progress.
@@ -546,6 +547,8 @@ export class SessionConnection {
       onCursor: (cursorShape) => this.sink.onPatch({ cursorShape }),
       onCursorPosition: (cursorPosition) =>
         this.sink.onPatch({ cursorPosition }),
+      onUnresponsive: (unresponsive) =>
+        this.sink.onPatch({ unresponsive }),
       onRetryScheduled: (atMs) => {
         logDiag('warn', 'session.retry-scheduled', undefined, {
           target: this.target || undefined,

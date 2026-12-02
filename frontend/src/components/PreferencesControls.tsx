@@ -10,7 +10,9 @@ import {
   KeyRound,
   Keyboard,
   Languages,
+  LayoutGrid,
   Moon,
+  MousePointer2,
   Network,
   Sun,
   Timer,
@@ -734,6 +736,10 @@ export function PreferencesControls({
   const setWatermarkFade = useAppStore((state) => state.setWatermarkFade)
   const autoAudio = useAppStore((state) => state.autoAudio)
   const setAutoAudio = useAppStore((state) => state.setAutoAudio)
+  const newConnectionMode = useAppStore((state) => state.newConnectionMode)
+  const setNewConnectionMode = useAppStore(
+    (state) => state.setNewConnectionMode,
+  )
   const remoteClipboardFiles = useAppStore(
     (state) => state.remoteClipboardFiles,
   )
@@ -759,6 +765,7 @@ export function PreferencesControls({
   )
   const localMode = useAppStore((state) => state.localMode)
   const security = useAppStore((state) => state.security)
+  const saveSecurity = useAppStore((state) => state.saveSecurity)
   const defaultPreset = useAppStore((state) => state.defaultPreset)
   const setDefaultPreset = useAppStore((state) => state.setDefaultPreset)
   const advancedQuality = useAppStore((state) => state.advancedQuality)
@@ -843,6 +850,25 @@ export function PreferencesControls({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <LayoutGrid size={14} className="text-accent" />
+                {t('settings.newConnectionWindow')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.newConnectionWindowHint')}
+              </div>
+            </div>
+            <Toggle
+              checked={newConnectionMode !== 'tab'}
+              onChange={(enabled) =>
+                setNewConnectionMode(enabled ? 'sessions' : 'tab')
+              }
+              label={t('settings.newConnectionWindow')}
+            />
           </div>
 
           <div className="space-y-2">
@@ -932,6 +958,25 @@ export function PreferencesControls({
               checked={quality}
               onChange={setQuality}
               label={t('settings.watermark')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <MousePointer2 size={14} className="text-accent" />
+                {t('settings.showRemoteCursor')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.showRemoteCursorHint')}
+              </div>
+            </div>
+            <Toggle
+              checked={security?.show_remote_cursor === true}
+              onChange={(enabled) =>
+                void saveSecurity({ showRemoteCursor: enabled })
+              }
+              label={t('settings.showRemoteCursor')}
             />
           </div>
 

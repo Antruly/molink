@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <fstream>
 #include <csignal>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -547,6 +550,11 @@ int run_update_cli(const molink::core_config& cfg) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(__linux__)
+  // Let the health watchdog attach gdb and dump thread stacks before it
+  // restarts us. Yama's ptrace_scope=1 blocks a sibling process otherwise.
+  prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
 #if defined(_WIN32)
   // The manifest already selects UTF-8 as the ANSI code page on Windows 10+;
   // this also covers the C runtime's narrow functions where the OS honours it.
@@ -779,6 +787,7 @@ int main(int argc, char** argv) {
                         : choose_tile_size();
   capture_opts.change_threshold = cfg.change_threshold;
   capture_opts.compress = !cfg.no_compress;
+  capture_opts.show_remote_cursor = auth->settings().show_remote_cursor;
 #if defined(_WIN32)
   // Start the optional session service first: it launches the secure-desktop
   // helper, which start_capture() may prefer over DXGI. On Linux the service

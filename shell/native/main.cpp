@@ -1740,21 +1740,36 @@ void show_window(GtkWidget* window) {
   gtk_widget_show(window);
   gtk_window_deiconify(GTK_WINDOW(window));
   gtk_window_present(GTK_WINDOW(window));
+  // A window that was iconified by the window manager stays behind other
+  // windows otherwise: present() only asks politely, and without an event
+  // timestamp some WMs just flash the taskbar entry.
+  GdkWindow* gdk_window = gtk_widget_get_window(window);
+  if (gdk_window != nullptr) {
+    gdk_window_raise(gdk_window);
+    gdk_window_focus(gdk_window, GDK_CURRENT_TIME);
+  }
 }
 
-std::string instance_socket_path() {
-  std::string path;
+/// Every place a running shell may have put its socket, most preferred
+/// first. A desktop shortcut can start the shell with a different (or empty)
+/// XDG_RUNTIME_DIR than the copy already in the tray, and then the two
+/// processes never see each other: the second one starts a core, fails to
+/// bind the port, and exits without raising the window - which reads as
+/// "minimize it and it can never be opened again".
+std::vector<std::string> instance_socket_candidates() {
+  std::vector<std::string> paths;
   const char* runtime = std::getenv("XDG_RUNTIME_DIR");
   if (runtime != nullptr && runtime[0] != '\0' &&
       ::access(runtime, W_OK) == 0) {
-    path = std::string(runtime) + "/molink-shell.sock";
+    paths.push_back(std::string(runtime) + "/molink-shell.sock");
   }
-  sockaddr_un limit{};
-  if (path.empty() || path.size() >= sizeof(limit.sun_path)) {
-    path = "/tmp/molink-shell-" + std::to_string(::getuid()) + ".sock";
-  }
-  return path;
+  const std::string fallback =
+      "/tmp/molink-shell-" + std::to_string(::getuid()) + ".sock";
+  if (paths.empty() || paths.front() != fallback) paths.push_back(fallback);
+  return paths;
 }
+
+std::string instance_socket_path() { return instance_socket_candidates().front(); }
 
 int connect_instance(const std::string& path) {
   const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -1790,6 +1805,20 @@ gboolean on_instance_accept(GIOChannel*, GIOCondition, gpointer) {
 bool claim_instance_socket(const std::string& path, bool& already_running,
                            bool request_show) {
   already_running = false;
+  // Before claiming anything, look for a shell in every location one could
+  // have used. The environment a shortcut launches us with is not guaranteed
+  // to match the instance already in the tray.
+  for (const std::string& candidate : instance_socket_candidates()) {
+    const int running = connect_instance(candidate);
+    if (running < 0) continue;
+    if (request_show) {
+      const ssize_t sent = ::write(running, "show\n", 5);
+      (void)sent;
+    }
+    ::close(running);
+    already_running = true;
+    return false;
+  }
   for (int attempt = 0; attempt < 2; ++attempt) {
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
@@ -2402,6 +2431,20 @@ void on_script_message(WebKitUserContentManager*, WebKitJavascriptResult* result
     apply_grab_surface(action.substr(std::strlen("grab-surface:")));
   } else if (action == "pick-directory") {
     pick_directory(window);
+  } else if (action == "focus-main") {
+    // Session windows run in their own process, so the page cannot reach the
+    // window that opened them. Ask the instance that owns the single-instance
+    // socket to present its window ("show" is what a second launch sends).
+    // Try every candidate path: the launcher and the session may not agree on
+    // XDG_RUNTIME_DIR.
+    for (const std::string& candidate : instance_socket_candidates()) {
+      const int fd = connect_instance(candidate);
+      if (fd < 0) continue;
+      const ssize_t sent = ::write(fd, "show\n", 5);
+      (void)sent;
+      ::close(fd);
+      break;
+    }
   } else if (action == "minimize") {
     // Minimising always lives in the tray, regardless of the close setting.
     hide_to_tray(window);
