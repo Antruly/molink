@@ -533,6 +533,7 @@
     "no_token": "必须填写验证码。",
     "no_host": "请填写设备地址。",
     "invalid_port": "端口必须是 1–65535 之间的整数。",
+    "host_locked": "主机已锁定，请输入验证码解锁后继续连接。",
     "invalid_uses": "次数必须是大于 0 的整数。",
     "device_not_found": "没有找到该设备 ID",
     "clipboard_files_failed": "文件剪贴板同步失败（可尝试重新复制或使用文件面板发送）",

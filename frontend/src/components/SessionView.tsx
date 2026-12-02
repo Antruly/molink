@@ -882,8 +882,11 @@ export function SessionView({
   // Ask for a new code instead of reconnecting with the same one. Both codes
   // mean "the credential is not usable": `unauthorized` from the session
   // hello, `invalid_token` from the login API.
+  // `host_locked` is the same answer as a rejected code from the user's point
+  // of view: the host wants the code again, and the code is what unlocks it.
   const needsCode =
-    tab.errorCode === 'unauthorized' || tab.errorCode === 'invalid_token'
+    tab.errorCode === 'unauthorized' || tab.errorCode === 'invalid_token' ||
+    tab.errorCode === 'host_locked'
   // Rate limiting has a different remedy (wait / stop), so it must not look
   // like a mistyped code.
   const rateLimited =

@@ -1135,6 +1135,23 @@ set_target_properties(molink-core-error-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME error_policy COMMAND molink-core-error-policy-test)
 
+# A locked host names the lock instead of blaming the verification code; the
+# rule is a pure header so it is tested without the controller.
+add_executable(molink-core-session-auth-test
+  tests/session_auth_test.cpp
+  src/lock_state.cpp
+  src/util.cpp
+  src/identity.cpp
+  src/config.cpp
+)
+target_include_directories(molink-core-session-auth-test PRIVATE src)
+if(WIN32)
+  target_link_libraries(molink-core-session-auth-test PRIVATE ws2_32 iphlpapi)
+endif()
+set_target_properties(molink-core-session-auth-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME session_auth COMMAND molink-core-session-auth-test)
+
 # The disconnected overlay's countdown must use the Web's retry schedule.
 add_executable(molink-core-reconnect-policy-test
   tests/reconnect_policy_test.cpp
