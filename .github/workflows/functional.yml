@@ -91,6 +91,18 @@ jobs:
             -DZLIB_LIBRARY="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/lib/zlibstatic.lib")"
           cmake --build backend/build --config Release --parallel
 
+      - name: Locate the built core
+        shell: bash
+        run: |
+          core=$(find backend/build -name molink-core.exe -type f | head -1)
+          if [ -z "$core" ]; then
+            echo "::error::molink-core.exe was not built"
+            find backend/build -maxdepth 2 -type d | head -20
+            exit 1
+          fi
+          echo "core: $core"
+          echo "CORE_EXE=$(cygpath -w "$PWD/$core")" >> "$GITHUB_ENV"
+
       - name: Install the test client
         shell: bash
         run: python -m pip install websockets
@@ -104,7 +116,7 @@ jobs:
         run: |
           export PATH="$(cygpath -u "$RUNNER_TEMP/uvcpp/bin"):$PATH"
           python tools/functional_suite.py \
-            --core backend/build/Release/molink-core.exe \
+            --core "$CORE_EXE" \
             --workdir "$RUNNER_TEMP/func"
 
       - name: Upload the core log

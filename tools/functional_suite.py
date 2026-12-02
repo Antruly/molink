@@ -196,6 +196,9 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
 
+    if not os.path.exists(args.core):
+        print(f"FAIL: core binary not found: {args.core}", file=sys.stderr)
+        return 1
     workdir = os.path.abspath(args.workdir)
     shutil.rmtree(workdir, ignore_errors=True)
     os.makedirs(workdir, exist_ok=True)
