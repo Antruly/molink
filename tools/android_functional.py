@@ -146,9 +146,25 @@ def main() -> int:
         handle.write(screenshot)
 
     # The client claiming a control screen is one thing; the host agreeing that
-    # a session is open is what proves the two ends actually met.
+    # a session is open is what proves the two ends actually met. Give it time:
+    # the WebView finishes painting the control screen before the socket is up.
+    host_state = None
+    host_deadline = time.time() + 40
+    while time.time() < host_deadline:
+        try:
+            host_state = json.loads(
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{args.port}/api/state", timeout=5
+                ).read()
+            )
+            if int(host_state.get("open_sessions", 0)) >= 1:
+                break
+        except Exception:
+            host_state = None
+        time.sleep(2)
+
     try:
-        state = json.loads(
+        state = host_state if host_state is not None else json.loads(
             urllib.request.urlopen(
                 f"http://127.0.0.1:{args.port}/api/state", timeout=5
             ).read()
