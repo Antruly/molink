@@ -1,7 +1,7 @@
 ﻿# Build the host-only ("被控端专用") Windows package stage.
 #
-#   build-host-only.ps1 -Version 0.12.50 -Arch x64 -Stage C:\path\to\stage
-#   build-host-only.ps1 -Version 0.12.50 -Arch x86 `
+#   build-host-only.ps1 -Version 0.12.51 -Arch x64 -Stage C:\path\to\stage
+#   build-host-only.ps1 -Version 0.12.51 -Arch x86 `
 #     -GccRoot C:\path\gcc13\mingw32 -KitRoot C:\path\libuvcpp-1.8.5-mingw32 `
 #     -Stage C:\path\to\stage-x86
 #
@@ -16,7 +16,7 @@
 # build-win7x86-shell, ...) and takes its runtime DLLs from GCC and the
 # libuvcpp kit instead of vcpkg (which only has x64 binaries here).
 param(
-  [string]$Version = "0.12.50",
+  [string]$Version = "0.12.51",
   [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
   [string]$Stage = '',
   [string]$Repo = '',
