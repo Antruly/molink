@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Drive the Android client against a host running on the same machine.
+
+The emulator reaches its host at 10.0.2.2, so the host core started by CI is
+addressable exactly like a machine on the LAN. The script installs the APK,
+fills the connect form through uiautomator bounds (tapping raw coordinates is
+unreliable once the keyboard shifts the layout), then asserts that the session
+reaches the control state and paints a canvas.
+
+Usage:
+    android_functional.py --apk <path> --host 10.0.2.2 --port <n> \
+        [--code <code>] [--adb <path>]
+
+Exit code is non-zero as soon as one assertion fails, so a CI job can gate on
+it. --code is optional: when omitted the code is read from the host's
+/api/device over the runner's loopback, which is how CI supplies it.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+PACKAGE = "com.molink.remote"
+
+
+def run(adb: str, *args: str, check: bool = False) -> str:
+    result = subprocess.run([adb, *args], capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"adb {' '.join(args)}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def shell(adb: str, *args: str) -> str:
+    return run(adb, "shell", *args)
+
+
+def dump_bounds(adb: str) -> dict:
+    """resource-id -> (x, y) centre of the view, read from a fresh dump."""
+    shell(adb, "uiautomator", "dump", "/sdcard/ui.xml")
+    xml = shell(adb, "cat", "/sdcard/ui.xml")
+    bounds = {}
+    for match in re.finditer(
+        r'resource-id="%s:id/(\w+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+        % re.escape(PACKAGE),
+        xml,
+    ):
+        name, x1, y1, x2, y2 = match.groups()
+        bounds[name] = ((int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2)
+    return bounds
+
+
+def fill(adb: str, resource: str, text: str) -> None:
+    bounds = dump_bounds(adb)
+    if resource not in bounds:
+        raise RuntimeError(f"{resource} not on screen: {sorted(bounds)}")
+    x, y = bounds[resource]
+    shell(adb, "input", "tap", str(x), str(y))
+    time.sleep(0.6)
+    run(adb, "shell", "input", "keycombination", "113", "29")  # ctrl+a
+    time.sleep(0.3)
+    run(adb, "shell", "input", "text", text)
+    time.sleep(0.6)
+    shell(adb, "input", "keyevent", "4")  # hide the keyboard again
+    time.sleep(0.8)
+
+
+def tap(adb: str, resource: str) -> None:
+    bounds = dump_bounds(adb)
+    if resource not in bounds:
+        raise RuntimeError(f"{resource} not on screen: {sorted(bounds)}")
+    x, y = bounds[resource]
+    shell(adb, "input", "tap", str(x), str(y))
+
+
+def host_code(port: int) -> str:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/device", timeout=5) as reply:
+        return json.loads(reply.read())["code"]["value"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--apk", required=True)
+    parser.add_argument("--host", default="10.0.2.2")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--code", default="")
+    parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    parser.add_argument("--timeout", type=float, default=60.0)
+    args = parser.parse_args()
+
+    failures = []
+
+    def check(condition: bool, message: str) -> None:
+        if condition:
+            print(f"ok: {message}")
+        else:
+            print(f"FAIL: {message}", file=sys.stderr)
+            failures.append(message)
+
+    code = args.code or host_code(args.port)
+    run(args.adb, "install", "-r", "-g", args.apk, check=True)
+    shell(args.adb, "am", "force-stop", PACKAGE)
+    shell(args.adb, "am", "start", "-n", f"{PACKAGE}/.HostSetupActivity")
+    time.sleep(5)
+
+    fill(args.adb, "input_address", f"{args.host}:{args.port}")
+    fill(args.adb, "input_code", code)
+    tap(args.adb, "button_connect")
+
+    deadline = time.time() + args.timeout
+    state = ""
+    while time.time() < deadline:
+        time.sleep(2)
+        xml = shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml") and shell(
+            args.adb, "cat", "/sdcard/ui.xml"
+        )
+        if "Remote screen" in xml or "控制中" in xml:
+            state = "live"
+            break
+        if "Load failed" in xml or "无法连接" in xml:
+            state = "failed"
+            break
+    check(state == "live", f"session reached the control state (state={state or 'timeout'})")
+
+    shell(args.adb, "exec-out", "screencap", "-p")
+    screenshot = subprocess.run(
+        [args.adb, "exec-out", "screencap", "-p"], capture_output=True
+    ).stdout
+    check(len(screenshot) > 50_000, f"a screenshot was captured ({len(screenshot)} bytes)")
+    with open("android-session.png", "wb") as handle:
+        handle.write(screenshot)
+
+    crash = shell(args.adb, "logcat", "-d", "-t", "400")
+    check("FATAL EXCEPTION" not in crash, "no crash in logcat")
+    alive = shell(args.adb, "pidof", PACKAGE).strip()
+    check(bool(alive), f"client process is alive ({alive})")
+
+    if failures:
+        print(f"\n{len(failures)} check(s) failed", file=sys.stderr)
+        return 1
+    print("\nall android checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

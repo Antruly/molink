@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Strict functional test of a moLink host, driven over the real protocol.
+
+The suite starts a core, then does what a viewer does: a desktop session that
+must produce frames and accept input, a terminal session that must run a
+command and stream its output back, and a file listing over the loopback API.
+Every step is an assertion; the exit code is non-zero as soon as one fails.
+
+It is the same script on every platform, so CI can run it on Linux, on Windows
+and against an Android client without a second implementation drifting away
+from the first.
+
+Usage:
+    functional_suite.py --core build/molink-core --workdir /tmp/func \
+        [--expect-desktop|--expect-synthetic] [--timeout 30]
+
+--expect-desktop   capture must report a real backend and pixels must differ
+                   from the synthetic pattern (a real desktop session).
+--expect-synthetic capture may fall back to synthetic frames (headless runner);
+                   frames are still required, pixel content is not asserted.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+import websockets
+
+FAILURES = []
+
+
+def check(condition: bool, message: str) -> bool:
+    if condition:
+        print(f"ok: {message}")
+        return True
+    print(f"FAIL: {message}", file=sys.stderr)
+    FAILURES.append(message)
+    return False
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def http_json(port: int, path: str, timeout: float = 5.0, token: str = ""):
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        return json.loads(reply.read())
+
+
+def wait_for_host(port: int, deadline: float) -> bool:
+    while time.time() < deadline:
+        try:
+            http_json(port, "/healthz", timeout=1.0)
+            return True
+        except Exception:
+            time.sleep(0.2)
+    return False
+
+
+def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
+    env = dict(os.environ)
+    env["MOLINK_CONFIG_DIR"] = workdir
+    env.setdefault("RUST_BACKTRACE", "1")
+    args = [
+        core,
+        "--port", str(port),
+        "--quic-port", str(port + 1),
+        "--tcp-data-port", str(port + 2),
+        "--udp-port", str(port + 3),
+        "--http3-port", str(port + 4),
+    ]
+    web_root = os.path.join(os.path.dirname(core), "web")
+    if os.path.isdir(web_root):
+        args += ["--web-root", web_root]
+    log = open(os.path.join(workdir, "core.log"), "wb")
+    return subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+async def desktop_session(port: int, token: str, timeout: float) -> dict:
+    """A viewer session: welcome, then tiles, then an input round trip."""
+    result = {"frames": 0, "welcome": False, "error": None, "bytes": 0}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional",
+            "intent": "desktop",
+            "video_push": True,
+            "clipboard_pull": True,
+            "tile_deflate": True,
+        }))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                result["frames"] += 1
+                result["bytes"] += len(message)
+                if result["frames"] >= 3:
+                    break
+                continue
+            try:
+                data = json.loads(message)
+            except Exception:
+                continue
+            kind = data.get("type")
+            if kind == "welcome":
+                result["welcome"] = True
+            elif kind == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+        if result["error"] is None:
+            # An input event must be accepted, not answered with an error.
+            await ws.send(json.dumps({
+                "type": "input",
+                "events": [{"kind": "move", "x": 20, "y": 20}],
+            }))
+            try:
+                tail = await asyncio.wait_for(ws.recv(), timeout=3)
+                if isinstance(tail, str):
+                    data = json.loads(tail)
+                    if data.get("type") == "error":
+                        result["error"] = f"input: {data.get('code')} {data.get('message')}"
+            except asyncio.TimeoutError:
+                pass
+    return result
+
+
+async def terminal_session(port: int, token: str, timeout: float) -> dict:
+    """Open a shell, run one command and read its output back."""
+    result = {"opened": False, "output": "", "error": None}
+    url = f"ws://127.0.0.1:{port}/ws/terminal?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({"type": "term-open", "cols": 120, "rows": 40}))
+        term_id = None
+        deadline = time.time() + timeout
+        while term_id is None and time.time() < deadline:
+            message = await asyncio.wait_for(ws.recv(), timeout=max(0.2, deadline - time.time()))
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "term-opened":
+                term_id = int(data.get("id", 0))
+                result["opened"] = True
+            elif data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                return result
+        if term_id is None:
+            result["error"] = "term-open timed out"
+            return result
+        command = "echo FUNC-TERM-$((6*7))\r\n"
+        await ws.send(b"\x02" + struct.pack("<Q", term_id) + command.encode())
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)) and len(message) >= 9 and message[0] == 0x01:
+                result["output"] += message[9:].decode("utf-8", "replace")
+                if "FUNC-TERM-42" in result["output"]:
+                    break
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--core", required=True, help="molink-core binary")
+    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--expect-desktop", action="store_true",
+                        help="require a real capture backend (not synthetic)")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+
+    workdir = os.path.abspath(args.workdir)
+    shutil.rmtree(workdir, ignore_errors=True)
+    os.makedirs(workdir, exist_ok=True)
+    with open(os.path.join(workdir, "settings"), "w", encoding="ascii") as settings:
+        settings.write("allow_remote_access=1\nallow_web_client=1\nterminal_enabled=1\n")
+
+    port = free_port()
+    print(f"core: {args.core}\nport: {port}\nworkdir: {workdir}")
+    core = start_core(args.core, workdir, port)
+    try:
+        if not check(wait_for_host(port, time.time() + 20), "core answers /healthz"):
+            return 1
+
+        state = http_json(port, "/api/state")
+        backend = (state.get("capture") or {}).get("backend") or ""
+        if args.expect_desktop:
+            check(backend not in ("", "synthetic"), f"capture backend is real ({backend})")
+        else:
+            print(f"note: capture backend = {backend or 'none (no session yet)'}")
+
+        device = http_json(port, "/api/device")
+        api_token = device.get("token", "")
+        token = device["code"]["value"]
+        check(bool(token), "host handed out a verification code")
+
+        desktop = asyncio.run(desktop_session(port, token, args.timeout))
+        check(desktop["error"] is None, f"desktop session has no host error ({desktop['error']})")
+        check(desktop["welcome"], "desktop session received a welcome")
+        check(desktop["frames"] > 0,
+              f"desktop session received frames ({desktop['frames']} frames, {desktop['bytes']} bytes)")
+
+        # A second code: the first one was spent by the desktop session.
+        token = http_json(port, "/api/device")["code"]["value"]
+        terminal = asyncio.run(terminal_session(port, token, args.timeout))
+        if terminal["error"] and "terminal_unavailable" in terminal["error"]:
+            # A service-owned core in a session without a desktop cannot create
+            # a PTY by design; that is a documented answer, not a failure.
+            print(f"note: terminal unavailable by design ({terminal['error']})")
+        else:
+            check(terminal["opened"], "terminal session opened")
+            check("FUNC-TERM-42" in terminal["output"],
+                  f"terminal echoed the command output ({len(terminal['output'])} bytes)")
+
+        listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
+                            token=api_token)
+        names = [entry.get("name") for entry in listing.get("entries", [])]
+        check("settings" in names, f"file listing sees the workdir ({len(names)} entries)")
+
+        check(core.poll() is None, "core is still running after the suite")
+    finally:
+        core.terminate()
+        try:
+            core.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            core.kill()
+
+    log = os.path.join(workdir, "core.log")
+    if os.path.exists(log):
+        with open(log, "rb") as handle:
+            text = handle.read().decode("utf-8", "replace")
+        check("frame=" not in text or "signal=" not in text.split("frame=")[0][-200:],
+              "core log has no crash report")
+    if args.keep:
+        print(f"kept: {workdir}")
+    if FAILURES:
+        print(f"\n{len(FAILURES)} check(s) failed", file=sys.stderr)
+        return 1
+    print("\nall functional checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
