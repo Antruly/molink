@@ -90,6 +90,7 @@ function SecurityControls({
     name: string
     stunServer?: string
     ipAllowlist?: string
+    terminalEnabled?: boolean
   }) => Promise<boolean>
   onLongTerm: (value: string) => Promise<boolean>
   onCustomCode: (uses: number, value: string) => Promise<AuthCode | null>
@@ -108,6 +109,9 @@ function SecurityControls({
   )
   const [syncBetweenSessions, setSyncBetweenSessions] = useState(
     settings.allow_sync_between_sessions === true,
+  )
+  const [terminalEnabled, setTerminalEnabled] = useState(
+    settings.terminal_enabled === true,
   )
   const [encryptRemote, setEncryptRemote] = useState(
     settings.encrypt_remote !== false,
@@ -151,6 +155,7 @@ function SecurityControls({
     name?: string
     stunServer?: string
     ipAllowlist?: string
+    terminalEnabled?: boolean
   }) => {
     const nextRemote = values.allowRemote ?? allowRemote
     const ok = await onSave({
@@ -166,6 +171,7 @@ function SecurityControls({
       name: values.name ?? settings.device_name,
       stunServer: values.stunServer ?? stunServer,
       ipAllowlist: values.ipAllowlist ?? ipAllowlist,
+      terminalEnabled: values.terminalEnabled ?? terminalEnabled,
     })
     setNote(ok ? t('settings.saved') : t('error.settings_failed'))
     return ok
@@ -265,6 +271,24 @@ function SecurityControls({
               void persist({ allowAccessRequests: value })
             }}
             label={t('settings.allowAccessRequests')}
+          />
+        </div>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[12px] text-ink">
+              {t('settings.allowTerminal')}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted">
+              {t('settings.allowTerminalHint')}
+            </div>
+          </div>
+          <Switch
+            checked={terminalEnabled}
+            onChange={(value) => {
+              setTerminalEnabled(value)
+              void persist({ terminalEnabled: value })
+            }}
+            label={t('settings.allowTerminal')}
           />
         </div>
         <div className="flex items-start justify-between gap-3">
@@ -1137,7 +1161,7 @@ export function SettingsPanel() {
             {section === 'security' ? (
               security ? (
                 <SecurityControls
-                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
+                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.terminal_enabled}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
                   settings={security}
                   onSave={saveSecurity}
                   onLongTerm={setLongTermCode}
