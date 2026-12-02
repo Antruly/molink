@@ -2,7 +2,9 @@ package com.molink.app.net
 
 import android.os.Build
 import android.util.Log
+import android.view.Surface
 import com.molink.app.render.ScreenRenderer
+import com.molink.app.render.VideoDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +43,10 @@ data class HostSession(
     val synthetic: Boolean,
     val videoMode: String,
     val streamCodecs: List<String>,
+    /// The host drives the frame clock. Set from the hello we sent, and
+    /// confirmed by `welcome.video_push`; a client that gets pushes must not
+    /// also poll, or every frame is encoded and sent twice.
+    val pushSupported: Boolean,
 )
 
 sealed interface ConnectionState {
@@ -71,6 +77,10 @@ data class FrameStats(
     val width: Int = 0,
     val height: Int = 0,
     val codec: String = "",
+    val decodeError: String? = null,
+    /// Frames the video decoder actually painted; zero means the picture on
+    /// screen is still the tile bitmap.
+    val streamPainted: Long = 0,
 ) {
     val hasPicture: Boolean get() = painted > 0
 }
@@ -102,6 +112,10 @@ class MolinkConnection(
     /// socket's thread; the UI only reads it during draw.
     val renderer = ScreenRenderer()
 
+    /// The video path: stream access units go to MediaCodec, which paints into
+    /// the SurfaceView the session screen supplies.
+    val video = VideoDecoder()
+
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
@@ -119,6 +133,9 @@ class MolinkConnection(
     private var paintedSinceStats = 0L
     private var idlePaintSeconds = 0
     private var loggedFirstFrame = false
+    private var loggedFirstStream = false
+    private var lastKeyframeRequestMs = 0L
+    private var pushMode = false
 
     fun connect() {
         closed = false
@@ -151,6 +168,7 @@ class MolinkConnection(
         statsJob?.cancel()
         socket?.close(1000, "client closed")
         socket = null
+        video.release()
         _state.value = ConnectionState.Idle
     }
 
@@ -175,6 +193,27 @@ class MolinkConnection(
     fun sendRelease(button: Int) {
         val ok = socket?.send("""{"type":"input","k":"button","button":$button,"down":false}""")
         Log.i("MolinkInput", "release button=$button sent=$ok")
+    }
+
+    /// The session screen hands over its SurfaceView surface. A new surface
+    /// means a new decoder chain, so the host is asked for a keyframe.
+    fun attachVideoSurface(surface: Surface, width: Int, height: Int) {
+        video.attach(surface, width, height)
+        requestKeyframe()
+    }
+
+    fun detachVideoSurface() {
+        video.detach()
+    }
+
+    /// The stream is stateful; after a new decoder or a chain break the host
+    /// answers with a fresh keyframe. Throttled so a flapping surface cannot
+    /// make the host encode a full-screen frame per request.
+    fun requestKeyframe() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastKeyframeRequestMs < KEYFRAME_REQUEST_GAP_MS) return
+        lastKeyframeRequestMs = now
+        socket?.send("""{"type":"request-keyframe"}""")
     }
 
     private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
@@ -204,9 +243,15 @@ class MolinkConnection(
                     "welcome" -> {
                         welcomeJob?.cancel()
                         val session = parseWelcome(message, hostName)
+                        pushMode = session.pushSupported
                         _state.value = ConnectionState.Connected(session)
                         startPing(webSocket)
-                        startPull(webSocket)
+                        // A pushed viewer gets a frame per capture tick; polling
+                        // as well would make the host encode every frame twice.
+                        if (!pushMode) startPull(webSocket)
+                        // The decoder has no picture yet: a keyframe is the only
+                        // frame it can start from.
+                        webSocket.send("""{"type":"request-keyframe"}""")
                         startStats()
                     }
                     "pong" -> Unit
@@ -264,13 +309,33 @@ class MolinkConnection(
         socket = ws
     }
 
-    /// Paints one tile frame and tells the pull loop that the host answered.
+    /// Paints one tile frame, or hands one stream access unit to the decoder.
     private fun handleFrame(packet: MolkPacket) {
         framesSinceStats += 1
         val frame = try {
             parseFrame(packet.payload)
         } catch (e: Exception) {
             Log.w(TAG, "bad frame: ${e.message}")
+            return
+        }
+        if (Molk.isStreamCodec(frame.codec)) {
+            if (frame.tiles.isEmpty()) {
+                // The host has no picture for this viewer right now (the
+                // capture is between keyframes). Keep the last decoded frame.
+                video.noteEmpty()
+            } else {
+                video.submit(frame.codec, frame.tiles[0].data, frame.keyframe)
+                if (!loggedFirstStream) {
+                    loggedFirstStream = true
+                    Log.i(
+                        TAG,
+                        "stream seq=${frame.frameSeq} ${frame.width}x${frame.height} " +
+                            "codec=${Molk.codecName(frame.codec)} keyframe=${frame.keyframe} " +
+                            "bytes=${frame.tiles[0].data.size}",
+                    )
+                }
+            }
+            frameSignal.trySend(Unit)
             return
         }
         val applied = renderer.apply(frame)
@@ -321,18 +386,22 @@ class MolinkConnection(
                 val frames = framesSinceStats
                 bytesSinceStats = 0
                 framesSinceStats = 0
-                val painted = renderer.paintedFrames
+                val painted = renderer.paintedFrames + video.decodedFrames.get()
                 idlePaintSeconds = if (painted == paintedSinceStats) idlePaintSeconds + 1 else 0
                 paintedSinceStats = painted
+                val videoWidth = video.width
+                val videoHeight = video.height
                 _stats.value = FrameStats(
                     fps = frames,
                     kbps = (bytes / 1024).toInt(),
                     painted = painted,
-                    empty = renderer.emptyFrames,
+                    empty = renderer.emptyFrames + video.emptyFrames.get(),
                     idlePaintSeconds = idlePaintSeconds,
-                    width = renderer.width,
-                    height = renderer.height,
-                    codec = renderer.lastCodec,
+                    width = if (videoWidth > 0) videoWidth else renderer.width,
+                    height = if (videoHeight > 0) videoHeight else renderer.height,
+                    codec = video.lastCodec.ifEmpty { renderer.lastCodec },
+                    decodeError = video.lastError,
+                    streamPainted = video.decodedFrames.get(),
                 )
                 // The host's bitrate/QoS uses this to tell "the client is the
                 // limit" from "the link is". A viewer that never reports looks
@@ -364,10 +433,10 @@ class MolinkConnection(
             .put("intent", "desktop")
             .put("seq_clock", true)
             .put("tile_deflate", true)
-            .put("video_push", false)
-            .put("h264_stream", false)
-            .put("vp9_stream", false)
-            .put("vp8_stream", false)
+            .put("video_push", true)
+            .put("h264_stream", true)
+            .put("vp9_stream", true)
+            .put("vp8_stream", true)
             .put("av1_native", false)
             .put("clipboard_stream", true)
             .put("clipboard_pull", true)
@@ -420,6 +489,7 @@ class MolinkConnection(
             synthetic = tiles.optBoolean("synthetic"),
             videoMode = message.optString("video_mode", "tiles"),
             streamCodecs = codecs,
+            pushSupported = message.optBoolean("video_push", false),
         )
     }
 
@@ -476,5 +546,8 @@ class MolinkConnection(
         /// Poll cadence once the picture has stopped changing (a host sending
         /// only empty frames): a repair check rather than a frame clock.
         const val IDLE_POLL_MS = 500L
+        /// Asking for a keyframe re-encodes a whole screen frame; a surface
+        /// that flaps must not turn that into a per-frame cost.
+        const val KEYFRAME_REQUEST_GAP_MS = 700L
     }
 }

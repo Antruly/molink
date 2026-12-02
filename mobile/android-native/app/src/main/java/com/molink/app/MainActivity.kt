@@ -1,7 +1,10 @@
 package com.molink.app
 
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.os.Bundle
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,10 +26,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
@@ -53,6 +58,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.viewinterop.AndroidView
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
@@ -264,6 +271,12 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     }
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
+    // The picture size: the decoder's output once a stream decodes, otherwise
+    // the welcome's screen size, so the SurfaceView exists before the first
+    // frame and a tap maps to the right rectangle from the start.
+    val sessionScreen = (connectionState as? ConnectionState.Connected)?.session
+    val pictureWidth = stats.width.takeIf { it > 0 } ?: sessionScreen?.screenWidth ?: 0
+    val pictureHeight = stats.height.takeIf { it > 0 } ?: sessionScreen?.screenHeight ?: 0
     DisposableEffect(connection) {
         connection.connect()
         onDispose { connection.close() }
@@ -285,7 +298,8 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         ConnectionState.Idle -> "未连接"
     }
     val liveStatus = if (stats.hasPicture) {
-        "${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.kbps} KB/s"
+        val codec = if (stats.codec.isNotEmpty()) " · ${stats.codec}" else ""
+        "${stats.width}×${stats.height}$codec · ${stats.fps} fps · ${stats.kbps} KB/s"
     } else {
         status
     }
@@ -298,14 +312,42 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var gestureHint by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // The remote picture. A tile frame only bumps `renderer.version`, so
-        // reading it here repaints the canvas without recomposing the screen.
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            connection.renderer.version
-            val rectF = pictureRect(size.width, size.height, connection.renderer.width, connection.renderer.height)
-                ?: return@Canvas
-            drawIntoCanvas { canvas ->
-                connection.renderer.draw(canvas.nativeCanvas, rectF)
+        // The video path: MediaCodec paints into this surface, which the
+        // window compositor scales into the aspect-fit rectangle. It sits
+        // under the Compose canvas, so it is invisible on the tile path.
+        if (pictureWidth > 0 && pictureHeight > 0) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val rect = pictureRect(
+                    maxWidth.value,
+                    maxHeight.value,
+                    pictureWidth,
+                    pictureHeight,
+                )
+                if (rect != null && rect.width() > 0f && rect.height() > 0f) {
+                    RemoteVideoSurface(
+                        connection = connection,
+                        width = pictureWidth,
+                        height = pictureHeight,
+                        modifier = Modifier
+                            .offset(x = rect.left.dp, y = rect.top.dp)
+                            .size(width = rect.width().dp, height = rect.height().dp),
+                    )
+                }
+            }
+        }
+        // The tile path: a persistent bitmap blitted into the same rectangle,
+        // so the two paths letterbox identically. Hidden as soon as the host
+        // moves the session to a stream, or the stale tile picture would draw
+        // over the video.
+        val streamActive = stats.streamPainted > 0
+        if (!streamActive) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                connection.renderer.version
+                val rectF = pictureRect(size.width, size.height, pictureWidth, pictureHeight)
+                    ?: return@Canvas
+                drawIntoCanvas { canvas ->
+                    connection.renderer.draw(canvas.nativeCanvas, rectF)
+                }
             }
         }
         // Direct pointer: a touch is a mouse press at the point under the
@@ -314,14 +356,14 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(connection) {
+                .pointerInput(connection, pictureWidth, pictureHeight) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val rect = pictureRect(
                             size.width.toFloat(),
                             size.height.toFloat(),
-                            connection.renderer.width,
-                            connection.renderer.height,
+                            pictureWidth,
+                            pictureHeight,
                         ) ?: return@awaitEachGesture
                         if (!rect.contains(down.position.x, down.position.y)) return@awaitEachGesture
                         down.consume()
@@ -377,13 +419,10 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     TextButton(onClick = { connection.connect() }) { Text("重新连接") }
                 } else if (connectionState is ConnectionState.Connected) {
                     Text(
-                        if (stats.empty > 60) {
-                            // The host is encoding a video stream for another
-                            // viewer and sends this one only empty tile frames:
-                            // say so instead of leaving a black screen.
-                            "主机正在以视频流发送画面，当前版本还不能解码。接入硬件解码后会恢复。"
-                        } else {
-                            "等待主机画面…"
+                        when {
+                            stats.decodeError != null -> "硬件解码启动失败：${stats.decodeError}"
+                            stats.empty > 60 -> "主机暂时没有可显示的帧，正在请求关键帧…"
+                            else -> "等待主机画面…"
                         },
                         color = Color(0xFF6B7A90),
                         fontSize = 12.sp,
@@ -396,9 +435,9 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         // A picture that stopped updating is not a dead session: the host is
         // encoding a video stream this build cannot decode. Keep the last
         // frame visible and say why it froze.
-        if (stats.hasPicture && stats.idlePaintSeconds >= 3) {
+        if (stats.hasPicture && stats.codec.isEmpty() && stats.idlePaintSeconds >= 3) {
             Text(
-                "画面已暂停：主机正在以视频流发送，本版本还不能解码。",
+                "画面已暂停：主机暂时没有新的帧。",
                 color = Color(0xFFEEF3FA),
                 fontSize = 11.sp,
                 modifier = Modifier
@@ -485,4 +524,72 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             )
         }
     }
+}
+
+/// The surface MediaCodec renders into. A `TextureView` rather than a
+/// `SurfaceView`: the texture is composited inside the window, so it keeps the
+/// window's z-order with the toolbar and the pointer layer, appears in
+/// screenshots, and needs no punch-through/transparent-region dance inside a
+/// Compose hierarchy. The cost is one GPU blit per frame, which a phone GPU
+/// does without noticing next to decoding.
+@Composable
+private fun RemoteVideoSurface(
+    connection: MolinkConnection,
+    width: Int,
+    height: Int,
+    modifier: Modifier,
+) {
+    val currentWidth by rememberUpdatedState(width)
+    val currentHeight by rememberUpdatedState(height)
+    // [w, h] of the texture the decoder currently renders into; zero while
+    // nothing is attached, so a recreated texture always re-attaches.
+    val attached = remember { intArrayOf(0, 0) }
+    val surfaceHolder = remember { arrayOfNulls<Surface>(1) }
+
+    fun attachIfReady(surfaceTexture: SurfaceTexture) {
+        val w = currentWidth
+        val h = currentHeight
+        if (w <= 0 || h <= 0) return
+        if (attached[0] == w && attached[1] == h) return
+        surfaceTexture.setDefaultBufferSize(w, h)
+        val surface = surfaceHolder[0] ?: Surface(surfaceTexture).also { surfaceHolder[0] = it }
+        connection.attachVideoSurface(surface, w, h)
+        attached[0] = w
+        attached[1] = h
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            TextureView(context).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) {
+                        attached[0] = 0
+                        attached[1] = 0
+                        attachIfReady(texture)
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) {
+                        attachIfReady(texture)
+                    }
+
+                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                        attached[0] = 0
+                        attached[1] = 0
+                        connection.detachVideoSurface()
+                        surfaceHolder[0]?.release()
+                        surfaceHolder[0] = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                }
+            }
+        },
+        update = { view ->
+            // The host resolution can change (rotation, display switch); a
+            // different frame size needs the texture (and decoder) rebuilt.
+            view.surfaceTexture?.let { attachIfReady(it) }
+        },
+    )
 }

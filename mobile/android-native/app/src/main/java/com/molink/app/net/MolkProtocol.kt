@@ -27,6 +27,10 @@ object Molk {
     const val CODEC_DEFLATE_RGB565 = 9
     const val CODEC_GRAY8 = 10
     const val CODEC_DEFLATE_GRAY8 = 11
+    /// Whole-screen low-delay streams: one access unit per frame packet.
+    const val CODEC_H264_STREAM = 14
+    const val CODEC_VP8_STREAM = 15
+    const val CODEC_VP9_STREAM = 16
 
     const val FRAME_FLAG_KEYFRAME = 1
     const val FRAME_FLAG_PARTIAL = 1 shl 1
@@ -55,6 +59,11 @@ object Molk {
         else -> false
     }
 
+    /// True for the per-viewer video streams: the tile table carries one
+    /// access unit encoded by the host's VP9/H.264 encoder, not pixels.
+    fun isStreamCodec(codec: Int): Boolean =
+        codec == CODEC_H264_STREAM || codec == CODEC_VP8_STREAM || codec == CODEC_VP9_STREAM
+
     fun codecName(codec: Int): String = when (codec) {
         CODEC_BGRA -> "bgra"
         CODEC_DEFLATE_BGRA -> "deflate-bgra"
@@ -63,6 +72,9 @@ object Molk {
         CODEC_GRAY8 -> "gray8"
         CODEC_H264 -> "h264"
         CODEC_AV1 -> "av1"
+        CODEC_H264_STREAM -> "h264-stream"
+        CODEC_VP8_STREAM -> "vp8-stream"
+        CODEC_VP9_STREAM -> "vp9-stream"
         else -> "codec-$codec"
     }
 

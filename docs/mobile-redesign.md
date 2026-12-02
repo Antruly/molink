@@ -106,14 +106,23 @@
   按 `welcome` 显示分辨率、tile 编码、主机版本与错误文案；心跳保活。
 - 已完成（tile 路径）：按 MOLK 帧头解包 `frame`，BGRA/RGB24/RGB565/gray8 与
   `deflate_*` 变体展开到 ARGB 位图，关键帧建图、增量帧叠加；Compose Canvas
-  等比例居中绘制（edge-to-edge，上下留黑边对称）；拉取式 `request-frame`
-  （~30 Hz，画面静止 3 秒后退到 500 ms 修复轮询）；上报 `viewer` 统计；
+  等比例居中绘制（edge-to-edge，上下留黑边对称）；上报 `viewer` 统计；
   单指直点即主机鼠标（按下同批 `move`+`button`，拖出画面按边缘夹取，抬起释放）。
-- 未完成：MediaCodec 硬解（`h264_stream`/`vp9_stream` 仍未在 `hello` 声明）、
-  键盘文本注入、双指滚动/长按右键/捏合缩放、剪贴板、文件传输、断线重连。
+- 已完成（视频路径，步骤 3）：`hello` 声明 `video_push`/`h264_stream`/`vp9_stream`/
+  `vp8_stream`，`welcome.video_push` 为真时改用主机推帧（不再 `request-frame` 轮询）；
+  单瓦片流帧（codec 14/15/16）把 tile 0 的字节整帧交给 `MediaCodec`，VP9/H.264
+  硬解到 `TextureView`；关键帧重建解码链（`flush()`，首帧不 flush）、无关键帧前的
+  增量帧丢弃、画面尺寸变化/表面重建后发 `request-keyframe`。tile 路径保留给静态画面
+  与只发瓦片的主机，视频首帧解码后 Canvas 让位给纹理，二者共用同一个等比矩形，
+  指针坐标换算一致。会话工具条显示 `分辨率 · 编码 · fps · KB/s`。
+- 未完成：键盘文本注入、双指滚动/长按右键/捏合缩放、剪贴板、文件传输、断线重连、
+  切后台/旋转时保留解码器（当前会重建解码器并请求关键帧，不算重连但不保画面）。
 - 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
-  视频流，只支持 tile 的客户端会收到空帧；会话页保留最后一帧并提示
-  「画面已暂停」，等 MediaCodec 接入（或每 viewer 多编码器）后消失。
+  视频流，只支持 tile 的客户端会收到空帧；本版本已解视频流，这条限制只剩
+  给「只声明 tile」的旧客户端。
+- 验证方法：把主机 keyframe 落盘后 `ffmpeg` 解码可判断「主机画面本来就是黑的」
+  还是「客户端没显示」；也可用预编码 VP9 片段搭假主机（MOLK 帧 + welcome），
+  在不动真实桌面内容的情况下验证 网络→解析→MediaCodec→TextureView 整条链路。
 
 ## 风险
 
