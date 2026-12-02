@@ -2,20 +2,25 @@ package com.molink.app.net
 
 import android.os.Build
 import android.util.Log
+import com.molink.app.render.ScreenRenderer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -54,6 +59,19 @@ private fun defaultClientName(): String {
 /// The host's `/api/device` payload, read only for loopback sessions.
 private data class DeviceInfo(val token: String, val deviceName: String, val version: String)
 
+/// What the session status line shows about the live picture.
+data class FrameStats(
+    val fps: Int = 0,
+    val kbps: Int = 0,
+    val painted: Long = 0,
+    val empty: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val codec: String = "",
+) {
+    val hasPicture: Boolean get() = painted > 0
+}
+
 /// One WebSocket session with a moLink host.
 ///
 /// The handshake mirrors `frontend/src/lib/client.ts`: a plain
@@ -77,10 +95,25 @@ class MolinkConnection(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
+    /// The picture. Every received tile frame is painted into it on the
+    /// socket's thread; the UI only reads it during draw.
+    val renderer = ScreenRenderer()
+
+    private val _stats = MutableStateFlow(FrameStats())
+    val stats: StateFlow<FrameStats> = _stats.asStateFlow()
+
     private var socket: WebSocket? = null
     private var pingJob: Job? = null
     private var welcomeJob: Job? = null
+    private var pullJob: Job? = null
+    private var statsJob: Job? = null
     private var closed = false
+    // One token per answered frame pull; CONFLATED so a burst can never pile
+    // up and make the loop send requests faster than the host answers.
+    private val frameSignal = Channel<Unit>(Channel.CONFLATED)
+    private var bytesSinceStats = 0L
+    private var framesSinceStats = 0
+    private var loggedFirstFrame = false
 
     fun connect() {
         closed = false
@@ -109,9 +142,34 @@ class MolinkConnection(
         closed = true
         pingJob?.cancel()
         welcomeJob?.cancel()
+        pullJob?.cancel()
+        statsJob?.cancel()
         socket?.close(1000, "client closed")
         socket = null
         _state.value = ConnectionState.Idle
+    }
+
+    /// Pointer motion in picture coordinates, already normalized to [0, 1].
+    fun sendMove(nx: Double, ny: Double) {
+        val x = String.format(java.util.Locale.US, "%.5f", nx.coerceIn(0.0, 1.0))
+        val y = String.format(java.util.Locale.US, "%.5f", ny.coerceIn(0.0, 1.0))
+        socket?.send("""{"type":"input","k":"move","x":$x,"y":$y}""")
+    }
+
+    /// A button press needs its position in the same message: the host keeps
+    /// the last move, and a press for a stale position would land elsewhere.
+    fun sendPress(nx: Double, ny: Double, button: Int) {
+        val x = String.format(java.util.Locale.US, "%.5f", nx.coerceIn(0.0, 1.0))
+        val y = String.format(java.util.Locale.US, "%.5f", ny.coerceIn(0.0, 1.0))
+        val events = JSONArray()
+            .put(JSONObject().put("k", "move").put("x", x.toDouble()).put("y", y.toDouble()))
+            .put(JSONObject().put("k", "button").put("button", button).put("down", true))
+        socket?.send(JSONObject().put("type", "input").put("events", events).toString())
+    }
+
+    fun sendRelease(button: Int) {
+        val ok = socket?.send("""{"type":"input","k":"button","button":$button,"down":false}""")
+        Log.i("MolinkInput", "release button=$button sent=$ok")
     }
 
     private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
@@ -143,6 +201,8 @@ class MolinkConnection(
                         val session = parseWelcome(message, hostName)
                         _state.value = ConnectionState.Connected(session)
                         startPing(webSocket)
+                        startPull(webSocket)
+                        startStats()
                     }
                     "pong" -> Unit
                     "error" -> {
@@ -154,6 +214,23 @@ class MolinkConnection(
                             pingJob?.cancel()
                         }
                     }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                val data = bytes.toByteArray()
+                val packet = try {
+                    decodePacket(data)
+                } catch (e: Exception) {
+                    Log.w(TAG, "bad packet: ${e.message}")
+                    return
+                }
+                bytesSinceStats += data.size
+                when (packet.type) {
+                    Molk.TYPE_FRAME -> handleFrame(packet)
+                    // Audio, file data and clipboard-file chunks arrive as
+                    // binary packets; they land with their own stages.
+                    else -> Unit
                 }
             }
 
@@ -182,6 +259,70 @@ class MolinkConnection(
         socket = ws
     }
 
+    /// Paints one tile frame and tells the pull loop that the host answered.
+    private fun handleFrame(packet: MolkPacket) {
+        framesSinceStats += 1
+        val frame = try {
+            parseFrame(packet.payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "bad frame: ${e.message}")
+            return
+        }
+        val applied = renderer.apply(frame)
+        if (!loggedFirstFrame && frame.tiles.isNotEmpty()) {
+            loggedFirstFrame = true
+            Log.i(
+                TAG,
+                "frame seq=${frame.frameSeq} ${frame.width}x${frame.height} " +
+                    "tiles=${frame.tiles.size} codec=${Molk.codecName(frame.codec)} " +
+                    "keyframe=${frame.keyframe} applied=$applied",
+            )
+        }
+        frameSignal.trySend(Unit)
+    }
+
+    /// The pull model: one `request-frame` per answered frame. The host owns
+    /// the capture clock; sending the next request 18 ms after an answer keeps
+    /// the picture at screen rate without flooding a static desktop.
+    private fun startPull(ws: WebSocket) {
+        pullJob?.cancel()
+        pullJob = scope.launch {
+            while (!closed) {
+                if (!ws.send("""{"type":"request-frame"}""")) break
+                withTimeoutOrNull(PULL_TIMEOUT_MS) { frameSignal.receive() }
+                delay(FRAME_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun startStats() {
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            while (!closed) {
+                delay(1000)
+                val bytes = bytesSinceStats
+                val frames = framesSinceStats
+                bytesSinceStats = 0
+                framesSinceStats = 0
+                _stats.value = FrameStats(
+                    fps = frames,
+                    kbps = (bytes / 1024).toInt(),
+                    painted = renderer.paintedFrames,
+                    empty = renderer.emptyFrames,
+                    width = renderer.width,
+                    height = renderer.height,
+                    codec = renderer.lastCodec,
+                )
+                // The host's bitrate/QoS uses this to tell "the client is the
+                // limit" from "the link is". A viewer that never reports looks
+                // stuck at 0 fps and gets squeezed for no reason.
+                socket?.send(
+                    """{"type":"viewer","fps":$frames,"dropped":0,"rx":$bytes,"rtt":0}""",
+                )
+            }
+        }
+    }
+
     /// Periodic `ping` keeps NAT mappings alive and notices a dead host; the
     /// host answers `pong` from the same socket.
     private fun startPing(ws: WebSocket) {
@@ -201,7 +342,7 @@ class MolinkConnection(
             .put("token", code.trim())
             .put("intent", "desktop")
             .put("seq_clock", true)
-            .put("tile_deflate", false)
+            .put("tile_deflate", true)
             .put("video_push", false)
             .put("h264_stream", false)
             .put("vp9_stream", false)
@@ -305,5 +446,11 @@ class MolinkConnection(
         const val DEFAULT_PORT = 40701
         const val PING_INTERVAL_MS = 5_000L
         const val WELCOME_TIMEOUT_MS = 8_000L
+        /// Longest wait for the host to answer one frame pull. On timeout the
+        /// loop asks again instead of stalling the picture.
+        const val PULL_TIMEOUT_MS = 900L
+        /// Gap between an answered pull and the next request, so an idle
+        /// desktop is polled at ~30 Hz rather than as fast as the socket allows.
+        const val FRAME_INTERVAL_MS = 18L
     }
 }

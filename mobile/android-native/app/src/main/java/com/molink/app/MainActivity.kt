@@ -1,13 +1,16 @@
 package com.molink.app
 
+import android.graphics.RectF
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -48,10 +54,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.molink.app.net.ConnectionState
+import com.molink.app.net.FrameStats
+import com.molink.app.net.Molk
 import com.molink.app.net.MolinkConnection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +72,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.min
 
 /// Mirrors the desktop web palette (`frontend/src/index.css`): blue-slate
 /// canvas, raised panels with a 1px line, teal accent with dark text on it.
@@ -86,6 +100,10 @@ private val MolinkShapes = androidx.compose.material3.Shapes(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge: the picture is centred on the display (symmetric bars
+        // on any notch/gesture-bar layout) and a touch maps 1:1 to the screen.
+        // The toolbar and the handle pad themselves into the insets.
+        enableEdgeToEdge()
         // The session page owns the whole screen; the keyboard must resize it
         // rather than cover it (the toolbar stays reachable).
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -128,6 +146,8 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -213,20 +233,49 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
     }
 }
 
+/// The picture occupies the largest centred rectangle with the host's aspect
+/// ratio; the bars around it are letterboxing, not part of the remote screen.
+/// The same rectangle maps touches, so a tap lands where it looks.
+private fun pictureRect(viewW: Float, viewH: Float, imageW: Int, imageH: Int): RectF? {
+    if (imageW <= 0 || imageH <= 0 || viewW <= 0f || viewH <= 0f) return null
+    val scale = min(viewW / imageW, viewH / imageH)
+    val w = imageW * scale
+    val h = imageH * scale
+    val left = (viewW - w) / 2f
+    val top = (viewH - h) / 2f
+    return RectF(left, top, left + w, top + h)
+}
+
+/// Picture coordinates in [0, 1] for one touch position. While a button is
+/// held the point is clamped to the edge (a drag leaving the picture must keep
+/// feeding the host); free moves outside it are dropped by the caller.
+private fun normalized(position: Offset, rect: RectF): Pair<Double, Double> {
+    val nx = ((position.x - rect.left) / rect.width()).coerceIn(0f, 1f)
+    val ny = ((position.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+    return nx.toDouble() to ny.toDouble()
+}
+
 @Composable
 private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var toolbarVisible by remember { mutableStateOf(true) }
-    // Gesture feedback. The real input path replaces these lines once the
-    // protocol client lands; the gesture recognition itself is final.
-    var lastGesture by remember { mutableStateOf("") }
     // The connection lives with the screen: leaving it closes the socket.
     val connection = remember(host.address, host.code) {
         MolinkConnection(address = host.address, code = host.code)
     }
     val connectionState by connection.state.collectAsState()
+    val stats by connection.stats.collectAsState()
     DisposableEffect(connection) {
         connection.connect()
         onDispose { connection.close() }
+    }
+    // Showing the toolbar for a moment and leaving it up would cover the
+    // remote title bars; it retracts after a short pause and the handle below
+    // brings it back with one tap.
+    LaunchedEffect(toolbarVisible) {
+        if (toolbarVisible) {
+            delay(4000)
+            toolbarVisible = false
+        }
     }
     val status = when (val s = connectionState) {
         is ConnectionState.Connecting -> s.message
@@ -235,84 +284,112 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             "已连接 · ${s.session.screenWidth}×${s.session.screenHeight}"
         ConnectionState.Idle -> "未连接"
     }
+    val liveStatus = if (stats.hasPicture) {
+        "${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.kbps} KB/s"
+    } else {
+        status
+    }
     // The IME is opened only by the toolbar button (or, later, by a host event
     // saying an editable field took focus). A tap on the picture is a mouse
     // event and must never raise the keyboard.
     val keyboard = LocalSoftwareKeyboardController.current
     val keyboardFocus = remember { FocusRequester() }
     var textBuffer by remember { mutableStateOf("") }
+    var gestureHint by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // The picture. Until the decoder is wired this is the placeholder the
-        // gestures are tested against.
+        // The remote picture. A tile frame only bumps `renderer.version`, so
+        // reading it here repaints the canvas without recomposing the screen.
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            connection.renderer.version
+            val rectF = pictureRect(size.width, size.height, connection.renderer.width, connection.renderer.height)
+                ?: return@Canvas
+            drawIntoCanvas { canvas ->
+                connection.renderer.draw(canvas.nativeCanvas, rectF)
+            }
+        }
+        // Direct pointer: a touch is a mouse press at the point under the
+        // finger, moves follow, and lifting releases. No tap detector sits on
+        // top of it -- a tap must be a click on the host, not a UI toggle.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            toolbarVisible = !toolbarVisible
-                            lastGesture = "单击（直接指针）"
-                        },
-                        onLongPress = { lastGesture = "长按 = 右键" },
-                    )
-                }
-                .pointerInput(Unit) {
-                    // Two-finger drag scrolls. One finger moves the pointer.
+                .pointerInput(connection) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        lastGesture = "单指按下 (${down.position.x.toInt()}, ${down.position.y.toInt()})"
-                        // Consume the gesture so the tap detector does not also
-                        // fire while a drag is in progress.
+                        val rect = pictureRect(
+                            size.width.toFloat(),
+                            size.height.toFloat(),
+                            connection.renderer.width,
+                            connection.renderer.height,
+                        ) ?: return@awaitEachGesture
+                        if (!rect.contains(down.position.x, down.position.y)) return@awaitEachGesture
+                        down.consume()
+                        val start = normalized(down.position, rect)
+                        android.util.Log.i(
+                            "MolinkInput",
+                            "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
+                                "-> ${start.first},${start.second}",
+                        )
+                        connection.sendPress(start.first, start.second, Molk.BUTTON_LEFT)
+                        var last = down.position
                         while (true) {
                             val event = awaitPointerEvent()
-                            val pressed = event.changes.count { it.pressed }
-                            if (pressed >= 2) {
-                                val delta = event.changes.first().position - event.changes.first().previousPosition
-                                lastGesture = "两指滚动 Δ(${delta.x.toInt()}, ${delta.y.toInt()})"
+                            if (event.changes.count { it.pressed } > 1) {
+                                // A second finger starts a scroll gesture; the
+                                // press is released so the host never keeps a
+                                // button down while the picture scrolls.
+                                gestureHint = "双指手势将在下一步接入"
+                                break
                             }
-                            if (event.changes.none { it.pressed }) break
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if ((change.position - last).getDistance() > 1f) {
+                                // Clamped to the picture edge: a drag that
+                                // leaves the view must keep feeding the host.
+                                val point = normalized(change.position, rect)
+                                connection.sendMove(point.first, point.second)
+                                last = change.position
+                                change.consume()
+                            }
                         }
+                        connection.sendRelease(Molk.BUTTON_LEFT)
                     }
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            val connected = connectionState as? ConnectionState.Connected
+        )
+
+        // Placeholder until the first frame paints: connection progress and
+        // errors stay readable, and the reconnect action is here.
+        if (!stats.hasPicture) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 24.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
             ) {
-                if (connected != null) {
-                    Text("已连接", color = Color(0xFF5EEAD4), fontSize = 16.sp)
-                    Spacer(Modifier.height(6.dp))
+                Text(
+                    status,
+                    color = if (connectionState is ConnectionState.Failed) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                )
+                if (connectionState is ConnectionState.Failed) {
+                    TextButton(onClick = { connection.connect() }) { Text("重新连接") }
+                } else if (connectionState is ConnectionState.Connected) {
                     Text(
-                        "${connected.session.screenWidth}×${connected.session.screenHeight}" +
-                            " · ${connected.session.tileCodec}" +
-                            " · ${connected.session.videoMode}",
-                        color = Color(0xFFA8B5C7),
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        "${connected.session.service} ${connected.session.version}" +
-                            " · ${connected.session.captureBackend}",
+                        if (stats.empty > 60) {
+                            // The host is encoding a video stream for another
+                            // viewer and sends this one only empty tile frames:
+                            // say so instead of leaving a black screen.
+                            "主机正在以视频流发送画面，当前版本还不能解码。接入硬件解码后会恢复。"
+                        } else {
+                            "等待主机画面…"
+                        },
                         color = Color(0xFF6B7A90),
                         fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("画面渲染将在下一步接入", color = Color(0xFF6B7A90), fontSize = 12.sp)
-                } else {
-                    Text(
-                        status,
-                        color = Color(0xFFA8B5C7),
-                        fontSize = 14.sp,
                         textAlign = TextAlign.Center,
                     )
-                    if (connectionState is ConnectionState.Failed) {
-                        TextButton(onClick = { connection.connect() }) { Text("重新连接") }
-                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(lastGesture, color = Color(0xFF6B7A90), fontSize = 12.sp)
             }
         }
 
@@ -332,13 +409,14 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .background(Color(0xF21E2938))
+                    .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(host.label, color = Color.White, fontSize = 14.sp)
                     Text(
-                        status,
+                        liveStatus,
                         color = if (connectionState is ConnectionState.Failed) {
                             Color(0xFFFF8F87)
                         } else {
@@ -350,7 +428,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 IconButton(onClick = {
                     keyboardFocus.requestFocus()
                     keyboard?.show()
-                    lastGesture = "键盘已呼出（输入随协议接入）"
+                    gestureHint = "键盘已呼出（输入随协议接入）"
                 }) {
                     Icon(Icons.Filled.Keyboard, contentDescription = "键盘", tint = Color.White)
                 }
@@ -358,6 +436,36 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                 }
             }
+        } else {
+            // Always-visible handle: one tap brings the toolbar back without
+            // stealing a tap that belongs to the remote picture. The pill is
+            // small on purpose; the touch target around it is not.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 6.dp)
+                    .size(width = 120.dp, height = 26.dp)
+                    .clickable { toolbarVisible = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(4.dp)
+                        .background(Color(0x80EEF3FA), RoundedCornerShape(2.dp)),
+                )
+            }
+        }
+        if (gestureHint.isNotEmpty()) {
+            Text(
+                gestureHint,
+                color = Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp),
+            )
         }
     }
 }
