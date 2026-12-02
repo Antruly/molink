@@ -9,6 +9,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1002,6 +1003,10 @@ class capture_base : public capture_source {
   std::atomic<bool> secondary_keyframe_pending_{false};
   bool secondary_available_ = false;
   video_codec secondary_codec_ = video_codec::vp9_stream;
+  /// Rungs of the last ladder, in preference order, so the secondary encoder
+  /// can skip a codec this build cannot encode and take the next one.
+  std::vector<video_codec> ladder_;
+  std::set<video_codec> secondary_failed_;
   /// Make-before-break: while the new codec's encoder is being built, the
   /// old one keeps producing frames. The swap happens on the next frame.
   std::shared_ptr<av1_stream_encoder> stream_encoder_next_;
