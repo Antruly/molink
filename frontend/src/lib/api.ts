@@ -556,6 +556,15 @@ export interface SecuritySettings {
   /// Allow this host to open port-mapping tunnels for a viewer. Off by
   /// default; the core reads it on every forward-open.
   port_forward_enabled?: boolean
+<<<<<<< HEAD
+=======
+  /// Allow viewers to open a remote terminal on this host. Off by default:
+  /// the terminal is a shell as the host user, so it is opt-in.
+  terminal_enabled?: boolean
+  /// Include the host pointer in the stream. Off by default: the viewer keeps
+  /// its own cursor, which does not wait for a frame.
+  show_remote_cursor?: boolean
+>>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
   /// Storage root for files received from remote devices. The GET response
   /// carries the effective path (the stored choice, or the platform default).
   /// A new root applies to the next transfer; running transfers keep their
@@ -609,9 +618,75 @@ export function fetchSettings(token: string): Promise<SecuritySettings> {
 
 export function postSettings(
   token: string,
+<<<<<<< HEAD
   values: SettingsSaveValues,
 ): Promise<SecuritySettings> {
   const query = settingsSaveQuery(values)
+=======
+  values: {
+    allowRemote?: boolean
+    allowWeb?: boolean
+    discovery?: boolean
+    allowAccessRequests?: boolean
+    syncBetweenSessions?: boolean
+    encryptRemote?: boolean
+    encryptLan?: boolean
+    name?: string
+    stunServer?: string
+    ipAllowlist?: string
+    audioQuality?: 'high' | 'balanced' | 'low'
+    /// Only sent when the caller changes it, so the other settings keep their
+    /// current values.
+    portForwardEnabled?: boolean
+    terminalEnabled?: boolean
+    showRemoteCursor?: boolean
+  },
+): Promise<SecuritySettings> {
+  // Only send what the caller changes: the core treats an absent flag as
+  // "keep the current value", while sending `0` would switch it off.
+  const query = new URLSearchParams()
+  if (values.allowRemote !== undefined) {
+    query.set('allow_remote', values.allowRemote ? '1' : '0')
+  }
+  if (values.allowWeb !== undefined) {
+    query.set('allow_web', values.allowWeb ? '1' : '0')
+  }
+  if (values.discovery !== undefined) {
+    query.set('discovery', values.discovery ? '1' : '0')
+  }
+  if (values.allowAccessRequests !== undefined) {
+    query.set('access_requests', values.allowAccessRequests ? '1' : '0')
+  }
+  if (values.name !== undefined) query.set('name', values.name)
+  if (values.syncBetweenSessions !== undefined) {
+    query.set('sync_between_sessions', values.syncBetweenSessions ? '1' : '0')
+  }
+  if (values.encryptRemote !== undefined) {
+    query.set('encrypt_remote', values.encryptRemote ? '1' : '0')
+  }
+  if (values.encryptLan !== undefined) {
+    query.set('encrypt_lan', values.encryptLan ? '1' : '0')
+  }
+  if (values.stunServer !== undefined) query.set('stun', values.stunServer)
+  if (values.ipAllowlist !== undefined) {
+    query.set('ip_allowlist', values.ipAllowlist)
+  }
+  if (values.audioQuality !== undefined) {
+    query.set('audio_quality', values.audioQuality)
+  }
+  if (values.portForwardEnabled !== undefined) {
+    query.set(
+      'port_forward_enabled',
+      values.portForwardEnabled ? '1' : '0',
+    )
+  }
+  if (values.terminalEnabled !== undefined) {
+    query.set('terminal_enabled', values.terminalEnabled ? '1' : '0')
+  }
+  if (values.showRemoteCursor !== undefined) {
+    query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
+  }
+>>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
     { method: 'POST' },

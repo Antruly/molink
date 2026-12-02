@@ -103,6 +103,8 @@ export interface Welcome {
     backend?: string
     /** The host pointer is part of the picture (Wayland portal); hide ours. */
     embedded_cursor?: boolean
+    /** The host reports its pointer at all. Off by default: use our own. */
+    remote_cursor?: boolean
     /** The capture backend implements set_display_mode. */
     can_set_display_mode?: boolean
   }

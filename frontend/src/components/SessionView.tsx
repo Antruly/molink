@@ -2965,12 +2965,18 @@ export function SessionView({
                       height: tab.frame.screenH,
                     }
                   : {}),
-                ...(tab.phase === 'live' && !virtualMouse &&
-                welcome?.tiles.embedded_cursor
-                  ? { cursor: 'none' }
-                  : tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                    ? { cursor: remoteCursorCss ?? 'default' }
-                    : {}),
+                ...(tab.phase === 'live' && !virtualMouse
+                  ? // Only an explicit `false` means "the host sends no
+                    // cursor": older cores omit the field and keep the
+                    // previous behaviour.
+                    welcome?.tiles.remote_cursor === false
+                    ? {}
+                    : welcome?.tiles.embedded_cursor
+                      ? { cursor: 'none' }
+                      : tab.controlEnabled
+                        ? { cursor: remoteCursorCss ?? 'default' }
+                        : {}
+                  : {}),
               }}
             >
               <TileCanvas
