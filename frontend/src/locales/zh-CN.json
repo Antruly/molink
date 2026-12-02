@@ -233,6 +233,8 @@
     "uses": "次数",
     "allowAccessRequests": "允许免密远程请求",
     "allowAccessRequestsHint": "对方没有验证码时可以发出请求，每次仍需你手动同意。默认开启。",
+    "allowTerminal": "允许远程终端",
+    "allowTerminalHint": "对方可以以本机当前用户身份打开终端。默认关闭，建议只对可信设备开启。",
     "syncBetweenSessions": "在多个会话间同步剪贴板",
     "syncBetweenSessionsHint": "没有明确的前台会话时，把主机的剪贴板变化发给所有在线观看端。默认关闭，避免多个会话互相串台。",
     "windowsSessions": "Windows 会话",

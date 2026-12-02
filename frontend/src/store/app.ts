@@ -407,6 +407,7 @@ interface AppState {
     stunServer?: string
     ipAllowlist?: string
     portForwardEnabled?: boolean
+    terminalEnabled?: boolean
   }) => Promise<boolean>
   /// Saves the received-file storage root. Empty restores the platform
   /// default. Returns the core's error code (`bad_download_root`) and its

@@ -233,6 +233,8 @@
     "uses": "Uses",
     "allowAccessRequests": "Approve remote requests",
     "allowAccessRequestsHint": "A remote user without a code can ask for access; you still approve every session. Enabled by default.",
+    "allowTerminal": "Allow remote terminal",
+    "allowTerminalHint": "A viewer can open a shell as the user running moLink. Off by default; enable it only for trusted devices.",
     "syncBetweenSessions": "Sync clipboard across all sessions",
     "syncBetweenSessionsHint": "When no viewer is clearly active, send a host clipboard change to every connected viewer. Off by default, so two sessions cannot leak into each other.",
     "windowsSessions": "Windows sessions",
