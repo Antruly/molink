@@ -16,6 +16,7 @@
 #include <handle/uvcpp_loop.h>
 
 #include "p2p/ice_agent.h"
+#include "net/device_address.h"
 #include "server_client.h"
 #include "session_controller.h"
 #include "session_registry.h"
@@ -87,6 +88,8 @@ class p2p_manager {
     std::shared_ptr<juice_transport> ice;
     /// Same-NAT direct attempt (QUIC, then TCP) running beside ICE/relay.
     std::shared_ptr<lan_attempt> lan;
+    /// 另一个候选地址（局域网/公网）还有一条在跑；它先到也无所谓，交给
+    /// 事件循环各走各的。
   };
 
   struct incoming {

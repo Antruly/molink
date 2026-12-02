@@ -227,6 +227,7 @@ set(MOLINK_CORE_SOURCES
   src/portmap_api.cpp
   src/call_hub.cpp
   src/server_client.cpp
+  src/net/device_address.cpp
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
@@ -799,6 +800,40 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME ip_allowlist COMMAND molink-core-ip-allowlist-test)
+
+# Directory responses: the optional LAN `address` is parsed next to the public
+# `host`, private-address classification is exact at every boundary, and the
+# connect plan only adds a LAN hop when it can actually fall back. Needs
+# <nlohmann/json.hpp> (from libuvcpp), so it lives under the core build.
+if(MOLINK_BUILD_CORE)
+add_executable(molink-core-device-address-test
+  tests/device_address_test.cpp
+  src/net/device_address.cpp
+)
+target_include_directories(molink-core-device-address-test PRIVATE src)
+if(UVP_UVCPP_PREFIX)
+  target_include_directories(molink-core-device-address-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+endif()
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  get_target_property(_dev_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+  if(_dev_inc)
+    target_include_directories(molink-core-device-address-test PRIVATE ${_dev_inc})
+  endif()
+endif()
+if(WIN32)
+  # inet_pton lives in Winsock.
+  target_link_libraries(molink-core-device-address-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-device-address-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-device-address-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME device_address COMMAND molink-core-device-address-test)
+endif()  # MOLINK_BUILD_CORE
 
 # Host-only outbound policy: a normal install keeps every target, a host-only
 # one permits loopback self-connections only, and the refusal carries the
@@ -2328,6 +2363,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     tests/id_register_diagnostics_test.cpp
     src/net/directory_http.cpp
     src/net/id_register_diagnostics.cpp
+    src/net/device_address.cpp
     src/server_status_json.cpp
     src/server_client.cpp
     src/auth_state.cpp
