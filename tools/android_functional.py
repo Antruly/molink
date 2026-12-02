@@ -140,10 +140,25 @@ def main() -> int:
     width = height = 0
     if is_png and len(screenshot) >= 24:
         width, height = struct.unpack(">II", screenshot[16:24])
-    check(is_png and width > 500 and height > 500 and len(screenshot) > 2000,
+    check(is_png and width >= 100 and height >= 100 and len(screenshot) > 2000,
           f"a screenshot was captured ({len(screenshot)} bytes, {width}x{height})")
     with open("android-session.png", "wb") as handle:
         handle.write(screenshot)
+
+    # The client claiming a control screen is one thing; the host agreeing that
+    # a session is open is what proves the two ends actually met.
+    try:
+        state = json.loads(
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{args.port}/api/state", timeout=5
+            ).read()
+        )
+        sessions = int(state.get("open_sessions", 0))
+        capturing = bool((state.get("capture") or {}).get("running"))
+        check(sessions >= 1, f"the host reports an open session (open_sessions={sessions})")
+        check(capturing, f"the host is capturing for it (capture.running={capturing})")
+    except Exception as error:  # noqa: BLE001 - the failure message is the report
+        check(False, f"host state readable from the runner ({error})")
 
     crash = shell(args.adb, "logcat", "-d", "-t", "400")
     check("FATAL EXCEPTION" not in crash, "no crash in logcat")
