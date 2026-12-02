@@ -163,7 +163,15 @@ def main() -> int:
 
     if failures:
         print("ui at the end:\n" + xml[:3000], file=sys.stderr)
-        print("logcat tail:\n" + shell(args.adb, "logcat", "-d", "-t", "80"),
+        pid = shell(args.adb, "pidof", PACKAGE).strip().split()
+        if pid:
+            print(f"app logcat (pid {pid[0]}):\n" +
+                  shell(args.adb, "logcat", "-d", "--pid", pid[0], "-t", "200"),
+                  file=sys.stderr)
+        print("resumed activity:\n" +
+              shell(args.adb, "dumpsys", "activity", "activities", "|", "grep",
+                    "mResumedActivity"), file=sys.stderr)
+        print("host device state:\n" + json.dumps(host_json(args.port, "/api/device")),
               file=sys.stderr)
         print(f"\n{len(failures)} check(s) failed", file=sys.stderr)
         return 1
