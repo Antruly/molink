@@ -18,6 +18,9 @@
 
 按顺序推进，做到哪写到哪：
 
+> 进度：步骤 1（连接）、2（tile 帧渲染 + 指针）、3（MediaCodec 硬解 + 主机推帧）已完成。
+> 下一个是步骤 4（键盘只在工具条/宿主焦点时呼出），其次是 5（双指滚动/长按右键/捏合）。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
