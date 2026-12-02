@@ -73,7 +73,7 @@ x64（MSVC CI 构建）：
 
 ```powershell
 ./packaging/windows/build-host-only.ps1 `
-  -Version 0.12.50 `
+  -Version 0.12.51 `
   -Arch x64 `
   -CoreBuild .\backend\build-host-only `
   -Stage .\build\host-only\stage
@@ -87,10 +87,10 @@ host-only core、`moLink-host.exe`、service 和 helper：
   -Kit .\kit\libuvcpp-1.8.5-mingw32 `
   -Gcc .\gcc13\mingw32 `
   -VpxPrefix <codecs> -Dav1dPrefix <codecs> `
-  -HostOnly -Version 0.12.50
+  -HostOnly -Version 0.12.51
 
 ./packaging/windows/build-host-only.ps1 `
-  -Version 0.12.50 -Arch x86 `
+  -Version 0.12.51 -Arch x86 `
   -GccRoot .\gcc13\mingw32 `
   -KitRoot .\kit\libuvcpp-1.8.5-mingw32 `
   -Stage .\build\host-only\stage-x86
@@ -146,25 +146,25 @@ core/shell/service/helper 和 web UI），区别是：
 ### 用 Inno Setup 出安装包
 
 ```bat
-ISCC.exe /DAppVersion=0.12.50 ^
+ISCC.exe /DAppVersion=0.12.51 ^
          /DPkgDir=C:\path\to\build\host-only\stage ^
          /DOutputDir=C:\path\to\build\host-only\package ^
          /DLangFile=packaging\windows\ChineseSimplified.isl ^
-         /DOutputName=moLinkHost-0.12.50-x64 ^
+         /DOutputName=moLinkHost-0.12.51-x64 ^
          packaging\windows\host-only.iss
 ```
 
-产物：`moLinkHost-0.12.50-x64.exe`。x86 包加 `/DHostX86=1`，输出名用
+产物：`moLinkHost-0.12.51-x64.exe`。x86 包加 `/DHostX86=1`，输出名用
 `-x86`；脚本里的 `ArchitecturesAllowed` / `ArchitecturesInstallIn64BitMode`
 会随 `HostX86` 切换（x64：`x64`/`x64`，x86：`x86compatible`/空）。
 
 ```bat
-ISCC.exe /DAppVersion=0.12.50 ^
+ISCC.exe /DAppVersion=0.12.51 ^
          /DPkgDir=C:\path\to\build\host-only\stage-x86 ^
          /DOutputDir=C:\path\to\build\host-only\package ^
          /DLangFile=packaging\windows\ChineseSimplified.isl ^
          /DHostX86=1 ^
-         /DOutputName=moLinkHost-0.12.50-x86 ^
+         /DOutputName=moLinkHost-0.12.51-x86 ^
          packaging\windows\host-only.iss
 ```
 
