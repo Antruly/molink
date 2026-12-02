@@ -236,6 +236,8 @@ set(MOLINK_CORE_SOURCES
   src/capture/quality_profile.cpp
   src/capture/synthetic_capture.cpp
   src/capture/x11_capture.cpp
+  src/capture/wayland_capture.cpp
+  src/wayland/portal.cpp
   src/capture/windows_capture.cpp
   src/capture/windows_gdi_capture.cpp
   src/capture/windows_secure_capture.cpp
@@ -262,6 +264,7 @@ set(MOLINK_CORE_SOURCES
   src/clipboard_lazy.cpp
   src/clipboard_pull.cpp
   src/clipboard_virtual.cpp
+  src/input/wayland_input.cpp
   src/access_requests.cpp
   src/auth_state.cpp
   src/compression.cpp
@@ -669,6 +672,34 @@ if(MOLINK_BUILD_CORE)
   else()
     target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_X11=0)
     message(STATUS "molink: X11 screen capture unavailable; synthetic frames only")
+  endif()
+
+  # Wayland capture and input go through xdg-desktop-portal: ScreenCast over
+  # PipeWire for pixels, RemoteDesktop over D-Bus for input. Both dependencies
+  # are optional so the portable build keeps working on X11-only systems.
+  set(MOLINK_HAVE_WAYLAND 0)
+  if(UNIX AND NOT APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(PIPEWIRE QUIET libpipewire-0.3)
+      pkg_check_modules(PORTAL_DBUS1 QUIET dbus-1)
+      if(PIPEWIRE_FOUND AND PORTAL_DBUS1_FOUND)
+        set(MOLINK_HAVE_WAYLAND 1)
+      endif()
+    endif()
+  endif()
+  if(MOLINK_HAVE_WAYLAND)
+    target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_WAYLAND=1)
+    target_include_directories(molink-core PRIVATE ${PIPEWIRE_INCLUDE_DIRS}
+                                                   ${PORTAL_DBUS1_INCLUDE_DIRS})
+    target_link_directories(molink-core PRIVATE ${PIPEWIRE_LIBRARY_DIRS}
+                                                ${PORTAL_DBUS1_LIBRARY_DIRS})
+    target_link_libraries(molink-core PRIVATE ${PIPEWIRE_LIBRARIES}
+                                              ${PORTAL_DBUS1_LIBRARIES})
+    message(STATUS "molink: Wayland portal capture/input enabled")
+  else()
+    target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_WAYLAND=0)
+    message(STATUS "molink: Wayland portal support unavailable")
   endif()
 
   if(MOLINK_HAVE_FUSE)
@@ -1773,6 +1804,16 @@ endif()
 set_target_properties(molink-core-display-selector-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME display_selector COMMAND molink-core-display-selector-test)
+
+# Wayland portal helpers: pointer/button/keycode mappings are pure so the
+# correctness of the D-Bus-facing code can be pinned without a compositor.
+add_executable(molink-core-wayland-math-test
+  tests/wayland_math_test.cpp
+)
+target_include_directories(molink-core-wayland-math-test PRIVATE src)
+set_target_properties(molink-core-wayland-math-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME wayland_math COMMAND molink-core-wayland-math-test)
 
 # Multi-monitor hotplug/resize/rotate: the layout comparison and the primary
 # selection are pure, so fake lists drive each case without a display server.

@@ -122,7 +122,7 @@ Package: molink
 Version: $VERSION
 Architecture: $ARCH
 Maintainer: moLink Contributors <molink@example.invalid>
-Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libx11-6, libxext6, libxtst6, libxfixes3, libxdamage1, libxrender1, libxi6, libxkbcommon0, zlib1g, libuv1t64 | libuv1, libsqlite3-0, libssl3t64 | libssl3, libjpeg-turbo8 | libjpeg8, libfuse3-3, fuse3
+Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libx11-6, libxext6, libxtst6, libxfixes3, libxdamage1, libxrender1, libxi6, libxkbcommon0, zlib1g, libuv1t64 | libuv1, libsqlite3-0, libssl3t64 | libssl3, libjpeg-turbo8 | libjpeg8, libfuse3-3, fuse3, libpipewire-0.3-0t64 | libpipewire-0.3-0, libdbus-1-3
 Section: net
 Priority: optional
 Description: Web-first remote desktop

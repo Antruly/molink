@@ -31,7 +31,7 @@
 | 亮/暗主题、无边框圆角、自绘标题栏、关闭到托盘 | ✅ Linux/Windows；macOS 使用原生标题栏 |
 | 连接质量水印（默认关闭） | ✅ |
 | 瓦片 zlib 压缩（codec 5） | ✅ 真实桌面实测 94 → 7.4 Mbps |
-| Linux Wayland / PipeWire | ⏳ 回退合成帧 |
+| Linux Wayland（xdg-desktop-portal） | ✅ ScreenCast/PipeWire 采集整个桌面 + RemoteDesktop 键鼠注入；首次需授权，单显示器，剪贴板仍限 XWayland |
 | AV1 大区域编码 | ✅ SVT-AV1（CPU）或 NVIDIA NVENC（GPU，auto 优先）；逐矩形独立 intra，高变化区域省带宽 |
 | HTTP/2 WebSocket（RFC 8441） | ✅ 直连与会话中继；h2c / TLS ALPN h2，和 h1、QUIC、TCP 并列 |
 | 开机自启（Linux systemd user service） | ✅ 设置 → 服务；安装/卸载/启动/停止/重启，登录后打开桌面壳层 |

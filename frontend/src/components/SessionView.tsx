@@ -2944,7 +2944,11 @@ export function SessionView({
                     }
                   : {}),
                 ...(tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                  ? { cursor: remoteCursorCss ?? 'default' }
+                  ? {
+                      cursor: welcome?.tiles.embedded_cursor
+                        ? 'none'
+                        : (remoteCursorCss ?? 'default'),
+                    }
                   : {}),
               }}
             >
@@ -2953,7 +2957,9 @@ export function SessionView({
                 mode={displayMode}
                 sessionKey={tab.id}
               />
-              {(!tab.controlEnabled || virtualMouse) && !synthetic ? (
+              {(!tab.controlEnabled || virtualMouse) &&
+              !synthetic &&
+              !welcome?.tiles.embedded_cursor ? (
                 <RemoteCursor
                   shape={tab.cursorShape}
                   position={tab.cursorPosition}

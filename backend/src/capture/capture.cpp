@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "diag_log.h"
+#include "display/session_type.h"
 
 namespace molink {
 namespace {
@@ -921,7 +922,39 @@ std::shared_ptr<capture_source> start_capture(const capture_options& options,
       }
       note = "macos capture unavailable: " + err + "; using synthetic frames";
     }
-#elif MOLINK_HAVE_X11
+#else
+    // Native Wayland first: X11 (XWayland) only sees XWayland clients, while
+    // the portal captures the whole composited desktop. The session type is
+    // read here rather than passed down so every caller gets the same rule.
+    bool wayland_session = false;
+#if MOLINK_HAVE_WAYLAND
+    {
+      const auto env = [](const char* name) {
+        const char* value = std::getenv(name);
+        return value != nullptr ? std::string(value) : std::string();
+      };
+      wayland_session =
+          molink::display::detect_session_type(
+              env("XDG_SESSION_TYPE"), env("WAYLAND_DISPLAY"),
+              env("DISPLAY")) == molink::display::session_type::wayland;
+    }
+    if (wayland_session) {
+      std::unique_ptr<capture_source> wayland = make_wayland_capture(options);
+      if (wayland) {
+        std::string err;
+        if (wayland->start(err)) {
+          note = "capture: " + wayland->backend();
+          return wayland;
+        }
+        note = "wayland capture unavailable: " + err +
+               "; falling back to XWayland";
+        std::fprintf(stderr, "molink capture: %s\n", note.c_str());
+      }
+    }
+#else
+    (void)wayland_session;
+#endif
+#if MOLINK_HAVE_X11
     std::unique_ptr<capture_source> x11 = make_x11_capture(options);
     if (x11) {
       std::string err;
@@ -929,10 +962,12 @@ std::shared_ptr<capture_source> start_capture(const capture_options& options,
         note = "capture: " + x11->backend();
         return x11;
       }
-      note = "x11 capture unavailable: " + err + "; using synthetic frames";
+      note = (note.empty() ? "" : note + "; ") +
+             "x11 capture unavailable: " + err;
     }
-#else
-    note = "built without X11 capture; using synthetic frames";
+#endif
+    if (!note.empty()) note += "; using synthetic frames";
+    else note = "built without a display capture backend; using synthetic frames";
 #endif
   } else {
     note = "capture disabled by configuration; using synthetic frames";
@@ -947,5 +982,13 @@ std::shared_ptr<capture_source> start_capture(const capture_options& options,
   if (note.empty()) note = "capture: synthetic";
   return synthetic;
 }
+
+#if !MOLINK_HAVE_WAYLAND
+std::unique_ptr<capture_source> make_wayland_capture(
+    const capture_options& options) {
+  (void)options;
+  return nullptr;
+}
+#endif
 
 }  // namespace molink
