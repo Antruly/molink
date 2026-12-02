@@ -29,7 +29,27 @@
 
 每步验收：`./gradlew assembleDebug` 成功 → `adb install -r` → 启动 → `adb exec-out screencap` 截图。
 
-## 任务 B：桌面端遗留
+## 任务 B：Windows 远程测试（两套系统）
+
+容器（dockur/windows，KVM 加速，自动安装）：
+
+- `win10`：Windows 10 x64，VNC http://127.0.0.1:8006 ，RDP 127.0.0.1:3389，用户 Docker / admin
+- `win7`：Windows 7 Ultimate **x86**，ISO 用 /home/zwy/vms/win7-x86.iso（dockur 自带 7u 源 403，改挂 custom.iso），VNC http://127.0.0.1:8007 ，RDP 127.0.0.1:3390
+- 安装包已挂进 OEM：win10 用 `moLink-0.12.52-setup-x64.exe`，win7 用
+  `moLink-0.12.52-native-setup-x86.exe`，`install.bat` 静默安装（日志 C:\OEM\install.log）
+- 存储目录：`/home/zwy/vms/win10`、`/home/zwy/vms/win7`
+
+测试项（每项都要有证据：截图、日志行或字节数）：
+
+1. 宿主运行：`molink.exe` 启动、`/healthz` 200、设备 ID 可读；
+2. 从 Linux/安卓客户端连 Windows 宿主：首帧时间、分辨率、颜色正确；
+3. 键鼠注入：移动、点击、长按拖动、滚轮、组合键；
+4. 剪贴板双向（文本）；
+5. 文件上传下载；
+6. 断线重连耗时；
+7. 两种系统同一构建的差异（Win7 无 DWM/新 API 的降级路径）。
+
+## 任务 C：桌面端遗留
 
 - 拖动从左上往右下会断：抓 `journalctl --user -u molink-dev.service` 的
   `input.drag`、`stream on`、`capture mode` 时间线，确认是切流空档还是按钮丢失。
