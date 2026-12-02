@@ -5,6 +5,8 @@
   "tabs": {
     "home": "首页",
     "new": "新连接",
+    "scrollLeft": "向左滚动标签",
+    "scrollRight": "向右滚动标签",
     "close": "关闭会话",
     "minimize": "最小化到标签栏",
     "restore": "从标签栏恢复"

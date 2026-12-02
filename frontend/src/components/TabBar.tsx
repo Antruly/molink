@@ -1,4 +1,15 @@
-import { House, Maximize2, Minus, Plus, ShieldCheck, ShieldOff, X } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  House,
+  Maximize2,
+  Minus,
+  Plus,
+  ShieldCheck,
+  ShieldOff,
+  X,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   closeSessionWindow,
@@ -80,11 +91,33 @@ export function TabBar({
     return tabTitle(tab.label, tab.intent, key ? String(t(key)) : '')
   }
 
+  // When even compressed tabs do not fit, the strip scrolls and arrows appear
+  // at the ends so the hidden tabs are still reachable.
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [canLeft, setCanLeft] = useState(false)
+  const [canRight, setCanRight] = useState(false)
+  const refreshArrows = () => {
+    const el = scrollRef.current
+    if (el === null) return
+    setCanLeft(el.scrollLeft > 2)
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2)
+  }
+  useEffect(() => {
+    refreshArrows()
+  }, [tabs.length])
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => refreshArrows())
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   return (
     <div
       className={
         inline
-          ? 'flex min-w-0 flex-1 items-center gap-1 overflow-x-auto'
+          ? 'flex min-w-0 flex-1 items-center gap-1 overflow-hidden'
           : 'flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line-soft bg-surface/40 px-2'
       }
     >
@@ -104,6 +137,25 @@ export function TabBar({
         </button>
       ) : null}
 
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        {canLeft ? (
+          <button
+            type="button"
+            aria-label={t('tabs.scrollLeft')}
+            title={t('tabs.scrollLeft')}
+            onClick={() =>
+              scrollRef.current?.scrollBy({ left: -160, behavior: 'smooth' })
+            }
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted hover:bg-panel hover:text-ink"
+          >
+            <ChevronLeft size={14} />
+          </button>
+        ) : null}
+        <div
+          ref={scrollRef}
+          onScroll={refreshArrows}
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
       {tabs.map((tab) => (
         <div
           key={tab.id}
@@ -132,7 +184,7 @@ export function TabBar({
             }
           }}
           className={
-            'group flex shrink-0 items-center gap-1.5 rounded-lg pl-3 pr-1.5 text-[12px] transition ' +
+            'group flex min-w-[64px] shrink items-center gap-1.5 rounded-lg pl-3 pr-1.5 text-[12px] transition ' +
             (tab.minimized
               ? 'border border-dashed border-line bg-panel/30 opacity-70 '
               : '') +
@@ -144,7 +196,7 @@ export function TabBar({
           <button
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className="flex max-w-[190px] items-center gap-2 py-1.5"
+            className="flex min-w-0 max-w-[190px] items-center gap-2 py-1.5"
             title={
               tab.deviceId
                 ? `${formatDisplayId(tab.deviceId)} · ${labelFor(tab)}`
@@ -185,6 +237,21 @@ export function TabBar({
           </button>
         </div>
       ))}
+        </div>
+        {canRight ? (
+          <button
+            type="button"
+            aria-label={t('tabs.scrollRight')}
+            title={t('tabs.scrollRight')}
+            onClick={() =>
+              scrollRef.current?.scrollBy({ left: 160, behavior: 'smooth' })
+            }
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted hover:bg-panel hover:text-ink"
+          >
+            <ChevronRight size={14} />
+          </button>
+        ) : null}
+      </div>
 
       {showHome ? (
         <button

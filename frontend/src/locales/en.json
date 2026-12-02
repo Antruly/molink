@@ -5,6 +5,8 @@
   "tabs": {
     "home": "Home",
     "new": "New connection",
+    "scrollLeft": "Scroll tabs left",
+    "scrollRight": "Scroll tabs right",
     "close": "Close session",
     "minimize": "Minimize to tab bar",
     "restore": "Restore from tab bar"

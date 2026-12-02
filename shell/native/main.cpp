@@ -2402,6 +2402,16 @@ void on_script_message(WebKitUserContentManager*, WebKitJavascriptResult* result
     apply_grab_surface(action.substr(std::strlen("grab-surface:")));
   } else if (action == "pick-directory") {
     pick_directory(window);
+  } else if (action == "focus-main") {
+    // Session windows run in their own process, so the page cannot reach the
+    // window that opened them. Ask the instance that owns the single-instance
+    // socket to present its window ("show" is what a second launch sends).
+    const int fd = connect_instance(instance_socket_path());
+    if (fd >= 0) {
+      const char message[] = "show";
+      (void)::write(fd, message, sizeof(message) - 1);
+      ::close(fd);
+    }
   } else if (action == "minimize") {
     // Minimising always lives in the tray, regardless of the close setting.
     hide_to_tray(window);

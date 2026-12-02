@@ -260,7 +260,26 @@ export function TitleBar() {
           </div>
         </div>
       ) : null}
-    <div className="relative z-20 flex h-10 shrink-0 items-center border-b border-line-soft bg-surface/85 pl-3 pr-2 backdrop-blur">
+    <div
+      className="relative z-20 flex h-10 shrink-0 items-center border-b border-line-soft bg-surface/85 pl-3 pr-2 backdrop-blur"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        const target = event.target as HTMLElement
+        // Buttons and the draggable tab strip keep their own gestures; every
+        // other spot on the title row moves the window.
+        if (target.closest('button') || target.closest('[draggable="true"]')) {
+          return
+        }
+        windowAction('drag')
+      }}
+      onDoubleClick={(event) => {
+        const target = event.target as HTMLElement
+        if (target.closest('button') || target.closest('[draggable="true"]')) {
+          return
+        }
+        windowAction('maximize')
+      }}
+    >
       <div className="flex items-center">
         <Logo size={17} />
       </div>
@@ -296,9 +315,12 @@ export function TitleBar() {
             label={t('window.focusMain')}
             onClick={() => {
               // The shell spawns session windows as separate processes, so
-              // there is no window.opener there. Fall back to the connect
-              // page as a tab of this window instead of doing nothing.
-              if (!focusMainWindow()) setActiveTab('home')
+              // there is no window.opener there; ask the shell to show the
+              // instance window instead. A browser fallback opens the connect
+              // page in this window.
+              if (focusMainWindow()) return
+              if (shellInfo.enabled) windowAction('focus-main')
+              else setActiveTab('home')
             }}
           >
             <Link2 size={14} />

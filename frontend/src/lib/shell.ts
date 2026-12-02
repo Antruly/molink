@@ -20,6 +20,7 @@ export type WindowAction =
   | 'fullscreen-off'
   | 'close'
   | 'drag'
+  | 'focus-main'
   | 'quit'
   | 'resize-top'
   | 'resize-bottom'
