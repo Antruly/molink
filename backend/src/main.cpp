@@ -646,23 +646,23 @@ int main(int argc, char** argv) {
     session_type = molink::display::detect_session_type(
         env_value("XDG_SESSION_TYPE"), env_value("WAYLAND_DISPLAY"),
         env_value("DISPLAY"));
-    const bool xwayland_only =
+    const bool wayland_session =
         session_type == molink::display::session_type::wayland;
     const char* backend =
-        xwayland_only ? "xwayland_only"
-                      : (session_type == molink::display::session_type::x11
-                             ? "x11"
-                             : "unknown");
+        wayland_session ? "portal"
+                        : (session_type == molink::display::session_type::x11
+                               ? "x11"
+                               : "unknown");
     diag().log(diag_level::info, "display.session", std::string(),
                {{"type", molink::display::session_type_name(session_type)},
                 {"capture", backend},
                 {"input", backend}});
-    if (xwayland_only) {
+    if (wayland_session) {
       const std::string message =
-          "Wayland session detected: only XWayland applications can be "
-          "captured or controlled; native Wayland applications need portal "
-          "support, which is not implemented yet";
-      diag().log(diag_level::warn, "display.wayland", message);
+          "Wayland session: capture and input use xdg-desktop-portal. The "
+          "first start asks for screen sharing and remote control; if the "
+          "dialog is denied, moLink falls back to XWayland applications.";
+      diag().log(diag_level::info, "display.wayland", message);
       std::fprintf(stderr, "molink display: %s\n", message.c_str());
     }
   }
@@ -942,7 +942,16 @@ int main(int argc, char** argv) {
 #elif defined(__APPLE__)
     std::unique_ptr<input_injector> created = make_macos_input(input_error);
 #else
-    std::unique_ptr<input_injector> created = make_x11_input(input_error);
+    std::unique_ptr<input_injector> created;
+#if MOLINK_HAVE_WAYLAND
+    // The portal injector shares the screen-cast session the capture opened,
+    // so it is only used when capture really came from the portal. Otherwise
+    // XWayland (XTEST) is the correct target: that is what the picture shows.
+    if (capture && capture->backend().rfind("wayland", 0) == 0) {
+      created = make_wayland_input(input_error);
+    }
+#endif
+    if (!created) created = make_x11_input(input_error);
 #endif
     if (created) {
       input = std::move(created);

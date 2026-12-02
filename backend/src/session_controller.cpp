@@ -1959,6 +1959,11 @@ void send_welcome(session_transport* transport, const session_info& session,
   j["tiles"]["tile_size"] = opt.tile_size;
   j["tiles"]["backend"] = opt.capture ? opt.capture->backend() : "none";
   j["tiles"]["synthetic"] = opt.capture ? !opt.capture->is_real() : true;
+  // Wayland's portal composites the host pointer into the stream. The page
+  // hides its own cursor then, otherwise two arrows would fight over the
+  // same position.
+  j["tiles"]["embedded_cursor"] =
+      opt.capture ? opt.capture->embedded_cursor() : false;
   // Clients use this to offer the resolution menu only where it can work.
   j["tiles"]["can_set_display_mode"] =
       opt.capture && opt.capture->supports_display_mode();

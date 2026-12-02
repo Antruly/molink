@@ -1,5 +1,5 @@
-// The Wayland-only-XWayland notice: it appears for a Wayland host once, and a
-// dismissal persists so it never comes back.
+// The Wayland notice: which advice a host needs depends on whether the portal
+// granted capture and input, and a dismissal persists so it never comes back.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -9,6 +9,7 @@ import {
   normalizeSessionType,
   shouldShowWaylandNotice,
   waylandNoticeDismissed,
+  waylandNoticeKind,
 } from './session-type.ts'
 
 function fakeStorage(initial = {}) {
@@ -35,20 +36,51 @@ test('only x11 and wayland are real session types', () => {
   assert.equal(normalizeSessionType('WAYLAND'), 'unknown')
 })
 
-test('the notice appears for a Wayland host and only then', () => {
-  assert.equal(shouldShowWaylandNotice('wayland', false), true)
-  assert.equal(shouldShowWaylandNotice('x11', false), false)
-  assert.equal(shouldShowWaylandNotice('unknown', false), false)
-  assert.equal(shouldShowWaylandNotice(undefined, false), false)
+test('a fully granted portal needs no notice', () => {
+  assert.equal(
+    waylandNoticeKind('wayland', 'wayland-portal', 'wayland-portal'),
+    null,
+  )
+  assert.equal(waylandNoticeKind('x11', 'x11-shm', 'xtest'), null)
+  assert.equal(waylandNoticeKind('unknown', 'x11-shm', 'xtest'), null)
+})
+
+test('an XWayland fallback explains that nothing was granted', () => {
+  for (const capture of ['x11-shm', 'x11', 'synthetic', undefined, '']) {
+    assert.equal(
+      waylandNoticeKind('wayland', capture, 'xtest'),
+      'fallback',
+      `capture=${String(capture)}`,
+    )
+  }
+  // An older core reports no backends at all; that is the fallback too.
+  assert.equal(waylandNoticeKind('wayland', undefined, undefined), 'fallback')
+})
+
+test('portal capture without remote control gets the input-only advice', () => {
+  assert.equal(
+    waylandNoticeKind('wayland', 'wayland-portal', 'xtest'),
+    'input-only',
+  )
+  assert.equal(
+    waylandNoticeKind('wayland', 'wayland-portal', undefined),
+    'input-only',
+  )
+})
+
+test('the notice shows for a real kind and only then', () => {
+  assert.equal(shouldShowWaylandNotice('fallback', false), true)
+  assert.equal(shouldShowWaylandNotice('input-only', false), true)
+  assert.equal(shouldShowWaylandNotice(null, false), false)
   // Blocked storage reads as "not dismissed" and keeps the warning visible.
-  assert.equal(shouldShowWaylandNotice('wayland', false), true)
+  assert.equal(shouldShowWaylandNotice('fallback', false), true)
 })
 
 test('a dismissal persists and hides the notice from then on', () => {
   const storage = fakeStorage()
   assert.equal(waylandNoticeDismissed(storage), false)
   assert.equal(
-    shouldShowWaylandNotice('wayland', waylandNoticeDismissed(storage)),
+    shouldShowWaylandNotice('fallback', waylandNoticeDismissed(storage)),
     true,
   )
 
@@ -56,13 +88,13 @@ test('a dismissal persists and hides the notice from then on', () => {
   assert.equal(storage.dump()[WAYLAND_NOTICE_DISMISS_KEY], '1')
   assert.equal(waylandNoticeDismissed(storage), true)
   assert.equal(
-    shouldShowWaylandNotice('wayland', waylandNoticeDismissed(storage)),
+    shouldShowWaylandNotice('fallback', waylandNoticeDismissed(storage)),
     false,
   )
 
   // A fresh read of the same storage (next launch) stays dismissed.
   assert.equal(
-    shouldShowWaylandNotice('wayland', waylandNoticeDismissed(storage)),
+    shouldShowWaylandNotice('input-only', waylandNoticeDismissed(storage)),
     false,
   )
 })

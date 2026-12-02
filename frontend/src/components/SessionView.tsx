@@ -2184,7 +2184,11 @@ export function SessionView({
   }
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!inputAvailable) return
+    // Issue #170: this must not return early when inputAvailable is false.
+    // A drag can outlive the welcome that started it (a reconnect flips
+    // input off mid-gesture); ending the gesture is not new input, so the
+    // capture and the held buttons are released anyway. The queue drops the
+    // events when the connection is gone.
     if (virtualMouse) {
       onTouchpadUp(event)
       releasePressedButtons()
@@ -2943,9 +2947,12 @@ export function SessionView({
                       height: tab.frame.screenH,
                     }
                   : {}),
-                ...(tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                  ? { cursor: remoteCursorCss ?? 'default' }
-                  : {}),
+                ...(tab.phase === 'live' && !virtualMouse &&
+                welcome?.tiles.embedded_cursor
+                  ? { cursor: 'none' }
+                  : tab.phase === 'live' && tab.controlEnabled && !virtualMouse
+                    ? { cursor: remoteCursorCss ?? 'default' }
+                    : {}),
               }}
             >
               <TileCanvas
@@ -2953,7 +2960,9 @@ export function SessionView({
                 mode={displayMode}
                 sessionKey={tab.id}
               />
-              {(!tab.controlEnabled || virtualMouse) && !synthetic ? (
+              {(!tab.controlEnabled || virtualMouse) &&
+              !synthetic &&
+              !welcome?.tiles.embedded_cursor ? (
                 <RemoteCursor
                   shape={tab.cursorShape}
                   position={tab.cursorPosition}

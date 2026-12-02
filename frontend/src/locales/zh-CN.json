@@ -1039,7 +1039,8 @@
   },
   "wayland": {
     "title": "Wayland 会话",
-    "body": "当前只能同步 XWayland 应用；原生 Wayland 应用需要 portal 支持，尚未实现。",
+    "body": "未完成系统授权，当前只能显示和控制 XWayland 应用。重启后请在系统弹框中允许共享屏幕与远程控制。",
+    "inputBody": "桌面画面已通过 Portal 采集，但远程控制未授权；键盘鼠标仍只作用于 XWayland 应用。重新授权时请勾选远程控制。",
     "dismiss": "忽略此提示"
   },
   "diagnostics": {

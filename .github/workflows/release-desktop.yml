@@ -124,8 +124,9 @@ jobs:
 
           sudo timeout 2400 apt-get install -y $APT_OPTS cmake libgtk-3-dev \
             libwebkit2gtk-4.1-dev librsvg2-dev patchelf libuv1-dev libssl-dev \
-            zlib1g-dev libfuse3-dev curl rpm "$av1_pkg" "$dav1d_pkg" "$jpeg_pkg" \
-            "$vpx_pkg"
+            zlib1g-dev libfuse3-dev curl rpm libx11-dev libxext-dev libxtst-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+            "$av1_pkg" "$dav1d_pkg" "$jpeg_pkg" "$vpx_pkg"
 
       - uses: pnpm/action-setup@v4
         with:

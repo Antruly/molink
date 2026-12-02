@@ -1,53 +1,93 @@
-# Wayland 支持现状
+# Wayland 支持
 
-当前 Linux 采集与输入只有 X11 后端（`x11_capture.cpp` / `x11_input.cpp`）。
-在 Wayland 会话中这些后端连到的是 **XWayland**，因此只能看到、也只能操作
-XWayland 应用；原生 Wayland 应用不在 X server 里，既抓不到也点不动。
+Linux 采集与输入有两条后端：
 
-Y1 的目标是**把这件事说清楚**，不再静默降级：core 启动时判断会话类型，诊断
-日志与 `/api/state` 都会上报，本机 UI 显示一条可关闭的提示。采集与注入路径
-本身没有改变。
+- **X11**（`x11_capture.cpp` / `x11_input.cpp`）：在 Wayland 会话里连的是
+  XWayland，只能看到、也只能操作 XWayland 应用。
+- **Portal**（`wayland_capture.cpp` / `wayland_input.cpp`）：通过
+  `xdg-desktop-portal` 抓整个合成桌面、注入指针和键盘，原生 Wayland 应用
+  也在画面里、也能操作。
 
-## 能做什么
+core 启动时按 `XDG_SESSION_TYPE` 等环境变量判断会话类型（`display/session_type.h`）。
+Wayland 会话先尝试 Portal；用户拒绝、Portal 不存在或超时后回落到 XWayland。
+`/api/state` 的 `capture.backend` 会是 `wayland-portal` 或 `x11-shm`，
+`welcome.tiles.embedded_cursor` 为 true 时画面里已经包含主机光标。
 
-| 能力 | Wayland 会话下的现状 |
+## 采集（ScreenCast + PipeWire）
+
+1. 在 `org.freedesktop.portal.RemoteDesktop` 上建一个会话
+   （`CreateSession`，必须带 `session_handle_token`）。
+2. `SelectDevices` 申请键盘与指针，`persist_mode=2` 允许持久化。
+3. `ScreenCast.SelectSources` 选择 `MONITOR`（单显示器）、
+   `cursor_mode=EMBEDDED`（光标画进画面）。
+4. `RemoteDesktop.Start` 弹一次系统授权框，结果里带 `streams`。
+5. `ScreenCast.OpenPipeWireRemote` 拿到 PipeWire fd，`pw_stream` 以
+   `BGRx/BGRA/RGBx/RGBA` 内存帧接入，转换成 BGRA 后走现有瓦片/视频编码。
+
+Portal 调用使用 libdbus：`OpenPipeWireRemote` 返回的是 unix fd，sd-bus 不支持
+fd 传递。整个会话共用一条连接（portal 会校验会话的调用方）。
+
+采集线程直接跑 `pw_loop_iterate`，收到新帧时按目标帧率复制像素，再复用
+X11 后端的 `build_changed_tiles` / `encode_capture_frame` 编码。静止桌面没有新
+帧，不会空转；新观众加入或被请求关键帧时，会用最近一帧重发关键帧。
+
+## 输入（RemoteDesktop Notify*）
+
+同一个 Portal 会话上调用：
+
+| 事件 | Portal 方法 |
 |---|---|
-| 屏幕采集 | 仅 XWayland 窗口（X11 screen capture） |
-| 鼠标 / 键盘注入 | 仅对 XWayland 应用有效（XTEST） |
-| 剪贴板 | 仅 X11 选区（XWayland 应用之间） |
-| 显示器列表 / 缩放 | 由 XWayland 的 X RandR 决定，可能与真实 Wayland 输出不一致 |
-| 组合键 | **可能不可用**：X11 抓取（XGrabKeyboard / XIGrabDevice）拿不到 Wayland compositor 的全局快捷键，例如 Super、Alt+Tab 仍由桌面处理 |
+| 绝对移动 | `NotifyPointerMotionAbsolute`（stream 内逻辑坐标） |
+| 按键 | `NotifyPointerButton`（Linux evdev 按钮码） |
+| 滚轮 | `NotifyPointerAxisDiscrete` |
+| 键盘 | `NotifyKeyboardKeycode`（evdev 键码） |
+| 文本 / IME | `NotifyKeyboardKeysym` |
 
-原生 Wayland 应用（GNOME 的终端、文件管理器、Firefox 的 Wayland 后端等）
-不会出现在画面里，远程输入也到不了它们。这不是故障提示，而是当前实现边界。
+键盘码由现有 keymap 提供（它存 X11 键码，减 8 就是 evdev）。鼠标坐标按
+Portal 流的逻辑尺寸缩放；键盘事件、指针按下/抬起与移动都不等 D-Bus 回复，
+拖动时不会把一次往返塞进输入路径。
 
-## 检测规则
+> 首次授权时必须同时允许“共享屏幕”和“远程控制”。只共享屏幕时 Portal
+> 返回 `devices=0`，核心会打印警告并回落到 XWayland 输入；重新授权（删除
+> 配置目录里的 `wayland-portal.token`，或退出后重新连接）即可。
 
-`backend/src/display/session_type.h` 中的纯函数按以下优先级判断：
+## 授权与持久化
 
-1. `XDG_SESSION_TYPE=wayland` → `wayland`（即使 `DISPLAY` 已由 XWayland 设置）
-2. `WAYLAND_DISPLAY` 非空且 `DISPLAY` 为空 → `wayland`
-3. `XDG_SESSION_TYPE=x11`，或只有 `DISPLAY` → `x11`
-4. 其余（包括两个 display 变量同时存在但没有 XDG 值）→ `unknown`
+- 第一次启动会弹一次系统对话框。GNOME 的对话框需要一个父窗口句柄才会上屏，
+  无窗口的 core 因此临时创建一个 16×16 的 XWayland 窗口传给 Portal，对话框
+  结束后立即销毁。
+- `Start` 返回的 `restore_token`（单次使用）保存在
+  `<配置目录>/wayland-portal.token`（0600），下次启动直接恢复，不再弹框。
+- 用户拒绝或超时（`MOLINK_WAYLAND_TIMEOUT_MS`，默认 90000 ms）时本次运行回落
+  XWayland；下一次 core 启动会再试。
 
-上报位置：
+## 能力边界
 
-- 诊断日志：`display.session type=<x11|wayland|unknown> capture=<x11|xwayland_only|unknown> input=<...>`
-- Wayland 下额外写一条 `display.wayland` 警告，并在 stderr 提示一次
-- `GET /api/state` 的 `session_type` 字段；本机 UI 据此显示提示条，关闭后
-  （`localStorage` 键 `molink.waylandNoticeDismissed`）不再出现
+- 一次只抓一个显示器（Portal `multiple=false`）；多显示器请在对话框里选一个。
+- 光标是嵌入画面的，页面会把本地指针隐藏，避免两个箭头。
+- 剪贴板仍然只有 X11 选区实现（仅 XWayland 应用）；原生 Wayland 应用的
+  剪贴板需要 `wlr-data-control` 或 Clipboard Portal，尚未实现。
+- 组合键（Super、Alt+Tab 等）最终由 compositor 决定；Portal 能发键码，但
+  compositor 可能把它当成全局快捷键。
+- 文本输入走 keysym，个别字符取决于主机键盘布局；物理按键始终按物理位置。
+- 安全桌面 / 锁屏由 GNOME 控制，Portal 会话在锁屏时可能暂停。
 
-## 后续计划
+## 构建依赖
 
-- **Y2（采集）**：接入 `xdg-desktop-portal` 的 **ScreenCast**（PipeWire 流），
-  先走内存帧喂现有编码器，再考虑 dmabuf 零拷贝。portal 需要用户在每次会话
-  的弹窗里选择屏幕，无法静默授权。
-- **Y3（输入）**：接入 `xdg-desktop-portal` 的 **RemoteDesktop**（EIS /
-  libei）注入指针与键盘；没有 portal 时再考虑 `/dev/uinput` 兜底。
-- **剪贴板**：wlroots 系（Sway/Hyprland）可走 `wlr-data-control`；GNOME/KDE
-  需要 portal 或继续标注「仅 XWayland」。
-- **组合键**：EIS 能发送 keysym，但最终是否生效由 compositor 决定。能发则发，
-  不能就明确禁用并提示，不做假动作。
+Linux 上可选依赖（CMake 检测不到时 `MOLINK_HAVE_WAYLAND=0`，其余功能不受
+影响）：
 
-在这些完成之前，Wayland 会话下的 moLink 仍以「XWayland 应用」为限；需要同步
-原生应用时，请使用 X11 会话登录桌面。
+```sh
+sudo apt install libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev
+```
+
+X11 回退仍需要 `libx11-dev libxext-dev libxtst-dev`。
+
+## 排障
+
+- `molink portal: session start failed: ...`：看具体 D-Bus 错误；常见的是
+  Portal 服务没起来（`systemctl --user restart xdg-desktop-portal`）。
+- `the portal granted no keyboard or pointer devices`：授权框里没勾远程控制。
+- 画面是黑的：确认 `/api/state` 的 `capture.backend`；如果仍是 `x11-shm`，
+  说明 Portal 没被采用（拒绝、超时或依赖缺失）。
+- 日志里 `capture.wayland` 前缀是采集侧，`molink portal:` 是会话侧。

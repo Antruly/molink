@@ -215,8 +215,13 @@ export interface ServerState {
   avatar?: string
   platform?: string
   /// Host desktop session. Absent on an older core, which behaves like
-  /// unknown. A Wayland host only reaches XWayland applications.
+  /// unknown.
   session_type?: SessionType
+  /// Active capture backend ("wayland-portal", "x11-shm", "synthetic").
+  capture?: { backend?: string }
+  /// Active input backend ("wayland-portal", "xtest", ...). The two differ
+  /// when screen sharing was granted but remote control was not.
+  input?: { backend?: string; available?: boolean }
   allow_remote_access?: boolean
   /// This core refuses every outbound session except a loopback
   /// self-connection. Optional so an older core (no field) renders normally.
