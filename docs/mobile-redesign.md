@@ -104,8 +104,16 @@
 - 已完成：首页地址/验证码输入、最近主机（内存中）；会话页建立 WebSocket 会话
   （`/api/device` 取本机会话 token，或使用填写的验证码，`hello` 字段与 Web 端一致），
   按 `welcome` 显示分辨率、tile 编码、主机版本与错误文案；心跳保活。
-- 未完成：tile/流解码与画面渲染、指针输入、剪贴板、文件传输。会话页目前是
-  状态占位，不是可用的远程桌面。
+- 已完成（tile 路径）：按 MOLK 帧头解包 `frame`，BGRA/RGB24/RGB565/gray8 与
+  `deflate_*` 变体展开到 ARGB 位图，关键帧建图、增量帧叠加；Compose Canvas
+  等比例居中绘制（edge-to-edge，上下留黑边对称）；拉取式 `request-frame`
+  （~30 Hz，画面静止 3 秒后退到 500 ms 修复轮询）；上报 `viewer` 统计；
+  单指直点即主机鼠标（按下同批 `move`+`button`，拖出画面按边缘夹取，抬起释放）。
+- 未完成：MediaCodec 硬解（`h264_stream`/`vp9_stream` 仍未在 `hello` 声明）、
+  键盘文本注入、双指滚动/长按右键/捏合缩放、剪贴板、文件传输、断线重连。
+- 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
+  视频流，只支持 tile 的客户端会收到空帧；会话页保留最后一帧并提示
+  「画面已暂停」，等 MediaCodec 接入（或每 viewer 多编码器）后消失。
 
 ## 风险
 

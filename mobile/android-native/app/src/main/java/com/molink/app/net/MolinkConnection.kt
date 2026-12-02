@@ -65,6 +65,9 @@ data class FrameStats(
     val kbps: Int = 0,
     val painted: Long = 0,
     val empty: Long = 0,
+    /// Whole seconds since the picture last changed; a host that switched to
+    /// a video stream (or stopped capturing) leaves this climbing.
+    val idlePaintSeconds: Int = 0,
     val width: Int = 0,
     val height: Int = 0,
     val codec: String = "",
@@ -113,6 +116,8 @@ class MolinkConnection(
     private val frameSignal = Channel<Unit>(Channel.CONFLATED)
     private var bytesSinceStats = 0L
     private var framesSinceStats = 0
+    private var paintedSinceStats = 0L
+    private var idlePaintSeconds = 0
     private var loggedFirstFrame = false
 
     fun connect() {
@@ -287,10 +292,22 @@ class MolinkConnection(
     private fun startPull(ws: WebSocket) {
         pullJob?.cancel()
         pullJob = scope.launch {
+            var lastPainted = -1L
+            var lastChange = android.os.SystemClock.elapsedRealtime()
             while (!closed) {
                 if (!ws.send("""{"type":"request-frame"}""")) break
                 withTimeoutOrNull(PULL_TIMEOUT_MS) { frameSignal.receive() }
-                delay(FRAME_INTERVAL_MS)
+                val painted = renderer.paintedFrames
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (painted != lastPainted) {
+                    lastPainted = painted
+                    lastChange = now
+                }
+                // A picture that has not changed for seconds is a host that
+                // sends only empty frames (it encodes a video stream for other
+                // viewers). Polling at 30 Hz then wastes radio time for
+                // nothing, so slow down and keep a repair cadence.
+                delay(if (now - lastChange > 3000) IDLE_POLL_MS else FRAME_INTERVAL_MS)
             }
         }
     }
@@ -304,11 +321,15 @@ class MolinkConnection(
                 val frames = framesSinceStats
                 bytesSinceStats = 0
                 framesSinceStats = 0
+                val painted = renderer.paintedFrames
+                idlePaintSeconds = if (painted == paintedSinceStats) idlePaintSeconds + 1 else 0
+                paintedSinceStats = painted
                 _stats.value = FrameStats(
                     fps = frames,
                     kbps = (bytes / 1024).toInt(),
-                    painted = renderer.paintedFrames,
+                    painted = painted,
                     empty = renderer.emptyFrames,
+                    idlePaintSeconds = idlePaintSeconds,
                     width = renderer.width,
                     height = renderer.height,
                     codec = renderer.lastCodec,
@@ -452,5 +473,8 @@ class MolinkConnection(
         /// Gap between an answered pull and the next request, so an idle
         /// desktop is polled at ~30 Hz rather than as fast as the socket allows.
         const val FRAME_INTERVAL_MS = 18L
+        /// Poll cadence once the picture has stopped changing (a host sending
+        /// only empty frames): a repair check rather than a frame clock.
+        const val IDLE_POLL_MS = 500L
     }
 }

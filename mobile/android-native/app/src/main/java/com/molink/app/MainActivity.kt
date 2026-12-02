@@ -393,6 +393,23 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             }
         }
 
+        // A picture that stopped updating is not a dead session: the host is
+        // encoding a video stream this build cannot decode. Keep the last
+        // frame visible and say why it froze.
+        if (stats.hasPicture && stats.idlePaintSeconds >= 3) {
+            Text(
+                "画面已暂停：主机正在以视频流发送，本版本还不能解码。",
+                color = Color(0xFFEEF3FA),
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 44.dp)
+                    .background(Color(0xE61E2938), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+
         // Hidden field that owns the IME. It is focused only on request, so a
         // tap on the remote picture never pops the keyboard.
         BasicTextField(
