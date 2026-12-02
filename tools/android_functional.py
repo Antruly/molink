@@ -115,12 +115,12 @@ def main() -> int:
     state = ""
     while time.time() < deadline:
         time.sleep(2)
-        xml = shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml") and shell(
-            args.adb, "cat", "/sdcard/ui.xml"
-        )
-        if "Remote screen" in xml or "控制中" in xml:
+        resumed = shell(args.adb, "dumpsys", "activity", "activities")
+        if "mResumedActivity" in resumed and "MainActivity" in resumed:
             state = "live"
             break
+        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
+        xml = shell(args.adb, "cat", "/sdcard/ui.xml")
         if "Load failed" in xml or "无法连接" in xml:
             state = "failed"
             break
