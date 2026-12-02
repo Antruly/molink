@@ -1,9 +1,18 @@
-/// Host desktop session reported by `/api/state` (`session_type`). Linux
-/// capture and input are X11 only, so a Wayland host reaches XWayland
-/// applications but not native Wayland ones. The core says so; the UI shows a
-/// one-time notice instead of letting the user think the feature is broken.
+/// Host desktop session reported by `/api/state` (`session_type`).
+///
+/// A Wayland host captures and injects through xdg-desktop-portal. When the
+/// user has not granted it (no dialog answer, or screen sharing without
+/// remote control), the core falls back to XWayland, which only reaches
+/// XWayland applications. The UI says which half is missing instead of
+/// letting it look like a broken feature.
 
 export type SessionType = 'x11' | 'wayland' | 'unknown'
+
+/// What the Wayland notice bar should explain:
+///  * fallback: the portal was not granted, so capture and input are XWayland.
+///  * input-only: capture is the portal, but remote control was not granted,
+///    so the keyboard and mouse still only reach XWayland applications.
+export type WaylandNoticeKind = 'fallback' | 'input-only'
 
 /// Treats anything the core did not send (an older build) as unknown rather
 /// than guessing.
@@ -54,10 +63,27 @@ export function dismissWaylandNotice(
   }
 }
 
-/// The bar is shown only for a Wayland host, and only until it is dismissed.
-export function shouldShowWaylandNotice(
+/// Which notice a Wayland host needs, or null when the portal is doing both
+/// jobs. The backend names come from `/api/state` (`capture.backend` and
+/// `input.backend`); an older core that does not report them is treated as the
+/// XWayland fallback, which is what it is.
+export function waylandNoticeKind(
   sessionType: unknown,
+  captureBackend: unknown,
+  inputBackend: unknown,
+): WaylandNoticeKind | null {
+  if (normalizeSessionType(sessionType) !== 'wayland') return null
+  const capture = typeof captureBackend === 'string' ? captureBackend : ''
+  if (!capture.startsWith('wayland')) return 'fallback'
+  const input = typeof inputBackend === 'string' ? inputBackend : ''
+  if (!input.startsWith('wayland')) return 'input-only'
+  return null
+}
+
+/// A notice is shown for a Wayland host until the user closes it.
+export function shouldShowWaylandNotice(
+  kind: WaylandNoticeKind | null,
   dismissed: boolean,
 ): boolean {
-  return normalizeSessionType(sessionType) === 'wayland' && !dismissed
+  return kind !== null && !dismissed
 }

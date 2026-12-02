@@ -101,6 +101,8 @@ export interface Welcome {
     tile_h: number
     synthetic: boolean
     backend?: string
+    /** The host pointer is part of the picture (Wayland portal); hide ours. */
+    embedded_cursor?: boolean
     /** The capture backend implements set_display_mode. */
     can_set_display_mode?: boolean
   }

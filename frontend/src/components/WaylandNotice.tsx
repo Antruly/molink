@@ -5,20 +5,28 @@ import {
   dismissWaylandNotice,
   shouldShowWaylandNotice,
   waylandNoticeDismissed,
+  waylandNoticeKind,
 } from '../lib/session-type'
 import { useAppStore } from '../store/app'
 
-/// A host running a Wayland session can only capture and control XWayland
-/// applications. Say so once instead of letting the missing native windows
-/// look like a broken feature. It is an inline bar (never a dialog) and its
-/// dismissal is remembered in localStorage.
+/// A Wayland host captures and injects through xdg-desktop-portal. When the
+/// user has not granted it, the core falls back to XWayland, which only
+/// reaches XWayland applications. Two cases get different advice: nothing was
+/// granted (restart and allow both), or screen sharing was granted without
+/// remote control (re-authorize and enable remote control). It is an inline
+/// bar (never a dialog) and its dismissal is remembered in localStorage.
 export function WaylandNotice() {
   const { t } = useTranslation()
   const localMode = useAppStore((state) => state.localMode)
-  const sessionType = useAppStore((state) => state.server?.session_type)
+  const server = useAppStore((state) => state.server)
   const [dismissed, setDismissed] = useState(waylandNoticeDismissed)
+  const kind = waylandNoticeKind(
+    server?.session_type,
+    server?.capture?.backend,
+    server?.input?.backend,
+  )
 
-  if (!localMode || !shouldShowWaylandNotice(sessionType, dismissed)) {
+  if (!localMode || !shouldShowWaylandNotice(kind, dismissed)) {
     return null
   }
 
@@ -38,7 +46,9 @@ export function WaylandNotice() {
           {t('wayland.title')}
         </div>
         <div className="mt-0.5 leading-relaxed text-muted">
-          {t('wayland.body')}
+          {kind === 'input-only'
+            ? t('wayland.inputBody')
+            : t('wayland.body')}
         </div>
       </div>
       <button

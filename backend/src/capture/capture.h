@@ -230,6 +230,11 @@ class capture_source {
   /// Short identifier: "x11-shm", "x11", "synthetic".
   virtual std::string backend() const = 0;
 
+  /// True when the captured pixels already contain the host pointer (the
+  /// Wayland portal composites it into the stream). The page then hides its
+  /// own cursor instead of drawing a second one.
+  virtual bool embedded_cursor() const { return false; }
+
   /// Tile format the active preset produces, for recovery paths that build
   /// tiles by hand (a refresh must not paint colour over a monochrome preset).
   virtual tile_format frame_format() const { return tile_format::bgra; }
@@ -1031,6 +1036,11 @@ class capture_base : public capture_source {
 
 /// Returns nullptr when the build has no X11 support.
 std::unique_ptr<capture_source> make_x11_capture(const capture_options& options);
+
+/// Wayland capture through xdg-desktop-portal ScreenCast and PipeWire.
+/// Returns nullptr when the build lacks the portal/PipeWire dependencies.
+std::unique_ptr<capture_source> make_wayland_capture(
+    const capture_options& options);
 
 /// Returns nullptr when the build does not target Windows.
 std::unique_ptr<capture_source> make_windows_capture(

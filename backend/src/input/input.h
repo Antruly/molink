@@ -48,6 +48,11 @@ class input_injector {
 /// XTEST. Never throws.
 std::unique_ptr<input_injector> make_x11_input(std::string& err);
 
+/// Wayland input through the xdg-desktop-portal RemoteDesktop interface.
+/// Returns nullptr when the build lacks portal support or the user denied the
+/// remote-control request.
+std::unique_ptr<input_injector> make_wayland_input(std::string& err);
+
 /// Windows SendInput backend. Returns nullptr on other platforms.
 std::unique_ptr<input_injector> make_windows_input(std::string& err);
 

@@ -1,0 +1,533 @@
+#include "capture/capture.h"
+
+#if MOLINK_HAVE_WAYLAND
+
+#include <pipewire/pipewire.h>
+#include <spa/param/video/format-utils.h>
+#include <spa/param/video/raw-utils.h>
+#include <spa/pod/builder.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <future>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "capture/frame_encode.h"
+#include "diag_log.h"
+#include "protocol/frame_packet.h"
+#include "wayland/portal.h"
+
+namespace molink {
+namespace {
+
+uint64_t epoch_us() {
+  using namespace std::chrono;
+  return static_cast<uint64_t>(
+      duration_cast<microseconds>(system_clock::now().time_since_epoch())
+          .count());
+}
+
+/// The compositor commonly hands back a padded row. Keep only the visible
+/// pixels and normalise the channel order to the BGRA every encoder expects.
+void copy_bgra_rows(const uint8_t* source, int stride, int width, int height,
+                    uint32_t spa_format, uint8_t* destination) {
+  const bool swap_red_blue = spa_format == SPA_VIDEO_FORMAT_RGBA ||
+                             spa_format == SPA_VIDEO_FORMAT_RGBx;
+  const bool has_alpha = spa_format == SPA_VIDEO_FORMAT_BGRA ||
+                         spa_format == SPA_VIDEO_FORMAT_RGBA;
+  for (int row = 0; row < height; ++row) {
+    const uint8_t* input = source + static_cast<std::size_t>(row) * stride;
+    uint8_t* output = destination + static_cast<std::size_t>(row) * width * 4;
+    if (!swap_red_blue && has_alpha) {
+      std::memcpy(output, input, static_cast<std::size_t>(width) * 4);
+      continue;
+    }
+    for (int x = 0; x < width; ++x) {
+      const uint8_t r = input[x * 4 + 0];
+      const uint8_t g = input[x * 4 + 1];
+      const uint8_t b = input[x * 4 + 2];
+      const uint8_t a = has_alpha ? input[x * 4 + 3] : 0xff;
+      output[x * 4 + 0] = swap_red_blue ? r : b;
+      output[x * 4 + 1] = g;
+      output[x * 4 + 2] = swap_red_blue ? b : r;
+      output[x * 4 + 3] = a;
+    }
+  }
+}
+
+}  // namespace
+
+class wayland_capture final : public capture_base {
+ public:
+  explicit wayland_capture(const capture_options& options)
+      : capture_base(options.fps), options_(options) {}
+
+  ~wayland_capture() override { stop(); }
+
+  bool start(std::string& err) override {
+    if (running_.load()) return true;
+    std::promise<std::string> ready;
+    std::future<std::string> status = ready.get_future();
+    running_.store(true);
+    thread_ = std::thread([this, &ready] { thread_main(ready); });
+    const std::string init_error = status.get();
+    if (!init_error.empty()) {
+      running_.store(false);
+      if (thread_.joinable()) thread_.join();
+      err = init_error;
+      return false;
+    }
+    return true;
+  }
+
+  void stop() override {
+    running_.store(false);
+    // A start() blocked on the permission dialog must not delay shutdown for
+    // the whole timeout.
+    wayland::portal::instance().cancel();
+    if (thread_.joinable()) thread_.join();
+    teardown();
+  }
+
+  std::string backend() const override { return "wayland-portal"; }
+  bool is_real() const override { return true; }
+  bool embedded_cursor() const override { return true; }
+
+  std::vector<display_info> displays() const override {
+    std::lock_guard<std::mutex> lock(display_mutex_);
+    return displays_;
+  }
+
+  display_info current_display_info() const override {
+    std::lock_guard<std::mutex> lock(display_mutex_);
+    return display_;
+  }
+
+  int current_display() const override { return 0; }
+  bool select_display(int index) override { return index == 0; }
+
+  bool copy_pixels(std::vector<uint8_t>& out, int& width,
+                   int& height) override {
+    std::lock_guard<std::mutex> lock(pixels_mutex_);
+    if (frame_.empty() || width_ == 0 || height_ == 0) return false;
+    out = frame_;
+    width = width_;
+    height = height_;
+    return true;
+  }
+
+ private:
+  void thread_main(std::promise<std::string>& ready) {
+    std::string err;
+    wayland::portal& portal = wayland::portal::instance();
+    if (!portal.start(err)) {
+      running_.store(false);
+      ready.set_value(err);
+      return;
+    }
+    const std::vector<wayland::portal_stream> streams = portal.streams();
+    if (streams.empty()) {
+      portal.stop();
+      running_.store(false);
+      ready.set_value("the portal granted no stream");
+      return;
+    }
+    stream_ = streams.front();
+    if (!connect_pipewire(err)) {
+      // Nothing will consume the session: close it so the compositor stops
+      // the share and the next start can ask again.
+      teardown();
+      portal.stop();
+      running_.store(false);
+      ready.set_value(err);
+      return;
+    }
+    width_ = static_cast<uint16_t>(stream_.width);
+    height_ = static_cast<uint16_t>(stream_.height);
+    {
+      std::lock_guard<std::mutex> lock(display_mutex_);
+      display_ = display_info{};
+      display_.index = 0;
+      display_.name = "Wayland (portal)";
+      display_.x = stream_.x;
+      display_.y = stream_.y;
+      display_.width = width_;
+      display_.height = height_;
+      display_.input_width =
+          stream_.logical_width > 0 ? stream_.logical_width : stream_.width;
+      display_.input_height =
+          stream_.logical_height > 0 ? stream_.logical_height : stream_.height;
+      display_.primary = true;
+      displays_.assign(1, display_);
+    }
+    ready.set_value("");
+
+    const auto interval = std::chrono::milliseconds(1000 / target_fps());
+    auto next_frame = std::chrono::steady_clock::now();
+    while (running_.load()) {
+      // A short iterate timeout keeps the keyframe/rate checks alive even when
+      // the compositor sends nothing (a still desktop has no new frames).
+      if (loop_ != nullptr) {
+        const int iterated = pw_loop_iterate(loop_, 20);
+        // A closed stream keeps returning immediately; do not spin.
+        if (iterated < 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+      if (!active_.load()) {
+        frame_ready_ = false;
+        continue;
+      }
+      // Consume the request only while active: a viewer that joins while the
+      // source is idle must still get its keyframe once it becomes active.
+      const bool keyframe = keyframe_requested_.exchange(false);
+      const auto now = std::chrono::steady_clock::now();
+      const bool input_waiting = input_capture_ready(last_capture_);
+      const bool due = now >= next_frame;
+      const bool have_frame = frame_ready_;
+      frame_ready_ = false;
+      if (!have_frame && !(keyframe && have_previous_)) continue;
+      if (!have_frame && keyframe && have_previous_) {
+        // A viewer joined or a decoder lost its reference while the screen was
+        // still: resend the newest pixels instead of waiting for damage.
+      } else if (!due && !input_waiting && !keyframe) {
+        // The compositor delivered faster than the target frame rate; keep the
+        // newest pixels for the next due tick.
+        frame_ready_ = true;
+        continue;
+      }
+
+      bool key = keyframe || !have_previous_;
+      std::string encode_error;
+      if (input_waiting) note_input_trigger(trigger_us_, trigger_);
+      else {
+        trigger_us_ = epoch_us();
+        trigger_ = capture_trigger::timer;
+      }
+      if (!publish_frame(key, encode_error)) {
+        if (!encode_error.empty()) {
+          diag().log(diag_level::warn, "capture.wayland",
+                     "frame encode failed: " + encode_error);
+          std::fprintf(stderr, "molink wayland capture: %s\n",
+                       encode_error.c_str());
+        }
+      } else {
+        last_capture_ = now;
+        next_frame = now + interval;
+      }
+    }
+    teardown();
+  }
+
+  bool connect_pipewire(std::string& err) {
+    std::string fd_error;
+    const int fd = wayland::portal::instance().open_pipewire_remote(fd_error);
+    if (fd < 0) {
+      err = fd_error;
+      return false;
+    }
+    pw_init(nullptr, nullptr);
+    loop_ = pw_loop_new(nullptr);
+    if (loop_ == nullptr) {
+      ::close(fd);
+      err = "cannot create the PipeWire loop";
+      return false;
+    }
+    context_ = pw_context_new(loop_, nullptr, 0);
+    if (context_ == nullptr) {
+      ::close(fd);
+      err = "cannot create the PipeWire context";
+      return false;
+    }
+    core_ = pw_context_connect_fd(context_, fd, nullptr, 0);
+    if (core_ == nullptr) {
+      ::close(fd);
+      err = "cannot connect to the portal's PipeWire remote";
+      return false;
+    }
+
+    pw_properties* properties =
+        pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
+                          "Capture", PW_KEY_MEDIA_ROLE, "Screen",
+                          PW_KEY_APP_NAME, "moLink", nullptr);
+    stream_handle_ = pw_stream_new(core_, "moLink screen", properties);
+    if (stream_handle_ == nullptr) {
+      err = "cannot create the PipeWire stream";
+      return false;
+    }
+    static const pw_stream_events stream_events = {
+        .version = PW_VERSION_STREAM_EVENTS,
+        .state_changed = &wayland_capture::on_state_changed,
+        .param_changed = &wayland_capture::on_param_changed,
+        .process = &wayland_capture::on_process,
+    };
+    pw_stream_add_listener(stream_handle_, &stream_listener_, &stream_events,
+                           this);
+
+    uint8_t buffer[1024];
+    spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+    spa_rectangle default_size = SPA_RECTANGLE(1, 1);
+    spa_rectangle min_size = SPA_RECTANGLE(1, 1);
+    spa_rectangle max_size = SPA_RECTANGLE(16384, 16384);
+    spa_fraction default_rate = SPA_FRACTION(0, 1);
+    spa_fraction min_rate = SPA_FRACTION(0, 1);
+    spa_fraction max_rate = SPA_FRACTION(240, 1);
+    const spa_pod* params[1];
+    params[0] = static_cast<spa_pod*>(spa_pod_builder_add_object(
+        &builder, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+        SPA_FORMAT_mediaType,
+        SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype,
+        SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format,
+        SPA_POD_CHOICE_ENUM_Id(
+            5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA,
+            SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA,
+            SPA_VIDEO_FORMAT_BGRx),
+        SPA_FORMAT_VIDEO_size,
+        SPA_POD_CHOICE_RANGE_Rectangle(&default_size, &min_size, &max_size),
+        SPA_FORMAT_VIDEO_framerate,
+        SPA_POD_CHOICE_RANGE_Fraction(&default_rate, &min_rate, &max_rate)));
+    const int result = pw_stream_connect(
+        stream_handle_, PW_DIRECTION_INPUT, stream_.node_id,
+        static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT |
+                                     PW_STREAM_FLAG_MAP_BUFFERS),
+        params, 1);
+    if (result < 0) {
+      err = std::string("cannot connect the PipeWire stream: ") +
+            std::strerror(-result);
+      return false;
+    }
+    // The format arrives asynchronously. Give the compositor a moment so the
+    // first published frame has the right size and stride.
+    for (int i = 0; i < 250 && width_ == 0; ++i) {
+      pw_loop_iterate(loop_, 20);
+      if (!running_.load()) return true;
+    }
+    return true;
+  }
+
+  void teardown() {
+    if (stream_handle_ != nullptr) {
+      pw_stream_destroy(stream_handle_);
+      stream_handle_ = nullptr;
+    }
+    if (core_ != nullptr) {
+      pw_core_disconnect(core_);
+      core_ = nullptr;
+    }
+    if (context_ != nullptr) {
+      pw_context_destroy(context_);
+      context_ = nullptr;
+    }
+    if (loop_ != nullptr) {
+      pw_loop_destroy(loop_);
+      loop_ = nullptr;
+    }
+  }
+
+  static void on_state_changed(void* data, pw_stream_state old,
+                               pw_stream_state state, const char* error) {
+    (void)old;
+    (void)data;
+    if (state == PW_STREAM_STATE_ERROR && error != nullptr) {
+      diag().log(diag_level::warn, "capture.wayland",
+                 std::string("PipeWire stream error: ") + error);
+      std::fprintf(stderr, "molink wayland capture: stream error: %s\n", error);
+    }
+  }
+
+  static void on_param_changed(void* data, uint32_t id,
+                               const struct spa_pod* param) {
+    auto* self = static_cast<wayland_capture*>(data);
+    if (id != SPA_PARAM_Format || param == nullptr) return;
+    spa_video_info_raw info;
+    if (spa_format_video_raw_parse(param, &info) < 0) return;
+    self->format_ = info.format;
+    if (info.size.width > 0 && info.size.height > 0) {
+      const int width = static_cast<int>(info.size.width);
+      const int height = static_cast<int>(info.size.height);
+      std::lock_guard<std::mutex> lock(self->pixels_mutex_);
+      if (width != self->width_ || height != self->height_) {
+        self->width_ = static_cast<uint16_t>(width);
+        self->height_ = static_cast<uint16_t>(height);
+        self->previous_.clear();
+        self->have_previous_ = false;
+        self->frame_.clear();
+        self->keyframe_requested_.store(true);
+        std::lock_guard<std::mutex> display_lock(self->display_mutex_);
+        self->display_.width = static_cast<uint16_t>(width);
+        self->display_.height = static_cast<uint16_t>(height);
+        if (!self->displays_.empty()) self->displays_[0] = self->display_;
+      }
+    }
+  }
+
+  static void on_process(void* data) {
+    auto* self = static_cast<wayland_capture*>(data);
+    pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream_handle_);
+    if (buffer == nullptr) return;
+    // The compositor may deliver at the monitor rate while the target capture
+    // rate is lower. Copying 33 MiB/s worth of 4K pixels for frames that will
+    // never be published wastes the capture thread; keep the newest pixels at
+    // the publish cadence instead. Input and keyframe requests bypass the
+    // limiter so typing stays responsive.
+    const auto copy_now = std::chrono::steady_clock::now();
+    const bool urgent = self->keyframe_requested_.load() ||
+                        self->input_priority_pending() || !self->have_previous_;
+    if (!urgent && copy_now < self->next_copy_) {
+      pw_stream_queue_buffer(self->stream_handle_, buffer);
+      return;
+    }
+    if (buffer->buffer != nullptr && buffer->buffer->n_datas > 0) {
+      self->next_copy_ =
+          copy_now + std::chrono::milliseconds(1000 / self->target_fps());
+      std::lock_guard<std::mutex> lock(self->pixels_mutex_);
+      spa_data& plane = buffer->buffer->datas[0];
+      if (plane.data != nullptr && plane.chunk != nullptr) {
+        const int width = self->width_;
+        const int height = self->height_;
+        if (width > 0 && height > 0) {
+          const int stride = plane.chunk->stride != 0
+                                 ? plane.chunk->stride
+                                 : width * 4;
+          const std::size_t expected =
+              static_cast<std::size_t>(width) * height * 4;
+          if (self->frame_.size() != expected) self->frame_.resize(expected);
+          const uint8_t* source =
+              static_cast<const uint8_t*>(plane.data) + plane.chunk->offset;
+          copy_bgra_rows(source, stride, width, height, self->format_,
+                         self->frame_.data());
+          self->frame_ready_ = true;
+          self->note_grab(true, self->width_, self->height_);
+        }
+      }
+    }
+    pw_stream_queue_buffer(self->stream_handle_, buffer);
+  }
+
+  bool publish_frame(bool keyframe, std::string& err) {
+    std::lock_guard<std::mutex> pixels_lock(pixels_mutex_);
+    const uint16_t tile = std::max<uint16_t>(
+        64, options_.tile_size == 0 ? 256 : options_.tile_size);
+    const std::size_t stride = static_cast<std::size_t>(width_) * 4;
+    if (frame_.size() != stride * height_) {
+      err = "pixel buffer size mismatch";
+      return false;
+    }
+    if (previous_.size() != frame_.size()) {
+      previous_.assign(frame_.size(), 0);
+      have_previous_ = false;
+    }
+
+    protocol::frame_header header;
+    const uint32_t frame_seq = next_capture_seq();
+    header.frame_seq = frame_seq;
+    header.codec = static_cast<uint8_t>(protocol::codec::bgra);
+    header.flags = keyframe ? protocol::kFrameFlagKeyframe
+                            : protocol::kFrameFlagPartial;
+    header.screen_w = width_;
+    header.screen_h = height_;
+    header.tile_w = tile;
+    header.tile_h = tile;
+
+    const auto build_start = std::chrono::steady_clock::now();
+    const uint64_t encode_start_us = epoch_us();
+    std::vector<protocol::tile_blob> tiles;
+    build_changed_tiles(frame_.data(), stride, width_, height_, tile,
+                        previous_.data(), keyframe, nullptr,
+                        /*force_opaque=*/false,
+                        quality_change_threshold(options_.change_threshold),
+                        tiles);
+
+    encode_options encoding;
+    encoding.compress = options_.compress && quality_compress();
+    encoding.format = quality_format();
+    encoding.effort = quality_effort();
+    encoding.av1 = av1_for_frame();
+    encoding.av1_qp = quality_av1_qp();
+    encoding.av1_grayscale = quality_av1_grayscale();
+    encoding.av1_downscale = quality_av1_downscale();
+    encoding.tile_downscale = quality_tile_downscale();
+    encoding.av1_max_area_percent = quality_av1_max_area_percent();
+    encoding.av1_full_frame = quality_av1_full_frame();
+    encoding.av1_full_screen_until_us = av1_full_screen_until();
+    bool stream_keyframe = false;
+    encoding.av1_stream = stream_for_frame(tiles, header.screen_w,
+                                           header.screen_h, stream_keyframe);
+    encoding.av1_stream_keyframe = stream_keyframe;
+    encoding.av1_stream_qp = quality_av1_qp_stream();
+    std::vector<uint8_t> av1_payload;
+    bool av1_only = false;
+
+    std::vector<uint8_t> payload;
+    if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride,
+                              payload, &av1_payload, err, &av1_only)) {
+      return false;
+    }
+    const uint64_t encode_end_us = epoch_us();
+    note_build_time(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - build_start)
+            .count()));
+
+    auto frame = std::make_shared<captured_frame>();
+    frame->seq = frame_seq;
+    frame->ts_us = epoch_us();
+    frame->capture_start_us = capture_start_us_;
+    frame->capture_done_us = capture_done_us_;
+    frame->encode_start_us = encode_start_us;
+    frame->encode_end_us = encode_end_us;
+    frame->trigger = trigger_;
+    frame->trigger_us = trigger_us_;
+    frame->keyframe = keyframe;
+    frame->width = width_;
+    frame->height = height_;
+    frame->tile_w = tile;
+    frame->tile_h = tile;
+    frame->codec = header.codec;
+    frame->payload = std::move(payload);
+    frame->av1_payload = std::move(av1_payload);
+    frame->av1_only = av1_only;
+    publish(std::move(frame));
+
+    have_previous_ = true;
+    return true;
+  }
+
+  capture_options options_;
+  wayland::portal_stream stream_;
+  std::thread thread_;
+  pw_loop* loop_ = nullptr;
+  pw_context* context_ = nullptr;
+  pw_core* core_ = nullptr;
+  pw_stream* stream_handle_ = nullptr;
+  spa_hook stream_listener_{};
+  uint32_t format_ = SPA_VIDEO_FORMAT_BGRx;
+  bool frame_ready_ = false;
+
+  mutable std::mutex pixels_mutex_;
+  std::vector<uint8_t> frame_;
+  std::vector<uint8_t> previous_;
+  bool have_previous_ = false;
+  uint16_t width_ = 0;
+  uint16_t height_ = 0;
+  uint64_t capture_start_us_ = 0;
+  uint64_t capture_done_us_ = 0;
+  uint64_t trigger_us_ = 0;
+  capture_trigger trigger_ = capture_trigger::timer;
+  std::chrono::steady_clock::time_point last_capture_{};
+  std::chrono::steady_clock::time_point next_copy_{};
+  mutable std::mutex display_mutex_;
+  display_info display_;
+  std::vector<display_info> displays_;
+};
+
+std::unique_ptr<capture_source> make_wayland_capture(
+    const capture_options& options) {
+  return std::make_unique<wayland_capture>(options);
+}
+
+}  // namespace molink
+
+#endif  // MOLINK_HAVE_WAYLAND

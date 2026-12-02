@@ -2943,9 +2943,12 @@ export function SessionView({
                       height: tab.frame.screenH,
                     }
                   : {}),
-                ...(tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                  ? { cursor: remoteCursorCss ?? 'default' }
-                  : {}),
+                ...(tab.phase === 'live' && !virtualMouse &&
+                welcome?.tiles.embedded_cursor
+                  ? { cursor: 'none' }
+                  : tab.phase === 'live' && tab.controlEnabled && !virtualMouse
+                    ? { cursor: remoteCursorCss ?? 'default' }
+                    : {}),
               }}
             >
               <TileCanvas
@@ -2953,7 +2956,9 @@ export function SessionView({
                 mode={displayMode}
                 sessionKey={tab.id}
               />
-              {(!tab.controlEnabled || virtualMouse) && !synthetic ? (
+              {(!tab.controlEnabled || virtualMouse) &&
+              !synthetic &&
+              !welcome?.tiles.embedded_cursor ? (
                 <RemoteCursor
                   shape={tab.cursorShape}
                   position={tab.cursorPosition}
