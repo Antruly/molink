@@ -142,6 +142,9 @@ class auth_state {
   /// Include the host pointer in the captured picture. Off by default; the
   /// next capture start picks it up.
   void set_show_remote_cursor(bool enabled);
+  /// Skip certificate verification when talking to the directory. Off by
+  /// default; the next request builds a fresh TLS context.
+  void set_server_insecure_tls(bool enabled);
   /// Port-forward opt-in: allow a viewer to open TCP tunnels to targets on
   /// this host. Off by default; the per-open gate reads it live.
   void set_port_forward_enabled(bool enabled);

@@ -3335,6 +3335,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["device_name"] = settings.device_name;
             j["avatar"] = settings.avatar;
             j["server_enabled"] = settings.server_enabled;
+            j["server_insecure_tls"] = settings.server_insecure_tls;
             j["stun_server"] = settings.stun_server;
             j["long_term_code"] = settings.long_term_code;
             j["audio_quality"] = settings.audio_quality;
@@ -3381,6 +3382,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                  flag("terminal_enabled", before.terminal_enabled);
              const bool show_remote_cursor =
                  flag("show_remote_cursor", before.show_remote_cursor);
+             const bool server_insecure_tls =
+                 flag("server_insecure_tls", before.server_insecure_tls);
              const bool port_forward_enabled = flag(
                  "port_forward_enabled", before.port_forward_enabled);
              const std::string* sandbox_roots =
@@ -3472,6 +3475,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              }
              deps.auth->set_terminal_enabled(terminal_enabled);
              deps.auth->set_show_remote_cursor(show_remote_cursor);
+             // The next directory request rebuilds its TLS context, so the
+             // switch applies immediately without a restart.
+             deps.auth->set_server_insecure_tls(server_insecure_tls);
              // The session controller reads this through a live callback, so
              // the next forward-open is refused or allowed without a restart.
              deps.auth->set_port_forward_enabled(port_forward_enabled);
@@ -3479,6 +3485,16 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                deps.auth->set_ip_allowlist(*allowlist_text);
              }
              const app_settings after = deps.auth->settings();
+             if (!before.server_insecure_tls && after.server_insecure_tls) {
+               // Turning certificate verification off weakens every later
+               // directory request, so audit it even for a loopback write:
+               // the peer and the line's timestamp say who and when.
+               std::vector<diag_field> fields;
+               fields.push_back({"peer", req.peer_ip()});
+               fields.push_back({"setting", "server_insecure_tls"});
+               diag().log(diag_level::warn, "settings.security",
+                          "server certificate verification disabled", fields);
+             }
              if (deps.on_access_changed &&
                  after.allow_remote_access != before.allow_remote_access) {
                // The QUIC listener cannot attribute a UDP peer, so it binds
@@ -3521,6 +3537,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              j["download_root_default"] = default_download_root();
              j["terminal_enabled"] = after.terminal_enabled;
              j["show_remote_cursor"] = after.show_remote_cursor;
+             j["server_insecure_tls"] = after.server_insecure_tls;
              j["port_forward_enabled"] = after.port_forward_enabled;
              j["ip_allowlist"] = after.ip_allowlist;
              j["stun_server"] = after.stun_server;
@@ -3559,6 +3576,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                   "download_root");
              note(before.terminal_enabled == after.terminal_enabled,
                   "terminal_enabled");
+             note(before.server_insecure_tls == after.server_insecure_tls,
+                  "server_insecure_tls");
              note(before.port_forward_enabled == after.port_forward_enabled,
                   "port_forward_enabled");
              note(before.ip_allowlist == after.ip_allowlist, "ip_allowlist");

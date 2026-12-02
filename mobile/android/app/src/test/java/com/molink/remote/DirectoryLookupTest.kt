@@ -20,6 +20,16 @@ import kotlin.concurrent.thread
  */
 class DirectoryLookupTest {
 
+    @Test
+    fun theDefaultDirectoryIncludesItsPort() {
+        // The directory listens on 28430, not 443. A URL without the port
+        // makes every lookup talk to a closed port, which the app reports as
+        // a timeout - the symptom that looked like "ID connection is broken".
+        assertTrue(
+            DirectoryLookup.DEFAULT_DIRECTORY.contains(":28430"),
+        )
+    }
+
     private val servers = mutableListOf<ServerSocket>()
     private val requests = AtomicInteger(0)
 

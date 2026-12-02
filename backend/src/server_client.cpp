@@ -878,6 +878,10 @@ bool server_client::request(bool post_method, const std::string& base_url,
   // unconditionally keeps the "is the URL TLS?" question in one place.
   outgoing.ca_path =
       auth_ ? effective_server_ca(auth_->settings()) : std::string();
+  // Off by default; when the user turned it on, the directory's certificate
+  // (self-signed or private-CA) is accepted without a trust-store check.
+  outgoing.insecure_tls =
+      auth_ ? auth_->settings().server_insecure_tls : false;
   directory_http_result result;
   const bool ok = directory_http_execute(outgoing, result, error);
   if (detailed != nullptr) *detailed = result;

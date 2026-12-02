@@ -133,6 +133,12 @@ struct app_settings {
   std::string server_invite;
   /// Optional PEM CA bundle used to verify an HTTPS directory.
   std::string server_ca;
+  /// Skip the certificate check when talking to the directory over HTTPS.
+  /// Off by default. With it on, any certificate (including a self-signed or
+  /// private-CA one) is accepted, so a man in the middle cannot be detected.
+  /// Only turn it on in a network you control, e.g. a directory on an
+  /// intranet address whose certificate the system trust store does not know.
+  bool server_insecure_tls = false;
   /// STUN server for ICE: "host[:port]", empty = built-in default,
   /// "none" disables server-reflexive candidates.
   std::string stun_server;
