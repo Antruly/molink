@@ -231,7 +231,9 @@ class DirectoryLookup(
     }
 
     companion object {
-        const val DEFAULT_DIRECTORY = "https://molink.ssvr.top"
+        // The directory listens on 28430, not 443: without the port every
+        // lookup talks to a closed port and the app reports a timeout.
+        const val DEFAULT_DIRECTORY = "https://molink.ssvr.top:28430"
 
         /** Connect/read timeout for one lookup attempt. */
         const val TIMEOUT_MS = 8_000
