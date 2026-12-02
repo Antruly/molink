@@ -850,31 +850,22 @@ export function PreferencesControls({
             </select>
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
-              <LayoutGrid size={14} className="text-accent" />
-              {t('settings.newConnectionMode')}
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <LayoutGrid size={14} className="text-accent" />
+                {t('settings.newConnectionWindow')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.newConnectionWindowHint')}
+              </div>
             </div>
-            <p className="text-[11px] leading-relaxed text-muted">
-              {t('settings.newConnectionModeHint')}
-            </p>
-            <Segment<'tab' | 'window' | 'sessions'>
-              value={newConnectionMode}
-              onChange={setNewConnectionMode}
-              options={[
-                {
-                  value: 'tab',
-                  label: t('settings.newConnectionTab'),
-                },
-                {
-                  value: 'window',
-                  label: t('settings.newConnectionWindow'),
-                },
-                {
-                  value: 'sessions',
-                  label: t('settings.newConnectionSessions'),
-                },
-              ]}
+            <Toggle
+              checked={newConnectionMode !== 'tab'}
+              onChange={(enabled) =>
+                setNewConnectionMode(enabled ? 'sessions' : 'tab')
+              }
+              label={t('settings.newConnectionWindow')}
             />
           </div>
 
