@@ -22,7 +22,7 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
         <span className="text-[15px] font-semibold tracking-tight">moLink</span>
       </div>
       <div className="mx-1 h-5 w-px shrink-0 bg-line" />
-      <TabBar inline />
+      <TabBar inline showHome={showHome} />
       <div className="ml-1 flex shrink-0 items-center gap-1">
         <UpdateNotice />
         {home ? (

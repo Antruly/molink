@@ -55,7 +55,13 @@ function SecurityIcon({ tab }: { tab: SessionTab }) {
   )
 }
 
-export function TabBar({ inline = false }: { inline?: boolean }) {
+export function TabBar({
+  inline = false,
+  showHome = true,
+}: {
+  inline?: boolean
+  showHome?: boolean
+}) {
   const { t } = useTranslation()
   const tabs = useAppStore((state) => state.tabs)
   const activeTabId = useAppStore((state) => state.activeTabId)
@@ -77,19 +83,21 @@ export function TabBar({ inline = false }: { inline?: boolean }) {
           : 'flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line-soft bg-surface/40 px-2'
       }
     >
-      <button
-        type="button"
-        onClick={() => setActiveTab('home')}
-        className={
-          'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] transition ' +
-          (activeTabId === 'home'
-            ? 'bg-accent-soft text-accent'
-            : 'text-muted hover:bg-panel hover:text-ink')
-        }
-      >
-        <House size={14} />
-        {t('tabs.home')}
-      </button>
+      {showHome ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab('home')}
+          className={
+            'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] transition ' +
+            (activeTabId === 'home'
+              ? 'bg-accent-soft text-accent'
+              : 'text-muted hover:bg-panel hover:text-ink')
+          }
+        >
+          <House size={14} />
+          {t('tabs.home')}
+        </button>
+      ) : null}
 
       {tabs.map((tab) => (
         <div
@@ -164,15 +172,17 @@ export function TabBar({ inline = false }: { inline?: boolean }) {
         </div>
       ))}
 
-      <button
-        type="button"
-        onClick={() => setActiveTab('home')}
-        aria-label={t('tabs.new')}
-        title={t('tabs.new')}
-        className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-panel hover:text-ink"
-      >
-        <Plus size={15} />
-      </button>
+      {showHome ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab('home')}
+          aria-label={t('tabs.new')}
+          title={t('tabs.new')}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-panel hover:text-ink"
+        >
+          <Plus size={15} />
+        </button>
+      ) : null}
     </div>
   )
 }

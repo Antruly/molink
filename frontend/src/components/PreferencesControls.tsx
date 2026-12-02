@@ -10,6 +10,7 @@ import {
   KeyRound,
   Keyboard,
   Languages,
+  LayoutGrid,
   Moon,
   Network,
   Sun,
@@ -734,6 +735,10 @@ export function PreferencesControls({
   const setWatermarkFade = useAppStore((state) => state.setWatermarkFade)
   const autoAudio = useAppStore((state) => state.autoAudio)
   const setAutoAudio = useAppStore((state) => state.setAutoAudio)
+  const newConnectionMode = useAppStore((state) => state.newConnectionMode)
+  const setNewConnectionMode = useAppStore(
+    (state) => state.setNewConnectionMode,
+  )
   const remoteClipboardFiles = useAppStore(
     (state) => state.remoteClipboardFiles,
   )
@@ -843,6 +848,34 @@ export function PreferencesControls({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+              <LayoutGrid size={14} className="text-accent" />
+              {t('settings.newConnectionMode')}
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted">
+              {t('settings.newConnectionModeHint')}
+            </p>
+            <Segment<'tab' | 'window' | 'sessions'>
+              value={newConnectionMode}
+              onChange={setNewConnectionMode}
+              options={[
+                {
+                  value: 'tab',
+                  label: t('settings.newConnectionTab'),
+                },
+                {
+                  value: 'window',
+                  label: t('settings.newConnectionWindow'),
+                },
+                {
+                  value: 'sessions',
+                  label: t('settings.newConnectionSessions'),
+                },
+              ]}
+            />
           </div>
 
           <div className="space-y-2">

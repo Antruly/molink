@@ -39,6 +39,56 @@ export function openSessionWindow(target: SessionWindowTarget): boolean {
   return shellInfo.enabled || handle !== null
 }
 
+/// A dedicated tabbed session window: the first session opens it, later
+/// sessions are posted into it as new tabs. Keeping sessions out of the home
+/// window leaves that window with nothing but the connect form.
+let sessionsWindow: Window | null = null
+
+export function sessionsWindowUrl(target: SessionWindowTarget): string {
+  const url = new URL(window.location.href)
+  url.search = ''
+  url.searchParams.set('sessions', '1')
+  url.searchParams.set('host', target.host)
+  url.searchParams.set('port', String(target.port))
+  url.searchParams.set('token', target.token)
+  if (target.label) url.searchParams.set('label', target.label)
+  if (target.intent) url.searchParams.set('intent', target.intent)
+  const client = new URLSearchParams(window.location.search).get('client')
+  if (client) url.searchParams.set('client', client)
+  if (shellInfo.enabled) {
+    url.searchParams.set('shell', '1')
+    url.searchParams.set('platform', shellInfo.platform)
+  }
+  return `${url.pathname}?${url.searchParams.toString()}`
+}
+
+/// Opens (or reuses) the session window and returns false only when the
+/// browser blocked the popup, so the caller can fall back to a tab.
+export function openSessionsWindow(target: SessionWindowTarget): boolean {
+  const handle = window.open(
+    sessionsWindowUrl(target),
+    'molink-sessions',
+    'popup=yes,width=1280,height=820',
+  )
+  if (handle) sessionsWindow = handle
+  return shellInfo.enabled || handle !== null
+}
+
+/// Adds one session to the already open session window. Falls back to opening
+/// the window when it was closed or the browser dropped the reference (for
+/// example after a reload of this page).
+export function addSessionToWindow(target: SessionWindowTarget): boolean {
+  if (sessionsWindow && !sessionsWindow.closed) {
+    sessionsWindow.postMessage(
+      { type: 'molink:open-session', target },
+      window.location.origin,
+    )
+    sessionsWindow.focus()
+    return true
+  }
+  return openSessionsWindow(target)
+}
+
 /// The first connection of a run is opened as its own window; later
 /// connections become tabs.
 export function claimFirstWindow(): boolean {

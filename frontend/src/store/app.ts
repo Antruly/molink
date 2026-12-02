@@ -101,6 +101,13 @@ export type { SessionPresetId } from '../lib/session-presets'
 /// A control session starts with input enabled; a view-only session starts
 /// with it off. The session toolbar can still change it later.
 export type SessionMode = 'control' | 'view'
+
+/// Where a newly opened remote session appears:
+/// - `tab`: a tab beside the connect page in this window;
+/// - `window`: a separate single-session window (the pop-out layout);
+/// - `sessions`: a dedicated tabbed window; the first session opens it and
+///   later sessions join it as tabs, leaving the home window clean.
+export type NewConnectionMode = 'tab' | 'window' | 'sessions'
 import { nextVisibleTabId, type PaneKind } from '../lib/session-intent'
 // #136 established session-modes as the single list of connect modes; the pane
 // helper keeps the pure tab-ordering functions. Both must agree on the union.
@@ -243,6 +250,9 @@ interface AppState {
   watermarkFade: boolean
   /// Play the remote machine's sound as soon as a session is live.
   autoAudio: boolean
+  /// Where new connections go: a tab in the current window, or a separate
+  /// tabbed window (`window`) that keeps the home window clean.
+  newConnectionMode: NewConnectionMode
   /// Remote Explorer file clipboard -> this machine's clipboard. Off by
   /// default: enabling it transfers the whole file selection over the session.
   remoteClipboardFiles: boolean
@@ -328,6 +338,7 @@ interface AppState {
   setQualityWatermark: (enabled: boolean) => void
   setWatermarkFade: (enabled: boolean) => void
   setAutoAudio: (enabled: boolean) => void
+  setNewConnectionMode: (mode: NewConnectionMode) => void
   setRemoteClipboardFiles: (enabled: boolean) => void
   setClipboardVirtualFiles: (enabled: boolean) => void
   /// Banner state for a remote clipboard selection that needs an explicit
@@ -461,6 +472,7 @@ const THEME_KEY = 'molink.theme'
 const QUALITY_KEY = 'molink.quality'
 const WATERMARK_FADE_KEY = 'molink.watermarkFade'
 const AUTO_AUDIO_KEY = 'molink.autoAudio'
+const NEW_CONNECTION_MODE_KEY = 'molink.newConnectionMode'
 const REMOTE_CLIPBOARD_FILES_KEY = 'molink.remoteClipboardFiles'
 const CLIPBOARD_VIRTUAL_FILES_KEY = 'molink.clipboardVirtualFiles'
 const CLOSE_BEHAVIOR_KEY = 'molink.closeBehavior'
@@ -945,6 +957,10 @@ export const useAppStore = create<AppState>((set, get) => {
     // pointer is crossing the picture to reach them.
     watermarkFade: readStorage(WATERMARK_FADE_KEY) !== '0',
     autoAudio: readStorage(AUTO_AUDIO_KEY) !== '0',
+    newConnectionMode: (() => {
+      const stored = readStorage(NEW_CONNECTION_MODE_KEY)
+      return stored === 'window' || stored === 'sessions' ? stored : 'tab'
+    })(),
     // On by default: pasting a file copied on the remote is the feature, and
     // the settings switch still lets a user opt out.
     remoteClipboardFiles: readStorage(REMOTE_CLIPBOARD_FILES_KEY) !== '0',
@@ -1026,6 +1042,11 @@ export const useAppStore = create<AppState>((set, get) => {
     setAutoAudio: (enabled) => {
       writeStorage(AUTO_AUDIO_KEY, enabled ? '1' : '0')
       set({ autoAudio: enabled })
+    },
+
+    setNewConnectionMode: (mode) => {
+      writeStorage(NEW_CONNECTION_MODE_KEY, mode)
+      set({ newConnectionMode: mode })
     },
 
     setRemoteClipboardFiles: (enabled) => {
