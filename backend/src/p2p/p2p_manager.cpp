@@ -300,7 +300,9 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
   outgoing_.emplace(id, std::move(entry));
 
   // Same-NAT direct path: ask the directory for the target's LAN address and
-  // data ports. It only fills them for a requester behind the same public IP.
+  // data ports. Only a private address is worth trying before the public one;
+  // the directory fills it for a requester behind the same public IP, and a
+  // deployment can publish one for clients on the same network.
   // `relay=only` means the user asked for a relayed path, so do not bypass it.
   if (!relay_only) enqueue([this, id, target] {
     server_client::device_lan_info info;
@@ -309,13 +311,25 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
       plog("lan lookup failed: " + error);
       return;
     }
-    if (info.address.empty() ||
-        (info.quic_port <= 0 && info.tcp_port <= 0)) {
+    if (info.address.empty()) return;
+    if (!is_lan_address(info.address)) {
+      // 目录可能把公网地址塞进 address（旧版本、或部署方配置错误），
+      // 拿它当局域网地址去连只会多等一次超时。
+      plog("lan-first: " + info.address +
+           " is not a private address; using the ordinary path");
       return;
     }
-    plog("lan candidate " + info.address + " quic=" +
-         std::to_string(info.quic_port) + " tcp=" +
-         std::to_string(info.tcp_port));
+    if (info.quic_port <= 0 && info.tcp_port <= 0) {
+      plog("lan-first: no direct data ports; using the ordinary path");
+      return;
+    }
+    directory_device_info device;
+    device.lan = info.address;
+    device.host = info.host;
+    device.port = info.port;
+    const device_connect_plan plan = make_device_connect_plan(device);
+    plog("lan-first: trying " + host_port_text(plan.lan_host, plan.port) +
+         " before " + host_port_text(plan.wan_host, plan.port));
     post_([this, id, info] { start_lan_direct(id, info); });
   });
 

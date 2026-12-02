@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "net/device_address.h"
 #include "net/directory_http.h"
 
 // directory_address() opens a probe socket; keep the platform headers local to
@@ -115,6 +116,8 @@ bool server_client::lookup_device(const std::string& id, device_lan_info& out,
   }
   try {
     const json response = json::parse(body);
+    // /v1/devices 的顶层就是一台设备。局域网地址（address）、公网地址（host，
+    // 旧目录为 peer_ip）与端口共用同一套解析，没带 address 时与旧行为一致。
     out = device_lan_info{};
     out.address = response.value("address", std::string());
     out.port = response.value("port", 0);
@@ -122,6 +125,9 @@ bool server_client::lookup_device(const std::string& id, device_lan_info& out,
     out.tcp_port = response.value("tcp_port", 0);
     out.tls_cert = response.value("tls_cert", std::string());
     out.tls_fingerprint = response.value("tls_fingerprint", std::string());
+    // 对外可达地址：新目录用 host，旧目录只有 peer_ip。
+    out.host = response.value("host", std::string());
+    if (out.host.empty()) out.host = response.value("peer_ip", std::string());
   } catch (...) {
     error = "the directory returned invalid JSON";
     return false;

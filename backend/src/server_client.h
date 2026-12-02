@@ -147,7 +147,12 @@ class server_client {
 
   /// One same-NAT direct endpoint from GET /v1/devices.
   struct device_lan_info {
+    /// The host's self-reported LAN address (GET /v1/devices `address`).
     std::string address;
+    /// The address to reach the host from outside its LAN: `host` from the
+    /// public lookup, `peer_ip` from an older directory. Empty when the
+    /// directory did not send either.
+    std::string host;
     int port = 0;
     int quic_port = 0;
     int tcp_port = 0;
