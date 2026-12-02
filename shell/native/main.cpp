@@ -2435,11 +2435,15 @@ void on_script_message(WebKitUserContentManager*, WebKitJavascriptResult* result
     // Session windows run in their own process, so the page cannot reach the
     // window that opened them. Ask the instance that owns the single-instance
     // socket to present its window ("show" is what a second launch sends).
-    const int fd = connect_instance(instance_socket_path());
-    if (fd >= 0) {
-      const char message[] = "show";
-      (void)::write(fd, message, sizeof(message) - 1);
+    // Try every candidate path: the launcher and the session may not agree on
+    // XDG_RUNTIME_DIR.
+    for (const std::string& candidate : instance_socket_candidates()) {
+      const int fd = connect_instance(candidate);
+      if (fd < 0) continue;
+      const ssize_t sent = ::write(fd, "show\n", 5);
+      (void)sent;
       ::close(fd);
+      break;
     }
   } else if (action == "minimize") {
     // Minimising always lives in the tray, regardless of the close setting.

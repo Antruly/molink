@@ -72,6 +72,8 @@ export function TitleBar() {
   // null = centred by CSS; once dragged, explicit viewport coordinates.
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const dragRef = useRef<{ dx: number; dy: number } | null>(null)
+  // Press position of a title-bar drag that has not moved far enough yet.
+  const dragCandidate = useRef<{ x: number; y: number } | null>(null)
 
   if (!shellInfo.enabled || shellInfo.platform === 'macos') return null
 
@@ -266,11 +268,32 @@ export function TitleBar() {
         if (event.button !== 0) return
         const target = event.target as HTMLElement
         // Buttons and the draggable tab strip keep their own gestures; every
-        // other spot on the title row moves the window.
+        // other spot on the title row can move the window.
         if (target.closest('button') || target.closest('[draggable="true"]')) {
+          dragCandidate.current = null
           return
         }
+        // Do not start a native move on press: it would swallow the second
+        // click of a double-click. Wait until the pointer actually moves.
+        dragCandidate.current = { x: event.clientX, y: event.clientY }
+      }}
+      onPointerMove={(event) => {
+        const start = dragCandidate.current
+        if (start === null) return
+        if (
+          Math.abs(event.clientX - start.x) < 4 &&
+          Math.abs(event.clientY - start.y) < 4
+        ) {
+          return
+        }
+        dragCandidate.current = null
         windowAction('drag')
+      }}
+      onPointerUp={() => {
+        dragCandidate.current = null
+      }}
+      onPointerCancel={() => {
+        dragCandidate.current = null
       }}
       onDoubleClick={(event) => {
         const target = event.target as HTMLElement
@@ -289,24 +312,13 @@ export function TitleBar() {
           <div className="min-w-0 flex-1 overflow-hidden pl-1">
             <TabBar inline showHome={false} />
           </div>
-          {/* A blank drag strip to the right of the tabs: the tab strip stops
-              before the window controls instead of running under them. */}
-          <div
-            className="h-full w-16 shrink-0"
-            onPointerDown={(event) => {
-              if (event.button === 0) windowAction('drag')
-            }}
-            onDoubleClick={() => windowAction('maximize')}
-          />
+          {/* A blank area to the right of the tabs: the tab strip stops
+              before the window controls instead of running under them. The
+              row's own handlers make it draggable. */}
+          <div className="h-full w-16 shrink-0" />
         </>
       ) : (
-        <div
-          className="h-full flex-1"
-          onPointerDown={(event) => {
-            if (event.button === 0) windowAction('drag')
-          }}
-          onDoubleClick={() => windowAction('maximize')}
-        />
+        <div className="h-full flex-1" />
       )}
 
       <div className="flex items-center gap-1">
