@@ -34,7 +34,7 @@
 容器（dockur/windows，KVM 加速，自动安装）：
 
 - `win10`：Windows 10 x64，VNC http://127.0.0.1:8006 ，RDP 127.0.0.1:3389，用户 Docker / admin
-- `win7`：Windows 7 Ultimate **x86**，ISO 用 /home/zwy/vms/win7-x86.iso（dockur 自带 7u 源 403，改挂 custom.iso），VNC http://127.0.0.1:8007 ，RDP 127.0.0.1:3390
+- `win7`：Windows 7 Ultimate（dockur `7u`，OS x64），装 **x86 应用**（WoW64）验证 x86 构建；x86 系统镜像源在本机不可达（archive.org 超时、files.dog 403），故先用 x64 系统跑 x86 二进制。VNC http://127.0.0.1:8007 ，RDP 127.0.0.1:3390
 - 安装包已挂进 OEM：win10 用 `moLink-0.12.52-setup-x64.exe`，win7 用
   `moLink-0.12.52-native-setup-x86.exe`，`install.bat` 静默安装（日志 C:\OEM\install.log）
 - 存储目录：`/home/zwy/vms/win10`、`/home/zwy/vms/win7`
