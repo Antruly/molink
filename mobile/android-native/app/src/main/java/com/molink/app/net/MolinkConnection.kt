@@ -195,6 +195,16 @@ class MolinkConnection(
         Log.i("MolinkInput", "release button=$button sent=$ok")
     }
 
+    /// Two-finger scroll, in whole wheel notches. Same wire event the web
+    /// client sends (`k: "wheel"`, positive dx/dy = right/down); the host
+    /// keeps the fractional part itself, so one notch is one notch and a
+    /// slow drag does not turn into a burst of full-speed wheel steps.
+    fun sendWheel(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        val sent = socket?.send("""{"type":"input","k":"wheel","dx":$dx,"dy":$dy}""")
+        Log.i("MolinkInput", "wheel dx=$dx dy=$dy sent=$sent")
+    }
+
     /// Text committed by the IME, sent as `k: "text"` so the host receives the
     /// characters the layout produced rather than key positions (a phone
     /// keyboard has no physical codes). The protocol caps one text event at

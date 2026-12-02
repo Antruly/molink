@@ -3,6 +3,7 @@ package com.molink.app
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
@@ -73,6 +74,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
@@ -84,6 +87,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -95,6 +99,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.min
 
 /// Mirrors the desktop web palette (`frontend/src/index.css`): blue-slate
@@ -268,6 +273,73 @@ private fun pictureRect(viewW: Float, viewH: Float, imageW: Int, imageH: Int): R
     return RectF(left, top, left + w, top + h)
 }
 
+/// The picture as the user currently sees it: the aspect-fit rectangle scaled
+/// about its centre and panned. Zoom and pan are a local view state -- the
+/// host keeps sending its full picture and only pointer positions travel
+/// back through the inverse of this transform.
+private data class PictureView(val base: RectF?, val zoom: Float, val pan: Offset) {
+    private val scale: Float get() = if (zoom <= 0f) 1f else zoom
+
+    /// The rectangle the picture is drawn into right now.
+    val rect: RectF?
+        get() {
+            val b = base ?: return null
+            val halfW = b.width() * scale / 2f
+            val halfH = b.height() * scale / 2f
+            val cx = b.centerX() + pan.x
+            val cy = b.centerY() + pan.y
+            return RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+        }
+}
+
+/// Keeps the zoomed picture covering the aspect-fit rectangle: the scaled
+/// image can move at most until its edge meets the base edge, so a pan never
+/// exposes blank space or floats the picture away from the screen centre.
+private fun clampPan(pan: Offset, zoom: Float, base: RectF?): Offset {
+    if (base == null || zoom <= 1.0001f) return Offset.Zero
+    val maxX = base.width() * (zoom - 1f) / 2f
+    val maxY = base.height() * (zoom - 1f) / 2f
+    return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
+}
+
+/// Screen position to picture position, through the current zoom/pan. Returns
+/// null when the point is outside the visible picture (the letterbox).
+private fun picturePoint(position: Offset, view: PictureView): Pair<Double, Double>? {
+    val rect = view.rect ?: return null
+    if (!rect.contains(position.x, position.y)) return null
+    return normalized(position, rect)
+}
+
+/// Two points define a span; more fingers are unsupported by the gesture and
+/// reduced to their bounding extent.
+private fun spanOf(points: List<androidx.compose.ui.input.pointer.PointerInputChange>): Float {
+    if (points.size < 2) return 0f
+    val cx = points.sumOf { it.position.x.toDouble() } / points.size
+    val cy = points.sumOf { it.position.y.toDouble() } / points.size
+    return (points.sumOf {
+        Math.hypot((it.position.x - cx).toDouble(), (it.position.y - cy).toDouble())
+    } / points.size * 2.0).toFloat()
+}
+
+private fun centroidOf(points: List<androidx.compose.ui.input.pointer.PointerInputChange>): Offset =
+    Offset(
+        points.sumOf { it.position.x.toDouble() }.toFloat() / points.size,
+        points.sumOf { it.position.y.toDouble() }.toFloat() / points.size,
+    )
+
+/// The paper the gesture rules are written on, all in dp so a phone's density
+/// does not change how far a finger must travel.
+private const val SCROLL_STEP_DP = 14f
+private const val GESTURE_SLOP_DP = 8f
+private const val DOUBLE_TAP_SLOP_DP = 32f
+private const val MAX_ZOOM = 6f
+private const val LONG_PRESS_MS = 520L
+private const val DOUBLE_TAP_MS = 300L
+private const val INTENT_NONE = 0
+private const val INTENT_ZOOM = 1
+private const val INTENT_PAN = 2
+private const val INTENT_SCROLL = 3
+
 /// The hidden IME field always holds one space so backspace has something to
 /// delete. It is never sent: the diff against `imeStable` treats it as the
 /// unchanged prefix.
@@ -371,6 +443,22 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     }
     var imeStable by remember { mutableStateOf(IME_SENTINEL) }
     var gestureHint by remember { mutableStateOf("") }
+    // Local view state: pinch zooms the picture on this device only, and the
+    // pointer mapping uses the same transform, so a tap still lands where it
+    // looks. The host never learns that the user zoomed.
+    var zoom by remember { mutableStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    // A new host resolution means a new picture; a stale pixel pan would put
+    // it off-centre.
+    LaunchedEffect(pictureWidth, pictureHeight) {
+        zoom = 1f
+        pan = Offset.Zero
+    }
+    // Double-tap reset: the taps live outside the pointer handler so a
+    // recomposition does not forget them.
+    val lastTapAt = remember { longArrayOf(0L) }
+    val lastTapPos = remember { arrayOf(Offset.Zero) }
+    val haptic = LocalHapticFeedback.current
     // The pointer handler must not be restarted when the IME opens (that would
     // cancel a drag in progress); it reads the current value instead.
     val imeVisibleNow by rememberUpdatedState(imeVisible)
@@ -383,103 +471,317 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         }
     }
 
+    // Gesture hints are transient: a "右键点击" pill left on screen would look
+    // like part of the remote picture.
+    LaunchedEffect(gestureHint) {
+        if (gestureHint.isNotEmpty()) {
+            delay(1400)
+            gestureHint = ""
+        }
+    }
+
     // `imePadding` keeps the picture out from under the keyboard: the layout
     // shrinks to the visible area and the aspect-fit rectangle recentres
     // there, instead of the keyboard covering the bottom of the remote screen.
     Box(modifier = Modifier.fillMaxSize().background(Color.Black).imePadding()) {
-        // The video path: MediaCodec paints into this surface, which the
-        // window compositor scales into the aspect-fit rectangle. It sits
-        // under the Compose canvas, so it is invisible on the tile path.
-        if (pictureWidth > 0 && pictureHeight > 0) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val rect = pictureRect(
-                    maxWidth.value,
-                    maxHeight.value,
-                    pictureWidth,
-                    pictureHeight,
-                )
-                if (rect != null && rect.width() > 0f && rect.height() > 0f) {
-                    RemoteVideoSurface(
-                        connection = connection,
-                        width = pictureWidth,
-                        height = pictureHeight,
-                        modifier = Modifier
-                            .offset(x = rect.left.dp, y = rect.top.dp)
-                            .size(width = rect.width().dp, height = rect.height().dp),
-                    )
-                }
-            }
-        }
-        // The tile path: a persistent bitmap blitted into the same rectangle,
-        // so the two paths letterbox identically. Hidden as soon as the host
-        // moves the session to a stream, or the stale tile picture would draw
-        // over the video.
-        val streamActive = stats.streamPainted > 0
-        if (!streamActive) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                connection.renderer.version
-                val rectF = pictureRect(size.width, size.height, pictureWidth, pictureHeight)
-                    ?: return@Canvas
-                drawIntoCanvas { canvas ->
-                    connection.renderer.draw(canvas.nativeCanvas, rectF)
-                }
-            }
-        }
-        // Direct pointer: a touch is a mouse press at the point under the
-        // finger, moves follow, and lifting releases. No tap detector sits on
-        // top of it -- a tap must be a click on the host, not a UI toggle.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(connection, pictureWidth, pictureHeight) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val rect = pictureRect(
-                            size.width.toFloat(),
-                            size.height.toFloat(),
-                            pictureWidth,
-                            pictureHeight,
-                        ) ?: return@awaitEachGesture
-                        if (!rect.contains(down.position.x, down.position.y)) return@awaitEachGesture
-                        down.consume()
-                        // A tap on the picture is a click on the remote screen;
-                        // it also dismisses a keyboard that is covering it.
-                        if (imeVisibleNow) {
-                            keyboard?.hide()
-                            focusManager.clearFocus(force = true)
-                        }
-                        val start = normalized(down.position, rect)
-                        android.util.Log.i(
-                            "MolinkInput",
-                            "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
-                                "-> ${start.first},${start.second}",
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            // One transform for drawing and for hit-testing: the aspect-fit
+            // rectangle in pixels, scaled about its centre and panned. Both
+            // the video surface and the tile canvas use it, and the pointer
+            // handler inverts it, so a tap lands where it looks at every zoom.
+            val base = pictureRect(
+                constraints.maxWidth.toFloat(),
+                constraints.maxHeight.toFloat(),
+                pictureWidth,
+                pictureHeight,
+            )
+            val view = PictureView(base, zoom, pan)
+            val viewNow by rememberUpdatedState(view)
+            val streamActive = stats.streamPainted > 0
+            // The video path: MediaCodec paints into this surface, which the
+            // window compositor scales into the transformed rectangle. It sits
+            // under the Compose canvas, so it is invisible on the tile path.
+            if (base != null && base.width() > 0f && base.height() > 0f) {
+                // Laid out at the letterboxed size and scaled by a graphics
+                // layer, not by resizing the view: a TextureView that changes
+                // size re-allocates its buffer and goes black until the
+                // producer matches the new size, which a MediaCodec surface
+                // never does mid-stream.
+                RemoteVideoSurface(
+                    connection = connection,
+                    width = pictureWidth,
+                    height = pictureHeight,
+                    modifier = Modifier
+                        .offset(
+                            x = with(density) { base.left.toDp() },
+                            y = with(density) { base.top.toDp() },
                         )
-                        connection.sendPress(start.first, start.second, Molk.BUTTON_LEFT)
-                        var last = down.position
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } > 1) {
-                                // A second finger starts a scroll gesture; the
-                                // press is released so the host never keeps a
-                                // button down while the picture scrolls.
-                                gestureHint = "双指手势将在下一步接入"
-                                break
+                        .size(
+                            width = with(density) { base.width().toDp() },
+                            height = with(density) { base.height().toDp() },
+                        )
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = pan.x
+                            translationY = pan.y
+                        },
+                )
+            }
+            // The tile path: a persistent bitmap blitted into the same
+            // rectangle, so the two paths letterbox identically. Hidden as soon
+            // as the host moves the session to a stream, or the stale tile
+            // picture would draw over the video.
+            if (!streamActive) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    connection.renderer.version
+                    val rectF = viewNow.rect ?: return@Canvas
+                    drawIntoCanvas { canvas ->
+                        connection.renderer.draw(canvas.nativeCanvas, rectF)
+                    }
+                }
+            }
+            // Direct pointer with the phone gestures on top of it:
+            //  - one finger is the remote mouse: press where the finger is,
+            //    drag, and lifting is the release (a tap is a click);
+            //  - holding still for 520 ms is a right click, the same rule the
+            //    web client's touchpad uses;
+            //  - two fingers scroll the host (whole wheel notches), or pan the
+            //    local picture once it is zoomed;
+            //  - pinching scales the local picture only; the host is never told,
+            //    and pointer positions are mapped through the same transform.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(connection, pictureWidth, pictureHeight) {
+                        val stepPx = SCROLL_STEP_DP.dp.toPx()
+                        val moveSlopPx = 6.dp.toPx()
+                        val gestureSlopPx = GESTURE_SLOP_DP.dp.toPx()
+                        val doubleTapSlopPx = DOUBLE_TAP_SLOP_DP.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val shown = viewNow
+                            val downRect = shown.rect ?: return@awaitEachGesture
+                            if (!downRect.contains(down.position.x, down.position.y)) {
+                                return@awaitEachGesture
                             }
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if ((change.position - last).getDistance() > 1f) {
-                                // Clamped to the picture edge: a drag that
-                                // leaves the view must keep feeding the host.
-                                val point = normalized(change.position, rect)
-                                connection.sendMove(point.first, point.second)
-                                last = change.position
-                                change.consume()
+                            down.consume()
+                            // A tap on the picture is a click on the remote
+                            // screen; it also dismisses a keyboard covering it.
+                            if (imeVisibleNow) {
+                                keyboard?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            val now = SystemClock.uptimeMillis()
+                            val doubleTap = shown.zoom > 1.001f &&
+                                now - lastTapAt[0] < DOUBLE_TAP_MS &&
+                                (down.position - lastTapPos[0]).getDistance() < doubleTapSlopPx
+                            lastTapAt[0] = now
+                            lastTapPos[0] = down.position
+                            if (doubleTap) {
+                                // The first tap already clicked; this one only
+                                // restores the picture and is not sent to the
+                                // host.
+                                zoom = 1f
+                                pan = Offset.Zero
+                                gestureHint = "已复原"
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.none { it.pressed }) break
+                                    event.changes.forEach { it.consume() }
+                                }
+                                return@awaitEachGesture
+                            }
+                            val start = picturePoint(down.position, shown)
+                            var last = down.position
+                            var moved = false
+                            var leftDown = start != null
+                            var multi = false
+                            var intent = INTENT_NONE
+                            var announced = INTENT_NONE
+                            var span0 = 0f
+                            var centroid0 = Offset.Zero
+                            var lastSpan = 0f
+                            var lastCentroid = Offset.Zero
+                            var accum = Offset.Zero
+                            if (start != null) {
+                                android.util.Log.i(
+                                    "MolinkInput",
+                                    "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
+                                        "-> ${start.first},${start.second} zoom=${shown.zoom}",
+                                )
+                                connection.sendPress(start.first, start.second, Molk.BUTTON_LEFT)
+                            }
+                            // A still finger is a right click (the web client's
+                            // 520 ms rule). The wait uses the pointer scope's
+                            // own timeout: a motionless finger sends no events,
+                            // so the deadline has to interrupt the wait rather
+                            // than be checked on the next event.
+                            val downAt = SystemClock.uptimeMillis()
+                            var longPressDone = false
+                            try {
+                                while (true) {
+                                    val stillPossible = !moved && !multi && leftDown && !longPressDone
+                                    val remaining = LONG_PRESS_MS - (SystemClock.uptimeMillis() - downAt)
+                                    val event = if (stillPossible && remaining > 0) {
+                                        withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+                                    if (event == null) {
+                                        longPressDone = true
+                                        val point = picturePoint(last, viewNow)
+                                        if (point != null) {
+                                            connection.sendRelease(Molk.BUTTON_LEFT)
+                                            leftDown = false
+                                            connection.sendPress(
+                                                point.first, point.second, Molk.BUTTON_RIGHT,
+                                            )
+                                            connection.sendRelease(Molk.BUTTON_RIGHT)
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.LongPress,
+                                            )
+                                            gestureHint = "右键点击"
+                                            android.util.Log.i("MolinkInput", "long-press right click")
+                                        }
+                                        continue
+                                    }
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) break
+                                    if (pressed.size == 1) {
+                                        val change = pressed[0]
+                                        if (!multi &&
+                                            (change.position - last).getDistance() > moveSlopPx
+                                        ) {
+                                            moved = true
+                                            val rectNow = viewNow.rect
+                                            if (rectNow != null) {
+                                                val point = normalized(change.position, rectNow)
+                                                connection.sendMove(
+                                                    point.first, point.second,
+                                                )
+                                            }
+                                            last = change.position
+                                        }
+                                        change.consume()
+                                        continue
+                                    }
+                                    if (!multi) {
+                                        // A second finger ends the mouse
+                                        // gesture: the host must not keep a
+                                        // button down while the picture
+                                        // scrolls or zooms.
+                                        multi = true
+                                        moved = true
+                                        if (leftDown) {
+                                            connection.sendRelease(Molk.BUTTON_LEFT)
+                                            leftDown = false
+                                        }
+                                        span0 = spanOf(pressed)
+                                        centroid0 = centroidOf(pressed)
+                                        lastSpan = span0
+                                        lastCentroid = centroid0
+                                        accum = Offset.Zero
+                                        intent = INTENT_NONE
+                                        pressed.forEach { it.consume() }
+                                        continue
+                                    }
+                                    val centroid = centroidOf(pressed)
+                                    val span = spanOf(pressed)
+                                    if (intent == INTENT_NONE && span0 > 1f) {
+                                        when {
+                                            abs(span - span0) / span0 > 0.12f ->
+                                                intent = INTENT_ZOOM
+                                            (centroid - centroid0).getDistance() >
+                                                gestureSlopPx ->
+                                                intent = if (zoom > 1.001f) {
+                                                    INTENT_PAN
+                                                } else {
+                                                    INTENT_SCROLL
+                                                }
+                                        }
+                                    }
+                                    if (intent != announced) {
+                                        announced = intent
+                                        android.util.Log.i(
+                                            "MolinkInput",
+                                            "two-finger " + when (intent) {
+                                                INTENT_ZOOM -> "pinch"
+                                                INTENT_PAN -> "pan"
+                                                else -> "scroll"
+                                            },
+                                        )
+                                    }
+                                    when (intent) {
+                                        INTENT_ZOOM -> {
+                                            if (lastSpan > 1f) {
+                                                val next = (zoom * (span / lastSpan))
+                                                    .coerceIn(1f, MAX_ZOOM)
+                                                val frame = viewNow.base
+                                                if (frame != null && next != zoom) {
+                                                    // Keep the picture point
+                                                    // under the fingers fixed
+                                                    // while the scale changes.
+                                                    val cx = frame.centerX()
+                                                    val cy = frame.centerY()
+                                                    val factor = next / zoom
+                                                    val anchorX = centroid.x - cx - pan.x
+                                                    val anchorY = centroid.y - cy - pan.y
+                                                    val moved2 = Offset(
+                                                        centroid.x - cx - anchorX * factor,
+                                                        centroid.y - cy - anchorY * factor,
+                                                    )
+                                                    val bounded =
+                                                        clampPan(moved2, next, frame)
+                                                    zoom = next
+                                                    pan = if (next <= 1.001f) {
+                                                        Offset.Zero
+                                                    } else {
+                                                        bounded
+                                                    }
+                                                    gestureHint = "缩放"
+                                                }
+                                            }
+                                        }
+                                        INTENT_PAN -> {
+                                            pan = clampPan(
+                                                pan + (centroid - lastCentroid),
+                                                zoom,
+                                                viewNow.base,
+                                            )
+                                        }
+                                        INTENT_SCROLL -> {
+                                            accum += centroid - lastCentroid
+                                            val nx = (accum.x / stepPx).toInt()
+                                            val ny = (accum.y / stepPx).toInt()
+                                            if (nx != 0 || ny != 0) {
+                                                accum -= Offset(
+                                                    nx * stepPx, ny * stepPx,
+                                                )
+                                                connection.sendWheel(-nx, -ny)
+                                            }
+                                        }
+                                    }
+                                    lastSpan = span
+                                    lastCentroid = centroid
+                                    pressed.forEach { it.consume() }
+                                }
+                            } finally {
+                                if (leftDown) connection.sendRelease(Molk.BUTTON_LEFT)
+                                if (multi) {
+                                    android.util.Log.i(
+                                        "MolinkInput",
+                                        "zoom %.2f pan %.1f,%.1f".format(
+                                            zoom, pan.x, pan.y,
+                                        ),
+                                    )
+                                }
                             }
                         }
-                        connection.sendRelease(Molk.BUTTON_LEFT)
-                    }
-                },
-        )
+                    },
+            )
+        }
 
         // Placeholder until the first frame paints: connection progress and
         // errors stay readable, and the reconnect action is here.
@@ -674,6 +976,22 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 20.dp),
+            )
+        }
+        // A zoomed picture that looks slightly wrong is easier to trust when
+        // the factor is visible; it also makes the state obvious in a
+        // screenshot. Double-tap puts it back to 1×.
+        if (zoom > 1.001f) {
+            Text(
+                "%.1f×".format(zoom),
+                color = Color(0xFF5EEAD4),
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 14.dp, bottom = 40.dp)
+                    .background(Color(0xE61E2938), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
     }
