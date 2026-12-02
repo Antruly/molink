@@ -6169,7 +6169,12 @@ void session_supervisor::run() {
           stream = pinned != stream_choice::none
                        ? pinned
                        : choose_video_codec(
-                             allow && host_av1, all_stream,
+                             // Auto never picks AV1. One viewer without AV1
+                             // (or a reconnect that reports it differently)
+                             // forces an encoder rebuild plus a keyframe wait,
+                             // which showed up as a 10+ s freeze on a LAN.
+                             // AV1 still runs when the viewer pins it.
+                             false && allow && host_av1, all_stream,
                              all_h264_stream && host_h264,
                              all_vp9_stream && host_vp9,
                              all_vp8_stream && host_vp8, av1_hardware);
