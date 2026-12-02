@@ -55,17 +55,35 @@ def dump_bounds(adb: str) -> dict:
     return bounds
 
 
+def field_text(adb: str, resource: str) -> str:
+    shell(adb, "uiautomator", "dump", "/sdcard/ui.xml")
+    xml = shell(adb, "cat", "/sdcard/ui.xml")
+    match = re.search(
+        r'resource-id="%s:id/%s"[^>]*?text="([^"]*)"'
+        % (re.escape(PACKAGE), re.escape(resource)),
+        xml,
+    )
+    return match.group(1) if match else ""
+
+
 def fill(adb: str, resource: str, text: str) -> None:
     bounds = dump_bounds(adb)
     if resource not in bounds:
         raise RuntimeError(f"{resource} not on screen: {sorted(bounds)}")
     x, y = bounds[resource]
     shell(adb, "input", "tap", str(x), str(y))
-    time.sleep(0.6)
-    run(adb, "shell", "input", "keycombination", "113", "29")  # ctrl+a
-    time.sleep(0.3)
+    time.sleep(0.8)
+    # clear without ctrl+a (unreliable across IMEs): jump to the end, then
+    # delete generously. A leftover prefix would silently corrupt the address
+    # and the app would fail to connect for a reason nobody can see.
+    shell(adb, "input", "keyevent", "123")
+    for _ in range(len(text) + 24):
+        shell(adb, "input", "keyevent", "67")
     run(adb, "shell", "input", "text", text)
-    time.sleep(0.6)
+    time.sleep(0.8)
+    got = field_text(adb, resource)
+    if got != text:
+        raise RuntimeError(f"{resource} holds {got!r}, expected {text!r}")
     shell(adb, "input", "keyevent", "4")  # hide the keyboard again
     time.sleep(0.8)
 
@@ -128,6 +146,12 @@ def main() -> int:
         if "Load failed" in xml or "无法连接" in xml:
             state = "failed"
             break
+    if state != "live":
+        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
+        print("ui at failure:\n" + shell(args.adb, "cat", "/sdcard/ui.xml")[:4000],
+              file=sys.stderr)
+        print("logcat tail:\n" + shell(args.adb, "logcat", "-d", "-t", "200"),
+              file=sys.stderr)
     check(state == "live", f"session reached the control state (state={state or 'timeout'})")
 
     shell(args.adb, "exec-out", "screencap", "-p")
