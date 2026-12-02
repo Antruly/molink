@@ -182,8 +182,10 @@ async def terminal_session(port: int, token: str, timeout: float) -> dict:
                 message = await asyncio.wait_for(ws.recv(), timeout=max(0.2, deadline - time.time()))
             except asyncio.TimeoutError:
                 break
-            if isinstance(message, (bytes, bytearray)) and len(message) >= 9 and message[0] == 0x01:
-                result["output"] += message[9:].decode("utf-8", "replace")
+            # Output frames are [0x01][u64 id][u64 seq][payload]; input frames
+            # are [0x02][u64 id][payload], which is why the two offsets differ.
+            if isinstance(message, (bytes, bytearray)) and len(message) >= 17 and message[0] == 0x01:
+                result["output"] += message[17:].decode("utf-8", "replace")
                 if "FUNC-TERM-42" in result["output"]:
                     break
     return result
