@@ -195,6 +195,59 @@ class MolinkConnection(
         Log.i("MolinkInput", "release button=$button sent=$ok")
     }
 
+    /// Text committed by the IME, sent as `k: "text"` so the host receives the
+    /// characters the layout produced rather than key positions (a phone
+    /// keyboard has no physical codes). The protocol caps one text event at
+    /// 4096 UTF-8 bytes; longer commits split on code-point boundaries, and
+    /// every chunk stays under the 64-event per-message limit.
+    fun sendText(text: String) {
+        if (text.isEmpty()) return
+        for (chunk in utf8Chunks(text)) {
+            val message = JSONObject().put("type", "input").put("k", "text").put("text", chunk)
+            if (socket?.send(message.toString()) != true) {
+                Log.w(TAG, "text send failed (${chunk.length} chars)")
+                return
+            }
+        }
+        Log.i("MolinkInput", "text ${text.length} chars")
+    }
+
+    /// A special key from the IME or the session toolbar. `code` is a browser
+    /// `KeyboardEvent.code` (the host injects it as a physical key), so
+    /// Backspace/Enter/Tab/arrows land the way they do on the desktop.
+    fun sendKey(code: String, down: Boolean) {
+        val event = JSONObject().put("k", "key").put("code", code).put("down", down)
+        val sent = socket?.send(event.put("type", "input").toString())
+        Log.i("MolinkInput", "key $code down=$down sent=$sent")
+    }
+
+    private fun utf8Chunks(text: String): List<String> {
+        val chunks = ArrayList<String>(1)
+        val current = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val chars = Character.charCount(cp)
+            val size = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes + size > TEXT_EVENT_MAX_BYTES && current.isNotEmpty()) {
+                chunks.add(current.toString())
+                current.setLength(0)
+                bytes = 0
+            }
+            current.append(text, i, i + chars)
+            bytes += size
+            i += chars
+        }
+        if (current.isNotEmpty()) chunks.add(current.toString())
+        return chunks
+    }
+
     /// The session screen hands over its SurfaceView surface. A new surface
     /// means a new decoder chain, so the host is asked for a keyframe.
     fun attachVideoSurface(surface: Surface, width: Int, height: Int) {
@@ -549,5 +602,7 @@ class MolinkConnection(
         /// Asking for a keyframe re-encodes a whole screen frame; a surface
         /// that flaps must not turn that into a per-frame cost.
         const val KEYFRAME_REQUEST_GAP_MS = 700L
+        /// One `text` input event carries at most 4096 UTF-8 bytes.
+        const val TEXT_EVENT_MAX_BYTES = 4096
     }
 }

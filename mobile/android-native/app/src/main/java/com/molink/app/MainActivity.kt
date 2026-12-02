@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -71,13 +75,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -253,6 +268,37 @@ private fun pictureRect(viewW: Float, viewH: Float, imageW: Int, imageH: Int): R
     return RectF(left, top, left + w, top + h)
 }
 
+/// The hidden IME field always holds one space so backspace has something to
+/// delete. It is never sent: the diff against `imeStable` treats it as the
+/// unchanged prefix.
+private const val IME_SENTINEL = " "
+
+/// Upper bound on backspaces sent for one field change. A selection delete can
+/// remove hundreds of characters; a runaway batch would flood the input queue,
+/// and the host's document is not worse off for stopping short.
+private const val MAX_IME_BACKSPACES = 64
+
+/// Browser `KeyboardEvent.code` for a key a keyboard sends as a special key
+/// rather than as text. Letters and punctuation are left to the IME (they
+/// reach the host as a `text` event); these would otherwise be swallowed by
+/// the field or move its cursor.
+private fun keyboardCode(event: KeyEvent): String? = when (event.key) {
+    Key.Backspace -> "Backspace"
+    Key.Enter, Key.NumPadEnter -> "Enter"
+    Key.Tab -> "Tab"
+    Key.Escape -> "Escape"
+    Key.Delete -> "Delete"
+    Key.DirectionLeft -> "ArrowLeft"
+    Key.DirectionRight -> "ArrowRight"
+    Key.DirectionUp -> "ArrowUp"
+    Key.DirectionDown -> "ArrowDown"
+    Key.MoveHome -> "Home"
+    Key.MoveEnd -> "End"
+    Key.PageUp -> "PageUp"
+    Key.PageDown -> "PageDown"
+    else -> null
+}
+
 /// Picture coordinates in [0, 1] for one touch position. While a button is
 /// held the point is clamped to the edge (a drag leaving the picture must keep
 /// feeding the host); free moves outside it are dropped by the caller.
@@ -303,15 +349,44 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     } else {
         status
     }
-    // The IME is opened only by the toolbar button (or, later, by a host event
-    // saying an editable field took focus). A tap on the picture is a mouse
-    // event and must never raise the keyboard.
+    // The IME is opened only by the toolbar button or the keyboard handle; a
+    // tap on the picture is a mouse event and never raises it. The host has no
+    // "editable field took focus" message yet, so the toolbar is the entry
+    // point until that protocol event exists.
     val keyboard = LocalSoftwareKeyboardController.current
     val keyboardFocus = remember { FocusRequester() }
-    var textBuffer by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // Bumped by the toolbar button; a LaunchedEffect then focuses and shows,
+    // which is the order Android requires (show() before focus is ignored).
+    var imeRequest by remember { mutableStateOf(0) }
+    // The hidden field always carries one sentinel space so the IME has
+    // something to delete: backspace on an empty field produces no change
+    // event, and the host would never hear the key. `imeStable` mirrors the
+    // field's committed content -- the IME edits relative to what it believes
+    // the field holds, so the field is never cleared behind its back (doing so
+    // made Gboard replay characters it thought were still there).
+    var imeValue by remember {
+        mutableStateOf(TextFieldValue(IME_SENTINEL, TextRange(IME_SENTINEL.length)))
+    }
+    var imeStable by remember { mutableStateOf(IME_SENTINEL) }
     var gestureHint by remember { mutableStateOf("") }
+    // The pointer handler must not be restarted when the IME opens (that would
+    // cancel a drag in progress); it reads the current value instead.
+    val imeVisibleNow by rememberUpdatedState(imeVisible)
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    LaunchedEffect(imeRequest) {
+        if (imeRequest > 0 && !imeVisible) {
+            keyboardFocus.requestFocus()
+            delay(60)
+            keyboard?.show()
+        }
+    }
+
+    // `imePadding` keeps the picture out from under the keyboard: the layout
+    // shrinks to the visible area and the aspect-fit rectangle recentres
+    // there, instead of the keyboard covering the bottom of the remote screen.
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black).imePadding()) {
         // The video path: MediaCodec paints into this surface, which the
         // window compositor scales into the aspect-fit rectangle. It sits
         // under the Compose canvas, so it is invisible on the tile path.
@@ -367,6 +442,12 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         ) ?: return@awaitEachGesture
                         if (!rect.contains(down.position.x, down.position.y)) return@awaitEachGesture
                         down.consume()
+                        // A tap on the picture is a click on the remote screen;
+                        // it also dismisses a keyboard that is covering it.
+                        if (imeVisibleNow) {
+                            keyboard?.hide()
+                            focusManager.clearFocus(force = true)
+                        }
                         val start = normalized(down.position, rect)
                         android.util.Log.i(
                             "MolinkInput",
@@ -449,15 +530,79 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             )
         }
 
-        // Hidden field that owns the IME. It is focused only on request, so a
-        // tap on the remote picture never pops the keyboard.
+        // Hidden field that owns the IME. Committed characters go to the host
+        // as `text` while pinyin composition stays local; the sentinel space
+        // keeps backspace observable on an otherwise empty field. The diff
+        // against `imeStable` is what the user actually changed (append,
+        // backspace, or a selection replacement).
         BasicTextField(
-            value = textBuffer,
-            onValueChange = { textBuffer = it },
+            value = imeValue,
+            onValueChange = { value ->
+                if (value.composition != null) {
+                    // Pinyin in progress: client-side only, the host must not
+                    // see it until a candidate is committed.
+                    imeValue = value
+                } else {
+                    val text = value.text
+                    var prefix = 0
+                    val shared = minOf(imeStable.length, text.length)
+                    while (prefix < shared && imeStable[prefix] == text[prefix]) prefix++
+                    val removed = imeStable.length - prefix
+                    val appended = text.substring(prefix)
+                    repeat(minOf(removed, MAX_IME_BACKSPACES)) {
+                        connection.sendKey("Backspace", true)
+                        connection.sendKey("Backspace", false)
+                    }
+                    if (appended.isNotEmpty()) {
+                        val run = StringBuilder()
+                        for (c in appended) {
+                            if (c == '\n') {
+                                if (run.isNotEmpty()) {
+                                    connection.sendText(run.toString())
+                                    run.setLength(0)
+                                }
+                                connection.sendKey("Enter", true)
+                                connection.sendKey("Enter", false)
+                            } else {
+                                run.append(c)
+                            }
+                        }
+                        if (run.isNotEmpty()) connection.sendText(run.toString())
+                    }
+                    // Deleting the sentinel empties the field; put it back so
+                    // the next backspace produces another change event.
+                    if (text.isEmpty()) {
+                        imeStable = IME_SENTINEL
+                        imeValue = TextFieldValue(IME_SENTINEL, TextRange(IME_SENTINEL.length))
+                    } else {
+                        imeStable = text
+                        imeValue = value
+                    }
+                }
+            },
             modifier = Modifier
                 .size(1.dp)
                 .focusRequester(keyboardFocus)
-                .background(Color.Transparent),
+                .onPreviewKeyEvent { event ->
+                    val code = keyboardCode(event) ?: return@onPreviewKeyEvent false
+                    when (event.type) {
+                        // Send the press whole. A hardware Backspace here
+                        // arrives as KeyDown only -- the matching KeyUp is
+                        // eaten before this handler -- so waiting for it would
+                        // leave the host holding the key. Auto-repeat produces
+                        // more KeyDowns, which become more presses.
+                        KeyEventType.KeyDown -> {
+                            connection.sendKey(code, true)
+                            connection.sendKey(code, false)
+                            true
+                        }
+                        KeyEventType.KeyUp -> true
+                        else -> false
+                    }
+                },
+            textStyle = TextStyle(color = Color.Transparent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
+            keyboardActions = KeyboardActions(),
         )
         if (toolbarVisible) {
             Row(
@@ -482,11 +627,19 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     )
                 }
                 IconButton(onClick = {
-                    keyboardFocus.requestFocus()
-                    keyboard?.show()
-                    gestureHint = "键盘已呼出（输入随协议接入）"
+                    if (imeVisibleNow) {
+                        keyboard?.hide()
+                        focusManager.clearFocus(force = true)
+                        gestureHint = ""
+                    } else {
+                        imeRequest += 1
+                    }
                 }) {
-                    Icon(Icons.Filled.Keyboard, contentDescription = "键盘", tint = Color.White)
+                    Icon(
+                        Icons.Filled.Keyboard,
+                        contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
+                        tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
+                    )
                 }
                 IconButton(onClick = onDisconnect) {
                     Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
