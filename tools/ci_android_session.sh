@@ -10,8 +10,14 @@ host_dir="${RUNNER_TEMP:-/tmp}/host"
 mkdir -p "$host_dir"
 printf 'allow_remote_access=1\nallow_web_client=1\nterminal_enabled=1\n' > "$host_dir/settings"
 
+web_root="$GITHUB_WORKSPACE/frontend/dist"
+if [ ! -f "$web_root/index.html" ]; then
+  echo "no web client at $web_root: the Android shell loads the host's page" >&2
+  exit 1
+fi
+
 MOLINK_CONFIG_DIR="$host_dir" "$GITHUB_WORKSPACE/backend/build/molink-core" --port 28418 \
-  > "$host_dir/core.log" 2>&1 &
+  --web-root "$web_root" > "$host_dir/core.log" 2>&1 &
 host_pid=$!
 trap 'kill "$host_pid" 2>/dev/null || true' EXIT
 
