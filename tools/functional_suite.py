@@ -172,7 +172,10 @@ async def terminal_session(port: int, token: str, timeout: float) -> dict:
         if term_id is None:
             result["error"] = "term-open timed out"
             return result
-        command = "echo FUNC-TERM-$((6*7))\r\n"
+        # A literal marker, not shell arithmetic: the host may hand the
+        # session cmd.exe on Windows and sh on Unix, and only `echo <word>`
+        # means the same thing in both.
+        command = "echo FUNC-TERM-42\r\n"
         await ws.send(b"\x02" + struct.pack("<Q", term_id) + command.encode())
         while time.time() < deadline:
             try:
