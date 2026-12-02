@@ -230,7 +230,11 @@ export default function App() {
             <AppHeader showHome={false} />
           )}
           <main className="flex min-h-0 flex-1 flex-col">
-            {active ? (
+            {activeTabId === 'home' ? (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <SimpleHomeView />
+              </div>
+            ) : active ? (
               renderTab(active)
             ) : (
               <div className="grid flex-1 place-items-center text-sm text-muted">

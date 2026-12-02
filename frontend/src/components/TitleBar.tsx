@@ -62,6 +62,7 @@ export function TitleBar() {
   const tabs = useAppStore((state) => state.tabs)
   const activeTabId = useAppStore((state) => state.activeTabId)
   const closeTab = useAppStore((state) => state.closeTab)
+  const setActiveTab = useAppStore((state) => state.setActiveTab)
   const closeBehavior = useAppStore((state) => state.windowCloseBehavior)
   const setCloseBehavior = useAppStore((state) => state.setWindowCloseBehavior)
   const sessions = isSessionsWindow()
@@ -293,7 +294,12 @@ export function TitleBar() {
         {sessions ? (
           <WindowButton
             label={t('window.focusMain')}
-            onClick={() => focusMainWindow()}
+            onClick={() => {
+              // The shell spawns session windows as separate processes, so
+              // there is no window.opener there. Fall back to the connect
+              // page as a tab of this window instead of doing nothing.
+              if (!focusMainWindow()) setActiveTab('home')
+            }}
           >
             <Link2 size={14} />
           </WindowButton>

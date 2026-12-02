@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError, lookupDevice } from '../../lib/api'
 import { homeLayout } from '../../lib/host-only'
 import { parseTarget } from '../../lib/target'
-import { addSessionToWindow } from '../../lib/windows'
+import { addSessionToWindow, isSessionsWindow } from '../../lib/windows'
 import { useAppStore, type SessionIntent } from '../../store/app'
 import { ServiceNotice } from '../ServiceNotice'
 import { WaylandNotice } from '../WaylandNotice'
@@ -61,8 +61,12 @@ export function SimpleHomeView() {
     // `sessions` is the shared tabbed window that stays open for later
     // connections; `tab` keeps everything in this window. A blocked popup
     // falls through to a tab here.
+    // Inside the session window the connect page is one of its tabs, so the
+    // new session belongs here instead of another window.
     const opened =
-      newConnectionMode === 'sessions' ? addSessionToWindow(target) : false
+      newConnectionMode === 'sessions' && !isSessionsWindow()
+        ? addSessionToWindow(target)
+        : false
     if (opened) {
       if (requestAccess) flash(t('simple.requestSent'))
       setError(null)

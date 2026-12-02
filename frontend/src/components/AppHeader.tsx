@@ -12,6 +12,7 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
   const activeTabId = useAppStore((state) => state.activeTabId)
   const toggleTheme = useAppStore((state) => state.toggleTheme)
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen)
+  const setActiveTab = useAppStore((state) => state.setActiveTab)
   // Inside a session the floating toolbar owns theme and settings; the home
   // page keeps them here so they remain reachable without a session.
   const home = activeTabId === 'home' || !showHome
@@ -28,7 +29,9 @@ export function AppHeader({ showHome = true }: { showHome?: boolean }) {
         {isSessionsWindow() ? (
           <button
             type="button"
-            onClick={() => focusMainWindow()}
+            onClick={() => {
+              if (!focusMainWindow()) setActiveTab('home')
+            }}
             title={t('window.focusMain')}
             aria-label={t('window.focusMain')}
             className="btn btn-quiet h-8 w-8 !px-0"
