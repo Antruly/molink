@@ -116,7 +116,8 @@ def main() -> int:
     while time.time() < deadline:
         time.sleep(2)
         resumed = shell(args.adb, "dumpsys", "activity", "activities")
-        if "mResumedActivity" in resumed and "MainActivity" in resumed:
+        on_control_screen = "MainActivity" in resumed and "input_address" not in xml
+        if on_control_screen:
             state = "live"
             break
         shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
