@@ -1,0 +1,226 @@
+name: Functional
+
+# End-to-end checks that the product actually works, not just that it compiles.
+#
+# Each job starts a real molink-core host and drives it the way a viewer does:
+# a desktop session that must deliver frames, a terminal session that must run
+# a command and stream its output, and a file listing. The Android job goes
+# further and drives the real client APK inside an emulator against that host.
+#
+# Cross-OS (Windows host with a Linux client and the reverse) needs a
+# rendezvous both runners can reach; the directory + relay pair is that
+# rendezvous, and it is exercised by the directory's own tests. These jobs keep
+# the per-platform behaviour honest without depending on a public service.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  UVCPP_VERSION: ${{ vars.UVCPP_VERSION || '1.13.1' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev
+          python3 -m pip install --user websockets
+
+      - name: Fetch prebuilt libuvcpp
+        run: ./packaging/fetch-uvcpp.sh linux-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
+
+      - name: Build core
+        run: |
+          cmake -S backend -B backend/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
+          cmake --build backend/build --parallel
+
+      # Xvfb gives the host a real X11 display, so capture is the real X11
+      # backend (not the synthetic fallback) and --expect-desktop is honest.
+      - name: Functional suite (X11 capture, terminal, files)
+        run: |
+          xvfb-run -a python3 tools/functional_suite.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/func" \
+            --expect-desktop
+
+      - name: Upload the core log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-log-linux
+          path: ${{ runner.temp }}/func/core.log
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch prebuilt libuvcpp
+        shell: bash
+        run: ./packaging/fetch-uvcpp.sh msvc-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
+
+      - name: Build zlib (static)
+        shell: bash
+        run: |
+          ./packaging/clone-retry.sh --depth 1 --branch v1.3.1 \
+            https://github.com/madler/zlib.git "$RUNNER_TEMP/zlib"
+          cmake -S "$RUNNER_TEMP/zlib" -B "$RUNNER_TEMP/zlib/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/zlib/prefix"
+          cmake --build "$RUNNER_TEMP/zlib/build" --config Release --target install
+
+      - name: Build core
+        shell: bash
+        run: |
+          cmake -S backend -B backend/build \
+            -DMOLINK_UVCPP_PREFIX="$(cygpath -m "$RUNNER_TEMP/uvcpp")" \
+            -DZLIB_USE_STATIC_LIBS=ON \
+            -DZLIB_INCLUDE_DIR="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/include")" \
+            -DZLIB_LIBRARY="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/lib/zlibstatic.lib")"
+          cmake --build backend/build --config Release --parallel
+
+      - name: Locate the built core
+        shell: bash
+        run: |
+          core=$(find backend/build -name molink-core.exe -type f | head -1)
+          if [ -z "$core" ]; then
+            echo "::error::molink-core.exe was not built"
+            find backend/build -maxdepth 2 -type d | head -20
+            exit 1
+          fi
+          echo "core: $core"
+          echo "CORE_EXE=$(cygpath -w "$PWD/$core")" >> "$GITHUB_ENV"
+
+      - name: Install the test client
+        shell: bash
+        run: python -m pip install websockets
+
+      # A GitHub Windows runner has no interactive desktop, so capture falls
+      # back to synthetic frames and the suite checks the protocol, the tile
+      # stream and the file API instead of pixels. The terminal is asserted
+      # only when the session can actually own a console.
+      - name: Functional suite (protocol, frames, terminal if available)
+        shell: bash
+        run: |
+          export PATH="$(cygpath -u "$RUNNER_TEMP/uvcpp/bin"):$PATH"
+          python tools/functional_suite.py \
+            --core "$CORE_EXE" \
+            --workdir "$RUNNER_TEMP/func" \
+            --allow-terminal-input-unverified
+
+      - name: Upload the core log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-log-windows
+          path: ${{ runner.temp }}/func/core.log
+          if-no-files-found: ignore
+
+  android:
+    # The emulator job is heavy (KVM, ~10 minutes); run it on demand and on
+    # main so a pull request does not wait for it, but a merge is covered.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'android-functional')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libssl-dev zlib1g-dev libuv1-dev
+          python3 -m pip install --user websockets
+
+      # Same toolchain the standalone android workflow uses, so the APK this
+      # job tests is built by the same recipe that ships it.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch prebuilt libuvcpp
+        run: ./packaging/fetch-uvcpp.sh linux-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
+
+      - name: Build core
+        run: |
+          cmake -S backend -B backend/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
+          cmake --build backend/build --parallel
+
+      # The Android shell is a WebView pointed at the host's own page, so a
+      # host without a web root serves nothing to connect through. A real
+      # install always ships frontend/dist; this job must too.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build the web client the host serves
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
+
+      - name: Build the client APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Run the client against the host in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash tools/ci_android_session.sh
+
+      - name: Upload the emulator screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-session
+          path: android-session.png
+          if-no-files-found: ignore
+
+      - name: Upload the host log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-log-android-host
+          path: ${{ runner.temp }}/host/core.log
+          if-no-files-found: ignore
