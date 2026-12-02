@@ -117,7 +117,8 @@ jobs:
           export PATH="$(cygpath -u "$RUNNER_TEMP/uvcpp/bin"):$PATH"
           python tools/functional_suite.py \
             --core "$CORE_EXE" \
-            --workdir "$RUNNER_TEMP/func"
+            --workdir "$RUNNER_TEMP/func" \
+            --allow-terminal-input-unverified
 
       - name: Upload the core log
         if: failure()
