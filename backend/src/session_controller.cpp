@@ -5936,6 +5936,10 @@ void session_supervisor::run() {
       bool all_h264_stream = true;
       bool all_vp9_stream = true;
       bool all_vp8_stream = true;
+      bool any_stream = false;
+      bool any_h264_stream = false;
+      bool any_vp9_stream = false;
+      bool any_vp8_stream = false;
       /// A live viewer asked for a preset that must not be chroma-subsampled
       /// (高清/真彩色). The low-delay 4:2:0 stream is then kept off so the BGRA
       /// tile path is what actually reaches that viewer.
@@ -5975,6 +5979,10 @@ void session_supervisor::run() {
         if (!peer.h264_stream) all_h264_stream = false;
         if (!peer.vp9_stream) all_vp9_stream = false;
         if (!peer.vp8_stream) all_vp8_stream = false;
+        any_stream = any_stream || peer.av1_stream;
+        any_h264_stream = any_h264_stream || peer.h264_stream;
+        any_vp9_stream = any_vp9_stream || peer.vp9_stream;
+        any_vp8_stream = any_vp8_stream || peer.vp8_stream;
       }
       // Video frames the transports discarded locally (the relay's egress
       // budget or a bounded TCP backlog). They are part of the same
@@ -6205,8 +6213,44 @@ void session_supervisor::run() {
                              all_vp8_stream && host_vp8, av1_hardware);
         }
       }
-      options_.capture->set_av1_stream_allowed(stream == stream_choice::av1);
-      options_.capture->set_h264_stream_allowed(stream == stream_choice::h264);
+      // Keep the best rung any viewer can decode as the primary, plus the best
+      // rung for viewers that cannot decode it. The capture builds both and
+      // keeps them alive; each session then takes the variant it can decode,
+      // so a join never forces the running picture onto a new encoder.
+      bool keep_av1 = false;
+      bool keep_vp9 = false;
+      bool keep_vp8 = false;
+      bool keep_h264 = false;
+      if (explicit_codec) {
+        keep_av1 = stream == stream_choice::av1;
+        keep_vp9 = stream == stream_choice::vp9;
+        keep_vp8 = stream == stream_choice::vp8;
+        keep_h264 = stream == stream_choice::h264;
+      } else if (stream != stream_choice::none) {
+        // Rank in the encoder ladder's own order so the capture's primary is
+        // the one chosen here: AV1 > VP9 > VP8 > H.264.
+        const bool rungs[4] = {allow && host_av1 && any_stream,
+                               host_vp9 && any_vp9_stream,
+                               host_vp8 && any_vp8_stream,
+                               host_h264 && any_h264_stream};
+        bool* slots[4] = {&keep_av1, &keep_vp9, &keep_vp8, &keep_h264};
+        int kept = 0;
+        for (int i = 0; i < 4 && kept < 2; ++i) {
+          if (!rungs[i]) continue;
+          *slots[i] = true;
+          if (kept == 0) {
+            stream = i == 0   ? stream_choice::av1
+                     : i == 1 ? stream_choice::vp9
+                     : i == 2 ? stream_choice::vp8
+                              : stream_choice::h264;
+          }
+          ++kept;
+        }
+      }
+      options_.capture->set_av1_stream_allowed(keep_av1);
+      options_.capture->set_vp9_stream_allowed(keep_vp9);
+      options_.capture->set_vp8_stream_allowed(keep_vp8);
+      options_.capture->set_h264_stream_allowed(keep_h264);
       // Tell viewers when an explicit codec cannot run here. The status is
       // sent on change only; `available` false keeps the picture on tiles but
       // the UI names the encoder instead of pretending it is running.
