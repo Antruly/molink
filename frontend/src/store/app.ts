@@ -957,9 +957,11 @@ export const useAppStore = create<AppState>((set, get) => {
     // pointer is crossing the picture to reach them.
     watermarkFade: readStorage(WATERMARK_FADE_KEY) !== '0',
     autoAudio: readStorage(AUTO_AUDIO_KEY) !== '0',
+    // Default to the dedicated tabbed window: the first connection opens it
+    // and the home window stays a clean connect form.
     newConnectionMode: (() => {
       const stored = readStorage(NEW_CONNECTION_MODE_KEY)
-      return stored === 'window' || stored === 'sessions' ? stored : 'tab'
+      return stored === 'tab' || stored === 'window' ? stored : 'sessions'
     })(),
     // On by default: pasting a file copied on the remote is the feature, and
     // the settings switch still lets a user opt out.
