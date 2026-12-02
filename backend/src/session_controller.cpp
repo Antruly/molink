@@ -40,6 +40,7 @@
 #endif
 #include "protocol/frame_packet.h"
 #include "service_control.h"
+#include "session_auth.h"
 #include "session_intent.h"
 #include "session_preset.h"
 #include "transport/switchable_transport.h"
@@ -2433,11 +2434,11 @@ bool session_controller::start(const std::string* initial_token) {
       });
 
   if (initial_token != nullptr) {
-    // A locked core leaves the session unauthenticated; the hello handler
-    // reports "locked" once the connection is fully established, where the
-    // error and close frame are actually delivered.
-    const bool locked = options_.lock && options_.lock->locked() &&
-                        !is_loopback_peer(peer_ip);
+    // A locked core answers the first packet with `host_locked` instead of
+    // blaming the code. The page re-shows the code entry form and sends the
+    // code in a hello; a session token is deliberately not enough to unlock
+    // the host (see session_auth.h).
+    const bool locked = hello_needs_unlock(options_.lock.get(), peer_ip);
     bool token_ok = false;
     bool session_token = false;
     bool totp_pending = false;
@@ -2498,8 +2499,9 @@ bool session_controller::start(const std::string* initial_token) {
           return false;
         }
       }
-      send_error(transport.get(), "unauthorized", "invalid token");
-      close_transport(transport_close::policy, "invalid token");
+      send_error(transport.get(), "host_locked",
+                 "the host is locked; enter the verification code to unlock it");
+      close_transport(transport_close::policy, "host locked");
       return false;
     }
   }
@@ -2513,6 +2515,16 @@ bool session_controller::start(const std::string* initial_token) {
   }
   if (session->authenticated) {
     send_welcome_message();
+  } else if (options_.lock && options_.lock->locked() &&
+             !is_loopback_peer(peer_ip)) {
+    // The page connected while the host was idle-locked. Do not leave it
+    // waiting for a hello that cannot succeed with a stale token: name the
+    // lock on the first packet (the page then shows the verification-code
+    // form). Loopback is exempt, like everywhere else in the lock gate.
+    send_error(transport.get(), "host_locked",
+               "the host is locked; enter the verification code to unlock it");
+    close_transport(transport_close::policy, "host locked");
+    return false;
   } else {
     uvcpp_json j;
     j["type"] = "hello_required";
@@ -3243,28 +3255,30 @@ void session_controller::on_text(const std::string& text) {
     // A locked host still accepts a session that presents the verification
     // code: the lock asks for the code again, it is not a blanket refusal.
     // (Access requests without a code remain blocked below.)
-    const bool locked_for_peer = options_.lock && options_.lock->locked() &&
-                                 !is_loopback_peer(peer_ip);
+    const bool locked_for_peer =
+        hello_needs_unlock(options_.lock.get(), peer_ip);
     // `session` is the reconnect credential from a previous welcome. It is a
     // session token, not a code: checking it through valid_session() keeps it
     // from bypassing the temporary code's usage budget.
     //
-    // While the host is locked the token is still honoured for a grace period.
-    // A fresh token is a stronger credential than the code itself, and a
-    // single-use code is already spent: refusing a viewer that lost the link a
-    // minute ago left it with nothing to present, and every retry counted as a
-    // failed code until the address was locked out.
-    // A token stays usable for a week and is refreshed on every use, so a
-    // viewer that was connected a moment ago can always return: after a host
-    // restart (the tokens are persisted), after an idle lock, or after a long
-    // session. A single-use code would be spent by then.
-    constexpr uint64_t kResumeLifetimeMs = 7ull * 24ull * 60ull * 60ull * 1000ull;
+    // A session token does not unlock the host. The idle lock exists to make
+    // an unattended page ask for the code again, and a token that any browser
+    // kept from before the lock would defeat exactly that. The verification
+    // code is the only credential that unlocks; it is the secret shown on the
+    // host, so the person who is allowed to continue is the one holding it.
     const std::string resume = string_field(j, "session");
     bool authenticated = false;
-    if (!resume.empty() && options_.auth &&
-        (locked_for_peer
-             ? options_.auth->valid_recent_session(resume, kResumeLifetimeMs)
-             : options_.auth->valid_session(resume))) {
+    // The credential was an existing (valid) session token. Rejecting it is
+    // not a failed code attempt, so it must not spend the per-address budget:
+    // a page that reconnects while the host is locked would otherwise lock
+    // itself out after five tries.
+    bool presented_session_token = false;
+    if (locked_for_peer && !resume.empty() && options_.auth &&
+        options_.auth->valid_session(resume)) {
+      presented_session_token = true;
+    }
+    if (!resume.empty() && options_.auth && !locked_for_peer &&
+        options_.auth->valid_session(resume)) {
       authenticated = true;
       resume_token_ = resume;
       options_.auth->touch_session(resume);
@@ -3276,9 +3290,14 @@ void session_controller::on_text(const std::string& text) {
       const login_result result = options_.auth->login(
           string_field(j, "token"), string_field(j, "totp"),
           /*consume=*/true);
-      if (result.ok) {
+      if (result.ok && hello_credential_may_unlock(locked_for_peer,
+                                                   result.session_token)) {
         authenticated = true;
         issue_resume_token();
+      } else if (result.ok) {
+        // A valid session token while the host is locked: recognised, but it
+        // does not unlock. Reported as `host_locked` below.
+        presented_session_token = true;
       } else if (result.totp_required) {
         // Keep the connection open: the page sends another hello with the
         // six-digit code. This is not a failed attempt.
@@ -3334,7 +3353,10 @@ void session_controller::on_text(const std::string& text) {
                      string_field(j, "token").size(),
                      locked_for_peer ? 1 : 0);
       }
-      if (options_.lock) {
+      // A recognised session token is not a failed attempt, and neither is a
+      // locked host: the code was not necessarily wrong. Only a wrong
+      // credential spends the per-address budget.
+      if (options_.lock && !presented_session_token && !locked_for_peer) {
         const int delay = options_.lock->record_failure(peer_ip);
         if (delay != 0) {
           const bool banned = delay < 0;
@@ -3347,8 +3369,19 @@ void session_controller::on_text(const std::string& text) {
           return;
         }
       }
-      send_error(transport.get(), "unauthorized", "invalid token");
-      close_transport(transport_close::policy, "invalid token");
+      // Locked: say so instead of blaming the code. A prior session token is
+      // acknowledged in the message because the page may still hold one; the
+      // remedy is the verification code either way, and the token is not
+      // replayed by the page (see the frontend's host_locked handling).
+      if (locked_for_peer) {
+        const hello_rejection rejection = hello_rejection_for(true);
+        send_error(transport.get(), rejection.code, rejection.message);
+        close_transport(transport_close::policy, rejection.close_reason);
+        return;
+      }
+      const hello_rejection rejection = hello_rejection_for(false);
+      send_error(transport.get(), rejection.code, rejection.message);
+      close_transport(transport_close::policy, rejection.close_reason);
       return;
     }
     diag().log(diag_level::info, "session.auth", "hello accepted",

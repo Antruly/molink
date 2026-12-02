@@ -1239,6 +1239,7 @@ export class MolinkClient {
           this.lastErrorCode === 'unauthorized' ||
           this.lastErrorCode === 'invalid_token' ||
           this.lastErrorCode === 'locked' ||
+          this.lastErrorCode === 'host_locked' ||
           this.lastErrorCode === 'too_many_attempts' ||
           this.lastErrorCode === 'ip_banned' ||
           this.lastErrorCode === 'access_denied';

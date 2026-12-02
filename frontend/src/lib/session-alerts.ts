@@ -60,6 +60,7 @@ const SESSION_ERROR_CODES = new Set([
   'too_many_attempts',
   'ip_banned',
   'locked',
+  'host_locked',
   'access_denied',
   'no_token',
   'hello_failed',
