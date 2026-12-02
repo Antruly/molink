@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -133,7 +134,14 @@ def main() -> int:
     screenshot = subprocess.run(
         [args.adb, "exec-out", "screencap", "-p"], capture_output=True
     ).stdout
-    check(len(screenshot) > 50_000, f"a screenshot was captured ({len(screenshot)} bytes)")
+    # A mostly-black remote desktop compresses to a few KB; the PNG signature
+    # and the IHDR dimensions are what prove the capture is real, not its size.
+    is_png = screenshot[:8] == b"\x89PNG\r\n\x1a\n"
+    width = height = 0
+    if is_png and len(screenshot) >= 24:
+        width, height = struct.unpack(">II", screenshot[16:24])
+    check(is_png and width > 500 and height > 500 and len(screenshot) > 2000,
+          f"a screenshot was captured ({len(screenshot)} bytes, {width}x{height})")
     with open("android-session.png", "wb") as handle:
         handle.write(screenshot)
 
