@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -38,17 +40,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.molink.app.net.ConnectionState
+import com.molink.app.net.MolinkConnection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.sp
 
 /// Mirrors the desktop web palette (`frontend/src/index.css`): blue-slate
@@ -89,7 +99,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Host(val address: String, val label: String)
+private data class Host(val address: String, val label: String, val code: String = "")
 
 @Composable
 private fun MoLinkApp() {
@@ -112,6 +122,7 @@ private fun MoLinkApp() {
 @Composable
 private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
     var address by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -136,13 +147,24 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
             isError = error != null,
             supportingText = { if (error != null) Text(error!!) },
         )
+        // Optional: a phone on the same network cannot read the host's
+        // local-only /api/device, so the code shown on the host is what it
+        // presents instead. Left blank, the client tries the local token.
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("验证码（可留空）") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        )
         Button(
             onClick = {
                 val value = address.trim()
                 if (value.isEmpty()) {
                     error = "先输入对方 ID 或地址"
                 } else {
-                    onConnect(Host(value, value))
+                    onConnect(Host(value, value, code.trim()))
                 }
             },
             modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -194,10 +216,31 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
 @Composable
 private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var toolbarVisible by remember { mutableStateOf(true) }
-    var status by remember { mutableStateOf("正在连接 ${host.address}…") }
     // Gesture feedback. The real input path replaces these lines once the
     // protocol client lands; the gesture recognition itself is final.
     var lastGesture by remember { mutableStateOf("") }
+    // The connection lives with the screen: leaving it closes the socket.
+    val connection = remember(host.address, host.code) {
+        MolinkConnection(address = host.address, code = host.code)
+    }
+    val connectionState by connection.state.collectAsState()
+    DisposableEffect(connection) {
+        connection.connect()
+        onDispose { connection.close() }
+    }
+    val status = when (val s = connectionState) {
+        is ConnectionState.Connecting -> s.message
+        is ConnectionState.Failed -> s.message
+        is ConnectionState.Connected ->
+            "已连接 · ${s.session.screenWidth}×${s.session.screenHeight}"
+        ConnectionState.Idle -> "未连接"
+    }
+    // The IME is opened only by the toolbar button (or, later, by a host event
+    // saying an editable field took focus). A tap on the picture is a mouse
+    // event and must never raise the keyboard.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val keyboardFocus = remember { FocusRequester() }
+    var textBuffer by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         // The picture. Until the decoder is wired this is the placeholder the
@@ -234,13 +277,55 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(status, color = Color(0xFFA8B5C7), fontSize = 14.sp)
+            val connected = connectionState as? ConnectionState.Connected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            ) {
+                if (connected != null) {
+                    Text("已连接", color = Color(0xFF5EEAD4), fontSize = 16.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${connected.session.screenWidth}×${connected.session.screenHeight}" +
+                            " · ${connected.session.tileCodec}" +
+                            " · ${connected.session.videoMode}",
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "${connected.session.service} ${connected.session.version}" +
+                            " · ${connected.session.captureBackend}",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("画面渲染将在下一步接入", color = Color(0xFF6B7A90), fontSize = 12.sp)
+                } else {
+                    Text(
+                        status,
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (connectionState is ConnectionState.Failed) {
+                        TextButton(onClick = { connection.connect() }) { Text("重新连接") }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(lastGesture, color = Color(0xFF6B7A90), fontSize = 12.sp)
             }
         }
 
+        // Hidden field that owns the IME. It is focused only on request, so a
+        // tap on the remote picture never pops the keyboard.
+        BasicTextField(
+            value = textBuffer,
+            onValueChange = { textBuffer = it },
+            modifier = Modifier
+                .size(1.dp)
+                .focusRequester(keyboardFocus)
+                .background(Color.Transparent),
+        )
         if (toolbarVisible) {
             Row(
                 modifier = Modifier
@@ -252,9 +337,21 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(host.label, color = Color.White, fontSize = 14.sp)
-                    Text(status, color = Color(0xFFA8B5C7), fontSize = 11.sp)
+                    Text(
+                        status,
+                        color = if (connectionState is ConnectionState.Failed) {
+                            Color(0xFFFF8F87)
+                        } else {
+                            Color(0xFFA8B5C7)
+                        },
+                        fontSize = 11.sp,
+                    )
                 }
-                IconButton(onClick = { status = "键盘已呼出（输入法接入随协议一起做）" }) {
+                IconButton(onClick = {
+                    keyboardFocus.requestFocus()
+                    keyboard?.show()
+                    lastGesture = "键盘已呼出（输入随协议接入）"
+                }) {
                     Icon(Icons.Filled.Keyboard, contentDescription = "键盘", tint = Color.White)
                 }
                 IconButton(onClick = onDisconnect) {

@@ -1,0 +1,309 @@
+package com.molink.app.net
+
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/// What the host said in its `welcome`, reduced to what the session screen
+/// shows today. Tile decoding (stage 1, second half) and the video stream
+/// (stage 3) extend this instead of re-reading the raw JSON in the UI.
+data class HostSession(
+    val session: String,
+    val protocol: Int,
+    val service: String,
+    val version: String,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val tileWidth: Int,
+    val tileHeight: Int,
+    val tileCodec: String,
+    val captureBackend: String,
+    val synthetic: Boolean,
+    val videoMode: String,
+    val streamCodecs: List<String>,
+)
+
+sealed interface ConnectionState {
+    data object Idle : ConnectionState
+    data class Connecting(val message: String) : ConnectionState
+    data class Connected(val session: HostSession) : ConnectionState
+    data class Failed(val message: String) : ConnectionState
+}
+
+/// What the host shows in its session list for a phone.
+private fun defaultClientName(): String {
+    val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    return if (model.isBlank()) "moLink Android" else "moLink Android ($model)"
+}
+
+/// The host's `/api/device` payload, read only for loopback sessions.
+private data class DeviceInfo(val token: String, val deviceName: String, val version: String)
+
+/// One WebSocket session with a moLink host.
+///
+/// The handshake mirrors `frontend/src/lib/client.ts`: a plain
+/// `GET /api/device` on a loopback host yields a session token, then
+/// `ws://host:port/ws/session` carries a `hello` whose `session` field is that
+/// token. A typed verification code goes in `token` instead, so a phone that
+/// cannot reach `/api/device` still connects. Capabilities are deliberately
+/// not advertised yet: the client has no decoder, so claiming `vp9_stream`
+/// would make the host send a stream this build cannot paint.
+class MolinkConnection(
+    private val address: String,
+    private val code: String = "",
+    private val clientName: String = defaultClientName(),
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) // the session socket is idle by nature
+        .build()
+
+    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
+    val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    private var socket: WebSocket? = null
+    private var pingJob: Job? = null
+    private var welcomeJob: Job? = null
+    private var closed = false
+
+    fun connect() {
+        closed = false
+        _state.value = ConnectionState.Connecting("正在获取连接凭据…")
+        scope.launch {
+            val endpoint = parseEndpoint(address)
+            if (endpoint == null) {
+                _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
+                return@launch
+            }
+            val (host, port) = endpoint
+            val device = runCatching { fetchDevice(host, port) }.getOrNull()
+            val sessionToken = device?.token.orEmpty()
+            if (sessionToken.isEmpty() && code.isBlank()) {
+                _state.value = ConnectionState.Failed(
+                    "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。",
+                )
+                return@launch
+            }
+            _state.value = ConnectionState.Connecting("正在连接 ${host}:${port}…")
+            openSocket(host, port, sessionToken, device?.deviceName.orEmpty())
+        }
+    }
+
+    fun close() {
+        closed = true
+        pingJob?.cancel()
+        welcomeJob?.cancel()
+        socket?.close(1000, "client closed")
+        socket = null
+        _state.value = ConnectionState.Idle
+    }
+
+    private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
+        val url = "ws://$host:$port/ws/session"
+        val request = Request.Builder().url(url).build()
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (closed) {
+                    webSocket.close(1000, "client closed")
+                    return
+                }
+                webSocket.send(helloJson(sessionToken))
+                _state.value = ConnectionState.Connecting("已建立连接，等待主机确认…")
+                welcomeJob?.cancel()
+                welcomeJob = scope.launch {
+                    delay(WELCOME_TIMEOUT_MS)
+                    if (_state.value is ConnectionState.Connecting) {
+                        _state.value = ConnectionState.Failed("主机没有响应，请确认地址和网络后重试。")
+                        webSocket.close(1001, "welcome timeout")
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                when (message.optString("type")) {
+                    "welcome" -> {
+                        welcomeJob?.cancel()
+                        val session = parseWelcome(message, hostName)
+                        _state.value = ConnectionState.Connected(session)
+                        startPing(webSocket)
+                    }
+                    "pong" -> Unit
+                    "error" -> {
+                        val text = friendlyError(message.optString("code"), message.optString("message"))
+                        _state.value = ConnectionState.Failed(text)
+                        if (message.optString("code").isNotEmpty()) {
+                            // Authentication and policy errors are final; the
+                            // socket is not coming back on its own.
+                            pingJob?.cancel()
+                        }
+                    }
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (closed) return
+                welcomeJob?.cancel()
+                pingJob?.cancel()
+                _state.value = ConnectionState.Failed(
+                    if (response != null) {
+                        "主机拒绝了连接（HTTP ${response.code}），请确认地址和验证码。"
+                    } else {
+                        "无法连接到主机，请确认对方在线、地址和端口正确。"
+                    },
+                )
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (closed) return
+                welcomeJob?.cancel()
+                pingJob?.cancel()
+                _state.value = ConnectionState.Failed(
+                    if (reason.isBlank()) "连接已断开。" else "连接已断开：${reason}",
+                )
+            }
+        })
+        socket = ws
+    }
+
+    /// Periodic `ping` keeps NAT mappings alive and notices a dead host; the
+    /// host answers `pong` from the same socket.
+    private fun startPing(ws: WebSocket) {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            while (!closed) {
+                delay(PING_INTERVAL_MS)
+                val payload = JSONObject().put("type", "ping").put("t", System.currentTimeMillis())
+                if (!ws.send(payload.toString())) break
+            }
+        }
+    }
+
+    private fun helloJson(sessionToken: String): String {
+        val hello = JSONObject()
+            .put("type", "hello")
+            .put("token", code.trim())
+            .put("intent", "desktop")
+            .put("seq_clock", true)
+            .put("tile_deflate", false)
+            .put("video_push", false)
+            .put("h264_stream", false)
+            .put("vp9_stream", false)
+            .put("vp8_stream", false)
+            .put("av1_native", false)
+            .put("clipboard_stream", true)
+            .put("clipboard_pull", true)
+            .put("webrtc", false)
+            .put("name", clientName)
+            .put("client", "molink-android")
+            .put("protocol", 1)
+        if (sessionToken.isNotEmpty()) hello.put("session", sessionToken)
+        return hello.toString()
+    }
+
+    private fun fetchDevice(host: String, port: Int): DeviceInfo {
+        val builder = Request.Builder().url("http://$host:$port/api/device")
+        // `10.0.2.2` is the emulator's alias for the development machine's
+        // loopback; the core only serves device credentials when the Host
+        // header names loopback as well, so say where the request really goes.
+        if (host == "10.0.2.2") builder.header("Host", "127.0.0.1:$port")
+        val http = client.newBuilder().readTimeout(6, TimeUnit.SECONDS).build()
+        http.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w(TAG, "device fetch failed: HTTP ${response.code}")
+                error("device http ${response.code}")
+            }
+            val body = JSONObject(response.body?.string().orEmpty())
+            return DeviceInfo(
+                token = body.optString("token"),
+                deviceName = body.optString("device_name"),
+                version = body.optString("version"),
+            )
+        }
+    }
+
+    private fun parseWelcome(message: JSONObject, hostName: String): HostSession {
+        val tiles = message.optJSONObject("tiles") ?: JSONObject()
+        val codecs = mutableListOf<String>()
+        message.optJSONArray("stream_codecs")?.let { array ->
+            for (i in 0 until array.length()) codecs.add(array.optString(i))
+        }
+        return HostSession(
+            session = message.optString("session"),
+            protocol = message.optInt("protocol", 1),
+            service = message.optString("service", "moLink Core"),
+            version = message.optString("version"),
+            screenWidth = tiles.optInt("screen_w"),
+            screenHeight = tiles.optInt("screen_h"),
+            tileWidth = tiles.optInt("tile_w"),
+            tileHeight = tiles.optInt("tile_h"),
+            tileCodec = tiles.optString("codec", "bgra"),
+            captureBackend = tiles.optString("backend"),
+            synthetic = tiles.optBoolean("synthetic"),
+            videoMode = message.optString("video_mode", "tiles"),
+            streamCodecs = codecs,
+        )
+    }
+
+    private fun friendlyError(code: String, detail: String): String = when (code) {
+        "invalid_token" -> "验证码不正确，请重新输入主机上显示的验证码。"
+        "unauthorized" -> "主机拒绝了这个连接，请确认验证码。"
+        "host_locked" -> "主机已锁定，请重新输入验证码。"
+        "locked" -> "主机已锁定，请重新输入验证码。"
+        "too_many_attempts" -> "尝试次数过多，请稍后再试。"
+        "ip_banned" -> "本机地址已被主机暂时禁止连接。"
+        "totp_required" -> "主机开启了两步验证，当前版本暂不支持。"
+        "access_denied" -> "主机用户拒绝了这次连接。"
+        "host_only_mode" -> "对方只允许作为主机，不接受远程连接。"
+        else -> if (detail.isNotBlank()) "连接失败：$detail" else "连接失败，请稍后重试。"
+    }
+
+    /// Accepts `host`, `host:port`, or a full URL; the default port is the
+    /// core's own 40701 so typing a bare address works.
+    private fun parseEndpoint(value: String): Pair<String, Int>? {
+        var text = value.trim()
+            .removePrefix("ws://").removePrefix("wss://")
+            .removePrefix("http://").removePrefix("https://")
+            .trimEnd('/')
+        if (text.isEmpty()) return null
+        // Drop any path the user pasted along with the address.
+        text = text.substringBefore('/')
+        var host = text
+        var port = DEFAULT_PORT
+        if (text.startsWith("[")) {
+            val end = text.indexOf(']')
+            if (end < 0) return null
+            host = text.substring(1, end)
+            val rest = text.substring(end + 1)
+            if (rest.startsWith(":")) port = rest.drop(1).toIntOrNull() ?: return null
+        } else if (text.count { it == ':' } == 1) {
+            host = text.substringBefore(':')
+            port = text.substringAfter(':').toIntOrNull() ?: return null
+        }
+        if (host.isBlank() || port !in 1..65535) return null
+        return host to port
+    }
+
+    private companion object {
+        const val TAG = "MolinkConnection"
+        const val DEFAULT_PORT = 40701
+        const val PING_INTERVAL_MS = 5_000L
+        const val WELCOME_TIMEOUT_MS = 8_000L
+    }
+}
