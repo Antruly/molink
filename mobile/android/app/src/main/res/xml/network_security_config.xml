@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The directory currently serves a Cloudflare Origin CA certificate: it is
+  valid for molink.ssvr.top but no public trust store ships the issuer, so a
+  stock Android build rejects it and every lookup ends as "Cannot reach the
+  directory server". The anchor below is that issuer, bundled so the app
+  verifies the chain instead of failing it. Remove this file (and the
+  manifest attribute) once the directory serves a publicly trusted
+  certificate.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/cf_origin_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
