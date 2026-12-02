@@ -1,0 +1,249 @@
+package com.molink.app
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/// The app's colour scheme mirrors the desktop shells: near-black canvas with a
+/// single accent, so the remote picture is the only thing that draws the eye.
+private val MolinkDark = darkColorScheme(
+    primary = Color(0xFF4DA3FF),
+    onPrimary = Color.Black,
+    background = Color(0xFF0B0D10),
+    onBackground = Color(0xFFE6E8EB),
+    surface = Color(0xFF14171C),
+    onSurface = Color(0xFFE6E8EB),
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // The session page owns the whole screen; the keyboard must resize it
+        // rather than cover it (the toolbar stays reachable).
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        setContent {
+            MaterialTheme(colorScheme = MolinkDark) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    MoLinkApp()
+                }
+            }
+        }
+    }
+}
+
+private data class Host(val address: String, val label: String)
+
+@Composable
+private fun MoLinkApp() {
+    var connecting by remember { mutableStateOf<Host?>(null) }
+    // Recent hosts are in memory for this first milestone; persistence lands
+    // with the connection manager (stage 3).
+    val recents = remember { mutableStateListOf<Host>() }
+
+    val session = connecting
+    if (session == null) {
+        HomeScreen(recents = recents) { host ->
+            if (recents.none { it.address == host.address }) recents.add(0, host)
+            connecting = host
+        }
+    } else {
+        SessionScreen(host = session, onDisconnect = { connecting = null })
+    }
+}
+
+@Composable
+private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
+    var address by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("moLink", fontSize = 30.sp, color = MaterialTheme.colorScheme.onBackground)
+        Text(
+            "输入对方 ID 或地址连接",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+        )
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it; error = null },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("远程 ID / 地址") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            isError = error != null,
+            supportingText = { if (error != null) Text(error!!) },
+        )
+        Button(
+            onClick = {
+                val value = address.trim()
+                if (value.isEmpty()) {
+                    error = "先输入对方 ID 或地址"
+                } else {
+                    onConnect(Host(value, value))
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("连接")
+        }
+
+        if (recents.isEmpty()) {
+            Text(
+                "还没有最近连接。连过一次之后会出现在这里。",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+            )
+        } else {
+            Text("最近连接", fontSize = 13.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(recents) { host ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(host.label, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    host.address,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                )
+                            }
+                            TextButton(onClick = { onConnect(host) }) { Text("连接") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
+    var toolbarVisible by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("正在连接 ${host.address}…") }
+    // Gesture feedback. The real input path replaces these lines once the
+    // protocol client lands; the gesture recognition itself is final.
+    var lastGesture by remember { mutableStateOf("") }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // The picture. Until the decoder is wired this is the placeholder the
+        // gestures are tested against.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            toolbarVisible = !toolbarVisible
+                            lastGesture = "单击（直接指针）"
+                        },
+                        onLongPress = { lastGesture = "长按 = 右键" },
+                    )
+                }
+                .pointerInput(Unit) {
+                    // Two-finger drag scrolls. One finger moves the pointer.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        lastGesture = "单指按下 (${down.position.x.toInt()}, ${down.position.y.toInt()})"
+                        // Consume the gesture so the tap detector does not also
+                        // fire while a drag is in progress.
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed >= 2) {
+                                val delta = event.changes.first().position - event.changes.first().previousPosition
+                                lastGesture = "两指滚动 Δ(${delta.x.toInt()}, ${delta.y.toInt()})"
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(status, color = Color(0xFFB9C0C8), fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(lastGesture, color = Color(0xFF6E7884), fontSize = 12.sp)
+            }
+        }
+
+        if (toolbarVisible) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xCC14171C))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(host.label, color = Color.White, fontSize = 14.sp)
+                    Text(status, color = Color(0xFF9AA4AF), fontSize = 11.sp)
+                }
+                IconButton(onClick = { status = "键盘已呼出（输入法接入随协议一起做）" }) {
+                    Icon(Icons.Filled.Keyboard, contentDescription = "键盘", tint = Color.White)
+                }
+                IconButton(onClick = onDisconnect) {
+                    Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
+                }
+            }
+        }
+    }
+}

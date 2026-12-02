@@ -1,0 +1,73 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// Same key for every build: an APK installed over the previous one must keep
+// the signature, otherwise Android refuses the update. The keystore lives in
+// the repo so a fresh clone can still publish an update; the password is not a
+// secret for a self-hosted app, and keeping it beside the key is what makes
+// "install over the old version" work on every machine.
+android {
+    namespace = "com.molink.app"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.molink.app"
+        minSdk = 26
+        targetSdk = 34
+        // Every build gets a larger versionCode so an install-over succeeds
+        // without uninstalling first (see versionCodeFile below).
+        versionCode = file("version-code.txt").readText().trim().toInt()
+        versionName = "1.0." + versionCode
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("../keystore/molink-release.jks")
+            storePassword = "molink-release"
+            keyAlias = "molink"
+            keyPassword = "molink-release"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            // Debug builds use the same key: a debug APK installed over a
+            // release one is still an update, which is how the phone is used
+            // during development.
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
+    composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+}
+
+tasks.register("bumpVersionCode") {
+    doLast {
+        val file = file("version-code.txt")
+        file.writeText((file.readText().trim().toInt() + 1).toString())
+    }
+}
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    implementation(composeBom)
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+}
