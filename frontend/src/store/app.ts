@@ -104,10 +104,9 @@ export type SessionMode = 'control' | 'view'
 
 /// Where a newly opened remote session appears:
 /// - `tab`: a tab beside the connect page in this window;
-/// - `window`: a separate single-session window (the pop-out layout);
 /// - `sessions`: a dedicated tabbed window; the first session opens it and
 ///   later sessions join it as tabs, leaving the home window clean.
-export type NewConnectionMode = 'tab' | 'window' | 'sessions'
+export type NewConnectionMode = 'tab' | 'sessions'
 import { nextVisibleTabId, type PaneKind } from '../lib/session-intent'
 // #136 established session-modes as the single list of connect modes; the pane
 // helper keeps the pure tab-ordering functions. Both must agree on the union.
@@ -958,11 +957,10 @@ export const useAppStore = create<AppState>((set, get) => {
     watermarkFade: readStorage(WATERMARK_FADE_KEY) !== '0',
     autoAudio: readStorage(AUTO_AUDIO_KEY) !== '0',
     // Default to the dedicated tabbed window: the first connection opens it
-    // and the home window stays a clean connect form.
-    newConnectionMode: (() => {
-      const stored = readStorage(NEW_CONNECTION_MODE_KEY)
-      return stored === 'tab' || stored === 'window' ? stored : 'sessions'
-    })(),
+    // and the home window stays a clean connect form. Sessions never open in
+    // one window each; the session toolbar still has an explicit pop-out.
+    newConnectionMode:
+      readStorage(NEW_CONNECTION_MODE_KEY) === 'tab' ? 'tab' : 'sessions',
     // On by default: pasting a file copied on the remote is the feature, and
     // the settings switch still lets a user opt out.
     remoteClipboardFiles: readStorage(REMOTE_CLIPBOARD_FILES_KEY) !== '0',
