@@ -440,6 +440,16 @@ bool portal::input_available() const {
   return started_ && (devices_ & (kDeviceKeyboard | kDevicePointer)) != 0;
 }
 
+bool portal::has_pointer() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return started_ && (devices_ & kDevicePointer) != 0;
+}
+
+bool portal::has_keyboard() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return started_ && (devices_ & kDeviceKeyboard) != 0;
+}
+
 std::vector<portal_stream> portal::streams() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return streams_;
@@ -558,7 +568,8 @@ bool portal::invoke_request(const char* interface_name, const char* member,
   }
 
   const uint64_t deadline = monotonic_ms() + request_timeout_ms();
-  while (ok && !out.ready && monotonic_ms() < deadline) {
+  while (ok && !out.ready && !cancel_requested_.load() &&
+         monotonic_ms() < deadline) {
     if (!dbus_connection_read_write(bus_, 100)) {
       err = "the portal bus connection closed";
       ok = false;
@@ -591,7 +602,9 @@ bool portal::invoke_request(const char* interface_name, const char* member,
   }
   if (!ok) return false;
   if (!out.ready) {
-    err = std::string(member) + " timed out waiting for the portal dialog";
+    err = cancel_requested_.load()
+              ? std::string(member) + " was cancelled"
+              : std::string(member) + " timed out waiting for the portal dialog";
     return false;
   }
   if (out.code != 0) {
@@ -691,6 +704,7 @@ bool portal::start_session(std::string& err) {
 }
 
 bool portal::start(std::string& err) {
+  cancel_requested_.store(false);
   std::lock_guard<std::mutex> lock(mutex_);
   if (started_) return true;
   // A denial is not retried on every session: the user said no. A later core
@@ -734,7 +748,14 @@ bool portal::start(std::string& err) {
   return true;
 }
 
+void portal::cancel() {
+  // Deliberately lock-free: start() holds the portal mutex while it waits for
+  // the dialog, and shutdown must be able to interrupt that wait.
+  cancel_requested_.store(true);
+}
+
 void portal::stop() {
+  cancel_requested_.store(true);
   std::lock_guard<std::mutex> lock(mutex_);
   if (bus_ != nullptr && !session_path_.empty()) {
     DBusMessage* call = dbus_message_new_method_call(

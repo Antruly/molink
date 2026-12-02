@@ -24,6 +24,7 @@ class wayland_input final : public input_injector {
   std::string backend() const override { return "wayland-portal"; }
 
   status move(double nx, double ny) override {
+    if (!wayland::portal::instance().has_pointer()) return status::rejected;
     const std::vector<wayland::portal_stream> streams =
         wayland::portal::instance().streams();
     if (streams.empty()) return status::unavailable;
@@ -41,6 +42,7 @@ class wayland_input final : public input_injector {
   }
 
   status button(int button, bool down) override {
+    if (!wayland::portal::instance().has_pointer()) return status::rejected;
     const int code = wayland::evdev_button_code(button);
     if (code == 0) return status::rejected;
     if (!wayland::portal::instance().pointer_button(code, down)) {
@@ -55,6 +57,7 @@ class wayland_input final : public input_injector {
   }
 
   status wheel(int dx, int dy) override {
+    if (!wayland::portal::instance().has_pointer()) return status::rejected;
     bool ok = true;
     if (dy != 0) ok = wayland::portal::instance().pointer_axis(0, dy) && ok;
     if (dx != 0) ok = wayland::portal::instance().pointer_axis(1, dx) && ok;
@@ -62,6 +65,7 @@ class wayland_input final : public input_injector {
   }
 
   status key(const std::string& code, bool down) override {
+    if (!wayland::portal::instance().has_keyboard()) return status::rejected;
     const key_lookup mapping = lookup_key(keymap_platform::x11, code);
     if (!mapping.found || mapping.unsupported) return status::rejected;
     const uint32_t evdev = wayland::x11_to_evdev_keycode(mapping.keycode);
@@ -78,6 +82,7 @@ class wayland_input final : public input_injector {
   }
 
   status text(const std::string& utf8) override {
+    if (!wayland::portal::instance().has_keyboard()) return status::rejected;
     const std::vector<uint32_t> codepoints = utf8_codepoints(utf8);
     if (codepoints.empty()) return status::rejected;
     bool ok = true;

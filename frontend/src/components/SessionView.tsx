@@ -2943,13 +2943,12 @@ export function SessionView({
                       height: tab.frame.screenH,
                     }
                   : {}),
-                ...(tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                  ? {
-                      cursor: welcome?.tiles.embedded_cursor
-                        ? 'none'
-                        : (remoteCursorCss ?? 'default'),
-                    }
-                  : {}),
+                ...(tab.phase === 'live' && !virtualMouse &&
+                welcome?.tiles.embedded_cursor
+                  ? { cursor: 'none' }
+                  : tab.phase === 'live' && tab.controlEnabled && !virtualMouse
+                    ? { cursor: remoteCursorCss ?? 'default' }
+                    : {}),
               }}
             >
               <TileCanvas

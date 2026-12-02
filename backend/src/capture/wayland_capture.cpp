@@ -86,6 +86,9 @@ class wayland_capture final : public capture_base {
 
   void stop() override {
     running_.store(false);
+    // A start() blocked on the permission dialog must not delay shutdown for
+    // the whole timeout.
+    wayland::portal::instance().cancel();
     if (thread_.joinable()) thread_.join();
     teardown();
   }
@@ -128,13 +131,17 @@ class wayland_capture final : public capture_base {
     }
     const std::vector<wayland::portal_stream> streams = portal.streams();
     if (streams.empty()) {
+      portal.stop();
       running_.store(false);
       ready.set_value("the portal granted no stream");
       return;
     }
     stream_ = streams.front();
     if (!connect_pipewire(err)) {
+      // Nothing will consume the session: close it so the compositor stops
+      // the share and the next start can ask again.
       teardown();
+      portal.stop();
       running_.store(false);
       ready.set_value(err);
       return;

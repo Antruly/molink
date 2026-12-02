@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -77,6 +78,9 @@ class portal {
   bool start(std::string& err);
   bool started() const;
   void stop();
+  /// Aborts a start() that is waiting for the user to answer the dialog, so
+  /// shutdown does not block for the whole timeout.
+  void cancel();
 
   /// Streams the user granted. Empty before start().
   std::vector<portal_stream> streams() const;
@@ -98,6 +102,11 @@ class portal {
   bool keyboard_keysym(uint32_t keysym, bool down);
 
   bool input_available() const;
+  /// What the user granted in the dialog. Input methods the session did not
+  /// grant are rejected locally instead of being silently dropped by the
+  /// portal.
+  bool has_pointer() const;
+  bool has_keyboard() const;
   std::string restore_token() const;
 
  private:
@@ -130,6 +139,7 @@ class portal {
   unsigned request_serial_ = 0;
   bool started_ = false;
   bool attempted_ = false;
+  std::atomic<bool> cancel_requested_{false};
   std::string last_error_;
 };
 

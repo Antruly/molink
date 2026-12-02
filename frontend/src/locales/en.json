@@ -1039,7 +1039,8 @@
   },
   "wayland": {
     "title": "Wayland session",
-    "body": "Only XWayland applications can be synced here. Native Wayland applications need portal support, which is not implemented yet.",
+    "body": "Screen capture permission is missing, so only XWayland applications are shown and controlled. Restart and allow screen sharing and remote control in the system dialog.",
+    "inputBody": "The whole desktop is captured through the portal, but remote control was not granted; the keyboard and mouse still only reach XWayland applications. Re-authorize and enable remote control.",
     "dismiss": "Dismiss this notice"
   },
   "diagnostics": {
