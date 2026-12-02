@@ -39,6 +39,14 @@ export function openSessionWindow(target: SessionWindowTarget): boolean {
   return shellInfo.enabled || handle !== null
 }
 
+/// True inside the dedicated tabbed session window. The window chrome uses it
+/// to put the tab strip on the title-bar row instead of adding a second row.
+export function isSessionsWindow(): boolean {
+  return (
+    new URLSearchParams(window.location.search).get('sessions') === '1'
+  )
+}
+
 /// A dedicated tabbed session window: the first session opens it, later
 /// sessions are posted into it as new tabs. Keeping sessions out of the home
 /// window leaves that window with nothing but the connect form.

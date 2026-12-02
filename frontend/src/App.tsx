@@ -12,6 +12,7 @@ import { PaneTabPage } from './components/PaneTabPage'
 import { ResizeFrame } from './components/ResizeFrame'
 import { SessionView } from './components/SessionView'
 import { normalizeSessionIntent, pageFeatures } from './lib/session-intent'
+import { shellInfo } from './lib/shell'
 import { SettingsPanel } from './components/SettingsPanel'
 import { TitleBar } from './components/TitleBar'
 import { useAppStore } from './store/app'
@@ -223,7 +224,11 @@ export default function App() {
         </>
       ) : sessions ? (
         <>
-          <AppHeader showHome={false} />
+          {/* The native shell's TitleBar already carries the tab strip on its
+              own row; a browser window has no such chrome and keeps AppHeader. */}
+          {shellInfo.enabled && shellInfo.platform !== 'macos' ? null : (
+            <AppHeader showHome={false} />
+          )}
           <main className="flex min-h-0 flex-1 flex-col">
             {active ? (
               renderTab(active)

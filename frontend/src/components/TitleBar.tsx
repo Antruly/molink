@@ -7,7 +7,9 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Logo } from './Logo'
+import { TabBar } from './TabBar'
 import { shellInfo, windowAction } from '../lib/shell'
+import { isSessionsWindow } from '../lib/windows'
 import { useAppStore } from '../store/app'
 
 function WindowButton({
@@ -58,6 +60,7 @@ export function TitleBar() {
   const closeTab = useAppStore((state) => state.closeTab)
   const closeBehavior = useAppStore((state) => state.windowCloseBehavior)
   const setCloseBehavior = useAppStore((state) => state.setWindowCloseBehavior)
+  const sessions = isSessionsWindow()
   const [prompt, setPrompt] = useState(false)
   const [remember, setRemember] = useState(false)
   // null = centred by CSS; once dragged, explicit viewport coordinates.
@@ -191,13 +194,30 @@ export function TitleBar() {
         <Logo size={17} />
       </div>
 
-      <div
-        className="h-full flex-1"
-        onPointerDown={(event) => {
-          if (event.button === 0) windowAction('drag')
-        }}
-        onDoubleClick={() => windowAction('maximize')}
-      />
+      {sessions ? (
+        <>
+          <div className="min-w-0 flex-1 overflow-hidden pl-1">
+            <TabBar inline showHome={false} />
+          </div>
+          {/* A blank drag strip to the right of the tabs: the tab strip stops
+              before the window controls instead of running under them. */}
+          <div
+            className="h-full w-16 shrink-0"
+            onPointerDown={(event) => {
+              if (event.button === 0) windowAction('drag')
+            }}
+            onDoubleClick={() => windowAction('maximize')}
+          />
+        </>
+      ) : (
+        <div
+          className="h-full flex-1"
+          onPointerDown={(event) => {
+            if (event.button === 0) windowAction('drag')
+          }}
+          onDoubleClick={() => windowAction('maximize')}
+        />
+      )}
 
       <div className="flex items-center gap-1">
         <WindowButton
