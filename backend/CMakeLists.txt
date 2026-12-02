@@ -2392,6 +2392,40 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
   add_test(NAME directory_http COMMAND molink-core-directory-http-test)
 endif()
 
+# The "skip the server certificate check" switch. The request mapping is a
+# pure function; the end-to-end half starts a self-signed HTTPS directory
+# (openssl req -x509) and requires the strict attempt to fail, the opt-in to
+# succeed, and a switch back to strict to rebuild the cached connection.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-insecure-tls-test
+    tests/insecure_tls_test.cpp
+    src/net/directory_http.cpp
+  )
+  target_include_directories(molink-core-insecure-tls-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-insecure-tls-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-insecure-tls-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-insecure-tls-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-insecure-tls-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-insecure-tls-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-insecure-tls-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME insecure_tls COMMAND molink-core-insecure-tls-test)
+  set_tests_properties(insecure_tls PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ID-registration diagnostics (issue #157): a failed registration used to be
 # reported only as "not registered with the directory" from the p2p layer. The
 # transport now carries the status/code/Retry-After up, the registration path

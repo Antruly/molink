@@ -253,6 +253,8 @@ app_settings load_settings() {
       settings.server_invite = value;
     } else if (key == "server_ca") {
       settings.server_ca = value;
+    } else if (key == "server_insecure_tls") {
+      settings.server_insecure_tls = parse_bool(value, false);
     } else if (key == "stun_server") {
       settings.stun_server = value;
     } else if (key == "stream_enter_percent") {
@@ -403,6 +405,8 @@ void save_settings(const app_settings& settings) {
   stream << "server_url=" << settings.server_url << "\n";
   stream << "server_invite=" << settings.server_invite << "\n";
   stream << "server_ca=" << settings.server_ca << "\n";
+  stream << "server_insecure_tls="
+         << (settings.server_insecure_tls ? 1 : 0) << "\n";
   stream << "stun_server=" << settings.stun_server << "\n";
   stream << "video_mode=" << settings.video_mode << "\n";
   stream << "stream_enter_percent=" << settings.stream_enter_percent << "\n";
