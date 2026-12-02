@@ -115,6 +115,8 @@ def main() -> int:
     state = ""
     while time.time() < deadline:
         time.sleep(2)
+        shell(args.adb, "uiautomator", "dump", "/sdcard/ui.xml")
+        xml = shell(args.adb, "cat", "/sdcard/ui.xml")
         resumed = shell(args.adb, "dumpsys", "activity", "activities")
         on_control_screen = "MainActivity" in resumed and "input_address" not in xml
         if on_control_screen:
