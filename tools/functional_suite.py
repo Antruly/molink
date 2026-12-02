@@ -175,8 +175,15 @@ async def terminal_session(port: int, token: str, timeout: float) -> dict:
         # A literal marker, not shell arithmetic: the host may hand the
         # session cmd.exe on Windows and sh on Unix, and only `echo <word>`
         # means the same thing in both.
-        command = "echo FUNC-TERM-42\r\n"
-        await ws.send(b"\x02" + struct.pack("<Q", term_id) + command.encode())
+        command = "echo FUNC-TERM-42\r\n".encode()
+        # A ConPTY needs a moment before its shell reads input; writing first
+        # thing after term-opened loses the line on Windows.
+        await asyncio.sleep(1.5)
+        for _ in range(3):
+            await ws.send(b"\x02" + struct.pack("<Q", term_id) + command)
+            await asyncio.sleep(1.5)
+            if "FUNC-TERM-42" in result["output"]:
+                break
         while time.time() < deadline:
             try:
                 message = await asyncio.wait_for(ws.recv(), timeout=max(0.2, deadline - time.time()))
@@ -246,6 +253,8 @@ def main() -> int:
             print(f"note: terminal unavailable by design ({terminal['error']})")
         else:
             check(terminal["opened"], "terminal session opened")
+            if "FUNC-TERM-42" not in terminal["output"]:
+                print(f"terminal saw: {terminal['output']!r}", file=sys.stderr)
             check("FUNC-TERM-42" in terminal["output"],
                   f"terminal echoed the command output ({len(terminal['output'])} bytes)")
 
