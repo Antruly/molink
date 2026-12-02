@@ -235,9 +235,9 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(status, color = Color(0xFFB9C0C8), fontSize = 14.sp)
+                Text(status, color = Color(0xFFA8B5C7), fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
-                Text(lastGesture, color = Color(0xFF6E7884), fontSize = 12.sp)
+                Text(lastGesture, color = Color(0xFF6B7A90), fontSize = 12.sp)
             }
         }
 
@@ -246,13 +246,13 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color(0xCC14171C))
+                    .background(Color(0xF21E2938))
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(host.label, color = Color.White, fontSize = 14.sp)
-                    Text(status, color = Color(0xFF9AA4AF), fontSize = 11.sp)
+                    Text(status, color = Color(0xFFA8B5C7), fontSize = 11.sp)
                 }
                 IconButton(onClick = { status = "键盘已呼出（输入法接入随协议一起做）" }) {
                     Icon(Icons.Filled.Keyboard, contentDescription = "键盘", tint = Color.White)
