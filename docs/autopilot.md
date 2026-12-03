@@ -69,6 +69,9 @@
 
 - 拖动从左上往右下会断：抓 `journalctl --user -u molink-dev.service` 的
   `input.drag`、`stream on`、`capture mode` 时间线，确认是切流空档还是按钮丢失。
+  已用 `tools/pointer_probe.py` 在 Windows 宿主上排除宿主侧：4 s / 56 次移动的对角线
+  拖动全程按住（画面 11–14 帧/s，记事本整块文本被选中）。剩下的怀疑在 Web 客户端的
+  指针捕获或画面重绘路径，需在本机用同一份页面复现后看 `input.drag` 时间线。
 - 多编码器：见 `docs/multi-encoder.md`，缺 supervisor 并集与双客户端实测。
 
 ## 纪律
