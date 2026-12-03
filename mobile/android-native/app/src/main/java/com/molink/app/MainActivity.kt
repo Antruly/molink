@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
@@ -99,6 +101,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -122,6 +125,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -442,6 +446,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     // from the toolbar and never from a tap on the remote screen.
     var filesOpen by remember { mutableStateOf(false) }
     var qualityOpen by remember { mutableStateOf(false) }
+    var keysOpen by remember { mutableStateOf(false) }
     // The connection lives with the screen: leaving it closes the socket.
     val appContext = LocalContext.current.applicationContext
     val connection = remember(host.address, host.code) {
@@ -450,6 +455,19 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
     val quality by connection.quality.collectAsState()
+    // Modifiers latched in the key strip stay down on the host while the strip
+    // is open. Releasing them is the strip's job: a latched Ctrl that outlives
+    // the strip turns every later keystroke into a shortcut, so closing the
+    // strip, opening the IME or losing the socket lets them go first.
+    val heldModifiers = remember { mutableStateListOf<String>() }
+    fun releaseHeldModifiers() {
+        if (heldModifiers.isEmpty()) return
+        heldModifiers.forEach { connection.sendKey(it, false) }
+        heldModifiers.clear()
+    }
+    LaunchedEffect(connectionState) {
+        if (connectionState !is ConnectionState.Connected) heldModifiers.clear()
+    }
     // The picture size: the decoder's output once a stream decodes, otherwise
     // the welcome's screen size, so the SurfaceView exists before the first
     // frame and a tap maps to the right rectangle from the start.
@@ -1022,6 +1040,11 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                             Color(0xFFA8B5C7)
                         },
                         fontSize = 11.sp,
+                        // Five toolbar buttons leave the label a narrow
+                        // column; a third line would grow the toolbar and
+                        // cover more of the picture for no information.
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = {
@@ -1030,6 +1053,11 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         focusManager.clearFocus(force = true)
                         gestureHint = ""
                     } else {
+                        // A latched modifier would wrap the IME's text events
+                        // into shortcuts; the strip lets go before the keyboard
+                        // comes up.
+                        releaseHeldModifiers()
+                        keysOpen = false
                         imeRequest += 1
                     }
                 }) {
@@ -1037,6 +1065,16 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         Icons.Filled.Keyboard,
                         contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
                         tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
+                    )
+                }
+                IconButton(onClick = {
+                    keysOpen = !keysOpen
+                    if (!keysOpen) releaseHeldModifiers()
+                }) {
+                    Icon(
+                        Icons.Filled.MoreHoriz,
+                        contentDescription = "组合键",
+                        tint = if (keysOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
                 IconButton(onClick = {
@@ -1107,6 +1145,38 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
+        if (keysOpen && !filesOpen && !qualityOpen) {
+            KeyStrip(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 8.dp, end = 8.dp, bottom = 34.dp),
+                held = heldModifiers,
+                onToggleModifier = { code ->
+                    if (heldModifiers.contains(code)) {
+                        connection.sendKey(code, false)
+                        heldModifiers.remove(code)
+                    } else {
+                        connection.sendKey(code, true)
+                        heldModifiers.add(code)
+                    }
+                },
+                onKey = { code ->
+                    // The chord already releases the modifiers it carries;
+                    // sending a second key-up would only add noise.
+                    connection.sendChord(heldModifiers.toList(), code)
+                    heldModifiers.clear()
+                },
+                onChord = { modifiers, code ->
+                    connection.sendChord(modifiers, code)
+                    releaseHeldModifiers()
+                },
+                onClose = {
+                    keysOpen = false
+                    releaseHeldModifiers()
+                },
+            )
+        }
         if (filesOpen) {
             FilePanel(connection = connection, onClose = { filesOpen = false })
         }
@@ -1136,6 +1206,141 @@ private fun entryPath(listingPath: String, entry: RemoteEntry): String {
     val separator = if (listingPath.contains('\\')) "\\" else "/"
     val base = listingPath.trimEnd('/', '\\')
     return if (base.isEmpty()) separator + entry.name else "$base$separator${entry.name}"
+}
+
+/// Modifiers that latch on tap, and the chords that are one tap each. The
+/// strip is a phone stand-in for a physical keyboard: a phone user cannot hold
+/// Ctrl and tap C at the same time, so tapping Ctrl latches it at the host and
+/// the next key release lets it go. Chords stay explicit so Ctrl+Shift+Esc
+/// does not depend on remembering two latches.
+private val KEY_MODIFIERS = listOf(
+    "ControlLeft" to "Ctrl",
+    "AltLeft" to "Alt",
+    "ShiftLeft" to "Shift",
+    "MetaLeft" to "Win",
+)
+
+/// Strip keys, all as browser `KeyboardEvent.code` values the host maps to
+/// physical positions.
+private val KEY_TAPS = listOf(
+    "Escape" to "Esc",
+    "Tab" to "Tab",
+    "Enter" to "Enter",
+    "Backspace" to "⌫",
+    "Delete" to "Del",
+    "ArrowLeft" to "←",
+    "ArrowUp" to "↑",
+    "ArrowDown" to "↓",
+    "ArrowRight" to "→",
+)
+
+private val KEY_CHORDS = listOf(
+    Triple(listOf("ControlLeft"), "KeyC", "Ctrl+C"),
+    Triple(listOf("ControlLeft"), "KeyV", "Ctrl+V"),
+    Triple(listOf("ControlLeft"), "KeyX", "Ctrl+X"),
+    Triple(listOf("ControlLeft"), "KeyA", "Ctrl+A"),
+    Triple(listOf("ControlLeft"), "KeyZ", "Ctrl+Z"),
+    Triple(listOf("ControlLeft", "ShiftLeft"), "Escape", "Ctrl+Shift+Esc"),
+    Triple(listOf("AltLeft"), "Tab", "Alt+Tab"),
+    Triple(listOf("AltLeft"), "F4", "Alt+F4"),
+    Triple(listOf("MetaLeft"), "KeyD", "Win+D"),
+)
+
+/// The on-screen key strip: one row of latchable modifiers and one scrollable
+/// row of special keys and chords. It sits above the bottom handle (and above
+/// the IME when that is open) so a thumb can reach it and the picture keeps
+/// its top half visible.
+@Composable
+private fun KeyStrip(
+    modifier: Modifier = Modifier,
+    held: List<String>,
+    onToggleModifier: (String) -> Unit,
+    onKey: (String) -> Unit,
+    onChord: (List<String>, String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xF21E2938))
+            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (held.isEmpty()) "组合键" else "已按住 " + held.joinToString("+") { code ->
+                    KEY_MODIFIERS.firstOrNull { it.first == code }?.second ?: code
+                },
+                color = if (held.isEmpty()) Color(0xFFA8B5C7) else Color(0xFF5EEAD4),
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "收起组合键",
+                    tint = Color(0xFFA8B5C7),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for ((code, label) in KEY_MODIFIERS) {
+                KeyChip(label, active = held.contains(code)) { onToggleModifier(code) }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for ((code, label) in KEY_TAPS) {
+                KeyChip(label) { onKey(code) }
+            }
+            for ((modifiers, code, label) in KEY_CHORDS) {
+                KeyChip(label) { onChord(modifiers, code) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyChip(label: String, active: Boolean = false, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .padding(end = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Color(0xFF5EEAD4) else Color(0xFF233246))
+            .border(
+                1.dp,
+                if (active) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                RoundedCornerShape(8.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (active) Color(0xFF052E28) else Color(0xFFEEF3FA),
+            fontSize = 13.sp,
+        )
+    }
 }
 
 /// The quality picker. A full-screen page for the same reason the file panel

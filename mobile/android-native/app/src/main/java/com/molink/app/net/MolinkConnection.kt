@@ -358,6 +358,19 @@ class MolinkConnection(
         Log.i("MolinkInput", "key $code down=$down sent=$sent")
     }
 
+    /// A key-strip chord in one `input` message: pressing the modifiers and
+    /// the key in separate messages would let the host inject the key between
+    /// two socket writes, and a lost modifier-up would leave Ctrl stuck for
+    /// every later keystroke. See `chordEvents` for the order.
+    fun sendChord(modifiers: List<String>, code: String) {
+        val events = JSONArray()
+        for ((chordCode, down) in chordEvents(modifiers, code)) {
+            events.put(JSONObject().put("k", "key").put("code", chordCode).put("down", down))
+        }
+        val sent = socket?.send(JSONObject().put("type", "input").put("events", events).toString())
+        Log.i("MolinkInput", "chord ${modifiers.joinToString("+")}+$code sent=$sent")
+    }
+
     private fun utf8Chunks(text: String): List<String> {
         val chunks = ArrayList<String>(1)
         val current = StringBuilder()
