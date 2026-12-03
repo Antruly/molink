@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -241,6 +243,12 @@ private const val MAX_SESSIONS = 4
 private class SessionRuntime(context: Context, val host: Host) {
     val connection = MolinkConnection(context = context, address = host.address, code = host.code)
     val snapshot = SessionSnapshot(context, host.address)
+
+    /// The name shown on this session's card and toolbar. Renaming is a local
+    /// convenience -- the host knows nothing about it -- so it lives here (and
+    /// in the recent-host list) rather than in the saved `host` entry, and it
+    /// changes without touching the socket.
+    var label by mutableStateOf(host.label)
 }
 
 /// Every live session, keyed by host address. The home page renders `sessions`
@@ -331,7 +339,9 @@ private fun MoLinkApp() {
 
     if (sessionOpen && active != null) {
         SessionScreen(
-            host = active.host,
+            // The session page shows the name the user gave the card; the
+            // address stays what the connection is keyed on.
+            host = active.host.copy(label = active.label),
             connection = active.connection,
             snapshot = active.snapshot,
             onHide = { sessionOpen = false },
@@ -350,9 +360,29 @@ private fun MoLinkApp() {
                 sessionOpen = true
             },
             onRetrySession = { runtime -> runtime.connection.connect() },
+            // A rename is local: the card and the toolbar change at once, and
+            // the name is written to the recent-host list so it is still there
+            // after a restart. The live Host entry is updated too, because the
+            // saved session list is what a process restore rebuilds from.
+            onRenameSession = { runtime, name ->
+                val label = name.trim().ifBlank { runtime.host.address }
+                runtime.label = label
+                sessionHosts = sessionHosts.map {
+                    if (it.address == runtime.host.address) it.copy(label = label) else it
+                }
+                store.rename(runtime.host.address, label)
+                recents.clear()
+                store.list().forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
+            },
             onStopSession = { runtime ->
                 sessionHosts = sessionHosts.filterNot { it.address == runtime.host.address }
                 if (activeAddress == runtime.host.address) activeAddress = null
+            },
+            // Closing the list drops every saved host at once; the registry's
+            // reconciler then closes each socket, so no card is left behind.
+            onStopAllSessions = {
+                sessionHosts = emptyList()
+                activeAddress = null
             },
             onConnect = { host ->
                 val saved = store.remember(host.address, host.label)
@@ -397,10 +427,12 @@ private fun recencyLabel(lastUsed: Long): String? {
 /// session can be resumed or ended -- a forgotten socket must never stay open.
 @Composable
 private fun LiveSessionCard(
-    host: Host,
+    label: String,
+    address: String,
     state: ConnectionState?,
     onOpen: () -> Unit,
     onRetry: () -> Unit,
+    onRename: () -> Unit,
     onStop: () -> Unit,
 ) {
     val accent = Color(0xFF5EEAD4)
@@ -429,13 +461,34 @@ private fun LiveSessionCard(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(host.label, color = MaterialTheme.colorScheme.onSurface)
+                    Text(label, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         summary,
                         fontSize = 12.sp,
                         color = tint,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    // A renamed session keeps its address here: the name is
+                    // local, the address is what actually identifies the host.
+                    if (label != address) {
+                        Text(
+                            address,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                // The pencil sits on the title row so the action row stays
+                // three buttons wide on a narrow phone.
+                IconButton(onClick = onRename, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "重命名",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -462,13 +515,19 @@ private fun HomeScreen(
     sessions: List<SessionRuntime>,
     onOpenSession: (SessionRuntime) -> Unit,
     onRetrySession: (SessionRuntime) -> Unit,
+    onRenameSession: (SessionRuntime, String) -> Unit,
     onStopSession: (SessionRuntime) -> Unit,
+    onStopAllSessions: () -> Unit,
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    // Which session the rename dialog is editing, and the name being typed.
+    var renaming by remember { mutableStateOf<SessionRuntime?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var confirmStopAll by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -492,18 +551,42 @@ private fun HomeScreen(
         // user is on this page; tapping a card's button goes back to that
         // picture without a reconnect. Several hosts can run side by side.
         if (sessions.isNotEmpty()) {
-            Text(
-                "进行中的会话 · ${sessions.size}",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+            // Cards are ordered by the name the user sees, not by the order
+            // the sockets were opened: several sessions are easier to find
+            // when a rename also moves the card, and the address breaks ties
+            // so the order never wobbles between recompositions.
+            val ordered = sessions.sortedWith(
+                compareBy<SessionRuntime> { it.label.lowercase() }
+                    .thenBy { it.host.address },
             )
-            sessions.forEach { runtime ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "进行中的会话 · ${ordered.size}",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                )
+                // Ending several sockets one card at a time is the common way
+                // out of a multi-session phone; this is the one-tap version.
+                TextButton(onClick = { confirmStopAll = true }) {
+                    Text("全部断开", fontSize = 12.sp, color = Color(0xFFFF8F87))
+                }
+            }
+            ordered.forEach { runtime ->
                 val state = sessionStateOf(runtime)
                 LiveSessionCard(
-                    host = runtime.host,
+                    label = runtime.label,
+                    address = runtime.host.address,
                     state = state,
                     onOpen = { onOpenSession(runtime) },
                     onRetry = { onRetrySession(runtime) },
+                    onRename = {
+                        renameText = runtime.label
+                        renaming = runtime
+                    },
                     onStop = { onStopSession(runtime) },
                 )
             }
@@ -609,6 +692,63 @@ private fun HomeScreen(
                 }
             }
         }
+    }
+
+    // Renaming is local: the card and the session toolbar change, and the new
+    // name survives a restart through the recent-host list. An empty name
+    // means "show the address again", which is the default label.
+    renaming?.let { runtime ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("重命名会话") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        singleLine = true,
+                        label = { Text("名称") },
+                    )
+                    Text(
+                        "留空则显示地址 ${runtime.host.address}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameSession(runtime, renameText)
+                        renaming = null
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Ending every socket at once is destructive for anything still running
+    // (file transfers included), so it asks first.
+    if (confirmStopAll) {
+        AlertDialog(
+            onDismissRequest = { confirmStopAll = false },
+            title = { Text("断开全部会话") },
+            text = { Text("${sessions.size} 个会话的连接会立即关闭，进行中的文件传输也会停止。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmStopAll = false
+                        onStopAllSessions()
+                    },
+                ) { Text("全部断开", color = Color(0xFFFF8F87)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmStopAll = false }) { Text("取消") }
+            },
+        )
     }
 }
 

@@ -54,6 +54,19 @@ class RecentHostStore(context: Context) {
     fun forget(address: String): List<RecentHost> =
         save(list().filter { it.address != address })
 
+    /// Gives a saved host a new display name. The address is the identity, so
+    /// the entry keeps its position and its last-used time; only the label
+    /// changes. A blank name falls back to the address, which is what the card
+    /// shows for a host nobody has renamed.
+    fun rename(address: String, label: String): List<RecentHost> {
+        val wanted = address.trim()
+        if (wanted.isEmpty()) return list()
+        val name = label.trim().ifBlank { wanted }
+        return save(
+            list().map { if (it.address == wanted) it.copy(label = name) else it },
+        )
+    }
+
     private fun save(hosts: List<RecentHost>): List<RecentHost> {
         val array = JSONArray()
         for (host in hosts) {
