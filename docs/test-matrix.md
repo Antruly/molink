@@ -50,3 +50,13 @@
 | 2026-12-03 | 同上 | 10 文件 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 11 重连 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 12 编码稳定性 | 未验证 | 待观察 stream 日志 |
+
+## Windows 端发现的问题（实测中暴露）
+
+| # | 现象 | 证据 | 影响 |
+|---|---|---|---|
+| W1 | 服务注册失败：界面横幅“The background service is not running”，点 Restart 提示“Service action failed. Administrator rights may be required.”，即使以管理员启动 GUI 也一样 | vm3/vm4 截图 | 锁屏/登录界面远程不可用，只能手动跑 core |
+| W2 | 控制台中文乱码（chcp 936 下），启动摘要里的 `code:` 行被乱码淹没 | vm32/vm35 截图 | 无法从日志读出验证码，排障困难 |
+| W3 | 空闲 60 秒后会话自动锁定，客户端必须重新输入验证码；客户端侧没有任何途径看到当前验证码 | 浏览器 “设备已锁定，请输入验证码继续” | 远程中途被打断，体验差 |
+| W4 | 写入 `allow_remote_access=1`、`allow_web_client=1`、`lock_timeout=0` 后，局域网访问仍然要求验证码；“本机访问免验证”只对 127.0.0.1 生效 | /api/device 返回 `a session token is required`；页面仍显示验证页 | 与文档描述的“允许远程访问”不一致，容易被当成连不上 |
+| W5 | 在 `NETWORK=user` 下，只有 `USER_PORTS` 里列出的端口才会被 passt 转发；仅用 `-p host:guest` 不起作用 | 容器 netstat：配置 USER_PORTS 前无 40701，配置后有 | 部署文档需要写明，否则外部连不上 |
