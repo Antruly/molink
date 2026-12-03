@@ -2,6 +2,7 @@ package com.molink.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -52,6 +54,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -227,13 +230,48 @@ private val HostSaver = androidx.compose.runtime.saveable.listSaver<Host?, Strin
     },
 )
 
+/// A session that outlives the page that shows it. The socket, the decoder
+/// surface and the cached picture belong to the app, not to the session page,
+/// so going back to the home screen leaves the host connection running (the
+/// home page lists it as a live session) instead of hanging up. That is also
+/// the ground a session list stands on.
+private class SessionRuntime(context: Context, val host: Host) {
+    val connection = MolinkConnection(context = context, address = host.address, code = host.code)
+    val snapshot = SessionSnapshot(context, host.address)
+}
+
+/// The live state for the home page's session card. Reading it through a small
+/// composable keeps `collectAsState` out of a conditional branch.
+@Composable
+private fun sessionStateOf(runtime: SessionRuntime): ConnectionState {
+    val state by runtime.connection.state.collectAsState()
+    return state
+}
+
 @Composable
 private fun MoLinkApp() {
     val context = LocalContext.current
     val store = remember { RecentHostStore(context) }
-    var connecting by rememberSaveable(stateSaver = HostSaver) {
+    // The running session, not just the page, is the saved state: a process
+    // kill while the app is in the background restores the host and
+    // reconnects. A verification code never reaches the disk.
+    var sessionHost by rememberSaveable(stateSaver = HostSaver) {
         mutableStateOf<Host?>(null)
     }
+    // Which page is in front. Leaving the session page keeps the session;
+    // only "断开" ends it.
+    var sessionOpen by rememberSaveable { mutableStateOf(false) }
+    val appContext = context.applicationContext
+    val runtime = remember(sessionHost?.address, sessionHost?.code) {
+        sessionHost?.let { SessionRuntime(appContext, it) }
+    }
+    // The connection lives as long as its runtime: a replaced host disposes the
+    // old one (and closes its socket) before the new one connects.
+    DisposableEffect(runtime) {
+        runtime?.connection?.connect()
+        onDispose { runtime?.connection?.close() }
+    }
+    val liveState = runtime?.let { sessionStateOf(it) }
     // Recent hosts live in the app's preferences, so they are still there after
     // the process is killed or the app is updated. Only address and label are
     // kept; a verification code is never written to disk.
@@ -243,15 +281,36 @@ private fun MoLinkApp() {
         }
     }
 
-    val session = connecting
-    if (session == null) {
+    if (sessionOpen && runtime != null) {
+        SessionScreen(
+            host = runtime.host,
+            connection = runtime.connection,
+            snapshot = runtime.snapshot,
+            onHide = { sessionOpen = false },
+            onDisconnect = {
+                sessionOpen = false
+                sessionHost = null
+            },
+        )
+    } else {
         HomeScreen(
             recents = recents,
+            live = runtime,
+            liveState = liveState,
+            onOpenSession = { sessionOpen = true },
+            onRetrySession = { runtime?.connection?.connect() },
+            onStopSession = {
+                sessionOpen = false
+                sessionHost = null
+            },
             onConnect = { host ->
                 val saved = store.remember(host.address, host.label)
                 recents.clear()
                 saved.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
-                connecting = host
+                // Connecting to another host replaces the live session: one
+                // connection at a time until the session list lands.
+                sessionHost = host
+                sessionOpen = true
             },
             onForget = { host ->
                 val left = store.forget(host.address)
@@ -259,8 +318,6 @@ private fun MoLinkApp() {
                 left.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
             },
         )
-    } else {
-        SessionScreen(host = session, onDisconnect = { connecting = null })
     }
 }
 
@@ -281,9 +338,78 @@ private fun recencyLabel(lastUsed: Long): String? {
     return "上次连接 · $day $clock"
 }
 
+/// The home page's "a session is running" card. It is the visible proof that
+/// leaving the session page did not hang up, and the only place a hidden
+/// session can be resumed or ended -- a forgotten socket must never stay open.
+@Composable
+private fun LiveSessionCard(
+    host: Host,
+    state: ConnectionState?,
+    onOpen: () -> Unit,
+    onRetry: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val accent = Color(0xFF5EEAD4)
+    val (summary, tint) = when (state) {
+        is ConnectionState.Connected ->
+            "已连接 · ${state.session.screenWidth}×${state.session.screenHeight}" to accent
+        is ConnectionState.Connecting -> state.message to Color(0xFFA8B5C7)
+        is ConnectionState.Reconnecting ->
+            "连接中断，正在重连（第 ${state.attempt} 次）" to Color(0xFFFFC66D)
+        is ConnectionState.Failed -> state.message to Color(0xFFFF8F87)
+        ConnectionState.Idle, null -> "已断开" to Color(0xFFA8B5C7)
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(tint, RoundedCornerShape(50)),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(host.label, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        summary,
+                        fontSize = 12.sp,
+                        color = tint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state is ConnectionState.Failed) {
+                    TextButton(onClick = onRetry) { Text("重试", fontSize = 12.sp) }
+                }
+                TextButton(onClick = onStop) {
+                    Text("断开", fontSize = 12.sp, color = Color(0xFFFF8F87))
+                }
+                TextButton(onClick = onOpen) { Text("返回会话", fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomeScreen(
     recents: List<Host>,
+    live: SessionRuntime?,
+    liveState: ConnectionState?,
+    onOpenSession: () -> Unit,
+    onRetrySession: () -> Unit,
+    onStopSession: () -> Unit,
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
 ) {
@@ -306,6 +432,18 @@ private fun HomeScreen(
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
         )
+        // A session that is still connected stays listed here while the user
+        // is on this page; tapping the card's button goes back to the picture
+        // without a reconnect.
+        if (live != null) {
+            LiveSessionCard(
+                host = live.host,
+                state = liveState,
+                onOpen = onOpenSession,
+                onRetry = onRetrySession,
+                onStop = onStopSession,
+            )
+        }
         OutlinedTextField(
             value = address,
             onValueChange = { address = it; error = null },
@@ -522,7 +660,13 @@ private fun normalized(position: Offset, rect: RectF): Pair<Double, Double> {
 }
 
 @Composable
-private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
+private fun SessionScreen(
+    host: Host,
+    connection: MolinkConnection,
+    snapshot: SessionSnapshot,
+    onHide: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
     var toolbarVisible by remember { mutableStateOf(true) }
     // The file and quality panels are modal over the picture; they are opened
     // from the toolbar and never from a tap on the remote screen.
@@ -530,15 +674,13 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var qualityOpen by remember { mutableStateOf(false) }
     var keysOpen by remember { mutableStateOf(false) }
     var clipboardOpen by remember { mutableStateOf(false) }
-    // The connection lives with the screen: leaving it closes the socket.
+    // The connection belongs to the app (see SessionRuntime): this page only
+    // shows it. Leaving the page detaches the video surface but keeps the
+    // socket, so the home page can come back without a reconnect.
     val appContext = LocalContext.current.applicationContext
-    val connection = remember(host.address, host.code) {
-        MolinkConnection(context = appContext, address = host.address, code = host.code)
-    }
     // The last picture this host showed us, kept in the cache: the session
-    // page paints it while a recreated activity reconnects, so the phone never
-    // shows a black screen instead of the desktop it was working on.
-    val snapshot = remember(host.address) { SessionSnapshot(appContext, host.address) }
+    // page paints it while the surface re-attaches, so returning to the page
+    // never flashes a black screen.
     var lastFrame by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(host.address) {
         val saved = withContext(Dispatchers.IO) { snapshot.load() }
@@ -591,10 +733,6 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     val liveHeight = stats.height.takeIf { it > 0 } ?: sessionScreen?.screenHeight ?: 0
     val pictureWidth = liveWidth.takeIf { it > 0 } ?: lastFrame?.width ?: 0
     val pictureHeight = liveHeight.takeIf { it > 0 } ?: lastFrame?.height ?: 0
-    DisposableEffect(connection) {
-        connection.connect()
-        onDispose { connection.close() }
-    }
     // Showing the toolbar for a moment and leaving it up would cover the
     // remote title bars; it retracts after a short pause and the handle below
     // brings it back with one tap.
@@ -682,6 +820,23 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         }
     }
 
+    // Putting the session away (system back or the toolbar's arrow) is not
+    // hanging up: the socket stays open and the home page shows the session so
+    // one tap returns to the same picture. Latched modifiers and the keyboard
+    // are released first -- a Ctrl that outlives the page would wrap every
+    // later keystroke on the host into a shortcut.
+    fun hideSession() {
+        releaseHeldModifiers()
+        keysOpen = false
+        if (imeVisible) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+        }
+        gestureHint = ""
+        onHide()
+    }
+    BackHandler(onBack = { hideSession() })
+
     // `imePadding` keeps the picture out from under the keyboard: the layout
     // shrinks to the visible area and the aspect-fit rectangle recentres
     // there, instead of the keyboard covering the bottom of the remote screen.
@@ -700,7 +855,13 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
             )
             val view = PictureView(base, zoom, pan)
             val viewNow by rememberUpdatedState(view)
-            val streamActive = stats.streamPainted > 0
+            // Re-entering the page re-attaches the texture and the new chain
+            // starts at the next keyframe. Until the decoder has produced a
+            // frame since this page opened, the cached picture stands in --
+            // otherwise the texture shows black for the first round trip.
+            val streamBaseline = remember { longArrayOf(-1L) }
+            if (streamBaseline[0] < 0L) streamBaseline[0] = stats.streamPainted
+            val streamActive = stats.streamPainted > streamBaseline[0]
             // The video path: MediaCodec paints into this surface, which the
             // window compositor scales into the transformed rectangle. It sits
             // under the Compose canvas, so it is invisible on the tile path.
@@ -1188,8 +1349,8 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                // Six icons need a smaller box than Material's 48 dp default,
-                // or the status label loses its column entirely.
+                // Seven icons need a smaller box than Material's 48 dp
+                // default, or the host name loses its column entirely.
                 IconButton(onClick = {
                     if (imeVisibleNow) {
                         keyboard?.hide()
@@ -1203,7 +1364,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         keysOpen = false
                         imeRequest += 1
                     }
-                }, modifier = Modifier.size(40.dp)) {
+                }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Filled.Keyboard,
                         contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
@@ -1218,7 +1379,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         releaseHeldModifiers()
                         keysOpen = false
                     },
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         Icons.Filled.ContentPaste,
@@ -1229,7 +1390,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 IconButton(onClick = {
                     keysOpen = !keysOpen
                     if (!keysOpen) releaseHeldModifiers()
-                }, modifier = Modifier.size(40.dp)) {
+                }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Filled.MoreHoriz,
                         contentDescription = "组合键",
@@ -1239,21 +1400,31 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 IconButton(onClick = {
                     qualityOpen = true
                     toolbarVisible = true
-                }, modifier = Modifier.size(40.dp)) {
+                }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Filled.Tune,
                         contentDescription = "画质",
                         tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
-                IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Filled.Folder,
                         contentDescription = "文件传输",
                         tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
-                IconButton(onClick = onDisconnect, modifier = Modifier.size(40.dp)) {
+                // Back to the home page with the session still running; the
+                // home page then shows it as a live session the user can
+                // return to or end. The X is the only way to hang up.
+                IconButton(onClick = { hideSession() }, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "返回首页，保持连接",
+                        tint = Color.White,
+                    )
+                }
+                IconButton(onClick = onDisconnect, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                 }
             }
