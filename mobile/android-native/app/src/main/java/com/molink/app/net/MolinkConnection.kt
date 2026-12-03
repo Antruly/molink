@@ -1,6 +1,7 @@
 package com.molink.app.net
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.molink.app.render.ScreenRenderer
@@ -53,6 +54,11 @@ sealed interface ConnectionState {
     data object Idle : ConnectionState
     data class Connecting(val message: String) : ConnectionState
     data class Connected(val session: HostSession) : ConnectionState
+
+    /// The socket died on its own and the client is waiting to try again. The
+    /// last picture stays on screen meanwhile, so a short drop is a banner
+    /// rather than a black session.
+    data class Reconnecting(val attempt: Int, val reason: String) : ConnectionState
     data class Failed(val message: String) : ConnectionState
 }
 
@@ -124,7 +130,20 @@ class MolinkConnection(
     private var welcomeJob: Job? = null
     private var pullJob: Job? = null
     private var statsJob: Job? = null
+    private var reconnectJob: Job? = null
     private var closed = false
+    /// True once the host rejected the credentials. Reconnecting would only
+    /// burn attempts against the same code, so the screen asks for a new one.
+    private var fatal = false
+    /// Consecutive failed attempts; reset by every welcome.
+    private var attempt = 0
+    /// Bumped for every socket. Callbacks from a cancelled socket carry an old
+    /// generation and are ignored, so a late `onFailure` cannot schedule a
+    /// reconnect for a session that is already being replaced.
+    private var socketGeneration = 0
+    /// Last time any message arrived. A phone that moved networks keeps a
+    /// socket that looks open but is dead; silence is the only signal.
+    private var lastRxAt = 0L
     // One token per answered frame pull; CONFLATED so a burst can never pile
     // up and make the loop send requests faster than the host answers.
     private val frameSignal = Channel<Unit>(Channel.CONFLATED)
@@ -138,38 +157,55 @@ class MolinkConnection(
     private var pushMode = false
 
     fun connect() {
+        if (!closed && _state.value is ConnectionState.Connected) return
+        scope.launch { beginSession() }
+    }
+
+    /// Called by the connection banner: skip the remaining backoff and try the
+    /// host again now. Also clears a credential failure, because the user may
+    /// have changed the code on the home screen since.
+    fun retryNow() {
+        if (closed) return
+        reconnectJob?.cancel()
+        scope.launch { beginSession() }
+    }
+
+    private suspend fun beginSession() {
         closed = false
+        fatal = false
+        attempt = 0
+        cleanupSocket()
         _state.value = ConnectionState.Connecting("正在获取连接凭据…")
-        scope.launch {
-            val endpoint = parseEndpoint(address)
-            if (endpoint == null) {
-                _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
-                return@launch
-            }
-            val (host, port) = endpoint
-            val device = runCatching { fetchDevice(host, port) }.getOrNull()
-            val sessionToken = device?.token.orEmpty()
-            if (sessionToken.isEmpty() && code.isBlank()) {
-                _state.value = ConnectionState.Failed(
-                    "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。",
-                )
-                return@launch
-            }
-            _state.value = ConnectionState.Connecting("正在连接 ${host}:${port}…")
-            openSocket(host, port, sessionToken, device?.deviceName.orEmpty())
-        }
+        attemptConnect()
     }
 
     fun close() {
         closed = true
-        pingJob?.cancel()
-        welcomeJob?.cancel()
-        pullJob?.cancel()
-        statsJob?.cancel()
-        socket?.close(1000, "client closed")
-        socket = null
+        reconnectJob?.cancel()
+        cleanupSocket()
         video.release()
         _state.value = ConnectionState.Idle
+    }
+
+    /// Drops the socket and everything driven by it, without touching the
+    /// picture: the renderer bitmap and the decoder surface are what the user
+    /// keeps looking at while the client reconnects.
+    private fun cleanupSocket() {
+        welcomeJob?.cancel()
+        welcomeJob = null
+        pingJob?.cancel()
+        pingJob = null
+        pullJob?.cancel()
+        pullJob = null
+        statsJob?.cancel()
+        statsJob = null
+        val ws = socket
+        // Bump first: the cancelled socket's own callbacks must not schedule a
+        // second reconnect for a session that is already being replaced.
+        socketGeneration += 1
+        socket = null
+        ws?.cancel()
+        pushMode = false
     }
 
     /// Pointer motion in picture coordinates, already normalized to [0, 1].
@@ -279,34 +315,105 @@ class MolinkConnection(
         socket?.send("""{"type":"request-keyframe"}""")
     }
 
+    /// One connection attempt: refresh the loopback session token (it is
+    /// minted per session) and open the socket. Retries land here too, so a
+    /// host that restarted is reached with fresh credentials.
+    private suspend fun attemptConnect() {
+        val endpoint = parseEndpoint(address)
+        if (endpoint == null) {
+            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
+            return
+        }
+        val (host, port) = endpoint
+        val device = runCatching { fetchDevice(host, port) }.getOrNull()
+        val sessionToken = device?.token.orEmpty()
+        if (sessionToken.isEmpty() && code.isBlank()) {
+            if (attempt > 0) {
+                scheduleReconnect("仍无法获取连接凭据")
+            } else {
+                _state.value = ConnectionState.Failed(
+                    "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。",
+                )
+            }
+            return
+        }
+        if (attempt > 0) {
+            _state.value = ConnectionState.Connecting("正在重新连接 ${host}:${port}（第 ${attempt} 次）…")
+        } else {
+            _state.value = ConnectionState.Connecting("正在连接 ${host}:${port}…")
+        }
+        openSocket(host, port, sessionToken, device?.deviceName.orEmpty())
+    }
+
+    /// A drop is not an error screen: wait a little (longer each time the host
+    /// stays away) and try again, capped so a phone left on a dead host does
+    /// not burn radio indefinitely. The picture on screen is untouched.
+    private fun scheduleReconnect(reason: String) {
+        if (closed || fatal) return
+        cleanupSocket()
+        attempt += 1
+        if (attempt > MAX_RECONNECT_ATTEMPTS) {
+            _state.value = ConnectionState.Failed("多次重新连接仍未成功，请确认主机在线后重试。")
+            return
+        }
+        val waitMs = backoffMs(attempt)
+        Log.i(TAG, "reconnect #$attempt in ${waitMs}ms: $reason")
+        _state.value = ConnectionState.Reconnecting(attempt, reason)
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(waitMs)
+            if (closed) return@launch
+            attemptConnect()
+        }
+    }
+
+    /// 0.5 s, 1 s, 2 s, 4 s, then one attempt every 8 s. A host that is merely
+    /// restarting is usually back within the first two steps.
+    private fun backoffMs(attempt: Int): Long = when (attempt) {
+        1 -> 500L
+        2 -> 1_000L
+        3 -> 2_000L
+        4 -> 4_000L
+        else -> 8_000L
+    }
+
     private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
         val url = "ws://$host:$port/ws/session"
         val request = Request.Builder().url(url).build()
+        // The socket being opened is the live one from this moment: every
+        // callback below checks the generation so a cancelled socket's late
+        // events are dropped instead of fighting the new session.
+        val generation = ++socketGeneration
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (closed) {
+                if (closed || generation != socketGeneration) {
                     webSocket.close(1000, "client closed")
                     return
                 }
+                lastRxAt = SystemClock.elapsedRealtime()
                 webSocket.send(helloJson(sessionToken))
                 _state.value = ConnectionState.Connecting("已建立连接，等待主机确认…")
                 welcomeJob?.cancel()
                 welcomeJob = scope.launch {
                     delay(WELCOME_TIMEOUT_MS)
                     if (_state.value is ConnectionState.Connecting) {
-                        _state.value = ConnectionState.Failed("主机没有响应，请确认地址和网络后重试。")
-                        webSocket.close(1001, "welcome timeout")
+                        scheduleReconnect("主机没有响应")
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (generation != socketGeneration) return
+                lastRxAt = SystemClock.elapsedRealtime()
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (message.optString("type")) {
                     "welcome" -> {
                         welcomeJob?.cancel()
                         val session = parseWelcome(message, hostName)
                         pushMode = session.pushSupported
+                        // The host is back. The next drop starts its backoff
+                        // from the beginning again.
+                        attempt = 0
                         _state.value = ConnectionState.Connected(session)
                         startPing(webSocket)
                         // A pushed viewer gets a frame per capture tick; polling
@@ -319,18 +426,25 @@ class MolinkConnection(
                     }
                     "pong" -> Unit
                     "error" -> {
-                        val text = friendlyError(message.optString("code"), message.optString("message"))
-                        _state.value = ConnectionState.Failed(text)
-                        if (message.optString("code").isNotEmpty()) {
-                            // Authentication and policy errors are final; the
-                            // socket is not coming back on its own.
-                            pingJob?.cancel()
+                        val code = message.optString("code")
+                        val reason = friendlyError(code, message.optString("message"))
+                        if (isFatalError(code)) {
+                            // The credentials or the host's policy are what
+                            // failed; another attempt would ask the same
+                            // question, so show it and stop.
+                            fatal = true
+                            cleanupSocket()
+                            _state.value = ConnectionState.Failed(reason)
+                        } else {
+                            scheduleReconnect(reason)
                         }
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (generation != socketGeneration) return
+                lastRxAt = SystemClock.elapsedRealtime()
                 val data = bytes.toByteArray()
                 val packet = try {
                     decodePacket(data)
@@ -348,25 +462,26 @@ class MolinkConnection(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (closed) return
-                welcomeJob?.cancel()
-                pingJob?.cancel()
-                _state.value = ConnectionState.Failed(
-                    if (response != null) {
-                        "主机拒绝了连接（HTTP ${response.code}），请确认地址和验证码。"
-                    } else {
-                        "无法连接到主机，请确认对方在线、地址和端口正确。"
-                    },
-                )
+                if (closed || generation != socketGeneration) return
+                Log.i(TAG, "socket failed: ${t.message} http=${response?.code}")
+                if (response != null && (response.code == 401 || response.code == 403)) {
+                    fatal = true
+                    cleanupSocket()
+                    _state.value = ConnectionState.Failed(
+                        "主机拒绝了连接（HTTP ${response.code}），请确认地址和验证码。",
+                    )
+                } else {
+                    scheduleReconnect(
+                        if (response != null) "主机拒绝了连接（HTTP ${response.code}）"
+                        else "连接中断",
+                    )
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (closed) return
-                welcomeJob?.cancel()
-                pingJob?.cancel()
-                _state.value = ConnectionState.Failed(
-                    if (reason.isBlank()) "连接已断开。" else "连接已断开：${reason}",
-                )
+                if (closed || generation != socketGeneration) return
+                Log.i(TAG, "socket closed: $code $reason")
+                scheduleReconnect(if (reason.isBlank()) "连接中断" else "连接中断：$reason")
             }
         })
         socket = ws
@@ -477,14 +592,24 @@ class MolinkConnection(
     }
 
     /// Periodic `ping` keeps NAT mappings alive and notices a dead host; the
-    /// host answers `pong` from the same socket.
+    /// host answers `pong` from the same socket. A phone that changed networks
+    /// leaves a socket that still looks open, so silence -- not a close event
+    /// -- is the signal that the session is gone.
     private fun startPing(ws: WebSocket) {
         pingJob?.cancel()
         pingJob = scope.launch {
             while (!closed) {
                 delay(PING_INTERVAL_MS)
+                if (SystemClock.elapsedRealtime() - lastRxAt > SILENCE_TIMEOUT_MS) {
+                    Log.w(TAG, "silent for ${SystemClock.elapsedRealtime() - lastRxAt}ms")
+                    scheduleReconnect("主机长时间没有响应")
+                    return@launch
+                }
                 val payload = JSONObject().put("type", "ping").put("t", System.currentTimeMillis())
-                if (!ws.send(payload.toString())) break
+                if (!ws.send(payload.toString())) {
+                    scheduleReconnect("连接中断")
+                    return@launch
+                }
             }
         }
     }
@@ -556,6 +681,19 @@ class MolinkConnection(
         )
     }
 
+    /// Errors where retrying with the same code cannot succeed.
+    private fun isFatalError(code: String): Boolean = code in setOf(
+        "invalid_token",
+        "unauthorized",
+        "host_locked",
+        "locked",
+        "too_many_attempts",
+        "ip_banned",
+        "totp_required",
+        "access_denied",
+        "host_only_mode",
+    )
+
     private fun friendlyError(code: String, detail: String): String = when (code) {
         "invalid_token" -> "验证码不正确，请重新输入主机上显示的验证码。"
         "unauthorized" -> "主机拒绝了这个连接，请确认验证码。"
@@ -600,6 +738,13 @@ class MolinkConnection(
         const val DEFAULT_PORT = 40701
         const val PING_INTERVAL_MS = 5_000L
         const val WELCOME_TIMEOUT_MS = 8_000L
+        /// Three ping intervals without a single message means the socket is a
+        /// zombie (Wi-Fi to mobile handoff, host suspended); reconnect instead
+        /// of waiting for a TCP timeout that can take minutes.
+        const val SILENCE_TIMEOUT_MS = 15_000L
+        /// Roughly two minutes of retries: long enough for a host restart or a
+        /// brief network gap, short enough to stop draining the battery.
+        const val MAX_RECONNECT_ATTEMPTS = 15
         /// Longest wait for the host to answer one frame pull. On timeout the
         /// loop asks again instead of stalling the picture.
         const val PULL_TIMEOUT_MS = 900L

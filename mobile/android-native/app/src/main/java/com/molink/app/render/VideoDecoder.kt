@@ -132,6 +132,16 @@ class VideoDecoder {
                             droppedFrames.incrementAndGet()
                             continue
                         }
+                        // A reconnected host may pick a different codec for the
+                        // same viewer; the old decoder cannot take a VP9 frame
+                        // if it was configured for H.264.
+                        if (codec != null && codecKind != command.codec) {
+                            releaseQuietly(codec)
+                            codec = null
+                            codecKind = -1
+                            lastCodec = ""
+                            awaitingKeyframe = true
+                        }
                         if (codec == null) {
                             codec = create(command.codec, target, surfaceWidth, surfaceHeight)
                             codecKind = command.codec

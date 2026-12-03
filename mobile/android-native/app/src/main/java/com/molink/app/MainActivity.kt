@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import com.molink.app.net.ConnectionState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkConnection
+import com.molink.app.store.RecentHostStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -85,6 +87,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -148,24 +151,45 @@ private data class Host(val address: String, val label: String, val code: String
 
 @Composable
 private fun MoLinkApp() {
+    val context = LocalContext.current
+    val store = remember { RecentHostStore(context) }
     var connecting by remember { mutableStateOf<Host?>(null) }
-    // Recent hosts are in memory for this first milestone; persistence lands
-    // with the connection manager (stage 3).
-    val recents = remember { mutableStateListOf<Host>() }
+    // Recent hosts live in the app's preferences, so they are still there after
+    // the process is killed or the app is updated. Only address and label are
+    // kept; a verification code is never written to disk.
+    val recents = remember {
+        mutableStateListOf<Host>().apply {
+            store.list().forEach { add(Host(it.address, it.label)) }
+        }
+    }
 
     val session = connecting
     if (session == null) {
-        HomeScreen(recents = recents) { host ->
-            if (recents.none { it.address == host.address }) recents.add(0, host)
-            connecting = host
-        }
+        HomeScreen(
+            recents = recents,
+            onConnect = { host ->
+                val saved = store.remember(host.address, host.label)
+                recents.clear()
+                saved.forEach { recents.add(Host(it.address, it.label)) }
+                connecting = host
+            },
+            onForget = { host ->
+                val left = store.forget(host.address)
+                recents.clear()
+                left.forEach { recents.add(Host(it.address, it.label)) }
+            },
+        )
     } else {
         SessionScreen(host = session, onDisconnect = { connecting = null })
     }
 }
 
 @Composable
-private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
+private fun HomeScreen(
+    recents: List<Host>,
+    onConnect: (Host) -> Unit,
+    onForget: (Host) -> Unit,
+) {
     var address by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -249,6 +273,14 @@ private fun HomeScreen(recents: List<Host>, onConnect: (Host) -> Unit) {
                                     host.address,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                )
+                            }
+                            IconButton(onClick = { onForget(host) }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "移除",
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             TextButton(onClick = { onConnect(host) }) { Text("连接") }
@@ -410,16 +442,22 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     }
     val status = when (val s = connectionState) {
         is ConnectionState.Connecting -> s.message
+        is ConnectionState.Reconnecting -> "连接中断，正在重连（第 ${s.attempt} 次）…"
         is ConnectionState.Failed -> s.message
         is ConnectionState.Connected ->
             "已连接 · ${s.session.screenWidth}×${s.session.screenHeight}"
         ConnectionState.Idle -> "未连接"
     }
-    val liveStatus = if (stats.hasPicture) {
-        val codec = if (stats.codec.isNotEmpty()) " · ${stats.codec}" else ""
-        "${stats.width}×${stats.height}$codec · ${stats.fps} fps · ${stats.kbps} KB/s"
-    } else {
-        status
+    val liveStatus = when {
+        // A stale fps line while the socket is down would read as "still
+        // connected"; the real state is the reconnect message.
+        connectionState is ConnectionState.Reconnecting -> status
+        connectionState is ConnectionState.Failed -> status
+        stats.hasPicture -> {
+            val codec = if (stats.codec.isNotEmpty()) " · ${stats.codec}" else ""
+            "${stats.width}×${stats.height}$codec · ${stats.fps} fps · ${stats.kbps} KB/s"
+        }
+        else -> status
     }
     // The IME is opened only by the toolbar button or the keyboard handle; a
     // tap on the picture is a mouse event and never raises it. The host has no
@@ -830,6 +868,35 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     .background(Color(0xE61E2938), RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             )
+        }
+
+        // A reconnect keeps the last picture on screen: a short drop should
+        // look like a hiccup, not a dead session. The banner says what is
+        // happening and offers a manual retry for a host that stays away.
+        if (stats.hasPicture &&
+            (connectionState is ConnectionState.Reconnecting || connectionState is ConnectionState.Failed)
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 44.dp)
+                    .background(Color(0xF21E2938), RoundedCornerShape(10.dp))
+                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(10.dp))
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    when (val s = connectionState) {
+                        is ConnectionState.Reconnecting -> s.reason
+                        is ConnectionState.Failed -> "连接已断开"
+                        else -> ""
+                    },
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 12.sp,
+                )
+                TextButton(onClick = { connection.retryNow() }) { Text("立即重连") }
+            }
         }
 
         // Hidden field that owns the IME. Committed characters go to the host
