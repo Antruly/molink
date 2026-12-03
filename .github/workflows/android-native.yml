@@ -38,10 +38,18 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
 
-      - name: Name the APK after the release
+      - name: Name the APKs after the release
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/moLink-${GITHUB_REF_NAME}-android.apk"
+          # The build splits by ABI, so collect every release APK and put the
+          # ABI in the asset name instead of assuming a single universal file.
+          for apk in app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$apk" .apk)
+            abi=${base#app-}
+            abi=${abi%-release}
+            cp "$apk" "out/moLink-${GITHUB_REF_NAME}-${abi}.apk"
+          done
+          ls -l out
 
       - uses: actions/upload-artifact@v4
         with:
