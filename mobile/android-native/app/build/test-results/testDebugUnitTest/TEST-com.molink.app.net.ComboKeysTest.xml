@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.molink.app.net.ComboKeysTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-03T06:09:36" hostname="zwy-unbuntu26" time="0.001">
+  <properties/>
+  <testcase name="modifiersWrapTheKeyInMirrorOrder" classname="com.molink.app.net.ComboKeysTest" time="0.0"/>
+  <testcase name="singleModifierChordReleasesIt" classname="com.molink.app.net.ComboKeysTest" time="0.001"/>
+  <testcase name="everyPressHasAMatchingRelease" classname="com.molink.app.net.ComboKeysTest" time="0.0"/>
+  <testcase name="plainKeyIsJustDownAndUp" classname="com.molink.app.net.ComboKeysTest" time="0.0"/>
+  <testcase name="tapEventsMatchesAnEmptyChord" classname="com.molink.app.net.ComboKeysTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -45,3 +45,7 @@ backend/.cache/
 # 本地构建产物与自签证书（不随仓库分发）
 dist-*/
 cer/
+
+# The Android release key must ship with the repo: an update is only
+# installable over the previous APK when both are signed with it.
+!mobile/android-native/keystore/molink-release.jks
