@@ -137,6 +137,9 @@ jobs:
 
   macos-shell:
     runs-on: macos-latest
+    # The shell links a WebView2 SDK download plus the native UI; the default
+    # job budget was not enough and every run was cancelled mid-build.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
