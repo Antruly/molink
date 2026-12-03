@@ -62,7 +62,15 @@
 > 回调不返回也不超时，代理就永远停在这一级。现按“报的 web 端口 != 实际连的端口”判定
 > 端口映射、跳过 quic/tcp，并给每一级 3 s 静默超时。复测：同一地址 25 s 无消息 → 0.208 s
 > 拿到宿主应答；真实转发（40741→40731）页面可正常出会话；同端口仍走 QUIC。
-> 下一步：真机走查与发布包分发说明。
+> Win7 差异项已推进到「宿主可启动、HTTP 可服务、画面未验证」：容器内 0.12.52 x86 包
+> 在 Win7 SP1 x64 上正常启动并完整渲染首页（设备 ID F2W-KSE-44Y）；默认局域网/IP 访问
+> 与浏览器客户端都关，在 偏好设置→安全 打开后 core 在 28418 应答 `/healthz` 200
+> （version 0.12.52）、`/` 200 HTML、`/api/device` 423 locked。Linux 侧仍连不到该宿主：
+> 容器发布口 40721→40701 被 passt 的 QEMU_DNAT 整段转到 guest 40701，而 guest 上没有
+> 40701 监听；guest 内 netsh portproxy 40701→28418 加放行后仍不通，临时规则已撤。
+> 自连与连 win10 宿主都停在“等待主机确认”后 `connection lost (no close frame)`。
+> 解锁办法：用 `-p 40721:28418` 重建 win7 容器（容器生命周期命令无人值守时被拦，需人工做）。
+> 下一步：真机走查与发布包分发说明（需实体手机）；Win7 宿主画面判读需上述容器重建。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
