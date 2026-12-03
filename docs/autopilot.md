@@ -37,8 +37,13 @@
 > 哈希一致，100/200 MB 停在 1.25 MB/103 MB 报“主机长时间没有确认上传”（Q3，宿主半
 > 用探针 200 MB 0.95 s 通过，问题在 App 侧 ack/窗口）。`tools/pointer_probe.py` 新增
 > `file_browse` / `download` / `upload` 脚本步骤。
-> 下一步：真机走查（锁屏回收、耗电、真实刘海形状），测试矩阵第 11 项断线重连，
-> 以及发布包的分发说明。
+> 测试矩阵第 11 项（重连）已通过：断网 34 ms 内出“网络已断开 · 立即重连”横幅，最后一帧保留，
+> 恢复网络 1.15 s 回到画面（跳过待执行的 4 s backoff）；kill 宿主 core 后 6.04 s 重连，输入
+> 立即恢复。检测时序由 15 s 静默+5 s 轮询（实测 19 s）改为 ConnectivityManager 回调：断网即
+> `scheduleReconnect`，网络回来即 `retryNow()`。本机宿主按 x11-shm 采集原生 Wayland 桌面为全黑
+> （仅在 Windows 宿主上做了画面判读）。
+> 下一步：Q3 大文件上传的 ack 时间线（App 侧 8 s 超时/4 块窗口 vs SAF 读速），测试矩阵第 12 项
+> 编码稳定性，真机走查与发布包分发说明。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

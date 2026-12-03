@@ -219,6 +219,22 @@ class MolinkConnection(
             networkMonitor.kind.collect { kind ->
                 val before = _quality.value
                 _quality.value = before.copy(network = kind)
+                // A link that went away is not a slow host: the socket cannot
+                // recover on its own, and waiting out the 15 s silence
+                // watchdog leaves a frozen picture with no hint why.
+                if (kind == NetworkKind.NONE && socket != null && !closed) {
+                    scheduleReconnect("网络已断开")
+                    return@collect
+                }
+                if (before.network == NetworkKind.NONE &&
+                    kind != NetworkKind.NONE &&
+                    _state.value is ConnectionState.Reconnecting
+                ) {
+                    // The phone is online again: don't keep the user waiting
+                    // out a backoff step that can be 8 s long.
+                    Log.i(TAG, "network back (${kind.label}), reconnect now")
+                    retryNow()
+                }
                 if (before.tier == QualityTier.AUTO &&
                     before.network != kind &&
                     kind != NetworkKind.NONE &&
