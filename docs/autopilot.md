@@ -82,6 +82,10 @@
 > arm64 资产校验 zip 无错、versionCode 12054、证书 SHA-256 `c73b2252…`，`adb install -r`
 > 输出 Success（CI 包 sha256 `0f6ba9bb…`，与本地增量包 `9080f051…` 仅签名块/时间戳不同）。
 > 下一步：真机走查与发布包分发说明（需实体手机）；Win7 宿主画面判读需上述容器重建。
+> 仓库卫生：`mobile/android-native` 的 `app/build`（2024 个文件）、`.gradle` 缓存与 `local.properties`
+> 在 `.gitignore` 之前已入库，每次构建都产生 500+ 行改动。2026-12-04 从索引移除（2041 个文件、
+> 54896 行删除，磁盘文件保留），提交后 `assembleDebug` 成功、`adb install -r` Success、
+> `git status` 由 577 行变 0 行。历史里的旧提交仍带这些文件，不改写历史。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
