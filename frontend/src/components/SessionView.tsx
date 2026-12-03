@@ -846,6 +846,23 @@ export function SessionView({
       window.clearInterval(timer)
     }
   }, [tab.notice])
+  // A connection that has not come up after three seconds offers a cancel:
+  // the user is otherwise stuck on a tab that may never connect.
+  const [cancelConnect, setCancelConnect] = useState(false)
+  const cancelTimer = useRef(0)
+  useEffect(() => {
+    window.clearTimeout(cancelTimer.current)
+    setCancelConnect(false)
+    if (tab.phase !== 'connecting') return
+    cancelTimer.current = window.setTimeout(() => setCancelConnect(true), 3000)
+    return () => window.clearTimeout(cancelTimer.current)
+  }, [tab.phase, tab.notice])
+  const abandonConnect = useCallback(() => {
+    window.clearTimeout(cancelTimer.current)
+    setCancelConnect(false)
+    closeTab(tab.id)
+  }, [closeTab, tab.id])
+
   const cancelApproval = useCallback(() => {
     connection()?.disconnect()
     closeTab(tab.id)
@@ -3081,7 +3098,23 @@ export function SessionView({
                         </button>
                       </span>
                     )
-                    : t('session.connecting')
+                    : (
+                      <span className="flex flex-col items-center gap-2">
+                        <span className="flex items-center gap-2">
+                          {t('session.connecting')}
+                        </span>
+                        {cancelConnect ? (
+                          <button
+                            type="button"
+                            onClick={abandonConnect}
+                            className="pointer-events-auto btn h-7 px-2 text-[11px]"
+                          >
+                            <X size={12} />
+                            {t('home.cancelConnect')}
+                          </button>
+                        ) : null}
+                      </span>
+                    )
                   : t('session.waiting')}
               </div>
             </div>

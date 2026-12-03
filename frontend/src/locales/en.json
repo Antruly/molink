@@ -82,6 +82,7 @@
     "serverOnline": "Online",
     "serverOffline": "Offline",
     "resolving": "Resolving…",
+    "cancelConnect": "Cancel connection",
     "identity_name": "Name",
     "identity_id": "ID",
     "identity_ip": "IP",

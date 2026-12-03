@@ -82,6 +82,7 @@
     "serverOnline": "在线",
     "serverOffline": "离线",
     "resolving": "解析中…",
+    "cancelConnect": "取消连接",
     "identity_name": "名称",
     "identity_id": "ID",
     "identity_ip": "IP",
