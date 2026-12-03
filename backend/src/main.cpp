@@ -552,6 +552,12 @@ int main(int argc, char** argv) {
   // this also covers the C runtime's narrow functions where the OS honours it.
   // Failure is harmless (older Windows keeps its code page).
   std::setlocale(LC_ALL, ".UTF-8");
+  // The console itself stays on the OEM code page (936 on a Chinese Windows),
+  // which turns every UTF-8 line into mojibake -- including the verification
+  // code in the startup summary, the one line needed to connect. Switch both
+  // directions to UTF-8; a failure only leaves the previous code page.
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
 #endif
   molink::init_frame_surface_from_env();
   using namespace molink;
@@ -738,6 +744,20 @@ int main(int argc, char** argv) {
   // Only the shell receives this token (through the ready line). It gates the
   // loopback web UI when allow_web_client is off.
   const std::string client_token = generate_token();
+  // Persist it next to the device token. The GUI gets it from the ready line,
+  // but when the GUI cannot start or the page is stuck behind the access code
+  // there is no other way to open the local UI or to drive the loopback API
+  // from a script. A local file readable only by this user is the smallest
+  // fix; it never leaves the machine.
+  if (!config_directory().empty()) {
+    const std::filesystem::path path =
+        std::filesystem::path(config_directory()) / "client_token";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (out) {
+      out << client_token << "\n";
+      out.close();
+    }
+  }
   // The listener stays on 0.0.0.0 so the Security toggle can take effect
   // immediately; `allow_remote_access` is enforced by the connection hook
   // below. An explicit --host 127.0.0.1 still binds local-only.
