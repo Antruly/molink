@@ -204,7 +204,9 @@
   2 s 未见关键帧则退回正常路径）——隐藏期间采集的帧既不编码进补帧队列，也不再被记成
   `dropped`。`tools/check_video_resume.py` 用合成 24 fps 宿主连一条推流会话，隐藏 8 s 再开：
   旧内核 `queue_depth=214 dropped=213`（FAIL），新内核 `queue_depth=2 dropped=0`（PASS），
-  恢复后 2 s 内 48–49 帧与隐藏前一致；`tools/smoke_video_push.py` 仍 PASS。
+  恢复后 2 s 内 48–49 帧与隐藏前一致；`tools/smoke_video_push.py` 仍 PASS。整机复测
+  （molink2 + 40761 合成宿主）：回首页 15 s 宿主 `frames_sent=0`，返回会话后 `dropped=0`、
+  `queue_depth=2`、17→48→49 帧/窗口，彩条画面正常。
 - 已完成（会话列表重命名、排序与全部断开）：卡片按显示名排序（小写比较，同名字段再按
   地址），改名后卡片立刻换位；标题右侧的铅笔打开重命名对话框，名称只存在本机——同时写进
   最近连接列表，重启后仍在——卡片在改名后把地址作为第三行保留（地址才是主机身份），

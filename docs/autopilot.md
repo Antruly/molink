@@ -141,6 +141,9 @@
 > `tools/check_video_resume.py`：合成 24 fps 宿主、推流会话隐藏 8 s 再开，旧内核
 > `queue_depth=214 dropped=213` FAIL，新内核 `queue_depth=2 dropped=0` PASS，恢复后
 > 2 s 内 48–49 帧；`smoke_video_push.py` 仍 PASS，`molink-core-video-push-test` 32 检查 0 失败。
+> 整机实测（molink2 + 本机 40761 合成 24 fps 宿主，0.12.61 客户端）：进会话后按返回键回首页
+> 15 s，宿主 `frames_sent=0`；点「返回会话」后第一窗口 `dropped=0 queue_depth=2`、
+> `frames_sent` 17→48→49，彩条画面正常显示、无黑屏、`logcat -b crash` 0 行。
 > 下一步：真机 arm64 走查（需实体手机）；桌面端拖动断线与多编码器收尾。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
