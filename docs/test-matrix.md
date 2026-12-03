@@ -47,6 +47,15 @@
 `web\` 下，再经 `http://127.0.0.1:40711/sessions.txt` 读出；令牌用完即删（`del`，再确认 404）。
 画面判读同样走 VNC 抓屏（RFB FramebufferUpdate，raw 编码），不需要 RDP。
 
+需要手机端填写验证码时，宿主 `%APPDATA%\moLink\settings` 里有长期码 `long_term_code`，同样复制到
+`web\` 再经 HTTP 读出即可（读完移走，确认 404）。剪贴板用 `--script` 的 `clipboard` 步骤：
+`{"clipboard":{"set":"…"}}` 写入宿主、`{"clipboard":"get"}` 读取、`{"clipboard_wait":3}` 等推送；
+收到的 `clipboard`/`clipboard-sync` 会带时间戳整条打印。宿主剪贴板回读走
+`powershell -NoProfile -Command "Get-Clipboard | Set-Content -Encoding utf8 <web>\x.txt"`。
+
+模拟器 `molink`（5554）上常驻另一个应用在调试，会抢焦点；手机侧验证改用同 system image 新建的
+AVD `molink2`（pixel_5，`-port 5556`）安装 `app-universal-debug.apk` 后跑，不受干扰。
+
 | 日期 | 构建 | 项目 | 结果 | 证据 |
 |---|---|---|---|---|
 | 2026-12-03 | moLink Core 0.12.52 (Windows VM) | 1 宿主启动 | 通过 | core 日志 `listening on 0.0.0.0:40701`，`id.register ok status=200` |
@@ -57,7 +66,7 @@
 | 2026-12-03 | 同上 | 6 拖动 | 通过 | `tools/pointer_probe.py` 从协议侧按住左键、56 次 move 走 4.0 s 对角线（0.160,0.301 → 0.469,0.393），宿主持续出图（pull 模式 13.6 帧/s、最大间隔 129 ms；push 模式 11.5 帧/s），松开后 VM 记事本 5 行全部高亮选中（蓝色像素 22922，跨 90 行；点空白处取消后同一区域只剩 465 像素、0 行，截图 `docs/screenshots/vm-drag-selected.png`） |
 | 2026-12-03 | 同上 | 7 滚轮 | 通过 | `tools/pointer_probe.py --script`：先把指针移到控制台 (0.35,0.5)，6 次 `wheel -3`（18 格上滚）后视口从 `drivers\UMDF\Microsoft.Bluetooth.Profiles.HidOverGatt.dll` 移到更早的 `drivers\en-US\IndirectKmd.sys.mui`；6 次 `wheel +3` 回到 `UMDF` 与提示符行。手势期间主机持续出图（上滚 10 帧/1.61 s、最大间隔 157 ms；回滚 9 帧/1.41 s、最大间隔 211 ms）。步长 3 行/格，与 Windows 默认一致。截图 `docs/screenshots/vm-wheel-up.png`、`vm-wheel-down.png`。备注：同一指针位置下记事本编辑区没有跟随滚动（Q2），本轮以控制台为判读目标 |
 | 2026-12-03 | 同上 | 8 键盘 | 部分通过 | 文本注入连续无误：`input k:text` 5 行共 198 字符全部落在记事本（截图 filled_crop.png）；组合键 Alt+Tab 切换前台窗口生效。中文输入法（IME 组字）、Ctrl/Shift 组合与更多按键未验证 |
-| 2026-12-03 | 同上 | 9 剪贴板 | 未验证 | 待测 |
+| 2026-12-03 | 同上 + Android 0.1.0（模拟器 molink2） | 9 剪贴板 | 通过 | 协议侧：连接时宿主主动推送 `clipboard-sync`（`molk-host2app-20261203-abcde`，hash 5bbd7aa2）；保持连接时宿主改剪贴板，2 s 内再推 `molk-host-push-live-1203`（hash ccc576c9），无需重连；探针写入中文 `MOLK-APP2HOST-1203 剪贴板双向测试` 后宿主 `Get-Clipboard` 读回逐字一致。手机侧：会话里打开剪贴板面板显示主机文本（`docs/screenshots/android-clipboard-host.png`），面板“发送”`MOLK-PHONE2HOST-1203-OK` 后宿主剪贴板 sha256 `da37fe…` 与发送值一致；宿主 `echo CLIP-AUTO-WRITE-1203|clip` 后手机面板显示 22 字/22 字节，“从手机粘贴”读到同一文本（`docs/screenshots/android-clipboard-paste.png`），说明自动写入手机剪贴板生效 |
 | 2026-12-03 | 同上 | 10 文件 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 11 重连 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 12 编码稳定性 | 未验证 | 待观察 stream 日志 |

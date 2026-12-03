@@ -19,7 +19,11 @@ Examples (token is the session token from /api/device or the host's
     pointer_probe.py --url ws://127.0.0.1:40711 --session <token> \
         --action type --text "hello"
     pointer_probe.py --url ws://127.0.0.1:40711 --session <token> \
-        --script steps.json      # a list of click/type/key/chord/drag steps
+        --script steps.json      # click/type/key/chord/drag/wheel/clipboard steps
+
+Clipboard steps: `{"clipboard": {"set": "text"}}` writes the host clipboard,
+`{"clipboard": "get"}` asks for it, and `{"clipboard_wait": 3}` idles while the
+host's `clipboard`/`clipboard-sync` messages are printed with timestamps.
 
 The probe sends the viewer paint report every second, the way a real viewer
 does: without it the host's push clock has nothing to pace against and a
@@ -37,6 +41,7 @@ import time
 import websockets
 
 FRAME_TYPES = {"frame", "stream"}
+CLIP_TYPES = {"clipboard", "clipboard-sync"}
 
 
 class FrameLog:
@@ -94,10 +99,15 @@ class Probe:
                     self.log.note(kind, len(raw))
                 elif kind == "fatal":
                     print(f"host fatal: {msg}", flush=True)
+                elif kind in CLIP_TYPES:
+                    self.clip.append((time.monotonic(), msg))
+                    print(f"clipboard {time.strftime('%H:%M:%S')} {json.dumps(msg, ensure_ascii=False)}",
+                          flush=True)
         except Exception:  # noqa: BLE001 - the runner reports the cause
             return
 
     seen: dict[str, int] = {}
+    clip: list = []
 
     async def send(self, events) -> None:
         await self.ws.send(json.dumps({"type": "input", "events": events}))
@@ -107,6 +117,14 @@ class Probe:
 
     async def button(self, number: int, down: bool) -> None:
         await self.send([{"k": "button", "button": number, "down": down}])
+
+    async def clipboard_set(self, text: str) -> None:
+        await self.ws.send(json.dumps(
+            {"type": "clipboard", "action": "set", "text": text},
+            ensure_ascii=False))
+
+    async def clipboard_get(self) -> None:
+        await self.ws.send(json.dumps({"type": "clipboard", "action": "get"}))
 
 
 async def wait_welcome(ws, timeout: float) -> dict:
@@ -234,6 +252,8 @@ async def run(args) -> int:
         action_end = time.monotonic()
 
         await asyncio.sleep(args.settle)
+        if args.linger > 0:
+            await asyncio.sleep(args.linger)
         elapsed = action_end - action_start
         frames = log.in_window(action_start, action_end)
         low, high = log.gaps(action_start, action_end)
@@ -316,6 +336,20 @@ async def run_script(probe: Probe, steps) -> None:
         elif "wheel" in step:
             await probe.send([{"k": "wheel", "dx": 0, "dy": step["wheel"]}])
             print(f"wheel {step['wheel']}", flush=True)
+        elif "clipboard" in step:
+            spec = step["clipboard"]
+            if isinstance(spec, dict) and "set" in spec:
+                await probe.clipboard_set(str(spec["set"]))
+                print(f"clipboard set {len(str(spec['set']))} chars", flush=True)
+            elif spec in ("get", "request"):
+                await probe.clipboard_get()
+                print("clipboard get", flush=True)
+            else:
+                raise SystemExit(f"unknown clipboard step: {step}")
+        elif "clipboard_wait" in step:
+            deadline = time.monotonic() + float(step["clipboard_wait"])
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
         elif "drag" in step:
             spec = step["drag"]
             print(f"drag {spec['from']} -> {spec['to']}", flush=True)
@@ -380,6 +414,8 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--warmup", type=float, default=2.0)
     parser.add_argument("--settle", type=float, default=1.5)
+    parser.add_argument("--linger", type=float, default=0.0,
+                        help="keep the session open this long after the action")
     parser.add_argument("--pull", type=float, default=0.0,
                         help="poll request-frame at this rate instead of push")
     args = parser.parse_args()
