@@ -2,14 +2,16 @@ name: android-native
 
 # The native Compose client under mobile/android-native. It has nothing to do
 # with the CMake build or the old WebView shell, so it gets its own workflow.
-# A tag v0.1.* builds the signed release APK and publishes it as a GitHub
-# release with the same name.
+# An `android-0.12.*` tag builds the signed release APK and publishes it as a
+# GitHub release with the same name. Do not use a plain `v0.12.*` tag here: the
+# desktop packaging workflow triggers on those and would build a desktop
+# release for the same commit.
 
 on:
   workflow_dispatch:
   push:
     tags:
-      - 'v0.1.*'
+      - 'android-0.12.*'
 
 permissions:
   contents: write

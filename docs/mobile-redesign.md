@@ -185,7 +185,7 @@
   最近主机列表保留。release 打开 `lintVital` 作为发布门禁。`splits.abi` 只给
   `arm64-v8a` 出包并保留 universal APK；当前 APK 里没有 `.so`，两者尺寸相同
   （10 612 568 字节），拆分要等原生库落地才有收益——现在配置是为了先定好产物结构，
-  模拟器装 universal。`versionCode` 每次发布递增（现为 22）。
+  模拟器装 universal。`versionCode` 由版本名派生、只能增（当前 0.12.54 → 12054）。
   回归（模拟器、release 包、假主机 VP9 1280×720）：旋转横竖屏与 Home 返回都不重建
   解码器（`decoder started` 全程 1 次、`decoded` 持续累加），杀掉假主机后按 8 秒
   退避重连、恢复后沿用同一解码器继续出帧；画质/文件/剪贴板/组合键/键盘面板逐个打开
@@ -209,11 +209,47 @@
   `ABS_MT_SLOT/TRACKING_ID/POSITION_X/Y` 外必须带 `ABS_MT_PRESSURE`，否则
   InputReader 当成悬停、App 收不到触摸。
 
+## 发布与分发
+
+- 版本：`versionName` 与桌面同一条线（0.12.x），`versionCode` 是版本名去掉点
+  （0.12.54 → 12054），写在 `app/build.gradle.kts`，只能增；测试包每打包一次第三位加一，
+  正式发布加第二位。
+- 签名：`keystore/molink-release.jks`（别名 `molink`）随仓库提交，debug 与 release 用同一把钥，
+  证书 SHA-256 `c73b225254ed2bac1bd31e7124c6ddfcf950205aa77ff5f8643450206dfd96e9`。
+  换钥或改包名等于放弃覆盖升级。
+- 产物：`app/build/outputs/apk/release/app-arm64-v8a-release.apk`（发手机）与
+  `app-universal-release.apk`（模拟器、x86 设备、本地调试）。当前 APK 里没有 `.so`，
+  两个文件字节相同（sha256 `9080f051286cff08…a6d3`，10 614 664 字节）；原生库落地后才会分叉。
+  GitHub 发布只发 arm64-v8a。
+- 本地出包与校验：
+
+  ```bash
+  cd mobile/android-native
+  JAVA_HOME=~/.local/jdk ./gradlew --no-daemon assembleRelease
+  ~/.local/android-sdk/build-tools/34.0.0/apksigner verify --print-certs \
+    app/build/outputs/apk/release/app-arm64-v8a-release.apk
+  sha256sum app/build/outputs/apk/release/*.apk
+  adb install -r app/build/outputs/apk/release/app-universal-release.apk
+  ```
+
+- 覆盖升级实测（2026-12-03，模拟器）：先装 0.1.0 / versionCode 22，`adb install -r` 直接升到
+  0.12.54 / 12054，输出 `Success`，无需卸载，数据与最近主机保留，启动正常
+  （截图 `docs/screenshots/android-0.12.54-upgrade.png`，`dumpsys package` 显示
+  `versionName=0.12.54`）。
+- 发布：打 `android-0.12.54` 标签，`.github/workflows/android-native.yml` 由
+  `android-0.12.*` 触发，产物命名 `moLink-android-0.12.54-arm64-v8a.apk`（另有 universal）。
+  **不要用 `v0.12.x`**：桌面打包工作流监听这个前缀，会给同一提交再打一个桌面发布。
+- 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
+  只有签名相同才能覆盖安装，否则必须卸载。
+- 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明
+  签名、包结构和覆盖升级，证明不了触控手感、输入法候选、耗电与相机/麦克风权限。
+
 ## 风险
 
 - 协议解析要在 Kotlin 侧重写一遍（MOLK 帧头、tile、stream），需要与 C++ 端保持同步；
 - MediaCodec 对 VP9/H.264 的低延迟配置因厂商而异，需要真机矩阵验证；
 - 原生解码与 Web 端的 tile/stream 切换语义要一致，否则会出现黑屏或花屏；
 - 现有 Android 壳的下载/剪贴板逻辑可以复用，但不能继续加在 WebView 上。
-- 签名密钥不入库（根 `.gitignore` 排除了 `*.jks`）：换一台机器发布必须把同一个
-  `molink-release.jks` 带过去，否则新包与旧包的签名不同，只能卸载重装，升级链断掉。
+- 签名密钥随仓库提交（`mobile/android-native/keystore/molink-release.jks`，`.gitignore`
+  已加例外）：这不是秘密，但也不能换——换钥或改包名，新包与旧包签名不同，只能卸载重装，
+  升级链断掉。

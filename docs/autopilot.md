@@ -16,7 +16,8 @@
 ## 任务 A：Android 原生客户端
 
 目录 `mobile/android-native`（Kotlin + Compose，包名 `com.molink.app`，
-签名 `keystore/molink-release.jks`，版本号 `app/version-code.txt` 自增）。
+签名 `keystore/molink-release.jks`，版本号与 `versionCode` 写在 `app/build.gradle.kts`，
+0.12.54 → 12054，只能增）。
 
 按顺序推进，做到哪写到哪：
 
@@ -70,6 +71,13 @@
 > 40701 监听；guest 内 netsh portproxy 40701→28418 加放行后仍不通，临时规则已撤。
 > 自连与连 win10 宿主都停在“等待主机确认”后 `connection lost (no close frame)`。
 > 解锁办法：用 `-p 40721:28418` 重建 win7 容器（容器生命周期命令无人值守时被拦，需人工做）。
+> 发布与分发说明已落在 `docs/mobile-redesign.md` 的「发布与分发」：版本线、仓库内置签名钥、
+> arm64/universal 产物、本地出包与校验命令、覆盖升级实测。`android-native.yml` 的触发标签
+> 从 `v0.1.*` 改成 `android-0.12.*`（原标签收不到本产品线的 tag，0.12.53 的安卓发布是手工传的）。
+> 本机实测覆盖升级：0.1.0（versionCode 22）→ 0.12.54（12054），`adb install -r` 输出 Success、
+> `firstInstallTime` 保留，启动正常；universal 与 arm64 字节相同（sha256 `9080f051…a6d3`，
+> 10 614 664 字节），证书 SHA-256 `c73b2252…`。截图 `docs/screenshots/android-0.12.54-upgrade.png`。
+> 真机（arm64）安装与走查仍未验证。
 > 下一步：真机走查与发布包分发说明（需实体手机）；Win7 宿主画面判读需上述容器重建。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
