@@ -78,6 +78,9 @@
 > `firstInstallTime` 保留，启动正常；universal 与 arm64 字节相同（sha256 `9080f051…a6d3`，
 > 10 614 664 字节），证书 SHA-256 `c73b2252…`。截图 `docs/screenshots/android-0.12.54-upgrade.png`。
 > 真机（arm64）安装与走查仍未验证。
+> `android-0.12.54` 已按新标签发布（工作流 3m43s 成功），两个资产各 10 614 664 字节；下载
+> arm64 资产校验 zip 无错、versionCode 12054、证书 SHA-256 `c73b2252…`，`adb install -r`
+> 输出 Success（CI 包 sha256 `0f6ba9bb…`，与本地增量包 `9080f051…` 仅签名块/时间戳不同）。
 > 下一步：真机走查与发布包分发说明（需实体手机）；Win7 宿主画面判读需上述容器重建。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

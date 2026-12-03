@@ -239,6 +239,13 @@
 - 发布：打 `android-0.12.54` 标签，`.github/workflows/android-native.yml` 由
   `android-0.12.*` 触发，产物命名 `moLink-android-0.12.54-arm64-v8a.apk`（另有 universal）。
   **不要用 `v0.12.x`**：桌面打包工作流监听这个前缀，会给同一提交再打一个桌面发布。
+- 已发布 `android-0.12.54`（2026-12-03，工作流 3m43s 成功）：资产
+  `moLink-android-0.12.54-arm64-v8a.apk` 与 `…-universal.apk`，各 10 614 664 字节。
+  CI 包 sha256 `0f6ba9bbb83b4f98…9cc46`，与本地增量包 `9080f051…` 字节不同（重打包的签名块/
+  时间戳不同），但版本号、证书 SHA-256 `c73b2252…` 一致；下载后 `adb install -r` 输出
+  `Success`，`firstInstallTime` 仍为 2026-12-03 04:10:32。
+- 发布标题由标签前缀生成：0.12.54 的标题原为 `moLink android-0.12.54`，已手工改为
+  `moLink Android 0.12.54`；工作流已改为剥掉 `android-` 前缀，下一次发布生效（未单独验证）。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明
