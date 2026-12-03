@@ -34,6 +34,15 @@ class LastSessionStore(context: Context) {
             .apply()
     }
 
+    /// Whether a cold start should dial the remembered host at all. Stored
+    /// next to the record so turning the feature off leaves the recent list
+    /// untouched; turning it back on restores the same host next launch.
+    fun autoRestoreEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_RESTORE, true)
+
+    fun setAutoRestore(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RESTORE, enabled).apply()
+    }
+
     fun clear() {
         prefs.edit().remove(KEY_ADDRESS).remove(KEY_LABEL).apply()
     }
@@ -42,5 +51,6 @@ class LastSessionStore(context: Context) {
         const val PREFS = "last_session"
         const val KEY_ADDRESS = "address"
         const val KEY_LABEL = "label"
+        const val KEY_AUTO_RESTORE = "auto_restore"
     }
 }

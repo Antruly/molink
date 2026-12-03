@@ -231,6 +231,14 @@
   `last_session` 变空，再次冷启动首页没有会话卡片、只有最近连接。`logcat -b crash`
   0 行。截图 `docs/screenshots/android-0.12.60-restore-hint.png`、
   `android-0.12.60-restored-connected.png`。
+- 已完成（自动恢复开关，0.12.61 / 12061）：首页底部新增「启动时自动恢复上次会话」开关，
+  默认开，写在本机 `last_session` 偏好（`auto_restore`），与恢复记录分开存放：关闭时只停止
+  下次冷启动自动拨号，`last_session` 与最近连接都不删，再打开后同一台主机照常恢复。关掉后
+  冷启动首页不再出现「进行中的会话」卡片；关闭状态下卡片说明变为「已关闭：下次启动停在
+  首页，可手动连接。」实测（molink2）：默认开时连接 40701 → force-stop → 冷启动，卡片
+  「已连接 · 1920×1080」；点开关后 `auto_restore=false`、force-stop 再启动首页无会话卡片、
+  开关为关；再点开（`auto_restore=true`）冷启动卡片恢复。`logcat -b crash` 0 行。截图
+  `docs/screenshots/android-0.12.61-restore-off.png`、`android-0.12.61-restore-switch.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，

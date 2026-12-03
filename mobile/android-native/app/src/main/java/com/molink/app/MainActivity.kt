@@ -328,10 +328,17 @@ private fun MoLinkApp() {
     // recent list instead of being dialled on every launch. A host that does
     // not answer is probed three times at launch, then the card stops with a
     // 重试 button; a session dropped later keeps its own 15-step backoff.
+    var autoRestore by rememberSaveable {
+        mutableStateOf(lastStore.autoRestoreEnabled())
+    }
     var sessionHosts by rememberSaveable(stateSaver = SessionListSaver) {
         mutableStateOf(
-            lastStore.load()?.let { saved -> listOf(Host(saved.address, saved.label)) }
-                ?: emptyList(),
+            if (autoRestore) {
+                lastStore.load()?.let { saved -> listOf(Host(saved.address, saved.label)) }
+                    ?: emptyList()
+            } else {
+                emptyList()
+            },
         )
     }
     // The address the cold start filled in, so the home page can say that it is
@@ -424,6 +431,14 @@ private fun MoLinkApp() {
             recents = recents,
             sessions = sessions,
             restoredAddress = autoRestoredAddress,
+            autoRestore = autoRestore,
+            onToggleAutoRestore = { enabled ->
+                autoRestore = enabled
+                lastStore.setAutoRestore(enabled)
+                // Turning it off must not drop the record: the switch only
+                // decides whether the next launch dials it.
+                if (!enabled) autoRestoredAddress = null
+            },
             onOpenSession = { runtime ->
                 activeAddress = runtime.host.address
                 sessionOpen = true
@@ -589,6 +604,10 @@ private fun HomeScreen(
     // Address the cold start brought back, while it is still connecting; the
     // card gets a line explaining where it came from.
     restoredAddress: String?,
+    // Whether a cold start dials the remembered host; the switch at the foot
+    // of the page owns it.
+    autoRestore: Boolean,
+    onToggleAutoRestore: (Boolean) -> Unit,
     onOpenSession: (SessionRuntime) -> Unit,
     onRetrySession: (SessionRuntime) -> Unit,
     onRenameSession: (SessionRuntime, String) -> Unit,
@@ -816,6 +835,42 @@ private fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // The launch restore is the only thing the app does without being
+        // asked, so it gets a visible switch instead of a hidden default.
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "启动时自动恢复上次会话",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (autoRestore) {
+                            "关闭后下次启动停在首页，最近连接仍保留。"
+                        } else {
+                            "已关闭：下次启动停在首页，可手动连接。"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    )
+                }
+                Switch(
+                    checked = autoRestore,
+                    onCheckedChange = onToggleAutoRestore,
+                )
             }
         }
     }
