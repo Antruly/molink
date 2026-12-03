@@ -49,9 +49,16 @@
 
 需要手机端填写验证码时，宿主 `%APPDATA%\moLink\settings` 里有长期码 `long_term_code`，同样复制到
 `web\` 再经 HTTP 读出即可（读完移走，确认 404）。剪贴板用 `--script` 的 `clipboard` 步骤：
-`{"clipboard":{"set":"…"}}` 写入宿主、`{"clipboard":"get"}` 读取、`{"clipboard_wait":3}` 等推送；
+`{"clipboard": {"set": "…"}}` 写入宿主、`{"clipboard": "get"}` 读取、`{"clipboard_wait":3}` 等推送；
 收到的 `clipboard`/`clipboard-sync` 会带时间戳整条打印。宿主剪贴板回读走
 `powershell -NoProfile -Command "Get-Clipboard | Set-Content -Encoding utf8 <web>\x.txt"`。
+
+文件步骤：`{"file_browse": {"path": ""}}` 列目录；`{"download": {"path": "<宿主路径>",
+"save": "<本机路径>"}}` 逐块拉取并打印每 0.5 s 的进度、速率和最终 sha256（`"path":
+"@last_upload"` 指本次刚上传的文件）；`{"upload": {"local": "<本机文件>", "name":
+"<宿主名>"}}` 走 4 块 ack 窗口上传，接受/ack/完成每一条 `file` 消息都带时间戳打印。
+宿主侧哈希用 `certutil -hashfile <file> SHA256 > <web>\hash.txt`，再从
+`http://127.0.0.1:40711/hash.txt` 读回（读完移走并确认 404）。
 
 模拟器 `molink`（5554）上常驻另一个应用在调试，会抢焦点；手机侧验证改用同 system image 新建的
 AVD `molink2`（pixel_5，`-port 5556`）安装 `app-universal-debug.apk` 后跑，不受干扰。
@@ -67,7 +74,7 @@ AVD `molink2`（pixel_5，`-port 5556`）安装 `app-universal-debug.apk` 后跑
 | 2026-12-03 | 同上 | 7 滚轮 | 通过 | `tools/pointer_probe.py --script`：先把指针移到控制台 (0.35,0.5)，6 次 `wheel -3`（18 格上滚）后视口从 `drivers\UMDF\Microsoft.Bluetooth.Profiles.HidOverGatt.dll` 移到更早的 `drivers\en-US\IndirectKmd.sys.mui`；6 次 `wheel +3` 回到 `UMDF` 与提示符行。手势期间主机持续出图（上滚 10 帧/1.61 s、最大间隔 157 ms；回滚 9 帧/1.41 s、最大间隔 211 ms）。步长 3 行/格，与 Windows 默认一致。截图 `docs/screenshots/vm-wheel-up.png`、`vm-wheel-down.png`。备注：同一指针位置下记事本编辑区没有跟随滚动（Q2），本轮以控制台为判读目标 |
 | 2026-12-03 | 同上 | 8 键盘 | 部分通过 | 文本注入连续无误：`input k:text` 5 行共 198 字符全部落在记事本（截图 filled_crop.png）；组合键 Alt+Tab 切换前台窗口生效。中文输入法（IME 组字）、Ctrl/Shift 组合与更多按键未验证 |
 | 2026-12-03 | 同上 + Android 0.1.0（模拟器 molink2） | 9 剪贴板 | 通过 | 协议侧：连接时宿主主动推送 `clipboard-sync`（`molk-host2app-20261203-abcde`，hash 5bbd7aa2）；保持连接时宿主改剪贴板，2 s 内再推 `molk-host-push-live-1203`（hash ccc576c9），无需重连；探针写入中文 `MOLK-APP2HOST-1203 剪贴板双向测试` 后宿主 `Get-Clipboard` 读回逐字一致。手机侧：会话里打开剪贴板面板显示主机文本（`docs/screenshots/android-clipboard-host.png`），面板“发送”`MOLK-PHONE2HOST-1203-OK` 后宿主剪贴板 sha256 `da37fe…` 与发送值一致；宿主 `echo CLIP-AUTO-WRITE-1203|clip` 后手机面板显示 22 字/22 字节，“从手机粘贴”读到同一文本（`docs/screenshots/android-clipboard-paste.png`），说明自动写入手机剪贴板生效 |
-| 2026-12-03 | 同上 | 10 文件 | 未验证 | 待测 |
+| 2026-12-03 | 同上 + Android 0.1.0（模拟器 molink2） | 10 文件 | 部分通过 | 下载：宿主 3 MiB 随机文件 → 手机 `Download/moLink/filetest-1203.bin` 3,145,728 字节，sha256 `a52c4dc2…eaf4` 与宿主 `certutil` 一致；400 MB、1.2 GB 零文件分别 `6ed5e853…5704`、`8213dc00…4ff5`，与本地计算一致。协议探针拉 400 MB 打印 12/25/37/49/61/74/87/99/100% 九行进度（4.03 s，99 MiB/s），哈希同上。上传：手机 2 MiB 随机文件 → 宿主 `…\2026-12-03\molk-phone2host-1203.bin`，宿主 `certutil` `529e77a6…c80c` 与手机一致；20 MiB 上传同样“主机已保存”。失败：100 MB / 200 MB 上传停在 1.25 MB / 103 MB，界面红字“主机长时间没有确认上传，请重试”，宿主留 `.part`（1,310,720 / 108,265,472 字节）；同一宿主用探针上传 200 MB 0.95 s 完成（210 MiB/s），宿主半正常（Q3）。任务行百分比未截到：任务区只渲染最后两条，运行行在视口外，传输在局域网 1 s 内结束；进度以探针逐秒行为准。截图 `android-file-browse.png`、`android-file-download.png`、`android-file-upload.png`、`android-file-upload-fail.png` |
 | 2026-12-03 | 同上 | 11 重连 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 12 编码稳定性 | 未验证 | 待观察 stream 日志 |
 
@@ -87,4 +94,5 @@ AVD `molink2`（pixel_5，`-port 5556`）安装 `app-universal-debug.apk` 后跑
 |---|---|---|---|
 | Q1 | 本机 Web 客户端经本地 core 的 direct proxy 连 `127.0.0.1:40711` 时，core 日志只打出 `direct proxy: pinned peer certificate …`，随后每 60 s 报 `连接 2033 已经 61470 ms 没有进展（上限 60000 ms），关闭`，页面停在“主机 12 秒没有响应”；而同一地址的原始 WebSocket（`tools/pointer_probe.py`）能正常握手出图 | journalctl 15:13–15:15；页面截图 web_session.png | 待确认是容器端口映射/TLS 固定问题还是产品缺陷，未下结论 |
 | Q2 | 滚轮落在记事本编辑区时视图不动：同一指针位置、同一注入路径，控制台可上下滚动，记事本停在文首（光标 Ln 1，21–37 行仍高亮） | `docs/screenshots/vm-notepad-wheel-before.png` / `vm-notepad-wheel-after.png` | 待查，疑为 Notepad 11 把视图拉回光标，未证实 |
+| Q3 | 手机上 100 MB / 200 MB 上传在 1.25 MB / 103 MB 处停住并报“主机长时间没有确认上传，请重试”；2 MB、20 MB 上传可重复成功；同一宿主、同一协议用 `tools/pointer_probe.py` 上传 200 MB 0.95 s 完成，宿主无同类问题 | 宿主 `.part` 1,310,720 / 108,265,472 字节；`docs/screenshots/android-file-upload-fail.png`；探针 `file-ack` 逐 MiB 到 209,715,200 | 疑为 App 侧 8 s ack 超时与窗口/SAF 读速叠加，待下一轮定位（先抓 App 端 ack 时间线） |
 | W6 | 本机 loopback 的 `POST /api/auth/code` 也要求 bearer token，而 client token 只在桌面壳的 ready 行里，命令行无法取得 | 返回 `{"code":"unauthorized","message":"missing or invalid bearer token"}` | GUI 起不来或页面被验证码挡住时，没有可脚本化的恢复入口 |
