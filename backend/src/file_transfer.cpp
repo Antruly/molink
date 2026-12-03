@@ -1126,9 +1126,13 @@ void file_transfer::request(const std::string& path,
     return;
   }
   const uint32_t id = item.id;
+  // `downloads_` takes the struct by move; the name has to be read before
+  // that, or the `sending` message ships an empty name and every client has
+  // to guess the file it asked for.
+  const std::string download_name = item.name;
   std::vector<diag_field> send_fields = {{"id", std::to_string(id)},
                                          {"bytes", std::to_string(size)},
-                                         {"name", item.name}};
+                                         {"name", download_name}};
   if (!session_id_.empty()) send_fields.push_back({"session_id", session_id_});
   diag().log(diag_level::info, "file.send", std::string(), send_fields);
   downloads_.emplace(id, std::move(item));
@@ -1137,7 +1141,7 @@ void file_transfer::request(const std::string& path,
   j["action"] = "sending";
   j["ok"] = true;
   j["id"] = id;
-  j["name"] = item.name;
+  j["name"] = download_name;
   j["size"] = size;
   send_json_(dump_json(j));
 }

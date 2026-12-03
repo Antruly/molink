@@ -16,6 +16,8 @@ object Molk {
     const val TYPE_HELLO = 0x01
     const val TYPE_FRAME = 0x02
     const val TYPE_ACK = 0x03
+    /// File bytes: u32 transfer id, u32 reserved, u64 offset, then the bytes.
+    const val TYPE_FILE_DATA = 0x12
 
     const val CODEC_BGRA = 1
     const val CODEC_H264 = 3

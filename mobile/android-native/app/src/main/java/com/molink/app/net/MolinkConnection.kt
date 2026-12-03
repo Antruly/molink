@@ -1,11 +1,13 @@
 package com.molink.app.net
 
+import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.molink.app.render.ScreenRenderer
 import com.molink.app.render.VideoDecoder
+import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +25,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -101,6 +104,7 @@ data class FrameStats(
 /// not advertised yet: the client has no decoder, so claiming `vp9_stream`
 /// would make the host send a stream this build cannot paint.
 class MolinkConnection(
+    context: Context,
     private val address: String,
     private val code: String = "",
     private val clientName: String = defaultClientName(),
@@ -121,6 +125,14 @@ class MolinkConnection(
     /// The video path: stream access units go to MediaCodec, which paints into
     /// the SurfaceView the session screen supplies.
     val video = VideoDecoder()
+
+    /// Uploads and downloads over this session. The lambdas read the live
+    /// socket, so a transfer started after a reconnect uses the new one.
+    val files = FileTransfer(
+        context,
+        sendJson = { message -> socket?.send(message.toString()) == true },
+        sendBinary = { bytes -> socket?.send(bytes.toByteString()) == true },
+    )
 
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
@@ -191,6 +203,9 @@ class MolinkConnection(
     /// picture: the renderer bitmap and the decoder surface are what the user
     /// keeps looking at while the client reconnects.
     private fun cleanupSocket() {
+        // Transfer ids belong to the socket's session; nothing in flight can
+        // finish on the next one.
+        files.onDisconnected()
         welcomeJob?.cancel()
         welcomeJob = null
         pingJob?.cancel()
@@ -425,6 +440,7 @@ class MolinkConnection(
                         startStats()
                     }
                     "pong" -> Unit
+                    "file" -> files.onJson(message)
                     "error" -> {
                         val code = message.optString("code")
                         val reason = friendlyError(code, message.optString("message"))
@@ -455,8 +471,9 @@ class MolinkConnection(
                 bytesSinceStats += data.size
                 when (packet.type) {
                     Molk.TYPE_FRAME -> handleFrame(packet)
-                    // Audio, file data and clipboard-file chunks arrive as
-                    // binary packets; they land with their own stages.
+                    Molk.TYPE_FILE_DATA -> handleFileData(packet)
+                    // Audio and clipboard-file chunks arrive as binary
+                    // packets; they land with their own stages.
                     else -> Unit
                 }
             }
@@ -527,6 +544,18 @@ class MolinkConnection(
             )
         }
         frameSignal.trySend(Unit)
+    }
+
+    /// `file_data`: u32 transfer id, u32 reserved, u64 offset, then bytes.
+    private fun handleFileData(packet: MolkPacket) {
+        val payload = packet.payload
+        if (payload.size < 16) return
+        val view = java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val id = view.getInt(0)
+        val offset = view.getLong(8)
+        val data = ByteArray(payload.size - 16)
+        System.arraycopy(payload, 16, data, 0, data.size)
+        files.onChunk(id, offset, data)
     }
 
     /// The pull model: one `request-frame` per answered frame. The host owns

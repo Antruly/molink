@@ -8,13 +8,17 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -41,14 +46,21 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -71,6 +83,10 @@ import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkConnection
 import com.molink.app.store.RecentHostStore
+import com.molink.app.transfer.RemoteEntry
+import com.molink.app.transfer.TransferKind
+import com.molink.app.transfer.TransferStatus
+import com.molink.app.transfer.TransferTask
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -415,9 +431,13 @@ private fun normalized(position: Offset, rect: RectF): Pair<Double, Double> {
 @Composable
 private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var toolbarVisible by remember { mutableStateOf(true) }
+    // The file panel is modal over the picture; it is opened from the toolbar
+    // and never from a tap on the remote screen.
+    var filesOpen by remember { mutableStateOf(false) }
     // The connection lives with the screen: leaving it closes the socket.
+    val appContext = LocalContext.current.applicationContext
     val connection = remember(host.address, host.code) {
-        MolinkConnection(address = host.address, code = host.code)
+        MolinkConnection(context = appContext, address = host.address, code = host.code)
     }
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
@@ -1010,6 +1030,13 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
+                IconButton(onClick = { filesOpen = true }) {
+                    Icon(
+                        Icons.Filled.Folder,
+                        contentDescription = "文件传输",
+                        tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
+                    )
+                }
                 IconButton(onClick = onDisconnect) {
                     Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                 }
@@ -1060,6 +1087,281 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     .background(Color(0xE61E2938), RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
+        }
+        if (filesOpen) {
+            FilePanel(connection = connection, onClose = { filesOpen = false })
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes.toDouble() / (1L shl 30))
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes.toDouble() / (1L shl 20))
+    bytes >= 1L shl 10 -> "%.0f KB".format(bytes.toDouble() / (1L shl 10))
+    else -> "$bytes B"
+}
+
+/// The host folder a row lives in: a volume row carries its own absolute
+/// path, every other row is joined onto the displayed folder with the
+/// folder's own separator (a Windows host must not see `C:\Users/me`).
+private fun entryPath(listingPath: String, entry: RemoteEntry): String {
+    if (entry.path.isNotEmpty()) return entry.path
+    val separator = if (listingPath.contains('\\')) "\\" else "/"
+    val base = listingPath.trimEnd('/', '\\')
+    return if (base.isEmpty()) separator + entry.name else "$base$separator${entry.name}"
+}
+
+/// File transfer: browse the host, download a file into `Download/moLink`,
+/// upload a picked file, and watch one queue with live progress. The panel is
+/// deliberately modal -- a mis-tap on the picture while a row is sliding must
+/// not click the remote desktop.
+@Composable
+private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
+    val listing by connection.files.listing.collectAsState()
+    val tasks by connection.files.tasks.collectAsState()
+    val notice by connection.files.notice.collectAsState()
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) connection.files.upload(uri) }
+
+    LaunchedEffect(Unit) {
+        if (connection.files.listing.value == null) connection.files.browse("")
+    }
+
+    // Full-screen rather than a bottom sheet with a scrim: a scrim's tap
+    // handler sat under the panel and swallowed list drags on the emulator,
+    // and a modal page is also the honest shape for a phone file manager.
+    Surface(
+        color = Color(0xFF151D2B),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "文件传输",
+                        color = Color(0xFFEEF3FA),
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { listing?.parent?.let { connection.files.browse(it) } },
+                        enabled = !listing?.parent.isNullOrEmpty(),
+                    ) {
+                        Icon(
+                            Icons.Filled.ArrowUpward,
+                            contentDescription = "上级文件夹",
+                            tint = if (!listing?.parent.isNullOrEmpty()) Color(0xFFEEF3FA)
+                            else Color(0xFF4B5A6E),
+                        )
+                    }
+                    Text(
+                        listing?.path?.ifEmpty { "磁盘与文件夹" } ?: "正在读取…",
+                        color = Color(0xFFEEF3FA),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { connection.files.browse(listing?.path.orEmpty()) }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = Color(0xFFA8B5C7))
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+
+                val entries = listing?.entries.orEmpty()
+                if (entries.isEmpty()) {
+                    Text(
+                        "这个文件夹是空的。",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                }
+                // A plain scroll column, not a LazyColumn: the whole tree is a
+                // single folder, and a nested lazy list inside this modal layer
+                // did not receive drag gestures reliably on the emulator.
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    entries.forEach { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (entry.dir) {
+                                        connection.files.browse(
+                                            entryPath(listing?.path.orEmpty(), entry),
+                                        )
+                                    } else {
+                                        connection.files.download(
+                                            entry, listing?.path.orEmpty(),
+                                        )
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (entry.dir) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                                contentDescription = null,
+                                tint = if (entry.dir) Color(0xFF5EEAD4) else Color(0xFFA8B5C7),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 10.dp),
+                            ) {
+                                Text(
+                                    entry.name,
+                                    color = Color(0xFFEEF3FA),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    if (entry.dir) "文件夹" else formatBytes(entry.size),
+                                    color = Color(0xFFA8B5C7),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            if (!entry.dir) {
+                                IconButton(
+                                    onClick = {
+                                        connection.files.download(
+                                            entry, listing?.path.orEmpty(),
+                                        )
+                                    },
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        contentDescription = "下载",
+                                        tint = Color(0xFF5EEAD4),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (tasks.isNotEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 132.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        tasks.forEach { task ->
+                            TaskRow(task = task, onCancel = { connection.files.cancel(task.id) })
+                        }
+                    }
+                }
+                if (notice.isNotEmpty()) {
+                    Text(
+                        notice,
+                        color = Color(0xFF5EEAD4),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = { picker.launch(arrayOf("*/*")) },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f).height(42.dp),
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("上传文件", fontSize = 14.sp)
+                    }
+                    if (tasks.any { !it.active }) {
+                        TextButton(onClick = { connection.files.clearFinished() }) {
+                            Text("清除记录", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+}
+
+@Composable
+private fun TaskRow(task: TransferTask, onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (task.kind == TransferKind.UPLOAD) Icons.Filled.UploadFile else Icons.Filled.Download,
+            contentDescription = null,
+            tint = when (task.status) {
+                TransferStatus.FAILED -> Color(0xFFFF8F87)
+                TransferStatus.DONE -> Color(0xFF5EEAD4)
+                else -> Color(0xFFA8B5C7)
+            },
+            modifier = Modifier.size(18.dp),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp),
+        ) {
+            Text(
+                task.name,
+                color = Color(0xFFEEF3FA),
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+            Text(
+                buildString {
+                    append(
+                        when (task.status) {
+                            TransferStatus.QUEUED -> "排队中"
+                            TransferStatus.RUNNING -> "${task.percent}% · ${formatBytes(task.done)}/${formatBytes(task.size)}"
+                            TransferStatus.DONE -> task.detail.ifBlank { "已完成" }
+                            TransferStatus.FAILED -> task.detail.ifBlank { "失败" }
+                            TransferStatus.CANCELLED -> "已取消"
+                        },
+                    )
+                },
+                color = if (task.status == TransferStatus.FAILED) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                maxLines = 2,
+            )
+            if (task.active) {
+                LinearProgressIndicator(
+                    progress = { task.percent / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .padding(top = 3.dp),
+                    color = Color(0xFF5EEAD4),
+                    trackColor = Color(0xFF283649),
+                )
+            }
+        }
+        if (task.active) {
+            TextButton(onClick = onCancel) { Text("取消", fontSize = 11.sp) }
         }
     }
 }

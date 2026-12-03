@@ -1,0 +1,784 @@
+package com.molink.app.transfer
+
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import com.molink.app.net.Molk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
+
+/// One row of a host folder listing.
+data class RemoteEntry(
+    val name: String,
+    val dir: Boolean,
+    val size: Long,
+    /// Absolute host path; only volume roots carry one in the wire format,
+    /// the rest are joined against the displayed folder.
+    val path: String = "",
+)
+
+data class RemoteListing(
+    val path: String,
+    val parent: String,
+    val home: String,
+    val entries: List<RemoteEntry>,
+)
+
+enum class TransferKind { DOWNLOAD, UPLOAD }
+
+enum class TransferStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+
+data class TransferTask(
+    val id: Long,
+    val kind: TransferKind,
+    val name: String,
+    val size: Long,
+    val done: Long,
+    val status: TransferStatus,
+    val detail: String = "",
+) {
+    val active: Boolean get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING
+    val percent: Int
+        get() = when {
+            status == TransferStatus.DONE -> 100
+            size <= 0L -> 0
+            else -> ((done.coerceAtMost(size) * 100) / size).toInt()
+        }
+}
+
+/// Uploads and downloads over the session socket.
+///
+/// The host speaks the same protocol the web client uses: JSON `file` actions
+/// on the control channel (`browse`/`request`/`pull`, `offer`/`complete`) and
+/// binary `file_data` packets for the bytes. Downloads are pull-driven (one
+/// `pull` per chunk), uploads run a small window ahead of the host's
+/// `file-ack`. One transfer runs at a time and the rest wait in a queue, so
+/// progress is honest and a phone's radio does not interleave two streams.
+class FileTransfer(
+    context: Context,
+    private val sendJson: (JSONObject) -> Boolean,
+    private val sendBinary: (ByteArray) -> Boolean,
+) {
+    private val appContext = context.applicationContext
+    private val resolver: ContentResolver = appContext.contentResolver
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+
+    private val _listing = MutableStateFlow<RemoteListing?>(null)
+    val listing: StateFlow<RemoteListing?> = _listing.asStateFlow()
+
+    private val _tasks = MutableStateFlow<List<TransferTask>>(emptyList())
+    val tasks: StateFlow<List<TransferTask>> = _tasks.asStateFlow()
+
+    /// Last thing worth telling the user outside the task rows ("已保存到…").
+    private val _notice = MutableStateFlow("")
+    val notice: StateFlow<String> = _notice.asStateFlow()
+
+    private sealed class Work(val localId: Long) {
+        class Download(
+            localId: Long,
+            val remotePath: String,
+            val name: String,
+            val size: Long,
+        ) : Work(localId)
+
+        class Upload(
+            localId: Long,
+            val uri: Uri,
+            val name: String,
+            val size: Long,
+            val resume: String,
+        ) : Work(localId)
+    }
+
+    private val queue = ArrayDeque<Work>()
+    private var active: Work? = null
+    private var activeHostId = 0
+    private var downloadSink: DownloadSink? = null
+    private var uploadJob: Job? = null
+    /// Bytes the host has confirmed for the running upload. The sender stays
+    /// at most UPLOAD_WINDOW_CHUNKS ahead so a slow link cannot pile the whole
+    /// file into the socket.
+    private var uploadAcked = 0L
+    /// Set by `file-nack` only. A plain un-acked stretch is normal (acks are
+    /// batched), so `uploadAcked < sent` alone must never rewind the stream.
+    private var uploadNacked = false
+    private val uploadAck = Channel<Unit>(Channel.CONFLATED)
+    private val chunkQueue = Channel<IncomingChunk>(Channel.UNLIMITED)
+    private val nextTaskId = AtomicLong(1)
+
+    init {
+        // One writer: chunks arrive on the socket thread but must reach the
+        // output stream in wire order, and each write is followed by the next
+        // `pull` so the host keeps sending.
+        scope.launch {
+            for (chunk in chunkQueue) {
+                try {
+                    writeChunk(chunk)
+                } catch (e: Exception) {
+                    Log.w(TAG, "download write failed: ${e.message}")
+                    failActive("写入失败：${e.message ?: "存储不可用"}")
+                }
+            }
+        }
+    }
+
+    // ---- commands from the UI -------------------------------------------------
+
+    fun browse(path: String) {
+        val message = JSONObject()
+            .put("type", "file")
+            .put("action", "browse")
+            .put("path", path)
+        if (!sendJson(message)) {
+            _notice.value = "连接已断开，无法读取主机文件。"
+        }
+    }
+
+    fun download(entry: RemoteEntry, folder: String) {
+        if (entry.dir) return
+        val path = entry.path.ifEmpty { joinPath(folder, entry.name) }
+        enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
+    }
+
+    fun upload(uri: Uri) {
+        scope.launch {
+            val meta = readMeta(uri)
+            if (meta == null) {
+                _notice.value = "无法读取所选文件，请换一个文件再试。"
+                return@launch
+            }
+            enqueue(
+                Work.Upload(
+                    nextTaskId.getAndIncrement(), uri, meta.first, meta.second,
+                    resume = "android|${meta.first}|${meta.second}",
+                ),
+            )
+        }
+    }
+
+    fun cancel(taskId: Long) {
+        synchronized(lock) {
+            val queued = queue.firstOrNull { it.localId == taskId }
+            if (queued != null) {
+                queue.remove(queued)
+                finishTask(taskId, TransferStatus.CANCELLED, "已取消")
+                return
+            }
+            val work = active
+            if (work != null && work.localId == taskId) {
+                if (activeHostId > 0) {
+                    sendJson(
+                        JSONObject().put("type", "file")
+                            .put("action", "cancel").put("id", activeHostId),
+                    )
+                }
+                dropActive()
+                finishTask(taskId, TransferStatus.CANCELLED, "已取消")
+                pump()
+            }
+        }
+    }
+
+    fun clearFinished() {
+        _tasks.update { list -> list.filter { it.active } }
+    }
+
+    // ---- events from the socket ----------------------------------------------
+
+    fun onJson(message: JSONObject) {
+        if (message.optString("type") != "file") return
+        when (message.optString("action")) {
+            "listing" -> onListing(message)
+            "sending" -> onSending(message)
+            "accept" -> onAccept(message)
+            "file-ack", "file-nack" -> onAck(message)
+            "done" -> onDone(message)
+            "eof" -> onEof(message)
+            "cancelled" -> onHostCancel(message)
+            "cancel" -> onHostCancel(message)
+            "file-failed" -> onHostCancel(message)
+            "forbidden_path" -> {
+                _notice.value = "主机不允许写入该位置。"
+                failIfActive(message)
+            }
+            else -> Unit
+        }
+    }
+
+    fun onChunk(id: Int, offset: Long, data: ByteArray) {
+        if (id != activeHostId) return
+        chunkQueue.trySend(IncomingChunk(offset, data))
+    }
+
+    /// The socket is gone. Nothing in flight can finish: the host forgot these
+    /// transfer ids with the session. Partial files are removed so the next
+    /// attempt does not resume into bytes nobody verified.
+    fun onDisconnected() {
+        synchronized(lock) {
+            dropActive()
+            while (queue.isNotEmpty()) {
+                val work = queue.removeFirst()
+                finishTask(work.localId, TransferStatus.FAILED, "连接已断开，未开始")
+            }
+            if (_tasks.value.any { it.active }) {
+                _tasks.update { list ->
+                    list.map {
+                        if (it.active) {
+                            it.copy(status = TransferStatus.FAILED, detail = "连接已断开")
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- download ------------------------------------------------------------
+
+    private fun onSending(message: JSONObject) {
+        val work = active as? Work.Download ?: return
+        val hostId = message.optInt("id")
+        if (hostId <= 0) {
+            failActive("主机拒绝了这次下载")
+            return
+        }
+        activeHostId = hostId
+        // The host's `sending` name can be empty (its transfer struct is moved
+        // before the JSON is built); the name the user picked is the truth.
+        val name = message.optString("name").ifBlank { work.name }
+        val size = message.optLong("size", work.size)
+        scope.launch {
+            val sink = openSink(work.localId, name, size)
+            if (sink == null) {
+                failActive("无法在 Download 中创建文件")
+                return@launch
+            }
+            synchronized(lock) {
+                downloadSink = sink
+                updateTask(work.localId) {
+                    it.copy(name = sink.name, size = size, status = TransferStatus.RUNNING, detail = "下载中")
+                }
+                if (!sendJson(
+                        JSONObject().put("type", "file")
+                            .put("action", "pull").put("id", hostId).put("offset", 0L),
+                    )
+                ) {
+                    failActive("连接已断开")
+                }
+            }
+        }
+    }
+
+    private fun writeChunk(chunk: IncomingChunk) {
+        val sink = downloadSink ?: return
+        if (chunk.offset != sink.received) {
+            // Not the contiguous point the host should be at. Ask it to resend
+            // from what we actually have instead of writing a hole.
+            Log.w(TAG, "chunk offset ${chunk.offset} != ${sink.received}, re-pulling")
+            sendJson(
+                JSONObject().put("type", "file")
+                    .put("action", "pull").put("id", activeHostId).put("offset", sink.received),
+            )
+            return
+        }
+        sink.stream.write(chunk.data)
+        sink.stream.flush()
+        sink.received += chunk.data.size
+        updateTask(sink.localId) { it.copy(done = sink.received) }
+        if (sink.received >= sink.size) {
+            completeDownload(sink)
+        } else {
+            sendJson(
+                JSONObject().put("type", "file")
+                    .put("action", "pull").put("id", activeHostId).put("offset", sink.received),
+            )
+        }
+    }
+
+    private fun onEof(message: JSONObject) {
+        val id = message.optInt("id")
+        val sink = downloadSink ?: return
+        if (id != activeHostId) return
+        sink.eofSeen = true
+        if (sink.received >= sink.size) {
+            completeDownload(sink)
+            return
+        }
+        // The control channel is drained before file bytes, so the final chunk
+        // can arrive after `eof`; give it a short grace window.
+        scope.launch {
+            delay(EOF_GRACE_MS)
+            val current = downloadSink
+            if (current === sink && current.received < current.size) {
+                failActive("传输不完整（${current.received}/${current.size} 字节）")
+            }
+        }
+    }
+
+    private fun completeDownload(sink: DownloadSink) {
+        synchronized(lock) {
+            if (downloadSink !== sink) return
+            downloadSink = null
+            runCatching {
+                sink.stream.flush()
+                sink.stream.close()
+            }
+            if (Build.VERSION.SDK_INT >= 29 && sink.uri != null) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                runCatching { resolver.update(sink.uri, values, null, null) }
+            }
+            finishTask(sink.localId, TransferStatus.DONE, "已保存到 ${sink.displayPath}")
+            _notice.value = "已保存到 ${sink.displayPath}"
+            active = null
+            activeHostId = 0
+            pump()
+        }
+    }
+
+    // ---- upload --------------------------------------------------------------
+
+    private fun onAccept(message: JSONObject) {
+        val work = active as? Work.Upload ?: return
+        val hostId = message.optInt("id")
+        if (hostId <= 0 || !message.optBoolean("ok", true)) {
+            failActive("主机拒绝了这次上传")
+            return
+        }
+        activeHostId = hostId
+        uploadAcked = 0
+        uploadNacked = false
+        val chunk = message.optInt("chunk", 256 * 1024)
+            .coerceIn(16 * 1024, 4 * 1024 * 1024)
+        val startAt = message.optLong("offset", 0)
+        updateTask(work.localId) {
+            it.copy(status = TransferStatus.RUNNING, done = startAt, detail = "上传中")
+        }
+        uploadJob = scope.launch {
+            var sent = startAt
+            var input: java.io.InputStream
+            // Opens the picked file positioned at @p offset. A nack asks for
+            // bytes already behind the stream, so the stream is reopened
+            // rather than seeking backwards (content URIs need not support
+            // mark/reset).
+            fun openAt(offset: Long): java.io.InputStream? {
+                val stream = resolver.openInputStream(work.uri) ?: return null
+                var skipped = 0L
+                while (skipped < offset) {
+                    val n = stream.skip(offset - skipped)
+                    if (n <= 0) {
+                        runCatching { stream.close() }
+                        return null
+                    }
+                    skipped += n
+                }
+                return stream
+            }
+            input = openAt(startAt) ?: run {
+                failActive("无法读取所选文件")
+                return@launch
+            }
+            try {
+                while (sent < work.size) {
+                    if (active !== work) return@launch
+                    // Stay within the host's ack window. A nack or a long
+                    // silence both end the wait; the durable point decides
+                    // what to do next.
+                    if (sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk) {
+                        withTimeoutOrNull(ACK_TIMEOUT_MS) { uploadAck.receive() }
+                        if (sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk) {
+                            failActive("主机长时间没有确认上传，请重试")
+                            return@launch
+                        }
+                    }
+                    if (uploadNacked) {
+                        // The host explicitly asked for a range at its
+                        // contiguous point; resume there so the hole is
+                        // filled again.
+                        uploadNacked = false
+                        runCatching { input.close() }
+                        input = openAt(uploadAcked) ?: run {
+                            failActive("无法从主机确认的位置继续读取文件")
+                            return@launch
+                        }
+                        sent = uploadAcked
+                    }
+                    val want = minOf(chunk.toLong(), work.size - sent).toInt()
+                    val buffer = ByteArray(want)
+                    var read = 0
+                    while (read < want) {
+                        val n = input.read(buffer, read, want - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    if (read <= 0) {
+                        failActive("读取文件时提前结束")
+                        return@launch
+                    }
+                    if (!sendFileData(hostId, sent, buffer, read)) {
+                        failActive("连接已断开")
+                        return@launch
+                    }
+                    sent += read
+                    updateTask(work.localId) { it.copy(done = sent) }
+                }
+                sendJson(
+                    JSONObject().put("type", "file")
+                        .put("action", "complete").put("id", hostId),
+                )
+            } catch (e: Exception) {
+                failActive("上传失败：${e.message ?: "读取文件出错"}")
+            } finally {
+                runCatching { input.close() }
+            }
+        }
+    }
+
+    private fun onAck(message: JSONObject) {
+        if (active !is Work.Upload) return
+        if (message.optInt("id") != activeHostId) return
+        val received = message.optLong("received", -1)
+        if (received < 0) return
+        uploadAcked = received
+        if (message.optString("action") == "file-nack") uploadNacked = true
+        uploadAck.trySend(Unit)
+        val taskId = active?.localId ?: return
+        updateTask(taskId) { it.copy(done = received) }
+    }
+
+    // ---- completion bookkeeping ---------------------------------------------
+
+    private fun onDone(message: JSONObject) {
+        val work = active ?: return
+        if (message.optInt("id") != activeHostId) return
+        val path = message.optString("path")
+        finishTask(
+            work.localId, TransferStatus.DONE,
+            if (path.isNotBlank()) "已保存到主机：$path" else "已完成",
+        )
+        _notice.value = if (path.isNotBlank()) "主机已保存：$path" else "上传完成"
+        synchronized(lock) {
+            active = null
+            activeHostId = 0
+            pump()
+        }
+    }
+
+    private fun onHostCancel(message: JSONObject) {
+        val work = active ?: return
+        val id = message.optInt("id")
+        if (id != 0 && id != activeHostId) return
+        val why = message.optString("message").ifBlank { "主机取消了传输" }
+        failActive(why)
+    }
+
+    private fun failIfActive(message: JSONObject) {
+        if (active != null) onHostCancel(message)
+    }
+
+    private fun failActive(reason: String) {
+        val work = active ?: return
+        synchronized(lock) {
+            dropActive()
+            finishTask(work.localId, TransferStatus.FAILED, reason)
+            pump()
+        }
+    }
+
+    /// Closes and removes the in-flight transfer's resources. The caller owns
+    /// the task status.
+    private fun dropActive() {
+        uploadJob?.cancel()
+        uploadJob = null
+        val sink = downloadSink
+        downloadSink = null
+        if (sink != null) {
+            runCatching { sink.stream.close() }
+            if (sink.uri != null) runCatching { resolver.delete(sink.uri, null, null) }
+        }
+        active = null
+        activeHostId = 0
+        uploadAcked = 0
+        uploadNacked = false
+    }
+
+    private fun enqueue(work: Work) {
+        synchronized(lock) {
+            _tasks.update { list ->
+                list + TransferTask(
+                    id = work.localId,
+                    kind = if (work is Work.Upload) TransferKind.UPLOAD else TransferKind.DOWNLOAD,
+                    name = when (work) {
+                        is Work.Download -> work.name
+                        is Work.Upload -> work.name
+                    },
+                    size = when (work) {
+                        is Work.Download -> work.size
+                        is Work.Upload -> work.size
+                    },
+                    done = 0,
+                    status = TransferStatus.QUEUED,
+                    detail = if (work is Work.Upload) "等待上传" else "等待下载",
+                )
+            }
+            queue.addLast(work)
+            pump()
+        }
+    }
+
+    /// Starts the next queued item. Called with `lock` held (or from the one
+    /// writer path), and every caller re-checks `active`.
+    private fun pump() {
+        synchronized(lock) {
+            if (active != null || queue.isEmpty()) return
+            val work = queue.removeFirst()
+            active = work
+            activeHostId = 0
+            when (work) {
+                is Work.Download -> {
+                    updateTask(work.localId) {
+                        it.copy(status = TransferStatus.RUNNING, detail = "正在请求主机文件…")
+                    }
+                    if (!sendJson(
+                            JSONObject().put("type", "file")
+                                .put("action", "request").put("path", work.remotePath),
+                        )
+                    ) {
+                        failActive("连接已断开")
+                    }
+                }
+                is Work.Upload -> {
+                    updateTask(work.localId) {
+                        it.copy(status = TransferStatus.RUNNING, detail = "正在等待主机接收…")
+                    }
+                    if (!sendJson(
+                            JSONObject().put("type", "file")
+                                .put("action", "offer")
+                                .put("name", work.name)
+                                .put("size", work.size)
+                                .put("dest", "")
+                                .put("offset", 0)
+                                .put("resume", work.resume),
+                        )
+                    ) {
+                        failActive("连接已断开")
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- listing -------------------------------------------------------------
+
+    private fun onListing(message: JSONObject) {
+        if (!message.optBoolean("ok", true)) {
+            _notice.value = "无法打开该文件夹：${message.optString("message", "主机拒绝了请求")}"
+            return
+        }
+        val path = message.optString("path")
+        val entries = mutableListOf<RemoteEntry>()
+        val array = message.optJSONArray("entries") ?: JSONArray()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            entries.add(
+                RemoteEntry(
+                    name = item.optString("name"),
+                    dir = item.optBoolean("dir"),
+                    size = item.optLong("size"),
+                    path = item.optString("path"),
+                ),
+            )
+        }
+        _listing.value = RemoteListing(
+            path = path,
+            parent = message.optString("parent"),
+            home = message.optString("root"),
+            entries = entries,
+        )
+    }
+
+    // ---- storage -------------------------------------------------------------
+
+    private class DownloadSink(
+        val localId: Long,
+        val name: String,
+        val size: Long,
+        val stream: OutputStream,
+        /// Non-null on API 29+, where the row must be published when done.
+        val uri: Uri?,
+        val displayPath: String,
+    ) {
+        var received = 0L
+        var eofSeen = false
+    }
+
+    private class IncomingChunk(val offset: Long, val data: ByteArray)
+
+    /// Creates the destination row. API 29+ writes through MediaStore into the
+    /// public Download folder (no permission, and the file survives an
+    /// uninstall); older releases fall back to the app's own Download folder,
+    /// where writing needs no runtime grant.
+    private fun openSink(localId: Long, rawName: String, size: Long): DownloadSink? {
+        val name = safeFileName(rawName)
+        val mime = mimeTypeOf(name)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/moLink",
+                    )
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
+                ) ?: return null
+                val out = resolver.openOutputStream(uri) ?: run {
+                    resolver.delete(uri, null, null)
+                    return null
+                }
+                DownloadSink(localId, name, size, out, uri, "Download/moLink/$name")
+            } else {
+                val dir = File(
+                    appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                    "moLink",
+                ).apply { mkdirs() }
+                val file = uniqueFile(dir, name)
+                DownloadSink(
+                    localId, name, size, FileOutputStream(file), null,
+                    file.absolutePath,
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "open sink failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (i in 1..99) {
+            candidate = File(dir, "$stem ($i)$ext")
+            if (!candidate.exists()) return candidate
+        }
+        return File(dir, "$stem-${System.currentTimeMillis()}$ext")
+    }
+
+    private fun readMeta(uri: Uri): Pair<String, Long>? {
+        var name = "file"
+        var size = -1L
+        runCatching {
+            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0) size = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+        if (size < 0) {
+            size = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull() ?: -1L
+        }
+        if (size < 0) return null
+        return safeFileName(name) to size
+    }
+
+    private fun sendFileData(hostId: Int, offset: Long, data: ByteArray, length: Int): Boolean {
+        val payloadLength = 16 + length
+        val packet = ByteBuffer.allocate(Molk.PACKET_HEADER_BYTES + payloadLength)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        packet.put('M'.code.toByte()).put('O'.code.toByte())
+            .put('L'.code.toByte()).put('K'.code.toByte())
+        packet.put(Molk.PROTOCOL_VERSION.toByte())
+        packet.put(Molk.TYPE_FILE_DATA.toByte())
+        packet.putShort(0)
+        packet.putInt(0)
+        packet.putInt(0)
+        packet.putLong(0)
+        packet.putInt(payloadLength)
+        packet.putInt(0)
+        packet.putInt(hostId)
+        packet.putInt(0)
+        packet.putLong(offset)
+        packet.put(data, 0, length)
+        return sendBinary(packet.array())
+    }
+
+    // ---- helpers -------------------------------------------------------------
+
+    private fun updateTask(id: Long, block: (TransferTask) -> TransferTask) {
+        _tasks.update { list ->
+            list.map { if (it.id == id) block(it) else it }
+        }
+    }
+
+    private fun finishTask(id: Long, status: TransferStatus, detail: String) {
+        updateTask(id) { it.copy(status = status, detail = detail) }
+    }
+
+    private fun safeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = base
+            .replace(Regex("[\\u0000-\\u001f/:*?\"<>|]"), "_")
+            .trim()
+        return cleaned.ifBlank { "file" }
+    }
+
+    private fun mimeTypeOf(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    /// Host paths use the host's separator. A root row carries its own
+    /// absolute path; everything else is joined onto the displayed folder.
+    private fun joinPath(base: String, name: String): String {
+        if (base.isEmpty()) return name
+        val separator = if (base.contains('\\')) "\\" else "/"
+        val trimmed = base.trimEnd('/', '\\')
+        return if (trimmed.isEmpty()) separator + name else "$trimmed$separator$name"
+    }
+
+    private companion object {
+        const val TAG = "MolinkFiles"
+        const val UPLOAD_WINDOW_CHUNKS = 4L
+        const val ACK_TIMEOUT_MS = 8_000L
+        const val EOF_GRACE_MS = 1_500L
+    }
+}
