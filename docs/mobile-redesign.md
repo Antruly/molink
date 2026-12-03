@@ -243,7 +243,8 @@
   `moLink-android-0.12.54-arm64-v8a.apk` 与 `…-universal.apk`，各 10 614 664 字节。
   CI 包 sha256 `0f6ba9bbb83b4f98…9cc46`，与本地增量包 `9080f051…` 字节不同（重打包的签名块/
   时间戳不同），但版本号、证书 SHA-256 `c73b2252…` 一致；下载后 `adb install -r` 输出
-  `Success`，`firstInstallTime` 仍为 2026-12-03 04:10:32。
+  `Success`，`firstInstallTime` 仍为 2026-12-03 04:10:32，启动到首页无崩溃
+  （`docs/screenshots/android-0.12.54-release-asset.png`）。
 - 发布标题由标签前缀生成：0.12.54 的标题原为 `moLink android-0.12.54`，已手工改为
   `moLink Android 0.12.54`；工作流已改为剥掉 `android-` 前缀，下一次发布生效（未单独验证）。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
