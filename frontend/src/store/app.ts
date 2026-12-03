@@ -174,6 +174,9 @@ export interface SessionTab {
   approvalDeadline: number | null
   /// Epoch ms of the next automatic reconnect attempt after a disconnect.
   retryAt: number | null
+  /// When this attempt entered \`connecting\`. The pane offers a cancel once a
+  /// connection has failed to come up for a few seconds.
+  connectStartedAt?: number
   controlEnabled: boolean
   mode: SessionMode
   /// What the simple home asked for before the session started.
@@ -1822,6 +1825,7 @@ export const useAppStore = create<AppState>((set, get) => {
         runtimeTabId: id,
         ...(paneId ? { paneId } : {}),
         phase: 'connecting',
+        connectStartedAt: Date.now(),
         welcome: null,
         frame: null,
         cursorShape: null,

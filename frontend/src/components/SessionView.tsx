@@ -848,18 +848,19 @@ export function SessionView({
   }, [tab.notice])
   // A connection that has not come up after three seconds offers a cancel:
   // the user is otherwise stuck on a tab that may never connect.
-  const [cancelConnect, setCancelConnect] = useState(false)
-  const cancelTimer = useRef(0)
+  // A connection that has not come up after three seconds offers a cancel.
+  // The clock only ticks while connecting, so nothing re-renders otherwise.
+  const [clock, setClock] = useState(() => Date.now())
   useEffect(() => {
-    window.clearTimeout(cancelTimer.current)
-    setCancelConnect(false)
     if (tab.phase !== 'connecting') return
-    cancelTimer.current = window.setTimeout(() => setCancelConnect(true), 3000)
-    return () => window.clearTimeout(cancelTimer.current)
-  }, [tab.phase, tab.notice])
+    const timer = window.setInterval(() => setClock(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [tab.phase])
+  const showCancel =
+    tab.phase === 'connecting' &&
+    tab.connectStartedAt !== undefined &&
+    clock - tab.connectStartedAt >= 3000
   const abandonConnect = useCallback(() => {
-    window.clearTimeout(cancelTimer.current)
-    setCancelConnect(false)
     closeTab(tab.id)
   }, [closeTab, tab.id])
 
@@ -3103,7 +3104,7 @@ export function SessionView({
                         <span className="flex items-center gap-2">
                           {t('session.connecting')}
                         </span>
-                        {cancelConnect ? (
+                        {showCancel ? (
                           <button
                             type="button"
                             onClick={abandonConnect}
