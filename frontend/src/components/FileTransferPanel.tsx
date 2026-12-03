@@ -5159,6 +5159,11 @@ export function FileTransferPanel({
                               entry.size,
                             )
                           }
+                          // The row is draggable; without this, pressing the
+                          // download button also starts an HTML5 drag and the
+                          // drag-out path downloads the same file a second
+                          // time (issue: "点下载又出来一个拖动再下一次").
+                          data-no-drag
                           className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-accent"
                           aria-label={t('files.download')}
                           title={t('files.download')}
