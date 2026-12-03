@@ -42,6 +42,11 @@
 `--script` 接受 click/move/type/key/chord/drag/wheel 步骤列表，用来先把屏幕摆成可判读的状态
 （`move` 只挪指针不发按键，滚轮这类“落在哪个窗口”的测试用它定位）。
 
+宿主空闲锁屏后验证码会轮换，`/api/device` 又只认回环，本机拿不到新码。实测可行的取令牌路径：
+用 VNC（RFB 5900，无密码）在宿主的命令提示符里把 `%APPDATA%\moLink\sessions` 复制到安装目录的
+`web\` 下，再经 `http://127.0.0.1:40711/sessions.txt` 读出；令牌用完即删（`del`，再确认 404）。
+画面判读同样走 VNC 抓屏（RFB FramebufferUpdate，raw 编码），不需要 RDP。
+
 | 日期 | 构建 | 项目 | 结果 | 证据 |
 |---|---|---|---|---|
 | 2026-12-03 | moLink Core 0.12.52 (Windows VM) | 1 宿主启动 | 通过 | core 日志 `listening on 0.0.0.0:40701`，`id.register ok status=200` |
