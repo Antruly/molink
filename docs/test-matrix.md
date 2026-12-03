@@ -78,3 +78,4 @@
 |---|---|---|---|
 | Q1 | 本机 Web 客户端经本地 core 的 direct proxy 连 `127.0.0.1:40711` 时，core 日志只打出 `direct proxy: pinned peer certificate …`，随后每 60 s 报 `连接 2033 已经 61470 ms 没有进展（上限 60000 ms），关闭`，页面停在“主机 12 秒没有响应”；而同一地址的原始 WebSocket（`tools/pointer_probe.py`）能正常握手出图 | journalctl 15:13–15:15；页面截图 web_session.png | 待确认是容器端口映射/TLS 固定问题还是产品缺陷，未下结论 |
 | Q2 | 滚轮落在记事本编辑区时视图不动：同一指针位置、同一注入路径，控制台可上下滚动，记事本停在文首（光标 Ln 1，21–37 行仍高亮） | `docs/screenshots/vm-notepad-wheel-before.png` / `vm-notepad-wheel-after.png` | 待查，疑为 Notepad 11 把视图拉回光标，未证实 |
+| W6 | 本机 loopback 的 `POST /api/auth/code` 也要求 bearer token，而 client token 只在桌面壳的 ready 行里，命令行无法取得 | 返回 `{"code":"unauthorized","message":"missing or invalid bearer token"}` | GUI 起不来或页面被验证码挡住时，没有可脚本化的恢复入口 |
