@@ -1,6 +1,8 @@
 # 无人值守推进任务（供定时任务读取）
 
 仓库：`/home/zwy/dev/molink-cc-window`，分支 `feat/android-native`。
+该工作树会被其它任务切换分支；若进来时不在 `feat/android-native`，用独立工作树
+`/home/zwy/dev/molink-cc-android`（已建，`git worktree add`）操作，不要抢占原工作树。
 每次运行只推进**一个具体步骤**，验证后提交，再报告。
 
 ## 环境
