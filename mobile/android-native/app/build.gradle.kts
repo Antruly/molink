@@ -73,4 +73,8 @@ dependencies {
     // protocol to debug next to MOLK itself.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // The quality policy (which tier a network resolves to) is pure logic and
+    // is tested on the JVM: a cellular link cannot be produced on demand in
+    // the emulator, so the mapping is covered here instead.
+    testImplementation("junit:junit:4.13.2")
 }

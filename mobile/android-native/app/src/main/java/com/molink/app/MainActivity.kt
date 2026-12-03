@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +84,11 @@ import com.molink.app.net.ConnectionState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkConnection
+import com.molink.app.net.NetworkKind
+import com.molink.app.net.PresetPlan
+import com.molink.app.net.QualityState
+import com.molink.app.net.QualityTier
+import com.molink.app.net.planFor
 import com.molink.app.store.RecentHostStore
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
@@ -431,9 +438,10 @@ private fun normalized(position: Offset, rect: RectF): Pair<Double, Double> {
 @Composable
 private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var toolbarVisible by remember { mutableStateOf(true) }
-    // The file panel is modal over the picture; it is opened from the toolbar
-    // and never from a tap on the remote screen.
+    // The file and quality panels are modal over the picture; they are opened
+    // from the toolbar and never from a tap on the remote screen.
     var filesOpen by remember { mutableStateOf(false) }
+    var qualityOpen by remember { mutableStateOf(false) }
     // The connection lives with the screen: leaving it closes the socket.
     val appContext = LocalContext.current.applicationContext
     val connection = remember(host.address, host.code) {
@@ -441,6 +449,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     }
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
+    val quality by connection.quality.collectAsState()
     // The picture size: the decoder's output once a stream decodes, otherwise
     // the welcome's screen size, so the SurfaceView exists before the first
     // frame and a tap maps to the right rectangle from the start.
@@ -1030,6 +1039,16 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
+                IconButton(onClick = {
+                    qualityOpen = true
+                    toolbarVisible = true
+                }) {
+                    Icon(
+                        Icons.Filled.Tune,
+                        contentDescription = "画质",
+                        tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
+                    )
+                }
                 IconButton(onClick = { filesOpen = true }) {
                     Icon(
                         Icons.Filled.Folder,
@@ -1091,6 +1110,14 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
         if (filesOpen) {
             FilePanel(connection = connection, onClose = { filesOpen = false })
         }
+        if (qualityOpen) {
+            QualityPanel(
+                connection = connection,
+                quality = quality,
+                stats = stats,
+                onClose = { qualityOpen = false },
+            )
+        }
     }
 }
 
@@ -1109,6 +1136,166 @@ private fun entryPath(listingPath: String, entry: RemoteEntry): String {
     val separator = if (listingPath.contains('\\')) "\\" else "/"
     val base = listingPath.trimEnd('/', '\\')
     return if (base.isEmpty()) separator + entry.name else "$base$separator${entry.name}"
+}
+
+/// The quality picker. A full-screen page for the same reason the file panel
+/// is one: a scrim plus sheet swallowed drags in this Compose tree, and a page
+/// is also the honest phone shape for a settings list. Choosing a tier sends
+/// `session-preset` immediately; the host's acknowledgement is shown verbatim
+/// so the user sees the encoder the host actually runs.
+@Composable
+private fun QualityPanel(
+    connection: MolinkConnection,
+    quality: QualityState,
+    stats: FrameStats,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = Color(0xFF151D2B),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "画质",
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("当前网络", color = Color(0xFFA8B5C7), fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    quality.network.label,
+                    color = if (quality.network == NetworkKind.NONE) Color(0xFFFF8F87)
+                    else Color(0xFF5EEAD4),
+                    fontSize = 13.sp,
+                )
+            }
+            val applied = quality.applied
+            // The acknowledgement is taken before the host's encoder switch
+            // finishes, so it still names the tile format. Once the decoder
+            // is producing frames, the live codec is the honest line; before
+            // that (truecolor, or the first second) the ack values are shown.
+            val liveStream = stats.streamFps > 0 && stats.codec.isNotEmpty()
+            Text(
+                when {
+                    applied == null -> "正在等待主机确认画质…"
+                    liveStream ->
+                        "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
+                            "当前解码 ${stats.codec}"
+                    else ->
+                        "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
+                            "${applied.format}/${applied.chroma}"
+                },
+                color = Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            if (quality.error != null) {
+                Text(
+                    quality.error,
+                    color = Color(0xFFFF8F87),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 10.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                QualityTier.entries.forEach { tier ->
+                    val selected = tier == quality.tier
+                    val plan = planFor(tier, quality.network)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .background(
+                                color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { connection.selectQuality(tier) }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                tier.label,
+                                color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                tier.hint,
+                                color = Color(0xFFA8B5C7),
+                                fontSize = 11.sp,
+                            )
+                            if (tier == QualityTier.AUTO) {
+                                Text(
+                                    "${quality.network.label}下：${planSummary(plan)}",
+                                    color = Color(0xFF5EEAD4),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "已选择",
+                                tint = Color(0xFF5EEAD4),
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                "画质只作用于这台设备，其他人看到的画面不受影响；双指缩放不会改变主机输出。",
+                color = Color(0xFF6B7A90),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+private fun planSummary(plan: PresetPlan): String {
+    val rate = if (plan.bitrateKbps > 0) {
+        String.format(java.util.Locale.US, "%.1f Mbps 上限", plan.bitrateKbps / 1000.0)
+    } else {
+        "自动码率"
+    }
+    return "${plan.fps} fps · $rate"
+}
+
+/// Chinese name for the preset the host echoed. `custom` is the plan the app
+/// derives for cellular, whose row in the picker is 自动.
+private fun presetLabel(wire: String): String = when (wire) {
+    "custom" -> "自定义"
+    else -> QualityTier.fromWire(wire)?.label ?: wire.ifBlank { "未知" }
 }
 
 /// File transfer: browse the host, download a file into `Download/moLink`,

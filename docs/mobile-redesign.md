@@ -145,7 +145,20 @@
   同一时间只跑一个传输，其余排队；任务条显示方向、百分比、字节数和结果，可取消。
   Android 10+ 通过 MediaStore 写入公共 `Download/moLink/`（`IS_PENDING` 到完成才发布，
   无需存储权限）；旧版本落到应用自己的 Download 目录。
-- 未完成：组合键条、剪贴板、画质/网络自适应、
+- 已完成（画质与网络自适应，步骤 6 收尾）：工具条「画质」进入全屏面板，档位
+  自动 / 流畅 / 均衡 / 高清 / 无损 / 极速；选中即发 `session-preset`（字段与 Web
+  端一致：preset、fps、quality、bitrate_kbps、rate_mode、format、chroma、codec），
+  主机回执的 preset 与实际 fps/codec/format 显示在面板顶部；`bad_preset` 只在面板里
+  提示，不会触发重连。每台主机的档位写入 SharedPreferences，重连、重启后恢复，
+  并在每次 `welcome` 之后重发（preset 是 viewer 级、按会话生效）。
+  「自动」在手机上解析，不交给主机：Wi-Fi / 以太网 → `hd`（45 fps），移动网络 →
+  `custom` 24 fps / 2500 kbps CBR / 4:2:0（smooth 的 6 Mbps 是 LAN 数字），无网或
+  未知网络 → `balanced`。`ConnectivityManager` 默认网络回调监听 Wi-Fi ↔ 移动网切换：
+  档位为自动时立即重发新计划；用户手动固定的档位不被网络覆盖（面板同时显示当前网络，
+  由用户自己决定）。实测模拟器 Wi-Fi → 移动网络 → Wi-Fi，客户端日志
+  `preset auto on 移动网络 -> custom` / `-> hd`，主机回执 `custom 24fps` / `hd 45fps`，
+  主机 `stream on ... fps=30` 与所选档位一致；切换网络时的断线由既有自动重连收回。
+- 未完成：组合键条、剪贴板、
   切后台/旋转时保留解码器（当前会重建解码器并请求关键帧，不算重连但不保画面）。
 - 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
   视频流，只支持 tile 的客户端会收到空帧；本版本已解视频流，这条限制只剩

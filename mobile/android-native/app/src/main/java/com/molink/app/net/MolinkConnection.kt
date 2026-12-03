@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -90,6 +91,10 @@ data class FrameStats(
     /// Frames the video decoder actually painted; zero means the picture on
     /// screen is still the tile bitmap.
     val streamPainted: Long = 0,
+    /// Decoded stream frames in the last second. The panel uses it to tell a
+    /// live stream from one the previous preset left behind: the cumulative
+    /// counter never goes back to zero when the path switches to tiles.
+    val streamFps: Int = 0,
 ) {
     val hasPicture: Boolean get() = painted > 0
 }
@@ -137,6 +142,17 @@ class MolinkConnection(
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
+    /// The picture policy: the tier the user picked (persisted per host), the
+    /// transport under it, and what the host actually applied. `auto` resolves
+    /// here so a Wi-Fi session gets `hd` while a cellular one gets a 2.5 Mbps
+    /// custom plan, without either touching the other's viewer.
+    private val qualityStore = QualityStore(context)
+    private val networkMonitor = NetworkMonitor(context)
+    private val _quality = MutableStateFlow(
+        QualityState(tier = qualityStore.tier(address), network = networkMonitor.kind.value),
+    )
+    val quality: StateFlow<QualityState> = _quality.asStateFlow()
+
     private var socket: WebSocket? = null
     private var pingJob: Job? = null
     private var welcomeJob: Job? = null
@@ -168,6 +184,65 @@ class MolinkConnection(
     private var lastKeyframeRequestMs = 0L
     private var pushMode = false
 
+    init {
+        // A phone that moves between Wi-Fi and cellular must not keep the
+        // plan it picked on the other link. Only `auto` follows the network;
+        // a tier the user pinned by hand is a deliberate choice and stays.
+        scope.launch {
+            networkMonitor.kind.collect { kind ->
+                val before = _quality.value
+                _quality.value = before.copy(network = kind)
+                if (before.tier == QualityTier.AUTO &&
+                    before.network != kind &&
+                    kind != NetworkKind.NONE &&
+                    socket != null &&
+                    _state.value is ConnectionState.Connected
+                ) {
+                    sendPreset()
+                }
+            }
+        }
+    }
+
+    /// The quality picker's only action. The choice is stored per host so the
+    /// next connect starts where the user left it, and applied immediately if
+    /// a session is live.
+    fun selectQuality(tier: QualityTier) {
+        qualityStore.saveTier(address, tier)
+        _quality.value = _quality.value.copy(tier = tier, error = null)
+        sendPreset()
+    }
+
+    /// Sends the resolved plan for the current tier and transport. Every field
+    /// is explicit, so a host that only knows the preset name and a host that
+    /// honours the resolved values both end up with the same picture.
+    private fun sendPreset() {
+        val ws = socket ?: return
+        val state = _quality.value
+        val plan = planFor(state.tier, state.network)
+        val sent = ws.send(plan.toJson().toString())
+        Log.i(TAG, "preset ${state.tier.wire} on ${state.network.label} -> ${plan.preset} sent=$sent")
+    }
+
+    private fun applyPresetReply(message: JSONObject) {
+        if (!message.optBoolean("applied")) return
+        val actual = message.optJSONObject("actual") ?: JSONObject()
+        val applied = AppliedPreset(
+            preset = message.optString("preset"),
+            fps = actual.optInt("fps"),
+            quality = actual.optString("quality"),
+            format = actual.optString("format"),
+            chroma = actual.optString("chroma"),
+            codec = actual.optString("codec"),
+        )
+        _quality.value = _quality.value.copy(applied = applied, error = null)
+        Log.i(
+            TAG,
+            "preset applied ${applied.preset}: ${applied.codec} ${applied.fps}fps " +
+                "${applied.format}/${applied.chroma} q=${applied.quality}",
+        )
+    }
+
     fun connect() {
         if (!closed && _state.value is ConnectionState.Connected) return
         scope.launch { beginSession() }
@@ -195,6 +270,7 @@ class MolinkConnection(
         closed = true
         reconnectJob?.cancel()
         cleanupSocket()
+        networkMonitor.close()
         video.release()
         _state.value = ConnectionState.Idle
     }
@@ -430,6 +506,14 @@ class MolinkConnection(
                         // from the beginning again.
                         attempt = 0
                         _state.value = ConnectionState.Connected(session)
+                        // The preset is viewer-owned and per session; a
+                        // reconnect starts from the host's default, so send
+                        // ours again before asking for the first picture.
+                        _quality.value = _quality.value.copy(
+                            network = networkMonitor.kind.value,
+                            applied = null,
+                        )
+                        sendPreset()
                         startPing(webSocket)
                         // A pushed viewer gets a frame per capture tick; polling
                         // as well would make the host encode every frame twice.
@@ -441,8 +525,19 @@ class MolinkConnection(
                     }
                     "pong" -> Unit
                     "file" -> files.onJson(message)
+                    "session-preset" -> applyPresetReply(message)
                     "error" -> {
                         val code = message.optString("code")
+                        // A rejected preset is a picker problem, not a dead
+                        // session: show it in the panel and keep the picture.
+                        if (code == "bad_preset") {
+                            _quality.value = _quality.value.copy(
+                                error = message.optString("message").ifBlank {
+                                    "主机不接受这个画质设置。"
+                                },
+                            )
+                            return
+                        }
                         val reason = friendlyError(code, message.optString("message"))
                         if (isFatalError(code)) {
                             // The credentials or the host's policy are what
@@ -587,13 +682,17 @@ class MolinkConnection(
     private fun startStats() {
         statsJob?.cancel()
         statsJob = scope.launch {
+            var lastStreamPainted = video.decodedFrames.get()
             while (!closed) {
                 delay(1000)
                 val bytes = bytesSinceStats
                 val frames = framesSinceStats
                 bytesSinceStats = 0
                 framesSinceStats = 0
-                val painted = renderer.paintedFrames + video.decodedFrames.get()
+                val streamPainted = video.decodedFrames.get()
+                val streamFps = (streamPainted - lastStreamPainted).coerceAtLeast(0L).toInt()
+                lastStreamPainted = streamPainted
+                val painted = renderer.paintedFrames + streamPainted
                 idlePaintSeconds = if (painted == paintedSinceStats) idlePaintSeconds + 1 else 0
                 paintedSinceStats = painted
                 val videoWidth = video.width
@@ -608,7 +707,8 @@ class MolinkConnection(
                     height = if (videoHeight > 0) videoHeight else renderer.height,
                     codec = video.lastCodec.ifEmpty { renderer.lastCodec },
                     decodeError = video.lastError,
-                    streamPainted = video.decodedFrames.get(),
+                    streamPainted = streamPainted,
+                    streamFps = streamFps,
                 )
                 // The host's bitrate/QoS uses this to tell "the client is the
                 // limit" from "the link is". A viewer that never reports looks
