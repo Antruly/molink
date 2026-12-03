@@ -57,6 +57,11 @@
 > 0.28→1.000 单调上调后保持。手机端同一时段 decoded 6480→10140（23.9 fps），dropped/empty=0，
 > 1280x800 vp9 不变，Ctrl+C 后 22.5 s 回落 2.7 fps、解码器未重建、无黑屏/横幅。
 > 新增 `tools/host_logs.py`（`intent: files` + `logs tail`）用来取宿主诊断日志而不占视频路。
+> 本机 direct proxy 连端口映射宿主（容器 40711→40701）卡死的 Q1 已定位并修复：宿主
+> `/api/transports` 报的是它自己的 quic/tcp 端口，映射后本机不可达；uvcpp 的 QUIC 握手
+> 回调不返回也不超时，代理就永远停在这一级。现按“报的 web 端口 != 实际连的端口”判定
+> 端口映射、跳过 quic/tcp，并给每一级 3 s 静默超时。复测：同一地址 25 s 无消息 → 0.208 s
+> 拿到宿主应答；真实转发（40741→40731）页面可正常出会话；同端口仍走 QUIC。
 > 下一步：真机走查与发布包分发说明。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

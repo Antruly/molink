@@ -219,6 +219,7 @@ peer_transports probe_peer_transports(const std::string& host, int port,
     const int value = ports[name].get<int>();
     return value > 0 && value <= 65535 ? value : 0;
   };
+  result.web_port = port_of("web");
   if (quic_available) result.quic_port = port_of("quic");
   if (tcp_available) result.tcp_port = port_of("tcp_data");
   result.http2 = http2_available;

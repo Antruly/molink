@@ -14,6 +14,11 @@ struct peer_transports {
   int quic_port = 0;
   /// Plain-TCP data port, when the peer advertises the TCP rung.
   int tcp_port = 0;
+  /// The port the peer believes its web app listens on. A client that reached
+  /// this core through a port forward (container mapping, FRP, NAT rewrite)
+  /// sees a different port here, which also means `quic_port`/`tcp_port` are
+  /// the peer's own numbers and are not reachable from the client side.
+  int web_port = 0;
   /// The peer's web app accepts HTTP/2 WebSocket (RFC 8441) on its web port.
   bool http2 = false;
   /// The peer's transport certificate (PEM) and its SHA-256 fingerprint, when

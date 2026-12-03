@@ -65,6 +65,11 @@ namespace {
 /// bounded backlog, matching the host's tcp_listener.
 constexpr std::size_t kMaxTcpBacklogBytes = 8u * 1024u * 1024u;
 
+/// How long one direct-transport rung may stay silent before the next one is
+/// tried. The browser's own watchdog is far longer, and a silent QUIC
+/// handshake used to leave the page blank until it fired.
+constexpr uint64_t kLadderTimeoutMs = 3000;
+
 /// File chunks the transport refused are held here and retried instead of
 /// being dropped. The viewer's ack window keeps at most ~2 MiB in flight, so
 /// this holds several windows' worth during a burst; beyond it the oldest
@@ -191,6 +196,10 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
       auto timer = std::make_unique<uvcpp::uvcpp_timer>(loop_);
       if (timer->init() == 0) file_retry_timer_ = std::move(timer);
     }
+    if (loop_ != nullptr) {
+      auto timer = std::make_unique<uvcpp::uvcpp_timer>(loop_);
+      if (timer->init() == 0) ladder_timer_ = std::move(timer);
+    }
     start_worker();
     start_discovery();
   }
@@ -235,8 +244,21 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
 
   void on_peer_transports(const peer_transports& info) {
     if (closed_) return;
-    tcp_port_ = info.tcp_port;
     http2_available_ = info.http2;
+    // A port forward (docker/passt, FRP, NAT rewrite) shows this client a
+    // different web port than the peer thinks it listens on, and the peer's
+    // other listeners are advertised with the peer's own numbers. Dialling
+    // those numbers from here reaches nothing (and a silent QUIC handshake
+    // used to wedge the session for the full 60 s browser watchdog), so keep
+    // to the port that already answered.
+    const bool port_forwarded = info.web_port > 0 && info.web_port != port_;
+    tcp_port_ = port_forwarded ? 0 : info.tcp_port;
+    if (port_forwarded) {
+      std::fprintf(stderr,
+                   "direct proxy: peer advertises web port %d, reached on %d "
+                   "(port forward); staying on this port\n",
+                   info.web_port, port_);
+    }
     if (!info.tls_cert.empty()) {
       pinned_certificate pin =
           pin_certificate(info.tls_cert, info.tls_fingerprint);
@@ -254,12 +276,12 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
       }
     }
 #if UVCPP_QUIC_ENABLE
-    if (info.quic_port > 0) {
+    if (!port_forwarded && info.quic_port > 0) {
       start_quic_upstream(info.quic_port);
       return;
     }
 #endif
-    if (info.tcp_port > 0) {
+    if (!port_forwarded && info.tcp_port > 0) {
       start_tcp_upstream(info.tcp_port);
       return;
     }
@@ -281,6 +303,59 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
     if (http2_available_ && start_h2_upstream()) return;
 #endif
     start_ws_upstream();
+  }
+
+  /// A QUIC/TCP rung that goes quiet must not hold the session: uvcpp's QUIC
+  /// client can leave a handshake pending forever against a port that is
+  /// dropped rather than refused, and the page then shows nothing until its
+  /// own watchdog fires. One deadline covers whichever rung is in flight.
+  void arm_ladder_timer(int stage) {
+    ladder_stage_ = stage;
+    ladder_waiting_ = true;
+    if (ladder_timer_ == nullptr || closed_) return;
+    if (transport_) {
+      // The rung already attached (a synchronous callback); no deadline.
+      ladder_waiting_ = false;
+      return;
+    }
+    if (ladder_timer_->is_active()) ladder_timer_->stop();
+    std::weak_ptr<direct_proxy> weak = weak_from_this();
+    ladder_timer_->start(
+        [weak](uvcpp::uvcpp_timer*) {
+          if (auto self = weak.lock()) self->on_ladder_timeout();
+        },
+        kLadderTimeoutMs, 0);
+  }
+
+  void stop_ladder_timer() {
+    if (ladder_timer_ && ladder_timer_->is_active()) ladder_timer_->stop();
+  }
+
+  void on_ladder_timeout() {
+    if (closed_ || !ladder_waiting_) return;
+    const int stage = ladder_stage_;
+    ladder_waiting_ = false;
+    ladder_stage_ = 0;
+    if (stage == 1) {
+      std::fprintf(stderr,
+                   "direct proxy: QUIC handshake timed out; TCP next\n");
+      if (quic_client_) {
+        if (quic_client_->connection() != nullptr) {
+          quic_client_->connection()->close();
+        }
+        quic_client_.reset();
+      }
+      fallback_from_quic();
+      return;
+    }
+    std::fprintf(stderr,
+                 "direct proxy: TCP connect timed out; using WebSocket\n");
+    if (tcp_client_) {
+      tcp_client_->close();
+      tcp_client_.reset();
+    }
+    tcp_state_.reset();
+    fallback_from_tcp();
   }
 
   void start_tcp_upstream(int tcp_port) {
@@ -329,11 +404,15 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
       tcp_client_.reset();
       tcp_state_.reset();
       fallback_from_tcp();
+      return;
     }
+    arm_ladder_timer(2);
   }
 
   void on_tcp_connected(int status, int tcp_port) {
     if (closed_) return;
+    ladder_waiting_ = false;
+    stop_ladder_timer();
     if (status != 0 || !tcp_client_) {
       std::fprintf(stderr,
                    "direct proxy: TCP connect failed (%d); trying next\n",
@@ -403,6 +482,8 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
 
   void attach_transport(std::shared_ptr<session_transport> transport) {
     transport_ = std::move(transport);
+    ladder_waiting_ = false;
+    stop_ladder_timer();
     std::weak_ptr<direct_proxy> weak = weak_from_this();
     transport_->set_handlers(
         [weak](const std::string& text) {
@@ -650,11 +731,15 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
       std::fprintf(stderr, "direct proxy: QUIC connect failed to start (%d)\n",
                    status);
       fallback_from_quic();
+      return;
     }
+    arm_ladder_timer(1);
   }
 
   void on_quic_connected(int status) {
     if (closed_) return;
+    ladder_waiting_ = false;
+    stop_ladder_timer();
     uvcpp::uvcpp_quic_connection* connection =
         quic_client_ ? quic_client_->connection() : nullptr;
     if (status != 0 || connection == nullptr) {
@@ -803,6 +888,8 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
     detach_forward();
     stop_worker();
     if (file_retry_timer_) file_retry_timer_->stop();
+    stop_ladder_timer();
+    ladder_waiting_ = false;
     pending_text_.clear();
     pending_binary_.clear();
     pending_file_.clear();
@@ -1171,6 +1258,11 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
   std::deque<std::vector<uint8_t>> pending_file_;
   std::size_t pending_file_bytes_ = 0;
   std::unique_ptr<uvcpp::uvcpp_timer> file_retry_timer_;
+  /// Deadline for the direct-transport rung currently in flight.
+  std::unique_ptr<uvcpp::uvcpp_timer> ladder_timer_;
+  /// 1 = QUIC, 2 = TCP, 0 = nothing in flight.
+  int ladder_stage_ = 0;
+  bool ladder_waiting_ = false;
   std::string hello_text_;
   bool hello_resent_ = false;
   bool flushed_ = false;
