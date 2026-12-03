@@ -2443,15 +2443,18 @@ bool session_controller::start(const std::string* initial_token) {
       });
 
   if (initial_token != nullptr) {
-    // A locked core answers the first packet with `host_locked` instead of
-    // blaming the code. The page re-shows the code entry form and sends the
-    // code in a hello; a session token is deliberately not enough to unlock
-    // the host (see session_auth.h).
+    // The idle lock guards the *web page*, not remote access itself. Only a
+    // browser reaches this path (`/ws/session?token=...`); a moLink client
+    // connects with start(nullptr) and authenticates on its hello. A browser
+    // tab left unattended must ask for the verification code again, but that
+    // code has to be *able* to clear the lock — verifying first and then
+    // asking hello_credential_may_unlock is what keeps a forgotten code from
+    // becoming an unrecoverable state.
     const bool locked = hello_needs_unlock(options_.lock.get(), peer_ip);
     bool token_ok = false;
     bool session_token = false;
     bool totp_pending = false;
-    if (!locked && options_.auth) {
+    if (options_.auth) {
       // With two-factor on, a bare code in the query string cannot carry the
       // second factor. Verify the first one without consuming it and let the
       // hello message (which has a `totp` field) finish the login.
@@ -2459,13 +2462,17 @@ bool session_controller::start(const std::string* initial_token) {
       const login_result result = options_.auth->login(
           *initial_token, std::string(), /*consume=*/!totp_on);
       if (result.ok) {
-        token_ok = true;
         session_token = result.session_token;
+        // A verification code clears an idle-locked browser; a session token
+        // kept from before the lock does not (see session_auth.h). A
+        // non-browser client never reaches the gate, so any valid credential
+        // admits it.
+        token_ok = hello_credential_may_unlock(locked, session_token);
       } else if (result.totp_required) {
         totp_pending = true;
       }
     }
-    if (!locked && token_ok) {
+    if (token_ok) {
       diag().log(diag_level::info, "session.auth", "token accepted",
                  {{"peer", peer_ip},
                   {"method", session_token ? "session" : "token"},
@@ -2488,6 +2495,10 @@ bool session_controller::start(const std::string* initial_token) {
       } else {
         issue_resume_token();
       }
+      // The code just cleared the idle lock for this browser. Done after the
+      // session was registered so a rejected registration does not unlock the
+      // host without a session to show for it.
+      if (locked && options_.lock) options_.lock->unlock();
       if (options_.lock) options_.lock->record_success(peer_ip);
     } else if (!locked && totp_pending) {
       // Keep the connection alive until the hello carries the six-digit code.
@@ -2508,6 +2519,15 @@ bool session_controller::start(const std::string* initial_token) {
           return false;
         }
       }
+      send_error(transport.get(), "invalid_token",
+                 "the verification code is not valid");
+      close_transport(transport_close::policy, "authentication failed");
+      return false;
+    } else {
+      // A browser whose session token predates the idle lock: the code is
+      // required. Not counted as a failure — the token itself was valid.
+      diag().log(diag_level::info, "session.auth", "locked, code required",
+                 {{"peer", peer_ip}, {"method", "session"}, {"ok", "0"}});
       send_error(transport.get(), "host_locked",
                  "the host is locked; enter the verification code to unlock it");
       close_transport(transport_close::policy, "host locked");
@@ -2524,17 +2544,14 @@ bool session_controller::start(const std::string* initial_token) {
   }
   if (session->authenticated) {
     send_welcome_message();
-  } else if (options_.lock && options_.lock->locked() &&
-             !is_loopback_peer(peer_ip)) {
-    // The page connected while the host was idle-locked. Do not leave it
-    // waiting for a hello that cannot succeed with a stale token: name the
-    // lock on the first packet (the page then shows the verification-code
-    // form). Loopback is exempt, like everywhere else in the lock gate.
-    send_error(transport.get(), "host_locked",
-               "the host is locked; enter the verification code to unlock it");
-    close_transport(transport_close::policy, "host locked");
-    return false;
   } else {
+    // Do not name the lock here. At this point the peer has not said what it
+    // is, so a `host_locked` would turn away native viewers (desktop shell,
+    // Android, the directory relay) that are not the web page the lock is
+    // about — that left them permanently locked out with no way back. Asking
+    // for a hello costs one round trip and lets the hello answer with the
+    // right error for the client it turns out to be: `host_locked` for a
+    // stale browser tab, a normal login for everything else.
     uvcpp_json j;
     j["type"] = "hello_required";
     j["protocol"] = protocol::kProtocolVersion;
@@ -3263,9 +3280,13 @@ void session_controller::on_text(const std::string& text) {
     }
     // A locked host still accepts a session that presents the verification
     // code: the lock asks for the code again, it is not a blanket refusal.
-    // (Access requests without a code remain blocked below.)
+    // The lock exists for the *web page* — an unattended browser tab on some
+    // other machine must re-enter the code. A moLink client (desktop shell,
+    // Android) is a trusted viewer with its own credential and must never be
+    // turned away by it, so the gate is keyed on the `client` the hello names.
+    const bool web_client = string_field(j, "client") == "molink-web";
     const bool locked_for_peer =
-        hello_needs_unlock(options_.lock.get(), peer_ip);
+        web_client && hello_needs_unlock(options_.lock.get(), peer_ip);
     // `session` is the reconnect credential from a previous welcome. It is a
     // session token, not a code: checking it through valid_session() keeps it
     // from bypassing the temporary code's usage budget.
