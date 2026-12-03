@@ -100,7 +100,17 @@
 > 40731 的 WS 关闭而第一路继续出帧。顺带修掉地址解析崩溃：两段地址粘在一起会被当主机名
 > 拼出非法 URL，在连接协程抛 IllegalArgumentException 直接杀进程；现在 `MolinkAddress.parse`
 > 首页先拦截并提示「地址格式不正确」，连接层 runCatching 兜底，新增 `MolinkAddressTest`。
-> 下一步：会话列表的排序/重命名与「全部断开」，以及隐藏会话仍在拉流的降载信号。
+> 隐藏会话降载（0.12.57 / 12057）：会话页把「我在看」租约发给主机（`video-push`
+> `on`/`off`，10 s 续约一次，主机 15 s 过期）。回首页、切后台、锁屏都发 `off`，
+> 主机随即停止向该会话推帧；回会话发 `on` 并重挂表面请求关键帧。实测（模拟器 molink2
+> + `--no-capture` 24 fps 彩条宿主 40731）：在看时主机 `frames_sent` 48–49 帧/2 s、
+> `kbps≈180 000`；按返回键后客户端 `video-push on=false sent=true`，两个窗口后
+> `frames_sent=0 queue_depth=0 kbps=0`；按 Home 键同理（03:03:45 发 off，03:03:47 起
+> 发送为 0）；回前台/返回会话 `on=true`，2–3 s 内恢复 24 fps、无重连、无黑屏。
+> 观察：重新开启推流的那一个窗口主机按历史补帧（queue_depth 162–330、dropped 161–329），
+> 随后恢复干净；客户端已请求关键帧，这段补帧是多余的，可留作主机侧后续优化。
+> 下一步：会话列表的排序/重命名与「全部断开」；主机侧在 `video-push on` 时清掉隐藏期间的
+> 补帧历史。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

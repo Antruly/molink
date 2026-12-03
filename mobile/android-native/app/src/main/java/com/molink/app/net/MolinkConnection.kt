@@ -210,6 +210,12 @@ class MolinkConnection(
     private var loggedFirstStream = false
     private var lastKeyframeRequestMs = 0L
     private var pushMode = false
+    /// True while the session page is actually on screen. The host pushes
+    /// frames on its own clock only for a viewer that renews this lease, so a
+    /// session left on the home page (or the phone in a pocket) stops costing
+    /// the host an encode per tick instead of streaming to nobody.
+    private var watching = false
+    private var watchLeaseJob: Job? = null
 
     init {
         // A phone that moves between Wi-Fi and cellular must not keep the
@@ -365,6 +371,45 @@ class MolinkConnection(
         else -> "剪贴板操作失败（$code）。"
     }
 
+    /// The session page reports whether its picture is being looked at. The
+    /// host pushes frames on its own clock only while it holds a fresh lease:
+    /// `on` starts the clock and is renewed every 10 s (the host forgets it
+    /// after 15 s), `off` stops it at once. A hidden session keeps its socket
+    /// and its last picture, but costs the host nothing while it is away.
+    fun setWatching(watching: Boolean) {
+        if (this.watching == watching) return
+        this.watching = watching
+        Log.i(TAG, "watching=$watching")
+        // The welcome handler sends the current state once the host has
+        // confirmed push; before that there is no session to address.
+        if (!pushMode || _state.value !is ConnectionState.Connected) return
+        sendWatching(watching)
+        if (watching) startWatchLease() else stopWatchLease()
+    }
+
+    private fun sendWatching(on: Boolean) {
+        val sent = socket?.send("""{"type":"video-push","on":$on}""") == true
+        Log.i(TAG, "video-push on=$on sent=$sent")
+    }
+
+    /// The lease is 15 s on the host side; renew well inside it so a slow
+    /// tick or a short stall never makes the picture stop unannounced.
+    private fun startWatchLease() {
+        watchLeaseJob?.cancel()
+        watchLeaseJob = scope.launch {
+            while (!closed) {
+                delay(WATCH_LEASE_RENEW_MS)
+                if (!pushMode || !watching) break
+                sendWatching(true)
+            }
+        }
+    }
+
+    private fun stopWatchLease() {
+        watchLeaseJob?.cancel()
+        watchLeaseJob = null
+    }
+
     /// Called by the connection banner: skip the remaining backoff and try the
     /// host again now. Also clears a credential failure, because the user may
     /// have changed the code on the home screen since.
@@ -399,6 +444,7 @@ class MolinkConnection(
         // Transfer ids belong to the socket's session; nothing in flight can
         // finish on the next one.
         files.onDisconnected()
+        stopWatchLease()
         welcomeJob?.cancel()
         welcomeJob = null
         pingJob?.cancel()
@@ -658,6 +704,13 @@ class MolinkConnection(
                         // A pushed viewer gets a frame per capture tick; polling
                         // as well would make the host encode every frame twice.
                         if (!pushMode) startPull(webSocket)
+                        // A page that stayed open across a reconnect is still
+                        // being watched; one left on the home page keeps the
+                        // host's clock off until it comes back.
+                        if (pushMode) {
+                            sendWatching(watching)
+                            if (watching) startWatchLease()
+                        }
                         // The decoder has no picture yet: a keyframe is the only
                         // frame it can start from.
                         webSocket.send("""{"type":"request-keyframe"}""")
@@ -994,6 +1047,9 @@ class MolinkConnection(
         const val TAG = "MolinkConnection"
         const val DEFAULT_PORT = 40701
         const val PING_INTERVAL_MS = 5_000L
+        /// Renew the "this picture is being watched" lease well inside the
+        /// host's 15 s window, so one slow tick never stops the stream.
+        const val WATCH_LEASE_RENEW_MS = 10_000L
         const val WELCOME_TIMEOUT_MS = 8_000L
         /// Three ping intervals without a single message means the socket is a
         /// zombie (Wi-Fi to mobile handoff, host suspended); reconnect instead

@@ -763,6 +763,31 @@ private fun SessionScreen(
     val stats by connection.stats.collectAsState()
     val quality by connection.quality.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
+    // The host only encodes frames for a viewer that says it is looking.
+    // Tie that lease to this page being resumed: the home page, another app
+    // or the lock screen ends it, and coming back renews it before the
+    // re-attached surface asks for its keyframe. A hidden session keeps its
+    // socket, its last picture and its place in the list, but stops costing
+    // the host a capture/encode per tick.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, connection) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> connection.setWatching(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP ->
+                    connection.setWatching(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        connection.setWatching(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            connection.setWatching(false)
+        }
+    }
     // Two-way text clipboard. Writing the host's value into the phone's
     // clipboard needs no permission and no polling: the host pushes every
     // change. Reading the phone's clipboard is an explicit action in the
