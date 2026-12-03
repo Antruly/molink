@@ -66,6 +66,8 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -216,6 +218,9 @@ private data class Host(
     val label: String,
     val code: String = "",
     val lastUsed: Long = 0L,
+    /// Pinned to the top of the recent list. It is a property of the saved
+    /// entry, so a session's Host only carries it for the home page.
+    val favorite: Boolean = false,
 )
 
 /// The saved session list survives the activity being recreated (a low-memory
@@ -331,11 +336,19 @@ private fun MoLinkApp() {
     // Recent hosts live in the app's preferences, so they are still there after
     // the process is killed or the app is updated. Only address and label are
     // kept; a verification code is never written to disk.
-    val recents = remember {
-        mutableStateListOf<Host>().apply {
-            store.list().forEach { add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
+    val recents = remember { mutableStateListOf<Host>() }
+    // One place turns the store's entries into the list the home page renders,
+    // so a star, a rename and a new connection all refresh from the same
+    // ordering (pinned first, then most recent).
+    fun refreshRecents(saved: List<com.molink.app.store.RecentHost> = store.list()) {
+        recents.clear()
+        saved.forEach {
+            recents.add(
+                Host(it.address, it.label, lastUsed = it.lastUsed, favorite = it.favorite),
+            )
         }
     }
+    remember { refreshRecents() }
 
     if (sessionOpen && active != null) {
         SessionScreen(
@@ -371,8 +384,7 @@ private fun MoLinkApp() {
                     if (it.address == runtime.host.address) it.copy(label = label) else it
                 }
                 store.rename(runtime.host.address, label)
-                recents.clear()
-                store.list().forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
+                refreshRecents()
             },
             onStopSession = { runtime ->
                 sessionHosts = sessionHosts.filterNot { it.address == runtime.host.address }
@@ -385,9 +397,7 @@ private fun MoLinkApp() {
                 activeAddress = null
             },
             onConnect = { host ->
-                val saved = store.remember(host.address, host.label)
-                recents.clear()
-                saved.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
+                refreshRecents(store.remember(host.address, host.label))
                 // A host that is already open is switched to, not reconnected;
                 // otherwise the new session joins the list.
                 if (sessionHosts.none { it.address == host.address }) {
@@ -396,10 +406,9 @@ private fun MoLinkApp() {
                 activeAddress = host.address
                 sessionOpen = true
             },
-            onForget = { host ->
-                val left = store.forget(host.address)
-                recents.clear()
-                left.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
+            onForget = { host -> refreshRecents(store.forget(host.address)) },
+            onToggleFavorite = { host ->
+                refreshRecents(store.setFavorite(host.address, !host.favorite))
             },
         )
     }
@@ -520,6 +529,7 @@ private fun HomeScreen(
     onStopAllSessions: () -> Unit,
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
+    onToggleFavorite: (Host) -> Unit,
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
@@ -642,7 +652,25 @@ private fun HomeScreen(
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
             )
         } else {
-            Text("最近连接", fontSize = 13.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f))
+            val pinned = recents.count { it.favorite }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "最近连接",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                )
+                // Pinning is invisible until it does something: say what the
+                // star did the first time one is set, instead of leaving the
+                // list reordered for no stated reason.
+                if (pinned > 0) {
+                    Text(
+                        "$pinned 个收藏置顶",
+                        fontSize = 12.sp,
+                        color = Color(0xFF5EEAD4).copy(alpha = 0.8f),
+                    )
+                }
+            }
             // A plain Column, not a LazyColumn: the home page is itself a
             // vertical scroller, and nesting a lazy list inside it would hand
             // it an infinite height constraint.
@@ -678,7 +706,27 @@ private fun HomeScreen(
                                     )
                                 }
                             }
-                            IconButton(onClick = { onForget(host) }) {
+                            // A pinned host sorts above the rest, so the star is
+                            // both the control and the reason the row moved.
+                            IconButton(
+                                onClick = { onToggleFavorite(host) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    if (host.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                    contentDescription = if (host.favorite) "取消收藏" else "收藏",
+                                    tint = if (host.favorite) {
+                                        Color(0xFF5EEAD4)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onForget(host) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "移除",

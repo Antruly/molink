@@ -115,8 +115,14 @@
 > 两路）：`10.0.2.2:40701` 改名 `Desk-A` 后卡片从第 1 位落到第 2 位、工具条显示 `Desk-A`；
 > force-stop 重启后最近连接仍为 `Desk-A`；全部断开后首页卡片归零、40731 宿主连接 2→0、
 > 宿主 viewer 统计停止；`logcat -b crash` 0 行。
-> 下一步：会话「收藏」与启动时自动重连上次的会话；主机侧在 `video-push on` 时清掉隐藏期间的
-> 补帧历史；真机 arm64 走查。
+> 最近连接收藏（0.12.59 / 12059）：每行星标一键收藏，收藏项置顶（其余按上次连接倒序，
+> 末位按地址稳定），标题右侧「N 个收藏置顶」；收藏写进 SharedPreferences，重启保留，
+> 再次连接只刷新时间不掉星。实测（molink2）：40701 收藏后由第 2 位升到第 1 位、星标变实心，
+> force-stop 重启后顺序仍在；取消收藏回到时间序；收藏 40731 后再连 40701（最新时间），
+> 40731 仍在其上。`RecentHostsOrderTest` 4 例通过，`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.59-favorite-pinned-list.png`。
+> 下一步：启动时自动重连上次的会话（需先定清楚：只连收藏项还是全部、失败几次后停）；
+> 主机侧在 `video-push on` 时清掉隐藏期间的补帧历史；真机 arm64 走查。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

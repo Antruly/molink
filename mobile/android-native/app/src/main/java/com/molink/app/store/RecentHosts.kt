@@ -5,7 +5,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /// A host the user connected to before, as the home screen remembers it.
-data class RecentHost(val address: String, val label: String, val lastUsed: Long)
+/// `favorite` pins it above the rest of the list: the few machines someone
+/// actually works on should not slide down every time another one is opened.
+data class RecentHost(
+    val address: String,
+    val label: String,
+    val lastUsed: Long,
+    val favorite: Boolean = false,
+)
+
+/// The order the home page shows: pinned hosts on top, then the normal recent
+/// block. Ties keep the newest first and the address last so the list never
+/// wobbles between reads. Pure, so the ordering is unit-tested without the
+/// preferences (and without `org.json`, which the JVM stub cannot run).
+internal fun orderRecentHosts(hosts: List<RecentHost>): List<RecentHost> =
+    hosts
+        .distinctBy { it.address }
+        .sortedWith(
+            compareByDescending<RecentHost> { it.favorite }
+                .thenByDescending { it.lastUsed }
+                .thenBy { it.address },
+        )
 
 /// The home screen's recent hosts, kept in the app's own preferences so the
 /// list survives a restart or an update. Only the address, a display label and
@@ -15,8 +35,9 @@ data class RecentHost(val address: String, val label: String, val lastUsed: Long
 class RecentHostStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /// Most recent first. Malformed entries are skipped instead of failing the
-    /// whole list: one bad write must not hide every other host.
+    /// Favourites first, then most recent. Malformed entries are skipped
+    /// instead of failing the whole list: one bad write must not hide every
+    /// other host.
     fun list(): List<RecentHost> {
         val raw = prefs.getString(KEY_HOSTS, null) ?: return emptyList()
         val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
@@ -30,25 +51,40 @@ class RecentHostStore(context: Context) {
                     address = address,
                     label = item.optString("label").ifBlank { address },
                     lastUsed = item.optLong("last_used"),
+                    favorite = item.optBoolean("favorite", false),
                 ),
             )
         }
-        return hosts.sortedByDescending { it.lastUsed }
+        return ordered(hosts)
     }
 
-    /// Moves `address` to the front (or adds it) and returns the new list, so
-    /// the caller can update its state without re-reading the preferences.
+    /// Moves `address` to the front of the recent block (or adds it) and
+    /// returns the new list, so the caller can update its state without
+    /// re-reading the preferences. A pinned host stays pinned: connecting to
+    /// it again is not a reason to lose the star.
     fun remember(address: String, label: String): List<RecentHost> {
+        val previous = list().firstOrNull { it.address == address }
         val next = ArrayList<RecentHost>()
         next.add(
             RecentHost(
                 address = address,
                 label = label.ifBlank { address },
                 lastUsed = System.currentTimeMillis(),
+                favorite = previous?.favorite == true,
             ),
         )
         for (host in list()) if (host.address != address) next.add(host)
-        return save(next.take(MAX_ENTRIES))
+        return save(next)
+    }
+
+    /// Pins or unpins a host. Written immediately, so the choice survives a
+    /// restart even if the app is killed while the session is still open.
+    fun setFavorite(address: String, favorite: Boolean): List<RecentHost> {
+        val wanted = address.trim()
+        if (wanted.isEmpty()) return list()
+        return save(
+            list().map { if (it.address == wanted) it.copy(favorite = favorite) else it },
+        )
     }
 
     fun forget(address: String): List<RecentHost> =
@@ -67,18 +103,24 @@ class RecentHostStore(context: Context) {
         )
     }
 
+    private fun ordered(hosts: List<RecentHost>): List<RecentHost> = orderRecentHosts(hosts)
+
     private fun save(hosts: List<RecentHost>): List<RecentHost> {
+        // Trim on the ordered list so a pin is never the entry that falls off
+        // the end when the list is full.
+        val kept = ordered(hosts).take(MAX_ENTRIES)
         val array = JSONArray()
-        for (host in hosts) {
+        for (host in kept) {
             array.put(
                 JSONObject()
                     .put("address", host.address)
                     .put("label", host.label)
-                    .put("last_used", host.lastUsed),
+                    .put("last_used", host.lastUsed)
+                    .put("favorite", host.favorite),
             )
         }
         prefs.edit().putString(KEY_HOSTS, array.toString()).apply()
-        return hosts
+        return kept
     }
 
     private companion object {
