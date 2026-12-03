@@ -1375,6 +1375,35 @@ void send_capture_frame(session_transport* transport,
     return;
   }
 
+  if (session->rebase_pending) {
+    // The viewer came back from `video-push off`. Nothing captured while it
+    // was away is sent: a tile viewer's gap is repaired by the tile clock, and
+    // a stream viewer cannot decode a delta that follows frames it never got.
+    // Wait for the keyframe the viewer asked for; if the capture never answers
+    // (a frozen screen), give up after a couple of seconds and let the normal
+    // path decide, so the viewer is never stuck waiting.
+    const uint64_t rebase_now = now_ms();
+    constexpr uint64_t kRebaseWaitMs = 2000;
+    const bool rebase_expired =
+        rebase_now >= session->rebase_started_ms &&
+        rebase_now - session->rebase_started_ms > kRebaseWaitMs;
+    if (!latest->keyframe && !rebase_expired) {
+      ask_keyframe();
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
+      return;
+    }
+    session->rebase_pending = false;
+    // Send the keyframe itself as the first frame of the new chain; a delta
+    // that is all the capture has is still better than an empty answer when
+    // the keyframe never came.
+    session->last_capture_seq =
+        latest->keyframe ? static_cast<int64_t>(latest->seq) - 1
+                         : static_cast<int64_t>(latest->seq);
+  }
+
   int64_t start_seq = -1;
   if (!session->has_image) {
     // The newest frame is usually a delta. Look back through the short
@@ -4416,7 +4445,9 @@ void session_controller::on_text(const std::string& text) {
     if (!require_video_intent()) return;
     // Frames the viewer skipped while it was pulling are repaired by the
     // sequence map and tile clock like any other gap, so turning the clock
-    // back on does not need a keyframe.
+    // back on does not need a keyframe. A viewer returning from an explicit
+    // `off` is different: it is about to ask for a keyframe anyway, and the
+    // frames captured in the meantime are not worth a replay (see below).
     const bool foreground = bool_field(j, "on", false);
     const uint64_t now = now_ms();
     // The lease is the only foreground signal. `on` also turns the clock on
@@ -4425,6 +4456,10 @@ void session_controller::on_text(const std::string& text) {
     // lease, so an old client cannot name itself visible without saying so.
     const bool was_foreground =
         clipboard_foreground_active(session->foreground_hint_ms, now);
+    // Only an explicit off -> on is a resume; a lease renewal while the viewer
+    // never left must not drop anything, or a slow renewal would cost a
+    // keyframe.
+    const bool resumed = foreground && !session->push_enabled;
     session->push_enabled = foreground;
     session->foreground_hint_ms = foreground ? now : 0;
     if (foreground) {
@@ -4434,6 +4469,20 @@ void session_controller::on_text(const std::string& text) {
       // active is available immediately instead of after the next copy. A
       // renewal (already fresh) must not re-send it.
       if (!was_foreground) announce_current_clipboard("switch");
+    }
+    if (resumed && session->has_image && options_.capture) {
+      // Drop the frames captured while hidden instead of replaying them to a
+      // viewer that will throw them away: the client keeps its last picture,
+      // asks for a keyframe on resume, and every skipped delta would be an
+      // encode and a packet for nothing. A tile gap is repaired by the tile
+      // clock; a stream viewer waits for the keyframe (rebase_pending).
+      const std::shared_ptr<const captured_frame> latest =
+          options_.capture->latest();
+      if (latest) {
+        session->last_capture_seq = static_cast<int64_t>(latest->seq);
+        session->rebase_pending = options_.capture->stream_on();
+        session->rebase_started_ms = now;
+      }
     }
     return;
   }

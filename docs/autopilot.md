@@ -135,7 +135,13 @@
 > 实测（molink2）：开 → 连接 40701 → force-stop → 冷启动卡片 `已连接 · 1920×1080`；
 > 关 → `auto_restore=false`，force-stop 再启动无会话卡片；再开 → 冷启动恢复。`logcat -b crash`
 > 0 行。截图 `docs/screenshots/android-0.12.61-restore-off.png`、`android-0.12.61-restore-switch.png`。
-> 下一步：主机侧在 `video-push on` 时清掉隐藏期间的补帧历史；真机 arm64 走查。
+> 主机侧隐藏会话补帧（内核）：`video-push` 由 `off` 回 `on` 时把该会话游标推到最新
+> 采集序号，流模式下等客户端已请求的关键帧（`rebase_pending`，2 s 超时退回正常路径），
+> 隐藏期间采集的帧不再补发、也不再记为 `dropped`；续约（未离开）不触发。新增
+> `tools/check_video_resume.py`：合成 24 fps 宿主、推流会话隐藏 8 s 再开，旧内核
+> `queue_depth=214 dropped=213` FAIL，新内核 `queue_depth=2 dropped=0` PASS，恢复后
+> 2 s 内 48–49 帧；`smoke_video_push.py` 仍 PASS，`molink-core-video-push-test` 32 检查 0 失败。
+> 下一步：真机 arm64 走查（需实体手机）；桌面端拖动断线与多编码器收尾。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

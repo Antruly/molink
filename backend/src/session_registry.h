@@ -155,6 +155,16 @@ struct session_info {
   /// usable base image yet.
   int64_t last_capture_seq = -1;
   bool has_image = false;
+  /// The viewer came back from an explicit `video-push off` and is waiting for
+  /// a keyframe before it takes a stream delta again. The frames captured while
+  /// it was hidden are dropped instead of replayed: the viewer kept its last
+  /// picture, it asks for a keyframe on resume, and a delta that follows a gap
+  /// could not decode. Set by the video-push handler, cleared by
+  /// send_capture_frame().
+  bool rebase_pending = false;
+  /// When the rebase wait started (monotonic ms); a capture that never answers
+  /// the keyframe request must not leave the viewer waiting forever.
+  uint64_t rebase_started_ms = 0;
   /// stream_epoch_id of the last mode the viewer was told about (0xffffffff
   /// forces the first frame to carry it). The client drops the previous
   /// mode's references when this changes.
