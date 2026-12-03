@@ -560,6 +560,12 @@ int main(int argc, char** argv) {
   // this also covers the C runtime's narrow functions where the OS honours it.
   // Failure is harmless (older Windows keeps its code page).
   std::setlocale(LC_ALL, ".UTF-8");
+  // The console itself stays on the OEM code page (936 on a Chinese Windows),
+  // which turns every UTF-8 line into mojibake -- including the verification
+  // code in the startup summary, the one line needed to connect. Switch both
+  // directions to UTF-8; a failure only leaves the previous code page.
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
 #endif
   molink::init_frame_surface_from_env();
   using namespace molink;
