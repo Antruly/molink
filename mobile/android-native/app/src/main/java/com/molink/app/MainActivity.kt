@@ -10,6 +10,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -145,6 +147,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -180,7 +185,13 @@ class MainActivity : ComponentActivity() {
         // Edge-to-edge: the picture is centred on the display (symmetric bars
         // on any notch/gesture-bar layout) and a touch maps 1:1 to the screen.
         // The toolbar and the handle pad themselves into the insets.
-        enableEdgeToEdge()
+        // The app is always dark, so the system bars need light icons even when
+        // the phone is in light mode (otherwise the clock and battery icons are
+        // near-black on the dark canvas and effectively invisible).
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         // The session page owns the whole screen; the keyboard must resize it
         // rather than cover it (the toolbar stays reachable).
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -194,7 +205,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Host(val address: String, val label: String, val code: String = "")
+private data class Host(
+    val address: String,
+    val label: String,
+    val code: String = "",
+    val lastUsed: Long = 0L,
+)
 
 /// The open session survives the activity being recreated (a low-memory kill
 /// while the app is in the background): the task's saved state carries the
@@ -222,7 +238,7 @@ private fun MoLinkApp() {
     // kept; a verification code is never written to disk.
     val recents = remember {
         mutableStateListOf<Host>().apply {
-            store.list().forEach { add(Host(it.address, it.label)) }
+            store.list().forEach { add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
         }
     }
 
@@ -233,18 +249,35 @@ private fun MoLinkApp() {
             onConnect = { host ->
                 val saved = store.remember(host.address, host.label)
                 recents.clear()
-                saved.forEach { recents.add(Host(it.address, it.label)) }
+                saved.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
                 connecting = host
             },
             onForget = { host ->
                 val left = store.forget(host.address)
                 recents.clear()
-                left.forEach { recents.add(Host(it.address, it.label)) }
+                left.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
             },
         )
     } else {
         SessionScreen(host = session, onDisconnect = { connecting = null })
     }
+}
+
+/// A short "when" for a recent host: the clock time for today, "昨天" for
+/// yesterday, the date for anything older. Null when the stored entry came
+/// from a build that did not keep a timestamp.
+private fun recencyLabel(lastUsed: Long): String? {
+    if (lastUsed <= 0L) return null
+    val zone = ZoneId.systemDefault()
+    val at = Instant.ofEpochMilli(lastUsed).atZone(zone)
+    val today = LocalDate.now(zone)
+    val day = when (at.toLocalDate()) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        else -> "${at.monthValue}月${at.dayOfMonth}日"
+    }
+    val clock = "%02d:%02d".format(at.hour, at.minute)
+    return "上次连接 · $day $clock"
 }
 
 @Composable
@@ -262,6 +295,7 @@ private fun HomeScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -332,11 +366,22 @@ private fun HomeScreen(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(host.label, color = MaterialTheme.colorScheme.onSurface)
-                                Text(
-                                    host.address,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                )
+                                // A host remembered by its address already shows
+                                // it on the first line; repeating the same string
+                                // under it just wastes the card, so the second
+                                // line carries when it was last used instead.
+                                val subtitle = if (host.label != host.address) {
+                                    host.address
+                                } else {
+                                    recencyLabel(host.lastUsed)
+                                }
+                                if (subtitle != null) {
+                                    Text(
+                                        subtitle,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                    )
+                                }
                             }
                             IconButton(onClick = { onForget(host) }) {
                                 Icon(
@@ -1118,6 +1163,10 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                     .fillMaxWidth()
                     .background(Color(0xF21E2938))
                     .statusBarsPadding()
+                    // In landscape the notch sits on a side edge, which the
+                    // status-bar inset does not cover; without this the host
+                    // name and status text slide under the cutout.
+                    .displayCutoutPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1482,6 +1531,7 @@ private fun QualityPanel(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Row(
@@ -1646,6 +1696,7 @@ private fun ClipboardPanel(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1857,6 +1908,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
                 Row(
