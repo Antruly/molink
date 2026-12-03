@@ -33,6 +33,7 @@ constexpr const char* kSessionIface = "org.freedesktop.portal.Session";
 constexpr uint32_t kDeviceKeyboard = 1u << 0;
 constexpr uint32_t kDevicePointer = 1u << 1;
 constexpr uint32_t kSourceMonitor = 1u << 0;
+constexpr uint32_t kCursorHidden = 1u << 0;
 constexpr uint32_t kCursorEmbedded = 1u << 1;
 constexpr uint32_t kPersistPersistent = 2u;
 
@@ -659,7 +660,8 @@ bool portal::select_sources(std::string& err) {
   std::vector<call_option> options;
   options.push_back(call_option::number_option("types", kSourceMonitor));
   options.push_back(call_option::bool_option("multiple", false));
-  options.push_back(call_option::number_option("cursor_mode", kCursorEmbedded));
+  options.push_back(call_option::number_option(
+      "cursor_mode", embed_cursor_ ? kCursorEmbedded : kCursorHidden));
   response result;
   if (!invoke_request(kScreenCastIface, "SelectSources", options, result, err)) {
     return false;

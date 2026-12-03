@@ -846,6 +846,24 @@ export function SessionView({
       window.clearInterval(timer)
     }
   }, [tab.notice])
+  // A connection that has not come up after three seconds offers a cancel:
+  // the user is otherwise stuck on a tab that may never connect.
+  // A connection that has not come up after three seconds offers a cancel.
+  // The clock only ticks while connecting, so nothing re-renders otherwise.
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    if (tab.phase !== 'connecting') return
+    const timer = window.setInterval(() => setClock(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [tab.phase])
+  const showCancel =
+    tab.phase === 'connecting' &&
+    tab.connectStartedAt !== undefined &&
+    clock - tab.connectStartedAt >= 3000
+  const abandonConnect = useCallback(() => {
+    closeTab(tab.id)
+  }, [closeTab, tab.id])
+
   const cancelApproval = useCallback(() => {
     connection()?.disconnect()
     closeTab(tab.id)
@@ -2947,12 +2965,18 @@ export function SessionView({
                       height: tab.frame.screenH,
                     }
                   : {}),
-                ...(tab.phase === 'live' && !virtualMouse &&
-                welcome?.tiles.embedded_cursor
-                  ? { cursor: 'none' }
-                  : tab.phase === 'live' && tab.controlEnabled && !virtualMouse
-                    ? { cursor: remoteCursorCss ?? 'default' }
-                    : {}),
+                ...(tab.phase === 'live' && !virtualMouse
+                  ? // Only an explicit `false` means "the host sends no
+                    // cursor": older cores omit the field and keep the
+                    // previous behaviour.
+                    welcome?.tiles.remote_cursor === false
+                    ? {}
+                    : welcome?.tiles.embedded_cursor
+                      ? { cursor: 'none' }
+                      : tab.controlEnabled
+                        ? { cursor: remoteCursorCss ?? 'default' }
+                        : {}
+                  : {}),
               }}
             >
               <TileCanvas
@@ -3081,7 +3105,23 @@ export function SessionView({
                         </button>
                       </span>
                     )
-                    : t('session.connecting')
+                    : (
+                      <span className="flex flex-col items-center gap-2">
+                        <span className="flex items-center gap-2">
+                          {t('session.connecting')}
+                        </span>
+                        {showCancel ? (
+                          <button
+                            type="button"
+                            onClick={abandonConnect}
+                            className="pointer-events-auto btn h-7 px-2 text-[11px]"
+                          >
+                            <X size={12} />
+                            {t('home.cancelConnect')}
+                          </button>
+                        ) : null}
+                      </span>
+                    )
                   : t('session.waiting')}
               </div>
             </div>

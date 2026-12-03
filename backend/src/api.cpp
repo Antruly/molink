@@ -3329,6 +3329,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["download_root"] = effective_download_root(settings);
             j["download_root_default"] = default_download_root();
             j["terminal_enabled"] = settings.terminal_enabled;
+            j["show_remote_cursor"] = settings.show_remote_cursor;
             j["port_forward_enabled"] = settings.port_forward_enabled;
             j["ip_allowlist"] = settings.ip_allowlist;
             j["device_name"] = settings.device_name;
@@ -3381,6 +3382,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                  flag("terminal_enabled", before.terminal_enabled);
              const bool server_insecure_tls =
                  flag("server_insecure_tls", before.server_insecure_tls);
+             const bool show_remote_cursor =
+                 flag("show_remote_cursor", before.show_remote_cursor);
              const bool port_forward_enabled = flag(
                  "port_forward_enabled", before.port_forward_enabled);
              const std::string* sandbox_roots =
@@ -3474,6 +3477,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              // The next directory request rebuilds its TLS context, so the
              // switch applies immediately without a restart.
              deps.auth->set_server_insecure_tls(server_insecure_tls);
+             deps.auth->set_show_remote_cursor(show_remote_cursor);
              // The session controller reads this through a live callback, so
              // the next forward-open is refused or allowed without a restart.
              deps.auth->set_port_forward_enabled(port_forward_enabled);
@@ -3533,6 +3537,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              j["download_root_default"] = default_download_root();
              j["terminal_enabled"] = after.terminal_enabled;
              j["server_insecure_tls"] = after.server_insecure_tls;
+             j["show_remote_cursor"] = after.show_remote_cursor;
              j["port_forward_enabled"] = after.port_forward_enabled;
              j["ip_allowlist"] = after.ip_allowlist;
              j["stun_server"] = after.stun_server;
