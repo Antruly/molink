@@ -115,6 +115,7 @@ import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
 import com.molink.app.net.planFor
+import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.RemoteEntry
@@ -160,6 +161,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.min
@@ -312,12 +314,36 @@ private fun sessionStateOf(runtime: SessionRuntime): ConnectionState {
 private fun MoLinkApp() {
     val context = LocalContext.current
     val store = remember { RecentHostStore(context) }
+    val lastStore = remember { LastSessionStore(context) }
     // Every live session (socket + snapshot) is kept at the app level, so the
     // home page can list several of them and switch between them without a
     // reconnect. The saved state carries the hosts across a process kill; the
     // registry then reconnects what the user had open.
+    //
+    // A cold start (nothing to restore from the task) brings back the one
+    // session that was connected last time. The rule is deliberately narrow:
+    // one host, never a host that needed a verification code (the code is not
+    // on disk, so it could not be reconnected anyway), and only one that
+    // actually reached the host -- an address that never answered stays in the
+    // recent list instead of being dialled on every launch. A host that does
+    // not answer is probed three times at launch, then the card stops with a
+    // 重试 button; a session dropped later keeps its own 15-step backoff.
     var sessionHosts by rememberSaveable(stateSaver = SessionListSaver) {
-        mutableStateOf<List<Host>>(emptyList())
+        mutableStateOf(
+            lastStore.load()?.let { saved -> listOf(Host(saved.address, saved.label)) }
+                ?: emptyList(),
+        )
+    }
+    // The address the cold start filled in, so the home page can say that it is
+    // restoring a session instead of showing an unexplained card. Only a single
+    // restored host gets the hint; a task restore with several sessions does
+    // not.
+    var autoRestoredAddress by rememberSaveable {
+        mutableStateOf(
+            sessionHosts.singleOrNull()
+                ?.takeIf { it.address == lastStore.load()?.address }
+                ?.address,
+        )
     }
     // Which session the session page is showing. Null means the home page.
     var activeAddress by rememberSaveable { mutableStateOf<String?>(null) }
@@ -350,6 +376,33 @@ private fun MoLinkApp() {
     }
     remember { refreshRecents() }
 
+    // An explicitly ended session leaves the launch record: what the user
+    // disconnected stays closed. If another host is still open, it becomes the
+    // one to bring back next time.
+    fun rememberLast(hosts: List<Host>) {
+        val candidate = hosts.lastOrNull { it.code.isBlank() }
+        if (candidate == null) lastStore.clear()
+        else lastStore.save(candidate.address, candidate.label)
+    }
+
+    // The launch record follows a real connection, not a tap on 连接: a host
+    // that answered is what a cold start brings back. A code-protected host is
+    // skipped because the code is never stored. Reconnecting also refreshes the
+    // recent list, since the card here is a connection like any other.
+    val sessionKey = sessions.map { it.host.address }
+    LaunchedEffect(sessionKey) {
+        sessions.forEach { runtime ->
+            launch {
+                runtime.connection.state.collect { state ->
+                    if (state is ConnectionState.Connected && runtime.host.code.isBlank()) {
+                        lastStore.save(runtime.host.address, runtime.label)
+                        refreshRecents(store.remember(runtime.host.address, runtime.label))
+                    }
+                }
+            }
+        }
+    }
+
     if (sessionOpen && active != null) {
         SessionScreen(
             // The session page shows the name the user gave the card; the
@@ -360,7 +413,9 @@ private fun MoLinkApp() {
             onHide = { sessionOpen = false },
             onDisconnect = {
                 sessionOpen = false
-                sessionHosts = sessionHosts.filterNot { it.address == active.host.address }
+                val left = sessionHosts.filterNot { it.address == active.host.address }
+                sessionHosts = left
+                rememberLast(left)
                 if (activeAddress == active.host.address) activeAddress = null
             },
         )
@@ -368,6 +423,7 @@ private fun MoLinkApp() {
         HomeScreen(
             recents = recents,
             sessions = sessions,
+            restoredAddress = autoRestoredAddress,
             onOpenSession = { runtime ->
                 activeAddress = runtime.host.address
                 sessionOpen = true
@@ -384,16 +440,24 @@ private fun MoLinkApp() {
                     if (it.address == runtime.host.address) it.copy(label = label) else it
                 }
                 store.rename(runtime.host.address, label)
+                // The launch record stores the name too, so a renamed host
+                // comes back with the name the user gave it.
+                if (lastStore.load()?.address == runtime.host.address) {
+                    lastStore.save(runtime.host.address, label)
+                }
                 refreshRecents()
             },
             onStopSession = { runtime ->
-                sessionHosts = sessionHosts.filterNot { it.address == runtime.host.address }
+                val left = sessionHosts.filterNot { it.address == runtime.host.address }
+                sessionHosts = left
+                rememberLast(left)
                 if (activeAddress == runtime.host.address) activeAddress = null
             },
             // Closing the list drops every saved host at once; the registry's
             // reconciler then closes each socket, so no card is left behind.
             onStopAllSessions = {
                 sessionHosts = emptyList()
+                rememberLast(emptyList())
                 activeAddress = null
             },
             onConnect = { host ->
@@ -522,6 +586,9 @@ private fun LiveSessionCard(
 private fun HomeScreen(
     recents: List<Host>,
     sessions: List<SessionRuntime>,
+    // Address the cold start brought back, while it is still connecting; the
+    // card gets a line explaining where it came from.
+    restoredAddress: String?,
     onOpenSession: (SessionRuntime) -> Unit,
     onRetrySession: (SessionRuntime) -> Unit,
     onRenameSession: (SessionRuntime, String) -> Unit,
@@ -599,6 +666,17 @@ private fun HomeScreen(
                     },
                     onStop = { onStopSession(runtime) },
                 )
+                // The app dialled this host on its own at launch; say so until
+                // the picture is back, so the card does not look accidental.
+                if (runtime.host.address == restoredAddress &&
+                    (state is ConnectionState.Connecting || state is ConnectionState.Reconnecting)
+                ) {
+                    Text(
+                        "正在恢复上次的会话，连上后点「返回会话」继续。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+                    )
+                }
             }
         }
         OutlinedTextField(

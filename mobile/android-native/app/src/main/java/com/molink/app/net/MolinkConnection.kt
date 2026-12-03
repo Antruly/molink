@@ -192,6 +192,10 @@ class MolinkConnection(
     private var fatal = false
     /// Consecutive failed attempts; reset by every welcome.
     private var attempt = 0
+    /// Quick retries of the very first `/api/device` probe when the host did
+    /// not answer at all. Separate from `attempt`, which counts reconnects of
+    /// a socket that was already up.
+    private var probeAttempts = 0
     /// Bumped for every socket. Callbacks from a cancelled socket carry an old
     /// generation and are ignored, so a late `onFailure` cannot schedule a
     /// reconnect for a session that is already being replaced.
@@ -423,6 +427,7 @@ class MolinkConnection(
         closed = false
         fatal = false
         attempt = 0
+        probeAttempts = 0
         cleanupSocket()
         _state.value = ConnectionState.Connecting("正在获取连接凭据…")
         attemptConnect()
@@ -592,18 +597,41 @@ class MolinkConnection(
             return
         }
         val (host, port) = endpoint
-        val device = runCatching { fetchDevice(host, port) }.getOrNull()
+        val probe = runCatching { fetchDevice(host, port) }
+        val device = probe.getOrNull()
         val sessionToken = device?.token.orEmpty()
         if (sessionToken.isEmpty() && code.isBlank()) {
+            // A refused HTTP answer (403/423) means the host is up but will not
+            // hand out a token to this client; asking again cannot help. A
+            // transport failure means it did not answer at all, which is worth
+            // two quick retries on a first connect (a host that is still
+            // booting, a Wi-Fi link that just came up) before saying so.
+            val refused = probe.exceptionOrNull()?.message?.startsWith("device http") == true
+            if (!refused && attempt == 0 && probeAttempts < MAX_PROBE_ATTEMPTS) {
+                probeAttempts += 1
+                val waitMs = 500L * probeAttempts
+                _state.value = ConnectionState.Connecting("正在连接 $host:$port…")
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    delay(waitMs)
+                    if (!closed) attemptConnect()
+                }
+                return
+            }
             if (attempt > 0) {
-                scheduleReconnect("仍无法获取连接凭据")
+                scheduleReconnect(if (refused) "仍无法获取连接凭据" else "仍连不上主机")
             } else {
                 _state.value = ConnectionState.Failed(
-                    "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。",
+                    if (refused) {
+                        "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。"
+                    } else {
+                        "连接不上该主机，请确认主机在线、地址填写正确后重试。"
+                    },
                 )
             }
             return
         }
+        probeAttempts = 0
         if (attempt > 0) {
             _state.value = ConnectionState.Connecting("正在重新连接 ${host}:${port}（第 ${attempt} 次）…")
         } else {
@@ -688,6 +716,7 @@ class MolinkConnection(
                         // The host is back. The next drop starts its backoff
                         // from the beginning again.
                         attempt = 0
+                        probeAttempts = 0
                         _state.value = ConnectionState.Connected(session)
                         // A fresh socket starts with a clean clipboard notice;
                         // the host re-announces its clipboard on connect.
@@ -1058,6 +1087,9 @@ class MolinkConnection(
         /// Roughly two minutes of retries: long enough for a host restart or a
         /// brief network gap, short enough to stop draining the battery.
         const val MAX_RECONNECT_ATTEMPTS = 15
+        /// Two extra probes on a first connect when the host did not answer at
+        /// all, before the card reports it as unreachable.
+        const val MAX_PROBE_ATTEMPTS = 2
         /// Longest wait for the host to answer one frame pull. On timeout the
         /// loop asks again instead of stalling the picture.
         const val PULL_TIMEOUT_MS = 900L

@@ -121,8 +121,17 @@
 > force-stop 重启后顺序仍在；取消收藏回到时间序；收藏 40731 后再连 40701（最新时间），
 > 40731 仍在其上。`RecentHostsOrderTest` 4 例通过，`logcat -b crash` 0 行。
 > 截图 `docs/screenshots/android-0.12.59-favorite-pinned-list.png`。
-> 下一步：启动时自动重连上次的会话（需先定清楚：只连收藏项还是全部、失败几次后停）；
-> 主机侧在 `video-push on` 时清掉隐藏期间的补帧历史；真机 arm64 走查。
+> 冷启动恢复上次会话（0.12.60 / 12060）：规则定为「只恢复一路、只恢复无需验证码的主机、
+> 只在收到 welcome 后记录、手动断开即清记录」。上次连上的地址写进 SharedPreferences
+> `last_session`（地址+显示名），冷启动时自动拨号并在首页卡片下提示「正在恢复上次的
+> 会话」；主机完全不应答时首次连接只快速探三次后报「连接不上该主机」，不再误报凭据问题。
+> 实测（molink2 + 本机 core 40701）：连接→force-stop→冷启动，卡片约 1 秒内「已连接 ·
+> 1920×1080」，宿主 viewer 统计继续；改成未监听端口后冷启动显示恢复提示、约 20 秒停在
+> 「连接不上该主机」（对端收到 3 次 `/api/device`）；改名 Desk-A 后记录同步；「断开」后
+> 记录清空、再冷启动无会话卡片。`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.60-restore-hint.png`、`android-0.12.60-restored-connected.png`。
+> 下一步：主机侧在 `video-push on` 时清掉隐藏期间的补帧历史；真机 arm64 走查；
+> 恢复提示再加一个「不再自动恢复」开关（本机偏好，默认开）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
