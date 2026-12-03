@@ -3906,6 +3906,12 @@ export function FileTransferPanel({
 
   const onRemoteDragStart = useCallback(
     (event: DragEvent, entry: FileEntry, entryPath: string) => {
+      // Controls inside the row (download, refresh, ...) own their presses;
+      // starting a drag from them would stage the same file a second time.
+      if ((event.target as HTMLElement).closest('[data-no-drag]')) {
+        event.preventDefault()
+        return
+      }
       const items = dragItemsAt(entry, entryPath)
       // The requirement is that the page never starts a local file drag: it
       // has no bytes yet and the shell owns the real drag. Pointer events keep
