@@ -179,6 +179,19 @@
   存成 `cacheDir/last-frame` 的 JPEG（离开前台/离开会话时由 `TextureView.getBitmap()`
   抓取），重连期间先画这张快照，收到 keyframe 后由实时画面覆盖，不再回到黑屏或首页。
   注意：验证码只随系统保存的实例状态走（不落盘），从桌面重新冷启动时仍需输入。
+- 已完成（打包与回归，阶段 5）：release 与 debug 用同一把 `keystore/molink-release.jks`
+  签名（证书 SHA-256 `c73b2252…`），所以 `adb install -r` 能直接覆盖升级：实测
+  debug 1.0.21 → release 1.0.22 覆盖成功，`firstInstallTime` 未变、签名 ID 一致、
+  最近主机列表保留。release 打开 `lintVital` 作为发布门禁。`splits.abi` 只给
+  `arm64-v8a` 出包并保留 universal APK；当前 APK 里没有 `.so`，两者尺寸相同
+  （10 612 568 字节），拆分要等原生库落地才有收益——现在配置是为了先定好产物结构，
+  模拟器装 universal。`versionCode` 每次发布递增（现为 22）。
+  回归（模拟器、release 包、假主机 VP9 1280×720）：旋转横竖屏与 Home 返回都不重建
+  解码器（`decoder started` 全程 1 次、`decoded` 持续累加），杀掉假主机后按 8 秒
+  退避重连、恢复后沿用同一解码器继续出帧；画质/文件/剪贴板/组合键/键盘面板逐个打开
+  无崩溃，logcat `FATAL EXCEPTION`/`ANR` 为 0。模拟器没有电池统计
+  （`Time on battery: 0ms`），**耗电回归只能在真机上做**；当前只测到解码时整机
+  CPU 约 27%（软件解码，含模拟器开销）。
 - 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
   视频流，只支持 tile 的客户端会收到空帧；本版本已解视频流，这条限制只剩
   给「只声明 tile」的旧客户端。
@@ -195,3 +208,5 @@
 - MediaCodec 对 VP9/H.264 的低延迟配置因厂商而异，需要真机矩阵验证；
 - 原生解码与 Web 端的 tile/stream 切换语义要一致，否则会出现黑屏或花屏；
 - 现有 Android 壳的下载/剪贴板逻辑可以复用，但不能继续加在 WebView 上。
+- 签名密钥不入库（根 `.gitignore` 排除了 `*.jks`）：换一台机器发布必须把同一个
+  `molink-release.jks` 带过去，否则新包与旧包的签名不同，只能卸载重装，升级链断掉。

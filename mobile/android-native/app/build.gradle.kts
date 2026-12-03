@@ -51,6 +51,19 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+
+    // Phones are overwhelmingly arm64-v8a; a per-ABI APK keeps each download
+    // small once native code (a decoder or codec helper) lands. The universal
+    // APK is still built so the x86_64 emulator and older devices can install
+    // the same artifact.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
+        }
+    }
 }
 
 tasks.register("bumpVersionCode") {
