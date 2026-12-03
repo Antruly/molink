@@ -19,7 +19,7 @@ android {
         // Every build gets a larger versionCode so an install-over succeeds
         // without uninstalling first (see versionCodeFile below).
         versionCode = file("version-code.txt").readText().trim().toInt()
-        versionName = "1.0." + versionCode
+        versionName = "0.1.0"
     }
 
     signingConfigs {

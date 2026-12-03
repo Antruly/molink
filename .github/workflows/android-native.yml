@@ -1,0 +1,60 @@
+name: android-native
+
+# The native Compose client under mobile/android-native. It has nothing to do
+# with the CMake build or the old WebView shell, so it gets its own workflow.
+# A tag v0.1.* builds the signed release APK and publishes it as a GitHub
+# release with the same name.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v0.1.*'
+
+concurrency:
+  group: android-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: android-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: mobile/android-native
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build signed release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Name the APK after the release
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/moLink-${GITHUB_REF_NAME}-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moLink-android-${{ github.ref_name }}
+          path: mobile/android-native/out/*.apk
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: moLink ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: mobile/android-native/out/*.apk
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
