@@ -540,7 +540,7 @@ class MolinkConnection(
     /// minted per session) and open the socket. Retries land here too, so a
     /// host that restarted is reached with fresh credentials.
     private suspend fun attemptConnect() {
-        val endpoint = parseEndpoint(address)
+        val endpoint = MolinkAddress.parse(address)
         if (endpoint == null) {
             _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
             return
@@ -600,7 +600,14 @@ class MolinkConnection(
 
     private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
         val url = "ws://$host:$port/ws/session"
-        val request = Request.Builder().url(url).build()
+        // A host the parser let through can still be rejected by OkHttp (an
+        // illegal character in an ID-shaped address). Turning that into a
+        // Failed state keeps a typo from crashing the process inside the
+        // connect coroutine.
+        val request = runCatching { Request.Builder().url(url).build() }.getOrElse {
+            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
+            return
+        }
         // The socket being opened is the live one from this moment: every
         // callback below checks the generation so a cancelled socket's late
         // events are dropped instead of fighting the new session.
@@ -983,32 +990,6 @@ class MolinkConnection(
         else -> if (detail.isNotBlank()) "连接失败：$detail" else "连接失败，请稍后重试。"
     }
 
-    /// Accepts `host`, `host:port`, or a full URL; the default port is the
-    /// core's own 40701 so typing a bare address works.
-    private fun parseEndpoint(value: String): Pair<String, Int>? {
-        var text = value.trim()
-            .removePrefix("ws://").removePrefix("wss://")
-            .removePrefix("http://").removePrefix("https://")
-            .trimEnd('/')
-        if (text.isEmpty()) return null
-        // Drop any path the user pasted along with the address.
-        text = text.substringBefore('/')
-        var host = text
-        var port = DEFAULT_PORT
-        if (text.startsWith("[")) {
-            val end = text.indexOf(']')
-            if (end < 0) return null
-            host = text.substring(1, end)
-            val rest = text.substring(end + 1)
-            if (rest.startsWith(":")) port = rest.drop(1).toIntOrNull() ?: return null
-        } else if (text.count { it == ':' } == 1) {
-            host = text.substringBefore(':')
-            port = text.substringAfter(':').toIntOrNull() ?: return null
-        }
-        if (host.isBlank() || port !in 1..65535) return null
-        return host to port
-    }
-
     private companion object {
         const val TAG = "MolinkConnection"
         const val DEFAULT_PORT = 40701
@@ -1045,5 +1026,43 @@ class MolinkConnection(
         /// A `forbidden` error inside this window after a clipboard request is
         /// that request being refused, not a failure of some other feature.
         const val CLIPBOARD_REPLY_WINDOW_MS = 5_000L
+    }
+}
+
+/// Accepts `host`, `host:port`, or a full URL; the default port is the core's
+/// own 40701 so typing a bare address works. Shared with the home page: a typo
+/// must be refused before a session exists, not after OkHttp throws inside the
+/// connect coroutine.
+object MolinkAddress {
+    private const val DEFAULT_PORT = 40701
+
+    fun parse(value: String): Pair<String, Int>? {
+        var text = value.trim()
+            .removePrefix("ws://").removePrefix("wss://")
+            .removePrefix("http://").removePrefix("https://")
+            .trimEnd('/')
+        if (text.isEmpty()) return null
+        // Drop any path the user pasted along with the address.
+        text = text.substringBefore('/')
+        var host = text
+        var port = DEFAULT_PORT
+        val bracketed = text.startsWith("[")
+        if (bracketed) {
+            val end = text.indexOf(']')
+            if (end < 0) return null
+            host = text.substring(1, end)
+            val rest = text.substring(end + 1)
+            if (rest.startsWith(":")) port = rest.drop(1).toIntOrNull() ?: return null
+        } else if (text.count { it == ':' } == 1) {
+            host = text.substringBefore(':')
+            port = text.substringAfter(':').toIntOrNull() ?: return null
+        } else if (text.count { it == ':' } > 1) {
+            // More than one colon without brackets is a doubled address
+            // ("10.0.2.2:4070110.0.2.2:40701"), not a host.
+            return null
+        }
+        if (host.isBlank() || port !in 1..65535) return null
+        if (!bracketed && host.any { it.isWhitespace() || it == ':' || it == '/' }) return null
+        return host to port
     }
 }

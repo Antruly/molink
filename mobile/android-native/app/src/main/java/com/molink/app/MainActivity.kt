@@ -47,8 +47,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -87,6 +85,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,6 +104,7 @@ import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
+import com.molink.app.net.MolinkAddress
 import com.molink.app.net.MolinkConnection
 import com.molink.app.net.NetworkKind
 import com.molink.app.net.PresetPlan
@@ -216,28 +216,75 @@ private data class Host(
     val lastUsed: Long = 0L,
 )
 
-/// The open session survives the activity being recreated (a low-memory kill
-/// while the app is in the background): the task's saved state carries the
-/// host, so the phone returns to the same connection instead of the home
-/// screen. The verification code travels only in the saved state, never to
-/// disk -- a restart from scratch asks for it again.
-private val HostSaver = androidx.compose.runtime.saveable.listSaver<Host?, String>(
-    save = { host ->
-        if (host == null) emptyList() else listOf(host.address, host.label, host.code)
-    },
+/// The saved session list survives the activity being recreated (a low-memory
+/// kill while the app is in the background): the task's saved state carries
+/// every live host, so the phone reconnects to them instead of losing them.
+/// A verification code travels only in the saved state, never to disk -- a
+/// restart from scratch asks for it again.
+private val SessionListSaver = androidx.compose.runtime.saveable.listSaver<List<Host>, String>(
+    save = { hosts -> hosts.flatMap { listOf(it.address, it.label, it.code) } },
     restore = { fields ->
-        if (fields.isEmpty()) null else Host(fields[0], fields[1], fields.getOrElse(2) { "" })
+        fields.chunked(3).map { Host(it[0], it[1], it.getOrElse(2) { "" }) }
     },
 )
+
+/// Upper bound on parallel sessions: every live session owns a socket, a
+/// decoder and a full-frame snapshot, so an opened-ended list would let a
+/// user accidentally hold a dozen hosts (and a dozen encoders) open on a
+/// phone.
+private const val MAX_SESSIONS = 4
 
 /// A session that outlives the page that shows it. The socket, the decoder
 /// surface and the cached picture belong to the app, not to the session page,
 /// so going back to the home screen leaves the host connection running (the
-/// home page lists it as a live session) instead of hanging up. That is also
-/// the ground a session list stands on.
+/// home page lists it as a live session) instead of hanging up.
 private class SessionRuntime(context: Context, val host: Host) {
     val connection = MolinkConnection(context = context, address = host.address, code = host.code)
     val snapshot = SessionSnapshot(context, host.address)
+}
+
+/// Every live session, keyed by host address. The home page renders `sessions`
+/// as cards, so switching between two hosts is a page change, never a
+/// reconnect; only 断开/× closes a socket.
+private class SessionRegistry(private val context: Context) {
+    // Observable on purpose: the app-level branch that decides "session page or
+    // home page" reads this map, so a runtime created by sync() recomposes it.
+    private val byAddress = mutableStateMapOf<String, SessionRuntime>()
+    private val listed = mutableStateListOf<SessionRuntime>()
+
+    val sessions: List<SessionRuntime> get() = listed
+
+    fun runtime(address: String): SessionRuntime? = byAddress[address]
+
+    /// Adds the hosts that are new, drops the ones that left the list, and
+    /// leaves every surviving socket untouched -- opening a second session
+    /// must not reconnect the first.
+    fun sync(hosts: List<Host>) {
+        val wanted = hosts.map { it.address }.toSet()
+        listed.filter { it.host.address !in wanted }.forEach { stale ->
+            listed.remove(stale)
+            byAddress.remove(stale.host.address)?.connection?.close()
+        }
+        hosts.forEach { host ->
+            if (byAddress[host.address] == null) {
+                val runtime = SessionRuntime(context, host)
+                byAddress[host.address] = runtime
+                listed.add(runtime)
+                runtime.connection.connect()
+            }
+        }
+    }
+
+    fun close(address: String) {
+        listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
+        byAddress.remove(address)?.connection?.close()
+    }
+
+    fun closeAll() {
+        byAddress.values.forEach { it.connection.close() }
+        byAddress.clear()
+        listed.clear()
+    }
 }
 
 /// The live state for the home page's session card. Reading it through a small
@@ -252,26 +299,27 @@ private fun sessionStateOf(runtime: SessionRuntime): ConnectionState {
 private fun MoLinkApp() {
     val context = LocalContext.current
     val store = remember { RecentHostStore(context) }
-    // The running session, not just the page, is the saved state: a process
-    // kill while the app is in the background restores the host and
-    // reconnects. A verification code never reaches the disk.
-    var sessionHost by rememberSaveable(stateSaver = HostSaver) {
-        mutableStateOf<Host?>(null)
+    // Every live session (socket + snapshot) is kept at the app level, so the
+    // home page can list several of them and switch between them without a
+    // reconnect. The saved state carries the hosts across a process kill; the
+    // registry then reconnects what the user had open.
+    var sessionHosts by rememberSaveable(stateSaver = SessionListSaver) {
+        mutableStateOf<List<Host>>(emptyList())
     }
-    // Which page is in front. Leaving the session page keeps the session;
-    // only "断开" ends it.
+    // Which session the session page is showing. Null means the home page.
+    var activeAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionOpen by rememberSaveable { mutableStateOf(false) }
     val appContext = context.applicationContext
-    val runtime = remember(sessionHost?.address, sessionHost?.code) {
-        sessionHost?.let { SessionRuntime(appContext, it) }
+    val registry = remember { SessionRegistry(appContext) }
+    // Reconcile synchronously with the saved host list: the session page is
+    // chosen in the same composition that opens the session, so connecting
+    // from a card never flashes the home page first. sync() is idempotent.
+    remember(sessionHosts) { registry.sync(sessionHosts) }
+    DisposableEffect(Unit) {
+        onDispose { registry.closeAll() }
     }
-    // The connection lives as long as its runtime: a replaced host disposes the
-    // old one (and closes its socket) before the new one connects.
-    DisposableEffect(runtime) {
-        runtime?.connection?.connect()
-        onDispose { runtime?.connection?.close() }
-    }
-    val liveState = runtime?.let { sessionStateOf(it) }
+    val sessions = registry.sessions
+    val active = activeAddress?.let { registry.runtime(it) }
     // Recent hosts live in the app's preferences, so they are still there after
     // the process is killed or the app is updated. Only address and label are
     // kept; a verification code is never written to disk.
@@ -281,35 +329,41 @@ private fun MoLinkApp() {
         }
     }
 
-    if (sessionOpen && runtime != null) {
+    if (sessionOpen && active != null) {
         SessionScreen(
-            host = runtime.host,
-            connection = runtime.connection,
-            snapshot = runtime.snapshot,
+            host = active.host,
+            connection = active.connection,
+            snapshot = active.snapshot,
             onHide = { sessionOpen = false },
             onDisconnect = {
                 sessionOpen = false
-                sessionHost = null
+                sessionHosts = sessionHosts.filterNot { it.address == active.host.address }
+                if (activeAddress == active.host.address) activeAddress = null
             },
         )
     } else {
         HomeScreen(
             recents = recents,
-            live = runtime,
-            liveState = liveState,
-            onOpenSession = { sessionOpen = true },
-            onRetrySession = { runtime?.connection?.connect() },
-            onStopSession = {
-                sessionOpen = false
-                sessionHost = null
+            sessions = sessions,
+            onOpenSession = { runtime ->
+                activeAddress = runtime.host.address
+                sessionOpen = true
+            },
+            onRetrySession = { runtime -> runtime.connection.connect() },
+            onStopSession = { runtime ->
+                sessionHosts = sessionHosts.filterNot { it.address == runtime.host.address }
+                if (activeAddress == runtime.host.address) activeAddress = null
             },
             onConnect = { host ->
                 val saved = store.remember(host.address, host.label)
                 recents.clear()
                 saved.forEach { recents.add(Host(it.address, it.label, lastUsed = it.lastUsed)) }
-                // Connecting to another host replaces the live session: one
-                // connection at a time until the session list lands.
-                sessionHost = host
+                // A host that is already open is switched to, not reconnected;
+                // otherwise the new session joins the list.
+                if (sessionHosts.none { it.address == host.address }) {
+                    sessionHosts = sessionHosts + host
+                }
+                activeAddress = host.address
                 sessionOpen = true
             },
             onForget = { host ->
@@ -405,11 +459,10 @@ private fun LiveSessionCard(
 @Composable
 private fun HomeScreen(
     recents: List<Host>,
-    live: SessionRuntime?,
-    liveState: ConnectionState?,
-    onOpenSession: () -> Unit,
-    onRetrySession: () -> Unit,
-    onStopSession: () -> Unit,
+    sessions: List<SessionRuntime>,
+    onOpenSession: (SessionRuntime) -> Unit,
+    onRetrySession: (SessionRuntime) -> Unit,
+    onStopSession: (SessionRuntime) -> Unit,
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
 ) {
@@ -423,6 +476,9 @@ private fun HomeScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .displayCutoutPadding()
+            // Several session cards plus the form outgrow a phone in portrait;
+            // the page scrolls instead of clipping the connect button.
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -432,17 +488,25 @@ private fun HomeScreen(
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
         )
-        // A session that is still connected stays listed here while the user
-        // is on this page; tapping the card's button goes back to the picture
-        // without a reconnect.
-        if (live != null) {
-            LiveSessionCard(
-                host = live.host,
-                state = liveState,
-                onOpen = onOpenSession,
-                onRetry = onRetrySession,
-                onStop = onStopSession,
+        // Every session that is still connected stays listed here while the
+        // user is on this page; tapping a card's button goes back to that
+        // picture without a reconnect. Several hosts can run side by side.
+        if (sessions.isNotEmpty()) {
+            Text(
+                "进行中的会话 · ${sessions.size}",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
             )
+            sessions.forEach { runtime ->
+                val state = sessionStateOf(runtime)
+                LiveSessionCard(
+                    host = runtime.host,
+                    state = state,
+                    onOpen = { onOpenSession(runtime) },
+                    onRetry = { onRetrySession(runtime) },
+                    onStop = { onStopSession(runtime) },
+                )
+            }
         }
         OutlinedTextField(
             value = address,
@@ -468,10 +532,16 @@ private fun HomeScreen(
         Button(
             onClick = {
                 val value = address.trim()
-                if (value.isEmpty()) {
-                    error = "先输入对方 ID 或地址"
-                } else {
-                    onConnect(Host(value, value, code.trim()))
+                val alreadyOpen = sessions.any { it.host.address == value }
+                when {
+                    value.isEmpty() -> error = "先输入对方 ID 或地址"
+                    // Refuse a typo here: creating a session for an address
+                    // the connection cannot parse only lands on an error page.
+                    MolinkAddress.parse(value) == null ->
+                        error = "地址格式不正确，请填写主机地址，例如 192.168.1.10:40701"
+                    !alreadyOpen && sessions.size >= MAX_SESSIONS ->
+                        error = "同时最多 $MAX_SESSIONS 个会话，先在卡片上断开一个"
+                    else -> onConnect(Host(value, value, code.trim()))
                 }
             },
             modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -490,8 +560,11 @@ private fun HomeScreen(
             )
         } else {
             Text("最近连接", fontSize = 13.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(recents) { host ->
+            // A plain Column, not a LazyColumn: the home page is itself a
+            // vertical scroller, and nesting a lazy list inside it would hand
+            // it an infinite height constraint.
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                recents.forEach { host ->
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(12.dp),
