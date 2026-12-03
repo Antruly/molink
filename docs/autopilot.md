@@ -44,9 +44,13 @@
 > 立即恢复。检测时序由 15 s 静默+5 s 轮询（实测 19 s）改为 ConnectivityManager 回调：断网即
 > `scheduleReconnect`，网络回来即 `retryNow()`。本机宿主按 x11-shm 采集原生 Wayland 桌面为全黑
 > （仅在 Windows 宿主上做了画面判读）。
-> 下一步：Q3 大文件上传的 ack 时间线（App 侧 8 s 超时/4 块窗口 vs SAF 读速），测试矩阵第 12 项
-> 编码稳定性，真机走查与发布包分发说明。
-
+> 测试矩阵第 10 项的大文件上传（Q3）已定位并修复：等待 `file-ack` 时把“收到一条 ack”当成功，
+> 而宿主按 1 MiB 批量确认、窗口只有 4×256 KiB，`Channel(CONFLATED)` 里上一条 ack 的令牌会让
+> 下一次等待立即返回（acked 未推进）→ 旧代码当场判“主机长时间没有确认上传”。改为循环等待到
+> acked 真正进入窗口、总超时 8 s，并把逐块 `sent` 日志降到 debug。复测：Windows 宿主 100 MB
+> 0.75 s、200 MB 1.19 s，`certutil` 与手机 sha256 一致；最终构建再传 200 MB（`up200 (1).bin`）
+> 同样一致；本机宿主 200 MB 1.2 s 一致。分块读 `readMs` 0–3 ms，SAF 不是瓶颈。
+> 下一步：测试矩阵第 12 项编码稳定性，真机走查与发布包分发说明。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

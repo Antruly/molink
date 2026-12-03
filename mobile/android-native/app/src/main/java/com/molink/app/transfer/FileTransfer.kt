@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -378,6 +379,11 @@ class FileTransfer(
         val chunk = message.optInt("chunk", 256 * 1024)
             .coerceIn(16 * 1024, 4 * 1024 * 1024)
         val startAt = message.optLong("offset", 0)
+        Log.i(
+            TAG,
+            "upload start id=$hostId size=${work.size} chunk=$chunk start=$startAt " +
+                "window=${UPLOAD_WINDOW_CHUNKS * chunk}",
+        )
         updateTask(work.localId) {
             it.copy(status = TransferStatus.RUNNING, done = startAt, detail = "上传中")
         }
@@ -408,12 +414,36 @@ class FileTransfer(
             try {
                 while (sent < work.size) {
                     if (active !== work) return@launch
-                    // Stay within the host's ack window. A nack or a long
-                    // silence both end the wait; the durable point decides
-                    // what to do next.
+                    // Stay within the host's ack window. Acks arrive in
+                    // batched steps, so one ack may not be enough to get
+                    // under the window, and a conflated token can be
+                    // stale — wait until the durable point actually
+                    // advances, against one overall deadline.
                     if (sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk) {
-                        withTimeoutOrNull(ACK_TIMEOUT_MS) { uploadAck.receive() }
-                        if (sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk) {
+                        val deadline = SystemClock.elapsedRealtime() + ACK_TIMEOUT_MS
+                        Log.i(
+                            TAG,
+                            "ack wait sent=$sent acked=$uploadAcked " +
+                                "gap=${sent - uploadAcked}",
+                        )
+                        var waitedMs = 0L
+                        while (!uploadNacked &&
+                            sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk
+                        ) {
+                            val left = deadline - SystemClock.elapsedRealtime()
+                            if (left <= 0) break
+                            val before = SystemClock.elapsedRealtime()
+                            withTimeoutOrNull(left) { uploadAck.receive() }
+                            waitedMs += SystemClock.elapsedRealtime() - before
+                        }
+                        Log.i(
+                            TAG,
+                            "ack wait done waitedMs=$waitedMs sent=$sent " +
+                                "acked=$uploadAcked nacked=$uploadNacked",
+                        )
+                        if (!uploadNacked &&
+                            sent - uploadAcked > UPLOAD_WINDOW_CHUNKS * chunk
+                        ) {
                             failActive("主机长时间没有确认上传，请重试")
                             return@launch
                         }
@@ -433,11 +463,13 @@ class FileTransfer(
                     val want = minOf(chunk.toLong(), work.size - sent).toInt()
                     val buffer = ByteArray(want)
                     var read = 0
+                    val readAt = SystemClock.elapsedRealtime()
                     while (read < want) {
                         val n = input.read(buffer, read, want - read)
                         if (n <= 0) break
                         read += n
                     }
+                    val readMs = SystemClock.elapsedRealtime() - readAt
                     if (read <= 0) {
                         failActive("读取文件时提前结束")
                         return@launch
@@ -447,6 +479,11 @@ class FileTransfer(
                         return@launch
                     }
                     sent += read
+                    Log.d(
+                        TAG,
+                        "sent off=${sent - read} len=$read sent=$sent " +
+                            "acked=$uploadAcked readMs=$readMs",
+                    )
                     updateTask(work.localId) { it.copy(done = sent) }
                 }
                 sendJson(
@@ -466,9 +503,15 @@ class FileTransfer(
         if (message.optInt("id") != activeHostId) return
         val received = message.optLong("received", -1)
         if (received < 0) return
+        val previous = uploadAcked
         uploadAcked = received
         if (message.optString("action") == "file-nack") uploadNacked = true
         uploadAck.trySend(Unit)
+        Log.i(
+            TAG,
+            "ack received=$received step=${received - previous} " +
+                "action=${message.optString("action")} nacked=$uploadNacked",
+        )
         val taskId = active?.localId ?: return
         updateTask(taskId) { it.copy(done = received) }
     }
