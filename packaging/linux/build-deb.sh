@@ -10,11 +10,7 @@ set -euo pipefail
 trap 'rm -rf "${WORK:-}"' EXIT
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-<<<<<<< HEAD
 VERSION=${VERSION:-0.12.56}
-=======
-VERSION=${VERSION:-0.12.53}
->>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
 ARCH=${ARCH:-$(dpkg --print-architecture)}
 # Stage in a real POSIX filesystem: the source tree may live on a mount that
 # ignores chmod, and dpkg-deb requires DEBIAN to be exactly 0755.

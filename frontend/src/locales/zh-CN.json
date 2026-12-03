@@ -33,6 +33,7 @@
     "capClipboard": "剪贴板",
     "connectLocal": "连接本机",
     "refresh": "刷新",
+    "statusUnavailable": "读取服务状态失败。该接口只接受本机（loopback）请求，请在宿主机器上打开设置查看。",
     "noDevice": "无法连接本机后台",
     "noDeviceHint": "请先启动 molink-core，或从核心托管的页面打开。",
     "retry": "重试",
@@ -197,13 +198,10 @@
     "av1Save": "保存编码设置",
     "av1Saved": "已保存",
     "language": "语言",
-<<<<<<< HEAD
-=======
     "showRemoteCursor": "在画面里显示被控端光标",
     "showRemoteCursorHint": "关闭（默认）：画面里不画远端光标，直接用本机光标，鼠标移动不受画面帧延迟影响。开启：把被控端光标画进画面，移动会滞后一帧左右。改动在核心下次启动采集时生效。",
     "newConnectionWindow": "新连接在新窗口显示",
     "newConnectionWindowHint": "开启：首个会话打开一个带标签栏的新窗口，之后的会话都加到这个窗口的标签页里，主窗口保持干净。关闭：会话直接在主窗口的标签页里显示。会话工具栏里的“在新窗口显示”始终是单独弹出一个窗口。",
->>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
     "version": "核心版本",
     "protocol": "协议",
     "license": "许可证",

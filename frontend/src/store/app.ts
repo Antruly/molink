@@ -410,12 +410,9 @@ interface AppState {
     stunServer?: string
     ipAllowlist?: string
     portForwardEnabled?: boolean
-<<<<<<< HEAD
     serverInsecureTls?: boolean
-=======
     terminalEnabled?: boolean
     showRemoteCursor?: boolean
->>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
   }) => Promise<boolean>
   /// Saves the received-file storage root. Empty restores the platform
   /// default. Returns the core's error code (`bad_download_root`) and its

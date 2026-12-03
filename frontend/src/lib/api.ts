@@ -1,9 +1,5 @@
 import { formatHost } from './net'
 import { clipboardRangeQuery } from './clipboard-lazy'
-import {
-  settingsSaveQuery,
-  type SettingsSaveValues,
-} from './settings-query'
 import type {
   PortMapping,
   PortmapCreateInput,
@@ -556,15 +552,12 @@ export interface SecuritySettings {
   /// Allow this host to open port-mapping tunnels for a viewer. Off by
   /// default; the core reads it on every forward-open.
   port_forward_enabled?: boolean
-<<<<<<< HEAD
-=======
   /// Allow viewers to open a remote terminal on this host. Off by default:
   /// the terminal is a shell as the host user, so it is opt-in.
   terminal_enabled?: boolean
   /// Include the host pointer in the stream. Off by default: the viewer keeps
   /// its own cursor, which does not wait for a frame.
   show_remote_cursor?: boolean
->>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
   /// Storage root for files received from remote devices. The GET response
   /// carries the effective path (the stored choice, or the platform default).
   /// A new root applies to the next transfer; running transfers keep their
@@ -618,11 +611,6 @@ export function fetchSettings(token: string): Promise<SecuritySettings> {
 
 export function postSettings(
   token: string,
-<<<<<<< HEAD
-  values: SettingsSaveValues,
-): Promise<SecuritySettings> {
-  const query = settingsSaveQuery(values)
-=======
   values: {
     allowRemote?: boolean
     allowWeb?: boolean
@@ -686,7 +674,6 @@ export function postSettings(
   if (values.showRemoteCursor !== undefined) {
     query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
   }
->>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
     { method: 'POST' },
