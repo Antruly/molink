@@ -2447,7 +2447,7 @@ bool session_controller::start(const std::string* initial_token) {
     bool token_ok = false;
     bool session_token = false;
     bool totp_pending = false;
-    if (!locked && options_.auth) {
+    if (options_.auth) {
       // With two-factor on, a bare code in the query string cannot carry the
       // second factor. Verify the first one without consuming it and let the
       // hello message (which has a `totp` field) finish the login.
@@ -2455,13 +2455,19 @@ bool session_controller::start(const std::string* initial_token) {
       const login_result result = options_.auth->login(
           *initial_token, std::string(), /*consume=*/!totp_on);
       if (result.ok) {
-        token_ok = true;
         session_token = result.session_token;
+        // A verification code unlocks an idle-locked host; a session token
+        // kept from before the lock does not (see session_auth.h). The lock
+        // has to be checked *after* login, not used to skip it: skipping the
+        // login while locked left only the web UI able to clear the lock, so
+        // a viewer reconnecting through the directory was answered
+        // `host_locked` forever even with the correct code.
+        token_ok = hello_credential_may_unlock(locked, session_token);
       } else if (result.totp_required) {
         totp_pending = true;
       }
     }
-    if (!locked && token_ok) {
+    if (token_ok) {
       diag().log(diag_level::info, "session.auth", "token accepted",
                  {{"peer", peer_ip},
                   {"method", session_token ? "session" : "token"},
@@ -2484,24 +2490,34 @@ bool session_controller::start(const std::string* initial_token) {
       } else {
         issue_resume_token();
       }
+      // The verification code just cleared the idle lock for this peer. Done
+      // after the session was registered so a rejected registration does not
+      // unlock the host without a session to show for it.
+      if (locked && options_.lock) options_.lock->unlock();
       if (options_.lock) options_.lock->record_success(peer_ip);
     } else if (!locked && totp_pending) {
       // Keep the connection alive until the hello carries the six-digit code.
       // This is not a failed attempt: the first factor was correct.
-    } else if (!locked) {
-      diag().log(diag_level::warn, "session.auth", "token rejected",
-                 {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
-      if (options_.lock) {
-        const int delay = options_.lock->record_failure(peer_ip);
-        if (delay != 0) {
-          const bool banned = delay < 0;
-          send_error(transport.get(),
-                     banned ? "ip_banned" : "too_many_attempts",
-                     banned ? "this address is blocked"
-                            : "too many failed attempts; wait before trying again");
-          close_transport(transport_close::policy,
-                           banned ? "ip banned" : "too many attempts");
-          return false;
+    } else {
+      // A valid session token that merely may not unlock is not a failed
+      // attempt: the peer proved it holds a real credential. Charging it to
+      // the per-address budget would let a page reconnect itself into a ban
+      // while the host sits locked.
+      if (!(locked && session_token)) {
+        diag().log(diag_level::warn, "session.auth", "token rejected",
+                   {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
+        if (options_.lock) {
+          const int delay = options_.lock->record_failure(peer_ip);
+          if (delay != 0) {
+            const bool banned = delay < 0;
+            send_error(transport.get(),
+                       banned ? "ip_banned" : "too_many_attempts",
+                       banned ? "this address is blocked"
+                              : "too many failed attempts; wait before trying again");
+            close_transport(transport_close::policy,
+                             banned ? "ip banned" : "too many attempts");
+            return false;
+          }
         }
       }
       send_error(transport.get(), "host_locked",
