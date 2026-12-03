@@ -11,6 +11,9 @@ on:
     tags:
       - 'v0.1.*'
 
+permissions:
+  contents: write
+
 concurrency:
   group: android-native-${{ github.ref }}
   cancel-in-progress: true
