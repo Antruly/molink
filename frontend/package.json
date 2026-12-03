@@ -2,7 +2,7 @@
   "name": "molink-frontend",
   "private": true,
 <<<<<<< HEAD
-  "version": "0.12.54",
+  "version": "0.12.56",
 =======
   "version": "0.12.53",
 >>>>>>> 97f4e94 (feat(cursor): 默认不把被控端光标画进画面，客户端用本机光标)
