@@ -173,7 +173,12 @@
   超过 192 KB 或空文本在本地就拒绝（`ClipboardText`，单测 `ClipboardTextTest`）；
   `not_implemented` / `clipboard_too_large` / `bad_clipboard` 与请求后 5 秒内的 `forbidden`
   只在面板提示，不会当成断线去重连。主机剪贴板是文件时面板明确说明当前版本不支持。
-- 未完成：切后台/旋转时保留解码器（当前会重建解码器并请求关键帧，不算重连但不保画面）。
+- 已完成（切后台/旋转、会话恢复）：配置变更只重排画面，`TextureView` 与解码器都不重建
+  （实测旋转与 Home 返回后 `decoded` 计数继续累加、无 `decoder started`、无重连）。
+  系统回收进程后任务回来时，`rememberSaveable` 恢复会话并自动重连；会话页把上一帧
+  存成 `cacheDir/last-frame` 的 JPEG（离开前台/离开会话时由 `TextureView.getBitmap()`
+  抓取），重连期间先画这张快照，收到 keyframe 后由实时画面覆盖，不再回到黑屏或首页。
+  注意：验证码只随系统保存的实例状态走（不落盘），从桌面重新冷启动时仍需输入。
 - 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
   视频流，只支持 tile 的客户端会收到空帧；本版本已解视频流，这条限制只剩
   给「只声明 tile」的旧客户端。

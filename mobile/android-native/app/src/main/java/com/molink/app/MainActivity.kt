@@ -84,9 +84,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.molink.app.net.ClipboardState
 import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
@@ -99,6 +107,7 @@ import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
 import com.molink.app.net.planFor
 import com.molink.app.store.RecentHostStore
+import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferStatus
@@ -108,6 +117,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -136,8 +146,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /// Mirrors the desktop web palette (`frontend/src/index.css`): blue-slate
 /// canvas, raised panels with a 1px line, teal accent with dark text on it.
@@ -183,11 +196,27 @@ class MainActivity : ComponentActivity() {
 
 private data class Host(val address: String, val label: String, val code: String = "")
 
+/// The open session survives the activity being recreated (a low-memory kill
+/// while the app is in the background): the task's saved state carries the
+/// host, so the phone returns to the same connection instead of the home
+/// screen. The verification code travels only in the saved state, never to
+/// disk -- a restart from scratch asks for it again.
+private val HostSaver = androidx.compose.runtime.saveable.listSaver<Host?, String>(
+    save = { host ->
+        if (host == null) emptyList() else listOf(host.address, host.label, host.code)
+    },
+    restore = { fields ->
+        if (fields.isEmpty()) null else Host(fields[0], fields[1], fields.getOrElse(2) { "" })
+    },
+)
+
 @Composable
 private fun MoLinkApp() {
     val context = LocalContext.current
     val store = remember { RecentHostStore(context) }
-    var connecting by remember { mutableStateOf<Host?>(null) }
+    var connecting by rememberSaveable(stateSaver = HostSaver) {
+        mutableStateOf<Host?>(null)
+    }
     // Recent hosts live in the app's preferences, so they are still there after
     // the process is killed or the app is updated. Only address and label are
     // kept; a verification code is never written to disk.
@@ -224,8 +253,8 @@ private fun HomeScreen(
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
 ) {
-    var address by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -460,6 +489,15 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     val connection = remember(host.address, host.code) {
         MolinkConnection(context = appContext, address = host.address, code = host.code)
     }
+    // The last picture this host showed us, kept in the cache: the session
+    // page paints it while a recreated activity reconnects, so the phone never
+    // shows a black screen instead of the desktop it was working on.
+    val snapshot = remember(host.address) { SessionSnapshot(appContext, host.address) }
+    var lastFrame by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(host.address) {
+        val saved = withContext(Dispatchers.IO) { snapshot.load() }
+        if (saved != null) lastFrame = saved.asImageBitmap()
+    }
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
     val quality by connection.quality.collectAsState()
@@ -498,8 +536,15 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     // the welcome's screen size, so the SurfaceView exists before the first
     // frame and a tap maps to the right rectangle from the start.
     val sessionScreen = (connectionState as? ConnectionState.Connected)?.session
-    val pictureWidth = stats.width.takeIf { it > 0 } ?: sessionScreen?.screenWidth ?: 0
-    val pictureHeight = stats.height.takeIf { it > 0 } ?: sessionScreen?.screenHeight ?: 0
+    // The live picture size comes from the decoder or the welcome. The cached
+    // frame is only a stand-in while the session reconnects, so its pixel size
+    // drives the placeholder rectangle (same aspect as the host screen) but
+    // never the decoder: a surface configured with the snapshot's size would
+    // be torn down and rebuilt the moment the welcome arrives.
+    val liveWidth = stats.width.takeIf { it > 0 } ?: sessionScreen?.screenWidth ?: 0
+    val liveHeight = stats.height.takeIf { it > 0 } ?: sessionScreen?.screenHeight ?: 0
+    val pictureWidth = liveWidth.takeIf { it > 0 } ?: lastFrame?.width ?: 0
+    val pictureHeight = liveHeight.takeIf { it > 0 } ?: lastFrame?.height ?: 0
     DisposableEffect(connection) {
         connection.connect()
         onDispose { connection.close() }
@@ -621,8 +666,9 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 // never does mid-stream.
                 RemoteVideoSurface(
                     connection = connection,
-                    width = pictureWidth,
-                    height = pictureHeight,
+                    snapshot = snapshot,
+                    width = liveWidth,
+                    height = liveHeight,
                     modifier = Modifier
                         .offset(
                             x = with(density) { base.left.toDp() },
@@ -648,6 +694,25 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     connection.renderer.version
                     val rectF = viewNow.rect ?: return@Canvas
+                    // A session restored by the system has no decoded picture
+                    // yet; the last frame this host showed us stands in until
+                    // the live stream paints over it.
+                    if (!stats.hasPicture) {
+                        lastFrame?.let { frame ->
+                            drawImage(
+                                image = frame,
+                                dstOffset = IntOffset(
+                                    rectF.left.roundToInt(),
+                                    rectF.top.roundToInt(),
+                                ),
+                                dstSize = IntSize(
+                                    rectF.width().roundToInt(),
+                                    rectF.height().roundToInt(),
+                                ),
+                                filterQuality = FilterQuality.Medium,
+                            )
+                        }
+                    }
                     drawIntoCanvas { canvas ->
                         connection.renderer.draw(canvas.nativeCanvas, rectF)
                     }
@@ -2027,6 +2092,7 @@ private fun TaskRow(task: TransferTask, onCancel: () -> Unit) {
 @Composable
 private fun RemoteVideoSurface(
     connection: MolinkConnection,
+    snapshot: SessionSnapshot,
     width: Int,
     height: Int,
     modifier: Modifier,
@@ -2037,6 +2103,10 @@ private fun RemoteVideoSurface(
     // nothing is attached, so a recreated texture always re-attaches.
     val attached = remember { intArrayOf(0, 0) }
     val surfaceHolder = remember { arrayOfNulls<Surface>(1) }
+    val context = LocalContext.current
+    // One view for the life of the session: recomposition must not recreate
+    // the texture (a new SurfaceTexture restarts the decoder chain).
+    val videoView = remember { TextureView(context) }
 
     fun attachIfReady(surfaceTexture: SurfaceTexture) {
         val w = currentWidth
@@ -2050,10 +2120,34 @@ private fun RemoteVideoSurface(
         attached[1] = h
     }
 
+    /// Keep the picture the phone is showing, so the next launch of this host
+    /// can paint it while the decoder starts. A texture that never decoded a
+    /// stream frame reads back black, which would replace a good snapshot.
+    fun captureSnapshot() {
+        if (connection.stats.value.streamPainted <= 0L) return
+        val picture = runCatching { videoView.bitmap }.getOrNull() ?: return
+        snapshot.save(picture)
+    }
+
+    // ON_PAUSE is the last moment the texture still has its picture: by
+    // ON_STOP the window is gone and getBitmap() reads back black. The
+    // observer runs before the process can be reclaimed in the background.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, videoView) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) captureSnapshot()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            captureSnapshot()
+        }
+    }
+
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            TextureView(context).apply {
+        factory = {
+            videoView.apply {
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) {
                         attached[0] = 0
