@@ -130,9 +130,10 @@ struct captured_frame {
   /// waste the link on a duplicate image.
   bool av1_only = false;
   /// One entry per codec that was encoded from the same captured picture.
-  /// A session picks the entry its viewer can decode, so joining with a
-  /// different codec no longer forces everybody onto a new encoder. Empty
-  /// means "single codec", and `av1_payload` above carries it.
+  /// `av1_payload` above is the **primary** stream (the field predates VP9 and
+  /// H.264 primaries); each entry here is a lower rung for a viewer that
+  /// cannot decode the primary. The session picks primary first, then the
+  /// first variant the viewer can decode. Empty means "primary only".
   struct stream_variant {
     uint8_t codec = 0;  ///< protocol::codec of `payload`
     bool keyframe = false;

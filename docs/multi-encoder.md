@@ -47,6 +47,28 @@
 5. 测试：帧路由单测；两客户端（VP9 + H.264）同时在线不互相换轨；
    断开一个不影响另一个的码流。
 
+## 当前进度（2026-12-04）
+
+- 阶段 1–3 已落地：`captured_frame.variants`（Wayland 采集第二路编码器常驻）、
+  会话按自身可解的变体取流、两路各自的关键帧标记。
+- supervisor 已从「交集」改为「并集 + 覆盖」：`backend/src/capture/stream_routing.h`
+  的 `plan_stream_routing()` 选 **primary**（任一 viewer 可解的最高档）与
+  **secondary**（补上 primary 覆盖不到的 viewer）；只有这两路覆盖所有在看
+  viewer 时才开流，三组互不重叠的解码能力（两路编码器盖不住）保持 tiles。
+  显式 `stream_codec` 仍是严格 pin：主机能编、每个 viewer 都能解才用，绝不替换。
+- 帧路由修正为 **primary 优先**：此前先遍历 `variants`，能解 primary 的 viewer
+  反而被降到 secondary（AV1/VP9 主编码白编一路）。现在能解 primary 就给 primary。
+- 单测 `backend/tests/stream_routing_test.cpp`（27 检查）覆盖单/双/三 viewer、
+  AV1 自动档关闭、pin 严格失败、空输入；`ctest` 84 项全通过（4 项环境性跳过）。
+- 联调证据（合成源，无真实编码）：两个 viewer（只报 VP9 / 只报 VP8）同时在线时
+  新内核 `stream choice=3 primary=3 secondary=4 usable=1`，旧发布内核同一组
+  viewer 为 `stream choice=0`；三个 viewer 中一个不报任何解码器时回到 `usable=0`。
+- **未验证**：真实两路编码 + 两台客户端同时出画（需要桌面 portal 授权或真机；
+  本机无人值守时 portal 拒绝第二个实例的 ScreenCast，合成源不经过流编码器）。
+  这也意味着「断开一个不影响另一个码流」尚未在真实编码器上跑过。
+- WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
+  H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
+
 ## 风险
 
 - 同时两路软件 VP9 + H.264 会多占 CPU；本机 1080p 需实测，必要时 H.264 走硬件。

@@ -56,6 +56,29 @@ PACKET_HEADER_BYTES = 32
 FILE_DATA = 0x12
 
 
+CODEC_NAMES = {
+    1: "bgra",
+    2: "png",
+    3: "h264",
+    4: "av1",
+    5: "deflate_bgra",
+    6: "rgb24",
+    7: "rgb565",
+    8: "deflate_rgb24",
+    9: "deflate_rgb565",
+    10: "gray8",
+    11: "deflate_gray8",
+    12: "av1_stream",
+    13: "jpeg",
+    14: "h264_stream",
+    15: "vp8_stream",
+    16: "vp9_stream",
+}
+
+PACKET_FRAME = 0x02
+PACKET_FLAG_KEYFRAME = 1 << 0
+
+
 class FrameLog:
     """Arrival times of picture messages, bucketed by second."""
 
@@ -63,6 +86,17 @@ class FrameLog:
         self.stamps: list[float] = []
         self.bytes = 0
         self.kinds: dict[str, int] = {}
+        # Stream frames are binary MOLK packets: count them per codec so a
+        # dual-client test can prove which encoder each viewer was served.
+        self.codecs: dict[str, int] = {}
+        self.keyframes = 0
+
+    def note_stream(self, codec: int, keyframe: bool, size: int) -> None:
+        name = CODEC_NAMES.get(codec, f"codec{codec}")
+        self.codecs[name] = self.codecs.get(name, 0) + 1
+        if keyframe:
+            self.keyframes += 1
+        self.note(name, size)
 
     def note(self, kind: str, size: int) -> None:
         self.stamps.append(time.monotonic())
@@ -113,9 +147,17 @@ class Probe:
             async for raw in self.ws:
                 if isinstance(raw, bytes):
                     self.log.note("binary", len(raw))
-                    if len(raw) >= PACKET_HEADER_BYTES and raw[:4] == b"MOLK" \
-                            and raw[5] == FILE_DATA:
-                        self._file_chunk(raw)
+                    if len(raw) >= PACKET_HEADER_BYTES and raw[:4] == b"MOLK":
+                        if raw[5] == FILE_DATA:
+                            self._file_chunk(raw)
+                            continue
+                        if raw[5] == PACKET_FRAME and len(raw) > 38:
+                            payload_len = struct.unpack_from("<I", raw, 24)[0]
+                            flags = struct.unpack_from("<H", raw, 6)[0]
+                            self.log.note_stream(
+                                raw[38], bool(flags & PACKET_FLAG_KEYFRAME),
+                                payload_len)
+                            continue
                     continue
                 try:
                     msg = json.loads(raw)
@@ -218,6 +260,26 @@ async def report_viewer(ws, log: FrameLog, stop: asyncio.Event) -> None:
         last_bytes = log.bytes
 
 
+async def keep_video_push(ws, stop: asyncio.Event) -> None:
+    """Hold the per-viewer push lease the host expires after 15 s.
+
+    `hello.video_push` only advertises the capability; the host stops the push
+    clock for a viewer that does not renew. A passive probe would look idle
+    after 15 s without this, which is exactly the window a dual-client test
+    needs to observe.
+    """
+    while not stop.is_set():
+        try:
+            await ws.send(json.dumps({"type": "video-push", "on": True}))
+        except Exception:  # noqa: BLE001 - the reader reports the close
+            return
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=10.0)
+            return
+        except asyncio.TimeoutError:
+            pass
+
+
 async def run(args) -> int:
     pull_mode = args.pull > 0
     hello = {
@@ -225,9 +287,10 @@ async def run(args) -> int:
         "intent": "desktop",
         "name": "pointer-probe",
         "video_push": not pull_mode,
-        "h264_stream": True,
-        "vp9_stream": True,
-        "vp8_stream": True,
+        "h264_stream": "h264" in args.decoders,
+        "vp9_stream": "vp9" in args.decoders,
+        "vp8_stream": "vp8" in args.decoders,
+        "av1_stream": "av1" in args.decoders,
         "tile_deflate": True,
         "clipboard_pull": False,
     }
@@ -259,6 +322,8 @@ async def run(args) -> int:
             probe.session_id = 0
         poll_stop = asyncio.Event()
         asyncio.create_task(report_viewer(ws, log, poll_stop))
+        if not pull_mode:
+            asyncio.create_task(keep_video_push(ws, poll_stop))
         if args.pull > 0:
             asyncio.create_task(poll_frames(ws, args.pull, poll_stop))
 
@@ -305,6 +370,12 @@ async def run(args) -> int:
             f" messages={probe.seen}",
             flush=True,
         )
+        if log.codecs:
+            print(
+                f"codecs: {log.codecs} keyframes={log.keyframes}"
+                f" advertised={sorted(args.decoders)}",
+                flush=True,
+            )
         probe._reader.cancel()
         poll_stop.set()
     return 0
@@ -641,7 +712,11 @@ def main() -> int:
                         help="keep the session open this long after the action")
     parser.add_argument("--pull", type=float, default=0.0,
                         help="poll request-frame at this rate instead of push")
+    parser.add_argument("--decoders", default="av1,vp8,vp9,h264",
+                        help="comma list of stream decoders to advertise in "
+                             "hello (default: all)")
     args = parser.parse_args()
+    args.decoders = {c.strip() for c in args.decoders.split(",") if c.strip()}
     if not args.code and not args.session:
         parser.error("one of --code or --session is required")
     try:
