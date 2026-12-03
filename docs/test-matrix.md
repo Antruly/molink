@@ -39,7 +39,8 @@
 只发输入、不看画面的项（拖动、滚轮、键盘）用 `tools/pointer_probe.py` 从协议侧驱动：
 令牌取宿主 `%APPDATA%\moLink\sessions` 里的会话令牌（`--session`），或 `--code` 验证码；
 探针同时统计手势期间收到的画面消息数与最大间隔，按钮丢失和画面断档能分开看。
-`--script` 接受 click/type/key/chord/drag 步骤列表，用来先把屏幕摆成可判读的状态。
+`--script` 接受 click/move/type/key/chord/drag/wheel 步骤列表，用来先把屏幕摆成可判读的状态
+（`move` 只挪指针不发按键，滚轮这类“落在哪个窗口”的测试用它定位）。
 
 | 日期 | 构建 | 项目 | 结果 | 证据 |
 |---|---|---|---|---|
@@ -49,7 +50,7 @@
 | 2026-12-03 | 同上 | 4 指针移动 | 通过 | 发送 0.6/0.6 归一化坐标，VM 光标落在约 (770,530)/1280x800 |
 | 2026-12-03 | 同上 | 5 左键单击 | 通过 | 点击任务栏后 Windows 开始菜单展开（截图 vm27） |
 | 2026-12-03 | 同上 | 6 拖动 | 通过 | `tools/pointer_probe.py` 从协议侧按住左键、56 次 move 走 4.0 s 对角线（0.160,0.301 → 0.469,0.393），宿主持续出图（pull 模式 13.6 帧/s、最大间隔 129 ms；push 模式 11.5 帧/s），松开后 VM 记事本 5 行全部高亮选中（蓝色像素 22922，跨 90 行；点空白处取消后同一区域只剩 465 像素、0 行，截图 `docs/screenshots/vm-drag-selected.png`） |
-| 2026-12-03 | 同上 | 7 滚轮 | 未验证 | 待测 |
+| 2026-12-03 | 同上 | 7 滚轮 | 通过 | `tools/pointer_probe.py --script`：先把指针移到控制台 (0.35,0.5)，6 次 `wheel -3`（18 格上滚）后视口从 `drivers\UMDF\Microsoft.Bluetooth.Profiles.HidOverGatt.dll` 移到更早的 `drivers\en-US\IndirectKmd.sys.mui`；6 次 `wheel +3` 回到 `UMDF` 与提示符行。手势期间主机持续出图（上滚 10 帧/1.61 s、最大间隔 157 ms；回滚 9 帧/1.41 s、最大间隔 211 ms）。步长 3 行/格，与 Windows 默认一致。截图 `docs/screenshots/vm-wheel-up.png`、`vm-wheel-down.png`。备注：同一指针位置下记事本编辑区没有跟随滚动（Q2），本轮以控制台为判读目标 |
 | 2026-12-03 | 同上 | 8 键盘 | 部分通过 | 文本注入连续无误：`input k:text` 5 行共 198 字符全部落在记事本（截图 filled_crop.png）；组合键 Alt+Tab 切换前台窗口生效。中文输入法（IME 组字）、Ctrl/Shift 组合与更多按键未验证 |
 | 2026-12-03 | 同上 | 9 剪贴板 | 未验证 | 待测 |
 | 2026-12-03 | 同上 | 10 文件 | 未验证 | 待测 |
@@ -71,3 +72,4 @@
 | # | 现象 | 证据 | 状态 |
 |---|---|---|---|
 | Q1 | 本机 Web 客户端经本地 core 的 direct proxy 连 `127.0.0.1:40711` 时，core 日志只打出 `direct proxy: pinned peer certificate …`，随后每 60 s 报 `连接 2033 已经 61470 ms 没有进展（上限 60000 ms），关闭`，页面停在“主机 12 秒没有响应”；而同一地址的原始 WebSocket（`tools/pointer_probe.py`）能正常握手出图 | journalctl 15:13–15:15；页面截图 web_session.png | 待确认是容器端口映射/TLS 固定问题还是产品缺陷，未下结论 |
+| Q2 | 滚轮落在记事本编辑区时视图不动：同一指针位置、同一注入路径，控制台可上下滚动，记事本停在文首（光标 Ln 1，21–37 行仍高亮） | `docs/screenshots/vm-notepad-wheel-before.png` / `vm-notepad-wheel-after.png` | 待查，疑为 Notepad 11 把视图拉回光标，未证实 |

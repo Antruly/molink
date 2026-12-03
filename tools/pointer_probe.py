@@ -283,6 +283,10 @@ async def run_script(probe: Probe, steps) -> None:
     for step in steps:
         if "wait" in step:
             await asyncio.sleep(float(step["wait"]))
+        elif "move" in step:
+            x, y = step["move"]
+            await probe.move(x, y)
+            print(f"move {x:.3f},{y:.3f}", flush=True)
         elif "click" in step:
             x, y = step["click"]
             await probe.move(x, y)
