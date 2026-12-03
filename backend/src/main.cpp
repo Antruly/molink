@@ -744,6 +744,20 @@ int main(int argc, char** argv) {
   // Only the shell receives this token (through the ready line). It gates the
   // loopback web UI when allow_web_client is off.
   const std::string client_token = generate_token();
+  // Persist it next to the device token. The GUI gets it from the ready line,
+  // but when the GUI cannot start or the page is stuck behind the access code
+  // there is no other way to open the local UI or to drive the loopback API
+  // from a script. A local file readable only by this user is the smallest
+  // fix; it never leaves the machine.
+  if (!config_directory().empty()) {
+    const std::filesystem::path path =
+        std::filesystem::path(config_directory()) / "client_token";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (out) {
+      out << client_token << "\n";
+      out.close();
+    }
+  }
   // The listener stays on 0.0.0.0 so the Security toggle can take effect
   // immediately; `allow_remote_access` is enforced by the connection hook
   // below. An explicit --host 127.0.0.1 still binds local-only.
