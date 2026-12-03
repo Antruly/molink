@@ -25,9 +25,10 @@
 > 上传、进度与取消）、画质面板与网络自适应（Wi-Fi/以太网 hd、移动网 custom 24fps/
 > 2.5Mbps，自动档随网络切换重发，档位按主机持久化）、
 > 组合键条（Ctrl/Alt/Shift/Win 可锁定、Esc/Tab/Enter/⌫/Del/方向键、Ctrl+C/V/X/A/Z、
-> Ctrl+Shift+Esc、Alt+Tab、Alt+F4、Win+D；一次 `input` 批量事件收尾并释放锁定键）均已完成。
+> Ctrl+Shift+Esc、Alt+Tab、Alt+F4、Win+D；一次 `input` 批量事件收尾并释放锁定键）、
+> 剪贴板双向（`clipboard set/get`、主机变化推送自动写入手机剪贴板、文本面板）均已完成。
 > 当前原生客户端五个阶段中的第 1–4 阶段主体已落地；下一步是阶段 5（签名/ABI/回归）
-> 与剩余输入项（剪贴板、后台/旋转保留解码器）。
+> 与剩余输入项（切后台/旋转保留解码器）。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

@@ -52,7 +52,23 @@ data class HostSession(
     /// confirmed by `welcome.video_push`; a client that gets pushes must not
     /// also poll, or every frame is encoded and sent twice.
     val pushSupported: Boolean,
+    /// The host's clipboard service is up and this session may read and write
+    /// it (`welcome.clipboard`). A host without it answers `not_implemented`.
+    val clipboardSupported: Boolean = false,
 )
+
+/// The host's current text clipboard, as announced on connect and whenever it
+/// changes (`clipboard-sync`), plus the result of this phone's last request.
+/// `revision` only moves when a new value arrives, so the screen can copy each
+/// new value to the phone's own clipboard exactly once.
+data class ClipboardState(
+    val remoteText: String = "",
+    val remoteAt: Long = 0L,
+    val revision: Long = 0L,
+    val notice: String = "",
+    val noticeError: Boolean = false,
+)
+
 
 sealed interface ConnectionState {
     data object Idle : ConnectionState
@@ -141,6 +157,17 @@ class MolinkConnection(
 
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
+
+    /// The host's text clipboard and the last clipboard notice. The remote
+    /// text is what the screen mirrors into the phone clipboard; `revision`
+    /// distinguishes "the host clipboard changed" from a recomposition.
+    private val _clipboard = MutableStateFlow(ClipboardState())
+    val clipboard: StateFlow<ClipboardState> = _clipboard.asStateFlow()
+    private var clipboardRevision = 0L
+    /// When this phone last asked the host about its clipboard. A `forbidden`
+    /// error arriving right afterwards belongs to that request; one that
+    /// arrives later is a capability problem of some other feature.
+    private var lastClipboardOpAt = 0L
 
     /// The picture policy: the tier the user picked (persisted per host), the
     /// transport under it, and what the host actually applied. `auto` resolves
@@ -246,6 +273,80 @@ class MolinkConnection(
     fun connect() {
         if (!closed && _state.value is ConnectionState.Connected) return
         scope.launch { beginSession() }
+    }
+
+    /// Ask the host for its current text clipboard. The host also announces it
+    /// on connect and after every change, so this is the manual refresh.
+    fun requestClipboard() {
+        val session = (_state.value as? ConnectionState.Connected)?.session
+        if (session != null && !session.clipboardSupported) {
+            noteClipboard("这台主机没有启用剪贴板。", error = true)
+            return
+        }
+        lastClipboardOpAt = SystemClock.elapsedRealtime()
+        val sent = socket?.send("""{"type":"clipboard","action":"get"}""") == true
+        if (!sent) {
+            noteClipboard("连接还没建立，稍后再试。", error = true)
+            return
+        }
+        noteClipboard("正在读取主机剪贴板…")
+    }
+
+    /// Put the phone's text on the host clipboard. The host applies it to its
+    /// own OS clipboard; every other viewer sees it through `clipboard-sync`.
+    fun sendClipboard(text: String) {
+        val reason = ClipboardText.sendable(text)
+        if (reason != null) {
+            noteClipboard(reason, error = true)
+            return
+        }
+        lastClipboardOpAt = SystemClock.elapsedRealtime()
+        val message = JSONObject()
+            .put("type", "clipboard")
+            .put("action", "set")
+            .put("text", text)
+        val sent = socket?.send(message.toString()) == true
+        if (!sent) {
+            noteClipboard("连接还没建立，文本没有发送。", error = true)
+            return
+        }
+        Log.i(TAG, "clipboard -> host ${ClipboardText.summary(text)}")
+        noteClipboard("已发送到主机剪贴板（${ClipboardText.summary(text)}）。")
+    }
+
+    /// One `clipboard`/`clipboard-sync` message: a text value, a file list, or
+    /// an empty answer. A file list is announced here too; this build has no
+    /// file clipboard, so it says so instead of pretending the text replaced.
+    private fun onClipboard(message: JSONObject) {
+        if (!message.has("text")) {
+            if (message.has("files")) {
+                noteClipboard("主机剪贴板是文件，手机端暂不支持文件剪贴板。")
+            }
+            return
+        }
+        val text = message.optString("text")
+        clipboardRevision += 1
+        val waiting = _clipboard.value.notice.startsWith("正在读取")
+        _clipboard.value = _clipboard.value.copy(
+            remoteText = text,
+            remoteAt = System.currentTimeMillis(),
+            revision = clipboardRevision,
+            // The refresh landed: the "reading…" line must not outlive it.
+            notice = if (waiting) "" else _clipboard.value.notice,
+        )
+        Log.i(TAG, "clipboard <- host ${ClipboardText.summary(text)}")
+    }
+
+    private fun noteClipboard(text: String, error: Boolean = false) {
+        _clipboard.value = _clipboard.value.copy(notice = text, noticeError = error)
+    }
+
+    private fun clipboardErrorText(code: String): String = when (code) {
+        "not_implemented" -> "这台主机没有启用剪贴板。"
+        "forbidden" -> "这个会话不允许使用剪贴板。"
+        "clipboard_too_large" -> "文本超过 192 KB，主机不接受。"
+        "bad_clipboard" -> "主机不理解这次剪贴板请求。"
+        else -> "剪贴板操作失败（$code）。"
     }
 
     /// Called by the connection banner: skip the remaining backoff and try the
@@ -519,6 +620,9 @@ class MolinkConnection(
                         // from the beginning again.
                         attempt = 0
                         _state.value = ConnectionState.Connected(session)
+                        // A fresh socket starts with a clean clipboard notice;
+                        // the host re-announces its clipboard on connect.
+                        _clipboard.value = _clipboard.value.copy(notice = "", noticeError = false)
                         // The preset is viewer-owned and per session; a
                         // reconnect starts from the host's default, so send
                         // ours again before asking for the first picture.
@@ -538,9 +642,22 @@ class MolinkConnection(
                     }
                     "pong" -> Unit
                     "file" -> files.onJson(message)
+                    // The host announces its clipboard on connect and after
+                    // every change; `clipboard` is the answer to our `get`.
+                    "clipboard", "clipboard-sync" -> onClipboard(message)
                     "session-preset" -> applyPresetReply(message)
                     "error" -> {
                         val code = message.optString("code")
+                        // A clipboard refusal is a panel message, not a dead
+                        // link: retrying the socket would not grant the
+                        // capability, and the picture is still fine.
+                        if (code in CLIPBOARD_ERROR_CODES ||
+                            (code == "forbidden" &&
+                                SystemClock.elapsedRealtime() - lastClipboardOpAt < CLIPBOARD_REPLY_WINDOW_MS)
+                        ) {
+                            noteClipboard(clipboardErrorText(code), error = true)
+                            return
+                        }
                         // A rejected preset is a picker problem, not a dead
                         // session: show it in the panel and keep the picture.
                         if (code == "bad_preset") {
@@ -820,6 +937,7 @@ class MolinkConnection(
             videoMode = message.optString("video_mode", "tiles"),
             streamCodecs = codecs,
             pushSupported = message.optBoolean("video_push", false),
+            clipboardSupported = message.optBoolean("clipboard", false),
         )
     }
 
@@ -901,5 +1019,15 @@ class MolinkConnection(
         const val KEYFRAME_REQUEST_GAP_MS = 700L
         /// One `text` input event carries at most 4096 UTF-8 bytes.
         const val TEXT_EVENT_MAX_BYTES = 4096
+        /// Error codes the host uses only for clipboard requests. They must
+        /// not tear the session down; the panel shows them instead.
+        val CLIPBOARD_ERROR_CODES = setOf(
+            "not_implemented",
+            "clipboard_too_large",
+            "bad_clipboard",
+        )
+        /// A `forbidden` error inside this window after a clipboard request is
+        /// that request being refused, not a failure of some other feature.
+        const val CLIPBOARD_REPLY_WINDOW_MS = 5_000L
     }
 }

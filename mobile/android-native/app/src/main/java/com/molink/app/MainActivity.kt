@@ -1,5 +1,7 @@
 package com.molink.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Bundle
@@ -46,10 +48,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -68,6 +72,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -82,6 +87,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.viewinterop.AndroidView
+import com.molink.app.net.ClipboardState
+import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
@@ -447,6 +454,7 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     var filesOpen by remember { mutableStateOf(false) }
     var qualityOpen by remember { mutableStateOf(false) }
     var keysOpen by remember { mutableStateOf(false) }
+    var clipboardOpen by remember { mutableStateOf(false) }
     // The connection lives with the screen: leaving it closes the socket.
     val appContext = LocalContext.current.applicationContext
     val connection = remember(host.address, host.code) {
@@ -455,6 +463,24 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
     val quality by connection.quality.collectAsState()
+    val clipboard by connection.clipboard.collectAsState()
+    // Two-way text clipboard. Writing the host's value into the phone's
+    // clipboard needs no permission and no polling: the host pushes every
+    // change. Reading the phone's clipboard is an explicit action in the
+    // panel, because Android hides it from a background app.
+    val clipboardManager = remember(appContext) {
+        appContext.getSystemService(ClipboardManager::class.java)
+    }
+    var autoCopyClipboard by remember { mutableStateOf(true) }
+    LaunchedEffect(clipboard.revision) {
+        val text = clipboard.remoteText
+        // revision 0 is the initial empty state, not a host value.
+        if (clipboard.revision == 0L || text.isEmpty()) return@LaunchedEffect
+        if (!autoCopyClipboard) return@LaunchedEffect
+        // Android itself shows a clipboard preview when an app copies, so the
+        // screen does not add a second pill on top of it.
+        clipboardManager?.setPrimaryClip(ClipData.newPlainText("moLink", text))
+    }
     // Modifiers latched in the key strip stay down on the host while the strip
     // is open. Releasing them is the strip's job: a latched Ctrl that outlives
     // the strip turns every later keystroke into a shortcut, so closing the
@@ -1047,6 +1073,8 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // Six icons need a smaller box than Material's 48 dp default,
+                // or the status label loses its column entirely.
                 IconButton(onClick = {
                     if (imeVisibleNow) {
                         keyboard?.hide()
@@ -1060,17 +1088,33 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                         keysOpen = false
                         imeRequest += 1
                     }
-                }) {
+                }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.Keyboard,
                         contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
                         tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
+                IconButton(
+                    onClick = {
+                        clipboardOpen = true
+                        // The strip's latched modifiers must not wrap the
+                        // panel's IME input into shortcuts.
+                        releaseHeldModifiers()
+                        keysOpen = false
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.ContentPaste,
+                        contentDescription = "剪贴板",
+                        tint = if (clipboardOpen) Color(0xFF5EEAD4) else Color.White,
+                    )
+                }
                 IconButton(onClick = {
                     keysOpen = !keysOpen
                     if (!keysOpen) releaseHeldModifiers()
-                }) {
+                }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.MoreHoriz,
                         contentDescription = "组合键",
@@ -1080,21 +1124,21 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 IconButton(onClick = {
                     qualityOpen = true
                     toolbarVisible = true
-                }) {
+                }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.Tune,
                         contentDescription = "画质",
                         tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
-                IconButton(onClick = { filesOpen = true }) {
+                IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.Folder,
                         contentDescription = "文件传输",
                         tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
-                IconButton(onClick = onDisconnect) {
+                IconButton(onClick = onDisconnect, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                 }
             }
@@ -1186,6 +1230,15 @@ private fun SessionScreen(host: Host, onDisconnect: () -> Unit) {
                 quality = quality,
                 stats = stats,
                 onClose = { qualityOpen = false },
+            )
+        }
+        if (clipboardOpen) {
+            ClipboardPanel(
+                connection = connection,
+                state = clipboard,
+                autoCopy = autoCopyClipboard,
+                onAutoCopy = { autoCopyClipboard = it },
+                onClose = { clipboardOpen = false },
             )
         }
     }
@@ -1482,6 +1535,213 @@ private fun QualityPanel(
                 color = Color(0xFF6B7A90),
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+/// Text clipboard, both ways.
+///
+/// The top half mirrors the host's clipboard: the host announces it on connect
+/// and after every change, and with auto-copy on it is already on the phone's
+/// clipboard (the pill over the picture says so). "复制到手机" is the manual
+/// fallback after the user turned auto-copy off.
+///
+/// The bottom half is the send path. Android only lets the foreground app read
+/// its own clipboard, so the phone's copy is pulled in with one tap ("从手机
+/// 粘贴") into a draft the user can edit before it goes to the host.
+@Composable
+private fun ClipboardPanel(
+    connection: MolinkConnection,
+    state: ClipboardState,
+    autoCopy: Boolean,
+    onAutoCopy: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    var draft by remember { mutableStateOf("") }
+    // Panel-local feedback (the phone side of the clipboard); host failures
+    // arrive through `state.notice`.
+    var localNote by remember { mutableStateOf("") }
+
+    // Opening the panel is also a refresh: the host's clipboard may have
+    // changed since the last announcement this session received.
+    LaunchedEffect(Unit) { connection.requestClipboard() }
+
+    fun phoneClipboardText(): String {
+        val clip = manager?.primaryClip ?: return ""
+        if (clip.itemCount == 0) return ""
+        return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+    }
+
+    Surface(color = Color(0xFF151D2B), modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "剪贴板",
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
+                }
+            }
+            Text(
+                "主机剪贴板",
+                color = Color(0xFF5EEAD4),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            Text(
+                if (state.remoteText.isEmpty()) "还没有收到主机的剪贴板内容。"
+                else ClipboardText.summary(state.remoteText),
+                color = Color(0xFF6B7A90),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        state.remoteText.ifEmpty { "（空）" },
+                        color = if (state.remoteText.isEmpty()) Color(0xFF6B7A90) else Color(0xFFEEF3FA),
+                        fontSize = 12.sp,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = {
+                        if (state.remoteText.isEmpty()) {
+                            localNote = "主机剪贴板是空的，没有可复制的文本。"
+                        } else {
+                            manager?.setPrimaryClip(
+                                ClipData.newPlainText("moLink", state.remoteText),
+                            )
+                            localNote = "已复制到手机剪贴板（${ClipboardText.summary(state.remoteText)}）。"
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("复制到手机", fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = { connection.requestClipboard() }) {
+                    Text("刷新", fontSize = 13.sp)
+                }
+            }
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
+            Text(
+                "发送到主机",
+                color = Color(0xFF5EEAD4),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 96.dp, max = 160.dp)
+                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                if (draft.isEmpty()) {
+                    Text(
+                        "在这里输入要发送的文本，或先点「从手机粘贴」。",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 12.sp,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    textStyle = TextStyle(color = Color(0xFFEEF3FA), fontSize = 12.sp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = {
+                    val text = phoneClipboardText()
+                    if (text.isEmpty()) {
+                        localNote = "手机剪贴板没有文本。"
+                    } else {
+                        draft = text
+                        localNote = "已从手机剪贴板取到 ${ClipboardText.summary(text)}。"
+                    }
+                }) {
+                    Text("从手机粘贴", fontSize = 13.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = { connection.sendClipboard(draft) },
+                    shape = RoundedCornerShape(50),
+                    enabled = draft.isNotEmpty(),
+                ) {
+                    Text("发送", fontSize = 13.sp)
+                }
+            }
+            if (state.notice.isNotEmpty()) {
+                Text(
+                    state.notice,
+                    color = if (state.noticeError) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (localNote.isNotEmpty()) {
+                Text(
+                    localNote,
+                    color = Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动接收主机剪贴板", color = Color(0xFFEEF3FA), fontSize = 13.sp)
+                    Text(
+                        "主机复制内容时自动写入手机剪贴板。",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 11.sp,
+                    )
+                }
+                Switch(checked = autoCopy, onCheckedChange = onAutoCopy)
+            }
+            Text(
+                "发送会覆盖主机当前的剪贴板，主机上正在使用的程序随后粘贴到的就是这段文本。",
+                color = Color(0xFF6B7A90),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
             )
         }
     }
