@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -130,6 +131,7 @@ import com.molink.app.net.NetworkKind
 import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
+import com.molink.app.net.ScanTarget
 import com.molink.app.net.TotpCode
 import com.molink.app.net.latencyTier
 import com.molink.app.net.formatThroughput
@@ -142,6 +144,7 @@ import com.molink.app.store.SessionFilter
 import com.molink.app.store.SessionGroups
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
+import com.molink.app.ui.QrScannerScreen
 import com.molink.app.render.PictureGeometry
 import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
@@ -369,6 +372,10 @@ private fun MoLinkApp() {
     // session already on screen re-lays out as soon as it changes.
     val settings = remember { AppSettings(context) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // The camera page sits above the home page: scanning fills the same host
+    // list a typed address would, so the session opens the moment the user
+    // confirms the code it read.
+    var scanOpen by rememberSaveable { mutableStateOf(false) }
     var displayModeWire by rememberSaveable { mutableStateOf(settings.displayMode().wire) }
     var streamDecode by rememberSaveable { mutableStateOf(settings.streamDecode()) }
     var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
@@ -533,7 +540,32 @@ private fun MoLinkApp() {
         }
     }
 
-    if (showSettings) {
+    // One place opens a session for a host, whether the address was typed,
+    // picked from the recent list or read out of a QR code: the recents entry
+    // and the saved host list are updated the same way, so a scanned host
+    // behaves exactly like a typed one.
+    fun connectHost(host: Host) {
+        refreshRecents(store.remember(host.address, host.label))
+        // A host that is already open is switched to, not reconnected;
+        // otherwise the new session joins the list.
+        if (sessionHosts.none { it.address == host.address }) {
+            sessionHosts = sessionHosts + host
+        }
+        activeAddress = host.address
+        sessionOpen = true
+    }
+
+    if (scanOpen) {
+        QrScannerScreen(
+            onClose = { scanOpen = false },
+            onConnect = { target ->
+                scanOpen = false
+                target.address()?.let { address ->
+                    connectHost(Host(address, target.label(), ""))
+                }
+            },
+        )
+    } else if (showSettings) {
         SettingsScreen(
             displayMode = DisplayMode.fromWire(displayModeWire),
             streamDecode = streamDecode,
@@ -680,16 +712,8 @@ private fun MoLinkApp() {
                 rememberLast(emptyList())
                 activeAddress = null
             },
-            onConnect = { host ->
-                refreshRecents(store.remember(host.address, host.label))
-                // A host that is already open is switched to, not reconnected;
-                // otherwise the new session joins the list.
-                if (sessionHosts.none { it.address == host.address }) {
-                    sessionHosts = sessionHosts + host
-                }
-                activeAddress = host.address
-                sessionOpen = true
-            },
+            onConnect = { host -> connectHost(host) },
+            onScan = { scanOpen = true },
             onForget = { host -> refreshRecents(store.forget(host.address)) },
             onToggleFavorite = { host ->
                 refreshRecents(store.setFavorite(host.address, !host.favorite))
@@ -928,6 +952,9 @@ private fun HomeScreen(
     onStopSession: (SessionRuntime) -> Unit,
     onStopAllSessions: () -> Unit,
     onConnect: (Host) -> Unit,
+    // The camera page: a host's QR code carries its ID, address and port, which
+    // is faster than typing them on a phone keyboard.
+    onScan: () -> Unit,
     onForget: (Host) -> Unit,
     onToggleFavorite: (Host) -> Unit,
     onOpenSettings: () -> Unit,
@@ -1125,6 +1152,16 @@ private fun HomeScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
             isError = error != null,
             supportingText = { if (error != null) Text(error!!) },
+            trailingIcon = {
+                IconButton(onClick = onScan, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        Icons.Filled.QrCodeScanner,
+                        contentDescription = "扫码连接",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            },
         )
         // Optional: a phone on the same network cannot read the host's
         // local-only /api/device, so the code shown on the host is what it

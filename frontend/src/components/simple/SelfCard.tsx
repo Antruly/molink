@@ -5,13 +5,16 @@ import {
   Eye,
   EyeOff,
   Pencil,
+  QrCode,
   RefreshCw,
   Server,
   ShieldCheck,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { deviceEndpoints } from '../../lib/device-address'
+import { deviceEndpoints, primaryHost } from '../../lib/device-address'
+import { scanPayload } from '../../lib/scan-code'
 import { useAppStore } from '../../store/app'
+import { ScanConnectDialog } from '../ScanConnectDialog'
 import { Avatar, AvatarPicker } from './Avatar'
 
 export function SelfCard() {
@@ -36,6 +39,9 @@ export function SelfCard() {
   const [notice, setNotice] = useState<string | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [showAllAddresses, setShowAllAddresses] = useState(false)
+  // The connection QR: scanning it on the phone fills the ID and address
+  // without typing them.
+  const [scanOpen, setScanOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   // A consumed single-use code is replaced by the core immediately. Without a
@@ -69,6 +75,15 @@ export function SelfCard() {
   const extraEndpoints = endpoints.slice(1)
   const code = device?.code
   const avatar = device?.avatar
+  // Read by the phone's scanner. The ID makes the code work from anywhere the
+  // directory can be reached; the LAN address is the same-network shortcut and
+  // is what the phone prefers when it is a private address. No code goes in.
+  const scanCode = scanPayload({
+    id: shownId,
+    host: primaryHost(device?.addresses, window.location.hostname),
+    port: device?.port || Number(window.location.port) || 28418,
+    name: storedName,
+  })
 
   const flash = (message: string) => {
     setNotice(message)
@@ -186,6 +201,15 @@ export function SelfCard() {
                 {copied === 'id' ? <Check size={12} className="text-accent" /> : <Copy size={12} />}
               </button>
             ) : null}
+            <button
+              type="button"
+              className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted hover:bg-accent-soft hover:text-accent"
+              onClick={() => setScanOpen(true)}
+              title={t('simple.scanConnect')}
+              aria-label={t('simple.scanConnect')}
+            >
+              <QrCode size={13} />
+            </button>
           </div>
           {primaryEndpoint ? (
             <div className="mt-0.5">
@@ -326,6 +350,14 @@ export function SelfCard() {
       {notice ? (
         <div className="mt-2 text-center text-[10px] text-accent">{notice}</div>
       ) : null}
+
+      <ScanConnectDialog
+        open={scanOpen}
+        payload={scanCode}
+        id={shownId}
+        endpoint={primaryEndpoint}
+        onClose={() => setScanOpen(false)}
+      />
 
       <AvatarPicker
         open={pickerOpen}
