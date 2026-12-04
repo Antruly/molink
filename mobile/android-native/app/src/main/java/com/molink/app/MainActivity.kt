@@ -98,6 +98,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -1797,6 +1798,14 @@ private fun SessionScreen(
     val quality by connection.quality.collectAsState()
     val displays by connection.displays.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
+    // The tile picture is painted on the socket thread, so its frame counter
+    // arrives as a flow and is mirrored into Compose state on this thread; the
+    // canvas reads that inside the draw scope, which invalidates the draw
+    // without recomposing the page.
+    var tileVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(connection) {
+        connection.renderer.version.collect { tileVersion = it.toInt() }
+    }
     // The host only encodes frames for a viewer that says it is looking.
     // Tie that lease to this page being resumed: the home page, another app
     // or the lock screen ends it, and coming back renews it before the
@@ -2078,7 +2087,9 @@ private fun SessionScreen(
             // picture would draw over the video.
             if (!streamActive) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    connection.renderer.version
+                    // Reading the mirrored counter here (draw scope) repaints
+                    // when a tile lands without a recomposition.
+                    tileVersion
                     val rectF = viewNow.rect ?: return@Canvas
                     // A session restored by the system has no decoded picture
                     // yet; the last frame this host showed us stands in until

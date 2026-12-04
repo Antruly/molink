@@ -1022,7 +1022,7 @@ class MolinkConnection(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (closed || generation != socketGeneration) return
-                Log.i(TAG, "socket failed: ${t.message} http=${response?.code}")
+                Log.i(TAG, "socket failed: ${t.message} http=${response?.code}", t)
                 if (response != null && (response.code == 401 || response.code == 403)) {
                     fatal = true
                     cleanupSocket()
