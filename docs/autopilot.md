@@ -389,6 +389,23 @@
 > 无 `reconnect`，会话页画面继续随帧更新（两次截图 sha256 不同）；流模式对照（本机 core
 > 40701 vp9）`decoded=60/120/180 dropped=0`，`logcat -b crash` 0 行。`testDebugUnitTest`
 > 15 套件 77 例 0 失败。
+> 发布 0.12.73（`android-0.12.73` 指向 60f5ff3，合并提交 PR #263）：`android-native` 工作流
+> 3m44s 成功（run 47334567147），两个资产各 10 697 016 字节（sha256 `71767c0e…a428`）。经
+> ghfast 镜像取 arm64 包，大小与 digest 一致、sha256 相同，`unzip -tq` 无错，versionCode 12073 /
+> versionName 0.12.73，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，
+> `firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 20:31:58；冷启动恢复会话后用
+> 发布包复测显示器切换：面板两行 → 点副屏 → `display select 副屏 · 800×600 sent=true`、
+> `display now 副屏 · 800×600 of 2`，工具条 `800×600 · 9fps / 16.5MB/s · 延迟2ms`，`logcat -b
+> crash` 0 行。截图 `…-release-panel.png`。
+> 发布 0.12.74（`android-0.12.74` 指向 797dc24，合并提交 PR #264）：工作流 3m40s 成功
+> （run 47336111692），两个资产各 10 697 568 字节（sha256 `2f015884…1d8b`）。经 ghfast 镜像取
+> arm64 包逐字节一致，`unzip -tq` 无错，versionCode 12074 / versionName 0.12.74，证书
+> SHA-256 `c73b2252…`。模拟器覆盖安装 Success，`firstInstallTime` 保留、`lastUpdateTime`
+> 20:42:27；发布包冷启动（流宿主 40701 自动恢复）：只有一次 `hello`，`socket failed` 计数 0，
+> 无 reconnect；进会话 tile 帧 `applied=true`、`surface 1920x1080 ready`；再连假宿主 40795 复测
+> 显示器：`display select 主屏 · 640×360 sent=true`、`display now 主屏 · 640×360 of 2`，工具条
+> `640×360 · 10fps / 8.8MB/s · 延迟12ms`，`logcat -b crash` 0 行。截图
+> `…-release-main.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组」「自建 https 目录自签证书
 > 信任」「组合键条补充常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
