@@ -162,6 +162,8 @@ void run(backend& side, const restart_policy& policy) {
 
     side.log_service("core started pid=" + std::to_string(pid));
 
+    int polls_alive = 0;      // polls this core has been supervised for
+    int polls_unhealthy = 0;  // consecutive failed health probes
     for (;;) {
       if (side.stopping()) {
         if (side.detach_requested()) {
@@ -199,6 +201,27 @@ void run(backend& side, const restart_policy& policy) {
         log_restart(side, decided, policy);
         side.sleep_interruptible(decided.delay_ms);
         break;
+      }
+
+      // A core can stay alive with a wedged event loop: the process keeps the
+      // web port bound but never answers `/api/device` again, so the desktop
+      // shell can neither adopt it nor bind a second one. The symptom in the
+      // field is shell.log "core start failed: ... busy port" followed by
+      // "giving up: no reachable core", repeated until someone kills the
+      // process by hand. Waiting for the process to exit supervises it
+      // forever; probe it and take the normal crash path instead.
+      ++polls_alive;
+      if (policy.unhealthy_after_polls > 0 &&
+          polls_alive > policy.health_grace_polls) {
+        if (side.core_responsive()) {
+          polls_unhealthy = 0;
+        } else if (++polls_unhealthy >= policy.unhealthy_after_polls) {
+          side.log_service("core unresponsive, stopping it (pid=" +
+                           std::to_string(pid) + ")");
+          side.stop_core();
+          polls_unhealthy = 0;
+          polls_alive = 0;
+        }
       }
     }
   }
