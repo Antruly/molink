@@ -789,7 +789,8 @@ void install_error(const wchar_t* stage, DWORD code) {
   char stamp[32] = {};
   std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S",
                 std::localtime(&now));
-  log << stamp << " " << stage << " failed (error " << code << ")\n";
+  log << stamp << " " << wide_to_utf8(stage) << " failed (error "
+      << code << ")\n";
 }
 
 bool install_service() {
