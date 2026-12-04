@@ -315,6 +315,22 @@
 > （2026-12-03 17:13:57）、`lastUpdateTime` 14:15:36；冷启动自动恢复会话 `已连接 · 640×360`，
 > 首页无权限提示卡，`dumpsys notification` 有 `channel=molink_sessions category=service actions=1`
 > 记录，`logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.68-release-home.png`。
+> 主机未开局域网访问时的失败文案（0.12.71 / 12071）：此前 `allow_remote_access=0` 的宿主把远端
+> `/api/device` 在解析 HTTP 前直接断连（模拟器上表现为 `IOException: unexpected end of stream`），
+> 客户端把它当“不接受自动凭据”，给出「请输入主机屏幕上显示的验证码」——而该主机的 WebSocket 同样
+> 在 accept 时被策略关闭，输码永远连不上，随后还按 15 次退避空转。现在 `net/HostRefusal.kt` 把
+> 三种回答分开：`403 remote_access_disabled`（明确拒绝）、socket 未答即断（`unexpected end of
+> stream` / `connection reset` / `broken pipe`，策略拒绝）、真正的超时或连接失败（不可达）。前两种
+> 只给「主机拒绝了本机的连接…请在主机上确认『偏好设置 → 安全 → 允许局域网/IP 访问』已打开」与
+> 「重新连接」，不再出验证码框、不再无限重连；带码连接在 `welcome` 之前被关闭时，会补探一次
+> `/api/device`（2.5 s）区分“策略关闭”与“链路抖动”。实测（molink2，本机合成宿主 0.12.58 端口
+> 40793，配置 `allow_remote_access=0`，局域网地址 `192.168.2.112:40793`）：空白码 → 直接出
+> 上述文案，`logcat` `device probe failed: IOException: unexpected end of stream`，无验证码框；
+> 填码 `123456` 再连 → `socket failed … http=null` 后 6 ms 出同一条文案（此前会一直「重连中」）；
+> 假宿主回 `403 {"code":"remote_access_disabled"}`（与核心 `api.cpp` 的 access 中间件同体）→
+> 「主机没有允许局域网访问…」；对照 `10.0.2.2:40793`（本机回环，允许）仍正常出画面。
+> 真机未验证：核心版本不同（部分构建只断连不回首）时文案都落在“拒绝/不可达”两档，语义仍正确。
+> `testDebugUnitTest` 12 套件 59 例 0 失败（新增 HostRefusalTest 5），`logcat -b crash` 0 行。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

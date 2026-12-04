@@ -245,6 +245,10 @@ class MolinkConnection(
     /// True once the host rejected the credentials. Reconnecting would only
     /// burn attempts against the same code, so the screen asks for a new one.
     private var fatal = false
+    /// True once the current socket said `welcome`. A socket that dies before
+    /// that never had a session; the host may have closed it at accept time
+    /// because LAN access is off, which is a policy answer, not a flaky link.
+    private var welcomed = false
     /// Consecutive failed attempts; reset by every welcome.
     private var attempt = 0
     /// Quick retries of the very first `/api/device` probe when the host did
@@ -707,8 +711,23 @@ class MolinkConnection(
                 // on a first connect (a host still booting, a link that just
                 // came up) before saying so.
                 val reason = failure?.message.orEmpty()
-                val refused = reason.startsWith("device http") ||
-                    reason.contains("unexpected end of stream")
+                // The host answered and named the reason: `remote_access_disabled`
+                // means its LAN switch is off, which no code can fix -- the
+                // remote socket is closed at accept time. Say that instead of
+                // sending the user to a code box that is guaranteed to fail.
+                if (HostRefusal.isAccessDisabled(reason)) {
+                    _state.value = ConnectionState.Failed(HostRefusal.accessDisabledCopy())
+                    return
+                }
+                // The host closed the socket without answering: its access hook
+                // dropped this machine before HTTP. That is a policy answer, so
+                // neither a retry nor a verification code can get past it; the
+                // way on is the host's own security switch.
+                if (HostRefusal.isClosedByHost(reason)) {
+                    _state.value = ConnectionState.Failed(HostRefusal.refusedCopy())
+                    return
+                }
+                val refused = reason.startsWith("device http")
                 if (!refused && attempt == 0 && probeAttempts < MAX_PROBE_ATTEMPTS) {
                     probeAttempts += 1
                     val waitMs = 500L * probeAttempts
@@ -727,7 +746,7 @@ class MolinkConnection(
                         if (refused) {
                             "这台主机不接受本机自动获取连接凭据，请输入主机屏幕上显示的验证码。"
                         } else {
-                            "连接不上该主机，请确认主机在线、地址填写正确后重试。"
+                            HostRefusal.unreachableCopy()
                         },
                         // A credential refusal has a way on: the code box on
                         // this page, not another blind retry.
@@ -799,6 +818,7 @@ class MolinkConnection(
                     return
                 }
                 lastRxAt = SystemClock.elapsedRealtime()
+                welcomed = false
                 webSocket.send(helloJson(sessionToken))
                 _state.value = ConnectionState.Connecting("已建立连接，等待主机确认…")
                 welcomeJob?.cancel()
@@ -817,6 +837,7 @@ class MolinkConnection(
                 when (message.optString("type")) {
                     "welcome" -> {
                         welcomeJob?.cancel()
+                        welcomed = true
                         val session = parseWelcome(message, hostName)
                         pushMode = session.pushSupported
                         // The host is back. The next drop starts its backoff
@@ -941,6 +962,42 @@ class MolinkConnection(
                         needsCode = true,
                     )
                 } else {
+                    // Before `welcome` the socket has no session yet. A host
+                    // with LAN access off closes it at accept time, which looks
+                    // exactly like a flaky link; ask `/api/device` once on the
+                    // first attempt to see whether the door is shut by policy.
+                    val endpoint = MolinkAddress.parse(address)
+                    if (!welcomed && attempt == 0 && endpoint != null) {
+                        val (probeHost, probePort) = endpoint
+                        scope.launch {
+                            val hint = runCatching {
+                                fetchDevice(probeHost, probePort, DEVICE_HINT_TIMEOUT_MS)
+                            }.exceptionOrNull()
+                            if (closed || generation != socketGeneration) return@launch
+                            if (hint != null && HostRefusal.isAccessDisabled(hint.message.orEmpty())) {
+                                Log.i(TAG, "socket closed before welcome: ${HostRefusal.ACCESS_DISABLED}")
+                                fatal = true
+                                cleanupSocket()
+                                _state.value = ConnectionState.Failed(HostRefusal.accessDisabledCopy())
+                            } else if (hint != null &&
+                                HostRefusal.isClosedByHost(hint.message.orEmpty())
+                            ) {
+                                // The host closes `/api/device` the same way it
+                                // closed the socket: its access hook refuses
+                                // this machine, so a code or a retry is useless.
+                                Log.i(TAG, "socket closed before welcome: access refused")
+                                fatal = true
+                                cleanupSocket()
+                                _state.value = ConnectionState.Failed(HostRefusal.refusedCopy())
+                            } else {
+                                scheduleReconnect(
+                                    if (response != null) "主机拒绝了连接（HTTP ${response.code}）"
+                                    else "连接中断",
+                                )
+                            }
+                        }
+                        return
+                    }
                     scheduleReconnect(
                         if (response != null) "主机拒绝了连接（HTTP ${response.code}）"
                         else "连接中断",
@@ -1145,17 +1202,24 @@ class MolinkConnection(
         return hello.toString()
     }
 
-    private fun fetchDevice(host: String, port: Int): DeviceInfo {
+    private fun fetchDevice(host: String, port: Int, timeoutMs: Long = DEVICE_TIMEOUT_MS): DeviceInfo {
         val builder = Request.Builder().url("http://$host:$port/api/device")
         // `10.0.2.2` is the emulator's alias for the development machine's
         // loopback; the core only serves device credentials when the Host
         // header names loopback as well, so say where the request really goes.
         if (host == "10.0.2.2") builder.header("Host", "127.0.0.1:$port")
-        val http = client.newBuilder().readTimeout(6, TimeUnit.SECONDS).build()
+        val http = client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
         http.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-                Log.w(TAG, "device fetch failed: HTTP ${response.code}")
-                error("device http ${response.code}")
+                // The body names the refusal: `remote_access_disabled` means the
+                // host is up but serves only itself, `unauthorized` means it
+                // wants a code. Same status family, different way out.
+                val wireCode = runCatching {
+                    JSONObject(response.body?.string().orEmpty()).optString("code")
+                }.getOrDefault("")
+                Log.w(TAG, "device fetch failed: HTTP ${response.code} code=$wireCode")
+                error("device http ${response.code} $wireCode".trim())
             }
             val body = JSONObject(response.body?.string().orEmpty())
             return DeviceInfo(
@@ -1238,6 +1302,13 @@ class MolinkConnection(
         /// host's 15 s window, so one slow tick never stops the stream.
         const val WATCH_LEASE_RENEW_MS = 10_000L
         const val WELCOME_TIMEOUT_MS = 8_000L
+        /// A loopback `/api/device` answers in milliseconds; a host that keeps
+        /// this request open has either no local token to hand out or its LAN
+        /// switch off, and waiting longer only makes the first card look dead.
+        const val DEVICE_TIMEOUT_MS = 6_000L
+        /// The same probe used purely to explain a dropped socket, so it must
+        /// not add a second long wait on top of the reconnect delay.
+        const val DEVICE_HINT_TIMEOUT_MS = 2_500L
         /// Three ping intervals without a single message means the socket is a
         /// zombie (Wi-Fi to mobile handoff, host suspended); reconnect instead
         /// of waiting for a TCP timeout that can take minutes.
