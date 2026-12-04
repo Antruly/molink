@@ -406,8 +406,18 @@
 > 显示器：`display select 主屏 · 640×360 sent=true`、`display now 主屏 · 640×360 of 2`，工具条
 > `640×360 · 10fps / 8.8MB/s · 延迟12ms`，`logcat -b crash` 0 行。截图
 > `…-release-main.png`。
-> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组」「自建 https 目录自签证书
-> 信任」「组合键条补充常用快捷键」。
+> 首页会话列表按状态分区（0.12.75 / 12075）：多路会话时卡片按「已连接 / 连接中 / 未连接」三档
+> 分区，固定顺序（有画面的在前），组内仍按显示名排序；只有一档时不加小标题（否则只是重复筛选片
+> 上的数字），两档以上才出现，标题颜色与状态点一致。判定抽到 `store/SessionGroups.kt`
+> （`bucketOf`/`group` 纯函数）。实测（molink2 + 合成宿主 40731 + 只回升级不应答 hello 的宿主
+> 40798 + 无监听 40799）：四路会话时首页依次「已连接 · 1」「连接中 · 1」（40798
+> 「已建立连接，等待主机确认…」）「未连接 · 2」；点「仅活动」后只剩前两档、小标题仍在；
+> `app_settings.xml` `session_filter` 写回 `all`/`active` 正确。「全部断开」后列表消失。
+> `testDebugUnitTest` 16 套件 82 例 0 失败（新增 SessionGroupsTest 5），`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.75-groups-connecting.png`（三档）、`-groups.png`（两档）、
+> `-groups-two.png`（已连接 + 连接中）、`-groups-active.png`（仅活动）。
+> 下一步：真机走查仍是唯一大缺口；功能候补「自建 https 目录自签证书信任」「组合键条补充
+> 常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

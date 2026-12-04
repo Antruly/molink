@@ -135,7 +135,9 @@ import com.molink.app.net.planFor
 import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
 import com.molink.app.store.PointerMode
+import com.molink.app.store.SessionBucket
 import com.molink.app.store.SessionFilter
+import com.molink.app.store.SessionGroups
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.render.PictureGeometry
@@ -960,29 +962,49 @@ private fun HomeScreen(
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
                 )
             }
-            shown.forEach { (runtime, state) ->
-                LiveSessionCard(
-                    label = runtime.label,
-                    address = runtime.host.address,
-                    state = state,
-                    onOpen = { onOpenSession(runtime) },
-                    onRetry = { onRetrySession(runtime) },
-                    onRename = {
-                        renameText = runtime.label
-                        renaming = runtime
-                    },
-                    onStop = { onStopSession(runtime) },
-                )
-                // The app dialled this host on its own at launch; say so until
-                // the picture is back, so the card does not look accidental.
-                if (runtime.host.address == restoredAddress &&
-                    (state is ConnectionState.Connecting || state is ConnectionState.Reconnecting)
-                ) {
+            // Cards are bucketed by what the socket can do right now: with a
+            // live host, a dialling one and a dead one on the page, a flat list
+            // makes the eye read every status line to find the picture. The
+            // name sort above still decides the order inside each bucket.
+            val sections = SessionGroups.group(shown)
+            // One bucket needs no heading -- it would just repeat the chip count.
+            val showSectionHeads = sections.size > 1
+            sections.forEach { (bucket, members) ->
+                if (showSectionHeads) {
                     Text(
-                        "正在恢复上次的会话，连上后点「返回会话」继续。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+                        "${bucket.label} · ${members.size}",
+                        fontSize = 11.sp,
+                        color = when (bucket) {
+                            SessionBucket.LIVE -> Color(0xFF5EEAD4).copy(alpha = 0.85f)
+                            SessionBucket.DIALING -> Color(0xFFFFC66D).copy(alpha = 0.85f)
+                            SessionBucket.OFFLINE -> Color(0xFFFF8F87).copy(alpha = 0.85f)
+                        },
                     )
+                }
+                members.forEach { (runtime, state) ->
+                    LiveSessionCard(
+                        label = runtime.label,
+                        address = runtime.host.address,
+                        state = state,
+                        onOpen = { onOpenSession(runtime) },
+                        onRetry = { onRetrySession(runtime) },
+                        onRename = {
+                            renameText = runtime.label
+                            renaming = runtime
+                        },
+                        onStop = { onStopSession(runtime) },
+                    )
+                    // The app dialled this host on its own at launch; say so until
+                    // the picture is back, so the card does not look accidental.
+                    if (runtime.host.address == restoredAddress &&
+                        (state is ConnectionState.Connecting || state is ConnectionState.Reconnecting)
+                    ) {
+                        Text(
+                            "正在恢复上次的会话，连上后点「返回会话」继续。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+                        )
+                    }
                 }
             }
         }
