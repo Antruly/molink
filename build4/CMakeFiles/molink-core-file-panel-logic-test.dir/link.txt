@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-file-panel-logic-test.dir/link.d "CMakeFiles/molink-core-file-panel-logic-test.dir/tests/file_panel_logic_test.cpp.o" "CMakeFiles/molink-core-file-panel-logic-test.dir/home/zwy/dev/molink-cc-capture/shell/windows/file_panel_logic.cpp.o" -o molink-core-file-panel-logic-test
