@@ -394,6 +394,12 @@
   versionCode 12064、versionName 0.12.64、证书 SHA-256 `c73b2252…`；模拟器 `adb install -r`
   输出 `Success`，`firstInstallTime` 保留、`lastUpdateTime` 更新，冷启动恢复会话并正常出画
   （截图 `docs/screenshots/android-0.12.64-release-home.png`、`…-release-session.png`）。
+- 已发布 `android-0.12.66`（2026-12-04，工作流 2m38s 成功，run 47266303924，标签指向 `a1b1e54`）：资产
+  `moLink-android-0.12.66-arm64-v8a.apk` 与 `…-universal.apk`，各 10 667 260 字节，标题
+  `moLink Android 0.12.66`；镜像下载 sha256 `ae47b78bd220b55b747e602d92c5f120a987cb9cc583c14df99be75d536a3b42`
+  （与 release asset digest 一致），`unzip -tq` 无错，versionCode 12066、versionName 0.12.66、
+  证书 SHA-256 `c73b2252…`；模拟器覆盖安装 Success、`firstInstallTime` 保留，冷启动恢复会话，
+  发布包上复测「会话内输入验证码」流程出画面（截图 `android-0.12.66-release-*.png`）。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

@@ -219,6 +219,17 @@
 > 真实宿主上复现。截图 `docs/screenshots/android-0.12.66-needs-code.png`、
 > `android-0.12.66-code-dialog.png`、`android-0.12.66-code-connected.png`、
 > `android-0.12.66-code-toolbar.png`。
+> 发布 0.12.66（`android-0.12.66` 指向 a1b1e54）：`android-native` 工作流 2m38s 成功
+> （run 47266303924，04:24:10Z→04:26:48Z），两个资产各 10 667 260 字节；经 ghfast 镜像取
+> arm64 资产，sha256 `ae47b78b…3b42` 与 release asset digest 一致，`unzip -tq` 无错，
+> versionCode 12066 / versionName 0.12.66，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器
+> molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime`
+> 2026-12-04 12:27:28；冷启动自动恢复会话「已连接 · 640×360」。发布包上复测验证码流程：
+> 连 `192.168.2.112:40771` 无码 → 失败页 +「输入验证码」；输入长期码后 `code submitted
+> (32 chars)` → `surface 640x360 ready` → `deflate-bgra` 帧，工具条 `640×360 · deflate-bgra ·
+> 24 fps · 3960 KB/s`，`logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.66-release-home.png`、
+> `android-0.12.66-release-needs-code.png`、`android-0.12.66-release-code-dialog.png`、
+> `android-0.12.66-release-session.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「会话列表显示
 > 全部/仅活动」「常驻通知渠道」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
