@@ -230,8 +230,19 @@
 > 24 fps · 3960 KB/s`，`logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.66-release-home.png`、
 > `android-0.12.66-release-needs-code.png`、`android-0.12.66-release-code-dialog.png`、
 > `android-0.12.66-release-session.png`。
-> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「会话列表显示
-> 全部/仅活动」「常驻通知渠道」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
+> 首页会话列表「全部 / 仅活动」（0.12.69 / 12069）：列表头下方两枚药丸筛选片，只统计
+> 有画面可看的会话（已连接/连接中/重连中），失败与空闲的折叠起来；筛选片只在确有卡片被
+> 藏起时出现，折叠后为空会说明去哪看，且单张失败卡片也不至于把入口一起藏掉（首版即踩）。
+> 选择写 `app_settings` 的 `session_filter`，杀进程后仍在。实测（molink2 + 本机 core
+> 40701）：连两路（40701 已连接、40799 拒绝连接），「全部 · 2 / 仅活动 · 1」，选仅活动后
+> 只剩已连接卡片、列表头仍显示总数 2；force-stop 后重启再连一路失败宿主，筛选片仍是
+> 选中的「仅活动」、失败卡隐藏（`app_settings.xml` `session_filter=active`）；只剩失败
+> 卡片时出现「没有进行中的会话…」与两枚筛选片，点「全部」恢复失败卡片并可重试/断开，
+> pref 回到 `all`；`logcat -b crash` 0 行。`testDebugUnitTest` 10 套件 49 例 0 失败
+> （新增 SessionFilterTest 4）。截图 `docs/screenshots/android-0.12.69-sessions-all.png`、
+> `-sessions-active.png`、`-sessions-active-persisted.png`、`-sessions-active-empty.png`。
+> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「常驻通知渠道」
+「会话列表按状态分组」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
 > 网络延迟显示（0.12.67 / 12067）：会话的 `ping` 一直带着自己的时间戳，主机的 `pong`
 > 会原样回传，但客户端把 `pong` 丢掉了、`viewer` 统计里的 `rtt` 还是写死的 0。现在用回传
 > 时间戳算真实往返（`net/Latency.kt`，纯函数可单测：异常/过期样本丢弃、四次平滑），工具条

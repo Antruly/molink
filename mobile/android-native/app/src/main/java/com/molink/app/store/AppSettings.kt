@@ -78,6 +78,16 @@ class AppSettings(context: Context) {
         prefs.edit().putBoolean(KEY_KEEP_AWAKE, enabled).apply()
     }
 
+    /// Which session cards the home page lists: everything or only the ones
+    /// with a live socket. Kept here rather than in the page so the choice
+    /// survives a process kill, like the other page-level switches.
+    fun sessionFilter(): SessionFilter =
+        SessionFilter.fromWire(prefs.getString(KEY_SESSION_FILTER, null))
+
+    fun setSessionFilter(filter: SessionFilter) {
+        prefs.edit().putString(KEY_SESSION_FILTER, filter.wire).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
@@ -85,5 +95,6 @@ class AppSettings(context: Context) {
         const val KEY_WIFI_ONLY = "wifi_only_transfers"
         const val KEY_POINTER = "pointer_mode"
         const val KEY_KEEP_AWAKE = "keep_awake_in_session"
+        const val KEY_SESSION_FILTER = "session_filter"
     }
 }

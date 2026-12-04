@@ -130,6 +130,7 @@ import com.molink.app.net.planFor
 import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
 import com.molink.app.store.PointerMode
+import com.molink.app.store.SessionFilter
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.render.PictureGeometry
@@ -363,6 +364,10 @@ private fun MoLinkApp() {
     var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
     var pointerModeWire by rememberSaveable { mutableStateOf(settings.pointerMode().wire) }
     var keepAwake by rememberSaveable { mutableStateOf(settings.keepAwakeInSession()) }
+    // Which session cards the home page lists. Stored with the other
+    // preferences so a phone that hides failed hosts keeps hiding them after a
+    // restart; the page still shows the count of everything.
+    var sessionFilterWire by rememberSaveable { mutableStateOf(settings.sessionFilter().wire) }
     // Every live session (socket + snapshot) is kept at the app level, so the
     // home page can list several of them and switch between them without a
     // reconnect. The saved state carries the hosts across a process kill; the
@@ -580,6 +585,11 @@ private fun MoLinkApp() {
             restoredAddress = autoRestoredAddress,
             notificationBlocked = notificationBlocked,
             autoRestore = autoRestore,
+            sessionFilter = SessionFilter.fromWire(sessionFilterWire),
+            onSelectSessionFilter = { filter ->
+                sessionFilterWire = filter.wire
+                settings.setSessionFilter(filter)
+            },
             onToggleAutoRestore = { enabled ->
                 autoRestore = enabled
                 lastStore.setAutoRestore(enabled)
@@ -770,6 +780,37 @@ private fun LiveSessionCard(
 }
 
 @Composable
+private fun SessionFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = Color(0xFF5EEAD4)
+    Surface(
+        color = if (selected) accent else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .border(
+                1.dp,
+                if (selected) accent else Color(0xFF3A4C62),
+                RoundedCornerShape(50),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = if (selected) {
+                Color(0xFF052E28)
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
 private fun HomeScreen(
     recents: List<Host>,
     sessions: List<SessionRuntime>,
@@ -784,6 +825,10 @@ private fun HomeScreen(
     // of the page owns it.
     autoRestore: Boolean,
     onToggleAutoRestore: (Boolean) -> Unit,
+    // Whether the card list shows every socket or only the ones still trying
+    // to paint; the choice is app-wide and persisted.
+    sessionFilter: SessionFilter,
+    onSelectSessionFilter: (SessionFilter) -> Unit,
     onOpenSession: (SessionRuntime) -> Unit,
     onRetrySession: (SessionRuntime) -> Unit,
     onRenameSession: (SessionRuntime, String) -> Unit,
@@ -852,12 +897,17 @@ private fun HomeScreen(
                 compareBy<SessionRuntime> { it.label.lowercase() }
                     .thenBy { it.host.address },
             )
+            // Read each card's state once: the filter and the card itself must
+            // agree on the same snapshot (sessionStateOf is composable).
+            val cards = ordered.map { it to sessionStateOf(it) }
+            val activeCount = cards.count { SessionFilter.ACTIVE.shows(it.second) }
+            val shown = cards.filter { sessionFilter.shows(it.second) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "进行中的会话 · ${ordered.size}",
+                    "进行中的会话 · ${cards.size}",
                     modifier = Modifier.weight(1f),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
@@ -868,8 +918,32 @@ private fun HomeScreen(
                     Text("全部断开", fontSize = 12.sp, color = Color(0xFFFF8F87))
                 }
             }
-            ordered.forEach { runtime ->
-                val state = sessionStateOf(runtime)
+            // The toggle only earns its space when some card is held back:
+            // with every session live, 仅活动 would list the same set. It must
+            // also stay reachable when the filter hides the *only* card (one
+            // failed host left), or the user is stuck with an empty list.
+            if (activeCount < cards.size) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SessionFilterChip(
+                        label = "全部 · ${cards.size}",
+                        selected = sessionFilter == SessionFilter.ALL,
+                        onClick = { onSelectSessionFilter(SessionFilter.ALL) },
+                    )
+                    SessionFilterChip(
+                        label = "仅活动 · $activeCount",
+                        selected = sessionFilter == SessionFilter.ACTIVE,
+                        onClick = { onSelectSessionFilter(SessionFilter.ACTIVE) },
+                    )
+                }
+            }
+            if (shown.isEmpty()) {
+                Text(
+                    "没有进行中的会话，失败的会话已折叠；点「全部」可以看到并重试或断开。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+                )
+            }
+            shown.forEach { (runtime, state) ->
                 LiveSessionCard(
                     label = runtime.label,
                     address = runtime.host.address,
