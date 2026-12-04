@@ -116,6 +116,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.molink.app.net.ClipboardState
 import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
+import com.molink.app.net.DeviceId
+import com.molink.app.net.DirectoryLookup
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkAddress
@@ -366,6 +368,9 @@ private fun MoLinkApp() {
     var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
     var pointerModeWire by rememberSaveable { mutableStateOf(settings.pointerMode().wire) }
     var keepAwake by rememberSaveable { mutableStateOf(settings.keepAwakeInSession()) }
+    // The directory an ID connection is looked up in. Empty means the built-in
+    // one, shown as such in settings.
+    var idServer by rememberSaveable { mutableStateOf(settings.idServer()) }
     // Which session cards the home page lists. Stored with the other
     // preferences so a phone that hides failed hosts keeps hiding them after a
     // restart; the page still shows the count of everything.
@@ -525,6 +530,7 @@ private fun MoLinkApp() {
             wifiOnlyTransfers = wifiOnlyTransfers,
             pointerMode = PointerMode.fromWire(pointerModeWire),
             keepAwake = keepAwake,
+            idServer = idServer,
             onDisplayMode = { mode ->
                 displayModeWire = mode.wire
                 settings.setDisplayMode(mode)
@@ -544,6 +550,10 @@ private fun MoLinkApp() {
             onKeepAwake = { enabled ->
                 keepAwake = enabled
                 settings.setKeepAwakeInSession(enabled)
+            },
+            onIdServer = { url ->
+                idServer = url
+                settings.setIdServer(url)
             },
             onBack = { showSettings = false },
         )
@@ -1032,16 +1042,21 @@ private fun HomeScreen(
         Button(
             onClick = {
                 val value = address.trim()
-                val alreadyOpen = sessions.any { it.host.address == value }
+                // A directory ID is typed as `F2W-KSE-44Y` (or without the
+                // dashes); store the grouped form so the card and the recent
+                // list show what the host screen shows.
+                val id = if (DeviceId.looksLikeId(value)) DeviceId.normalize(value) else null
+                val canonical = id?.let { DeviceId.display(it) } ?: value
+                val alreadyOpen = sessions.any { it.host.address == canonical }
                 when {
                     value.isEmpty() -> error = "先输入对方 ID 或地址"
                     // Refuse a typo here: creating a session for an address
                     // the connection cannot parse only lands on an error page.
-                    MolinkAddress.parse(value) == null ->
-                        error = "地址格式不正确，请填写主机地址，例如 192.168.1.10:40701"
+                    id == null && MolinkAddress.parse(value) == null ->
+                        error = "地址格式不正确，请填写主机地址（例如 192.168.1.10:28418）或 9 位设备 ID"
                     !alreadyOpen && sessions.size >= MAX_SESSIONS ->
                         error = "同时最多 $MAX_SESSIONS 个会话，先在卡片上断开一个"
-                    else -> onConnect(Host(value, value, code.trim()))
+                    else -> onConnect(Host(canonical, canonical, code.trim()))
                 }
             },
             modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -1254,11 +1269,13 @@ private fun SettingsScreen(
     wifiOnlyTransfers: Boolean,
     pointerMode: PointerMode,
     keepAwake: Boolean,
+    idServer: String,
     onDisplayMode: (DisplayMode) -> Unit,
     onStreamDecode: (Boolean) -> Unit,
     onWifiOnlyTransfers: (Boolean) -> Unit,
     onPointerMode: (PointerMode) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
+    onIdServer: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1268,6 +1285,9 @@ private fun SettingsScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull().orEmpty()
     }
+    var editingServer by remember { mutableStateOf(false) }
+    var serverText by remember { mutableStateOf(idServer) }
+    var serverError by remember { mutableStateOf<String?>(null) }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -1472,6 +1492,36 @@ private fun SettingsScreen(
                         Switch(checked = wifiOnlyTransfers, onCheckedChange = onWifiOnlyTransfers)
                     }
                 }
+                SettingCard(
+                    title = "设备 ID 服务器",
+                    description = "按设备 ID 连接时用它把 ID 换成当天的地址。留空使用内置目录；" +
+                        "自建目录可填 http:// 或 https:// 地址，直连只在建连时发生，不通媒体。",
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (idServer.isBlank()) "内置目录" else "自定义目录",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (idServer.isBlank()) DirectoryLookup.DEFAULT_URL else idServer,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            )
+                        }
+                        TextButton(onClick = {
+                            serverText = idServer
+                            serverError = null
+                            editingServer = true
+                        }) { Text("修改", fontSize = 12.sp) }
+                    }
+                }
                 if (version.isNotEmpty()) {
                     Text(
                         "moLink Android $version",
@@ -1482,6 +1532,56 @@ private fun SettingsScreen(
                 }
             }
         }
+    }
+    if (editingServer) {
+        AlertDialog(
+            onDismissRequest = { editingServer = false },
+            title = { Text("设备 ID 服务器") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "留空使用内置目录。自建目录请填完整地址，例如 http://192.168.1.10:28430；" +
+                            "https 需要服务器证书被系统信任。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    )
+                    OutlinedTextField(
+                        value = serverText,
+                        onValueChange = {
+                            serverText = it
+                            serverError = null
+                        },
+                        singleLine = true,
+                        isError = serverError != null,
+                        label = { Text("服务器地址") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    serverError?.let {
+                        Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val value = serverText.trim().trimEnd('/')
+                    when {
+                        value.isEmpty() -> {
+                            onIdServer("")
+                            editingServer = false
+                        }
+                        !value.startsWith("http://") && !value.startsWith("https://") ->
+                            serverError = "地址需以 http:// 或 https:// 开头"
+                        else -> {
+                            onIdServer(value)
+                            editingServer = false
+                        }
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingServer = false }) { Text("取消") }
+            },
+        )
     }
 }
 

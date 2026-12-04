@@ -10,7 +10,7 @@ import org.junit.Test
 class MolinkAddressTest {
     @Test
     fun bareHostUsesTheDefaultPort() {
-        assertEquals("192.168.1.10" to 40701, MolinkAddress.parse("192.168.1.10"))
+        assertEquals("192.168.1.10" to 28418, MolinkAddress.parse("192.168.1.10"))
     }
 
     @Test
@@ -20,13 +20,13 @@ class MolinkAddressTest {
 
     @Test
     fun urlsAreAccepted() {
-        assertEquals("host.example" to 40701, MolinkAddress.parse("ws://host.example/ws/session"))
+        assertEquals("host.example" to 28418, MolinkAddress.parse("ws://host.example/ws/session"))
         assertEquals("host.example" to 8443, MolinkAddress.parse("https://host.example:8443/"))
     }
 
     @Test
     fun bracketedIpv6KeepsItsColons() {
-        assertEquals("::1" to 40701, MolinkAddress.parse("[::1]"))
+        assertEquals("::1" to 28418, MolinkAddress.parse("[::1]"))
         assertEquals("fe80::1" to 40702, MolinkAddress.parse("[fe80::1]:40702"))
     }
 

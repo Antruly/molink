@@ -341,6 +341,23 @@
 > 发布包上重测一遍「局域网访问关闭」：`192.168.2.112:40793` → 「主机拒绝了本机的连接…」，
 > `logcat` `IOException: unexpected end of stream`，`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.71-release-home.png`、`-release-lan-off.png`。
+> 设备 ID 连接（0.12.72 / 12072）：首页输入框此前把 9 位 ID 当主机名交给 DNS，等于
+> 不支持 ID 连接。现在 ID 走目录公开寻址 `GET <server>/v1/devices/public?id=` 换成当天
+> 地址再连，重连重新解析（换 IP 也能连），解析结果缓存 45 s 避免重连风暴撞 20 次/分钟
+> 限流；ID 判定只认发行字母表（不含 I/L/O/0/1），`localhost` 等小写主机名仍走 DNS。
+> 内置目录 `https://molink.ssvr.top:28430` 的证书由 Cloudflare Origin CA 签发，网络
+> 安全性配置只对该主机额外信任随包 CA；设置页新增「设备 ID 服务器」可换自建目录，留空
+> 即内置。404/429/503/证书/网络分别给可操作文案，确定性的「不在线」不消耗重连次数。
+> 顺带把裸地址默认端口从开发机的 40701 改成核心默认 28418。实测（molink2 + 本机
+> molink-server 0.3.6 + 合成 core 0.12.56 注册 ID `HAE-SUP-XRM`）：输入 ID + 长期码 →
+> `directory HAE-SUP-XRM -> 192.168.2.112:28418`、`surface 640x360 ready`、出帧，
+> 工具条 `HAE-SUP-XRM / 640×360 · 24fps / 3.9MB/s · 延迟9ms`；内置目录查不存在的
+> `ZZZ-ZZZ-ZZZ` → 「找不到这个设备 ID…」（TLS 信任链生效）；裸地址 `192.168.2.112`
+> 连到 28418 并出画面。`testDebugUnitTest` 14 套件 70 例 0 失败，`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.72-id-*.png`。未验证：实体手机、自建 https 自签
+> 证书、带码 ID 会话的冷启动恢复。
+> 下一步：发布 `android-0.12.72` 并在发布包上复测 ID 连接；再挑「常驻通知渠道」或
+> 「会话列表按状态分组」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

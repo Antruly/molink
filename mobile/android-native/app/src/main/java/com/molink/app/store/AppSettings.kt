@@ -88,6 +88,14 @@ class AppSettings(context: Context) {
         prefs.edit().putString(KEY_SESSION_FILTER, filter.wire).apply()
     }
 
+    /// The directory used to turn a device ID into an address. Empty means
+    /// the built-in one; a self-hosted directory keeps its own URL here.
+    fun idServer(): String = prefs.getString(KEY_ID_SERVER, "").orEmpty()
+
+    fun setIdServer(url: String) {
+        prefs.edit().putString(KEY_ID_SERVER, url.trim()).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
@@ -96,5 +104,6 @@ class AppSettings(context: Context) {
         const val KEY_POINTER = "pointer_mode"
         const val KEY_KEEP_AWAKE = "keep_awake_in_session"
         const val KEY_SESSION_FILTER = "session_filter"
+        const val KEY_ID_SERVER = "id_server"
     }
 }
