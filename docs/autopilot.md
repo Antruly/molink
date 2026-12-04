@@ -416,6 +416,14 @@
 > `testDebugUnitTest` 16 套件 82 例 0 失败（新增 SessionGroupsTest 5），`logcat -b crash` 0 行。
 > 截图 `docs/screenshots/android-0.12.75-groups-connecting.png`（三档）、`-groups.png`（两档）、
 > `-groups-two.png`（已连接 + 连接中）、`-groups-active.png`（仅活动）。
+> 发布 0.12.75（`android-0.12.75` 指向 29a1d80）：`android-native` 工作流 3m05s 成功
+> （run 47382681271，17:02:46Z→17:05:51Z），两个资产各 10 697 644 字节（sha256 `101aa457…8e58c`，
+> 两资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 digest 一致、sha256 相同，`unzip -tq` 无错，
+> versionCode 12075 / versionName 0.12.75，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2
+> 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 01:06:20；
+> 发布包冷启动自动恢复 40731「已连接 · 640×360」，再连只回升级的 40798 后出现
+> 「已连接 · 1」「连接中 · 1」两档，`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.75-release-home.png`、`…-release-groups.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「自建 https 目录自签证书信任」「组合键条补充
 > 常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
