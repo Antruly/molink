@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ owns the launch screen and derives it from the theme, so
+         the splash is the same canvas colour with the app mark instead of the
+         platform default (white plate, launcher icon). -->
+    <style name="Theme.MoLink" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/molink_canvas</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowSplashScreenBackground">@color/molink_canvas</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

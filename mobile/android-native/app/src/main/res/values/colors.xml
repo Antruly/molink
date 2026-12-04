@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Canvas from the desktop web client (frontend/src/index.css `:root`),
+         reused as the window and splash background so a cold start does not
+         flash black before the Compose tree draws. -->
+    <color name="molink_canvas">#FF151D2B</color>
+</resources>
