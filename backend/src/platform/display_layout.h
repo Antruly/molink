@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -124,6 +125,28 @@ inline int next_display_index(
   const int previous = find_display_by_name(displays, previous_name);
   if (previous >= 0) return previous;
   return primary_display_index(displays);
+}
+
+/// Capture pixels per input unit on one monitor.
+///
+/// Frames and pointer coordinates do not live on the same grid on every
+/// desktop: a Wayland portal hands the injector a logical size while buffers
+/// arrive at the compositor's buffer size, and macOS gives points while the
+/// captured frames are backing pixels. Deriving the ratio in one place means
+/// every backend reports the same number and a viewer has a single field to
+/// map a click onto the picture instead of guessing from two sizes.
+///
+/// Degenerate sizes fall back to 1.0 and the result is clamped to the range
+/// real desktops use, so a broken backend cannot ask a viewer to scale by
+/// zero (or by a hundred). Three decimals is enough for 125%, 150% and 175%
+/// desktops and keeps float noise out of the wire value.
+inline double display_scale(int capture_px, int input_px) {
+  if (capture_px <= 0 || input_px <= 0) return 1.0;
+  double scale =
+      static_cast<double>(capture_px) / static_cast<double>(input_px);
+  if (scale < 0.25) scale = 0.25;
+  if (scale > 4.0) scale = 4.0;
+  return std::round(scale * 1000.0) / 1000.0;
 }
 
 }  // namespace molink

@@ -3133,6 +3133,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       const display_info display = deps.capture->current_display_info();
       j["max_width"] = display.width;
       j["max_height"] = display.height;
+      j["display_scale"] = display.scale;
     }
     if (deps.capture) {
       const quality_mode mode = deps.capture->quality();

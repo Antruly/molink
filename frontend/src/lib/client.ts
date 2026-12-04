@@ -59,6 +59,9 @@ export interface DisplayInfo {
   y: number
   width: number
   height: number
+  /// Capture pixels per input unit: 1.0 on an unscaled desktop, 1.25/1.5/2.0
+  /// on fractional-scale Wayland and Retina macOS.
+  scale?: number
   primary?: boolean
 }
 

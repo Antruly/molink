@@ -536,6 +536,7 @@ class windows_capture final : public capture_base {
     notice.width = current.width;
     notice.height = current.height;
     notice.primary = current.primary;
+    notice.scale = current.scale;
     notice.displays = probe.displays;
     note_display_change(std::move(notice));
 
