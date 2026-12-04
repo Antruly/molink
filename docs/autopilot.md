@@ -535,6 +535,17 @@
 > AltLeft+Escape），客户端日志 `chord ControlLeft+KeyS sent=true` 等 4 条；系统字号 1.3 倍时
 > 标题仍一行、按键文字都在框内，行内横向滚动而非截字（`…-key-strip-font130.png`）。
 > `testDebugUnitTest` 17 套件 89 例 0 失败，`logcat -b crash` 0 行。未验证：实体手机。
+> 发布 0.12.80（`android-0.12.80` 指向 f2d5b4d）：`android-native` 工作流 2m53s 成功
+> （run 47423610919，20:56:19Z→20:59:12Z），两个资产各 10 709 760 字节
+> （sha256 `7777b52b…313f`，两资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 digest 一致、
+> sha256 相同，`unzip -tq` 无错，versionCode 12080 / versionName 0.12.80，证书 SHA-256
+> `c73b2252…`（同一把钥）。模拟器覆盖安装 Success，`firstInstallTime` 保留（2026-12-03
+> 17:13:57）、`lastUpdateTime` 05:01:26；发布包上连记录型假宿主重开组合键条，三行同屏、标题
+> 「组合键 · 快捷键行可左右滑动」，点 Ctrl+S 宿主收到 `ControlLeft down → KeyS down/up →
+> ControlLeft up` 一条批量，`logcat -b crash` 仍只有 04:03 的旧 toybox `grep` 段错误，应用 0 崩溃。
+> 截图 `docs/screenshots/android-0.12.80-release-key-strip.png`。
+> 下一步：真机走查仍是唯一大缺口；功能候补「扫码连接」（相机权限 + 扫码库），或「会话列表按
+> 状态分组」之外的常驻通知渠道细化。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
