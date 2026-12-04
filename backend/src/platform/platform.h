@@ -5,6 +5,7 @@
 #include <string>
 
 namespace molink {
+class clipboard_service;
 class input_injector;
 }  // namespace molink
 
@@ -23,6 +24,9 @@ namespace molink::platform {
 std::unique_ptr<input_injector> make_input(
     const std::function<bool()>& secure_desktop, bool wayland_capture,
     std::string& error);
+
+/// Clipboard backend for this OS: Win32, NSPasteboard or X11.
+std::unique_ptr<clipboard_service> make_clipboard(std::string& error);
 
 /// Human-readable identifier of the platform layer ("windows", "macos",
 /// "linux"), used in diagnostics.

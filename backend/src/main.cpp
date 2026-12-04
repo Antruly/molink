@@ -894,16 +894,8 @@ int main(int argc, char** argv) {
   std::shared_ptr<clipboard_service> clipboard;
   if (!cfg.no_clipboard) {
     std::string clipboard_error;
-#if defined(_WIN32)
     std::unique_ptr<clipboard_service> created =
-        make_windows_clipboard(clipboard_error);
-#elif defined(__APPLE__)
-    std::unique_ptr<clipboard_service> created =
-        make_macos_clipboard(clipboard_error);
-#else
-    std::unique_ptr<clipboard_service> created =
-        make_x11_clipboard(clipboard_error);
-#endif
+        platform::make_clipboard(clipboard_error);
     if (created) {
       clipboard = std::move(created);
     } else {

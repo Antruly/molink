@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "clipboard/clipboard.h"
 #include "input/input.h"
 
 #if defined(_WIN32)
@@ -141,6 +142,16 @@ std::unique_ptr<input_injector> make_input(
 #endif
   if (!created) created = make_x11_input(error);
   return created;
+#endif
+}
+
+std::unique_ptr<clipboard_service> make_clipboard(std::string& error) {
+#if defined(_WIN32)
+  return make_windows_clipboard(error);
+#elif defined(__APPLE__)
+  return make_macos_clipboard(error);
+#else
+  return make_x11_clipboard(error);
 #endif
 }
 
