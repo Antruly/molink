@@ -3,8 +3,16 @@ package com.molink.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.molink.app.notify.NoticeRow
+import com.molink.app.notify.noticeId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /// The process-level owner of the live sessions. The sockets live here rather
 /// than in the activity, so leaving the app (home, recents, task swipe) keeps
@@ -16,46 +24,88 @@ class MoLinkApplication : Application() {
     /// recreation, so a rotation or a return to the app never reconnects.
     internal val registry: SessionRegistry by lazy { SessionRegistry(this) }
 
+    /// Set when the user taps a per-session notification: the session page must
+    /// open that host. The activity reads the intent itself and hands the
+    /// address over here, so a tap that arrives while the app is already on top
+    /// (onNewIntent) behaves exactly like a cold start.
+    private val _openRequest = MutableStateFlow<String?>(null)
+    val openRequest: StateFlow<String?> = _openRequest.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
-        SessionKeepAlive.ensureChannel(this)
+        SessionKeepAlive.ensureChannels(this)
+    }
+
+    fun requestOpen(address: String) {
+        _openRequest.value = address
+    }
+
+    fun consumeOpen() {
+        _openRequest.value = null
     }
 }
 
 internal object SessionKeepAlive {
     const val CHANNEL_ID = "molink_sessions"
 
+    /// A second channel for the notifications that are allowed to make a sound:
+    /// a session that died or now wants a verification code. Keeping the
+    /// keep-alive rows on a silent low channel means a session that is fine
+    /// never buzzes, and a session that needs the user always does.
+    const val ALERT_CHANNEL_ID = "molink_alerts"
+
+    const val GROUP_KEY = "com.molink.app.SESSIONS"
+
     @Volatile
     private var running = false
 
-    fun ensureChannel(context: Context) {
+    /// Ids posted by the previous publish, so a session that closed takes its
+    /// row with it instead of lingering in the shade.
+    private val posted = mutableSetOf<Int>()
+
+    fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                context.getString(R.string.keep_alive_channel),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = context.getString(R.string.keep_alive_channel_desc)
-                setShowBadge(false)
-            },
-        )
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.keep_alive_channel),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = context.getString(R.string.keep_alive_channel_desc)
+                    setShowBadge(false)
+                },
+            )
+        }
+        if (manager.getNotificationChannel(ALERT_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    ALERT_CHANNEL_ID,
+                    context.getString(R.string.notice_alert_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = context.getString(R.string.notice_alert_channel_desc)
+                    setShowBadge(true)
+                },
+            )
+        }
     }
 
     /// Start (or refresh) the keep-alive service. The first call promotes the
     /// process to a foreground service, which is what survives the task being
-    /// swiped away; later calls only update the session count in the
-    /// notification, and never need the foreground-start exemption twice.
-    fun update(context: Context, sessions: Int) {
-        if (sessions <= 0) {
+    /// swiped away; later calls only update the session rows, and never need
+    /// the foreground-start exemption twice.
+    fun update(context: Context, rows: List<NoticeRow>) {
+        if (rows.isEmpty()) {
             stop(context)
             return
         }
-        ensureChannel(context)
-        val intent = android.content.Intent(context, SessionKeepAliveService::class.java)
-            .putExtra(SessionKeepAliveService.EXTRA_COUNT, sessions)
+        ensureChannels(context)
+        val attention = rows.count { it.needsAttention }
+        val intent = Intent(context, SessionKeepAliveService::class.java)
+            .putExtra(SessionKeepAliveService.EXTRA_COUNT, rows.size)
+            .putExtra(SessionKeepAliveService.EXTRA_ATTENTION, attention)
         if (running) {
             context.startService(intent)
         } else {
@@ -69,14 +119,87 @@ internal object SessionKeepAlive {
                 android.util.Log.w("MolinkKeepAlive", "foreground start refused: ${error.message}")
             }
         }
+        publishRows(context, rows)
+    }
+
+    /// One row per session once there is more than one: the summary alone can
+    /// say "2 个会话" but not which of them lost its picture, and tapping the
+    /// summary can only open one of them. With a single session the summary is
+    /// that session, so no duplicate row is posted.
+    private fun publishRows(context: Context, rows: List<NoticeRow>) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val wanted = if (rows.size > 1) rows.map { noticeId(it.address) }.toSet() else emptySet()
+        (posted - wanted).forEach { manager.cancel(it) }
+        posted.clear()
+        if (rows.size <= 1) return
+        rows.forEach { row -> manager.notify(noticeId(row.address), rowNotification(context, row)) }
+        posted.addAll(wanted)
+    }
+
+    private fun rowNotification(context: Context, row: NoticeRow): android.app.Notification {
+        val id = noticeId(row.address)
+        // The row opens its session through the service, not through an
+        // activity intent: a notification's activity intent arrives without
+        // this extra on the device tested here (the shade launched MainActivity
+        // with a bare intent), while a service intent keeps the address in the
+        // same process and the activity is started one hop later.
+        val open = PendingIntent.getService(
+            context,
+            id,
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_OPEN)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, row.address),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val close = PendingIntent.getService(
+            context,
+            id,
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_STOP_ONE)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, row.address),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val channel = if (row.needsAttention) ALERT_CHANNEL_ID else CHANNEL_ID
+        return NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_molink)
+            .setContentTitle(row.title)
+            .setContentText(row.status)
+            .setSubText(row.address)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setSilent(!row.needsAttention)
+            .setOnlyAlertOnce(!row.needsAttention)
+            .setShowWhen(false)
+            // Explicit group with our own header under it: the system groups
+            // three or more notifications from one app anyway, and doing it
+            // ourselves keeps the header line (count + how many need the user)
+            // instead of a bare app name. Tapping a row opens that session once
+            // the group is expanded, which is the standard shade gesture.
+            .setGroup(GROUP_KEY)
+            .setGroupSummary(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(if (row.needsAttention) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
+            .addAction(0, context.getString(R.string.notice_close), close)
+            .build()
     }
 
     fun stop(context: Context) {
-        context.stopService(android.content.Intent(context, SessionKeepAliveService::class.java))
+        context.stopService(Intent(context, SessionKeepAliveService::class.java))
         running = false
+        val manager = context.getSystemService(NotificationManager::class.java)
+        posted.forEach { manager?.cancel(it) }
+        posted.clear()
     }
 
     fun onServiceDestroyed() {
         running = false
+    }
+
+    /// The summary line, built here so the service and the unit tests agree on
+    /// the wording.
+    fun summaryFor(context: Context, count: Int, attention: Int): String = when {
+        attention > 0 -> context.getString(R.string.keep_alive_attention, count, attention)
+        count == 1 -> context.getString(R.string.keep_alive_one)
+        else -> context.getString(R.string.keep_alive_many, count)
     }
 }

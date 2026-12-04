@@ -240,6 +240,7 @@ class MainActivity : ComponentActivity() {
         // The session page owns the whole screen; the keyboard must resize it
         // rather than cover it (the toolbar stays reachable).
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        openSessionFromIntent(intent)
         setContent {
             MaterialTheme(colorScheme = MolinkDark, shapes = MolinkShapes) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -247,6 +248,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /// A notification row carries the host it belongs to. The activity is
+    /// singleTop, so a tap while the app is on screen arrives here instead of
+    /// recreating the UI (which would drop the page the user was on).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openSessionFromIntent(intent)
+    }
+
+    private fun openSessionFromIntent(intent: Intent?) {
+        android.util.Log.i(
+            "MolinkNotify",
+            "activity intent: ${intent?.action}/${intent?.component?.className} extras=${intent?.extras?.keySet()}",
+        )
+        val address = intent?.getStringExtra(EXTRA_OPEN_ADDRESS) ?: return
+        android.util.Log.i("MolinkNotify", "open request from notification: $address")
+        (application as? MoLinkApplication)?.requestOpen(address)
+    }
+
+    companion object {
+        /// Extra on the activity intent built by a session notification row.
+        const val EXTRA_OPEN_ADDRESS = "com.molink.app.OPEN_ADDRESS"
     }
 }
 
@@ -309,6 +334,14 @@ internal class SessionRegistry(private val context: Context) {
     private val byAddress = mutableStateMapOf<String, SessionRuntime>()
     private val listed = mutableStateListOf<SessionRuntime>()
 
+    /// Every session's state is watched here, not in the UI: the notification
+    /// rows must say "重连中"/"需要验证码" even while the home page is not
+    /// composed (the app sits behind the lock screen with two hosts open).
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+    )
+    private val watchers = mutableMapOf<String, kotlinx.coroutines.Job>()
+
     val sessions: List<SessionRuntime> get() = listed
 
     fun runtime(address: String): SessionRuntime? = byAddress[address]
@@ -321,36 +354,60 @@ internal class SessionRegistry(private val context: Context) {
         listed.filter { it.host.address !in wanted }.forEach { stale ->
             listed.remove(stale)
             byAddress.remove(stale.host.address)?.connection?.close()
+            watchers.remove(stale.host.address)?.cancel()
         }
         hosts.forEach { host ->
             if (byAddress[host.address] == null) {
                 val runtime = SessionRuntime(context, host)
                 byAddress[host.address] = runtime
                 listed.add(runtime)
+                watch(runtime)
                 runtime.connection.connect()
             }
         }
         publish()
     }
 
+    private fun watch(runtime: SessionRuntime) {
+        watchers[runtime.host.address] = scope.launch {
+            runtime.connection.state.collect { publish() }
+        }
+    }
+
     fun close(address: String) {
         listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
+        watchers.remove(address)?.cancel()
         byAddress.remove(address)?.connection?.close()
         publish()
     }
 
     fun closeAll() {
+        watchers.values.forEach { it.cancel() }
+        watchers.clear()
         byAddress.values.forEach { it.connection.close() }
         byAddress.clear()
         listed.clear()
         publish()
     }
 
+    /// Re-post the notification rows without touching any socket. The system
+    /// permission can change (granted, or switched back on in settings) while
+    /// the sessions stay exactly as they are.
+    fun refresh() = publish()
+
     /// While any session exists the process is a foreground one: that is what
-    /// lets the sockets outlive the task being swiped away. The notification
-    /// carries the count and a single "全部断开" action.
+    /// lets the sockets outlive the task being swiped away. Each session
+    /// contributes a row with its own state, and the group header carries the
+    /// count plus "全部断开".
     private fun publish() {
-        SessionKeepAlive.update(context, listed.size)
+        val rows = listed.map { runtime ->
+            com.molink.app.notify.noticeRow(
+                address = runtime.host.address,
+                label = runtime.label,
+                state = runtime.connection.state.value,
+            )
+        }
+        SessionKeepAlive.update(context, rows)
     }
 }
 
@@ -466,7 +523,7 @@ private fun MoLinkApp() {
         notificationBlocked = !notificationsEnabled(context)
         // The service may have been started while the notification was still
         // suppressed; post it again now that it can be shown.
-        if (granted) SessionKeepAlive.update(context, registry.sessions.size)
+        if (granted) registry.refresh()
     }
     var notificationAsked by rememberSaveable { mutableStateOf(false) }
     // The switch lives in the system UI; re-read it when the user comes back.
@@ -479,7 +536,7 @@ private fun MoLinkApp() {
         // switch is on, or the shade stays empty until the session count
         // changes.
         if (!notificationBlocked && registry.sessions.isNotEmpty()) {
-            SessionKeepAlive.update(context, registry.sessions.size)
+            registry.refresh()
         }
     }
     LaunchedEffect(sessions.size) {
@@ -553,6 +610,27 @@ private fun MoLinkApp() {
         }
         activeAddress = host.address
         sessionOpen = true
+    }
+
+    // A tap on a session's notification row asks for that host. The address
+    // arrives through the Application because the activity is singleTop: the
+    // request can land while the session page is already showing another host.
+    val openRequest by app.openRequest.collectAsState()
+    LaunchedEffect(openRequest, sessionHosts) {
+        val address = openRequest ?: return@LaunchedEffect
+        app.consumeOpen()
+        android.util.Log.i(
+            "MolinkNotify",
+            "open request handled: $address open=${sessionHosts.any { it.address == address }}",
+        )
+        if (sessionHosts.any { it.address == address }) {
+            activeAddress = address
+            sessionOpen = true
+        } else {
+            // The row outlived the registry (the process was restarted and the
+            // session was not restored): dial it again from the saved list.
+            recents.firstOrNull { it.address == address }?.let { connectHost(it) }
+        }
     }
 
     if (scanOpen) {

@@ -13,8 +13,9 @@ import androidx.core.app.NotificationCompat
 
 /// Keeps the process (and therefore every open session socket) alive after the
 /// user leaves the app. The sessions themselves live in the Application; this
-/// service only promotes the process to a foreground one and gives the user a
-/// way back in and a single place to hang every session up.
+/// service only promotes the process to a foreground one and posts the group
+/// header of the session notifications (every live session has its own row,
+/// posted by SessionKeepAlive), each with a way back in and a hang-up action.
 class SessionKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -27,8 +28,39 @@ class SessionKeepAliveService : Service() {
             }
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_ONE) {
+            val address = intent.getStringExtra(EXTRA_ADDRESS)
+            Handler(Looper.getMainLooper()).post {
+                // Only the row the user tapped goes away; the other sessions
+                // keep their sockets and their pictures.
+                if (!address.isNullOrBlank()) {
+                    (application as? MoLinkApplication)?.registry?.close(address)
+                }
+            }
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_OPEN) {
+            val address = intent.getStringExtra(EXTRA_ADDRESS)
+            val app = application as? MoLinkApplication
+            if (!address.isNullOrBlank() && app != null) {
+                // Set the request first: a cold start reads it while composing
+                // and lands on the session page directly.
+                app.requestOpen(address)
+                Handler(Looper.getMainLooper()).post {
+                    startActivity(
+                        Intent(this, MainActivity::class.java).addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                        ),
+                    )
+                }
+            }
+            return START_NOT_STICKY
+        }
         val count = intent?.getIntExtra(EXTRA_COUNT, 1) ?: 1
-        val notification = buildNotification(count)
+        val attention = intent?.getIntExtra(EXTRA_ATTENTION, 0) ?: 0
+        val notification = buildNotification(count, attention)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -56,11 +88,12 @@ class SessionKeepAliveService : Service() {
         super.onDestroy()
     }
 
-    private fun buildNotification(count: Int): Notification {
+    private fun buildNotification(count: Int, attention: Int): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stopAll = PendingIntent.getService(
@@ -69,19 +102,16 @@ class SessionKeepAliveService : Service() {
             Intent(this, SessionKeepAliveService::class.java).setAction(ACTION_STOP_ALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (count == 1) {
-            getString(R.string.keep_alive_one)
-        } else {
-            getString(R.string.keep_alive_many, count)
-        }
         return NotificationCompat.Builder(this, SessionKeepAlive.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_molink)
             .setContentTitle(getString(R.string.keep_alive_title))
-            .setContentText(text)
+            .setContentText(SessionKeepAlive.summaryFor(this, count, attention))
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
+            .setGroup(SessionKeepAlive.GROUP_KEY)
+            .setGroupSummary(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, getString(R.string.keep_alive_stop_all), stopAll)
@@ -90,7 +120,11 @@ class SessionKeepAliveService : Service() {
 
     companion object {
         const val EXTRA_COUNT = "count"
+        const val EXTRA_ATTENTION = "attention"
+        const val EXTRA_ADDRESS = "address"
         const val ACTION_STOP_ALL = "com.molink.app.STOP_ALL_SESSIONS"
+        const val ACTION_STOP_ONE = "com.molink.app.STOP_ONE_SESSION"
+        const val ACTION_OPEN = "com.molink.app.OPEN_SESSION"
         private const val NOTIFICATION_ID = 0x4D4C
     }
 }
