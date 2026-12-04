@@ -366,6 +366,13 @@
   （`docs/screenshots/android-0.12.54-release-asset.png`）。
 - 发布标题由标签前缀生成：0.12.54 的标题原为 `moLink android-0.12.54`，已手工改为
   `moLink Android 0.12.54`；工作流已改为剥掉 `android-` 前缀，下一次发布生效（未单独验证）。
+- 已发布 `android-0.12.64`（2026-12-04，工作流 3m28s 成功，标签指向 `4c913d2`）：资产
+  `moLink-android-0.12.64-arm64-v8a.apk` 与 `…-universal.apk`，各 10 659 520 字节，标题
+  `moLink Android 0.12.64`（剥前缀已生效）。镜像下载 arm64 包 sha256
+  `9376c30696c6061e7e6a95b6f6afaef6e04a73acc065ebcfa2ba26058f0b7bcf`，`unzip -tq` 无错，
+  versionCode 12064、versionName 0.12.64、证书 SHA-256 `c73b2252…`；模拟器 `adb install -r`
+  输出 `Success`，`firstInstallTime` 保留、`lastUpdateTime` 更新，冷启动恢复会话并正常出画
+  （截图 `docs/screenshots/android-0.12.64-release-home.png`、`…-release-session.png`）。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

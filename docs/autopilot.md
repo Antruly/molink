@@ -180,8 +180,15 @@
 > 长按＝`button 3 down/up`；切回直接指针后同一手势为 `move 0.27778,0.22016` + `button 1 down`
 > →绝对 move→`button 1 up`。`testDebugUnitTest` 7 套件 36 例 0 失败。截图
 > `docs/screenshots/android-0.12.64-trackpad-setting.png`、`android-0.12.64-trackpad-cursor.png`。
-> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）；发布 0.12.64 时按 `android-0.12.64`
-> 打标签并核对资产。
+> 发布 0.12.64（`android-0.12.64` 指向 4c913d2）：`android-native` 工作流 3m28s 成功，两个资产
+> 各 10 659 520 字节；经 ghfast 镜像取 arm64 资产，`unzip -t` 无错、sha256 `9376c306…0b7bcf`、
+> versionCode 12064、versionName 0.12.64、证书 SHA-256 `c73b2252…`（同 0.12.53/0.12.54 一把钥）。
+> 模拟器 molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、
+> `lastUpdateTime` 2026-12-04 10:17:11；冷启动恢复会话「已连接 · 640×360」，进会话
+> 16 fps / 2639 KB/s、`640x360 · deflate-bgra` 彩条画面与触控板圆环正常，`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.64-release-home.png`、`android-0.12.64-release-session.png`。
+> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可先做「会话列表
+> 按需隐藏/常驻通知渠道」或桌面端遗留（拖动断线、多编码器双客户端实测）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
