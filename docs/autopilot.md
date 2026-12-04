@@ -256,6 +256,17 @@
 > 2026-12-04 13:25:50；冷启动自动恢复会话，工具条 `640×360 · 24fps` / `3.9MB/s · 延迟1ms`
 > （青色、无截断），`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.67-release-session.png`。
+> 通知权限引导（0.12.68 / 12068）：Android 13+ 常驻通知要运行时权限，此前第一个会话弹一次、
+> 被拒后每多一路会话又弹一次（系统静默拒绝），首页也不说明为什么通知栏空着。现在系统请求只在
+> 本进程第一次出现会话时弹一次；被拒或用户在设置里关掉通知时，首页会话列表下方出现「通知权限
+> 未开启」卡片（后台可能被回收、开启后可从通知一键全部断开）与「去开启」直达本应用通知页；
+> 从系统页返回重新读取开关，若已开启则让前台服务重发通知。实测（molink2 + 本机 core 40701）：
+> 拒绝 → 红框卡片 +「去开启」；点开后是 moLink 通知页（开关关、提示未允许）；打开开关返回 →
+> 卡片消失，`dumpsys notification` 出现 `channel=molink_sessions importance=2 category=service
+> actions=1`，通知栏「moLink 会话保持连接 / 1 个会话正在进行，点击返回」；同一进程再连第二路
+> （40731 未监听）不再弹权限框；`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.68-notify-denied-home.png`、`-notify-settings.png`、
+> `-notify-granted-home.png`、`-notify-granted-shade.png`、`-notify-two-sessions.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

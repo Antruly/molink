@@ -320,6 +320,19 @@
   → `surface 640x360 ready` → `deflate-bgra 640x360` 彩条画面，工具条 `640×360 · deflate-bgra ·
   25 fps · 4125 KB/s`；`last_session.xml` 未记录该主机，`logcat -b crash` 0 行。未验证：
   `host_locked` 分支需要会自锁的真实宿主。截图 `docs/screenshots/android-0.12.66-*.png`。
+- 已完成（通知权限引导，0.12.68 / 12068）：Android 13+ 的常驻通知需要运行时权限。之前第一个
+  会话出现时请求，被拒后每新增一路会话又会请求一次（系统静默拒绝），首页也不解释为什么通知栏
+  看不到会话；现在每个进程只请求一次，被拒或用户在系统设置里关掉通知时，首页会话列表下方出现
+  「通知权限未开启」卡片（说明后台可能被回收、开启后可从通知看到会话并一键全部断开），
+  「去开启」直接打开本应用的通知设置页；从系统页返回重新读取开关，若已开启则让前台服务重发
+  通知（否则前台服务带着一条被系统隐藏的通知，通知栏一直是空的）。实测（molink2 + 本机 core
+  40701）：拒绝 → 首页红框卡片与「去开启」；点开是 moLink 应用通知页（开关关闭，提示
+  “You haven't allowed notifications from this app”）；打开开关返回 → 卡片消失，
+  `dumpsys notification` 出现 `channel=molink_sessions importance=2 category=service actions=1`，
+  通知栏「moLink 会话保持连接 / 1 个会话正在进行，点击返回」；同一进程再连第二路（40731，
+  未监听）不再弹权限框；`logcat -b crash` 0 行。截图
+  `docs/screenshots/android-0.12.68-notify-denied-home.png`、`-notify-settings.png`、
+  `-notify-granted-home.png`、`-notify-granted-shade.png`、`-notify-two-sessions.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，

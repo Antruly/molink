@@ -5,7 +5,10 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Build
@@ -14,6 +17,7 @@ import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -419,24 +423,46 @@ private fun MoLinkApp() {
     // leaves the sockets already in the registry untouched.
     remember(sessionHosts) { registry.sync(sessionHosts) }
     val sessions = registry.sessions
-    // The keep-alive notification is suppressed on Android 13+ until the user
-    // allows it. Ask once when the first session appears -- never at launch,
-    // so a user who only browses the home page is not interrupted.
+    // Whether the system would hide the foreground-service notification: false
+    // both when the Android 13 permission is denied and when the user turned
+    // the app's notifications off in settings.
+    var notificationBlocked by remember { mutableStateOf(!notificationsEnabled(context)) }
+    // Ask once when the first session appears -- never at launch, so a user who
+    // only browses the home page is not interrupted -- and only once per
+    // process: a second system dialog after a denial is noise, and the home
+    // page points at the system switch instead.
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        notificationBlocked = !notificationsEnabled(context)
         // The service may have been started while the notification was still
         // suppressed; post it again now that it can be shown.
         if (granted) SessionKeepAlive.update(context, registry.sessions.size)
     }
+    var notificationAsked by rememberSaveable { mutableStateOf(false) }
+    // The switch lives in the system UI; re-read it when the user comes back.
+    val notificationSettings = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        notificationBlocked = !notificationsEnabled(context)
+        // A service promoted while the notification was suppressed keeps only
+        // a hidden notification; ask it to post the current one now that the
+        // switch is on, or the shade stays empty until the session count
+        // changes.
+        if (!notificationBlocked && registry.sessions.isNotEmpty()) {
+            SessionKeepAlive.update(context, registry.sessions.size)
+        }
+    }
     LaunchedEffect(sessions.size) {
         if (sessions.isNotEmpty() &&
+            !notificationAsked &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            notificationAsked = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -552,6 +578,7 @@ private fun MoLinkApp() {
             recents = recents,
             sessions = sessions,
             restoredAddress = autoRestoredAddress,
+            notificationBlocked = notificationBlocked,
             autoRestore = autoRestore,
             onToggleAutoRestore = { enabled ->
                 autoRestore = enabled
@@ -559,6 +586,23 @@ private fun MoLinkApp() {
                 // Turning it off must not drop the record: the switch only
                 // decides whether the next launch dials it.
                 if (!enabled) autoRestoredAddress = null
+            },
+            // One tap to the only place the notification switch lives. The
+            // system page returns with the current state, which re-enables the
+            // banner decision above.
+            onOpenNotificationSettings = {
+                val app = context.packageName
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, app)
+                runCatching { notificationSettings.launch(intent) }
+                    .onFailure {
+                        notificationSettings.launch(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$app"),
+                            ),
+                        )
+                    }
             },
             onOpenSession = { runtime ->
                 activeAddress = runtime.host.address
@@ -614,6 +658,12 @@ private fun MoLinkApp() {
         )
     }
 }
+
+/// Whether the app's notifications would actually appear. False both when the
+/// Android 13 runtime permission was denied and when the user switched the
+/// app's notifications off in system settings.
+private fun notificationsEnabled(context: Context): Boolean =
+    NotificationManagerCompat.from(context).areNotificationsEnabled()
 
 /// A short "when" for a recent host: the clock time for today, "昨天" for
 /// yesterday, the date for anything older. Null when the stored entry came
@@ -726,6 +776,10 @@ private fun HomeScreen(
     // Address the cold start brought back, while it is still connecting; the
     // card gets a line explaining where it came from.
     restoredAddress: String?,
+    // Whether the system would suppress the session notification. The page
+    // then explains the consequence and links to the system switch.
+    notificationBlocked: Boolean,
+    onOpenNotificationSettings: () -> Unit,
     // Whether a cold start dials the remembered host; the switch at the foot
     // of the page owns it.
     autoRestore: Boolean,
@@ -838,6 +892,40 @@ private fun HomeScreen(
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
                     )
+                }
+            }
+        }
+        if (notificationBlocked && sessions.isNotEmpty()) {
+            // Without the notification the foreground service is invisible:
+            // the user cannot see that sessions are running or hang them up
+            // from the shade, and Android is free to reclaim the process. One
+            // short card names the consequence and the fix.
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        Color(0xFFFF8F87).copy(alpha = 0.45f),
+                        RoundedCornerShape(12.dp),
+                    ),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text("通知权限未开启", color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "会话在后台时系统可能随时回收；开启后可从通知看到会话并一键全部断开。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onOpenNotificationSettings) {
+                            Text("去开启", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
