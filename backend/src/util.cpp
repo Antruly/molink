@@ -160,6 +160,73 @@ std::string url_encode(const std::string& value) {
   return out;
 }
 
+std::vector<std::string> local_ipv6_addresses() {
+  std::vector<std::string> out;
+  auto add = [&out](const char* text) {
+    if (text == nullptr || *text == '\0') return;
+    const std::string value(text);
+    // fe80::/10 link-local needs a scope id that a remote peer cannot use.
+    if (value.rfind("fe80", 0) == 0 || value.rfind("FE80", 0) == 0) return;
+    if (std::find(out.begin(), out.end(), value) == out.end()) {
+      out.push_back(value);
+    }
+  };
+#if defined(_WIN32)
+  ULONG size = 16 * 1024;
+  std::vector<unsigned char> storage(size);
+  auto* addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+  ULONG result = GetAdaptersAddresses(
+      AF_INET6, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                   GAA_FLAG_SKIP_DNS_SERVER,
+      nullptr, addresses, &size);
+  if (result == ERROR_BUFFER_OVERFLOW) {
+    storage.resize(size);
+    addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+    result = GetAdaptersAddresses(
+        AF_INET6, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                     GAA_FLAG_SKIP_DNS_SERVER,
+        nullptr, addresses, &size);
+  }
+  if (result == NO_ERROR) {
+    for (auto* adapter = addresses; adapter != nullptr;
+         adapter = adapter->Next) {
+      if (adapter->OperStatus != IfOperStatusUp) continue;
+      for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr;
+           unicast = unicast->Next) {
+        const sockaddr* address = unicast->Address.lpSockaddr;
+        if (address == nullptr || address->sa_family != AF_INET6) continue;
+        char text[INET6_ADDRSTRLEN] = {};
+        const auto* ipv6 = reinterpret_cast<const sockaddr_in6*>(address);
+        if (inet_ntop(AF_INET6, &ipv6->sin6_addr, text, sizeof(text)) !=
+            nullptr) {
+          add(text);
+        }
+      }
+    }
+  }
+#else
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) == 0) {
+    for (struct ifaddrs* item = interfaces; item != nullptr;
+         item = item->ifa_next) {
+      if (item->ifa_addr == nullptr) continue;
+      if (item->ifa_addr->sa_family != AF_INET6) continue;
+      if (!(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) {
+        continue;
+      }
+      char text[INET6_ADDRSTRLEN] = {};
+      const auto* ipv6 = reinterpret_cast<const sockaddr_in6*>(item->ifa_addr);
+      if (inet_ntop(AF_INET6, &ipv6->sin6_addr, text, sizeof(text)) !=
+          nullptr) {
+        add(text);
+      }
+    }
+    freeifaddrs(interfaces);
+  }
+#endif
+  return out;
+}
+
 std::vector<std::string> local_ipv4_addresses() {
   std::vector<std::string> out;
   auto add = [&out](const std::string& value) {
