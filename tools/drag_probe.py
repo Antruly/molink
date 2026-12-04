@@ -288,8 +288,16 @@ async def wait_for(check, what: str, timeout: float = 20.0, interval: float = 0.
 CONNECT_JS = """
 (() => {
   if (window.__dragConnectLabel) return 'connecting:' + window.__dragConnectLabel
-  const input = [...document.querySelectorAll('input')]
-    .find((i) => (i.placeholder || '').includes('设备 ID'))
+  // The connect form is the one with the (optional) verification-code field;
+  // the address field is its text input. Selecting by placeholder text breaks
+  // on any UI language but Chinese.
+  const form = [...document.querySelectorAll('form')]
+    .find((f) => f.querySelector('input[type=password]'))
+  if (!form) return 'no-connect-form'
+  // `input[type=text]` does not match: React omits the default type
+  // attribute, so select by the live property instead.
+  const input = [...form.querySelectorAll('input')]
+    .find((i) => i.type === 'text')
   if (!input) return 'no-address-field'
   const setter = Object.getOwnPropertyDescriptor(
     HTMLInputElement.prototype, 'value').set
@@ -297,21 +305,14 @@ CONNECT_JS = """
   input.dispatchEvent(new Event('input', { bubbles: true }))
   // A code skips the access-request path entirely and the host then grants
   // input, which is what the drag needs.
-  const code = [...document.querySelectorAll('input[type=password]')]
-    .find((i) => (i.placeholder || '').includes('验证码'))
+  const code = form.querySelector('input[type=password]')
   if (code) {
-    const codeSetter = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype, 'value').set
-    codeSetter.call(code, %s)
+    setter.call(code, %s)
     code.dispatchEvent(new Event('input', { bubbles: true }))
   }
-  const form = input.closest('form')
-  const buttons = [...(form ? form.querySelectorAll('button') : [])]
-  // The primary (accent) button is the one that connects; matching a label
-  // breaks on a runner whose UI language is not Chinese.
-  const button = (form && form.querySelector('button.btn-primary'))
-    || buttons.find((b) => (b.innerText || '').trim() === '连接')
-    || buttons.find((b) => b.type === 'submit')
+  // The primary (accent) button is the one that connects.
+  const button = form.querySelector('button.btn-primary')
+    || form.querySelector('button[type=submit]')
   if (!button) return 'no-connect-button'
   const label = (button.innerText || '').trim() || button.type
   window.__dragConnectLabel = label
