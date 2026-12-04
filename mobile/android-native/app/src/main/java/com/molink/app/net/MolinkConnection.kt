@@ -185,7 +185,11 @@ class MolinkConnection(
     /// Turns a device ID into today's address when the user dialled by ID.
     /// The URL is read on every lookup, so changing the server in settings
     /// affects the next reconnect without rebuilding the session.
-    private val directory = DirectoryLookup(baseUrl = { settings.idServer() })
+    private val directory = DirectoryLookup(
+        baseUrl = { settings.idServer() },
+        trustSelfSigned = { settings.trustIdServerCert() },
+    )
+
 
     /// Uploads and downloads over this session. The lambdas read the live
     /// socket, so a transfer started after a reconnect uses the new one.

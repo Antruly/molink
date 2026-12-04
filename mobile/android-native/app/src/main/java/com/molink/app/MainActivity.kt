@@ -375,6 +375,10 @@ private fun MoLinkApp() {
     // The directory an ID connection is looked up in. Empty means the built-in
     // one, shown as such in settings.
     var idServer by rememberSaveable { mutableStateOf(settings.idServer()) }
+    // Self-hosted directories often use a self-signed HTTPS certificate. The
+    // switch only applies to that custom server; the built-in one is always
+    // validated (see net/DirectoryTls).
+    var trustServerCert by rememberSaveable { mutableStateOf(settings.trustIdServerCert()) }
     // Which session cards the home page lists. Stored with the other
     // preferences so a phone that hides failed hosts keeps hiding them after a
     // restart; the page still shows the count of everything.
@@ -535,6 +539,7 @@ private fun MoLinkApp() {
             pointerMode = PointerMode.fromWire(pointerModeWire),
             keepAwake = keepAwake,
             idServer = idServer,
+            trustServerCert = trustServerCert,
             onDisplayMode = { mode ->
                 displayModeWire = mode.wire
                 settings.setDisplayMode(mode)
@@ -558,6 +563,10 @@ private fun MoLinkApp() {
             onIdServer = { url ->
                 idServer = url
                 settings.setIdServer(url)
+            },
+            onTrustServerCert = { enabled ->
+                trustServerCert = enabled
+                settings.setTrustIdServerCert(enabled)
             },
             onBack = { showSettings = false },
         )
@@ -1294,12 +1303,14 @@ private fun SettingsScreen(
     pointerMode: PointerMode,
     keepAwake: Boolean,
     idServer: String,
+    trustServerCert: Boolean,
     onDisplayMode: (DisplayMode) -> Unit,
     onStreamDecode: (Boolean) -> Unit,
     onWifiOnlyTransfers: (Boolean) -> Unit,
     onPointerMode: (PointerMode) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
     onIdServer: (String) -> Unit,
+    onTrustServerCert: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1545,6 +1556,37 @@ private fun SettingsScreen(
                             editingServer = true
                         }) { Text("修改", fontSize = 12.sp) }
                     }
+                    val customHttps = idServer.startsWith("https://", ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "信任自签证书",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                when {
+                                    idServer.isBlank() ->
+                                        "只对自定义 https 目录生效；内置目录始终校验证书"
+                                    !customHttps -> "当前是 http:// 地址，不需要证书信任"
+                                    trustServerCert -> "已开启：接受该目录的自签名证书"
+                                    else -> "自建目录使用自签名证书时打开"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            )
+                        }
+                        Switch(
+                            checked = trustServerCert,
+                            onCheckedChange = onTrustServerCert,
+                            enabled = customHttps,
+                        )
+                    }
                 }
                 if (version.isNotEmpty()) {
                     Text(
@@ -1565,7 +1607,7 @@ private fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "留空使用内置目录。自建目录请填完整地址，例如 http://192.168.1.10:28430；" +
-                            "https 需要服务器证书被系统信任。",
+                            "https 需要服务器证书被系统信任，自签名证书可在上一页打开「信任自签证书」。",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                     )

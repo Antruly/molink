@@ -31,9 +31,12 @@ sealed interface DirectoryResult {
 /// settings. TLS to the built-in server is signed by a private CA, so a
 /// network security config adds that CA as a trust anchor for this host only
 /// (`res/xml/network_security_config.xml`); the default system anchors keep
-/// working for a self-hosted HTTPS directory behind a public certificate.
+/// working for a self-hosted HTTPS directory behind a public certificate, and
+/// an explicit settings switch covers one that uses a self-signed certificate
+/// (see [DirectoryTls]).
 class DirectoryLookup(
     private val baseUrl: () -> String,
+    private val trustSelfSigned: () -> Boolean = { false },
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val client = OkHttpClient.Builder()
@@ -41,6 +44,19 @@ class DirectoryLookup(
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
+
+    /// The relaxed client is built on first use and only ever handed a custom
+    /// HTTPS directory the user chose to trust (see [DirectoryTls]); the
+    /// built-in directory keeps the strict client.
+    private val relaxedClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .sslSocketFactory(RelaxedTls.socketFactory, RelaxedTls.trustManager)
+            .hostnameVerifier { _, _ -> true }
+            .build()
+    }
 
     /// A reconnect loop asks for the same ID again within seconds. The
     /// public endpoint allows twenty lookups per minute per source address,
@@ -65,12 +81,18 @@ class DirectoryLookup(
             Log.w(TAG, "directory url rejected: ${it.message}")
             return DirectoryResult.Failed("设置里的 ID 服务器地址不正确，请写成 http:// 或 https:// 开头。")
         }
+        val relaxed = DirectoryTls.relaxedAllowed(server, trustSelfSigned())
+        Log.i(TAG, "directory lookup $server insecure=$relaxed")
         val response = try {
-            client.newCall(request).execute()
+            (if (relaxed) relaxedClient else client).newCall(request).execute()
         } catch (ssl: SSLException) {
-            Log.w(TAG, "directory lookup TLS failed: ${ssl.message}")
+            Log.w(TAG, "directory lookup TLS failed (insecure=$relaxed): ${ssl.message}")
             return DirectoryResult.Failed(
-                "ID 服务器的证书不受信任。若使用自建服务器，请换成受信任的证书或 http:// 地址。",
+                if (relaxed) {
+                    "ID 服务器的 TLS 握手失败，请确认服务器地址、端口和证书是否正常。"
+                } else {
+                    "ID 服务器的证书不受信任。若自建目录使用自签证书，请在设置里打开「信任自签证书」。"
+                },
                 retryable = false,
             )
         } catch (io: IOException) {

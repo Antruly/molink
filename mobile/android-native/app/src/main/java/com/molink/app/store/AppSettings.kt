@@ -96,6 +96,15 @@ class AppSettings(context: Context) {
         prefs.edit().putString(KEY_ID_SERVER, url.trim()).apply()
     }
 
+    /// True accepts a self-signed certificate from a *self-hosted* HTTPS
+    /// directory. The built-in directory is always validated (see
+    /// `DirectoryTls`), so this switch cannot weaken the default path.
+    fun trustIdServerCert(): Boolean = prefs.getBoolean(KEY_TRUST_ID_CERT, false)
+
+    fun setTrustIdServerCert(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_TRUST_ID_CERT, enabled).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
@@ -105,5 +114,6 @@ class AppSettings(context: Context) {
         const val KEY_KEEP_AWAKE = "keep_awake_in_session"
         const val KEY_SESSION_FILTER = "session_filter"
         const val KEY_ID_SERVER = "id_server"
+        const val KEY_TRUST_ID_CERT = "trust_id_server_cert"
     }
 }
