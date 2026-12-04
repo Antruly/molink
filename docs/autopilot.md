@@ -501,6 +501,17 @@
 > （md5 `dae4151c…`），`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.78-release-splash.png`、`…-release-home.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「首页空状态引导」「组合键条补充常用快捷键」。
+> 首页空状态引导（0.12.79 / 12079）：全新安装的首页只有一行灰字「还没有最近连接」，等于不说
+> 怎么开始。现在换成引导卡：笔记本图标 + 「连接第一台主机」+ 三步（第 1 步说明电脑首页有设备 ID
+> 或 IP 地址，第 2 步说填进来点「连接」，第 3 步说有验证码填第二栏、连上后画面在这里），末尾一行
+> 注明只填 IP 时默认端口 28418、电脑端要在 偏好设置 → 安全 里允许局域网/IP 访问。序号是 18 dp
+> 圆底徽标，正文 12 sp、行高 17 sp。只在「没有最近连接且没有会话」时出现；有会话但最近连接还没
+> 落盘时改为一句「之后可一键重连或收藏置顶」；有最近连接则不再出现。
+> 实测（molink2，`pm clear` 后冷启动）：三步各一行、页脚折两行无截断（截图
+> `android-0.12.79-empty-guide.png`）；连 10.0.2.2:40701 后返回首页，引导消失，出现
+> 「进行中的会话 · 1」与「最近连接 / 上次连接 · 今天 04:03」（`…-home-recents.png`）；系统字号
+> 放大到 1.3 倍再冷启动，卡片随文字加高、无裁切无重叠（`…-empty-guide-font130.png`）；
+> `logcat -b crash` 0 行，`testDebugUnitTest` 17 套件 89 例 0 失败。未验证：实体手机。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
