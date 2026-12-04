@@ -50,6 +50,7 @@
 #include "download_root.h"
 #include "identity.h"
 #include "net/ip_allowlist.h"
+#include "platform/platform.h"
 #include "portmap_api.h"
 #include "server_status_json.h"
 #include "ui_store.h"
@@ -924,6 +925,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     j["status"] = "ok";
     j["service"] = MOLINK_CORE_SERVICE;
     j["version"] = MOLINK_VERSION;
+    j["platform"] = molink::platform::name();
     j["protocol"] = 1;
     j["pid"] = current_pid();
     j["session_id"] = current_session_id();

@@ -294,6 +294,7 @@ void print_ready(const molink::core_config& cfg, int port,
   j["service"] = MOLINK_CORE_SERVICE;
   j["version"] = MOLINK_VERSION;
   j["protocol"] = 1;
+  j["platform"] = molink::platform::name();
   j["pid"] = static_cast<long long>(MOLINK_GETPID());
   j["host"] = cfg.host;
   j["port"] = port;
@@ -1411,6 +1412,7 @@ int main(int argc, char** argv) {
               << "  tiles:   " << capture_opts.tile_size << " px"
               << " (change threshold " << cfg.change_threshold << ")\n"
               << "  device:  " << identity.device_id << "\n"
+              << "  platform: " << platform::name() << "\n"
               << "  lock:    " << lock_timeout << " s idle\n"
               << "  quic:    " << cfg.quic_port
               << (quic_available->load() ? " (sessions)" : " (unavailable)")
