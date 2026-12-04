@@ -16,6 +16,22 @@ enum class DisplayMode(val wire: String, val label: String, val hint: String) {
     }
 }
 
+/// How a finger on the remote picture drives the host pointer. Direct mode is
+/// the default on a touch screen: the finger's position is the pointer's
+/// position. Trackpad mode moves a local cursor with a relative swipe instead,
+/// which is what a small picture or a large desktop needs: the finger never
+/// covers the point it is aiming at.
+enum class PointerMode(val wire: String, val label: String, val hint: String) {
+    DIRECT("direct", "直接指针", "按下手指的位置就是鼠标位置，点哪打哪"),
+    TRACKPAD("trackpad", "触控板", "滑动移动指针，轻点单击，长按右键，双指滚动"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): PointerMode =
+            entries.firstOrNull { it.wire == raw } ?: DIRECT
+    }
+}
+
 /// Preferences that belong to the app rather than to one host: picture
 /// placement, whether the video stream is decoded at all, and whether a file
 /// may cross a cellular link. Read once per connection/session, so a change
@@ -44,10 +60,18 @@ class AppSettings(context: Context) {
         prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
     }
 
+    fun pointerMode(): PointerMode =
+        PointerMode.fromWire(prefs.getString(KEY_POINTER, null))
+
+    fun setPointerMode(mode: PointerMode) {
+        prefs.edit().putString(KEY_POINTER, mode.wire).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
         const val KEY_STREAM = "stream_decode"
         const val KEY_WIFI_ONLY = "wifi_only_transfers"
+        const val KEY_POINTER = "pointer_mode"
     }
 }

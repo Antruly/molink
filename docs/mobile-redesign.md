@@ -280,6 +280,19 @@
   真机未走查。截图 `docs/screenshots/android-0.12.63-settings.png`、
   `android-0.12.63-fill.png`、`android-0.12.63-fit.png`、`android-0.12.63-stream-off-tiles.png`、
   `android-0.12.63-wifi-only-refuse.png`、`android-0.12.63-home.png`。
+- 已完成（触控板模式，0.12.64 / 12064）：设置页新增「触控方式」，直接指针（默认）/ 触控板。
+  触控板模式下按下不发给宿主，手指位移按画面尺寸换算成相对移动（划满画面即走满整屏），
+  指针位置在 0..1 处夹取，界面用青色圆环画出当前指针（绘制时读状态，滑动只重绘不重组）；
+  轻点＝在指针处单击，长按 520 ms＝在指针处右键，双指滚动/捏合逻辑不变；直接指针模式
+  语义未变（按下即在该点按下左键、移动为绝对坐标、抬起释放）。换算抽到
+  `render/TrackpadPointer.step`，`TrackpadPointerTest` 4 例（横/纵向比例、边界夹取、空尺寸保持）。
+  实测（molink2 + 记录型假宿主 40799）：触控板下滑动 300→700／1000→1400，宿主收到 21 条
+  `k:"move"`，x 0.512→0.860、y 0.523→1.0（触底夹取），期间没有任何 `k:"button"`；随后点一下
+  发的是 `move 0.86032,1` + `button 1 down/up`（落在指针处，不是手指处）；长按发
+  `button 3 down/up`（129 处右键）。切回直接指针后同一手势变成 `move 0.27778,0.22016` +
+  `button 1 down`，后续为绝对坐标的 move、末尾 `button 1 up`。真机触控板手感未验证。
+  截图 `docs/screenshots/android-0.12.64-trackpad-setting.png`、
+  `android-0.12.64-trackpad-cursor.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，

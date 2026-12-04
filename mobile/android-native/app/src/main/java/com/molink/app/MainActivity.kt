@@ -122,9 +122,11 @@ import com.molink.app.net.QualityTier
 import com.molink.app.net.planFor
 import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
+import com.molink.app.store.PointerMode
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.render.PictureGeometry
+import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
@@ -342,6 +344,7 @@ private fun MoLinkApp() {
     var displayModeWire by rememberSaveable { mutableStateOf(settings.displayMode().wire) }
     var streamDecode by rememberSaveable { mutableStateOf(settings.streamDecode()) }
     var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
+    var pointerModeWire by rememberSaveable { mutableStateOf(settings.pointerMode().wire) }
     // Every live session (socket + snapshot) is kept at the app level, so the
     // home page can list several of them and switch between them without a
     // reconnect. The saved state carries the hosts across a process kill; the
@@ -473,6 +476,7 @@ private fun MoLinkApp() {
             displayMode = DisplayMode.fromWire(displayModeWire),
             streamDecode = streamDecode,
             wifiOnlyTransfers = wifiOnlyTransfers,
+            pointerMode = PointerMode.fromWire(pointerModeWire),
             onDisplayMode = { mode ->
                 displayModeWire = mode.wire
                 settings.setDisplayMode(mode)
@@ -485,6 +489,10 @@ private fun MoLinkApp() {
                 wifiOnlyTransfers = enabled
                 settings.setWifiOnlyTransfers(enabled)
             },
+            onPointerMode = { mode ->
+                pointerModeWire = mode.wire
+                settings.setPointerMode(mode)
+            },
             onBack = { showSettings = false },
         )
     } else if (sessionOpen && active != null) {
@@ -495,6 +503,7 @@ private fun MoLinkApp() {
             connection = active.connection,
             snapshot = active.snapshot,
             displayMode = DisplayMode.fromWire(displayModeWire),
+            pointerMode = PointerMode.fromWire(pointerModeWire),
             onHide = { sessionOpen = false },
             onDisconnect = {
                 sessionOpen = false
@@ -1042,9 +1051,11 @@ private fun SettingsScreen(
     displayMode: DisplayMode,
     streamDecode: Boolean,
     wifiOnlyTransfers: Boolean,
+    pointerMode: PointerMode,
     onDisplayMode: (DisplayMode) -> Unit,
     onStreamDecode: (Boolean) -> Unit,
     onWifiOnlyTransfers: (Boolean) -> Unit,
+    onPointerMode: (PointerMode) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1102,6 +1113,47 @@ private fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onDisplayMode(mode) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    mode.label,
+                                    fontSize = 14.sp,
+                                    color = if (selected) Color(0xFF5EEAD4)
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    mode.hint,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "已选择",
+                                    tint = Color(0xFF5EEAD4),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingCard(
+                    title = "触控方式",
+                    description = if (pointerMode == PointerMode.TRACKPAD) {
+                        "「触控板」：滑动移动指针，轻点单击、长按右键，双指滚动；手指不会挡住目标。"
+                    } else {
+                        "「直接指针」：手指按在哪里，鼠标就在哪里。"
+                    },
+                ) {
+                    PointerMode.entries.forEach { mode ->
+                        val selected = mode == pointerMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPointerMode(mode) }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1356,6 +1408,7 @@ private fun SessionScreen(
     connection: MolinkConnection,
     snapshot: SessionSnapshot,
     displayMode: DisplayMode,
+    pointerMode: PointerMode,
     onHide: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -1519,6 +1572,11 @@ private fun SessionScreen(
     // The pointer handler must not be restarted when the IME opens (that would
     // cancel a drag in progress); it reads the current value instead.
     val imeVisibleNow by rememberUpdatedState(imeVisible)
+    // 触控板 mode keeps a cursor in picture coordinates (0..1). The finger
+    // moves it relatively, so the finger never covers the point it aims at;
+    // a tap clicks where the cursor stands and a long press is a right click.
+    val trackpadNow by rememberUpdatedState(pointerMode == PointerMode.TRACKPAD)
+    var cursor by remember(host.address) { mutableStateOf(Offset(0.5f, 0.5f)) }
 
     LaunchedEffect(imeRequest) {
         if (imeRequest > 0 && !imeVisible) {
@@ -1677,7 +1735,7 @@ private fun SessionScreen(
                                 focusManager.clearFocus(force = true)
                             }
                             val now = SystemClock.uptimeMillis()
-                            val doubleTap = shown.zoom > 1.001f &&
+                            val doubleTap = !trackpadNow && shown.zoom > 1.001f &&
                                 now - lastTapAt[0] < DOUBLE_TAP_MS &&
                                 (down.position - lastTapPos[0]).getDistance() < doubleTapSlopPx
                             lastTapAt[0] = now
@@ -1699,7 +1757,7 @@ private fun SessionScreen(
                             val start = picturePoint(down.position, shown)
                             var last = down.position
                             var moved = false
-                            var leftDown = start != null
+                            var leftDown = start != null && !trackpadNow
                             var multi = false
                             var intent = INTENT_NONE
                             var announced = INTENT_NONE
@@ -1708,7 +1766,10 @@ private fun SessionScreen(
                             var lastSpan = 0f
                             var lastCentroid = Offset.Zero
                             var accum = Offset.Zero
-                            if (start != null) {
+                            // 触控板: the down itself presses nothing on the
+                            // host. A tap clicks where the cursor stands, and
+                            // only a swipe longer than the slop moves it.
+                            if (start != null && !trackpadNow) {
                                 android.util.Log.i(
                                     "MolinkInput",
                                     "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
@@ -1725,7 +1786,8 @@ private fun SessionScreen(
                             var longPressDone = false
                             try {
                                 while (true) {
-                                    val stillPossible = !moved && !multi && leftDown && !longPressDone
+                                    val stillPossible =
+                                        !moved && !multi && (leftDown || trackpadNow) && !longPressDone
                                     val remaining = LONG_PRESS_MS - (SystemClock.uptimeMillis() - downAt)
                                     val event = if (stillPossible && remaining > 0) {
                                         withTimeoutOrNull(remaining) { awaitPointerEvent() }
@@ -1734,10 +1796,18 @@ private fun SessionScreen(
                                     }
                                     if (event == null) {
                                         longPressDone = true
-                                        val point = picturePoint(last, viewNow)
+                                        // 触控板: the right click lands where the
+                                        // cursor is, not under the finger.
+                                        val point = if (trackpadNow) {
+                                            cursor.x.toDouble() to cursor.y.toDouble()
+                                        } else {
+                                            picturePoint(last, viewNow)
+                                        }
                                         if (point != null) {
-                                            connection.sendRelease(Molk.BUTTON_LEFT)
-                                            leftDown = false
+                                            if (leftDown) {
+                                                connection.sendRelease(Molk.BUTTON_LEFT)
+                                                leftDown = false
+                                            }
                                             connection.sendPress(
                                                 point.first, point.second, Molk.BUTTON_RIGHT,
                                             )
@@ -1746,7 +1816,11 @@ private fun SessionScreen(
                                                 HapticFeedbackType.LongPress,
                                             )
                                             gestureHint = "右键点击"
-                                            android.util.Log.i("MolinkInput", "long-press right click")
+                                            android.util.Log.i(
+                                                "MolinkInput",
+                                                "long-press right click" +
+                                                    if (trackpadNow) " (触控板)" else "",
+                                            )
                                         }
                                         continue
                                     }
@@ -1754,16 +1828,39 @@ private fun SessionScreen(
                                     if (pressed.isEmpty()) break
                                     if (pressed.size == 1) {
                                         val change = pressed[0]
-                                        if (!multi &&
-                                            (change.position - last).getDistance() > moveSlopPx
-                                        ) {
+                                        val delta = change.position - last
+                                        if (!multi && delta.getDistance() > moveSlopPx) {
                                             moved = true
-                                            val rectNow = viewNow.rect
-                                            if (rectNow != null) {
-                                                val point = normalized(change.position, rectNow)
-                                                connection.sendMove(
-                                                    point.first, point.second,
-                                                )
+                                            if (trackpadNow) {
+                                                // Relative movement: the same
+                                                // finger travel across the
+                                                // picture moves the host pointer
+                                                // across the whole screen.
+                                                val rectNow = viewNow.rect
+                                                if (rectNow != null) {
+                                                    val next = TrackpadPointer.step(
+                                                        cursor.x, cursor.y,
+                                                        delta.x, delta.y,
+                                                        rectNow.width(), rectNow.height(),
+                                                    )
+                                                    if (next.first != cursor.x ||
+                                                        next.second != cursor.y
+                                                    ) {
+                                                        cursor = Offset(next.first, next.second)
+                                                        connection.sendMove(
+                                                            next.first.toDouble(),
+                                                            next.second.toDouble(),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                val rectNow = viewNow.rect
+                                                if (rectNow != null) {
+                                                    val point = normalized(change.position, rectNow)
+                                                    connection.sendMove(
+                                                        point.first, point.second,
+                                                    )
+                                                }
                                             }
                                             last = change.position
                                         }
@@ -1872,6 +1969,18 @@ private fun SessionScreen(
                                 }
                             } finally {
                                 if (leftDown) connection.sendRelease(Molk.BUTTON_LEFT)
+                                // 触控板: lifting without a swipe is the click,
+                                // at the cursor the ring is drawn on.
+                                if (trackpadNow && start != null && !moved && !longPressDone) {
+                                    connection.sendPress(
+                                        cursor.x.toDouble(), cursor.y.toDouble(), Molk.BUTTON_LEFT,
+                                    )
+                                    connection.sendRelease(Molk.BUTTON_LEFT)
+                                    android.util.Log.i(
+                                        "MolinkInput",
+                                        "trackpad click %.4f,%.4f".format(cursor.x, cursor.y),
+                                    )
+                                }
                                 if (multi) {
                                     android.util.Log.i(
                                         "MolinkInput",
@@ -1884,6 +1993,20 @@ private fun SessionScreen(
                         }
                     },
             )
+            // 触控板: a ring shows where the host pointer stands, so the user
+            // can aim without covering the target. Reading the cursor inside
+            // the draw scope only invalidates the draw, not the composition.
+            if (trackpadNow) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val rectF = viewNow.rect ?: return@Canvas
+                    val px = rectF.left + cursor.x * rectF.width()
+                    val py = rectF.top + cursor.y * rectF.height()
+                    val at = Offset(px, py)
+                    drawCircle(Color(0xB3000000), 9.dp.toPx(), at)
+                    drawCircle(Color(0xFF5EEAD4), 6.dp.toPx(), at)
+                    drawCircle(Color(0xFF052E28), 2.5.dp.toPx(), at)
+                }
+            }
         }
 
         // Placeholder until the first frame paints: connection progress and
