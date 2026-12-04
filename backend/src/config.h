@@ -11,7 +11,9 @@ struct core_config {
   /// take effect without a restart. Non-loopback TCP connections are closed
   /// before HTTP parsing unless allow_remote_access is on. An explicit
   /// --host 127.0.0.1 truly binds local-only.
-  std::string host = "0.0.0.0";
+  /// "::" is dual-stack on both Windows and Linux: IPv4 peers arrive as
+  /// IPv4-mapped addresses, so one listener serves both families.
+  std::string host = "::";
   bool host_explicit = false;
   int port = kDefaultTcpPort;
   bool port_explicit = false;
