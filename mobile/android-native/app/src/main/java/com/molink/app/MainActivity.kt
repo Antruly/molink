@@ -119,6 +119,7 @@ import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.DeviceId
 import com.molink.app.net.DirectoryLookup
+import com.molink.app.net.DirectoryTls
 import com.molink.app.net.DisplayState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
@@ -1556,7 +1557,7 @@ private fun SettingsScreen(
                             editingServer = true
                         }) { Text("修改", fontSize = 12.sp) }
                     }
-                    val customHttps = idServer.startsWith("https://", ignoreCase = true)
+                    val customHttps = DirectoryTls.switchAvailable(idServer)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1573,6 +1574,8 @@ private fun SettingsScreen(
                                 when {
                                     idServer.isBlank() ->
                                         "只对自定义 https 目录生效；内置目录始终校验证书"
+                                    !customHttps && DirectoryTls.isHttps(idServer) ->
+                                        "内置目录始终校验证书，这一项不适用"
                                     !customHttps -> "当前是 http:// 地址，不需要证书信任"
                                     trustServerCert -> "已开启：接受该目录的自签名证书"
                                     else -> "自建目录使用自签名证书时打开"
@@ -1635,7 +1638,7 @@ private fun SettingsScreen(
                             onIdServer("")
                             editingServer = false
                         }
-                        !value.startsWith("http://") && !value.startsWith("https://") ->
+                        !DirectoryTls.hasHttpScheme(value) ->
                             serverError = "地址需以 http:// 或 https:// 开头"
                         else -> {
                             onIdServer(value)
@@ -3712,10 +3715,29 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
 
                 if (tasks.isNotEmpty()) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+                    // The queue box is ~3 rows tall, so a transfer started from
+                    // the list lands below the fold. Say how many there are and
+                    // follow the newest row; progress updates alone do not move
+                    // the list, so reading an older row stays possible.
+                    Text(
+                        buildString {
+                            append("传输任务 · ${tasks.size}")
+                            val active = tasks.count { it.active }
+                            if (active > 0) append(" · 进行中 $active")
+                        },
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                    val tasksScroll = rememberScrollState()
+                    val newest = tasks.lastOrNull()
+                    LaunchedEffect(newest?.id, newest?.status, tasksScroll.maxValue) {
+                        tasksScroll.scrollTo(tasksScroll.maxValue)
+                    }
                     Column(
                         modifier = Modifier
-                            .heightIn(max = 132.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .heightIn(max = 150.dp)
+                            .verticalScroll(tasksScroll),
                     ) {
                         tasks.forEach { task ->
                             TaskRow(task = task, onCancel = { connection.files.cancel(task.id) })

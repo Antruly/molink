@@ -32,6 +32,25 @@ class DirectoryTlsTest {
     }
 
     @Test
+    fun theSettingsSwitchFollowsTheSameRuleAsTheLookup() {
+        // The settings row greys the switch out with switchAvailable(), so it
+        // must agree with the decision the lookup makes at request time.
+        assertTrue(DirectoryTls.switchAvailable("https://192.168.2.112:28443"))
+        assertFalse(DirectoryTls.switchAvailable("http://192.168.2.112:28430"))
+        assertFalse(DirectoryTls.switchAvailable(""))
+        assertFalse(DirectoryTls.switchAvailable(DirectoryLookup.DEFAULT_URL))
+    }
+
+    @Test
+    fun schemeChecksIgnoreCaseSoATypedUrlIsNotRejected() {
+        assertTrue(DirectoryTls.hasHttpScheme("HTTPS://dir.example.lan:8443"))
+        assertTrue(DirectoryTls.hasHttpScheme("http://192.168.2.112:28430"))
+        assertFalse(DirectoryTls.hasHttpScheme("dir.example.lan:28430"))
+        assertTrue(DirectoryTls.isHttps("HTTPS://dir.example.lan"))
+        assertFalse(DirectoryTls.isHttps("http://dir.example.lan"))
+    }
+
+    @Test
     fun malformedOrHostlessUrlsStayStrict() {
         assertFalse(DirectoryTls.relaxedAllowed("", trusted = true))
         assertFalse(DirectoryTls.relaxedAllowed("not a url", trusted = true))

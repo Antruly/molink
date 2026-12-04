@@ -28,10 +28,32 @@ object DirectoryTls {
     /// validation rather than silently trusting.
     fun relaxedAllowed(serverUrl: String, trusted: Boolean): Boolean {
         if (!trusted) return false
+        if (!isHttps(serverUrl)) return false
         val uri = runCatching { URI(serverUrl.trim()) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
         return host.isNotEmpty() && host != BUILT_IN_HOST
+    }
+
+    /// True for a well-formed `https://` address; the scheme is matched
+    /// case-insensitively, the same way [relaxedAllowed] reads it.
+    fun isHttps(serverUrl: String): Boolean = schemeOf(serverUrl) == "https"
+
+    /// True for `http://` or `https://`, which is all the address field
+    /// accepts. A typed `HTTPS://` must not be rejected by the dialog while
+    /// the switch above it already treats the address as HTTPS.
+    fun hasHttpScheme(serverUrl: String): Boolean {
+        val scheme = schemeOf(serverUrl) ?: return false
+        return scheme == "http" || scheme == "https"
+    }
+
+    /// Whether the self-signed switch can apply to this directory at all:
+    /// a custom HTTPS server. Blank (built-in) and plain HTTP both answer
+    /// false, so the settings row can grey the switch out with one call.
+    fun switchAvailable(serverUrl: String): Boolean = relaxedAllowed(serverUrl, trusted = true)
+
+    private fun schemeOf(serverUrl: String): String? {
+        val uri = runCatching { URI(serverUrl.trim()) }.getOrNull() ?: return null
+        return uri.scheme?.lowercase() ?: return null
     }
 }
 

@@ -456,9 +456,20 @@
 > 10.0.2.2:40731`、`hello stream=true push=true`、卡片「已连接 · 640×360」、会话页彩条
 > `frame seq=27000 … applied=true`，`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.76-release-session.png`。
+> 文件传输任务列表跟随最新一行（0.12.77 / 12077）：面板底部队列框只有约 3 行高，从文件列表
+> 连续点下载时新任务排到视口下方，也没有任何提示说明还有几条——旧版截图里只能看到最早的
+> a1/a2，a3 被裁掉一半、a4 完全看不见。现在队列标题显示「传输任务 · N · 进行中 M」，并在新任务
+> 加入或状态变化时滚到底部（只有进度刷新不滚动，往回看旧行不会被拽走），框高 132→150 dp。
+> 实测（molink2 + 本机 core 40701，`/home/zwy/!q` 下 4×25 MB + 1×400 MB）：0.12.76 连点
+> 四个 25 MB，队列区只有 a1、a2 与半行 a3、无标题（`android-0.12.77-queue-before.png`）；
+> 0.12.77 点 400 MB 文件后 0.5 s 队列「传输任务 · 1 · 进行中 1」、行内
+> 「a5.bin 10% · 40.3 MB/400.0 MB」与「取消」完整可见（`…-queue-running.png`）；连续五次
+> 下载结束时队列停在最新一行 a5（`…-queue-follow.png`）。
+> 顺带把设置页「信任自签证书」的可点击判断与地址校验都收到 `DirectoryTls`
+> （`switchAvailable` / `hasHttpScheme` / `isHttps`）：手输 `HTTPS://` 不再被保存对话框拒绝，
+> 显式填内置目录时开关置灰并说明「内置目录始终校验证书」。`testDebugUnitTest` 17 套件
+> 89 例 0 失败（新增 2 例），`logcat -b crash` 0 行。
 > 下一步：真机走查仍是唯一大缺口；功能候补「组合键条补充常用快捷键」「首页空状态/扫码入口」。
-> 小修留待下次：设置页开关的可点击判断只认小写 `https://` 前缀，与 `DirectoryTls` 的大小写
-> 不敏感规则不完全一致（手输大写协议的目录会看到开关置灰）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
