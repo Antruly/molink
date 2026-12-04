@@ -43,6 +43,9 @@ std::string url_encode(const std::string& value);
 
 /// Non-loopback IPv4 addresses of this machine, in interface order.
 std::vector<std::string> local_ipv4_addresses();
+/// Global IPv6 addresses of this host, loopback and link-local excluded (a
+/// link-local address is useless to a peer without its scope id).
+std::vector<std::string> local_ipv6_addresses();
 
 /// Convert a UTF-8 string from the wire or JSON into a filesystem path.
 ///

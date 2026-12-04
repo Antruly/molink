@@ -24,6 +24,16 @@ struct restart_policy {
   /// Supervisor wait granularity; also bounds how quickly a stop request is
   /// noticed.
   int64_t poll_interval_ms = 500;
+  /// Polls at the start of a core's life that are not health-checked, so a
+  /// slow first paint (capture backend probing, codec warm-up) is not read as
+  /// a hang. At the default interval this is a 15 s grace.
+  int health_grace_polls = 30;
+  /// Consecutive failed health probes after the grace period before the core
+  /// is stopped and restarted through the normal crash path. 0 disables the
+  /// check. A wedged core keeps its port bound and never answers again, so it
+  /// is invisible to both the process wait below and the desktop shell's
+  /// discovery probe.
+  int unhealthy_after_polls = 6;
 };
 
 enum class action {
@@ -87,6 +97,13 @@ class backend {
   virtual bool start_core(std::string& error, unsigned long& pid) = 0;
   /// Wait up to `timeout_ms` for the launched core. True once it exited.
   virtual bool wait_core(int timeout_ms, int& exit_code) = 0;
+  /// True when the core is still serving requests. A live process is not
+  /// enough: a core whose event loop wedged keeps its port bound and refuses
+  /// every HTTP request, so `wait_core` never returns and the desktop shell
+  /// cannot adopt it either. Called from the supervisor thread once per poll
+  /// while waiting for a core this helper launched. The default keeps fakes
+  /// and builds without a health endpoint supervising exactly as before.
+  virtual bool core_responsive() { return true; }
   /// Ask the core to leave gracefully, force it after the grace period, and
   /// return its exit code.
   virtual int stop_core() = 0;
