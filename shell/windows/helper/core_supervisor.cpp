@@ -25,6 +25,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <tlhelp32.h>
+#include <iphlpapi.h>
 #include <userenv.h>
 #include <wtsapi32.h>
 
@@ -280,6 +281,117 @@ bool tcp_port_available(int port) {
     return false;
   }
   return true;
+}
+
+/// Ask the core on loopback whether it is still serving. A wedged core keeps
+/// the listening socket bound and the kernel still completes the TCP
+/// handshake from the accept backlog, so a successful connect proves nothing:
+/// only a real HTTP status line does. The caller runs this on the supervision
+/// thread, so both phases are bounded by `timeout_ms`.
+bool core_answers_http(int port, int timeout_ms) {
+  if (port <= 0 || port > 65535) return false;
+  static std::once_flag winsock_once;
+  static bool winsock_ready = false;
+  std::call_once(winsock_once, [] {
+    WSADATA data{};
+    winsock_ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  });
+  if (!winsock_ready) return false;
+
+  SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (sock == INVALID_SOCKET) return false;
+
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = htons(static_cast<unsigned short>(port));
+
+  u_long nonblocking = 1;
+  ioctlsocket(sock, FIONBIO, &nonblocking);
+
+  bool answered = false;
+  if (connect(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ==
+          0 ||
+      WSAGetLastError() == WSAEWOULDBLOCK) {
+    // `/api/device` is the endpoint the desktop shell uses to adopt a core, so
+    // a core that answers it is a core the UI can use.
+    const std::string request =
+        "GET /api/device HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+        "Connection: close\r\n\r\n";
+    std::size_t sent = 0;
+    std::string response;
+    char buffer[64];
+    const ULONGLONG deadline =
+        GetTickCount64() + static_cast<ULONGLONG>(timeout_ms);
+    while (GetTickCount64() < deadline) {
+      fd_set reads;
+      fd_set writes;
+      fd_set errors;
+      FD_ZERO(&reads);
+      FD_ZERO(&writes);
+      FD_ZERO(&errors);
+      FD_SET(sock, &reads);
+      FD_SET(sock, &errors);
+      if (sent < request.size()) FD_SET(sock, &writes);
+      timeval slice{};
+      slice.tv_usec = 50 * 1000;  // keeps the deadline honest
+      const int ready = select(0, &reads, &writes, &errors, &slice);
+      if (ready == SOCKET_ERROR) break;
+      if (ready == 0) continue;
+      if (FD_ISSET(sock, &errors)) break;
+      if (sent < request.size() && FD_ISSET(sock, &writes)) {
+        const int wrote =
+            send(sock, request.data() + sent,
+                 static_cast<int>(request.size() - sent), 0);
+        if (wrote <= 0) break;
+        sent += static_cast<std::size_t>(wrote);
+        continue;
+      }
+      if (FD_ISSET(sock, &reads)) {
+        const int got = recv(sock, buffer, sizeof(buffer), 0);
+        if (got <= 0) break;
+        response.append(buffer, static_cast<std::size_t>(got));
+        // Status line first; anything else on this port is not the core.
+        answered = response.rfind("HTTP/1.", 0) == 0;
+        if (answered || response.size() > 64) break;
+      }
+    }
+  }
+  closesocket(sock);
+  return answered;
+}
+
+/// TCP ports `pid` currently listens on. The core picks its own web port when
+/// the helper passes no `--port` (the full product honours a persisted
+/// `tcp_port`, and the isolated products probe forward from their default), so
+/// the health probe cannot assume one; resolve it from the socket table. A
+/// core also listens on its data port, so the caller tries each candidate.
+std::vector<int> core_listen_ports(DWORD pid) {
+  std::vector<int> ports;
+  if (pid == 0) return ports;
+  DWORD size = 0;
+  if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET,
+                          TCP_TABLE_OWNER_PID_LISTENER, 0) !=
+      ERROR_INSUFFICIENT_BUFFER) {
+    return ports;
+  }
+  std::vector<char> buffer(size);
+  if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET,
+                          TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
+    return ports;
+  }
+  const auto* table =
+      reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
+  for (DWORD index = 0; index < table->dwNumEntries; ++index) {
+    const MIB_TCPROW_OWNER_PID& row = table->table[index];
+    if (row.dwOwningPid != pid) continue;
+    const int port = ntohs(static_cast<u_short>(row.dwLocalPort));
+    if (port <= 0 || port > 65535) continue;
+    if (std::find(ports.begin(), ports.end(), port) == ports.end()) {
+      ports.push_back(port);
+    }
+  }
+  return ports;
 }
 
 /// Pick the first bindable port at or after this service's default. The
@@ -673,6 +785,21 @@ class core_supervisor_backend final : public backend {
     return true;
   }
 
+  /// Only the child this helper launched is watched: a core the desktop shell
+  /// owns keeps its own lifetime, and killing it here would drop the shell's
+  /// session (the service already refuses to adopt one it did not start).
+  bool core_responsive() override {
+    if (process_.hProcess == nullptr) return true;
+    if (core_port_ > 0 && core_answers_http(core_port_, 300)) return true;
+    core_port_ = 0;
+    for (int port : core_listen_ports(process_.dwProcessId)) {
+      if (!core_answers_http(port, 300)) continue;
+      core_port_ = port;
+      return true;
+    }
+    return false;
+  }
+
   int stop_core() override {
     if (process_.hProcess != nullptr) {
       const int code = stop_handle(process_.hProcess, pid_, true);
@@ -875,6 +1002,9 @@ class core_supervisor_backend final : public backend {
   DWORD external_pid_ = 0;
   PROCESS_INFORMATION process_{};
   DWORD pid_ = 0;
+  /// Web port of the core this helper launched, resolved from its listening
+  /// sockets by the health probe.
+  int core_port_ = 0;
   std::wstring core_path_;
   bool stop_requested_ = false;
   bool detach_logged_ = false;
