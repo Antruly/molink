@@ -3,6 +3,9 @@ node_modules/
 node_modules
 frontend/dist/
 .pnpm-store/
+# Python 工具（tools/*.py）的字节码
+__pycache__/
+*.pyc
 
 # C++ 构建
 backend/build/
