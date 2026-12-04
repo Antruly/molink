@@ -285,6 +285,7 @@ uvcpp_json display_json(const display_info& display) {
   item["y"] = display.y;
   item["width"] = display.width;
   item["height"] = display.height;
+  item["scale"] = display.scale;
   item["primary"] = display.primary;
   return item;
 }
@@ -2146,12 +2147,16 @@ void session_controller::sync_input_rect() {
   options_.input->set_display_rect(display.x, display.y, display.input_width,
                                    display.input_height);
   // Resolution changes must be visible in the log: a click that lands at the
-  // old offset is otherwise very hard to attribute.
+  // old offset is otherwise very hard to attribute. The scale is what the
+  // viewer divides by when the desktop is not 1:1.
+  char scale[16] = {};
+  std::snprintf(scale, sizeof(scale), "%.3f", display.scale);
   diag().log(diag_level::info, "input.rect", "input.rect updated",
              {{"w", std::to_string(display.input_width)},
               {"h", std::to_string(display.input_height)},
               {"x", std::to_string(display.x)},
-              {"y", std::to_string(display.y)}});
+              {"y", std::to_string(display.y)},
+              {"scale", scale}});
 }
 
 void session_controller::send_lazy_offer_reply(bool ok, bool stream,
@@ -6577,6 +6582,7 @@ void session_supervisor::run() {
         message["index"] = notice.index;
         message["width"] = notice.width;
         message["height"] = notice.height;
+        message["scale"] = notice.scale;
         message["primary"] = notice.primary;
         message["reason"] = display_change_reason_name(notice.reason);
         message["displays"] = uvcpp_json::array();

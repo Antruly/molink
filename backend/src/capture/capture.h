@@ -146,7 +146,9 @@ struct cursor_snapshot {
 
 /// One selectable monitor as reported by the capture backend. `width/height`
 /// are capture pixels; `input_width/input_height` are the units the input
-/// injector uses (points on macOS, desktop pixels on X11/Windows).
+/// injector uses (points on macOS, desktop pixels on X11/Windows). `scale` is
+/// capture pixels per input unit, derived with display_scale() so a scaled
+/// desktop reports one number instead of two sizes.
 struct display_info {
   int index = 0;
   std::string name;
@@ -156,6 +158,9 @@ struct display_info {
   uint16_t height = 0;
   int input_width = 0;
   int input_height = 0;
+  /// 1.0 unless frames and pointer coordinates use different grids (Wayland
+  /// fractional scaling, macOS Retina).
+  double scale = 1.0;
   bool primary = false;
 };
 
@@ -171,6 +176,8 @@ struct display_change_notice {
   int width = 0;
   int height = 0;
   bool primary = false;
+  /// Capture pixels per input unit of the display now captured.
+  double scale = 1.0;
   /// The complete new monitor list, already re-indexed.
   std::vector<display_info> displays;
 };
