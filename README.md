@@ -346,7 +346,8 @@ zlib 静态库）和已知限制见 [docs/win7-x86.md](docs/win7-x86.md)。
 ## 发布状态
 
 版本记录见 [CHANGELOG.md](CHANGELOG.md)，发布前检查项与当前阻塞见
-[docs/release-checklist.md](docs/release-checklist.md)。
+[docs/release-checklist.md](docs/release-checklist.md)。版本号与发布规则（三位的含义、PR 要求、
+禁止按平台另开 tag）见 [docs/release-policy.md](docs/release-policy.md)。
 
 | 平台 | 产物 | 状态 |
 |---|---|---|
