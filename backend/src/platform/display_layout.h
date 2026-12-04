@@ -6,6 +6,14 @@
 
 namespace molink {
 
+/// Display layout policy shared by every capture backend.
+///
+/// Enumerating monitors is platform work (DXGI, XRandR, ScreenCaptureKit), but
+/// deciding whether a layout changed and which monitor to keep capturing is
+/// the same rule everywhere, so it lives in the platform layer. Everything
+/// here is pure: a backend feeds it its own monitor list and gets back a
+/// reason or an index, which keeps the rule testable without a display server.
+
 /// Why a display layout changed. The capture backends classify a change here
 /// so the log and the wire message say what happened, not just "something
 /// moved".
@@ -102,6 +110,20 @@ inline int find_display_by_name(
     if (displays[i].name == name) return static_cast<int>(i);
   }
   return -1;
+}
+
+/// Which monitor to capture after a re-enumeration: the one being captured
+/// when it is still attached, otherwise the primary, otherwise the first.
+///
+/// Both backends need exactly this rule; keeping it here means an unplugged
+/// panel never silently rebinds the viewer to "whichever output the OS listed
+/// first". The result is always a valid index for a non-empty list.
+inline int next_display_index(
+    const std::vector<display_layout_entry>& displays,
+    const std::string& previous_name) {
+  const int previous = find_display_by_name(displays, previous_name);
+  if (previous >= 0) return previous;
+  return primary_display_index(displays);
 }
 
 }  // namespace molink
