@@ -241,6 +241,14 @@
 > pref 回到 `all`；`logcat -b crash` 0 行。`testDebugUnitTest` 10 套件 49 例 0 失败
 > （新增 SessionFilterTest 4）。截图 `docs/screenshots/android-0.12.69-sessions-all.png`、
 > `-sessions-active.png`、`-sessions-active-persisted.png`、`-sessions-active-empty.png`。
+> 发布 0.12.69（`android-0.12.69` 指向 1ea6d10）：`android-native` 工作流 3m31s 成功
+> （run 47285175794），两个资产各 10 674 944 字节（sha256 `8f6b0d4c…`）。经 ghfast 镜像
+> 取 arm64 资产逐字节一致，`unzip -tq` 无错，versionCode 12069 / versionName 0.12.69，证书
+> SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，`firstInstallTime` 保留
+> （2026-12-03 17:13:57）、`lastUpdateTime` 14:59:51；冷启动自动恢复会话 `已连接 · 1920×1080`，
+> 再连一个失败地址后出现「全部 · 2 / 仅活动 · 1」，`logcat -b crash` 0 行（会话画面为本机
+> x11-shm 采集的黑桌面，属已知宿主限制）。截图 `docs/screenshots/android-0.12.69-release-home.png`、
+> `android-0.12.69-release-session.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「常驻通知渠道」
 「会话列表按状态分组」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
 > 网络延迟显示（0.12.67 / 12067）：会话的 `ping` 一直带着自己的时间戳，主机的 `pong`
