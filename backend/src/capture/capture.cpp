@@ -1,5 +1,16 @@
 #include "capture/capture.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+// set_display_awake() keeps the monitor on while a viewer is connected.
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cstdlib>
 #include <thread>
