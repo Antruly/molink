@@ -18,6 +18,7 @@
 
 #include "capture/frame_encode.h"
 #include "diag_log.h"
+#include "wayland/wayland_math.h"
 #include "protocol/frame_packet.h"
 #include "wayland/portal.h"
 
@@ -47,14 +48,14 @@ void copy_bgra_rows(const uint8_t* source, int stride, int width, int height,
       continue;
     }
     for (int x = 0; x < width; ++x) {
-      const uint8_t r = input[x * 4 + 0];
-      const uint8_t g = input[x * 4 + 1];
-      const uint8_t b = input[x * 4 + 2];
-      const uint8_t a = has_alpha ? input[x * 4 + 3] : 0xff;
-      output[x * 4 + 0] = swap_red_blue ? r : b;
-      output[x * 4 + 1] = g;
-      output[x * 4 + 2] = swap_red_blue ? b : r;
-      output[x * 4 + 3] = a;
+      const uint8_t* pixel = input + x * 4;
+      const wayland::bgra_pixel out = wayland::to_bgra(
+          pixel[0], pixel[1], pixel[2],
+          has_alpha ? pixel[3] : static_cast<uint8_t>(0xff), swap_red_blue);
+      output[x * 4 + 0] = out.b;
+      output[x * 4 + 1] = out.g;
+      output[x * 4 + 2] = out.r;
+      output[x * 4 + 3] = out.a;
     }
   }
 }
@@ -95,7 +96,10 @@ class wayland_capture final : public capture_base {
 
   std::string backend() const override { return "wayland-portal"; }
   bool is_real() const override { return true; }
-  bool embedded_cursor() const override { return true; }
+  // The portal paints the pointer into the stream when cursor_mode is
+  // embedded; with the setting off it is hidden there instead.
+  bool embedded_cursor() const override { return options_.show_remote_cursor; }
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(display_mutex_);
@@ -124,6 +128,7 @@ class wayland_capture final : public capture_base {
   void thread_main(std::promise<std::string>& ready) {
     std::string err;
     wayland::portal& portal = wayland::portal::instance();
+    portal.set_embed_cursor(options_.show_remote_cursor);
     if (!portal.start(err)) {
       running_.store(false);
       ready.set_value(err);

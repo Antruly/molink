@@ -216,6 +216,8 @@ app_settings load_settings() {
       settings.download_root = value;
     } else if (key == "terminal_enabled") {
       settings.terminal_enabled = parse_bool(value, false);
+    } else if (key == "show_remote_cursor") {
+      settings.show_remote_cursor = parse_bool(value, false);
     } else if (key == "ip_allowlist") {
       settings.ip_allowlist = value;
     } else if (key == "av1_enabled") {
@@ -387,6 +389,8 @@ void save_settings(const app_settings& settings) {
   stream << "download_root=" << single_line(settings.download_root) << "\n";
   stream << "terminal_enabled="
          << (settings.terminal_enabled ? 1 : 0) << "\n";
+  stream << "show_remote_cursor="
+         << (settings.show_remote_cursor ? 1 : 0) << "\n";
   // The settings file is line-oriented; a textarea's newlines become spaces.
   stream << "ip_allowlist=" << single_line(settings.ip_allowlist) << "\n";
   stream << "av1_enabled=" << (settings.av1_enabled ? 1 : 0) << "\n";
