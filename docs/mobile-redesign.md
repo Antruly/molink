@@ -320,6 +320,33 @@
   → `surface 640x360 ready` → `deflate-bgra 640x360` 彩条画面，工具条 `640×360 · deflate-bgra ·
   25 fps · 4125 KB/s`；`last_session.xml` 未记录该主机，`logcat -b crash` 0 行。未验证：
   `host_locked` 分支需要会自锁的真实宿主。截图 `docs/screenshots/android-0.12.66-*.png`。
+- 已完成（会话页输入两步验证动态码，0.12.70 / 12070）：主机开启 TOTP 两步验证时，`hello` 会被
+  回以 `totp_required`，此前客户端把它当“当前版本暂不支持”直接停在失败页。现在 `totp_required`
+  与 `invalid_totp` 一起归入可补凭据的失败态：会话失败页和底部横幅都给「输入动态码」，弹框只收
+  6 位数字（`TotpCode.normalize` 去掉空格/连字符，满 6 位「连接」才可用），提交后
+  `MolinkConnection.submitTotp` 记住这六位并带 `hello.totp` 从头重连；码只存在内存，收到
+  `welcome` 即清空，主机回 `invalid_totp` 也清空，避免拿过期数字去撞主机的失败预算。没有动态码
+  的老流程（`host_locked` / `invalid_token`）仍走「输入验证码」。实测（molink2 + 本机合成宿主
+  0.12.56，端口 40791，`--no-capture`、`allow_remote_access=1`，本机 `/api/2fa` 开启 TOTP，
+  单次验证码 + 验证器）：从 `192.168.2.112:40791` 连接先停在「这台主机不接受本机自动获取连接
+  凭据…」，填验证码后变为「主机开启了两步验证，请输入验证器上的 6 位动态码。」；输错六位回
+  「动态码不正确或已过期，请输入验证器上当前的 6 位数字。」；输入当前动态码后
+  `totp submitted (6 digits)` → `hello … totp=true` → 彩条画面，工具条 `640×360 · 24fps` /
+  `3.9MB/s · 延迟1ms`，`logcat -b crash` 0 行。`testDebugUnitTest` 11 套件 54 例 0 失败（新增
+  `TotpCodeTest` 5）。注意：手机连 `10.0.2.2` 时用的是 `/api/device` 的本机会话令牌，宿主按
+  “会话令牌免第二因子”放行，只有验证码这条链才要动态码——测两步验证必须走宿主的局域网地址。
+  未验证：真机上的验证器 App、宿主空闲自锁（`host_locked`）叠加两步验证的组合。
+  截图 `docs/screenshots/android-0.12.70-totp-prompt.png`、`-totp-dialog.png`、`-totp-invalid.png`、
+  `-totp-connected.png`。
+- 已发布 `android-0.12.70`（2026-12-04，`android-native` 工作流 3m25s 成功，run 47293890492）：
+  两个资产各 10 678 096 字节（sha256 `c7d4f34e…`）。经 ghfast 镜像取 arm64 资产，大小与
+  release digest 一致、sha256 同为 `c7d4f34e…`，`unzip -tq` 无错，versionCode 12070 /
+  versionName 0.12.70，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，
+  `firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 16:06:49；发布包上复测：
+  连 `192.168.2.112:40791` → 输验证码 → 「主机开启了两步验证…」→ 输错回「动态码不正确或已过期…」
+  → 输入动态码后 `totp submitted (6 digits)` → `hello … totp=true` → 工具条 `640×360 · 25fps` /
+  `4.0MB/s · 延迟1ms`，`logcat -b crash` 0 行。截图
+  `docs/screenshots/android-0.12.70-release-home.png`、`android-0.12.70-totp-*.png`。
 - 已完成（通知权限引导，0.12.68 / 12068）：Android 13+ 的常驻通知需要运行时权限。之前第一个
   会话出现时请求，被拒后每新增一路会话又会请求一次（系统静默拒绝），首页也不解释为什么通知栏
   看不到会话；现在每个进程只请求一次，被拒或用户在系统设置里关掉通知时，首页会话列表下方出现

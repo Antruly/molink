@@ -249,8 +249,30 @@
 > 再连一个失败地址后出现「全部 · 2 / 仅活动 · 1」，`logcat -b crash` 0 行（会话画面为本机
 > x11-shm 采集的黑桌面，属已知宿主限制）。截图 `docs/screenshots/android-0.12.69-release-home.png`、
 > `android-0.12.69-release-session.png`。
+> 会话页输入两步验证动态码（0.12.70 / 12070）：主机开 TOTP 时 hello 回 `totp_required`，此前被
+> 当成“当前版本暂不支持”停在失败页。现在 `totp_required`/`invalid_totp` 归入可补凭据的失败态，
+> 会话失败页与底部横幅给「输入动态码」，弹框只收 6 位（`TotpCode.normalize` 去空格/连字符，
+> 满 6 位才可提交），提交后带 `hello.totp` 从头重连；码只在内存，收到 welcome 或 invalid_totp
+> 即清空。实测（molink2 + 本机合成宿主 0.12.56 端口 40791，`--no-capture`、
+> `allow_remote_access=1`、本机 `/api/2fa` 开启 TOTP）：从 `192.168.2.112:40791` 连 → 先提示
+> 「这台主机不接受本机自动获取连接凭据…」→ 填单次验证码后「主机开启了两步验证，请输入验证器
+> 上的 6 位动态码。」→ 输错回「动态码不正确或已过期…」→ 输入当前动态码
+> `totp submitted (6 digits)` → `hello … totp=true` → 彩条画面，工具条 `640×360 · 24fps` /
+> `3.9MB/s · 延迟1ms`，`logcat -b crash` 0 行。`testDebugUnitTest` 11 套件 54 例 0 失败
+> （新增 TotpCodeTest 5）。注意：手机连 `10.0.2.2` 拿的是 `/api/device` 本机会话令牌，宿主按
+> 会话令牌免第二因子放行，测 TOTP 必须走宿主的局域网地址 + 验证码。
+> 发布 0.12.70（`android-0.12.70` 指向 0b484cf）：`android-native` 工作流 3m25s 成功
+> （run 47293890492），两个资产各 10 678 096 字节（sha256 `c7d4f34e…`）。经 ghfast 镜像取
+> arm64 资产，大小与 release digest 一致、sha256 同为 `c7d4f34e…`，`unzip -tq` 无错，
+> versionCode 12070 / versionName 0.12.70，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器
+> molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime`
+> 16:06:49；发布包上复测同上整条 TOTP 流程，工具条 `640×360 · 25fps` / `4.0MB/s · 延迟1ms`，
+> `logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.70-release-home.png`、
+> `android-0.12.70-totp-{prompt,dialog,invalid,connected}.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「常驻通知渠道」
-「会话列表按状态分组」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
+> 「会话列表按状态分组」「桌面端遗留（拖动断线、多编码器双客户端实测）」里挑一项；另：
+> 连到 `allow_remote_access=0`（宿主默认）时 `/api/device` 会一直超时，失败文案应指向“在主机上
+> 允许局域网访问”，目前只说“连接不上该主机”。
 > 网络延迟显示（0.12.67 / 12067）：会话的 `ping` 一直带着自己的时间戳，主机的 `pong`
 > 会原样回传，但客户端把 `pong` 丢掉了、`viewer` 统计里的 `rtt` 还是写死的 0。现在用回传
 > 时间戳算真实往返（`net/Latency.kt`，纯函数可单测：异常/过期样本丢弃、四次平滑），工具条
