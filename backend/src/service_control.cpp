@@ -475,6 +475,10 @@ bool stop_session_service(std::string& err) {
 
 bool restart_session_service(std::string& err) {
 #if defined(_WIN32)
+  // "Restart" on a host whose service was never installed used to stop a
+  // service that does not exist and then fail with a misleading "start"
+  // error. Installs are what the button means in that state.
+  if (!query_session_service().installed) return install_session_service(err);
   stop_session_service(err);
   for (int i = 0; i < 30; ++i) {
     if (!query_session_service().running) break;

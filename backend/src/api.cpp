@@ -2674,6 +2674,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             for (const std::string& address : local_ipv4_addresses()) {
               j["addresses"].push_back(address);
             }
+            // IPv6 literal: the client brackets it when a port is appended.
+            for (const std::string& address : local_ipv6_addresses()) {
+              j["addresses"].push_back(address);
+            }
             j["code"]["mode"] = code.mode;
             j["code"]["value"] = code.value;
             j["code"]["remaining"] = code.remaining;

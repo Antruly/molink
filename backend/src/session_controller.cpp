@@ -2463,10 +2463,12 @@ bool session_controller::start(const std::string* initial_token) {
           *initial_token, std::string(), /*consume=*/!totp_on);
       if (result.ok) {
         session_token = result.session_token;
-        // A verification code clears an idle-locked browser; a session token
-        // kept from before the lock does not (see session_auth.h). A
-        // non-browser client never reaches the gate, so any valid credential
-        // admits it.
+        // A verification code unlocks an idle-locked host; a session token
+        // kept from before the lock does not (see session_auth.h). The lock
+        // has to be checked *after* login, not used to skip it: skipping the
+        // login while locked left only the web UI able to clear the lock, so
+        // a viewer reconnecting through the directory was answered
+        // `host_locked` forever even with the correct code.
         token_ok = hello_credential_may_unlock(locked, session_token);
       } else if (result.totp_required) {
         totp_pending = true;
@@ -2495,39 +2497,36 @@ bool session_controller::start(const std::string* initial_token) {
       } else {
         issue_resume_token();
       }
-      // The code just cleared the idle lock for this browser. Done after the
-      // session was registered so a rejected registration does not unlock the
-      // host without a session to show for it.
+      // The verification code just cleared the idle lock for this peer. Done
+      // after the session was registered so a rejected registration does not
+      // unlock the host without a session to show for it.
       if (locked && options_.lock) options_.lock->unlock();
       if (options_.lock) options_.lock->record_success(peer_ip);
     } else if (!locked && totp_pending) {
       // Keep the connection alive until the hello carries the six-digit code.
       // This is not a failed attempt: the first factor was correct.
-    } else if (!locked) {
-      diag().log(diag_level::warn, "session.auth", "token rejected",
-                 {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
-      if (options_.lock) {
-        const int delay = options_.lock->record_failure(peer_ip);
-        if (delay != 0) {
-          const bool banned = delay < 0;
-          send_error(transport.get(),
-                     banned ? "ip_banned" : "too_many_attempts",
-                     banned ? "this address is blocked"
-                            : "too many failed attempts; wait before trying again");
-          close_transport(transport_close::policy,
-                           banned ? "ip banned" : "too many attempts");
-          return false;
+    } else {
+      // A valid session token that merely may not unlock is not a failed
+      // attempt: the peer proved it holds a real credential. Charging it to
+      // the per-address budget would let a page reconnect itself into a ban
+      // while the host sits locked.
+      if (!(locked && session_token)) {
+        diag().log(diag_level::warn, "session.auth", "token rejected",
+                   {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
+        if (options_.lock) {
+          const int delay = options_.lock->record_failure(peer_ip);
+          if (delay != 0) {
+            const bool banned = delay < 0;
+            send_error(transport.get(),
+                       banned ? "ip_banned" : "too_many_attempts",
+                       banned ? "this address is blocked"
+                              : "too many failed attempts; wait before trying again");
+            close_transport(transport_close::policy,
+                             banned ? "ip banned" : "too many attempts");
+            return false;
+          }
         }
       }
-      send_error(transport.get(), "invalid_token",
-                 "the verification code is not valid");
-      close_transport(transport_close::policy, "authentication failed");
-      return false;
-    } else {
-      // A browser whose session token predates the idle lock: the code is
-      // required. Not counted as a failure — the token itself was valid.
-      diag().log(diag_level::info, "session.auth", "locked, code required",
-                 {{"peer", peer_ip}, {"method", "session"}, {"ok", "0"}});
       send_error(transport.get(), "host_locked",
                  "the host is locked; enter the verification code to unlock it");
       close_transport(transport_close::policy, "host locked");
