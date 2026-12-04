@@ -1,15 +1,19 @@
 package com.molink.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -215,7 +219,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Host(
+internal data class Host(
     val address: String,
     val label: String,
     val code: String = "",
@@ -247,7 +251,7 @@ private const val MAX_SESSIONS = 4
 /// surface and the cached picture belong to the app, not to the session page,
 /// so going back to the home screen leaves the host connection running (the
 /// home page lists it as a live session) instead of hanging up.
-private class SessionRuntime(context: Context, val host: Host) {
+internal class SessionRuntime(context: Context, val host: Host) {
     val connection = MolinkConnection(context = context, address = host.address, code = host.code)
     val snapshot = SessionSnapshot(context, host.address)
 
@@ -261,7 +265,7 @@ private class SessionRuntime(context: Context, val host: Host) {
 /// Every live session, keyed by host address. The home page renders `sessions`
 /// as cards, so switching between two hosts is a page change, never a
 /// reconnect; only 断开/× closes a socket.
-private class SessionRegistry(private val context: Context) {
+internal class SessionRegistry(private val context: Context) {
     // Observable on purpose: the app-level branch that decides "session page or
     // home page" reads this map, so a runtime created by sync() recomposes it.
     private val byAddress = mutableStateMapOf<String, SessionRuntime>()
@@ -288,17 +292,27 @@ private class SessionRegistry(private val context: Context) {
                 runtime.connection.connect()
             }
         }
+        publish()
     }
 
     fun close(address: String) {
         listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
         byAddress.remove(address)?.connection?.close()
+        publish()
     }
 
     fun closeAll() {
         byAddress.values.forEach { it.connection.close() }
         byAddress.clear()
         listed.clear()
+        publish()
+    }
+
+    /// While any session exists the process is a foreground one: that is what
+    /// lets the sockets outlive the task being swiped away. The notification
+    /// carries the count and a single "全部断开" action.
+    private fun publish() {
+        SessionKeepAlive.update(context, listed.size)
     }
 }
 
@@ -328,43 +342,70 @@ private fun MoLinkApp() {
     // recent list instead of being dialled on every launch. A host that does
     // not answer is probed three times at launch, then the card stops with a
     // 重试 button; a session dropped later keeps its own 15-step backoff.
+    val appContext = context.applicationContext
+    val app = appContext as MoLinkApplication
+    // The registry belongs to the process, not to this composition: a session
+    // that was dialled in a previous activity instance (or before the task was
+    // swiped away) is adopted here instead of being reconnected or dropped.
+    val registry = remember { app.registry }
+    val liveHosts = registry.sessions.map { it.host.copy(label = it.label) }
+
     var autoRestore by rememberSaveable {
         mutableStateOf(lastStore.autoRestoreEnabled())
     }
     var sessionHosts by rememberSaveable(stateSaver = SessionListSaver) {
         mutableStateOf(
-            if (autoRestore) {
-                lastStore.load()?.let { saved -> listOf(Host(saved.address, saved.label)) }
-                    ?: emptyList()
-            } else {
-                emptyList()
+            liveHosts.ifEmpty {
+                if (autoRestore) {
+                    lastStore.load()?.let { saved -> listOf(Host(saved.address, saved.label)) }
+                        ?: emptyList()
+                } else {
+                    emptyList()
+                }
             },
         )
     }
     // The address the cold start filled in, so the home page can say that it is
     // restoring a session instead of showing an unexplained card. Only a single
     // restored host gets the hint; a task restore with several sessions does
-    // not.
+    // not, and neither does a session the process already had open.
     var autoRestoredAddress by rememberSaveable {
         mutableStateOf(
-            sessionHosts.singleOrNull()
-                ?.takeIf { it.address == lastStore.load()?.address }
-                ?.address,
+            if (liveHosts.isNotEmpty()) {
+                null
+            } else {
+                sessionHosts.singleOrNull()
+                    ?.takeIf { it.address == lastStore.load()?.address }
+                    ?.address
+            },
         )
     }
     // Which session the session page is showing. Null means the home page.
     var activeAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionOpen by rememberSaveable { mutableStateOf(false) }
-    val appContext = context.applicationContext
-    val registry = remember { SessionRegistry(appContext) }
     // Reconcile synchronously with the saved host list: the session page is
     // chosen in the same composition that opens the session, so connecting
-    // from a card never flashes the home page first. sync() is idempotent.
+    // from a card never flashes the home page first. sync() is idempotent and
+    // leaves the sockets already in the registry untouched.
     remember(sessionHosts) { registry.sync(sessionHosts) }
-    DisposableEffect(Unit) {
-        onDispose { registry.closeAll() }
-    }
     val sessions = registry.sessions
+    // The keep-alive notification is suppressed on Android 13+ until the user
+    // allows it. Ask once when the first session appears -- never at launch,
+    // so a user who only browses the home page is not interrupted.
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(sessions.size) {
+        if (sessions.isNotEmpty() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val active = activeAddress?.let { registry.runtime(it) }
     // Recent hosts live in the app's preferences, so they are still there after
     // the process is killed or the app is updated. Only address and label are

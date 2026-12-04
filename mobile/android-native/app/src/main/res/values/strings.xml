@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">moLink</string>
+    <string name="keep_alive_channel">会话保持连接</string>
+    <string name="keep_alive_channel_desc">离开应用后继续保持远端会话</string>
+    <string name="keep_alive_title">moLink 会话保持连接</string>
+    <string name="keep_alive_one">1 个会话正在进行，点击返回。</string>
+    <string name="keep_alive_many">%1$d 个会话正在进行，点击返回。</string>
+    <string name="keep_alive_stop_all">全部断开</string>
 </resources>

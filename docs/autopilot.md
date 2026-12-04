@@ -152,6 +152,15 @@
 > `stream choice=3 primary=3 secondary=4 usable=1`，旧发布内核同一组为 `stream choice=0`；
 > 第三个 viewer 不报解码器时回到 `usable=0`。真实两路编码 + 两客户端同时出画未验证
 > （本机无人值守时 portal 拒绝第二个 core 的 ScreenCast，合成源不经过流编码器）。
+> 退出后守护（0.12.62 / 12062）：会话注册表由 Compose 上移到 `MoLinkApplication`，
+> 有会话时前台服务 `SessionKeepAliveService`（specialUse）持有进程，通知「N 个会话
+> 正在进行」并带「全部断开」；离开应用（Home、最近任务划掉）不再断连。实测（模拟器
+> molink + 本机 core 40701）：连接后通知与 `dumpsys activity services` 的
+> `isForeground=true` 就位；Home 后从最近任务划掉卡片，任务列表归零、进程仍在、
+> 宿主 `/healthz` 仍 `sessions=1`、`host: hello` 计数不变；重新点图标只重建界面，
+> 卡片直接「已连接 · 640×360」且无「正在恢复」提示。通知展开「全部断开」后宿主
+> `sessions=0`、服务与通知消失、`last_session` 变空，冷启动首页不再自动拨号；
+> 首页卡片「断开」同样停掉服务。`logcat -b crash` 0 行。
 > 下一步：真机 arm64 走查（需实体手机）；桌面端拖动断线；多编码器真实双客户端联调。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
