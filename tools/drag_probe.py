@@ -520,6 +520,9 @@ async def run(args: argparse.Namespace) -> int:
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
 
         problems: list[str] = []
+        worst_gap = 0.0
+        if len(moves) > 1:
+            worst_gap = max(b[0] - a[0] for a, b in zip(moves, moves[1:]))
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
         if len(ends) != 1:
@@ -572,7 +575,7 @@ async def run(args: argparse.Namespace) -> int:
             print("  start  %s" % (starts[0][1],))
         if ends:
             print("  end    %s" % (ends[0][1],))
-        print(f"  moves  {len(moves)}")
+        print(f"  moves  {len(moves)}   worst gap {worst_gap * 1000:.0f}ms")
         if moves:
             print("  first  %s   last %s" % (moves[0][1], moves[-1][1]))
         print(f"  press  {args.start_x:.3f},{args.start_y:.3f}"
