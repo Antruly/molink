@@ -482,6 +482,15 @@
   `firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 14:15:36；冷启动自动恢复
   会话「已连接 · 640×360」，首页无权限提示卡，`dumpsys notification` 有
   `channel=molink_sessions category=service actions=1` 记录，`logcat -b crash` 0 行。
+- 已发布 `android-0.12.72`（2026-12-04，`android-native` 工作流 3m38s 成功，run 47326909603，
+  标签指向 `4a2a39b`）：资产 `moLink-android-0.12.72-arm64-v8a.apk` 与 `…-universal.apk`，
+  各 10 692 008 字节（sha256 `b86e5fff8b93133876612f566d86ee4f5144c5588f7a734236d4ecb51597f75a`，
+  两个资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 release digest 一致、sha256 相同，
+  `unzip -tq` 无错，versionCode 12072 / versionName 0.12.72，证书 SHA-256 `c73b2252…`
+  （同一把钥）。模拟器覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、
+  `lastUpdateTime` 19:42:49；发布包上复测 ID 连接：首页最近连接 `HAE-SUP-XRM` → 目录解析
+  `192.168.2.112:28418`、输入长期码后出画面，工具条 `HAE-SUP-XRM / 640×360 · 25fps / 4.0MB/s · 延迟8ms`，`logcat -b crash` 0 行（截图
+  `docs/screenshots/android-0.12.72-release-id-home.png`、`…-release-id-session.png`）。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

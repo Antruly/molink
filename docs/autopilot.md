@@ -356,8 +356,16 @@
 > 连到 28418 并出画面。`testDebugUnitTest` 14 套件 70 例 0 失败，`logcat -b crash` 0 行。
 > 截图 `docs/screenshots/android-0.12.72-id-*.png`。未验证：实体手机、自建 https 自签
 > 证书、带码 ID 会话的冷启动恢复。
-> 下一步：发布 `android-0.12.72` 并在发布包上复测 ID 连接；再挑「常驻通知渠道」或
-> 「会话列表按状态分组」。
+> 下一步：真机走查仍是唯一大缺口；再从「常驻通知渠道」「会话列表按状态分组」里挑一项，
+> 或补「自建 https 目录的自签证书信任」。
+> 发布 0.12.72（`android-0.12.72` 指向 4a2a39b，合并提交 PR #261）：`android-native` 工作流
+> 3m38s 成功（run 47326909603），两个资产各 10 692 008 字节（sha256 `b86e5fff…`，两资产同一
+> 摘要）。经 ghfast 镜像取 arm64 包，大小与 digest 一致、sha256 相同，`unzip -tq` 无错，
+> versionCode 12072 / versionName 0.12.72，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器
+> 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 19:42:49；
+> 发布包上复测 ID 连接：最近连接 `HAE-SUP-XRM` → `directory … -> 192.168.2.112:28418`、
+> 输入长期码后出画面，工具条 `640×360 · 25fps / 4.0MB/s · 延迟8ms`，`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.72-release-id-home.png`、`…-release-id-session.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
