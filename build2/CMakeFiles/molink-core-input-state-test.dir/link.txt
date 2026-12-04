@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-input-state-test.dir/link.d "CMakeFiles/molink-core-input-state-test.dir/tests/input_state_test.cpp.o" "CMakeFiles/molink-core-input-state-test.dir/home/zwy/dev/molink-cc-capture/shell/windows/input_state.cpp.o" -o molink-core-input-state-test
