@@ -390,14 +390,14 @@
 > 40701 vp9）`decoded=60/120/180 dropped=0`，`logcat -b crash` 0 行。`testDebugUnitTest`
 > 15 套件 77 例 0 失败。
 > 发布 0.12.73（`android-0.12.73` 指向 60f5ff3，合并提交 PR #263）：`android-native` 工作流
-> 3m44s 成功（run 47334567147），两个资产各 10 697 016 字节（sha256 `71767c0e…a428`）。经
+> 2m40s 成功（run 47334567147），两个资产各 10 697 016 字节（sha256 `71767c0e…a428`）。经
 > ghfast 镜像取 arm64 包，大小与 digest 一致、sha256 相同，`unzip -tq` 无错，versionCode 12073 /
 > versionName 0.12.73，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，
 > `firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime` 20:31:58；冷启动恢复会话后用
 > 发布包复测显示器切换：面板两行 → 点副屏 → `display select 副屏 · 800×600 sent=true`、
 > `display now 副屏 · 800×600 of 2`，工具条 `800×600 · 9fps / 16.5MB/s · 延迟2ms`，`logcat -b
 > crash` 0 行。截图 `…-release-panel.png`。
-> 发布 0.12.74（`android-0.12.74` 指向 797dc24，合并提交 PR #264）：工作流 3m40s 成功
+> 发布 0.12.74（`android-0.12.74` 指向 797dc24，合并提交 PR #264）：工作流 3m00s 成功
 > （run 47336111692），两个资产各 10 697 568 字节（sha256 `2f015884…1d8b`）。经 ghfast 镜像取
 > arm64 包逐字节一致，`unzip -tq` 无错，versionCode 12074 / versionName 0.12.74，证书
 > SHA-256 `c73b2252…`。模拟器覆盖安装 Success，`firstInstallTime` 保留、`lastUpdateTime`
