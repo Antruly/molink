@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 #include "capture/frame_encode.h"
 #include "capture/frame_schedule.h"
 #include "diag_log.h"
@@ -690,9 +690,7 @@ class x11_capture final : public capture_base {
 
     // Keep capturing the same panel when it still exists; otherwise fall to
     // the primary one, which is what the user expects after unplugging.
-    int wanted = find_display_by_name(probe.layout, previous_name);
-    if (wanted < 0) wanted = primary_display_index(probe.layout);
-    if (wanted < 0) wanted = 0;
+    int wanted = next_display_index(probe.layout, previous_name);
 
     std::string apply_error;
     if (!apply_display(wanted, apply_error)) {

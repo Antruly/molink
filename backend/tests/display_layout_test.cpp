@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 
 namespace {
 
@@ -133,6 +133,23 @@ void test_find_by_name() {
          "an empty name never matches");
 }
 
+void test_next_display_index() {
+  const std::vector<display_layout_entry> list = two_monitors();
+  expect(next_display_index(list, "\\\\.\\DISPLAY2") == 1,
+         "the panel being captured is kept after a re-enumeration");
+  expect(next_display_index(list, "\\\\.\\DISPLAY9") == 0,
+         "an unplugged panel falls back to the primary monitor");
+  expect(next_display_index(list, "") == 0,
+         "no previous name selects the primary monitor");
+  std::vector<display_layout_entry> moved = two_monitors();
+  moved[0].primary = false;
+  moved[1].primary = true;
+  expect(next_display_index(moved, "\\\\.\\DISPLAY9") == 1,
+         "the fallback follows the primary flag, not the list position");
+  expect(next_display_index({}, "\\\\.\\DISPLAY1") == 0,
+         "an empty list still yields a usable index");
+}
+
 void test_reason_names() {
   expect(std::string(display_change_reason_name(
              display_change_reason::hotplug)) == "hotplug",
@@ -159,6 +176,7 @@ int main() {
   test_position_and_primary_are_hotplug();
   test_primary_selection();
   test_find_by_name();
+  test_next_display_index();
   test_reason_names();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

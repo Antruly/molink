@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "capture/av1_encoder.h"
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 #include "capture/frame_budget.h"
 #include "capture/pipeline_stats.h"
 #include "capture/stream_policy.h"
