@@ -602,6 +602,14 @@
 > 截图 `docs/screenshots/android-0.12.82-notice-group.png`（三路折叠）、`…-notice-expanded.png`
 > （展开后的三行）、`…-shade-expanded.png`（行内「断开」按钮）、`…-row-opens-session.png`
 > （点行进入 40731 会话）。
+> 发布 0.12.82（`android-0.12.82` 指向 b6ce941a）：`android-native` 工作流 5m18s 成功
+> （run 47441863998，22:51:33Z→22:56:51Z），两个资产 12 372 724 / 12 504 934 字节
+> （arm64 sha256 `d75d5c28…8e75f`，与 release digest 一致）。经 ghfast 镜像取 arm64 包，
+> `unzip -tq` 无错，versionCode 12082 / versionName 0.12.82，证书 SHA-256 `c73b2252…`
+> （同一把钥）。模拟器 `install -r` Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、
+> `lastUpdateTime` 06:57:10；发布包冷启动恢复 40701 后再连 40731，`dumpsys notification`
+> 两条会话通知 + 分组头 `2 个会话正在进行`，`logcat -b crash` 应用 0 崩溃。截图
+> `docs/screenshots/android-0.12.82-release-notices.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」「通知里直接
 > 显示失败原因（现在只有一行状态，原因在会话页）」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
