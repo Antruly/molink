@@ -467,8 +467,18 @@
 > 下载结束时队列停在最新一行 a5（`…-queue-follow.png`）。
 > 顺带把设置页「信任自签证书」的可点击判断与地址校验都收到 `DirectoryTls`
 > （`switchAvailable` / `hasHttpScheme` / `isHttps`）：手输 `HTTPS://` 不再被保存对话框拒绝，
-> 显式填内置目录时开关置灰并说明「内置目录始终校验证书」。`testDebugUnitTest` 17 套件
-> 89 例 0 失败（新增 2 例），`logcat -b crash` 0 行。
+> 显式填内置目录时开关置灰并说明「内置目录始终校验证书」（实测填 `HTTPS://10.0.2.2:28443`
+> 保存成功、开关变可用；清空后回到内置目录、开关置灰，截图
+> `android-0.12.77-settings-https-upper.png`）。`testDebugUnitTest` 17 套件 89 例 0 失败
+> （新增 2 例），`logcat -b crash` 0 行。
+> 发布 0.12.77（`android-0.12.77` 指向 4f6e46c）：`android-native` 工作流 2m39s 成功
+> （run 47399433800），两个资产各 10 702 140 字节。经 ghfast 镜像取 arm64 包，sha256
+> `442d38f5…3127d6`，`unzip -tq` 无错，versionCode 12077 / versionName 0.12.77，证书
+> SHA-256 `c73b2252…`（同一把钥）。模拟器覆盖安装 Success（先遇 `not enough space`，清空
+> `/sdcard/Download/moLink` 旧测试文件后成功），`firstInstallTime` 保留（2026-12-03 17:13:57）。
+> 发布包上复测队列：点 400 MB 文件后队列「传输任务 · 1 · 进行中 1」、行内
+> 「a5.bin 13% · 52.8 MB/400.0 MB」与「取消」完整可见（`…-release-queue.png`），
+> `logcat -b crash` 0 行。
 > 下一步：真机走查仍是唯一大缺口；功能候补「组合键条补充常用快捷键」「首页空状态/扫码入口」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
