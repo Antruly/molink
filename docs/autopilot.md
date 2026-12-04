@@ -331,6 +331,15 @@
 > 「主机没有允许局域网访问…」；对照 `10.0.2.2:40793`（本机回环，允许）仍正常出画面。
 > 真机未验证：核心版本不同（部分构建只断连不回首）时文案都落在“拒绝/不可达”两档，语义仍正确。
 > `testDebugUnitTest` 12 套件 59 例 0 失败（新增 HostRefusalTest 5），`logcat -b crash` 0 行。
+> 发布 0.12.71（`android-0.12.71` 指向 b1a39ee）：`android-native` 工作流 7m53s 成功
+> （run 47301169587），两个资产各 10 680 596 字节（sha256 `9219455c…`）。经 ghfast 镜像取
+> arm64 资产，大小与 release digest 一致、sha256 同为 `9219455c…`，`unzip -tq` 无错，
+> versionCode 12071 / versionName 0.12.71，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器
+> molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime`
+> 16:59:35；冷启动到首页（上一进程的会话已恢复为「已连接 · 640×360」，断开后无卡片），
+> 发布包上重测一遍「局域网访问关闭」：`192.168.2.112:40793` → 「主机拒绝了本机的连接…」，
+> `logcat` `IOException: unexpected end of stream`，`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.71-release-home.png`、`-release-lan-off.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
