@@ -187,6 +187,11 @@
 > `lastUpdateTime` 2026-12-04 10:17:11；冷启动恢复会话「已连接 · 640×360」，进会话
 > 16 fps / 2639 KB/s、`640x360 · deflate-bgra` 彩条画面与触控板圆环正常，`logcat -b crash` 0 行。
 > 截图 `docs/screenshots/android-0.12.64-release-home.png`、`android-0.12.64-release-session.png`。
+> 会话屏幕常亮（0.12.65 / 12065）：设置页「屏幕常亮」默认开；会话页 composition 期间加
+> `FLAG_KEEP_SCREEN_ON`，离开会话页即清，首页/设置按系统熄屏时间。实测（molink2，屏超时
+> 5 s、stay_on=0）：首页 12 s `mWakefulness=Asleep`；会话页 12 s 仍 `Awake`；关闭后会话页
+> 12 s 熄屏，`app_settings.xml` 中 `keep_awake_in_session` false/true 写入正确；`logcat -b
+> crash` 0 行。截图 `docs/screenshots/android-0.12.65-*.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可先做「会话列表
 > 按需隐藏/常驻通知渠道」或桌面端遗留（拖动断线、多编码器双客户端实测）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

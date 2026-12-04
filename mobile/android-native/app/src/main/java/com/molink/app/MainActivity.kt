@@ -1,6 +1,7 @@
 package com.molink.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -345,6 +346,7 @@ private fun MoLinkApp() {
     var streamDecode by rememberSaveable { mutableStateOf(settings.streamDecode()) }
     var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
     var pointerModeWire by rememberSaveable { mutableStateOf(settings.pointerMode().wire) }
+    var keepAwake by rememberSaveable { mutableStateOf(settings.keepAwakeInSession()) }
     // Every live session (socket + snapshot) is kept at the app level, so the
     // home page can list several of them and switch between them without a
     // reconnect. The saved state carries the hosts across a process kill; the
@@ -477,6 +479,7 @@ private fun MoLinkApp() {
             streamDecode = streamDecode,
             wifiOnlyTransfers = wifiOnlyTransfers,
             pointerMode = PointerMode.fromWire(pointerModeWire),
+            keepAwake = keepAwake,
             onDisplayMode = { mode ->
                 displayModeWire = mode.wire
                 settings.setDisplayMode(mode)
@@ -493,6 +496,10 @@ private fun MoLinkApp() {
                 pointerModeWire = mode.wire
                 settings.setPointerMode(mode)
             },
+            onKeepAwake = { enabled ->
+                keepAwake = enabled
+                settings.setKeepAwakeInSession(enabled)
+            },
             onBack = { showSettings = false },
         )
     } else if (sessionOpen && active != null) {
@@ -504,6 +511,7 @@ private fun MoLinkApp() {
             snapshot = active.snapshot,
             displayMode = DisplayMode.fromWire(displayModeWire),
             pointerMode = PointerMode.fromWire(pointerModeWire),
+            keepAwake = keepAwake,
             onHide = { sessionOpen = false },
             onDisconnect = {
                 sessionOpen = false
@@ -1052,10 +1060,12 @@ private fun SettingsScreen(
     streamDecode: Boolean,
     wifiOnlyTransfers: Boolean,
     pointerMode: PointerMode,
+    keepAwake: Boolean,
     onDisplayMode: (DisplayMode) -> Unit,
     onStreamDecode: (Boolean) -> Unit,
     onWifiOnlyTransfers: (Boolean) -> Unit,
     onPointerMode: (PointerMode) -> Unit,
+    onKeepAwake: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1179,6 +1189,35 @@ private fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+                SettingCard(
+                    title = "屏幕常亮",
+                    description = if (keepAwake) {
+                        "会话页面打开时保持屏幕常亮，看着远端画面时手机不会自动熄屏。"
+                    } else {
+                        "已关闭：会话中也会按系统的熄屏时间自动熄屏。"
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "会话时保持屏幕常亮",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (keepAwake) "会话中不自动熄屏" else "按系统熄屏时间",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            )
+                        }
+                        Switch(checked = keepAwake, onCheckedChange = onKeepAwake)
                     }
                 }
                 SettingCard(
@@ -1409,6 +1448,7 @@ private fun SessionScreen(
     snapshot: SessionSnapshot,
     displayMode: DisplayMode,
     pointerMode: PointerMode,
+    keepAwake: Boolean,
     onHide: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -1459,6 +1499,16 @@ private fun SessionScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             connection.setWatching(false)
         }
+    }
+    // Watching a remote desktop is not something the phone's screen timeout
+    // understands: it would blank the picture between two clicks. The window
+    // flag is tied to this page's composition, so leaving for the home page
+    // or the settings hands the display back to the system timeout, and the
+    // preference can turn the behaviour off entirely.
+    val window = (LocalContext.current as? Activity)?.window
+    DisposableEffect(window, keepAwake) {
+        if (keepAwake) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     // Two-way text clipboard. Writing the host's value into the phone's
     // clipboard needs no permission and no polling: the host pushes every

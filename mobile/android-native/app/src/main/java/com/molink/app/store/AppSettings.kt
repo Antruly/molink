@@ -67,11 +67,23 @@ class AppSettings(context: Context) {
         prefs.edit().putString(KEY_POINTER, mode.wire).apply()
     }
 
+    /// True keeps the phone's display awake while a session page is on screen.
+    /// Watching a remote desktop is not a reading task the system timeout
+    /// understands: a 30 s screen-off would blank the picture mid-click. The
+    /// flag is scoped to the session page, so the home page and settings sleep
+    /// as usual.
+    fun keepAwakeInSession(): Boolean = prefs.getBoolean(KEY_KEEP_AWAKE, true)
+
+    fun setKeepAwakeInSession(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_AWAKE, enabled).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
         const val KEY_STREAM = "stream_decode"
         const val KEY_WIFI_ONLY = "wifi_only_transfers"
         const val KEY_POINTER = "pointer_mode"
+        const val KEY_KEEP_AWAKE = "keep_awake_in_session"
     }
 }

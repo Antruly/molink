@@ -293,6 +293,15 @@
   `button 1 down`，后续为绝对坐标的 move、末尾 `button 1 up`。真机触控板手感未验证。
   截图 `docs/screenshots/android-0.12.64-trackpad-setting.png`、
   `android-0.12.64-trackpad-cursor.png`。
+- 已完成（会话屏幕常亮，0.12.65 / 12065）：设置页新增「屏幕常亮」，默认开。会话页在
+  composition 期间给窗口加 `FLAG_KEEP_SCREEN_ON`，离开会话页（返回首页、进设置）即清除，
+  首页与设置仍按系统熄屏时间；偏好存 `app_settings.keep_awake_in_session`，关掉后会话页
+  也按系统时间熄屏。实测（molink2，`screen_off_timeout=5000`、`stay_on_while_plugged_in=0`）：
+  首页静置 12 s `mWakefulness=Asleep`；进会话页静置 12 s 仍 `Awake`、`mScreenState=ON`；
+  设置关闭后 `app_settings.xml` 写入 `keep_awake_in_session=false`，同一会话页静置 12 s
+  熄屏；再打开写回 `true`。`logcat -b crash` 0 行。未验证：真机熄屏与锁屏策略。
+  截图 `docs/screenshots/android-0.12.65-keep-awake-setting.png`、
+  `android-0.12.65-session-awake.png`、`android-0.12.65-session-slept.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，
