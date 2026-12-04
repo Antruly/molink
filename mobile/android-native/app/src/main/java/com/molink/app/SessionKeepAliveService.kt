@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import com.molink.app.notify.NoticeRow
 
 /// Keeps the process (and therefore every open session socket) alive after the
 /// user leaves the app. The sessions themselves live in the Application; this
@@ -60,7 +61,25 @@ class SessionKeepAliveService : Service() {
         }
         val count = intent?.getIntExtra(EXTRA_COUNT, 1) ?: 1
         val attention = intent?.getIntExtra(EXTRA_ATTENTION, 0) ?: 0
-        val notification = buildNotification(count, attention)
+        // A single session is posted as itself instead of a bare "1 个会话":
+        // the host name, its state and, when it broke, the reason.
+        val address = intent?.getStringExtra(EXTRA_ADDRESS)
+        val status = intent?.getStringExtra(EXTRA_STATUS)
+        val notification = if (!address.isNullOrBlank() && status != null) {
+            SessionKeepAlive.sessionNotification(
+                this,
+                NoticeRow(
+                    address = address,
+                    label = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                    status = status,
+                    needsAttention = intent.getBooleanExtra(EXTRA_ALERT, false),
+                    detail = intent.getStringExtra(EXTRA_DETAIL).orEmpty(),
+                ),
+                foreground = true,
+            )
+        } else {
+            buildNotification(count, attention)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -122,6 +141,12 @@ class SessionKeepAliveService : Service() {
         const val EXTRA_COUNT = "count"
         const val EXTRA_ATTENTION = "attention"
         const val EXTRA_ADDRESS = "address"
+        /// Set only when one session is held: the row that becomes the
+        /// foreground notification.
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_DETAIL = "detail"
+        const val EXTRA_ALERT = "alert"
         const val ACTION_STOP_ALL = "com.molink.app.STOP_ALL_SESSIONS"
         const val ACTION_STOP_ONE = "com.molink.app.STOP_ONE_SESSION"
         const val ACTION_OPEN = "com.molink.app.OPEN_SESSION"

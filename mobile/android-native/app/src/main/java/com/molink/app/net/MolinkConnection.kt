@@ -94,7 +94,28 @@ sealed interface ConnectionState {
         val message: String,
         val needsCode: Boolean = false,
         val needsTotp: Boolean = false,
+        /// Which knob a user has to turn, at the granularity a notification
+        /// row has room for. `message` stays the full sentence for the
+        /// session page; the shade shows a four-character summary instead of
+        /// repeating advice that starts with "请在主机上…".
+        val kind: FailureKind = FailureKind.Unknown,
     ) : ConnectionState
+}
+
+/// Why a session is not connected, coarse enough to name in one notification
+/// line. Only the kinds a user can act on differently are kept apart.
+enum class FailureKind {
+    /// Nothing answered: host offline, wrong address, or blocked by a firewall.
+    Offline,
+    /// The host answered and closed the door (LAN access switched off).
+    AccessDenied,
+    /// A device ID that the directory could not turn into an address.
+    Directory,
+    /// The typed text was not an address or an ID at all.
+    BadAddress,
+    /// The host refused the session after the socket was up.
+    HostRefused,
+    Unknown,
 }
 
 /// What the host shows in its session list for a phone.
@@ -719,6 +740,7 @@ class MolinkConnection(
             if (id == null) {
                 _state.value = ConnectionState.Failed(
                     "设备 ID 格式不正确，应为 9 位字母数字，例如 F2W-KSE-44Y。",
+                    kind = FailureKind.BadAddress,
                 )
                 return
             }
@@ -737,7 +759,10 @@ class MolinkConnection(
                     // backoff (and is retried at once when the network
                     // returns, because the card is in Reconnecting then).
                     if (found.retryable) scheduleReconnect(found.message)
-                    else _state.value = ConnectionState.Failed(found.message)
+                    else _state.value = ConnectionState.Failed(
+                        found.message,
+                        kind = FailureKind.Directory,
+                    )
                     return
                 }
             }
@@ -747,6 +772,7 @@ class MolinkConnection(
         if (endpoint == null) {
             _state.value = ConnectionState.Failed(
                 "地址格式不正确，请填写主机地址（例如 192.168.1.10:28418）或 9 位设备 ID。",
+                kind = FailureKind.BadAddress,
             )
             return
         }
@@ -780,7 +806,10 @@ class MolinkConnection(
                 // remote socket is closed at accept time. Say that instead of
                 // sending the user to a code box that is guaranteed to fail.
                 if (HostRefusal.isAccessDisabled(reason)) {
-                    _state.value = ConnectionState.Failed(HostRefusal.accessDisabledCopy())
+                    _state.value = ConnectionState.Failed(
+                        HostRefusal.accessDisabledCopy(),
+                        kind = FailureKind.AccessDenied,
+                    )
                     return
                 }
                 // The host closed the socket without answering: its access hook
@@ -788,7 +817,10 @@ class MolinkConnection(
                 // neither a retry nor a verification code can get past it; the
                 // way on is the host's own security switch.
                 if (HostRefusal.isClosedByHost(reason)) {
-                    _state.value = ConnectionState.Failed(HostRefusal.refusedCopy())
+                    _state.value = ConnectionState.Failed(
+                        HostRefusal.refusedCopy(),
+                        kind = FailureKind.AccessDenied,
+                    )
                     return
                 }
                 val refused = reason.startsWith("device http")
@@ -815,6 +847,7 @@ class MolinkConnection(
                         // A credential refusal has a way on: the code box on
                         // this page, not another blind retry.
                         needsCode = refused,
+                        kind = if (refused) FailureKind.Unknown else FailureKind.Offline,
                     )
                 }
                 return
@@ -837,7 +870,10 @@ class MolinkConnection(
         cleanupSocket()
         attempt += 1
         if (attempt > MAX_RECONNECT_ATTEMPTS) {
-            _state.value = ConnectionState.Failed("多次重新连接仍未成功，请确认主机在线后重试。")
+            _state.value = ConnectionState.Failed(
+                "多次重新连接仍未成功，请确认主机在线后重试。",
+                kind = FailureKind.Offline,
+            )
             return
         }
         val waitMs = backoffMs(attempt)
@@ -868,7 +904,10 @@ class MolinkConnection(
         // Failed state keeps a typo from crashing the process inside the
         // connect coroutine.
         val request = runCatching { Request.Builder().url(url).build() }.getOrElse {
-            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:28418")
+            _state.value = ConnectionState.Failed(
+                "地址格式不正确，请填写主机地址，例如 192.168.1.10:28418",
+                kind = FailureKind.BadAddress,
+            )
             return
         }
         // The socket being opened is the live one from this moment: every
@@ -996,6 +1035,7 @@ class MolinkConnection(
                                 reason,
                                 needsCode = isCredentialError(code),
                                 needsTotp = code == "totp_required" || code == "invalid_totp",
+                                kind = FailureKind.HostRefused,
                             )
                         } else {
                             scheduleReconnect(reason)
@@ -1033,6 +1073,7 @@ class MolinkConnection(
                     _state.value = ConnectionState.Failed(
                         "主机拒绝了连接（HTTP ${response.code}），请确认地址，并输入主机上显示的验证码。",
                         needsCode = true,
+                        kind = FailureKind.HostRefused,
                     )
                 } else {
                     // Before `welcome` the socket has no session yet. A host
@@ -1051,7 +1092,10 @@ class MolinkConnection(
                                 Log.i(TAG, "socket closed before welcome: ${HostRefusal.ACCESS_DISABLED}")
                                 fatal = true
                                 cleanupSocket()
-                                _state.value = ConnectionState.Failed(HostRefusal.accessDisabledCopy())
+                                _state.value = ConnectionState.Failed(
+                                    HostRefusal.accessDisabledCopy(),
+                                    kind = FailureKind.AccessDenied,
+                                )
                             } else if (hint != null &&
                                 HostRefusal.isClosedByHost(hint.message.orEmpty())
                             ) {
@@ -1061,7 +1105,10 @@ class MolinkConnection(
                                 Log.i(TAG, "socket closed before welcome: access refused")
                                 fatal = true
                                 cleanupSocket()
-                                _state.value = ConnectionState.Failed(HostRefusal.refusedCopy())
+                                _state.value = ConnectionState.Failed(
+                                    HostRefusal.refusedCopy(),
+                                    kind = FailureKind.AccessDenied,
+                                )
                             } else {
                                 scheduleReconnect(
                                     if (response != null) "主机拒绝了连接（HTTP ${response.code}）"

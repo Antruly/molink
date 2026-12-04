@@ -106,6 +106,17 @@ internal object SessionKeepAlive {
         val intent = Intent(context, SessionKeepAliveService::class.java)
             .putExtra(SessionKeepAliveService.EXTRA_COUNT, rows.size)
             .putExtra(SessionKeepAliveService.EXTRA_ATTENTION, attention)
+        // With one session the foreground notification *is* that session, so
+        // the shade says which host it is and why it stopped instead of only
+        // "1 个会话正在进行". That also puts a failed single session on the
+        // alert channel, which the silent summary could never do.
+        rows.singleOrNull()?.let { row ->
+            intent.putExtra(SessionKeepAliveService.EXTRA_ADDRESS, row.address)
+                .putExtra(SessionKeepAliveService.EXTRA_TITLE, row.title)
+                .putExtra(SessionKeepAliveService.EXTRA_STATUS, row.status)
+                .putExtra(SessionKeepAliveService.EXTRA_DETAIL, row.detail)
+                .putExtra(SessionKeepAliveService.EXTRA_ALERT, row.needsAttention)
+        }
         if (running) {
             context.startService(intent)
         } else {
@@ -124,19 +135,23 @@ internal object SessionKeepAlive {
 
     /// One row per session once there is more than one: the summary alone can
     /// say "2 个会话" but not which of them lost its picture, and tapping the
-    /// summary can only open one of them. With a single session the summary is
-    /// that session, so no duplicate row is posted.
+    /// summary can only open one of them. With a single session the foreground
+    /// notification already is that session (see `update`), so no duplicate
+    /// row is posted.
     private fun publishRows(context: Context, rows: List<NoticeRow>) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val wanted = if (rows.size > 1) rows.map { noticeId(it.address) }.toSet() else emptySet()
         (posted - wanted).forEach { manager.cancel(it) }
         posted.clear()
         if (rows.size <= 1) return
-        rows.forEach { row -> manager.notify(noticeId(row.address), rowNotification(context, row)) }
+        rows.forEach { row -> manager.notify(noticeId(row.address), sessionNotification(context, row)) }
         posted.addAll(wanted)
     }
 
-    private fun rowNotification(context: Context, row: NoticeRow): android.app.Notification {
+    /// The notification for one session. Used both as a row under the group
+    /// header and, when it is the only session, as the foreground notification
+    /// itself -- one wording, so the two paths cannot drift apart.
+    fun sessionNotification(context: Context, row: NoticeRow, foreground: Boolean = false): android.app.Notification {
         val id = noticeId(row.address)
         // The row opens its session through the service, not through an
         // activity intent: a notification's activity intent arrives without
@@ -160,11 +175,14 @@ internal object SessionKeepAlive {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val channel = if (row.needsAttention) ALERT_CHANNEL_ID else CHANNEL_ID
-        return NotificationCompat.Builder(context, channel)
+        val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_molink)
             .setContentTitle(row.title)
             .setContentText(row.status)
-            .setSubText(row.address)
+            // The second line is the address; when the title *is* the address
+            // (a host without a name) repeating it reads as "10.0.2.2:40799 •
+            // 10.0.2.2:40…" and wastes the width the reason needs.
+            .apply { if (row.title != row.address) setSubText(row.address) }
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(!row.needsAttention)
@@ -174,13 +192,27 @@ internal object SessionKeepAlive {
             // three or more notifications from one app anyway, and doing it
             // ourselves keeps the header line (count + how many need the user)
             // instead of a bare app name. Tapping a row opens that session once
-            // the group is expanded, which is the standard shade gesture.
-            .setGroup(GROUP_KEY)
-            .setGroupSummary(false)
+            // the group is expanded, which is the standard shade gesture. A
+            // single session is the header itself (foreground), so it must not
+            // be filed as a child of its own group.
+            .apply {
+                if (!foreground) {
+                    setGroup(GROUP_KEY)
+                    setGroupSummary(false)
+                }
+            }
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(if (row.needsAttention) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
             .addAction(0, context.getString(R.string.notice_close), close)
-            .build()
+        // The collapsed row carries only the short line; the host-side advice
+        // ("open 偏好设置 → 安全 → 允许局域网/IP 访问") is a full sentence and
+        // would be cut in half there, so it goes in the expanded view.
+        if (row.detail.isNotBlank() && row.detail != row.status) {
+            builder.setStyle(
+                NotificationCompat.BigTextStyle().bigText("${row.status}\n${row.detail}"),
+            )
+        }
+        return builder.build()
     }
 
     fun stop(context: Context) {

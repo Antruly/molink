@@ -1,6 +1,7 @@
 package com.molink.app.notify
 
 import com.molink.app.net.ConnectionState
+import com.molink.app.net.FailureKind
 import com.molink.app.net.HostSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,7 +16,7 @@ class SessionNoticesTest {
             session = "s",
             protocol = 1,
             service = "molink",
-            version = "0.12.82",
+            version = "0.12.83",
             screenWidth = width,
             screenHeight = height,
             tileWidth = 64,
@@ -58,6 +59,56 @@ class SessionNoticesTest {
         assertEquals(
             "需要动态验证码",
             noticeStatus(ConnectionState.Failed("x", needsCode = true, needsTotp = true)).text,
+        )
+    }
+
+    @Test
+    fun `a broken session names the door that is shut`() {
+        val offline = noticeStatus(
+            ConnectionState.Failed("连接不上该主机。请确认主机在线…", kind = FailureKind.Offline),
+        )
+        assertEquals("未连接 · 连不上主机", offline.text)
+        assertTrue(offline.needsAttention)
+
+        assertEquals(
+            "未连接 · 局域网访问关闭",
+            noticeStatus(ConnectionState.Failed("x", kind = FailureKind.AccessDenied)).text,
+        )
+        assertEquals(
+            "未连接 · ID 查不到地址",
+            noticeStatus(ConnectionState.Failed("x", kind = FailureKind.Directory)).text,
+        )
+        assertEquals(
+            "未连接 · 地址格式不正确",
+            noticeStatus(ConnectionState.Failed("x", kind = FailureKind.BadAddress)).text,
+        )
+        assertEquals(
+            "未连接 · 主机拒绝连接",
+            noticeStatus(ConnectionState.Failed("x", kind = FailureKind.HostRefused)).text,
+        )
+        // The credential the user can supply outranks the generic reason: a
+        // host that asks for a code is fixed by typing one, not by its switch.
+        assertEquals(
+            "需要验证码",
+            noticeStatus(
+                ConnectionState.Failed("x", needsCode = true, kind = FailureKind.AccessDenied),
+            ).text,
+        )
+    }
+
+    @Test
+    fun `the expanded row keeps the full sentence and drops internal tokens`() {
+        val row = noticeRow(
+            "192.168.2.112:40701",
+            "",
+            ConnectionState.Failed("请打开主机上的局域网访问。", kind = FailureKind.AccessDenied),
+        )
+        assertEquals("请打开主机上的局域网访问。", row.detail)
+        // The network callback reports "network", which is not copy.
+        assertEquals("", noticeStatus(ConnectionState.Reconnecting(2, "network")).detail)
+        assertEquals(
+            "仍连不上主机",
+            noticeStatus(ConnectionState.Reconnecting(2, "仍连不上主机")).detail,
         )
     }
 

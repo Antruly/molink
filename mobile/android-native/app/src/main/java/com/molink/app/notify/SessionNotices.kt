@@ -1,6 +1,7 @@
 package com.molink.app.notify
 
 import com.molink.app.net.ConnectionState
+import com.molink.app.net.FailureKind
 
 /// One row in the foreground notification: a live session and the two facts a
 /// phone user needs at a glance -- which host, and whether it still has a
@@ -13,16 +14,25 @@ data class NoticeRow(
     /// A session that stopped working on its own (host gone, code needed).
     /// Those rows go to the alert channel; healthy ones stay silent.
     val needsAttention: Boolean,
+    /// The session page's full sentence, shown when the row is pulled open.
+    /// Empty when there is nothing more to say than `status`.
+    val detail: String = "",
 ) {
     val title: String get() = label.ifBlank { address }
 }
 
-data class NoticeStatus(val text: String, val needsAttention: Boolean)
+data class NoticeStatus(
+    val text: String,
+    val needsAttention: Boolean,
+    val detail: String = "",
+)
 
 /// The session's state as one short line. The session page carries the full
 /// explanation; the shade only has room for "what is it doing right now", so a
 /// picture that is up reads 已连接 plus its resolution, and a refusal reads one
-/// of the two credentials the user can actually supply.
+/// of the two credentials the user can actually supply. A broken session adds
+/// *why* -- "未连接" alone tells nobody whether to switch on LAN access on the
+/// host or to fix a typo -- and keeps the long advice for the expanded row.
 fun noticeStatus(state: ConnectionState): NoticeStatus = when (state) {
     is ConnectionState.Idle -> NoticeStatus("未开始连接", false)
     is ConnectionState.Connecting -> NoticeStatus("正在连接…", false)
@@ -35,17 +45,43 @@ fun noticeStatus(state: ConnectionState): NoticeStatus = when (state) {
         }
         NoticeStatus("已连接$size", false)
     }
-    is ConnectionState.Reconnecting -> NoticeStatus("重连中 · 第 ${state.attempt} 次", false)
-    is ConnectionState.Failed -> when {
-        state.needsTotp -> NoticeStatus("需要动态验证码", true)
-        state.needsCode -> NoticeStatus("需要验证码", true)
-        else -> NoticeStatus("未连接", true)
+    is ConnectionState.Reconnecting -> NoticeStatus(
+        "重连中 · 第 ${state.attempt} 次",
+        false,
+        readableReason(state.reason),
+    )
+    is ConnectionState.Failed -> NoticeStatus(
+        failureLine(state),
+        true,
+        state.message,
+    )
+}
+
+/// A refusal that a code can fix is named by the credential it wants; the
+/// rest say which door is shut, because that is the only thing the user can
+/// act on away from the app.
+private fun failureLine(state: ConnectionState.Failed): String = when {
+    state.needsTotp -> "需要动态验证码"
+    state.needsCode -> "需要验证码"
+    else -> when (state.kind) {
+        FailureKind.Offline -> "未连接 · 连不上主机"
+        FailureKind.AccessDenied -> "未连接 · 局域网访问关闭"
+        FailureKind.Directory -> "未连接 · ID 查不到地址"
+        FailureKind.BadAddress -> "未连接 · 地址格式不正确"
+        FailureKind.HostRefused -> "未连接 · 主机拒绝连接"
+        FailureKind.Unknown -> "未连接"
     }
 }
 
+/// Reconnect reasons are already short phrases in Chinese ("仍连不上主机"),
+/// but the network callback also feeds internal tokens ("network"). Only a
+/// reason written for a person belongs under the row.
+private fun readableReason(reason: String): String =
+    reason.takeIf { text -> text.any { it.code > 0x2E7F } }?.trim().orEmpty()
+
 fun noticeRow(address: String, label: String, state: ConnectionState): NoticeRow {
     val status = noticeStatus(state)
-    return NoticeRow(address, label, status.text, status.needsAttention)
+    return NoticeRow(address, label, status.text, status.needsAttention, status.detail)
 }
 
 /// The group header's line: how many sessions are held, and how many of them
