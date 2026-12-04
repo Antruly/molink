@@ -125,11 +125,15 @@ fun QrScannerScreen(onClose: () -> Unit, onConnect: (ScanTarget) -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         reading = true
         notice = null
+        android.util.Log.i(TAG, "image picked uri=$uri")
         scope.launch {
             val text = withContext(Dispatchers.IO) {
-                runCatching { decodeImage(context, uri, galleryReader) }.getOrNull()
+                runCatching { decodeImage(context, uri, galleryReader) }
+                    .onFailure { android.util.Log.w(TAG, "image decode failed uri=$uri", it) }
+                    .getOrNull()
             }
             reading = false
+            android.util.Log.i(TAG, "image result text=${text?.take(80)}")
             when {
                 text == null -> notice = "这张图片里没有找到二维码，换一张清晰的截图试试。"
                 else -> {
