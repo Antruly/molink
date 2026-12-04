@@ -3092,16 +3092,21 @@ private val KEY_CHORDS = listOf(
     Triple(listOf("ControlLeft"), "KeyX", "Ctrl+X"),
     Triple(listOf("ControlLeft"), "KeyA", "Ctrl+A"),
     Triple(listOf("ControlLeft"), "KeyZ", "Ctrl+Z"),
+    Triple(listOf("ControlLeft"), "KeyS", "Ctrl+S"),
+    Triple(listOf("ControlLeft"), "KeyF", "Ctrl+F"),
+    Triple(listOf("ControlLeft"), "KeyW", "Ctrl+W"),
     Triple(listOf("ControlLeft", "ShiftLeft"), "Escape", "Ctrl+Shift+Esc"),
     Triple(listOf("AltLeft"), "Tab", "Alt+Tab"),
+    Triple(listOf("AltLeft"), "Escape", "Alt+Esc"),
     Triple(listOf("AltLeft"), "F4", "Alt+F4"),
     Triple(listOf("MetaLeft"), "KeyD", "Win+D"),
+    Triple(listOf("MetaLeft"), "KeyE", "Win+E"),
 )
 
-/// The on-screen key strip: one row of latchable modifiers and one scrollable
-/// row of special keys and chords. It sits above the bottom handle (and above
-/// the IME when that is open) so a thumb can reach it and the picture keeps
-/// its top half visible.
+/// The on-screen key strip: a row of latchable modifiers, a row of single
+/// keys and a row of one-tap chords, each scrolling on its own. It sits above
+/// the bottom handle (and above the IME when that is open) so a thumb can
+/// reach it and the picture keeps its top half visible.
 @Composable
 private fun KeyStrip(
     modifier: Modifier = Modifier,
@@ -3127,11 +3132,15 @@ private fun KeyStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (held.isEmpty()) "组合键" else "已按住 " + held.joinToString("+") { code ->
+                // The chord row holds more than a phone screen shows; say so,
+                // otherwise the last visible chip reads as the end of the list.
+                if (held.isEmpty()) "组合键 · 快捷键行可左右滑动" else "已按住 " + held.joinToString("+") { code ->
                     KEY_MODIFIERS.firstOrNull { it.first == code }?.second ?: code
                 },
                 color = if (held.isEmpty()) Color(0xFFA8B5C7) else Color(0xFF5EEAD4),
                 fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
@@ -3164,6 +3173,17 @@ private fun KeyStrip(
             for ((code, label) in KEY_TAPS) {
                 KeyChip(label) { onKey(code) }
             }
+        }
+        // Chords get their own row: the arrows alone already fill the width on
+        // a phone, and a shortcut buried behind nine arrow keys is a shortcut
+        // nobody finds.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             for ((modifiers, code, label) in KEY_CHORDS) {
                 KeyChip(label) { onChord(modifiers, code) }
             }
@@ -3175,7 +3195,7 @@ private fun KeyStrip(
 private fun KeyChip(label: String, active: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .padding(end = 6.dp)
+            .padding(end = 4.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) Color(0xFF5EEAD4) else Color(0xFF233246))
             .border(
@@ -3184,7 +3204,7 @@ private fun KeyChip(label: String, active: Boolean = false, onClick: () -> Unit)
                 RoundedCornerShape(8.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 9.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

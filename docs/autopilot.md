@@ -522,6 +522,19 @@
 > （`…-release-home.png`），输入 10.0.2.2:40701 后进入会话页 `已连接 · 0×0`（本机宿主 x11-shm
 > 无画面，属已知采集限制），通知权限对话框实为首次会话触发，允许后回到会话，`logcat -b crash`
 > 仍只有旧的一次 toybox `grep` 段错误（`uiautomator dump` 时代码 grep 崩溃），应用 0 崩溃。
+> 组合键条补常用快捷键（0.12.80 / 12080）：组合键条原本把九个功能键和九个组合塞在同一行
+> 横向滚动里，箭头键就占满整行，Ctrl+W 这类要滑过一排方向键才找得到。现在拆成三行：修饰键、
+> 功能键（Esc/Tab/Enter/⌫/Del/方向键）、组合键各一行，组合键独立滚动并在标题写明「快捷键行
+> 可左右滑动」；新增 Ctrl+S / Ctrl+F / Ctrl+W / Alt+Esc / Win+E。同时把按键内边距 12→9 dp、
+> 间距 6→4 dp，1080 宽屏上九个功能键正好排满一行、右边缘留 6 dp，不再出现半个「→」。
+> 实测（molink2 + 记录型假宿主 40801，`video_push false` 只记输入）：组合键条三行同屏、标题
+> 一行不换行（截图 `android-0.12.80-key-strip.png`），滑动后可见 Ctrl+W / Ctrl+Shift+Esc /
+> Alt+Tab / Alt+Esc / Alt+F4 / Win+D / Win+E（`…-key-strip-chords.png`）；点 Ctrl+S、Ctrl+W、
+> Alt+Esc、Win+E 假宿主各收到一条 `input` 批量，事件为
+> `ControlLeft down → KeyS/KeyW down/up → ControlLeft up`（Win+E 为 MetaLeft，Alt+Esc 为
+> AltLeft+Escape），客户端日志 `chord ControlLeft+KeyS sent=true` 等 4 条；系统字号 1.3 倍时
+> 标题仍一行、按键文字都在框内，行内横向滚动而非截字（`…-key-strip-font130.png`）。
+> `testDebugUnitTest` 17 套件 89 例 0 失败，`logcat -b crash` 0 行。未验证：实体手机。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
