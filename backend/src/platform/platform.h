@@ -6,7 +6,9 @@
 
 namespace molink {
 class clipboard_service;
+class capture_source;
 class input_injector;
+struct capture_options;
 }  // namespace molink
 
 /// Everything a platform contributes to a host session, built in one place so
@@ -27,6 +29,16 @@ std::unique_ptr<input_injector> make_input(
 
 /// Clipboard backend for this OS: Win32, NSPasteboard or X11.
 std::unique_ptr<clipboard_service> make_clipboard(std::string& error);
+
+/// Frame source for this OS, with the per-platform fallback order
+/// (Windows: secure desktop -> DXGI -> BitBlt; macOS: ScreenCaptureKit;
+/// Linux: portal/PipeWire when the session is Wayland, then XShm), ending on
+/// synthetic frames when no display source can be started.
+/// @p allow_display false forces the synthetic source (tests, --no-capture).
+/// @p note always receives a human-readable description for logs and /api/info.
+std::shared_ptr<capture_source> make_capture(const capture_options& options,
+                                             bool allow_display,
+                                             std::string& note);
 
 /// Human-readable identifier of the platform layer ("windows", "macos",
 /// "linux"), used in diagnostics.

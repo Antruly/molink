@@ -1,25 +1,12 @@
 #include "capture/capture.h"
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-#include "capture/windows_secure_capture.h"
-#include "service_control.h"
-#endif
-
 #include <algorithm>
 #include <cstdlib>
 #include <thread>
 #include <utility>
 
 #include "diag_log.h"
-#include "display/session_type.h"
+#include "platform/platform.h"
 
 namespace molink {
 namespace {
@@ -869,118 +856,9 @@ capture_stats capture_base::stats() const {
 std::shared_ptr<capture_source> start_capture(const capture_options& options,
                                               bool allow_display,
                                               std::string& note) {
-  if (allow_display) {
-#if defined(_WIN32)
-    // When the session service is installed it launches a SYSTEM helper in the
-    // active console session; that helper is the only source that can see the
-    // Winlogon desktop. On a normal Default desktop its GDI capture is slower
-    // and misses DWM-composited regions (stale wallpaper blocks), so prefer
-    // DXGI there and keep the helper only for the lock/login screen.
-    if (query_session_service().installed && running_in_console_session()) {
-      std::unique_ptr<capture_source> secure =
-          make_windows_secure_capture(options);
-      if (secure) {
-        std::string secure_error;
-        if (secure->start(secure_error)) {
-          if (secure->is_secure_desktop()) {
-            note = "capture: secure-desktop";
-            return secure;
-          }
-          secure->stop();
-        }
-      }
-    }
-    std::unique_ptr<capture_source> windows = make_windows_capture(options);
-    if (windows) {
-      std::string err;
-      if (windows->start(err)) {
-        note = "capture: " + windows->backend();
-        return windows;
-      }
-      note = "windows capture unavailable: " + err;
-    }
-    // Windows 7 predates DXGI Desktop Duplication; BitBlt still captures the
-    // composited desktop there.
-    std::unique_ptr<capture_source> gdi = make_windows_gdi_capture(options);
-    if (gdi) {
-      std::string err;
-      if (gdi->start(err)) {
-        note = "capture: " + gdi->backend();
-        return gdi;
-      }
-      note += note.empty() ? "gdi capture unavailable: " + err
-                           : "; gdi capture unavailable: " + err;
-    }
-    if (!note.empty()) note += "; using synthetic frames";
-#elif defined(__APPLE__)
-    std::unique_ptr<capture_source> macos = make_macos_capture(options);
-    if (macos) {
-      std::string err;
-      if (macos->start(err)) {
-        note = "capture: " + macos->backend();
-        return macos;
-      }
-      note = "macos capture unavailable: " + err + "; using synthetic frames";
-    }
-#else
-    // Native Wayland first: X11 (XWayland) only sees XWayland clients, while
-    // the portal captures the whole composited desktop. The session type is
-    // read here rather than passed down so every caller gets the same rule.
-    bool wayland_session = false;
-#if MOLINK_HAVE_WAYLAND
-    {
-      const auto env = [](const char* name) {
-        const char* value = std::getenv(name);
-        return value != nullptr ? std::string(value) : std::string();
-      };
-      wayland_session =
-          molink::display::detect_session_type(
-              env("XDG_SESSION_TYPE"), env("WAYLAND_DISPLAY"),
-              env("DISPLAY")) == molink::display::session_type::wayland;
-    }
-    if (wayland_session) {
-      std::unique_ptr<capture_source> wayland = make_wayland_capture(options);
-      if (wayland) {
-        std::string err;
-        if (wayland->start(err)) {
-          note = "capture: " + wayland->backend();
-          return wayland;
-        }
-        note = "wayland capture unavailable: " + err +
-               "; falling back to XWayland";
-        std::fprintf(stderr, "molink capture: %s\n", note.c_str());
-      }
-    }
-#else
-    (void)wayland_session;
-#endif
-#if MOLINK_HAVE_X11
-    std::unique_ptr<capture_source> x11 = make_x11_capture(options);
-    if (x11) {
-      std::string err;
-      if (x11->start(err)) {
-        note = "capture: " + x11->backend();
-        return x11;
-      }
-      note = (note.empty() ? "" : note + "; ") +
-             "x11 capture unavailable: " + err;
-    }
-#endif
-    if (!note.empty()) note += "; using synthetic frames";
-    else note = "built without a display capture backend; using synthetic frames";
-#endif
-  } else {
-    note = "capture disabled by configuration; using synthetic frames";
-  }
-
-  std::unique_ptr<capture_source> synthetic = make_synthetic_capture(options);
-  std::string err;
-  if (!synthetic->start(err)) {
-    note = "synthetic capture failed: " + err;
-    return nullptr;
-  }
-  if (note.empty()) note = "capture: synthetic";
-  return synthetic;
+  // The per-OS fallback order lives in the platform layer; this stays as the
+  // capture-side entry point so callers and tests keep one name.
+  return platform::make_capture(options, allow_display, note);
 }
 
 #if !MOLINK_HAVE_WAYLAND
