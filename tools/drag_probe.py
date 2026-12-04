@@ -118,7 +118,7 @@ class Core:
         self.config = workdir / "config"
         self.logs = workdir / "logs"
 
-    def start(self, timeout: float = 20.0) -> None:
+    def start(self, timeout: float = 60.0) -> None:
         write_settings(self.config, self.code)
         self.logs.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
@@ -419,16 +419,34 @@ async def run(args: argparse.Namespace) -> int:
                     targets = json.load(response)
             except Exception:
                 return None
-            for target in targets:
-                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+            pages = [
+                target
+                for target in targets
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl")
+            ]
+            # Chrome may still be on about:blank when the DevTools endpoint
+            # answers; prefer the page that already has the UI URL.
+            for target in pages:
+                if f":{core.port}" in (target.get("url") or ""):
                     return target
-            return None
+            return pages[0] if pages else None
 
         target = await wait_for(page_target, "page target")
         cdp = Cdp(target["webSocketDebuggerUrl"])
         await cdp.open()
         await cdp.send("Runtime.enable")
         await cdp.send("Page.enable")
+        # The target may still be about:blank; navigate it ourselves and wait
+        # for the bundle to run before looking for the connect form.
+        await cdp.send("Page.navigate", {"url": core.ui_url})
+        await wait_for(
+            lambda: cdp.eval(
+                "location.href.includes('?client=') &&"
+                " document.readyState === 'complete'"
+            ),
+            "page load",
+            timeout=45,
+        )
 
         address = f"127.0.0.1:{core.port}"
 
@@ -440,7 +458,11 @@ async def run(args: argparse.Namespace) -> int:
                 return value
             return None
 
-        clicked = await wait_for(connect_step, "address field", timeout=20)
+        try:
+            clicked = await wait_for(connect_step, "address field", timeout=45)
+        except RuntimeError:
+            print("page text: " + str(await cdp.eval("document.body.innerText.slice(0,400)")))
+            raise
         print(f"connecting to {address} via {clicked}")
         approved = False
         for _ in range(int(25 / 0.2)):
