@@ -4,13 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.util.Log
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 import com.molink.app.net.Molk
 import com.molink.app.net.PixelLayout
 import com.molink.app.net.ScreenFrame
 import com.molink.app.net.TileData
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.zip.Inflater
 
 /// The remote picture: one `Bitmap` the decoder threads paint into and the
@@ -28,10 +28,13 @@ class ScreenRenderer {
     private val inflater = Inflater()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    /// Bumped after every applied frame; the canvas reads it inside the draw
-    /// scope so a repaint does not recompose anything.
-    var version by mutableIntStateOf(0)
-        private set
+    /// Bumped after every applied frame. Frames are painted on the socket
+    /// thread, so this is a StateFlow rather than Compose state: the session
+    /// page mirrors it into a local state on the UI thread, and the canvas
+    /// reads that inside the draw scope so a repaint does not recompose
+    /// anything.
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version.asStateFlow()
 
     var width = 0
         private set
@@ -83,7 +86,12 @@ class ScreenRenderer {
             lastCodec = Molk.codecName(frame.codec)
             if (painted == 0) return false
             paintedFrames += 1
-            version += 1
+            // A plain counter, published through a StateFlow: Compose state
+            // cannot be touched from this thread (a cold start threw
+            // "state that was created after the snapshot was taken" and
+            // OkHttp turned it into a socket failure), while a StateFlow is
+            // safe from any thread. The canvas re-draws on the UI collector.
+            _version.value = _version.value + 1
             return true
         }
     }
@@ -109,7 +117,7 @@ class ScreenRenderer {
             paintedFrames = 0
             emptyFrames = 0
             lastCodec = ""
-            version = 0
+            _version.value = 0
         }
     }
 

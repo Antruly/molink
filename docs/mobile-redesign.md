@@ -445,6 +445,17 @@
   主机侧 `capture_switch::select_display` 与切换后的关键帧未做端到端；热插拔只按协议
   构造消息，未接真实显示器插拔。
 
+- 修复（冷启动首帧打断 socket，0.12.74 / 12074）：瓦片渲染器把「已画帧数」放在 Compose
+  状态里，socket 线程画完第一帧时读写该状态会抛 `IllegalStateException: Reading a state
+  that was created after the snapshot was taken…`，OkHttp 把监听器异常当成 socket 失败——
+  于是每次冷启动自动恢复都先断一次、500 ms 后再重连。现在帧计数改成 `StateFlow`（任何线程
+  可写），会话页在 UI 线程把它收进本地 Compose 状态，画布仍在 draw 作用域读该值，所以还是
+  只重绘不重组。实测（molink2 + 假宿主 40795，自动恢复）：force-stop → 冷启动只有一次
+  `hello` 与首帧 `frame seq … applied=true`，没有 `socket failed`、没有 `reconnect`；会话页
+  画面随帧更新（相隔 1.2 s 的两张截图 sha256 不同）；流模式对照（本机 core 40701，vp9）
+  连接后 `decoded=60/120/180 dropped=0 empty=0`，`logcat -b crash` 0 行。
+  该路径此前每次冷启动都多一次重连，属长期存在的问题，本轮才发现并修掉。
+
 ## 发布与分发
 
 - 版本：`versionName` 与桌面同一条线（0.12.x），`versionCode` 是版本名去掉点

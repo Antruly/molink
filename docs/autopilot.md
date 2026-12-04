@@ -380,6 +380,15 @@
 > 77 例 0 失败（新增 `DisplaysTest` 7），`logcat -b crash` 0 行。未验证：真实多显示器宿主
 > （本机 x11-shm 单屏、Windows 虚拟机单块虚拟 VGA），主机侧 `select_display` 与切换后的
 > 关键帧未端到端；热插拔只按协议构造。截图 `docs/screenshots/android-0.12.73-*.png`。
+> 修复冷启动首帧打断 socket（0.12.74 / 12074）：瓦片渲染器的帧计数原先是 Compose 状态，
+> socket 线程画第一帧时读写它抛 “Reading a state that was created after the snapshot was
+> taken”，OkHttp 把监听器异常当 socket 失败，于是每次冷启动自动恢复先断一次再 500 ms 重连。
+> 改为 `StateFlow` 计数 + 会话页在 UI 线程收进本地 Compose 状态（画布仍在 draw 作用域读，
+> 只重绘不重组）；`socket failed` 日志同时带上异常栈。实测（molink2 + 假宿主 40795）：
+> force-stop → 冷启动只有一次 `hello` 与首帧 `frame seq … applied=true`，无 `socket failed`、
+> 无 `reconnect`，会话页画面继续随帧更新（两次截图 sha256 不同）；流模式对照（本机 core
+> 40701 vp9）`decoded=60/120/180 dropped=0`，`logcat -b crash` 0 行。`testDebugUnitTest`
+> 15 套件 77 例 0 失败。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组」「自建 https 目录自签证书
 > 信任」「组合键条补充常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
