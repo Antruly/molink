@@ -6,6 +6,26 @@
 /// tests. Nothing here touches D-Bus, PipeWire or X11.
 namespace molink::wayland {
 
+/// One pixel in the byte order every encoder expects: blue, green, red, alpha.
+struct bgra_pixel {
+  uint8_t b;
+  uint8_t g;
+  uint8_t r;
+  uint8_t a;
+};
+
+/// Normalise one 32-bit source pixel to BGRA.
+///
+/// @p rgb_order is true when slot 0 is red (`RGBx`/`RGBA` from the
+/// compositor); false when it is blue (`BGRx`/`BGRA`). The previous version
+/// named the slots by their position instead of their meaning and swapped
+/// every non-alpha source, so a red window reached the viewer as blue.
+inline bgra_pixel to_bgra(uint8_t c0, uint8_t c1, uint8_t c2, uint8_t a,
+                          bool rgb_order) {
+  if (rgb_order) return bgra_pixel{c2, c1, c0, a};
+  return bgra_pixel{c0, c1, c2, a};
+}
+
 /// The protocol numbers pointer buttons the way a browser does (1 left, 2
 /// middle, 3 right, 4 back, 5 forward); the Linux input subsystem calls the
 /// same physical buttons 272, 274, 273, 275 and 276. Returns 0 for a button

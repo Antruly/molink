@@ -46,6 +46,7 @@
 #include "lock_state.h"
 #include "network_settings.h"
 #include "input/input.h"
+#include "platform/platform.h"
 #if defined(_WIN32)
 #include "input/windows_secure_input.h"
 #endif
@@ -293,6 +294,7 @@ void print_ready(const molink::core_config& cfg, int port,
   j["service"] = MOLINK_CORE_SERVICE;
   j["version"] = MOLINK_VERSION;
   j["protocol"] = 1;
+  j["platform"] = molink::platform::name();
   j["pid"] = static_cast<long long>(MOLINK_GETPID());
   j["host"] = cfg.host;
   j["port"] = port;
@@ -352,86 +354,6 @@ void print_ready(const molink::core_config& cfg, int port,
 // by name before deriving the adapter (Linux does not compile this block).
 using molink::input_injector;
 
-/// Routes input to the injector that can reach the desktop currently shown.
-///
-/// SendInput only works on the normal input desktop and is blocked by UIPI
-/// for elevated windows. The helper pipe (SYSTEM) reaches the lock/UAC
-/// desktop and elevated windows. The capture backend tells us which desktop
-/// is on screen, and either backend can stand in when the other fails.
-class adaptive_input final : public input_injector {
- public:
-  adaptive_input(std::unique_ptr<input_injector> direct,
-                 std::unique_ptr<input_injector> secure,
-                 std::function<bool()> secure_desktop)
-      : direct_(std::move(direct)),
-        secure_(std::move(secure)),
-        secure_desktop_(std::move(secure_desktop)) {}
-
-  bool available() const override {
-    return (direct_ != nullptr && direct_->available()) ||
-           (secure_ != nullptr && secure_->available());
-  }
-  std::string backend() const override {
-    const input_injector* chosen = preferred();
-    return chosen != nullptr ? chosen->backend() : std::string("none");
-  }
-  void set_display_rect(int x, int y, int width, int height) override {
-    if (direct_) direct_->set_display_rect(x, y, width, height);
-    if (secure_) secure_->set_display_rect(x, y, width, height);
-  }
-  status move(double x, double y) override {
-    return dispatch([x, y](input_injector& i) { return i.move(x, y); });
-  }
-  status button(int button, bool down) override {
-    return dispatch(
-        [button, down](input_injector& i) { return i.button(button, down); });
-  }
-  status wheel(int dx, int dy) override {
-    return dispatch([dx, dy](input_injector& i) { return i.wheel(dx, dy); });
-  }
-  status key(const std::string& code, bool down) override {
-    return dispatch(
-        [&code, down](input_injector& i) { return i.key(code, down); });
-  }
-  status text(const std::string& utf8) override {
-    return dispatch([&utf8](input_injector& i) { return i.text(utf8); });
-  }
-  void release_all() override {
-    if (direct_) direct_->release_all();
-    if (secure_) secure_->release_all();
-  }
-
- private:
-  bool prefer_secure() const {
-    return secure_ != nullptr && secure_desktop_ && secure_desktop_();
-  }
-  input_injector* preferred() const {
-    if (prefer_secure()) return secure_.get();
-    return direct_ != nullptr ? direct_.get() : secure_.get();
-  }
-  input_injector* fallback() const {
-    if (preferred() == direct_.get()) return secure_.get();
-    return direct_.get();
-  }
-  template <typename Fn>
-  status dispatch(Fn fn) {
-    input_injector* first = preferred();
-    if (first == nullptr) return status::unavailable;
-    const status result = fn(*first);
-    if (result == status::unavailable) {
-      input_injector* second = fallback();
-      if (second != nullptr && second != first) {
-        const status retry = fn(*second);
-        if (retry != status::unavailable) return retry;
-      }
-    }
-    return result;
-  }
-
-  std::unique_ptr<input_injector> direct_;
-  std::unique_ptr<input_injector> secure_;
-  std::function<bool()> secure_desktop_;
-};
 #endif
 
 int update_exit_code(molink::update_result result) {
@@ -552,6 +474,12 @@ int main(int argc, char** argv) {
   // this also covers the C runtime's narrow functions where the OS honours it.
   // Failure is harmless (older Windows keeps its code page).
   std::setlocale(LC_ALL, ".UTF-8");
+  // The console itself stays on the OEM code page (936 on a Chinese Windows),
+  // which turns every UTF-8 line into mojibake -- including the verification
+  // code in the startup summary, the one line needed to connect. Switch both
+  // directions to UTF-8; a failure only leaves the previous code page.
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
 #endif
   molink::init_frame_surface_from_env();
   using namespace molink;
@@ -738,6 +666,20 @@ int main(int argc, char** argv) {
   // Only the shell receives this token (through the ready line). It gates the
   // loopback web UI when allow_web_client is off.
   const std::string client_token = generate_token();
+  // Persist it next to the device token. The GUI gets it from the ready line,
+  // but when the GUI cannot start or the page is stuck behind the access code
+  // there is no other way to open the local UI or to drive the loopback API
+  // from a script. A local file readable only by this user is the smallest
+  // fix; it never leaves the machine.
+  if (!config_directory().empty()) {
+    const std::filesystem::path path =
+        std::filesystem::path(config_directory()) / "client_token";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (out) {
+      out << client_token << "\n";
+      out.close();
+    }
+  }
   // The listener stays on 0.0.0.0 so the Security toggle can take effect
   // immediately; `allow_remote_access` is enforced by the connection hook
   // below. An explicit --host 127.0.0.1 still binds local-only.
@@ -779,6 +721,7 @@ int main(int argc, char** argv) {
                         : choose_tile_size();
   capture_opts.change_threshold = cfg.change_threshold;
   capture_opts.compress = !cfg.no_compress;
+  capture_opts.show_remote_cursor = auth->settings().show_remote_cursor;
 #if defined(_WIN32)
   // Start the optional session service first: it launches the secure-desktop
   // helper, which start_capture() may prefer over DXGI. On Linux the service
@@ -924,35 +867,13 @@ int main(int argc, char** argv) {
   std::shared_ptr<input_injector> input;
   if (!cfg.no_input) {
     std::string input_error;
-#if defined(_WIN32)
-    std::unique_ptr<input_injector> direct = make_windows_input(input_error);
-    std::unique_ptr<input_injector> secure = make_windows_secure_input();
-    std::unique_ptr<input_injector> created;
-    if (direct && secure) {
-      // The capture backend switches to "secure-desktop" while the console is
-      // locked or a UAC prompt is up; input must switch with it.
-      created = std::make_unique<adaptive_input>(
-          std::move(direct), std::move(secure),
-          [capture] { return capture->backend() == "secure-desktop"; });
-    } else if (direct) {
-      created = std::move(direct);
-    } else {
-      created = std::move(secure);
-    }
-#elif defined(__APPLE__)
-    std::unique_ptr<input_injector> created = make_macos_input(input_error);
-#else
-    std::unique_ptr<input_injector> created;
-#if MOLINK_HAVE_WAYLAND
-    // The portal injector shares the screen-cast session the capture opened,
-    // so it is only used when capture really came from the portal. Otherwise
-    // XWayland (XTEST) is the correct target: that is what the picture shows.
-    if (capture && capture->backend().rfind("wayland", 0) == 0) {
-      created = make_wayland_input(input_error);
-    }
-#endif
-    if (!created) created = make_x11_input(input_error);
-#endif
+    const bool wayland_capture =
+        capture && capture->backend().rfind("wayland", 0) == 0;
+    std::unique_ptr<input_injector> created = platform::make_input(
+        [capture] {
+          return capture && capture->backend() == "secure-desktop";
+        },
+        wayland_capture, input_error);
     if (created) {
       input = std::move(created);
     } else {
@@ -974,16 +895,8 @@ int main(int argc, char** argv) {
   std::shared_ptr<clipboard_service> clipboard;
   if (!cfg.no_clipboard) {
     std::string clipboard_error;
-#if defined(_WIN32)
     std::unique_ptr<clipboard_service> created =
-        make_windows_clipboard(clipboard_error);
-#elif defined(__APPLE__)
-    std::unique_ptr<clipboard_service> created =
-        make_macos_clipboard(clipboard_error);
-#else
-    std::unique_ptr<clipboard_service> created =
-        make_x11_clipboard(clipboard_error);
-#endif
+        platform::make_clipboard(clipboard_error);
     if (created) {
       clipboard = std::move(created);
     } else {
@@ -1499,6 +1412,7 @@ int main(int argc, char** argv) {
               << "  tiles:   " << capture_opts.tile_size << " px"
               << " (change threshold " << cfg.change_threshold << ")\n"
               << "  device:  " << identity.device_id << "\n"
+              << "  platform: " << platform::name() << "\n"
               << "  lock:    " << lock_timeout << " s idle\n"
               << "  quic:    " << cfg.quic_port
               << (quic_available->load() ? " (sessions)" : " (unavailable)")

@@ -198,6 +198,9 @@ struct capture_options {
   int change_threshold = 4;
   /// Monitor index to capture initially (0 = first/primary).
   int display_index = 0;
+  /// Include the host pointer in what the viewer paints. Off by default: the
+  /// controller's own cursor is immediate, a captured cursor trails a frame.
+  bool show_remote_cursor = false;
 };
 
 /// Host-level AV1 knobs from the settings page. `qp` and `max_area_percent`
@@ -234,6 +237,10 @@ class capture_source {
   /// Wayland portal composites it into the stream). The page then hides its
   /// own cursor instead of drawing a second one.
   virtual bool embedded_cursor() const { return false; }
+
+  /// True when this capture reports the host pointer at all (embedded in the
+  /// pixels or as a separate shape the page paints). Off by default.
+  virtual bool remote_cursor() const { return false; }
 
   /// Tile format the active preset produces, for recovery paths that build
   /// tiles by hand (a refresh must not paint colour over a monochrome preset).
