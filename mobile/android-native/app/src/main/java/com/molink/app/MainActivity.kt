@@ -394,7 +394,11 @@ private fun MoLinkApp() {
     // so a user who only browses the home page is not interrupted.
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { }
+    ) { granted ->
+        // The service may have been started while the notification was still
+        // suppressed; post it again now that it can be shown.
+        if (granted) SessionKeepAlive.update(context, registry.sessions.size)
+    }
     LaunchedEffect(sessions.size) {
         if (sessions.isNotEmpty() &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

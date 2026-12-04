@@ -253,13 +253,17 @@
   「全部断开」。Home、锁屏、从最近任务划掉卡片都不再断连，重新打开应用是同一批 socket
   （卡片直接「已连接」，不出现「正在恢复上次的会话」）；「全部断开」同时清掉
   `last_session`，下次冷启动不会又拨回来；首页卡片的「断开」照常停服务。Android 13+
-  在第一个会话出现时才请求通知权限，未授权时服务仍在、只是通知不显示。实测（模拟器
+  在第一个会话出现时才请求通知权限（模拟器 molink2 实测弹出系统「Allow moLink to send you
+  notifications?」对话框）；未授权时前台服务照常运行、只是通知不显示，授权后立刻补发通知，
+  第二个会话加入时通知文案从「1 个」更新为「2 个」。实测（模拟器
   molink + 本机 core 40701）：连接后 `dumpsys activity services` 为 `isForeground=true`；
   Home 后划掉卡片，任务列表归零、进程与 `sessions=1` 都保留、宿主 `host: hello` 计数不变；
   重新打开卡片直接「已连接 · 640×360」；通知「全部断开」后宿主 `sessions=0`、服务与通知
   消失、`shared_prefs/last_session.xml` 为 `<map />`，冷启动停在首页。`logcat -b crash` 0 行。
   截图 `docs/screenshots/android-0.12.62-keepalive-notification.png`、
-  `android-0.12.62-keepalive-expanded.png`、`android-0.12.62-adopted-session.png`。
+  `android-0.12.62-keepalive-expanded.png`、`android-0.12.62-adopted-session.png`、
+  `android-0.12.62-notification-permission.png`、`android-0.12.62-keepalive-two-sessions.png`、
+  `android-0.12.62-adopted-two-sessions.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，
