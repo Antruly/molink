@@ -546,6 +546,26 @@
 > 截图 `docs/screenshots/android-0.12.80-release-key-strip.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「扫码连接」（相机权限 + 扫码库），或「会话列表按
 > 状态分组」之外的常驻通知渠道细化。
+> 扫码连接（0.12.81 / 12081）：电脑端设备卡右上二维码按钮 → 弹窗白底大二维码 +
+> 「设备 ID / 局域网地址」两行；码里是
+> `molink://connect?id=<9 位 ID>&host=<局域网 IP>&port=<端口>&name=<计算机名>`，不含验证码。
+> 手机端首页「远程 ID / 地址」框右侧扫码图标 → 全屏扫码页：CameraX 预览 + 四角取景框，
+> ZXing core 后台逐帧解（250 ms 一次）；权限被拒时改为说明卡，仍可「从相册选择」二维码
+> 截图（系统照片选择器，零权限）。识别后先出确认卡（名称 / 设备 ID / 局域网地址 / 连接
+> 地址），点「连接」才建会话：私有地址走局域网直连，公网地址或只有 ID 时走设备 ID 服务器；
+> 非 moLink 二维码（网址、Wi-Fi 标签）直接拒绝。
+> 实测：临时 core 40901（`--no-capture`，ID RS8-L2A-NZQ，192.168.2.112:40901）弹窗截图用
+> 独立 ZXing 工具解出 `molink://connect?id=RS8L2ANZQ&host=192.168.2.112&port=40901&name=zwy-unbuntu26`；
+> 同一张图推入模拟器相册，扫码页从相册选中 → `image decoded=… parsed=true`、确认卡
+> `zwy-unbuntu26 / 192.168.2.112:40901 / 同一网络内直连` → 连接 → 验证码对话（主机不接受
+> 本机自动凭据）→ `code submitted (32 chars)` → 首帧 `640x360 tiles=15 deflate-bgra applied=true`，
+> 宿主 `/healthz sessions=1`，返回首页卡片 `zwy-unbuntu26 · 已连接 · 640×360`；相机权限拒绝
+> 后同一条相册路径仍可连上，`logcat -b crash` 0 行。`testDebugUnitTest` 19 套件 97 例 0 失败
+> （新增 ScanPayloadTest 8），前端 `scan-code` 6 例通过。截图
+> `docs/screenshots/android-0.12.81-desktop-qr.png`、`…-scan-camera.png`、`…-scan-result.png`、
+> `…-scan-denied.png`、`…-scan-session.png`、`…-home-after-scan.png`。未验证：实体手机相机实时
+> 扫屏（模拟器虚拟场景放不进二维码，只证明预览与逐帧分析在跑）。
+> 下一步：真机走查仍是唯一大缺口；功能候补「常驻通知渠道细化」「会话列表按状态分组的筛选记忆」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

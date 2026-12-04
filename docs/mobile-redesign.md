@@ -492,6 +492,30 @@
   `docs/screenshots/android-0.12.76-trust-off.png`、`…-trust-setting.png`、
   `…-trust-connected.png`、`…-trust-builtin.png`、`…-release-session.png`。
 
+- 已完成（扫码连接，0.12.81 / 12081）：电脑端首页的设备卡右上多一枚二维码按钮，弹窗里是
+  白底黑模块的大二维码，下方列出设备 ID 与局域网地址。码里是
+  `molink://connect?id=<9 位 ID>&host=<局域网 IP>&port=<监听端口>&name=<计算机名>`，
+  **不含验证码**（二维码是能被拍下来的图片，验证码是主机唯一刻意公开的秘密，两者分开）。
+  手机端在首页「远程 ID / 地址」输入框右侧加扫码图标，打开全屏扫码页：CameraX 预览 +
+  四角取景框，ZXing core 在后台线程逐帧解码（RGBA→亮度源，250 ms 一次，不占用 UI）；
+  权限被拒时页内改成说明卡，仍可「从相册选择」一张二维码截图（系统照片选择器，无需任何
+  权限）。识别成功后先出确认卡（名称 / 设备 ID / 局域网地址 / 实际使用的连接地址），点
+  「连接」才建会话——私有地址优先走局域网直连，公网地址或只有 ID 时走设备 ID 服务器；
+  非 moLink 的二维码（网址、Wi-Fi 标签）一律拒绝并说明。
+  实测：桌面端（临时 core 40901，`--no-capture`，设备 ID RS8-L2A-NZQ，局域网
+  `192.168.2.112:40901`）弹窗截图用独立 ZXing 工具解码得
+  `molink://connect?id=RS8L2ANZQ&host=192.168.2.112&port=40901&name=zwy-unbuntu26`；
+  把同一张截图推入模拟器相册后：扫码页相机预览可见（虚拟场景彩块）、四角框与提示文案；
+  从相册选中该图 → logcat `image decoded=molink://… parsed=true`，确认卡显示
+  `zwy-unbuntu26 / 192.168.2.112:40901 / 同一网络内直连`；点「连接」→ 会话页先按既有逻辑
+  要验证码（主机不接受本机自动凭据），输入长期码后 `code submitted (32 chars)`、
+  首帧 `640x360 tiles=15 deflate-bgra applied=true`，宿主 `/healthz` `sessions=1`；
+  返回首页卡片 `zwy-unbuntu26 · 已连接 · 640×360`。相机权限拒绝后复测：页内说明卡 +
+  「允许相机」，从相册选择同样识别并连上（`logcat -b crash` 0 行）。
+  `testDebugUnitTest` 19 套件 97 例 0 失败（新增 `ScanPayloadTest` 8；前端 `scan-code` 6 例）。
+  未验证：实体手机用相机实时扫屏（模拟器虚拟场景里放不进二维码，实时解码路径只证明了
+  相机预览与逐帧分析在跑）；带验证码的二维码（设计上不写入）。
+
 ## 发布与分发
 
 - 版本：`versionName` 与桌面同一条线（0.12.x），`versionCode` 是版本名去掉点
