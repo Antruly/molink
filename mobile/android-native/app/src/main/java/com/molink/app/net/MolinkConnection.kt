@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.Surface
 import com.molink.app.render.ScreenRenderer
 import com.molink.app.render.VideoDecoder
+import com.molink.app.store.AppSettings
 import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +148,10 @@ class MolinkConnection(
     /// the SurfaceView the session screen supplies.
     val video = VideoDecoder()
 
+    /// App-wide preferences this session honours: whether to ask for the
+    /// video stream at all, and whether a file may cross a cellular link.
+    private val settings = AppSettings(context)
+
     /// Uploads and downloads over this session. The lambdas read the live
     /// socket, so a transfer started after a reconnect uses the new one.
     val files = FileTransfer(
@@ -179,6 +184,19 @@ class MolinkConnection(
         QualityState(tier = qualityStore.tier(address), network = networkMonitor.kind.value),
     )
     val quality: StateFlow<QualityState> = _quality.asStateFlow()
+
+    init {
+        // 仅 Wi-Fi 传文件: refuse a queue entry on a cellular link, where the
+        // user has said a file must not cost mobile data. Read live, so the
+        // setting applies to the next transfer without a reconnect.
+        files.transferGuard = {
+            if (settings.wifiOnlyTransfers() && networkMonitor.kind.value == NetworkKind.CELLULAR) {
+                "已开启「仅 Wi-Fi 传文件」，当前是移动网络：连上 Wi-Fi 后再传。"
+            } else {
+                null
+            }
+        }
+    }
 
     private var socket: WebSocket? = null
     private var pingJob: Job? = null
@@ -979,6 +997,11 @@ class MolinkConnection(
     }
 
     private fun helloJson(sessionToken: String): String {
+        // 视频解码 off: do not advertise a stream the user does not want; the
+        // host then keeps this viewer on the tile path. `video_push` stays on
+        // either way -- it is the host's frame clock, and it drives tile
+        // frames too (the client pulls only when the host says push is off).
+        val stream = settings.streamDecode()
         val hello = JSONObject()
             .put("type", "hello")
             .put("token", code.trim())
@@ -986,9 +1009,9 @@ class MolinkConnection(
             .put("seq_clock", true)
             .put("tile_deflate", true)
             .put("video_push", true)
-            .put("h264_stream", true)
-            .put("vp9_stream", true)
-            .put("vp8_stream", true)
+            .put("h264_stream", stream)
+            .put("vp9_stream", stream)
+            .put("vp8_stream", stream)
             .put("av1_native", false)
             .put("clipboard_stream", true)
             .put("clipboard_pull", true)
@@ -997,6 +1020,7 @@ class MolinkConnection(
             .put("client", "molink-android")
             .put("protocol", 1)
         if (sessionToken.isNotEmpty()) hello.put("session", sessionToken)
+        Log.i(TAG, "hello stream=$stream push=true")
         return hello.toString()
     }
 

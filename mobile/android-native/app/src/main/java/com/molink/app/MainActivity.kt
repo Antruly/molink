@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
@@ -119,8 +120,11 @@ import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
 import com.molink.app.net.planFor
+import com.molink.app.store.AppSettings
+import com.molink.app.store.DisplayMode
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
+import com.molink.app.render.PictureGeometry
 import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
@@ -134,6 +138,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -329,6 +334,14 @@ private fun MoLinkApp() {
     val context = LocalContext.current
     val store = remember { RecentHostStore(context) }
     val lastStore = remember { LastSessionStore(context) }
+    // App-wide preferences (picture placement, video decode, Wi-Fi-only
+    // transfers). The picture placement is mirrored into a saveable state so a
+    // session already on screen re-lays out as soon as it changes.
+    val settings = remember { AppSettings(context) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var displayModeWire by rememberSaveable { mutableStateOf(settings.displayMode().wire) }
+    var streamDecode by rememberSaveable { mutableStateOf(settings.streamDecode()) }
+    var wifiOnlyTransfers by rememberSaveable { mutableStateOf(settings.wifiOnlyTransfers()) }
     // Every live session (socket + snapshot) is kept at the app level, so the
     // home page can list several of them and switch between them without a
     // reconnect. The saved state carries the hosts across a process kill; the
@@ -455,13 +468,33 @@ private fun MoLinkApp() {
         }
     }
 
-    if (sessionOpen && active != null) {
+    if (showSettings) {
+        SettingsScreen(
+            displayMode = DisplayMode.fromWire(displayModeWire),
+            streamDecode = streamDecode,
+            wifiOnlyTransfers = wifiOnlyTransfers,
+            onDisplayMode = { mode ->
+                displayModeWire = mode.wire
+                settings.setDisplayMode(mode)
+            },
+            onStreamDecode = { enabled ->
+                streamDecode = enabled
+                settings.setStreamDecode(enabled)
+            },
+            onWifiOnlyTransfers = { enabled ->
+                wifiOnlyTransfers = enabled
+                settings.setWifiOnlyTransfers(enabled)
+            },
+            onBack = { showSettings = false },
+        )
+    } else if (sessionOpen && active != null) {
         SessionScreen(
             // The session page shows the name the user gave the card; the
             // address stays what the connection is keyed on.
             host = active.host.copy(label = active.label),
             connection = active.connection,
             snapshot = active.snapshot,
+            displayMode = DisplayMode.fromWire(displayModeWire),
             onHide = { sessionOpen = false },
             onDisconnect = {
                 sessionOpen = false
@@ -534,6 +567,7 @@ private fun MoLinkApp() {
             onToggleFavorite = { host ->
                 refreshRecents(store.setFavorite(host.address, !host.favorite))
             },
+            onOpenSettings = { showSettings = true },
         )
     }
 }
@@ -661,6 +695,7 @@ private fun HomeScreen(
     onConnect: (Host) -> Unit,
     onForget: (Host) -> Unit,
     onToggleFavorite: (Host) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
@@ -682,7 +717,27 @@ private fun HomeScreen(
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("moLink", fontSize = 30.sp, color = MaterialTheme.colorScheme.onBackground)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "moLink",
+                fontSize = 30.sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            // Settings used to have no home; the gear is the one place they
+            // live, and it sits on the title row so it costs no vertical space.
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = "设置",
+                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
         Text(
             "输入对方 ID 或地址连接",
             fontSize = 14.sp,
@@ -978,17 +1033,214 @@ private fun HomeScreen(
     }
 }
 
+/// App-wide settings: how the picture is placed, whether the host may send a
+/// video stream, and whether a file may cross a cellular link. Three switches
+/// on one page -- the app has no account, no theme picker and no hidden state,
+/// so a longer tree would only hide these.
+@Composable
+private fun SettingsScreen(
+    displayMode: DisplayMode,
+    streamDecode: Boolean,
+    wifiOnlyTransfers: Boolean,
+    onDisplayMode: (DisplayMode) -> Unit,
+    onStreamDecode: (Boolean) -> Unit,
+    onWifiOnlyTransfers: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val version = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Text(
+                    "设置",
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SettingCard(
+                    title = "显示方式",
+                    description = if (displayMode == DisplayMode.FILL) {
+                        "画面铺满屏幕，保持比例、裁掉边缘，指针位置同步换算。"
+                    } else {
+                        "画面完整显示，保持比例，四周留黑边。"
+                    },
+                ) {
+                    DisplayMode.entries.forEach { mode ->
+                        val selected = mode == displayMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onDisplayMode(mode) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    mode.label,
+                                    fontSize = 14.sp,
+                                    color = if (selected) Color(0xFF5EEAD4)
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    mode.hint,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "已选择",
+                                    tint = Color(0xFF5EEAD4),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingCard(
+                    title = "视频解码",
+                    description = if (streamDecode) {
+                        "用手机硬件解码画面流，流畅但部分机型可能黑屏。「关闭」后只用静态画面更新，" +
+                            "画面更稳但明显变慢；下次连接生效。"
+                    } else {
+                        "已关闭：只用静态画面更新，不请求视频流。画面更稳但明显变慢；下次连接生效。"
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "硬件解码画面流",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (streamDecode) "开启" else "已关闭",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            )
+                        }
+                        Switch(checked = streamDecode, onCheckedChange = onStreamDecode)
+                    }
+                }
+                SettingCard(
+                    title = "网络",
+                    description = if (wifiOnlyTransfers) {
+                        "已开启：移动网络下不能上传或下载文件，切到 Wi-Fi 后自动恢复。"
+                    } else {
+                        "开启后只在 Wi-Fi/以太网下传输文件，避免移动流量。"
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "仅 Wi-Fi 传文件",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (wifiOnlyTransfers) "移动网络下会拒绝传输" else "允许在任何网络下传输",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            )
+                        }
+                        Switch(checked = wifiOnlyTransfers, onCheckedChange = onWifiOnlyTransfers)
+                    }
+                }
+                if (version.isNotEmpty()) {
+                    Text(
+                        "moLink Android $version",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// A titled card, the same 12 dp / 1 dp line shape the home page uses.
+@Composable
+private fun SettingCard(
+    title: String,
+    description: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                description,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+            )
+            content()
+        }
+    }
+}
+
 /// The picture occupies the largest centred rectangle with the host's aspect
 /// ratio; the bars around it are letterboxing, not part of the remote screen.
-/// The same rectangle maps touches, so a tap lands where it looks.
-private fun pictureRect(viewW: Float, viewH: Float, imageW: Int, imageH: Int): RectF? {
-    if (imageW <= 0 || imageH <= 0 || viewW <= 0f || viewH <= 0f) return null
-    val scale = min(viewW / imageW, viewH / imageH)
-    val w = imageW * scale
-    val h = imageH * scale
-    val left = (viewW - w) / 2f
-    val top = (viewH - h) / 2f
-    return RectF(left, top, left + w, top + h)
+/// In 铺满 mode it covers the screen instead and the overflow is cropped. The
+/// same rectangle maps touches, so a tap lands where it looks either way.
+private fun pictureRect(
+    viewW: Float,
+    viewH: Float,
+    imageW: Int,
+    imageH: Int,
+    fill: Boolean = false,
+): RectF? {
+    val box = PictureGeometry.rect(viewW, viewH, imageW, imageH, fill) ?: return null
+    return RectF(box.left, box.top, box.right, box.bottom)
 }
 
 /// The picture as the user currently sees it: the aspect-fit rectangle scaled
@@ -1103,6 +1355,7 @@ private fun SessionScreen(
     host: Host,
     connection: MolinkConnection,
     snapshot: SessionSnapshot,
+    displayMode: DisplayMode,
     onHide: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -1305,7 +1558,9 @@ private fun SessionScreen(
     // shrinks to the visible area and the aspect-fit rectangle recentres
     // there, instead of the keyboard covering the bottom of the remote screen.
     Box(modifier = Modifier.fillMaxSize().background(Color.Black).imePadding()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // 铺满 mode makes the picture bigger than the window; without this
+        // the cropped overflow would paint over the toolbar and the bars.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val density = LocalDensity.current
             // One transform for drawing and for hit-testing: the aspect-fit
             // rectangle in pixels, scaled about its centre and panned. Both
@@ -1316,6 +1571,7 @@ private fun SessionScreen(
                 constraints.maxHeight.toFloat(),
                 pictureWidth,
                 pictureHeight,
+                displayMode == DisplayMode.FILL,
             )
             val view = PictureView(base, zoom, pan)
             val viewNow by rememberUpdatedState(view)

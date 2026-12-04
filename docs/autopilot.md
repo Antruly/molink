@@ -164,7 +164,14 @@
 > 通知被系统抑制；首个会话触发的系统对话框点「Allow」后通知立刻补发，第二路加入时
 > 文案由「1 个会话」变「2 个会话」；划掉任务后两路仍在（宿主 `sessions=2`），
 > 重开首页两张卡片、无恢复提示。`logcat -b crash` 0 行。
-> 下一步：真机 arm64 走查（需实体手机）；桌面端拖动断线；多编码器真实双客户端联调。
+> 设置页（0.12.63 / 12063）：首页齿轮 → 设置，三项。「显示方式」适应屏幕/铺满屏幕共用
+> `render/PictureGeometry`（单测 4 例），铺满按比例裁剪且指针映射同源；「视频解码」关闭后
+> hello 不声明 h264/vp9/vp8（`hello stream=false`），只走静态画面；「仅 Wi-Fi 传文件」在
+> 文件入队前拒绝移动网络。实测（molink2）：铺满 `crop=1080:2340:0:0`、适应 1080×608 + 黑边
+> 866/866；解码开关写进下一份 hello（08:50:53 true / 08:54:42 false）；3G 下点下载提示
+> 「已开启「仅 Wi-Fi 传文件」…」且无任务行；`app_settings.xml` 重启保留。
+> 未验证：本机 core 始终走 tile（宿主 `stream=0`），关闭解码后宿主停发流需真实捕获宿主；真机未走查。
+> 下一步：设置页（解码方式/显示比例/仅 Wi-Fi 传文件）与真机走查；多编码器真实双客户端联调仍受本机 portal 限制。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

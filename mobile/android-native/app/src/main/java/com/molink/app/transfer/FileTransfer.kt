@@ -99,6 +99,11 @@ class FileTransfer(
     private val _notice = MutableStateFlow("")
     val notice: StateFlow<String> = _notice.asStateFlow()
 
+    /// Set by the session: returns the reason the current link may not carry a
+    /// transfer (仅 Wi-Fi 传文件 on cellular), or null when it may. Checked
+    /// before a task is queued, so nothing is half-started and then dropped.
+    var transferGuard: (() -> String?)? = null
+
     private sealed class Work(val localId: Long) {
         class Download(
             localId: Long,
@@ -162,11 +167,19 @@ class FileTransfer(
 
     fun download(entry: RemoteEntry, folder: String) {
         if (entry.dir) return
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            return
+        }
         val path = entry.path.ifEmpty { joinPath(folder, entry.name) }
         enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
     }
 
     fun upload(uri: Uri) {
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            return
+        }
         scope.launch {
             val meta = readMeta(uri)
             if (meta == null) {

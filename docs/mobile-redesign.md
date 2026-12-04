@@ -264,6 +264,22 @@
   `android-0.12.62-keepalive-expanded.png`、`android-0.12.62-adopted-session.png`、
   `android-0.12.62-notification-permission.png`、`android-0.12.62-keepalive-two-sessions.png`、
   `android-0.12.62-adopted-two-sessions.png`。
+- 已完成（设置页，0.12.63 / 12063）：首页标题右侧齿轮进入设置页，三张卡片。「显示方式」
+  适应屏幕 / 铺满屏幕都保持宽高比，铺满模式按比例裁掉多余边缘；画面绘制、视频表面与指针
+  反算共用 `render/PictureGeometry.rect`（`PictureGeometryTest` 4 例：等比黑边对称、
+  竖屏铺满为 4160×2340 居中裁剪、横屏纵向裁剪、空尺寸返回 null）。「视频解码」关闭后
+  `hello` 不再声明 h264/vp9/vp8（`video_push` 保持 true，推送同时驱动 tile 帧），
+  只走静态画面。「仅 Wi-Fi 传文件」在 FileTransfer 入队前检查网络，移动网络直接拒绝。
+  实测（molink2）：640×360 竖屏铺满时 `ffmpeg cropdetect` 为 `crop=1080:2340:0:0`
+  （满屏），切回适应屏幕后内容带 1080×608、上下黑边 866/866；解码开关写进下一份 hello
+  （logcat `hello stream=true` 08:50:53 / `hello stream=false` 08:54:42）；模拟器默认网络
+  即 3G 移动网络，开启仅 Wi-Fi 后点文件面板里的 `.android/analytics.settings` 下载，
+  面板显示「已开启「仅 Wi-Fi 传文件」，当前是移动网络：连上 Wi-Fi 后再传。」且不产生任务行；
+  `shared_prefs/app_settings.xml` 三项重启保留。未验证：本机 core 用 x11-shm 采集时宿主
+  始终选 tile（日志 `stream=0`），「关闭解码后宿主不再编码视频流」需真实捕获宿主才看得出；
+  真机未走查。截图 `docs/screenshots/android-0.12.63-settings.png`、
+  `android-0.12.63-fill.png`、`android-0.12.63-fit.png`、`android-0.12.63-stream-off-tiles.png`、
+  `android-0.12.63-wifi-only-refuse.png`、`android-0.12.63-home.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，
