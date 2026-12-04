@@ -307,8 +307,10 @@ CONNECT_JS = """
   }
   const form = input.closest('form')
   const buttons = [...(form ? form.querySelectorAll('button') : [])]
-  const button = buttons.find((b) => (b.innerText || '').trim() === '连接')
-    || buttons.find((b) => (b.innerText || '').trim() === '发送连接请求')
+  // The primary (accent) button is the one that connects; matching a label
+  // breaks on a runner whose UI language is not Chinese.
+  const button = (form && form.querySelector('button.btn-primary'))
+    || buttons.find((b) => (b.innerText || '').trim() === '连接')
     || buttons.find((b) => b.type === 'submit')
   if (!button) return 'no-connect-button'
   const label = (button.innerText || '').trim() || button.type
@@ -386,18 +388,21 @@ async def run(args: argparse.Namespace) -> int:
         print(f"core ready  port={core.port}  input={core.ready.get('input')}")
         env = dict(os.environ)
         env["DISPLAY"] = env.get("DISPLAY", ":99")
+        chrome_args = [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            f"--window-size={args.width},{args.height}",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={profile}",
+        ]
+        if args.lang:
+            chrome_args.append(f"--lang={args.lang}")
+        chrome_args.append(core.ui_url)
         chrome_proc = subprocess.Popen(
-            [
-                chrome,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                f"--window-size={args.width},{args.height}",
-                "--remote-debugging-port=0",
-                f"--user-data-dir={profile}",
-                core.ui_url,
-            ],
+            chrome_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=env,
@@ -469,8 +474,10 @@ async def run(args: argparse.Namespace) -> int:
             if await cdp.eval("document.querySelector('canvas') !== null"):
                 break
             allow = await cdp.eval(
-                "(() => { const b = [...document.querySelectorAll('button')]"
-                ".find((x) => (x.innerText || '').trim() === '允许');"
+                "(() => { const icon = document.querySelector("
+                "'svg.lucide-shield-check');"
+                "const dialog = icon && icon.closest('[data-local-input=\"true\"]');"
+                "const b = dialog && dialog.querySelector('button.btn-primary');"
                 "if (b) { b.click(); return true; } return false; })()"
             )
             if allow and not approved:
@@ -626,6 +633,8 @@ def main() -> None:
     parser.add_argument("--chrome", default=None)
     parser.add_argument("--code", default=DEFAULT_CODE,
                         help="long-term code the probe host accepts")
+    parser.add_argument("--lang", default=None,
+                        help="force the Chrome UI language (e.g. en-US)")
     parser.add_argument("--seconds", type=float, default=30.0)
     parser.add_argument("--interval-ms", type=float, default=16.0)
     parser.add_argument("--max-gap-ms", type=float, default=500.0)
