@@ -1,0 +1,33 @@
+name: release-tag-guard
+
+# The policy allows one tag shape and only when it names the version in the
+# tree: v<major>.<minor>.<patch>. Anything else (android-1.2.3, v1.2, ...) is
+# rejected before a release job can pick it up.
+
+on:
+  push:
+    tags:
+      - '**'
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag names the version in the tree
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=tag-shape::只允许 v<主>.<次>.<修> 形式的 tag，收到 $tag"
+            exit 1
+          fi
+          version=$(sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' backend/src/version.h)
+          if [ "v$version" != "$tag" ]; then
+            echo "::error title=tag-version::tag $tag 与 version.h 的 $version 不一致"
+            exit 1
+          fi
+          echo "tag $tag matches version $version"

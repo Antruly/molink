@@ -46,6 +46,101 @@ jobs:
           [ "$got" = "$core" ] || fail "release-desktop PKG_VERSION fallback=$got, version.h=$core"
           echo "version sources agree: $core"
 
+  policy:
+    # docs/release-policy.md is the rule; this job is the gate. A pull request
+    # may only move the version the way the policy allows, and a tag may only
+    # be v<major>.<minor>.<patch> matching that version.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version increments the way the policy says
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE"
+          read_version() { sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' "$1"; }
+          base=$(git show "origin/$BASE:backend/src/version.h" | sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p')
+          head=$(read_version backend/src/version.h)
+          echo "base=$base head=$head"
+          python3 - "$base" "$head" <<'PY'
+          import sys
+          def parts(v):
+              a, b, c = v.split(".")
+              return int(a), int(b), int(c)
+          base = parts(sys.argv[1])
+          head = parts(sys.argv[2])
+          if head == base:
+              print("::error title=version-unchanged::版本号没动：改了代码就要把第三位加一")
+              raise SystemExit(1)
+          if head < base:
+              print("::error title=version-decreased::版本号不能回退")
+              raise SystemExit(1)
+          major_ok = head[0] == base[0] or head[0] == base[0] + 1
+          if not major_ok:
+              print("::error title=major-jump::主版本只能加一，且需项目管理批准")
+              raise SystemExit(1)
+          if head[0] != base[0]:
+              raise SystemExit(0)  # checked by the label step below
+          patch_ok = head[1] == base[1] and head[2] == base[2] + 1
+          minor_ok = head[1] == base[1] + 1 and head[2] == 0
+          if not (patch_ok or minor_ok):
+              print(f"::error title=version-increment::只允许第三位 +1（开发/补丁）或第二位 +1 且第三位归零（正式发布），收到 {'.'.join(map(str, base))} -> {'.'.join(map(str, head))}")
+              raise SystemExit(1)
+          PY
+
+      - name: Major bumps need the project-management label
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          base=$(git show "origin/${{ github.base_ref }}:backend/src/version.h" | sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p')
+          head=$(sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' backend/src/version.h)
+          base_major=${base%%.*}
+          head_major=${head%%.*}
+          if [ "$base_major" != "$head_major" ]; then
+            labels=$(gh pr view "$PR" --json labels -q '[.labels[].name]|join(",")')
+            case ",$labels," in
+              *,major-release,*) echo "major bump approved by label" ;;
+              *) echo "::error title=major-bump::主版本变更需要 major-release 标签（仅项目管理添加）"; exit 1 ;;
+            esac
+          fi
+
+      - name: A platform may not have its own release tag
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+          bad = []
+          for path in glob.glob('.github/workflows/*.yml'):
+              text = open(path, encoding='utf-8').read()
+              inside = False
+              for line in text.splitlines():
+                  if re.match(r'^\s*tags:\s*$', line):
+                      inside = True
+                      continue
+                  if inside:
+                      m = re.match(r'^\s+-\s+['"]?([^'"\s#]+)', line)
+                      if m:
+                          value = m.group(1)
+                          if not (value.startswith('v') or value == '**'):
+                              bad.append(f'{path}: {value}')
+                          continue
+                      if not line.strip():
+                          continue
+                      inside = False
+          if bad:
+              print('::error title=platform-tag::工作流里出现了非 v* 的 tag 规则：' + '; '.join(bad))
+              sys.exit(1)
+          PY
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
