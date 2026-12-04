@@ -117,6 +117,10 @@ data class FrameStats(
     /// live stream from one the previous preset left behind: the cumulative
     /// counter never goes back to zero when the path switches to tiles.
     val streamFps: Int = 0,
+    /// Smoothed round-trip time from the session's ping/pong. Null until the
+    /// first pong (or after a reconnect), so the toolbar shows nothing rather
+    /// than a zero it did not measure.
+    val latencyMs: Int? = null,
 ) {
     val hasPicture: Boolean get() = painted > 0
 }
@@ -174,6 +178,13 @@ class MolinkConnection(
 
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
+
+    /// Round-trip time in milliseconds, smoothed over the last few `ping`s. The
+    /// host echoes the ping's own timestamp, so this is the real link latency
+    /// and not a guess; the toolbar shows it and the host's bitrate policy
+    /// receives it in the viewer stats.
+    private val _latency = MutableStateFlow<Int?>(null)
+    val latency: StateFlow<Int?> = _latency.asStateFlow()
 
     /// The host's text clipboard and the last clipboard notice. The remote
     /// text is what the screen mirrors into the phone clipboard; `revision`
@@ -509,6 +520,9 @@ class MolinkConnection(
         socket = null
         ws?.cancel()
         pushMode = false
+        // The next socket has its own path: a number measured on the old one
+        // (another network, another host) must not sit in the toolbar.
+        _latency.value = null
     }
 
     /// Pointer motion in picture coordinates, already normalized to [0, 1].
@@ -809,7 +823,7 @@ class MolinkConnection(
                         webSocket.send("""{"type":"request-keyframe"}""")
                         startStats()
                     }
-                    "pong" -> Unit
+                    "pong" -> notePong(message)
                     "file" -> files.onJson(message)
                     // The host announces its clipboard on connect and after
                     // every change; `clipboard` is the answer to our `get`.
@@ -1014,15 +1028,27 @@ class MolinkConnection(
                     decodeError = video.lastError,
                     streamPainted = streamPainted,
                     streamFps = streamFps,
+                    latencyMs = _latency.value,
                 )
                 // The host's bitrate/QoS uses this to tell "the client is the
                 // limit" from "the link is". A viewer that never reports looks
-                // stuck at 0 fps and gets squeezed for no reason.
+                // stuck at 0 fps and gets squeezed for no reason. The round
+                // trip is its own measurement, not a constant: a phone on a
+                // cellular link must not look like a loopback viewer.
                 socket?.send(
-                    """{"type":"viewer","fps":$frames,"dropped":0,"rx":$bytes,"rtt":0}""",
+                    """{"type":"viewer","fps":$frames,"dropped":0,"rx":$bytes,"rtt":${_latency.value ?: 0}}""",
                 )
             }
         }
+    }
+
+    /// A `pong` carries back the `t` we stamped on the `ping`; the difference is
+    /// the round trip. The host answers from the same socket, so this includes
+    /// its processing but nothing else, which is what a user feels.
+    private fun notePong(message: JSONObject) {
+        val sample = rttFromEcho(message.optLong("t", 0L), System.currentTimeMillis()) ?: return
+        _latency.value = smoothRtt(_latency.value, sample)
+        Log.d(TAG, "rtt ${sample}ms (smoothed ${_latency.value}ms)")
     }
 
     /// Periodic `ping` keeps NAT mappings alive and notices a dead host; the

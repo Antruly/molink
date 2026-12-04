@@ -232,6 +232,22 @@
 > `android-0.12.66-release-session.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「会话列表显示
 > 全部/仅活动」「常驻通知渠道」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
+> 网络延迟显示（0.12.67 / 12067）：会话的 `ping` 一直带着自己的时间戳，主机的 `pong`
+> 会原样回传，但客户端把 `pong` 丢掉了、`viewer` 统计里的 `rtt` 还是写死的 0。现在用回传
+> 时间戳算真实往返（`net/Latency.kt`，纯函数可单测：异常/过期样本丢弃、四次平滑），工具条
+> 显示「延迟Nms」并按 80/250 ms 分绿/琥珀/红三档，`viewer` 统计上报实测 rtt（主机据此做
+> 码率降档）。工具条原本一行塞不下（分辨率·解码名·fps·速率），改为两行短格式：第一行
+> 分辨率·fps，第二行 速率·延迟；解码名移到画质面板的「当前解码」（0.12.66 前只在流模式
+> 才显示，现在静态 tile 也显示）。实测（molink2 + 本机合成宿主 0.12.56 经 `40782` 转发到
+> `40781`，`--no-capture` 彩条）：直连 `rtt 1ms`、工具条 `640×360 · 25fps / 4.0MB/s ·
+> 延迟2ms` 青色无截断；转发加 60 ms/向 → `rtt 194/103ms`、平滑 131 → 琥珀「延迟131ms」；
+> 加 300 ms/向 → `rtt 500/647ms`、红「延迟275ms」；主机诊断日志出现
+> `transport.rtt peer=127.0.0.1 rtt_ms=543/600/563` 与 `quality.qos action=down
+> reason=rtt`（此前 rtt 恒为 0，主机看不到链路时延）。`testDebugUnitTest` 9 套件 45 例 0 失败
+> （新增 LatencyTest 7、StatsFormatTest 2），`logcat -b crash` 0 行。未验证：真机上
+> 无 Wi-Fi 的蜂窝链路实测（模拟器 3G 只到本机）。截图
+> `docs/screenshots/android-0.12.67-latency-local.png`、`-latency-amber.png`、
+> `-latency-red.png`、`-quality-panel.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

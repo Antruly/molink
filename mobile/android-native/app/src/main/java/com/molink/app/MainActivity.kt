@@ -120,6 +120,8 @@ import com.molink.app.net.NetworkKind
 import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
+import com.molink.app.net.latencyTier
+import com.molink.app.net.formatThroughput
 import com.molink.app.net.planFor
 import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
@@ -160,8 +162,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -1611,10 +1616,39 @@ private fun SessionScreen(
         connectionState is ConnectionState.Reconnecting -> status
         connectionState is ConnectionState.Failed -> status
         stats.hasPicture -> {
-            val codec = if (stats.codec.isNotEmpty()) " · ${stats.codec}" else ""
-            "${stats.width}×${stats.height}$codec · ${stats.fps} fps · ${stats.kbps} KB/s"
+            // Two short lines fit the narrow column beside the seven buttons.
+            // The codec name is the longest field and the one that changes
+            // least; the quality panel already shows the live decoder, so the
+            // toolbar keeps the numbers a user acts on.
+            "${stats.width}×${stats.height} · ${stats.fps}fps\n" +
+                formatThroughput(stats.kbps)
         }
         else -> status
+    }
+    // The round trip is only shown while the socket is live: a failure message
+    // must not be decorated with a number measured on the socket that just
+    // died. Three colours say more than the figure: green is a local/fast
+    // link, amber is a distant one, red is a link a tap can feel.
+    val latencyMs = if (connectionState is ConnectionState.Connected) stats.latencyMs else null
+    val statusColor = if (connectionState is ConnectionState.Failed) {
+        Color(0xFFFF8F87)
+    } else {
+        Color(0xFFA8B5C7)
+    }
+    val statusText = buildAnnotatedString {
+        append(liveStatus)
+        if (latencyMs != null) {
+            append(" · ")
+            withStyle(
+                SpanStyle(
+                    color = when (latencyTier(latencyMs)) {
+                        0 -> Color(0xFF5EEAD4)
+                        1 -> Color(0xFFFFC66D)
+                        else -> Color(0xFFFF8F87)
+                    },
+                ),
+            ) { append("延迟${latencyMs}ms") }
+        }
     }
     // The IME is opened only by the toolbar button or the keyboard handle; a
     // tap on the picture is a mouse event and never raises it. The host has no
@@ -2326,12 +2360,8 @@ private fun SessionScreen(
                 Column(Modifier.weight(1f)) {
                     Text(host.label, color = Color.White, fontSize = 14.sp)
                     Text(
-                        liveStatus,
-                        color = if (connectionState is ConnectionState.Failed) {
-                            Color(0xFFFF8F87)
-                        } else {
-                            Color(0xFFA8B5C7)
-                        },
+                        statusText,
+                        color = statusColor,
                         fontSize = 11.sp,
                         // Five toolbar buttons leave the label a narrow
                         // column; a third line would grow the toolbar and
@@ -2726,14 +2756,14 @@ private fun QualityPanel(
             }
             val applied = quality.applied
             // The acknowledgement is taken before the host's encoder switch
-            // finishes, so it still names the tile format. Once the decoder
-            // is producing frames, the live codec is the honest line; before
-            // that (truecolor, or the first second) the ack values are shown.
-            val liveStream = stats.streamFps > 0 && stats.codec.isNotEmpty()
+            // finishes, so it still names the tile path while a stream already
+            // flows. Whenever the client can name what it is decoding -- tile
+            // or stream -- that is the honest line; only before the first
+            // frame do the ack values stand in.
             Text(
                 when {
                     applied == null -> "正在等待主机确认画质…"
-                    liveStream ->
+                    stats.codec.isNotEmpty() ->
                         "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
                             "当前解码 ${stats.codec}"
                     else ->
