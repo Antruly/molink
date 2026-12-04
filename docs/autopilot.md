@@ -491,6 +491,15 @@
 > VectorDrawable 时系统取不到图标（`SplashScreenView: Icon: view: null drawable: null`），
 > 只有指 `@mipmap/ic_launcher` 才显示。截图
 > `docs/screenshots/android-0.12.78-icon-drawer.png`、`…-icon-zoom.png`、`…-splash.png`、`…-home.png`。
+> 发布 0.12.78（`android-0.12.78` 指向 bd2f8cf）：`android-native` 工作流 2m37s 成功
+> （run 47407869255，19:23:51Z→19:26:28Z），两个资产各 10 707 596 字节
+> （sha256 `fbd6814e…5a261b`，两资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 digest
+> 一致、sha256 相同，`unzip -tq` 无错，versionCode 12078 / versionName 0.12.78，证书
+> SHA-256 `c73b2252…`（同一把钥）。模拟器覆盖安装 Success，`firstInstallTime` 保留
+> （2026-12-03 17:13:57）、`lastUpdateTime` 03:26:57；发布包冷启动连拍第 2–3 帧为启动画面
+> （画布色 + 居中显示器图标）、第 4 帧进首页，应用抽屉图标与 debug 包逐像素一致
+> （md5 `dae4151c…`），`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.78-release-splash.png`、`…-release-home.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「首页空状态引导」「组合键条补充常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
