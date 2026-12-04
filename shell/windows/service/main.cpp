@@ -27,6 +27,7 @@
 #include <iterator>
 #include <mutex>
 #include <sstream>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -777,6 +778,18 @@ void stop_service_handle(SC_HANDLE service) {
 void install_error(const wchar_t* stage, DWORD code) {
   std::fwprintf(stderr, L"molink-service: %ls failed (error %lu)\n", stage,
                 code);
+  // The installer and the app start this helper hidden, so stderr is lost.
+  // Keep the failure next to the service files; the settings page and the
+  // activity log can then name the stage instead of guessing about rights.
+  const std::wstring dir = program_data_service_dir();
+  if (dir.empty()) return;
+  std::ofstream log((dir + L"\\install.log").c_str(), std::ios::app);
+  if (!log) return;
+  const std::time_t now = std::time(nullptr);
+  char stamp[32] = {};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S",
+                std::localtime(&now));
+  log << stamp << " " << stage << " failed (error " << code << ")\n";
 }
 
 bool install_service() {
