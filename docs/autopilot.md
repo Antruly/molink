@@ -192,8 +192,17 @@
 > 5 s、stay_on=0）：首页 12 s `mWakefulness=Asleep`；会话页 12 s 仍 `Awake`；关闭后会话页
 > 12 s 熄屏，`app_settings.xml` 中 `keep_awake_in_session` false/true 写入正确；`logcat -b
 > crash` 0 行。截图 `docs/screenshots/android-0.12.65-*.png`。
-> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可先做「会话列表
-> 按需隐藏/常驻通知渠道」或桌面端遗留（拖动断线、多编码器双客户端实测）。
+> 发布 0.12.65（`android-0.12.65` 指向 621120e）：`android-native` 工作流 2m54s 成功，两个资产
+> 各 10 661 372 字节（sha256 `d71431b8…ed307`）；经 ghfast 镜像取 arm64 资产逐字节一致，
+> `unzip -t` 无错，versionCode 12065 / versionName 0.12.65，证书 SHA-256 `c73b2252…`（同一把钥）。
+> 模拟器 molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、
+> `lastUpdateTime` 2026-12-04 11:35:15；冷启动恢复会话「已连接 · 640×360」，进会话彩条画面正常。
+> 发布包上复测屏幕常亮（屏超时 5 s、stay_on=0）：会话页 12 s `mWakefulness=Awake`、
+> `mHoldScreenWindow` 为本应用窗口；系统返回回首页后 `mHoldScreenWindow=null`、10 s 后 `Asleep`；
+> `logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.65-release-home.png`、
+> `android-0.12.65-release-session.png`。
+> 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「会话列表显示
+> 全部/仅活动」「常驻通知渠道」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
