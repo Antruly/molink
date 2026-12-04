@@ -124,6 +124,7 @@ import com.molink.app.net.NetworkKind
 import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
+import com.molink.app.net.TotpCode
 import com.molink.app.net.latencyTier
 import com.molink.app.net.formatThroughput
 import com.molink.app.net.planFor
@@ -173,6 +174,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -570,6 +572,9 @@ private fun MoLinkApp() {
                     active.connection.submitCode(code)
                 }
             },
+            // The second factor never reaches the saved host list: it expires
+            // in 30 s and is not a credential a later launch could use.
+            onSubmitTotp = { value -> active.connection.submitTotp(value) },
             onDisconnect = {
                 sessionOpen = false
                 val left = sessionHosts.filterNot { it.address == active.host.address }
@@ -1641,6 +1646,8 @@ private fun SessionScreen(
     /// The user typed the code shown on the host's screen (idle lock, or a
     /// phone that could not read the host's local token).
     onSubmitCode: (String) -> Unit,
+    /// The user typed the six digits from the host owner's authenticator app.
+    onSubmitTotp: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var toolbarVisible by remember { mutableStateOf(true) }
@@ -1654,6 +1661,17 @@ private fun SessionScreen(
         if (value.isEmpty()) return
         onSubmitCode(value)
         codePrompt = false
+    }
+    // The second factor has its own box: it is six digits from the host
+    // owner's authenticator app, not the code printed on the host screen.
+    var totpPrompt by remember { mutableStateOf(false) }
+    var totpDraft by remember { mutableStateOf("") }
+    fun submitDraftTotp() {
+        val value = TotpCode.normalize(totpDraft)
+        if (!TotpCode.ready(value)) return
+        onSubmitTotp(value)
+        totpDraft = ""
+        totpPrompt = false
     }
     // The file and quality panels are modal over the picture; they are opened
     // from the toolbar and never from a tap on the remote screen.
@@ -2321,6 +2339,15 @@ private fun SessionScreen(
                             ) {
                                 Text("输入验证码", color = Color(0xFF5EEAD4))
                             }
+                        } else if (failed.needsTotp) {
+                            TextButton(
+                                onClick = {
+                                    totpDraft = ""
+                                    totpPrompt = true
+                                },
+                            ) {
+                                Text("输入动态码", color = Color(0xFF5EEAD4))
+                            }
                         }
                     }
                 } else if (connectionState is ConnectionState.Connected) {
@@ -2381,7 +2408,9 @@ private fun SessionScreen(
                     fontSize = 12.sp,
                 )
                 // A locked host will answer the same way however often the
-                // client retries; the code is what it is waiting for.
+                // client retries; the code is what it is waiting for. A host
+                // with two-factor wants the authenticator's six digits after
+                // it has accepted that code, so that prompt comes second.
                 if ((connectionState as? ConnectionState.Failed)?.needsCode == true) {
                     TextButton(
                         onClick = {
@@ -2390,6 +2419,15 @@ private fun SessionScreen(
                         },
                     ) {
                         Text("输入验证码", color = Color(0xFF5EEAD4))
+                    }
+                } else if ((connectionState as? ConnectionState.Failed)?.needsTotp == true) {
+                    TextButton(
+                        onClick = {
+                            totpDraft = ""
+                            totpPrompt = true
+                        },
+                    ) {
+                        Text("输入动态码", color = Color(0xFF5EEAD4))
                     }
                 } else {
                     TextButton(onClick = { connection.retryNow() }) { Text("立即重连") }
@@ -2427,6 +2465,45 @@ private fun SessionScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { codePrompt = false }) { Text("取消") }
+                },
+            )
+        }
+
+        if (totpPrompt) {
+            AlertDialog(
+                onDismissRequest = { totpPrompt = false },
+                title = { Text("输入动态码") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = totpDraft,
+                            // Only the six digits survive a paste: authenticator
+                            // apps show "123 456" and the host accepts nothing
+                            // else.
+                            onValueChange = { totpDraft = TotpCode.normalize(it) },
+                            singleLine = true,
+                            label = { Text("验证器上的 6 位数字") },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitDraftTotp() }),
+                        )
+                        Text(
+                            "打开主机那边绑定的验证器应用，输入当前显示的 6 位数字。数字每 30 秒更新一次，过期后重新输入。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { submitDraftTotp() },
+                        enabled = TotpCode.ready(totpDraft),
+                    ) { Text("连接") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { totpPrompt = false }) { Text("取消") }
                 },
             )
         }

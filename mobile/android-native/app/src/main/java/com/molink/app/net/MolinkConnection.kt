@@ -85,7 +85,16 @@ sealed interface ConnectionState {
     /// will not hand out a local token to this phone). The session page offers
     /// a verification-code box for exactly those cases; a host that is merely
     /// offline wants a retry, not a code.
-    data class Failed(val message: String, val needsCode: Boolean = false) : ConnectionState
+    ///
+    /// `needsTotp`: the code was accepted and the host then asked for its
+    /// second factor (`totp_required`), or the six digits were wrong/expired
+    /// (`invalid_totp`). Those digits come from the host user's authenticator
+    /// app, not from the host screen, so they get their own box.
+    data class Failed(
+        val message: String,
+        val needsCode: Boolean = false,
+        val needsTotp: Boolean = false,
+    ) : ConnectionState
 }
 
 /// What the host shows in its session list for a phone.
@@ -147,6 +156,11 @@ class MolinkConnection(
     /// without leaving the session -- see [submitCode].
     @Volatile
     private var code: String = code
+    /// The six-digit second factor, once the host asked for it. Kept in memory
+    /// only: a TOTP code is good for 30 s and belongs to one login, so saving
+    /// it would hand a later cold start a credential that already expired.
+    @Volatile
+    private var totp: String = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -478,6 +492,20 @@ class MolinkConnection(
         scope.launch { beginSession() }
     }
 
+    /// The six digits from the host user's authenticator app. The host answers
+    /// `totp_required` after accepting the code and keeps the socket open, but
+    /// every reconnect here starts a fresh hello anyway, so the same path that
+    /// carries a typed verification code carries this one too: the digits are
+    /// remembered for this runtime and the session is rebuilt from scratch.
+    fun submitTotp(value: String) {
+        totp = value.trim()
+        if (closed) return
+        // Length only: a one-time code must not land in logcat.
+        Log.i(TAG, "totp submitted (${totp.length} digits)")
+        reconnectJob?.cancel()
+        scope.launch { beginSession() }
+    }
+
     private suspend fun beginSession() {
         closed = false
         fatal = false
@@ -796,6 +824,11 @@ class MolinkConnection(
                         attempt = 0
                         probeAttempts = 0
                         _state.value = ConnectionState.Connected(session)
+                        // The second factor is single-use and expires in 30 s,
+                        // so it must not ride along on a later reconnect: the
+                        // host would reject a stale number and spend one of
+                        // its failed-attempt slots.
+                        totp = ""
                         // A fresh socket starts with a clean clipboard notice;
                         // the host re-announces its clipboard on connect.
                         _clipboard.value = _clipboard.value.copy(notice = "", noticeError = false)
@@ -857,12 +890,18 @@ class MolinkConnection(
                             // failed; another attempt would ask the same
                             // question, so show it and stop. A credential
                             // refusal still has a way forward: the code the
-                            // host shows on its own screen.
+                            // host shows on its own screen, or the six digits
+                            // from the authenticator app.
                             fatal = true
                             cleanupSocket()
+                            // A rejected one-time code is useless the next
+                            // time; drop it so a plain retry asks the host
+                            // again instead of replaying an expired number.
+                            if (code == "invalid_totp") totp = ""
                             _state.value = ConnectionState.Failed(
                                 reason,
                                 needsCode = isCredentialError(code),
+                                needsTotp = code == "totp_required" || code == "invalid_totp",
                             )
                         } else {
                             scheduleReconnect(reason)
@@ -1098,7 +1137,11 @@ class MolinkConnection(
             .put("client", "molink-android")
             .put("protocol", 1)
         if (sessionToken.isNotEmpty()) hello.put("session", sessionToken)
-        Log.i(TAG, "hello stream=$stream push=true")
+        // Only present after the host asked for it; the host spends the
+        // verification code only once both factors pass, so a stale set of six
+        // digits never burns the code budget.
+        if (totp.isNotEmpty()) hello.put("totp", totp)
+        Log.i(TAG, "hello stream=$stream push=true totp=${totp.isNotEmpty()}")
         return hello.toString()
     }
 
@@ -1157,6 +1200,7 @@ class MolinkConnection(
         "too_many_attempts",
         "ip_banned",
         "totp_required",
+        "invalid_totp",
         "access_denied",
         "host_only_mode",
     )
@@ -1179,7 +1223,8 @@ class MolinkConnection(
         "locked" -> "主机已锁定，输入主机屏幕上显示的验证码即可解锁。"
         "too_many_attempts" -> "尝试次数过多，请稍后再试。"
         "ip_banned" -> "本机地址已被主机暂时禁止连接。"
-        "totp_required" -> "主机开启了两步验证，当前版本暂不支持。"
+        "totp_required" -> "主机开启了两步验证，请输入验证器上的 6 位动态码。"
+        "invalid_totp" -> "动态码不正确或已过期，请输入验证器上当前的 6 位数字。"
         "access_denied" -> "主机用户拒绝了这次连接。"
         "host_only_mode" -> "对方只允许作为主机，不接受远程连接。"
         else -> if (detail.isNotBlank()) "连接失败：$detail" else "连接失败，请稍后重试。"
