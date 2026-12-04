@@ -328,7 +328,8 @@
 > 上述文案，`logcat` `device probe failed: IOException: unexpected end of stream`，无验证码框；
 > 填码 `123456` 再连 → `socket failed … http=null` 后 6 ms 出同一条文案（此前会一直「重连中」）；
 > 假宿主回 `403 {"code":"remote_access_disabled"}`（与核心 `api.cpp` 的 access 中间件同体）→
-> 「主机没有允许局域网访问…」；对照 `10.0.2.2:40793`（本机回环，允许）仍正常出画面。
+> 「主机没有允许局域网访问…」；对照 `10.0.2.2:40793`（本机回环，允许）仍正常出画面；
+> 停掉该核心后再连同一地址 → `ConnectException` → 「连接不上该主机…」（第三档）。
 > 真机未验证：核心版本不同（部分构建只断连不回首）时文案都落在“拒绝/不可达”两档，语义仍正确。
 > `testDebugUnitTest` 12 套件 59 例 0 失败（新增 HostRefusalTest 5），`logcat -b crash` 0 行。
 > 发布 0.12.71（`android-0.12.71` 指向 b1a39ee）：`android-native` 工作流 7m53s 成功
