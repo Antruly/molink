@@ -302,6 +302,18 @@
   熄屏；再打开写回 `true`。`logcat -b crash` 0 行。未验证：真机熄屏与锁屏策略。
   截图 `docs/screenshots/android-0.12.65-keep-awake-setting.png`、
   `android-0.12.65-session-awake.png`、`android-0.12.65-session-slept.png`。
+- 已完成（会话内输入验证码，0.12.66 / 12066）：验证码不再只能在首页填。会话失败态与底部横幅
+  都给出「输入验证码」，弹框输入后 `MolinkConnection.submitCode` 记住该码并从头重连（hello 的
+  `token`），成功后同一页出画面；六位临时码与字母数字长期码都走同一个输入框（普通键盘）。
+  码只保留在内存（`SessionRuntime.code`，随实例状态过旋转），带码的会话不写 `last_session`，
+  冷启动不会反复自动拨一个需要码的主机。失败判定同时细化：`/api/device` 返回 403/423、或宿主
+  直接关闭非本机 HTTP 请求（`unexpected end of stream`）都提示“输入验证码”，只有真正连不上才
+  说主机离线；新增 `device probe failed: <异常类型>: <消息>` 诊断行。实测（模拟器 molink2 +
+  本机合成宿主 0.12.56，`--no-capture`、`allow_remote_access=1`，地址 `192.168.2.112:40771`）：
+  无码连接停在“这台主机不接受本机自动获取连接凭据…”；输入长期码后 `code submitted (32 chars)`
+  → `surface 640x360 ready` → `deflate-bgra 640x360` 彩条画面，工具条 `640×360 · deflate-bgra ·
+  25 fps · 4125 KB/s`；`last_session.xml` 未记录该主机，`logcat -b crash` 0 行。未验证：
+  `host_locked` 分支需要会自锁的真实宿主。截图 `docs/screenshots/android-0.12.66-*.png`。
 - 已完成（地址校验）：`MolinkAddress.parse` 由连接层和首页共用。之前输入两段地址连在
   一起（如 `10.0.2.2:407010.0.2.2:40701`）会被当成主机名，拼出非法 URL，在连接协程里
   抛 `IllegalArgumentException` 直接崩掉进程；现在首页先拒绝并显示「地址格式不正确…」，

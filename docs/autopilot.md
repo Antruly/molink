@@ -201,6 +201,24 @@
 > `mHoldScreenWindow` 为本应用窗口；系统返回回首页后 `mHoldScreenWindow=null`、10 s 后 `Asleep`；
 > `logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.65-release-home.png`、
 > `android-0.12.65-release-session.png`。
+> 会话内输入验证码（0.12.66 / 12066）：主机空闲自锁、或手机拿不到宿主的本机会话凭据时，
+> 连接以 `host_locked` / “不接受本机自动获取连接凭据”停在失败态；此前只能回首页重填地址和
+> 验证码，失败卡片上的「重试」还会用同一个空码再失败一次。现在会话页失败态与底部横幅都给
+> 「输入验证码」，弹输入框（普通键盘：长期码是字母数字），提交后 `MolinkConnection.submitCode`
+> 记住该码、从头发起一次连接（hello 带 `token`），成功后同一页面直接出画面。码只存在内存
+> （`SessionRuntime.code`），带码的会话不再写进 `last_session`，冷启动不会被反复自动拨号。
+> 判定同时收紧：`/api/device` 的 403/423、以及宿主直接关闭非本机 HTTP 请求
+> （`unexpected end of stream`）都算“需要验证码”，只有真正连不上才提示主机离线；新增诊断行
+> `device probe failed: <异常类型>: <消息>`。实测（molink2 + 本机合成宿主 0.12.56，
+> `--no-capture`、`allow_remote_access=1`，从 `192.168.2.112:40771` 连）：无码连接 → 失败页
+> “这台主机不接受本机自动获取连接凭据，请输入主机屏幕上显示的验证码。”+「重新连接」「输入验证码」；
+> 点后者弹框输入长期码后 `code submitted (32 chars)` → `hello` → `surface 640x360 ready` →
+> 帧 `deflate-bgra 640x360`，工具条 `192.168.2.112:40771` / `640×360 · deflate-bgra · 25 fps ·
+> 4125 KB/s`，彩条画面正常；`last_session.xml` 仍是 `10.0.2.2:40701`，`logcat -b crash` 0 行，
+> `testDebugUnitTest` 通过。未验证：`host_locked`（宿主空闲锁）一档只有文案映射，未在会自锁的
+> 真实宿主上复现。截图 `docs/screenshots/android-0.12.66-needs-code.png`、
+> `android-0.12.66-code-dialog.png`、`android-0.12.66-code-connected.png`、
+> `android-0.12.66-code-toolbar.png`。
 > 下一步：真机走查（触控板手感、中文输入法、arm64 安装）仍缺实体手机；可从「会话列表显示
 > 全部/仅活动」「常驻通知渠道」里挑一项，或桌面端遗留（拖动断线、多编码器双客户端实测）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

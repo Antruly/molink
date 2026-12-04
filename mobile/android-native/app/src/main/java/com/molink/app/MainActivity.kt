@@ -268,6 +268,13 @@ internal class SessionRuntime(context: Context, val host: Host) {
     /// in the recent-host list) rather than in the saved `host` entry, and it
     /// changes without touching the socket.
     var label by mutableStateOf(host.label)
+
+    /// The verification code this session last presented. A host that locked
+    /// itself (idle lock) or one this phone cannot read a token from needs the
+    /// code typed in mid-session; keeping it here means the launch record
+    /// treats the host as code-protected instead of dialling it blind on the
+    /// next cold start.
+    var code by mutableStateOf(host.code)
 }
 
 /// Every live session, keyed by host address. The home page renders `sessions`
@@ -366,7 +373,7 @@ private fun MoLinkApp() {
     // that was dialled in a previous activity instance (or before the task was
     // swiped away) is adopted here instead of being reconnected or dropped.
     val registry = remember { app.registry }
-    val liveHosts = registry.sessions.map { it.host.copy(label = it.label) }
+    val liveHosts = registry.sessions.map { it.host.copy(label = it.label, code = it.code) }
 
     var autoRestore by rememberSaveable {
         mutableStateOf(lastStore.autoRestoreEnabled())
@@ -464,7 +471,7 @@ private fun MoLinkApp() {
         sessions.forEach { runtime ->
             launch {
                 runtime.connection.state.collect { state ->
-                    if (state is ConnectionState.Connected && runtime.host.code.isBlank()) {
+                    if (state is ConnectionState.Connected && runtime.code.isBlank()) {
                         lastStore.save(runtime.host.address, runtime.label)
                         refreshRecents(store.remember(runtime.host.address, runtime.label))
                     }
@@ -513,6 +520,20 @@ private fun MoLinkApp() {
             pointerMode = PointerMode.fromWire(pointerModeWire),
             keepAwake = keepAwake,
             onHide = { sessionOpen = false },
+            // A code typed on the session page is the session's credential from
+            // now on: the saved host list carries it (so a rotation or a task
+            // restore keeps the same connection) and the launch record stops
+            // treating this host as one it can dial without a code.
+            onSubmitCode = { value ->
+                val code = value.trim()
+                if (code.isNotEmpty()) {
+                    active.code = code
+                    sessionHosts = sessionHosts.map {
+                        if (it.address == active.host.address) it.copy(code = code) else it
+                    }
+                    active.connection.submitCode(code)
+                }
+            },
             onDisconnect = {
                 sessionOpen = false
                 val left = sessionHosts.filterNot { it.address == active.host.address }
@@ -1450,9 +1471,23 @@ private fun SessionScreen(
     pointerMode: PointerMode,
     keepAwake: Boolean,
     onHide: () -> Unit,
+    /// The user typed the code shown on the host's screen (idle lock, or a
+    /// phone that could not read the host's local token).
+    onSubmitCode: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var toolbarVisible by remember { mutableStateOf(true) }
+    // Credential failures get a code box instead of a dead end: the host's own
+    // screen is the only place the code lives, and sending the user back to
+    // the home page to retype the address loses the session's place.
+    var codePrompt by remember { mutableStateOf(false) }
+    var codeDraft by remember { mutableStateOf("") }
+    fun submitDraftCode() {
+        val value = codeDraft.trim()
+        if (value.isEmpty()) return
+        onSubmitCode(value)
+        codePrompt = false
+    }
     // The file and quality panels are modal over the picture; they are opened
     // from the toolbar and never from a tap on the remote screen.
     var filesOpen by remember { mutableStateOf(false) }
@@ -2075,7 +2110,23 @@ private fun SessionScreen(
                     textAlign = TextAlign.Center,
                 )
                 if (connectionState is ConnectionState.Failed) {
-                    TextButton(onClick = { connection.connect() }) { Text("重新连接") }
+                    val failed = connectionState as ConnectionState.Failed
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { connection.connect() }) { Text("重新连接") }
+                        if (failed.needsCode) {
+                            TextButton(
+                                onClick = {
+                                    codeDraft = ""
+                                    codePrompt = true
+                                },
+                            ) {
+                                Text("输入验证码", color = Color(0xFF5EEAD4))
+                            }
+                        }
+                    }
                 } else if (connectionState is ConnectionState.Connected) {
                     Text(
                         when {
@@ -2133,8 +2184,55 @@ private fun SessionScreen(
                     color = Color(0xFFEEF3FA),
                     fontSize = 12.sp,
                 )
-                TextButton(onClick = { connection.retryNow() }) { Text("立即重连") }
+                // A locked host will answer the same way however often the
+                // client retries; the code is what it is waiting for.
+                if ((connectionState as? ConnectionState.Failed)?.needsCode == true) {
+                    TextButton(
+                        onClick = {
+                            codeDraft = ""
+                            codePrompt = true
+                        },
+                    ) {
+                        Text("输入验证码", color = Color(0xFF5EEAD4))
+                    }
+                } else {
+                    TextButton(onClick = { connection.retryNow() }) { Text("立即重连") }
+                }
             }
+        }
+
+        if (codePrompt) {
+            AlertDialog(
+                onDismissRequest = { codePrompt = false },
+                title = { Text("输入验证码") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = codeDraft,
+                            onValueChange = { codeDraft = it.trim() },
+                            singleLine = true,
+                            label = { Text("主机上显示的验证码") },
+                            // A six-digit code is the common case, but a
+                            // long-term code is alphanumeric, so the field
+                            // keeps the normal keyboard instead of a number
+                            // pad that would hide the letters.
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitDraftCode() }),
+                        )
+                        Text(
+                            "主机空闲一段时间后会自行锁定，验证码显示在主机屏幕上。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { submitDraftCode() }) { Text("连接") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { codePrompt = false }) { Text("取消") }
+                },
+            )
         }
 
         // Hidden field that owns the IME. Committed characters go to the host

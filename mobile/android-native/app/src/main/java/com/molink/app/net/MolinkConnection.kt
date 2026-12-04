@@ -80,7 +80,12 @@ sealed interface ConnectionState {
     /// last picture stays on screen meanwhile, so a short drop is a banner
     /// rather than a black session.
     data class Reconnecting(val attempt: Int, val reason: String) : ConnectionState
-    data class Failed(val message: String) : ConnectionState
+
+    /// `needsCode`: the host refused the credentials (locked, stale code, or it
+    /// will not hand out a local token to this phone). The session page offers
+    /// a verification-code box for exactly those cases; a host that is merely
+    /// offline wants a retry, not a code.
+    data class Failed(val message: String, val needsCode: Boolean = false) : ConnectionState
 }
 
 /// What the host shows in its session list for a phone.
@@ -128,9 +133,16 @@ data class FrameStats(
 class MolinkConnection(
     context: Context,
     private val address: String,
-    private val code: String = "",
+    code: String = "",
     private val clientName: String = defaultClientName(),
 ) {
+    /// The verification code this session presents. It is not fixed at
+    /// construction: a host that locks itself after an idle period (or a phone
+    /// that could not read the host's local token) answers `host_locked`, and
+    /// the session page lets the user type the code shown on the host screen
+    /// without leaving the session -- see [submitCode].
+    @Volatile
+    private var code: String = code
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -441,6 +453,20 @@ class MolinkConnection(
         scope.launch { beginSession() }
     }
 
+    /// A verification code typed on the session page. The host locks itself
+    /// after an idle period, and a phone that cannot read the host's local
+    /// token never had one; both end in `host_locked` / "no credentials", and
+    /// the only way on is the code the host shows on its own screen. The code
+    /// is kept for the rest of this runtime, so later reconnects and drops use
+    /// it too, and the connection is re-established from scratch.
+    fun submitCode(value: String) {
+        code = value.trim()
+        if (closed) return
+        Log.i(TAG, "code submitted (${code.length} chars)")
+        reconnectJob?.cancel()
+        scope.launch { beginSession() }
+    }
+
     private suspend fun beginSession() {
         closed = false
         fatal = false
@@ -615,39 +641,59 @@ class MolinkConnection(
             return
         }
         val (host, port) = endpoint
-        val probe = runCatching { fetchDevice(host, port) }
-        val device = probe.getOrNull()
-        val sessionToken = device?.token.orEmpty()
-        if (sessionToken.isEmpty() && code.isBlank()) {
-            // A refused HTTP answer (403/423) means the host is up but will not
-            // hand out a token to this client; asking again cannot help. A
-            // transport failure means it did not answer at all, which is worth
-            // two quick retries on a first connect (a host that is still
-            // booting, a Wi-Fi link that just came up) before saying so.
-            val refused = probe.exceptionOrNull()?.message?.startsWith("device http") == true
-            if (!refused && attempt == 0 && probeAttempts < MAX_PROBE_ATTEMPTS) {
-                probeAttempts += 1
-                val waitMs = 500L * probeAttempts
-                _state.value = ConnectionState.Connecting("正在连接 $host:$port…")
-                reconnectJob?.cancel()
-                reconnectJob = scope.launch {
-                    delay(waitMs)
-                    if (!closed) attemptConnect()
+        // A typed verification code is a complete credential, so it is the only
+        // thing sent when the user provided one. Without it the client asks the
+        // host for its loopback session token -- which a phone off the host's
+        // own machine cannot get, and which the host may refuse outright.
+        var device: DeviceInfo? = null
+        if (code.isBlank()) {
+            val probe = runCatching { fetchDevice(host, port) }
+            val failure = probe.exceptionOrNull()
+            // Say *why* the probe failed instead of only "unreachable": the
+            // core closes a plain HTTP request from a non-local client without
+            // answering at all ("unexpected end of stream"), which is a
+            // credential question, not an offline host.
+            failure?.let {
+                Log.w(TAG, "device probe failed: ${it.javaClass.simpleName}: ${it.message}")
+            }
+            device = probe.getOrNull()
+            if (device?.token.isNullOrEmpty()) {
+                // A refused HTTP answer (403/423) or a closed socket means the
+                // host is up but will not hand out a token to this client;
+                // asking again cannot help. Any other transport failure means
+                // it did not answer at all, which is worth two quick retries
+                // on a first connect (a host still booting, a link that just
+                // came up) before saying so.
+                val reason = failure?.message.orEmpty()
+                val refused = reason.startsWith("device http") ||
+                    reason.contains("unexpected end of stream")
+                if (!refused && attempt == 0 && probeAttempts < MAX_PROBE_ATTEMPTS) {
+                    probeAttempts += 1
+                    val waitMs = 500L * probeAttempts
+                    _state.value = ConnectionState.Connecting("正在连接 $host:$port…")
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        delay(waitMs)
+                        if (!closed) attemptConnect()
+                    }
+                    return
+                }
+                if (attempt > 0) {
+                    scheduleReconnect(if (refused) "仍无法获取连接凭据" else "仍连不上主机")
+                } else {
+                    _state.value = ConnectionState.Failed(
+                        if (refused) {
+                            "这台主机不接受本机自动获取连接凭据，请输入主机屏幕上显示的验证码。"
+                        } else {
+                            "连接不上该主机，请确认主机在线、地址填写正确后重试。"
+                        },
+                        // A credential refusal has a way on: the code box on
+                        // this page, not another blind retry.
+                        needsCode = refused,
+                    )
                 }
                 return
             }
-            if (attempt > 0) {
-                scheduleReconnect(if (refused) "仍无法获取连接凭据" else "仍连不上主机")
-            } else {
-                _state.value = ConnectionState.Failed(
-                    if (refused) {
-                        "无法从该主机自动获取连接凭据。请在首页填写主机的验证码后再连接。"
-                    } else {
-                        "连接不上该主机，请确认主机在线、地址填写正确后重试。"
-                    },
-                )
-            }
-            return
         }
         probeAttempts = 0
         if (attempt > 0) {
@@ -655,7 +701,7 @@ class MolinkConnection(
         } else {
             _state.value = ConnectionState.Connecting("正在连接 ${host}:${port}…")
         }
-        openSocket(host, port, sessionToken, device?.deviceName.orEmpty())
+        openSocket(host, port, device?.token.orEmpty(), device?.deviceName.orEmpty())
     }
 
     /// A drop is not an error screen: wait a little (longer each time the host
@@ -795,10 +841,15 @@ class MolinkConnection(
                         if (isFatalError(code)) {
                             // The credentials or the host's policy are what
                             // failed; another attempt would ask the same
-                            // question, so show it and stop.
+                            // question, so show it and stop. A credential
+                            // refusal still has a way forward: the code the
+                            // host shows on its own screen.
                             fatal = true
                             cleanupSocket()
-                            _state.value = ConnectionState.Failed(reason)
+                            _state.value = ConnectionState.Failed(
+                                reason,
+                                needsCode = isCredentialError(code),
+                            )
                         } else {
                             scheduleReconnect(reason)
                         }
@@ -833,7 +884,8 @@ class MolinkConnection(
                     fatal = true
                     cleanupSocket()
                     _state.value = ConnectionState.Failed(
-                        "主机拒绝了连接（HTTP ${response.code}），请确认地址和验证码。",
+                        "主机拒绝了连接（HTTP ${response.code}），请确认地址，并输入主机上显示的验证码。",
+                        needsCode = true,
                     )
                 } else {
                     scheduleReconnect(
@@ -1083,11 +1135,22 @@ class MolinkConnection(
         "host_only_mode",
     )
 
+    /// Errors a verification code can clear. The host locks itself after an
+    /// idle period and answers `host_locked`; a stale or missing code answers
+    /// `invalid_token`. A policy refusal (access_denied, host_only_mode) is
+    /// not one of these -- no code would help.
+    private fun isCredentialError(code: String): Boolean = code in setOf(
+        "invalid_token",
+        "unauthorized",
+        "host_locked",
+        "locked",
+    )
+
     private fun friendlyError(code: String, detail: String): String = when (code) {
-        "invalid_token" -> "验证码不正确，请重新输入主机上显示的验证码。"
-        "unauthorized" -> "主机拒绝了这个连接，请确认验证码。"
-        "host_locked" -> "主机已锁定，请重新输入验证码。"
-        "locked" -> "主机已锁定，请重新输入验证码。"
+        "invalid_token" -> "验证码不正确，请输入主机屏幕上显示的验证码。"
+        "unauthorized" -> "主机拒绝了这个连接，请确认地址，并输入主机上显示的验证码。"
+        "host_locked" -> "主机已锁定，输入主机屏幕上显示的验证码即可解锁。"
+        "locked" -> "主机已锁定，输入主机屏幕上显示的验证码即可解锁。"
         "too_many_attempts" -> "尝试次数过多，请稍后再试。"
         "ip_banned" -> "本机地址已被主机暂时禁止连接。"
         "totp_required" -> "主机开启了两步验证，当前版本暂不支持。"
