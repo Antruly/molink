@@ -366,6 +366,22 @@
 > 发布包上复测 ID 连接：最近连接 `HAE-SUP-XRM` → `directory … -> 192.168.2.112:28418`、
 > 输入长期码后出画面，工具条 `640×360 · 25fps / 4.0MB/s · 延迟8ms`，`logcat -b crash` 0 行。
 > 截图 `docs/screenshots/android-0.12.72-release-id-home.png`、`…-release-id-session.png`。
+> 多显示器切换（0.12.73 / 12073）：`welcome.displays`/`display_index` 与 `display` 消息进会话
+> 状态，「画面」面板（原画质面板）在主机有多块屏时多出「显示器」栏：名字（缺省「显示器 N」）
+> + 分辨率、主屏标注、当前项打勾，点一行发 `{"type":"display","index":N}`，确认前显示
+> 「正在切换…」；单屏主机不出现该栏。切换是主机级的（面板写明影响所有会话），确认后会话
+> 尺寸随新显示器更新，指针仍归一化发送。新增 `net/Displays.kt`（`HostDisplay`/`DisplayState`
+> 纯逻辑）与 `tools/fake_display_host.py`（两屏假宿主，`/api/device` 发令牌 + 10 fps BGRA
+> 瓦片）。实测（molink2 + 假宿主 40795，640×360 / 800×600）：主屏时工具条 `640×360`、深蓝
+> 画面；面板两行、主屏打勾；点副屏 → logcat `display select 副屏 · 800×600 sent=true`、宿主
+> `display: switch 0 -> 1`、`display now 副屏 · 800×600 of 2`，勾选移动、画面转紫、工具条
+> `800×600 · 9fps`、首页卡片「已连接 · 800×600」；假宿主重启后 1/2/4 s 退避自动重连回主屏。
+> 对照本机单屏 core 40701（1920×1080 vp9）：同一面板无显示器栏。`testDebugUnitTest` 15 套件
+> 77 例 0 失败（新增 `DisplaysTest` 7），`logcat -b crash` 0 行。未验证：真实多显示器宿主
+> （本机 x11-shm 单屏、Windows 虚拟机单块虚拟 VGA），主机侧 `select_display` 与切换后的
+> 关键帧未端到端；热插拔只按协议构造。截图 `docs/screenshots/android-0.12.73-*.png`。
+> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组」「自建 https 目录自签证书
+> 信任」「组合键条补充常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
