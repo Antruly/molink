@@ -227,6 +227,11 @@ class MolinkConnection(
     )
     val quality: StateFlow<QualityState> = _quality.asStateFlow()
 
+    /// The screens this host can capture and the one it captures now. Only a
+    /// multi-monitor host fills this in; the picker stays hidden otherwise.
+    private val _displays = MutableStateFlow(DisplayState())
+    val displays: StateFlow<DisplayState> = _displays.asStateFlow()
+
     init {
         // 仅 Wi-Fi 传文件: refuse a queue entry on a cellular link, where the
         // user has said a file must not cost mobile data. Read live, so the
@@ -328,6 +333,20 @@ class MolinkConnection(
         qualityStore.saveTier(address, tier)
         _quality.value = _quality.value.copy(tier = tier, error = null)
         sendPreset()
+    }
+
+    /// Ask the host to capture another screen. The host answers with a
+    /// `display` message and a keyframe. The choice is host-wide -- it also
+    /// moves every other viewer of this machine -- so the picker says that
+    /// before the tap, and the row stays "正在切换…" until the answer lands.
+    fun selectDisplay(index: Int) {
+        val state = _displays.value
+        if (!state.switchable) return
+        val target = state.displays.firstOrNull { it.index == index } ?: return
+        if (index == state.current) return
+        val sent = socket?.send("""{"type":"display","index":$index}""") == true
+        Log.i(TAG, "display select ${target.label()} sent=$sent")
+        if (sent) _displays.value = state.copy(pending = index)
     }
 
     /// Sends the resolved plan for the current tier and transport. Every field
@@ -881,6 +900,12 @@ class MolinkConnection(
                         welcomed = true
                         val session = parseWelcome(message, hostName)
                         pushMode = session.pushSupported
+                        // A multi-monitor host names its screens in the
+                        // welcome; one screen means no picker at all.
+                        _displays.value = DisplayState().merge(
+                            parseDisplays(message.optJSONArray("displays")),
+                            if (message.has("display_index")) message.optInt("display_index") else null,
+                        )
                         // The host is back. The next drop starts its backoff
                         // from the beginning again.
                         attempt = 0
@@ -919,6 +944,9 @@ class MolinkConnection(
                         startStats()
                     }
                     "pong" -> notePong(message)
+                    // The captured screen changed: our own switch, another
+                    // viewer's, or a monitor that was plugged in / removed.
+                    "display" -> applyDisplay(message)
                     "file" -> files.onJson(message)
                     // The host announces its clipboard on connect and after
                     // every change; `clipboard` is the answer to our `get`.
@@ -1269,6 +1297,59 @@ class MolinkConnection(
                 version = body.optString("version"),
             )
         }
+    }
+
+    /// A `display` message: `index` names the screen now captured, `displays`
+    /// is resent when the monitor list itself changed. Both fields are
+    /// optional, so `merge` keeps whatever the message leaves out.
+    private fun applyDisplay(message: JSONObject) {
+        val before = _displays.value
+        val after = before.merge(
+            message.optJSONArray("displays")?.let { parseDisplays(it) },
+            if (message.has("index")) message.optInt("index") else null,
+        )
+        _displays.value = after
+        if (after.current != before.current || after.displays != before.displays) {
+            Log.i(
+                TAG,
+                "display now ${after.currentDisplay()?.label() ?: after.current} " +
+                    "of ${after.displays.size}",
+            )
+        }
+        // Frames carry the new size, but the placeholder rectangle and the
+        // status line read the session; keep it honest before the first frame
+        // of the new screen lands.
+        val shown = after.currentDisplay() ?: return
+        if (shown.width <= 0 || shown.height <= 0) return
+        val state = _state.value
+        if (state is ConnectionState.Connected) {
+            val session = state.session
+            if (session.screenWidth != shown.width || session.screenHeight != shown.height) {
+                _state.value = ConnectionState.Connected(
+                    session.copy(screenWidth = shown.width, screenHeight = shown.height),
+                )
+            }
+        }
+    }
+
+    private fun parseDisplays(array: JSONArray?): List<HostDisplay> {
+        if (array == null) return emptyList()
+        val list = mutableListOf<HostDisplay>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            list.add(
+                HostDisplay(
+                    index = item.optInt("index", i),
+                    name = item.optString("name"),
+                    x = item.optInt("x"),
+                    y = item.optInt("y"),
+                    width = item.optInt("width"),
+                    height = item.optInt("height"),
+                    primary = item.optBoolean("primary"),
+                ),
+            )
+        }
+        return list
     }
 
     private fun parseWelcome(message: JSONObject, hostName: String): HostSession {

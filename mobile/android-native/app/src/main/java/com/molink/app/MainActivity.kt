@@ -118,6 +118,7 @@ import com.molink.app.net.ClipboardText
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.DeviceId
 import com.molink.app.net.DirectoryLookup
+import com.molink.app.net.DisplayState
 import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkAddress
@@ -1794,6 +1795,7 @@ private fun SessionScreen(
     val connectionState by connection.state.collectAsState()
     val stats by connection.stats.collectAsState()
     val quality by connection.quality.collectAsState()
+    val displays by connection.displays.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
     // The host only encodes frames for a viewer that says it is looking.
     // Tie that lease to this page being resumed: the home page, another app
@@ -2763,7 +2765,10 @@ private fun SessionScreen(
                 }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Filled.Tune,
-                        contentDescription = "画质",
+                        // The panel holds both the monitor picker and the
+                        // quality tiers, so the label names the picture
+                        // rather than one of its two sections.
+                        contentDescription = "画面与画质",
                         tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
@@ -2875,6 +2880,8 @@ private fun SessionScreen(
                 connection = connection,
                 quality = quality,
                 stats = stats,
+                displays = displays,
+                onSelectDisplay = { index -> connection.selectDisplay(index) },
                 onClose = { qualityOpen = false },
             )
         }
@@ -3052,6 +3059,8 @@ private fun QualityPanel(
     connection: MolinkConnection,
     quality: QualityState,
     stats: FrameStats,
+    displays: DisplayState,
+    onSelectDisplay: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -3071,7 +3080,7 @@ private fun QualityPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "画质",
+                    "画面",
                     color = Color(0xFFEEF3FA),
                     fontSize = 16.sp,
                     modifier = Modifier.weight(1f),
@@ -3128,6 +3137,70 @@ private fun QualityPanel(
                     .padding(top = 10.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                // A host with one screen has nothing to choose; the section
+                // only exists when the welcome listed several monitors.
+                if (displays.switchable) {
+                    Text("显示器", color = Color(0xFFEEF3FA), fontSize = 14.sp)
+                    Text(
+                        "主机正在采集的屏幕；切换对这台主机上的所有会话生效。",
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                    )
+                    displays.displays.forEach { display ->
+                        val selected = display.index == displays.current
+                        val pending = display.index == displays.pending
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .background(
+                                    color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onSelectDisplay(display.index) }
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    display.label(),
+                                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                                    fontSize = 14.sp,
+                                )
+                                val note = when {
+                                    pending -> "正在切换…"
+                                    else -> display.badge()
+                                }
+                                if (note.isNotEmpty()) {
+                                    Text(
+                                        note,
+                                        color = if (pending) Color(0xFFFFC66D) else Color(0xFFA8B5C7),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "正在使用",
+                                    tint = Color(0xFF5EEAD4),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        "画质",
+                        color = Color(0xFFEEF3FA),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                    )
+                }
                 QualityTier.entries.forEach { tier ->
                     val selected = tier == quality.tier
                     val plan = planFor(tier, quality.network)
