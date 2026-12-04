@@ -500,7 +500,8 @@
 > （画布色 + 居中显示器图标）、第 4 帧进首页，应用抽屉图标与 debug 包逐像素一致
 > （md5 `dae4151c…`），`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.78-release-splash.png`、`…-release-home.png`。
-> 下一步：真机走查仍是唯一大缺口；功能候补「首页空状态引导」「组合键条补充常用快捷键」。
+> 下一步：真机走查仍是唯一大缺口；「首页空状态引导」已完成，功能候补「组合键条补充常用快捷键」，
+> 再之后可做扫码连接（相机权限 + 扫码库）。
 > 首页空状态引导（0.12.79 / 12079）：全新安装的首页只有一行灰字「还没有最近连接」，等于不说
 > 怎么开始。现在换成引导卡：笔记本图标 + 「连接第一台主机」+ 三步（第 1 步说明电脑首页有设备 ID
 > 或 IP 地址，第 2 步说填进来点「连接」，第 3 步说有验证码填第二栏、连上后画面在这里），末尾一行
@@ -512,6 +513,15 @@
 > 「进行中的会话 · 1」与「最近连接 / 上次连接 · 今天 04:03」（`…-home-recents.png`）；系统字号
 > 放大到 1.3 倍再冷启动，卡片随文字加高、无裁切无重叠（`…-empty-guide-font130.png`）；
 > `logcat -b crash` 0 行，`testDebugUnitTest` 17 套件 89 例 0 失败。未验证：实体手机。
+> 发布 0.12.79（`android-0.12.79` 指向 6776e83）：`android-native` 工作流 3m56s 成功
+> （run 47415083478，20:05:58Z→20:09:54Z），两个资产各 10 709 516 字节
+> （sha256 `cb2a75a0…782ce`，两资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 digest 一致、
+> sha256 相同，`unzip -tq` 无错，versionCode 12079 / versionName 0.12.79，证书 SHA-256
+> `c73b2252…`（同一把钥）。模拟器覆盖安装 Success，`firstInstallTime` 保留（2026-12-03
+> 17:13:57）、`lastUpdateTime` 04:10:41；发布包冷启动（数据已清，等同全新安装）显示引导卡
+> （`…-release-home.png`），输入 10.0.2.2:40701 后进入会话页 `已连接 · 0×0`（本机宿主 x11-shm
+> 无画面，属已知采集限制），通知权限对话框实为首次会话触发，允许后回到会话，`logcat -b crash`
+> 仍只有旧的一次 toybox `grep` 段错误（`uiautomator dump` 时代码 grep 崩溃），应用 0 崩溃。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
