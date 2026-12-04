@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -840,6 +841,69 @@ private fun SessionFilterChip(
 }
 
 @Composable
+private fun FirstRunGuide() {
+    // A first launch used to show one grey line ("还没有最近连接"), which tells
+    // a new user nothing about where the ID comes from or why a phone cannot
+    // reach a desktop. The three steps mirror what actually has to happen on
+    // the host before this page can work.
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.Computer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "连接第一台主机",
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            GuideStep("1", "在电脑上打开 moLink，首页有设备 ID 或 IP 地址。")
+            GuideStep("2", "把 ID 或地址填在上面，点「连接」。")
+            GuideStep("3", "有验证码就填进第二栏；连上后画面在这里。")
+            Text(
+                "只填 IP 时默认端口 28418；电脑端需在 偏好设置 → 安全 里允许局域网/IP 访问。",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideStep(index: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), RoundedCornerShape(50)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(index, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+        }
+        Text(
+            text,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        )
+    }
+}
+
+@Composable
 private fun HomeScreen(
     recents: List<Host>,
     sessions: List<SessionRuntime>,
@@ -1102,11 +1166,15 @@ private fun HomeScreen(
         }
 
         if (recents.isEmpty()) {
-            Text(
-                "还没有最近连接。连过一次之后会出现在这里。",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-            )
+            if (sessions.isEmpty()) {
+                FirstRunGuide()
+            } else {
+                Text(
+                    "连接过的主机会出现在这里，之后可一键重连或收藏置顶。",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                )
+            }
         } else {
             val pinned = recents.count { it.favorite }
             Row(verticalAlignment = Alignment.CenterVertically) {
