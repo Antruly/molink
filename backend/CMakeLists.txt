@@ -274,6 +274,7 @@ set(MOLINK_CORE_SOURCES
   src/settings.cpp
   src/totp.cpp
   src/ui_store.cpp
+  src/platform/platform_input.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
