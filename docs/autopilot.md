@@ -565,6 +565,17 @@
 > `docs/screenshots/android-0.12.81-desktop-qr.png`、`…-scan-camera.png`、`…-scan-result.png`、
 > `…-scan-denied.png`、`…-scan-session.png`、`…-home-after-scan.png`。未验证：实体手机相机实时
 > 扫屏（模拟器虚拟场景放不进二维码，只证明预览与逐帧分析在跑）。
+> 发布 0.12.81（`android-0.12.81` 指向 55c97238）：`android-native` 工作流 run 47432752821
+> 成功，两个资产各 12 371 008 / 12 503 218 字节（arm64 sha256 `032e0cc2…19f6`）。经 ghfast
+> 取 arm64 包大小与 digest 一致、`unzip -tq` 无错、versionCode 12081、证书 `c73b2252…`
+> （同一把钥）。模拟器 `install -r` Success，`firstInstallTime` 保留（2026-12-03 17:13:57）；
+> 发布包上重走相册扫码：识别 `RS8L2ANZQ / 192.168.2.112:40901 / zwy-unbuntu26` → 连接 +
+> 长期码 → 首帧 `640x360 tiles=15 deflate-bgra applied=true`，宿主 `sessions=1`，
+> `logcat -b crash` 应用 0 崩溃。
+> 坑：系统照片选择器按图片时间排序、并缓存自己的库；`adb push` 的 PNG 带的是源文件时间，
+> 会被排到一堆截图后面。`cp` 一份让 mtime 变新、广播 media scan、`am force-stop
+> com.google.android.providers.media.module` 再重开，才稳定选中刚推的二维码（否则会选中
+> 一张 App 截图，误报「没有找到二维码」）。
 > 下一步：真机走查仍是唯一大缺口；功能候补「常驻通知渠道细化」「会话列表按状态分组的筛选记忆」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
