@@ -63,6 +63,56 @@ jobs:
           path: ${{ runner.temp }}/func/core.log
           if-no-files-found: ignore
 
+  drag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev
+          python3 -m pip install --user websockets
+
+      - name: Fetch prebuilt libuvcpp
+        run: ./packaging/fetch-uvcpp.sh linux-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
+
+      - name: Build core
+        run: |
+          cmake -S backend -B backend/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
+          cmake --build backend/build --parallel
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build the web client the host serves
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # Issue #170: hold the left button for 30 s while sweeping the picture
+      # and prove from the host's own input.drag timeline that the drag never
+      # ends early, never stalls and never drops the session.
+      - name: Drag acceptance (30 s, real client, real host)
+        run: |
+          xvfb-run -a python3 tools/drag_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --seconds 30 --interval-ms 20 --max-gap-ms 800
+
   windows:
     runs-on: windows-latest
     steps:
