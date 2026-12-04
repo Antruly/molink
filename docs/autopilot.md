@@ -248,6 +248,14 @@
 > 无 Wi-Fi 的蜂窝链路实测（模拟器 3G 只到本机）。截图
 > `docs/screenshots/android-0.12.67-latency-local.png`、`-latency-amber.png`、
 > `-latency-red.png`、`-quality-panel.png`。
+> 发布 0.12.67（`android-0.12.67` 指向 2d21874）：`android-native` 工作流 3m26s 成功
+> （run 47273066444），两个资产各 10 669 136 字节（sha256 `3ce27c18…a9b2fc06`）。
+> 经 ghfast 镜像取 arm64 资产逐字节一致（sha256 同为 `3ce27c18…`），`unzip -tq` 无错，
+> versionCode 12067 / versionName 0.12.67，证书 SHA-256 `c73b2252…`（同一把钥）。模拟器
+> molink2 覆盖安装 Success，`firstInstallTime` 保留（2026-12-03 17:13:57）、`lastUpdateTime`
+> 2026-12-04 13:25:50；冷启动自动恢复会话，工具条 `640×360 · 24fps` / `3.9MB/s · 延迟1ms`
+> （青色、无截断），`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.67-release-session.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
