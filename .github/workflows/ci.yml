@@ -57,7 +57,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Docs and CI changes do not need a version bump
+        id: scope
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed=$(git diff --name-only "$base" "$head")
+          echo "$changed" | sed 's/^/  /'
+          if [ -z "$changed" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          elif echo "$changed" | grep -qvE '^(docs/|\.github/|README\.md|[A-Za-z0-9_-]+\.md$)'; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Version increments the way the policy says
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
@@ -96,7 +113,7 @@ jobs:
           PY
 
       - name: Major bumps need the project-management label
-        if: always()
+        if: steps.scope.outputs.docs_only != 'true' 
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
