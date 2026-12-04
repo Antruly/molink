@@ -420,9 +420,9 @@
   `192.168.2.112`（不带端口）+ 验证码连到 28418 的同一合成宿主并出画面，
   `logcat` 有 `hello`/`surface`/`frame`，证明默认端口修正。
   `testDebugUnitTest` 14 套件 70 例 0 失败（新增 `DeviceIdTest` 6、
-  `DirectoryReplyTest` 5），`logcat -b crash` 0 行。未验证：实体手机；自建 https 目录
-  若用自签名证书（目前只认系统信任库与内置 CA）；带码的 ID 会话不写 `last_session`，
-  冷启动自动恢复 ID 会话未做端到端验证。
+  `DirectoryReplyTest` 5），`logcat -b crash` 0 行。未验证：实体手机；带码的 ID 会话不写
+  `last_session`，冷启动自动恢复 ID 会话未做端到端验证（自建 https 目录的自签名证书已在
+  0.12.76 补上开关并实测，见下）。
 - 已完成（多显示器切换，0.12.73 / 12073）：`welcome` 的 `displays` / `display_index`
   与 `display` 消息（自己切换、其他会话切换、显示器热插拔）都进入会话状态。工具条的
   画质面板改称「画面」；主机列出两块及以上屏幕时多出「显示器」一栏，每行是主机给的
@@ -455,6 +455,27 @@
   画面随帧更新（相隔 1.2 s 的两张截图 sha256 不同）；流模式对照（本机 core 40701，vp9）
   连接后 `decoded=60/120/180 dropped=0 empty=0`，`logcat -b crash` 0 行。
   该路径此前每次冷启动都多一次重连，属长期存在的问题，本轮才发现并修掉。
+
+- 已完成（自建 https 目录信任自签证书，0.12.76 / 12076）：设置页「设备 ID 服务器」多一行
+  「信任自签证书」。开关只在目录是自定义 `https://` 时可用；`http://` 显示“不需要证书信任”，
+  内置目录显示“内置目录始终校验证书”，都在界面上灰掉。放宽范围由纯函数
+  `net/DirectoryTls.relaxedAllowed` 守住：内置 `molink.ssvr.top` 无论开关如何都走系统信任库
+  与随包 Origin CA；只有用户显式打开的自建 https 目录才改用接受任意自签链、跳过主机名校验的
+  OkHttp 客户端。每次查询打印 `directory lookup <url> insecure=true/false`，可核对实际用的是
+  哪个客户端；TLS 失败文案改为指向这个开关，不再建议换证书或退回 http。
+  实测（molink2 + 本机自签 HTTPS 目录 `https://10.0.2.2:28443`，证书 CN/SAN=10.0.2.2，
+  返回 `10.0.2.2:40731` 的 24 fps 合成宿主）：开关关 → 会话页「ID 服务器的证书不受信任。
+  若自建目录使用自签证书，请在设置里打开「信任自签证书」。」，logcat `insecure=false` +
+  `CertPathValidatorException: Trust anchor for certification path not found`；打开后重试 →
+  `insecure=true`、`directory HAE-SUP-XRM -> 10.0.2.2:40731`、`hello stream=true push=true`，
+  卡片「已连接 · 640×360」，会话页彩条画面、工具条 `640×360 · 24fps / 3.9MB/s · 延迟1ms`。
+  把目录改回内置、开关仍开再查不存在的 `ZZZ-ZZZ-ZZZ` → `insecure=false` 且返回真实 404 文案，
+  证明内置目录没有被放宽。`testDebugUnitTest` 17 套件 87 例 0 失败（新增 `DirectoryTlsTest` 5），
+  `logcat -b crash` 0 行。发布包 0.12.76 覆盖安装后复测同一流程通过。
+  未验证：实体手机；自签证书按“接受该主机的任意证书”实现（不做指纹固定），主机名不匹配的
+  自签场景也一并放行，这是开关的明确定义而不是遗漏。截图
+  `docs/screenshots/android-0.12.76-trust-off.png`、`…-trust-setting.png`、
+  `…-trust-connected.png`、`…-trust-builtin.png`、`…-release-session.png`。
 
 ## 发布与分发
 

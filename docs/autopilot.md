@@ -424,8 +424,41 @@
 > 发布包冷启动自动恢复 40731「已连接 · 640×360」，再连只回升级的 40798 后出现
 > 「已连接 · 1」「连接中 · 1」两档，`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.75-release-home.png`、`…-release-groups.png`。
-> 下一步：真机走查仍是唯一大缺口；功能候补「自建 https 目录自签证书信任」「组合键条补充
-> 常用快捷键」。
+> 自建 https 目录信任自签证书（0.12.76 / 12076）：设置页「设备 ID 服务器」新增「信任自签证书」
+> 开关，开关随目录地址生效——只有自定义 https 目录能打开（http:// 地址与内置目录都置灰，
+> 分别提示“不需要证书信任”“内置目录始终校验证书”）。是否放宽由纯函数
+> `net/DirectoryTls.relaxedAllowed` 判定：内置 `molink.ssvr.top` 永远走系统信任库与随包 CA，
+> 只有用户显式打开的自建 https 目录才换成接受任意自签链、跳过主机名校验的 OkHttp 客户端；
+> 每次查询打印 `directory lookup <url> insecure=true/false`，可核对走的是哪个客户端。
+> TLS 失败文案改为「ID 服务器的证书不受信任。若自建目录使用自签证书，请在设置里打开
+> 「信任自签证书」。」，不再让人去换证书或改用 http。
+> 实测（模拟器 molink2 + 本机自签 HTTPS 目录 `https://10.0.2.2:28443`，证书 CN/SAN=10.0.2.2，
+> 返回 `10.0.2.2:40731` 的合成 24 fps 宿主）：开关关 → 会话页上述文案，logcat
+> `insecure=false` + `java.security.cert.CertPathValidatorException: Trust anchor for
+> certification path not found`；打开开关后重试 → `insecure=true`、
+> `directory HAE-SUP-XRM -> 10.0.2.2:40731`、`hello stream=true push=true`，卡片
+> 「已连接 · 640×360」，会话页彩条画面与工具条 `640×360 · 24fps / 3.9MB/s · 延迟1ms`。
+> 反向验证内置目录没被放宽：把目录改回内置、开关仍开，查不存在的 `ZZZ-ZZZ-ZZZ` →
+> `directory lookup https://molink.ssvr.top:28430 insecure=false`，真实 404 文案
+> 「找不到这个设备 ID…」。
+> `testDebugUnitTest` 17 套件 87 例 0 失败（新增 `DirectoryTlsTest` 5），`logcat -b crash` 0 行。
+> 未验证：实体手机；自签证书按“接受该主机的任意证书”实现（不做指纹固定），主机名不匹配的
+> 自签场景因此一并放行，属开关语义的一部分。截图
+> `docs/screenshots/android-0.12.76-trust-off.png`、`…-trust-setting.png`、
+> `…-trust-connected.png`、`…-trust-builtin.png`。
+> 发布 0.12.76（`android-0.12.76` 指向 ccb14f5）：`android-native` 工作流 2m26s 成功
+> （run 47390673403，17:51:26Z→17:53:52Z），两个资产各 10 701 464 字节
+> （sha256 `b203ea4a…a3a4f8`，两资产同一摘要）。经 ghfast 镜像取 arm64 包，大小与 digest 一致、
+> sha256 相同，`unzip -tq` 无错，versionCode 12076 / versionName 0.12.76，证书
+> SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，`firstInstallTime` 保留
+> （2026-12-03 17:13:57）、`lastUpdateTime` 01:55:14；发布包上重建自签目录场景：设置里填回
+> `https://10.0.2.2:28443`（开关仍开）→ `insecure=true`、`directory HAE-SUP-XRM ->
+> 10.0.2.2:40731`、`hello stream=true push=true`、卡片「已连接 · 640×360」、会话页彩条
+> `frame seq=27000 … applied=true`，`logcat -b crash` 0 行。截图
+> `docs/screenshots/android-0.12.76-release-session.png`。
+> 下一步：真机走查仍是唯一大缺口；功能候补「组合键条补充常用快捷键」「首页空状态/扫码入口」。
+> 小修留待下次：设置页开关的可点击判断只认小写 `https://` 前缀，与 `DirectoryTls` 的大小写
+> 不敏感规则不完全一致（手输大写协议的目录会看到开关置灰）。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
