@@ -48,6 +48,15 @@ class fake_backend : public backend {
   bool detach = false;
   bool detach_on_wait = false;
   bool external_after_first_sleep = false;
+  /// What `core_responsive()` reports. False models a core whose event loop
+  /// wedged while the process stays alive.
+  bool responsive = true;
+  /// Polls a live core survives before the fake ends the test. -1 keeps the
+  /// original behaviour: the fake asks the helper to stop at once.
+  int keep_alive_polls = -1;
+  /// `stop_core()`, called by the health check, ends the run.
+  bool exit_on_stop = false;
+  int alive_polls = 0;
 
   int start_calls = 0;
   int release_calls = 0;
@@ -86,14 +95,21 @@ class fake_backend : public backend {
       exit_code = exit_codes[next_exit++];
       return true;
     }
+    if (keep_alive_polls >= 0 && alive_polls < keep_alive_polls) {
+      ++alive_polls;
+      return false;
+    }
     // No more scripted exits: end the test by asking the helper to stop.
     stopping_now = true;
     if (detach_on_wait) detach = true;
     return false;
   }
 
+  bool core_responsive() override { return responsive; }
+
   int stop_core() override {
     ++stop_calls;
+    if (exit_on_stop) stopping_now = true;
     return 0;
   }
 
@@ -327,6 +343,62 @@ void test_core_appearing_during_backoff_is_adopted() {
          "the adopted core's normal exit is final");
 }
 
+void test_unresponsive_core_is_stopped() {
+  // The field symptom: a core keeps port 28418 bound but never answers
+  // /api/device again, so the desktop shell reports "busy port" + "giving up:
+  // no reachable core" until someone kills the process by hand. Supervision
+  // must notice the wedge instead of waiting for an exit that never comes.
+  fake_backend side;
+  side.responsive = false;
+  side.keep_alive_polls = 10;
+  side.exit_on_stop = true;
+  restart_policy policy;
+  policy.health_grace_polls = 0;
+  policy.unhealthy_after_polls = 3;
+  run(side, policy);
+  expect(side.stop_calls >= 1, "an unresponsive core is stopped");
+  expect(contains(side.service_log, "core unresponsive, stopping it"),
+         "the wedge is recorded in service.log");
+}
+
+void test_responsive_core_is_left_alone() {
+  fake_backend side;
+  side.responsive = true;
+  side.keep_alive_polls = 10;
+  restart_policy policy;
+  policy.health_grace_polls = 0;
+  policy.unhealthy_after_polls = 3;
+  run(side, policy);
+  expect(!contains(side.service_log, "core unresponsive"),
+         "a core that answers its health probe is never treated as wedged");
+}
+
+void test_health_check_can_be_disabled() {
+  fake_backend side;
+  side.responsive = false;
+  side.keep_alive_polls = 10;
+  restart_policy policy;
+  policy.health_grace_polls = 0;
+  policy.unhealthy_after_polls = 0;
+  run(side, policy);
+  expect(!contains(side.service_log, "core unresponsive"),
+         "unhealthy_after_polls=0 disables the health check");
+}
+
+void test_slow_start_inside_the_grace_is_not_a_hang() {
+  // A core that is still warming up must not be killed: the grace window is
+  // what separates "not answering yet" from "not answering any more".
+  fake_backend side;
+  side.responsive = false;
+  side.keep_alive_polls = 4;
+  restart_policy policy;
+  policy.health_grace_polls = 10;
+  policy.unhealthy_after_polls = 3;
+  run(side, policy);
+  expect(!contains(side.service_log, "core unresponsive"),
+         "the startup grace covers a core that has not answered yet");
+}
+
 }  // namespace
 
 int main() {
@@ -343,6 +415,10 @@ int main() {
   test_stop_request_during_run();
   test_detach_leaves_the_core_running();
   test_core_appearing_during_backoff_is_adopted();
+  test_unresponsive_core_is_stopped();
+  test_responsive_core_is_left_alone();
+  test_health_check_can_be_disabled();
+  test_slow_start_inside_the_grace_is_not_a_hang();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d supervisor policy check(s) failed\n", g_failures);

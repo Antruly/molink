@@ -266,6 +266,7 @@ class x11_capture final : public capture_base {
     return use_shm_.load() ? "x11-shm" : "x11";
   }
   bool is_real() const override { return true; }
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -381,7 +382,9 @@ class x11_capture final : public capture_base {
       XRectangle dirty{};
       bool have_dirty = false;
       bool want_capture = false;
-      update_cursor();
+      // With the setting off the pointer is not reported at all, so the page
+      // keeps its own immediate cursor instead of painting a delayed one.
+      if (options_.show_remote_cursor) update_cursor();
 
       capture_trigger trigger = capture_trigger::timer;
       uint64_t trigger_us = epoch_us();

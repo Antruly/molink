@@ -42,13 +42,18 @@ export function ServicePanel({
   const [status, setStatus] = useState<ServiceStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [noteAction, setNoteAction] = useState<ServiceAction | null>(null)
 
   const load = useCallback(async () => {
     try {
       setStatus(await fetchServiceStatus(token))
+      setLoadFailed(false)
     } catch {
-      // older cores have no endpoint
+      // Older cores have no endpoint, and the loopback-only routes refuse a
+      // remote page. Either way the panel used to render nothing, which read
+      // as an empty settings page; say what happened instead.
+      setLoadFailed(true)
     }
   }, [token])
 
@@ -79,7 +84,29 @@ export function ServicePanel({
     }
   }
 
-  if (!status) return null
+  if (!status) {
+    if (!loadFailed) return null
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+          <Server size={14} className="text-accent" />
+          {t('service.panelTitle')}
+        </div>
+        <p className="flex items-start gap-1.5 text-[11px] text-warn">
+          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+          <span>{t('service.statusUnavailable')}</span>
+        </p>
+        <button
+          type="button"
+          className="btn h-7 px-2 text-[11px]"
+          onClick={() => void load()}
+        >
+          <RefreshCw size={12} />
+          {t('service.refresh')}
+        </button>
+      </div>
+    )
+  }
   if (!status.available) {
     if (!showUnavailable) return null
     return (

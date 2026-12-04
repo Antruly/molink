@@ -12,10 +12,14 @@ export function AccessRequestDialog() {
   if (requests.length === 0) return null
 
   return (
+    // A real modal instead of a floating card: the old card sat on top of the
+    // top-right connect form and hid its input. The backdrop also stops the
+    // user from clicking through to controls they cannot see.
     <div
       data-local-input="true"
-      className="fixed inset-x-0 top-4 z-50 mx-auto w-[min(92vw,28rem)] space-y-2"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 p-4 pt-16"
     >
+      <div className="w-[min(94vw,30rem)] space-y-2">
       {requests.map((request) => (
         <div
           key={request.id}
@@ -55,6 +59,7 @@ export function AccessRequestDialog() {
           </div>
         </div>
       ))}
+      </div>
     </div>
   )
 }

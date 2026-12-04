@@ -113,8 +113,29 @@ bool run_elevated(const wchar_t* verb, const std::string& args,
   const std::wstring wide_args(args.begin(), args.end());
   const HINSTANCE result = ShellExecuteW(nullptr, verb, exe.c_str(),
                                          wide_args.c_str(), nullptr, SW_HIDE);
-  if (reinterpret_cast<std::intptr_t>(result) <= 32) {
-    err = "could not start the elevated service helper";
+  const auto code = reinterpret_cast<std::intptr_t>(result);
+  if (code <= 32) {
+    // The shell returns a code instead of a handle; 5 is access denied and
+    // 1223 is a cancelled UAC prompt. Naming the code is what makes
+    // "Service action failed" diagnosable from the activity log.
+    switch (code) {
+      case 5:
+        err = "access denied while starting the service helper (ERROR_ACCESS_DENIED)";
+        break;
+      case 1223:
+        err = "the elevation prompt was cancelled (ERROR_CANCELLED)";
+        break;
+      case 2:
+        err = "the service helper could not be found (ERROR_FILE_NOT_FOUND)";
+        break;
+      case 31:
+        err = "no shell association for the service helper (ERROR_GEN_FAILURE)";
+        break;
+      default:
+        err = "could not start the elevated service helper (shell code " +
+              std::to_string(static_cast<long long>(code)) + ")";
+        break;
+    }
     return false;
   }
   return true;
