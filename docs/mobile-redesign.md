@@ -385,6 +385,19 @@
   `cmd overlay enable com.android.internal.display.cutout.emulation.tall` 验证：
   竖屏画面上下黑边 866/866 px，横屏左右 211/211 px，横屏工具条主机名从 x=22
   移到 x=154（挖孔 132 px 宽），竖屏首页标题从 x=66 移到 x=198。
+- 已完成（应用图标与启动画面，0.12.78 / 12078）：安装包此前用的是系统默认图标
+  （`@android:drawable/sym_def_app_icon`），桌面与应用抽屉里是一个通用机器人，和产品无关。
+  现在换成自适应图标：深色画布渐变底 + 强调色显示器（屏幕/支架/底座）与挖空的光标箭头，
+  另有 Android 13 主题图标（单色剪影）与圆形版；颜色取桌面 Web 的 `#151D2B` / `#5EEAD4`。
+  Android 12+ 的启动画面交给主题：`windowSplashScreenBackground` 用画布色、图标用同一枚
+  自适应图标，`windowBackground` 也从纯黑改成画布色，冷启动不再白底/黑底闪一下。
+  实测（模拟器 molink2）：`aapt2 dump badging` 的 `application-icon-*` 全部指向
+  `res/mipmap-anydpi-v33/ic_launcher.xml`；应用抽屉里是深色圆底 + 青色显示器 + 光标，
+  标签 `moLink`（截图 `…-icon-drawer.png`、`…-icon-zoom.png`）；冷启动连拍第 2–3 帧
+  为启动画面（画布色 + 居中图标），第 4 帧进入首页，`logcat -b crash` 0 行
+  （截图 `…-splash.png`、`…-home.png`）。踩坑：`windowSplashScreenAnimatedIcon` 指普通
+  VectorDrawable 时系统取不到图标（logcat `SplashScreenView: Icon: view: null drawable: null`，
+  启动页只剩纯色底），必须指 `@mipmap/ic_launcher`，因此启动页复用自适应图标。
 - 已知限制：同一主机的其它 viewer 正在放视频流时，本次 capture 只产出一路
   视频流，只支持 tile 的客户端会收到空帧；本版本已解视频流，这条限制只剩
   给「只声明 tile」的旧客户端。

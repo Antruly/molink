@@ -479,7 +479,19 @@
 > 发布包上复测队列：点 400 MB 文件后队列「传输任务 · 1 · 进行中 1」、行内
 > 「a5.bin 13% · 52.8 MB/400.0 MB」与「取消」完整可见（`…-release-queue.png`），
 > `logcat -b crash` 0 行。
-> 下一步：真机走查仍是唯一大缺口；功能候补「组合键条补充常用快捷键」「首页空状态/扫码入口」。
+> 应用图标与启动画面（0.12.78 / 12078）：`AndroidManifest` 之前用系统默认图标
+> （`@android:drawable/sym_def_app_icon`），桌面/抽屉里是通用机器人；现在换成自适应图标
+> （画布渐变底 + 强调色显示器与挖空光标，另含 Android 13 单色版面与圆形版），
+> Android 12+ 启动页由主题给出（`windowSplashScreenBackground` 画布色、
+> `windowSplashScreenAnimatedIcon` = 自适应图标），`windowBackground` 从纯黑改画布色。
+> 实测（molink2）：`aapt2 dump badging` 的 `application-icon-*` 指向
+> `res/mipmap-anydpi-v33/ic_launcher.xml`；应用抽屉图标为深色圆底 + 青色显示器 + 光标、
+> 标签 moLink；冷启动连拍第 2–3 帧为启动画面、第 4 帧进首页，`logcat -b crash` 0 行；
+> `testDebugUnitTest` 17 套件 89 例 0 失败。坑：`windowSplashScreenAnimatedIcon` 指普通
+> VectorDrawable 时系统取不到图标（`SplashScreenView: Icon: view: null drawable: null`），
+> 只有指 `@mipmap/ic_launcher` 才显示。截图
+> `docs/screenshots/android-0.12.78-icon-drawer.png`、`…-icon-zoom.png`、`…-splash.png`、`…-home.png`。
+> 下一步：真机走查仍是唯一大缺口；功能候补「首页空状态引导」「组合键条补充常用快捷键」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
