@@ -394,6 +394,35 @@
   模拟器上的双指手势走 `sendevent /dev/input/event2`（`adb root`），按下时除
   `ABS_MT_SLOT/TRACKING_ID/POSITION_X/Y` 外必须带 `ABS_MT_PRESSURE`，否则
   InputReader 当成悬停、App 收不到触摸。
+- 已完成（设备 ID 连接，0.12.72 / 12072）：首页输入框同时接受地址与 9 位设备 ID
+  （`XXX-XXX-XXX`，无横线、小写、带空格也认）。ID 不再是「主机名」：先请求目录的公开
+  寻址接口 `GET <server>/v1/devices/public?id=<ID>`，拿到当天地址再按正常直连流程鉴权；
+  每次重连重新解析，所以家里换 IP 也能连上；同一 ID 的解析结果缓存 45 s，重连风暴不会
+  撞目录的 20 次/分钟限流。判定只看发行字母表（ID 不含 I/L/O/0/1），`localhost` 这类
+  小写主机名仍走 DNS。内置目录是 `https://molink.ssvr.top:28430`（核心的
+  `MOLINK_DEFAULT_SERVER_URL`），它的证书由 Cloudflare Origin CA 签发，因此
+  `res/xml/network_security_config.xml` 只对这一个主机额外信任随包的
+  `res/raw/directory_ca.pem`，其它主机维持系统信任库；设置页「设备 ID 服务器」可改
+  自建目录（`http://` 或 `https://`，留空即内置）。错误按目录的回答分开：404=设备不在线/
+  不存在、429=查询过频、503=目录不可用、证书不受信、网络不通，都给出下一步做什么；
+  不在线这类确定回答不消耗重连次数，网络类错误走正常退避并在网络恢复时立即重试。
+  顺带修正裸地址默认端口为 28418（核心默认端口；此前是开发机的 40701）。
+  实测：本机 molink-server 0.3.6（`http://192.168.2.112:28530`）+ 合成 core 0.12.56
+  （`--no-capture`，注册 ID `HAE-SUP-XRM`），手机输入 ID + 长期验证码 →
+  logcat `directory HAE-SUP-XRM -> 192.168.2.112:28418`、`hello stream=true`、
+  `surface 640x360 ready`、帧到达，工具条 `HAE-SUP-XRM / 640×360 · 24fps / 3.9MB/s · 延迟9ms`，
+  首页卡片「已连接 · 640×360」
+  （截图 `docs/screenshots/android-0.12.72-id-session.png`、`…-id-home.png`）；
+  设置里改目录、留空即内置的行为在 `app_settings.xml` 与界面都核对过
+  （`…-id-server-setting.png`）。改回内置目录后输入不存在的 `ZZZ-ZZZ-ZZZ` →
+  「找不到这个设备 ID，或设备当前不在线…」（404，说明内置 HTTPS 的信任链生效，
+  不是证书错误，也没有继续空转重连，`…-id-not-found.png`）。裸地址
+  `192.168.2.112`（不带端口）+ 验证码连到 28418 的同一合成宿主并出画面，
+  `logcat` 有 `hello`/`surface`/`frame`，证明默认端口修正。
+  `testDebugUnitTest` 14 套件 70 例 0 失败（新增 `DeviceIdTest` 6、
+  `DirectoryReplyTest` 5），`logcat -b crash` 0 行。未验证：实体手机；自建 https 目录
+  若用自签名证书（目前只认系统信任库与内置 CA）；带码的 ID 会话不写 `last_session`，
+  冷启动自动恢复 ID 会话未做端到端验证。
 
 ## 发布与分发
 

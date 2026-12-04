@@ -18,8 +18,8 @@ android {
         targetSdk = 34
         // Every build gets a larger versionCode so an install-over succeeds
         // without uninstalling first (see versionCodeFile below).
-        versionCode = 12071
-        versionName = "0.12.71"
+        versionCode = 12072
+        versionName = "0.12.72"
     }
 
     signingConfigs {
@@ -90,4 +90,7 @@ dependencies {
     // is tested on the JVM: a cellular link cannot be produced on demand in
     // the emulator, so the mapping is covered here instead.
     testImplementation("junit:junit:4.13.2")
+    // The directory reply is parsed with org.json on the device; the JVM test
+    // implementation is stubbed in android.jar and throws "Method not mocked".
+    testImplementation("org.json:json:20240303")
 }

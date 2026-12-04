@@ -182,6 +182,11 @@ class MolinkConnection(
     /// video stream at all, and whether a file may cross a cellular link.
     private val settings = AppSettings(context)
 
+    /// Turns a device ID into today's address when the user dialled by ID.
+    /// The URL is read on every lookup, so changing the server in settings
+    /// affects the next reconnect without rebuilding the session.
+    private val directory = DirectoryLookup(baseUrl = { settings.idServer() })
+
     /// Uploads and downloads over this session. The lambdas read the live
     /// socket, so a transfer started after a reconnect uses the new one.
     val files = FileTransfer(
@@ -681,9 +686,45 @@ class MolinkConnection(
     /// minted per session) and open the socket. Retries land here too, so a
     /// host that restarted is reached with fresh credentials.
     private suspend fun attemptConnect() {
-        val endpoint = MolinkAddress.parse(address)
+        // The home page accepts either an address or a directory device ID. An
+        // ID has no DNS meaning, so it is resolved to today's address first;
+        // every retry resolves again, because a host behind a home network
+        // changes address when its router does.
+        var endpoint: Pair<String, Int>? = null
+        if (DeviceId.looksLikeId(address)) {
+            val id = DeviceId.normalize(address)
+            if (id == null) {
+                _state.value = ConnectionState.Failed(
+                    "设备 ID 格式不正确，应为 9 位字母数字，例如 F2W-KSE-44Y。",
+                )
+                return
+            }
+            if (attempt == 0) {
+                _state.value = ConnectionState.Connecting("正在查询设备 ${DeviceId.display(id)}…")
+            }
+            when (val found = directory.resolve(id)) {
+                is DirectoryResult.Found -> {
+                    Log.i(TAG, "directory ${DeviceId.display(id)} -> ${found.host}:${found.port}")
+                    endpoint = found.host to found.port
+                }
+                is DirectoryResult.Failed -> {
+                    // A directory answer is not a host answer: retrying the
+                    // socket cannot fix "device offline", while a dropped
+                    // lookup or an unreachable server is worth the normal
+                    // backoff (and is retried at once when the network
+                    // returns, because the card is in Reconnecting then).
+                    if (found.retryable) scheduleReconnect(found.message)
+                    else _state.value = ConnectionState.Failed(found.message)
+                    return
+                }
+            }
+        } else {
+            endpoint = MolinkAddress.parse(address)
+        }
         if (endpoint == null) {
-            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
+            _state.value = ConnectionState.Failed(
+                "地址格式不正确，请填写主机地址（例如 192.168.1.10:28418）或 9 位设备 ID。",
+            )
             return
         }
         val (host, port) = endpoint
@@ -804,7 +845,7 @@ class MolinkConnection(
         // Failed state keeps a typo from crashing the process inside the
         // connect coroutine.
         val request = runCatching { Request.Builder().url(url).build() }.getOrElse {
-            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:40701")
+            _state.value = ConnectionState.Failed("地址格式不正确，请填写主机地址，例如 192.168.1.10:28418")
             return
         }
         // The socket being opened is the live one from this moment: every
@@ -1296,7 +1337,7 @@ class MolinkConnection(
 
     private companion object {
         const val TAG = "MolinkConnection"
-        const val DEFAULT_PORT = 40701
+        const val DEFAULT_PORT = 28418
         const val PING_INTERVAL_MS = 5_000L
         /// Renew the "this picture is being watched" lease well inside the
         /// host's 15 s window, so one slow tick never stops the stream.
@@ -1347,11 +1388,11 @@ class MolinkConnection(
 }
 
 /// Accepts `host`, `host:port`, or a full URL; the default port is the core's
-/// own 40701 so typing a bare address works. Shared with the home page: a typo
+/// own default 28418 so typing a bare address works. Shared with the home page: a typo
 /// must be refused before a session exists, not after OkHttp throws inside the
 /// connect coroutine.
 object MolinkAddress {
-    private const val DEFAULT_PORT = 40701
+    private const val DEFAULT_PORT = 28418
 
     fun parse(value: String): Pair<String, Int>? {
         var text = value.trim()
@@ -1375,7 +1416,7 @@ object MolinkAddress {
             port = text.substringAfter(':').toIntOrNull() ?: return null
         } else if (text.count { it == ':' } > 1) {
             // More than one colon without brackets is a doubled address
-            // ("10.0.2.2:4070110.0.2.2:40701"), not a host.
+            // ("10.0.2.2:2841810.0.2.2:28418"), not a host.
             return null
         }
         if (host.isBlank() || port !in 1..65535) return null
