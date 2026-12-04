@@ -267,6 +267,13 @@
 > （40731 未监听）不再弹权限框；`logcat -b crash` 0 行。截图
 > `docs/screenshots/android-0.12.68-notify-denied-home.png`、`-notify-settings.png`、
 > `-notify-granted-home.png`、`-notify-granted-shade.png`、`-notify-two-sessions.png`。
+> 发布 0.12.68（`android-0.12.68` 指向 f6f976e）：`android-native` 工作流 2m41s 成功
+> （run 47278936980），两个资产各 10 671 976 字节（sha256 `250672d4…0c45cf`）。经 ghfast 镜像
+> 取 arm64 资产逐字节一致，`unzip -tq` 无错，versionCode 12068 / versionName 0.12.68，证书
+> SHA-256 `c73b2252…`（同一把钥）。模拟器 molink2 覆盖安装 Success，`firstInstallTime` 保留
+> （2026-12-03 17:13:57）、`lastUpdateTime` 14:15:36；冷启动自动恢复会话 `已连接 · 640×360`，
+> 首页无权限提示卡，`dumpsys notification` 有 `channel=molink_sessions category=service actions=1`
+> 记录，`logcat -b crash` 0 行。截图 `docs/screenshots/android-0.12.68-release-home.png`。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
