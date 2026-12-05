@@ -269,6 +269,26 @@ class FileTransfer(
         enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
     }
 
+    /// Queues several files from the folder on screen in one action. The
+    /// Wi-Fi/transfer guard is asked once for the whole batch: a refusal must
+    /// not half-queue a selection. Returns how many files entered the queue,
+    /// so the panel knows whether to leave selection mode.
+    fun download(entries: List<RemoteEntry>, folder: String): Int {
+        val files = entries.filter { !it.dir }
+        if (files.isEmpty()) return 0
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            return 0
+        }
+        for (entry in files) {
+            val path = entry.path.ifEmpty { joinPath(folder, entry.name) }
+            enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
+        }
+        Log.i(TAG, "download batch queued=${files.size} folder=$folder")
+        DownloadBatch.notice(files.size)?.let { _notice.value = it }
+        return files.size
+    }
+
     /// Takes one file off the host's clipboard into `Download/moLink`.
     ///
     /// Nothing on the host is asked to package it: the phone pulls 256 KiB

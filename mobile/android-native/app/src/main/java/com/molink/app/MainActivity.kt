@@ -30,6 +30,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +68,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
@@ -79,6 +82,7 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -169,6 +173,7 @@ import com.molink.app.render.PictureGeometry
 import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.BrowseList
+import com.molink.app.transfer.BrowseSelection
 import com.molink.app.transfer.BrowseSort
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
@@ -4601,6 +4606,7 @@ private fun presetLabel(wire: String): String = when (wire) {
 /// upload a picked file, and watch one queue with live progress. The panel is
 /// deliberately modal -- a mis-tap on the picture while a row is sliding must
 /// not click the remote desktop.
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     val listing by connection.files.listing.collectAsState()
@@ -4620,6 +4626,11 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     // a filter typed for one folder reads as a broken list in the next one.
     var sort by remember { mutableStateOf(settings.browseSort()) }
     var query by remember { mutableStateOf("") }
+    // Several files can be taken in one action: a long press on a file (or the
+    // 多选 icon in the path row) starts the selection. The selection belongs to
+    // the folder on screen, so any folder change drops it.
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // A query typed for one folder reads as a broken list in the next one,
@@ -4627,6 +4638,8 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     // still covering the bottom half of the folder they opened.
     LaunchedEffect(listing?.path) {
         query = ""
+        selecting = false
+        selected = emptySet()
         focus.clearFocus()
         keyboard?.hide()
     }
@@ -4705,6 +4718,30 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                             )
                         }
                     }
+                    // The selection has a visible entry point: a long press
+                    // works, but nothing on screen says so.
+                    val hasFiles = listing?.entries.orEmpty().any { !it.dir }
+                    IconButton(
+                        onClick = {
+                            if (selecting) {
+                                selecting = false
+                                selected = emptySet()
+                            } else {
+                                selecting = true
+                            }
+                        },
+                        enabled = hasFiles,
+                    ) {
+                        Icon(
+                            if (selecting) Icons.Filled.Close else Icons.Filled.Checklist,
+                            contentDescription = if (selecting) "取消多选" else "多选",
+                            tint = when {
+                                selecting -> Color(0xFF5EEAD4)
+                                hasFiles -> Color(0xFFA8B5C7)
+                                else -> Color(0xFF4B5A6E)
+                            },
+                        )
+                    }
                     IconButton(onClick = { connection.files.browse(listing?.path.orEmpty()) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = Color(0xFFA8B5C7))
                     }
@@ -4730,6 +4767,48 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                 // fast as the text arrives and the host's own order does not
                 // matter. Folders stay first in both directions.
                 val rows = BrowseList.arrange(entries, query, sort)
+
+                if (selecting) {
+                    // The bar sits above the list instead of replacing the
+                    // upload button, so a selection never hides the queue.
+                    Surface(color = Color(0xFF1E2938), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "已选 ${selected.size} 项",
+                                color = Color(0xFFEEF3FA),
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                selected = BrowseSelection.selectAll(selected, rows)
+                            }) { Text("全选", fontSize = 12.sp) }
+                            TextButton(onClick = {
+                                selecting = false
+                                selected = emptySet()
+                            }) { Text("取消", fontSize = 12.sp) }
+                            Button(
+                                onClick = {
+                                    val queued = connection.files.download(
+                                        BrowseSelection.chosen(entries, selected),
+                                        listing?.path.orEmpty(),
+                                    )
+                                    if (queued > 0) {
+                                        selecting = false
+                                        selected = emptySet()
+                                    }
+                                },
+                                enabled = selected.isNotEmpty(),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text("下载 ${selected.size} 项", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
                 if (rows.isEmpty() && listing != null) {
                     Text(
                         if (query.isBlank()) "这个文件夹是空的。"
@@ -4759,22 +4838,52 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    if (entry.dir) {
-                                        connection.files.browse(
-                                            entryPath(listing?.path.orEmpty(), entry),
-                                        )
-                                    } else {
-                                        connection.files.download(
-                                            entry, listing?.path.orEmpty(),
-                                        )
-                                    }
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        focus.clearFocus()
+                                        keyboard?.hide()
+                                        when {
+                                            selecting && !entry.dir ->
+                                                selected = BrowseSelection.toggle(selected, entry)
+                                            entry.dir -> connection.files.browse(
+                                                entryPath(listing?.path.orEmpty(), entry),
+                                            )
+                                            else -> connection.files.download(
+                                                entry, listing?.path.orEmpty(),
+                                            )
+                                        }
+                                    },
+                                    // Long press is the usual way into a
+                                    // selection in a file list; the path-row
+                                    // icon is there for the users who do not
+                                    // guess it.
+                                    onLongClick = {
+                                        if (!entry.dir) {
+                                            selecting = true
+                                            selected = BrowseSelection.toggle(selected, entry)
+                                        }
+                                    },
+                                )
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (selecting && !entry.dir) {
+                                Icon(
+                                    if (entry.name in selected) {
+                                        Icons.Filled.CheckCircle
+                                    } else {
+                                        Icons.Filled.RadioButtonUnchecked
+                                    },
+                                    contentDescription = null,
+                                    tint = if (entry.name in selected) {
+                                        Color(0xFF5EEAD4)
+                                    } else {
+                                        Color(0xFF6B7A90)
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Icon(
                                 if (entry.dir) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
                                 contentDescription = null,
@@ -4798,7 +4907,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                                     fontSize = 11.sp,
                                 )
                             }
-                            if (!entry.dir) {
+                            if (!entry.dir && !selecting) {
                                 IconButton(
                                     onClick = {
                                         connection.files.download(
