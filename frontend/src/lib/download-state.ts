@@ -12,14 +12,33 @@ export function cancelDownload(progress: DownloadProgress): void {
   progress.cancelled = true
 }
 
+/// Why a chunk could not be accepted, for the `download.chunk-error` log.
+export type ChunkRejectReason = 'cancelled' | 'closed' | 'order' | 'overflow'
+
+/// Offers one chunk to the download's bookkeeping and reports *why* it was
+/// refused: `cancelled` (abandoned, the transfer is already failing),
+/// `closed` (the job stopped consuming bytes mid-cancel/finish), `order`
+/// (the offset is not the contiguous receive point -- the wire delivered
+/// data nobody asked for) or `overflow` (the host sent more than the
+/// declared size). Null means the byte was counted.
+export function acceptDownloadChunkReason(
+  progress: DownloadProgress, offset: number, length: number,
+): ChunkRejectReason | null {
+  if (progress.cancelled === true) return 'cancelled'
+  if (offset !== progress.received) return 'order'
+  if (length <= 0) return 'order'
+  if (length > progress.size - progress.received) return 'overflow'
+  progress.received += length
+  return null
+}
+
+/// Offers one chunk to the download's bookkeeping. True when the byte was
+/// counted (the caller must store it); false when the transfer is cancelled
+/// or the chunk is out of order, a duplicate, empty or oversized.
 export function acceptDownloadChunk(
   progress: DownloadProgress, offset: number, length: number,
 ): boolean {
-  if (progress.cancelled === true) return false
-  if (offset !== progress.received || length <= 0 ||
-      length > progress.size - progress.received) return false
-  progress.received += length
-  return true
+  return acceptDownloadChunkReason(progress, offset, length) === null
 }
 
 export function downloadComplete(progress: DownloadProgress): boolean {
@@ -106,6 +125,29 @@ export function downloadResumeKey(
 function clampOffset(offset: number, size: number): number {
   if (!Number.isSafeInteger(offset) || offset < 0) return 0
   return offset > size ? size : offset
+}
+
+/// The exact `download.progress` detail string. Named like `download.start` so
+/// the three events read as one series in an exported diagnostics log.
+export function downloadProgressDetail(
+  sink: DownloadSink,
+  received: number,
+  size: number,
+): string {
+  return `mode=${sink} bytes=${received} of ${size}`
+}
+
+/// The exact `download.chunk-error` detail string. `why` is one of the
+/// panel's stable reason slugs (`cancelled`, `order`, `closed`), not a
+/// localized message, so a log export from any locale groups identically.
+export function downloadChunkErrorDetail(
+  sink: DownloadSink,
+  why: string,
+  received: number,
+  size: number,
+  wrote: number,
+): string {
+  return `mode=${sink} reason=${why} bytes=${received} of ${size} wrote=${wrote}`
 }
 
 /// Records how many bytes of `key` are already on this machine. Zero is not

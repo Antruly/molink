@@ -2184,7 +2184,11 @@ export function SessionView({
   }
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!inputAvailable) return
+    // Issue #170: this must not return early when inputAvailable is false.
+    // A drag can outlive the welcome that started it (a reconnect flips
+    // input off mid-gesture); ending the gesture is not new input, so the
+    // capture and the held buttons are released anyway. The queue drops the
+    // events when the connection is gone.
     if (virtualMouse) {
       onTouchpadUp(event)
       releasePressedButtons()

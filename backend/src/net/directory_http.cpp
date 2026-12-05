@@ -129,6 +129,8 @@ struct cached_http_client {
   std::string host;
   int port = 0;
   bool tls = false;
+  /// Whether the cached TLS context was built with a skipped peer check.
+  bool insecure_tls = false;
 #if UVCPP_OPENSSL_ENABLE
   std::string ca_path;
 #endif
@@ -637,6 +639,10 @@ int parse_retry_after(const std::string& raw) {
 
 }  // namespace
 
+bool directory_http_verify_peer(const directory_http_request& request) {
+  return !request.insecure_tls;
+}
+
 bool directory_http_execute(const directory_http_request& request,
                             directory_http_result& result,
                             std::string& error) {
@@ -668,8 +674,13 @@ bool directory_http_execute(const directory_http_request& request,
       return false;
     }
 #if UVCPP_OPENSSL_ENABLE
-    // A settings change can swap the CA file; reload it with a fresh context.
-    if (candidate.ca_path != request.ca_path) return false;
+    // A settings change can swap the CA file, and flipping the insecure-TLS
+    // switch must also force a fresh context: the verify mode is set when the
+    // context is built, so a reused connection would keep the old policy.
+    if (candidate.ca_path != request.ca_path ||
+        candidate.insecure_tls != request.insecure_tls) {
+      return false;
+    }
 #endif
     return true;
   };
@@ -680,8 +691,12 @@ bool directory_http_execute(const directory_http_request& request,
     candidate.tls = parsed.tls;
 #if UVCPP_OPENSSL_ENABLE
     candidate.ca_path = request.ca_path;
+    candidate.insecure_tls = request.insecure_tls;
     if (parsed.tls) {
-      candidate.tls_context.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
+      candidate.tls_context.set_verify_mode(
+          directory_http_verify_peer(request)
+              ? uvcpp::tls_verify_mode::PEER_STRICT
+              : uvcpp::tls_verify_mode::NONE);
       if (!request.ca_path.empty() &&
           !candidate.tls_context.load_ca_file(request.ca_path)) {
         error = "could not load the server CA file";

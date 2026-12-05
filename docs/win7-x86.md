@@ -111,7 +111,9 @@ molink-core.exe --host 0.0.0.0 --port 28418 --print-ready
 ```
 
 目录/证书配置与 64 位客户端一致：`settings` 里的 `server_url`、`server_ca`。
-Win7 上如果服务端使用自签证书，需要把 CA PEM 放到本机并在 `server_ca` 指定。
+Win7 上如果服务端使用自签证书，需要把 CA PEM 放到本机并在 `server_ca` 指定；
+也可以在设置里打开「跳过服务器证书校验」（`server_insecure_tls=1`），但那样无法
+发现中间人攻击。
 
 ## Windows 7 x64 / Windows 10 x64
 

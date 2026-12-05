@@ -87,6 +87,8 @@ function SecurityControls({
     syncBetweenSessions?: boolean
     encryptRemote: boolean
     encryptLan: boolean
+    /// Skip the directory's certificate check; off by default.
+    serverInsecureTls: boolean
     name: string
     stunServer?: string
     ipAllowlist?: string
@@ -114,6 +116,9 @@ function SecurityControls({
   )
   const [encryptLan, setEncryptLan] = useState(
     settings.encrypt_lan === true,
+  )
+  const [serverInsecureTls, setServerInsecureTls] = useState(
+    settings.server_insecure_tls === true,
   )
   const [name, setName] = useState(settings.device_name)
   const [stunServer, setStunServer] = useState(settings.stun_server ?? '')
@@ -148,6 +153,7 @@ function SecurityControls({
     syncBetweenSessions?: boolean
     encryptRemote?: boolean
     encryptLan?: boolean
+    serverInsecureTls?: boolean
     name?: string
     stunServer?: string
     ipAllowlist?: string
@@ -163,6 +169,7 @@ function SecurityControls({
         values.syncBetweenSessions ?? syncBetweenSessions,
       encryptRemote: values.encryptRemote ?? encryptRemote,
       encryptLan: values.encryptLan ?? encryptLan,
+      serverInsecureTls: values.serverInsecureTls ?? serverInsecureTls,
       name: values.name ?? settings.device_name,
       stunServer: values.stunServer ?? stunServer,
       ipAllowlist: values.ipAllowlist ?? ipAllowlist,
@@ -319,6 +326,29 @@ function SecurityControls({
               void persist({ encryptLan: value })
             }}
             label={t('settings.encryptLan')}
+          />
+        </div>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[12px] text-ink">
+              {t('settings.serverInsecureTls')}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted">
+              {t('settings.serverInsecureTlsHint')}
+            </div>
+            {serverInsecureTls ? (
+              <div className="mt-1 text-[10px] leading-relaxed text-warn">
+                {t('settings.serverInsecureTlsWarning')}
+              </div>
+            ) : null}
+          </div>
+          <Switch
+            checked={serverInsecureTls}
+            onChange={(value) => {
+              setServerInsecureTls(value)
+              void persist({ serverInsecureTls: value })
+            }}
+            label={t('settings.serverInsecureTls')}
           />
         </div>
         <label className="block">
