@@ -339,7 +339,14 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 （`clipboard-pull` / `clipboard-offer` / `clipboard-set` /
 `clipboard-fetch-failed`）虽然也走 `file` 消息，但归 `clipboard` 通道，声明了
 `clipboard` 而没有 `files` 的会话仍可下载宿主上复制的文件。未声明通道的旧客户端拿到
-全部通道，行为不变。其余通道目前只做协商与回显，发送路径逐步接入。
+全部通道，行为不变。
+
+入站消息同样按通道拒收（0.12.82 起）：`input`、`clipboard-sync`、`clipboard`、
+`chat` 只接受声明了对应通道的会话，否则回
+`{"type":"error","code":"channel_off","message":"this session did not negotiate the <通道> channel"}`
+并写一行 `session.channel.error` 日志（带 `peer`、`type`、`channel`）。声明里没有
+`chat` 的会话也不再订阅聊天，宿主不会把别人的聊天内容推给它。`audio` 暂不做入站门禁：
+前端还没有页面声明它，现在拒绝会把现有的音频请求全部挡掉。
 
 ### 4.1.4 终端通道（`terminal`）
 

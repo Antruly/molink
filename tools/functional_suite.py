@@ -452,6 +452,52 @@ async def clipboard_file_pull_session(port: int, token: str, channels: list,
     return result
 
 
+async def channel_gate_session(port: int, token: str, channels: list,
+                               message: dict, timeout: float) -> dict:
+    """Send one message on a declared channel set and collect the answers.
+
+    A channel the viewer left out of hello must come back as `channel_off`; the
+    same message on a declared channel must not. Anything else the host answers
+    (a receipt, `not_implemented`, a panel-shaped refusal) still counts as
+    "the channel itself was fine", so the caller looks at `replies`.
+    """
+    result: dict[str, Any] = {"error": None, "replies": []}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-gate",
+            "intent": "desktop",
+            "capabilities": {"channels": channels},
+        }))
+        await ws.send(json.dumps(message))
+        deadline = time.time() + max(3.0, min(6.0, timeout / 4))
+        while time.time() < deadline:
+            try:
+                incoming = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(incoming, (bytes, bytearray)):
+                continue
+            data = json.loads(incoming)
+            if data.get("type") in ("welcome", "hello_required"):
+                continue
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+            result["replies"].append(data)
+    return result
+
+
+def find_reply(result: dict, action: str) -> dict:
+    """The first answer with a given `action` (history arrives on its own)."""
+    for reply in result["replies"]:
+        if reply.get("action") == action:
+            return reply
+    return {}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--core", required=True, help="molink-core binary")
@@ -596,6 +642,48 @@ def main() -> int:
               f"clipboard file pull without files has no host error ({clip['error']})")
         check(clip["status"] == 2,
               f"clipboard file pull answered gone for an unknown id (status={clip['status']})")
+
+        # M2: input, clipboard and chat are channels too. A viewer that left one
+        # out is refused by name; the same message on a declared channel is not.
+        input_move = {"type": "input", "k": "move", "x": 4, "y": 4}
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "clipboard"], input_move, args.timeout))
+        check(gate["error"] is not None and "channel_off" in gate["error"],
+              f"input without the input channel is refused ({gate['error']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "input"], input_move, args.timeout))
+        check(gate["error"] is None or "channel_off" not in gate["error"],
+              f"input with the input channel is not refused by channel ({gate['error']})")
+
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "files"],
+            {"type": "clipboard-sync", "text": "FUNC-CLIP-OFF"}, args.timeout))
+        check(gate["error"] is not None and "channel_off" in gate["error"],
+              f"clipboard-sync without the clipboard channel is refused ({gate['error']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "clipboard"],
+            {"type": "clipboard", "action": "get"}, args.timeout))
+        check(gate["error"] is None or "channel_off" not in gate["error"],
+              f"clipboard read with the clipboard channel is not refused ({gate['error']})")
+
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "files"],
+            {"type": "chat", "action": "history"}, args.timeout))
+        check(gate["error"] is not None and "channel_off" in gate["error"],
+              f"chat without the chat channel is refused ({gate['error']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "chat"],
+            {"type": "chat", "action": "send", "text": "FUNC-CHAT-GATE"},
+            args.timeout))
+        sent = find_reply(gate, "message")
+        check(gate["error"] is None and sent.get("text") == "FUNC-CHAT-GATE",
+              f"chat message travels on the chat channel ({sent.get('text')!r})")
 
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
