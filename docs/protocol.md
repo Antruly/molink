@@ -313,9 +313,21 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 - 有已知名字：取交集（`declared=true`）；未知名字只计数；
 - 一个已知名字都没有：同样按“未声明”处理，避免一个拼写错误把整条连接清空。
 
-`welcome.channels` 回显六个通道的布尔值（宿主交集结果），`welcome.channels_declared`
+`welcome.channels` 回显七个通道的布尔值（宿主交集结果），`welcome.channels_declared`
 说明这个集合来自 hello（`true`）还是旧客户端默认值（`false`）。`session.hello capabilities`
 日志同时带 `channels=`（逗号分隔）、`channels_declared=`、`channels_unknown=`。
+
+Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12.76 起）：
+
+| 页面（`intent`） | 声明 |
+| --- | --- |
+| `desktop` | `video`、`input`、`clipboard`、`files`、`chat`、`terminal`（画布、抽屉里的文件/聊天/终端面板、剪贴板同步共用一条连接） |
+| `files` | `files`、`clipboard`（面板里“主机剪贴板文件”通过 `clipboard-pull` 下载） |
+| `chat` | `chat`、`files`（附件走文件通的普通 `offer`/分块） |
+| `terminal` | `terminal` |
+
+`audio` 暂不声明：还没有页面播放远端音频，声明了只会让宿主以为对端可用。免验证码的
+`request-access` 流程审批后不发 hello，会话仍按旧默认拿到全部通道。
 
 已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
 图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`；声明里带
