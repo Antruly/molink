@@ -374,6 +374,19 @@ internal class SessionRegistry(private val context: Context) {
         }
     }
 
+    /// 重试 tapped on a notification row. Only a session that is actually
+    /// waiting -- a failure a retry can fix, or a reconnect still inside its
+    /// backoff -- is restarted; a stale row for a session that has meanwhile
+    /// connected (or that wants a verification code) is left alone instead of
+    /// opening a second socket over the same runtime.
+    fun retry(address: String) {
+        val runtime = byAddress[address] ?: return
+        val state = runtime.connection.state.value
+        val waiting = state is ConnectionState.Failed || state is ConnectionState.Reconnecting
+        android.util.Log.i("MolinkNotify", "retry request: $address state=${state::class.simpleName} restarted=$waiting")
+        if (waiting) runtime.connection.retryNow()
+    }
+
     fun close(address: String) {
         listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
         watchers.remove(address)?.cancel()

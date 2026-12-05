@@ -10,6 +10,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.molink.app.notify.NoticeRow
 import com.molink.app.notify.noticeId
+import com.molink.app.notify.retryId
+import com.molink.app.notify.stopId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,6 +118,7 @@ internal object SessionKeepAlive {
                 .putExtra(SessionKeepAliveService.EXTRA_STATUS, row.status)
                 .putExtra(SessionKeepAliveService.EXTRA_DETAIL, row.detail)
                 .putExtra(SessionKeepAliveService.EXTRA_ALERT, row.needsAttention)
+                .putExtra(SessionKeepAliveService.EXTRA_RETRY, row.retryable)
         }
         if (running) {
             context.startService(intent)
@@ -168,9 +171,21 @@ internal object SessionKeepAlive {
         )
         val close = PendingIntent.getService(
             context,
-            id,
+            stopId(row.address),
             Intent(context, SessionKeepAliveService::class.java)
                 .setAction(SessionKeepAliveService.ACTION_STOP_ONE)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, row.address),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        // 重试 sits beside 断开 only for a session that is waiting: a failure a
+        // retry can fix, or a reconnect that is still backing off. Tapping it
+        // restarts the socket in place, so the user does not have to open the
+        // page to do the one thing the row is already asking for.
+        val retry = PendingIntent.getService(
+            context,
+            retryId(row.address),
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_RETRY)
                 .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, row.address),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -203,6 +218,9 @@ internal object SessionKeepAlive {
             }
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(if (row.needsAttention) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
+            .apply {
+                if (row.retryable) addAction(0, context.getString(R.string.notice_retry), retry)
+            }
             .addAction(0, context.getString(R.string.notice_close), close)
         // The collapsed row carries only the short line; the host-side advice
         // ("open 偏好设置 → 安全 → 允许局域网/IP 访问") is a full sentence and

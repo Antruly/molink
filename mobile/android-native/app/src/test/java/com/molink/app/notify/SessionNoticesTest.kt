@@ -133,8 +133,31 @@ class SessionNoticesTest {
     fun `the notification id follows the address, not the list position`() {
         assertEquals(noticeId("a:1"), noticeId("a:1"))
         assertNotEquals(noticeId("a:1"), noticeId("a:2"))
-        // Open and close actions of one row must not share an id either, or the
-        // PendingIntents would replace each other.
+        // Open, close and retry actions of one row must not share an id either,
+        // or the PendingIntents would replace each other.
         assertNotEquals(noticeId("a:1"), stopId("a:1"))
+        assertNotEquals(noticeId("a:1"), retryId("a:1"))
+        assertNotEquals(stopId("a:1"), retryId("a:1"))
+    }
+
+    @Test
+    fun `a row offers retry only while the session is waiting`() {
+        // Offline, LAN access switched off, a directory that came back: all of
+        // those are fixed by dialling again, so the shade carries 重试.
+        assertTrue(canRetry(ConnectionState.Failed("x", kind = FailureKind.Offline)))
+        assertTrue(canRetry(ConnectionState.Failed("x", kind = FailureKind.AccessDenied)))
+        // A reconnect already inside its backoff can be hurried along.
+        assertTrue(canRetry(ConnectionState.Reconnecting(4, "network")))
+        assertTrue(noticeRow("a:1", "", ConnectionState.Failed("x")).retryable)
+
+        // A missing credential is not a retry: the same call would fail the
+        // same way, and the code box lives on the session page.
+        assertFalse(canRetry(ConnectionState.Failed("x", needsCode = true)))
+        assertFalse(canRetry(ConnectionState.Failed("x", needsCode = true, needsTotp = true)))
+        // Nothing to restart while the picture is up or the dial is starting.
+        assertFalse(canRetry(connected()))
+        assertFalse(canRetry(ConnectionState.Connecting("正在连接")))
+        assertFalse(canRetry(ConnectionState.Idle))
+        assertFalse(noticeRow("a:1", "", connected()).retryable)
     }
 }

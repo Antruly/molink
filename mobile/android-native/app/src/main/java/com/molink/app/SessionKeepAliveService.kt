@@ -40,6 +40,18 @@ class SessionKeepAliveService : Service() {
             }
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_RETRY) {
+            val address = intent.getStringExtra(EXTRA_ADDRESS)
+            Handler(Looper.getMainLooper()).post {
+                // A retry only restarts a session that is waiting; the registry
+                // ignores it for one that is already connected or dialing, so a
+                // stale row cannot open a second socket.
+                if (!address.isNullOrBlank()) {
+                    (application as? MoLinkApplication)?.registry?.retry(address)
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_OPEN) {
             val address = intent.getStringExtra(EXTRA_ADDRESS)
             val app = application as? MoLinkApplication
@@ -74,6 +86,7 @@ class SessionKeepAliveService : Service() {
                     status = status,
                     needsAttention = intent.getBooleanExtra(EXTRA_ALERT, false),
                     detail = intent.getStringExtra(EXTRA_DETAIL).orEmpty(),
+                    retryable = intent.getBooleanExtra(EXTRA_RETRY, false),
                 ),
                 foreground = true,
             )
@@ -147,9 +160,12 @@ class SessionKeepAliveService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_DETAIL = "detail"
         const val EXTRA_ALERT = "alert"
+        /// Set when the single session's row should carry 重试 as well.
+        const val EXTRA_RETRY = "retry"
         const val ACTION_STOP_ALL = "com.molink.app.STOP_ALL_SESSIONS"
         const val ACTION_STOP_ONE = "com.molink.app.STOP_ONE_SESSION"
         const val ACTION_OPEN = "com.molink.app.OPEN_SESSION"
+        const val ACTION_RETRY = "com.molink.app.RETRY_SESSION"
         private const val NOTIFICATION_ID = 0x4D4C
     }
 }

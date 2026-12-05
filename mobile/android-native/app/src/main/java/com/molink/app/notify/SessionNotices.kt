@@ -17,6 +17,9 @@ data class NoticeRow(
     /// The session page's full sentence, shown when the row is pulled open.
     /// Empty when there is nothing more to say than `status`.
     val detail: String = "",
+    /// The row carries a 重试 action: the session is waiting, and one tap
+    /// restarts it without opening the page first.
+    val retryable: Boolean = false,
 ) {
     val title: String get() = label.ifBlank { address }
 }
@@ -81,7 +84,26 @@ private fun readableReason(reason: String): String =
 
 fun noticeRow(address: String, label: String, state: ConnectionState): NoticeRow {
     val status = noticeStatus(state)
-    return NoticeRow(address, label, status.text, status.needsAttention, status.detail)
+    return NoticeRow(
+        address = address,
+        label = label,
+        status = status.text,
+        needsAttention = status.needsAttention,
+        detail = status.detail,
+        retryable = canRetry(state),
+    )
+}
+
+/// Whether the shade can restart the session on its own. A refusal that a
+/// retry can actually fix qualifies (offline host, LAN access switched on
+/// since, directory back up). The two credential failures do not: they want
+/// digits typed into the session page, and a button that re-dials without them
+/// would fail in the same way and look broken. A reconnect already waiting out
+/// its backoff qualifies too -- one tap skips the wait.
+fun canRetry(state: ConnectionState): Boolean = when (state) {
+    is ConnectionState.Failed -> !state.needsCode && !state.needsTotp
+    is ConnectionState.Reconnecting -> true
+    else -> false
 }
 
 /// The group header's line: how many sessions are held, and how many of them
@@ -104,4 +126,9 @@ fun summaryText(rows: List<NoticeRow>): String {
 /// can never outlive its session.
 fun noticeId(address: String): Int = 0x4D0000 or (address.hashCode() and 0xFFFF)
 
+/// Request codes for the row's two actions. They must differ from `noticeId`
+/// (and from each other) or the PendingIntents replace one another and a tap
+/// on 断开 would open the session instead.
 fun stopId(address: String): Int = 0x5D0000 or (address.hashCode() and 0xFFFF)
+
+fun retryId(address: String): Int = 0x6D0000 or (address.hashCode() and 0xFFFF)
