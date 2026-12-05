@@ -664,9 +664,9 @@
 > 实测（molink2 + 0.12.56 合成宿主 40841，`/home/zwy/molink-retry/retry-a.bin` 400 MB）：
 > 先把文件改名，让宿主回 `file`/`sending` `ok=false` `"not a file"` → 行内「主机拒绝了这次下载」
 > 与右侧「重试」（截图 `android-0.12.85-retry-failed.png`）；恢复文件后点「重试」→「传输任务 ·
-> 1 · 进行中 1」、24%→79% 进度（`…-retry-running.png`）→「已保存到 Download/moLink/retry-a.bin」，
+> 1 · 进行中 1」、截图时 9%（`…-retry-running.png`）、随后 79% →「已保存到 Download/moLink/retry-a.bin」，
 > 设备 sha256 `6ed5e85372e48880…cc5704` 与宿主源文件一致（`…-retry-done.png`）。再测断线：
-> 传输到 40% 时 `fuser -k` 掉宿主 → 行内「连接已断开」+「重试」、会话按 0.5/1/2/4 s 退避重连；
+> 传输进行中 `fuser -k` 掉宿主 → 行内「连接已断开」+「重试」、会话按 0.5/1/2/4 s 退避重连；
 > 重启宿主后自动 `hello` 恢复，点「重试」→ 日志 `retry task=2 name=retry-a.bin size=419430400` →
 > 419430400 字节、sha256 同前（存为 `retry-a (1).bin`）。`testDebugUnitTest` 20 套件 108 例
 > 0 失败（新增 `TransferTaskTest` 2 例），`logcat -b crash` 应用 0 崩溃。
