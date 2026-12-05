@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -48,6 +49,7 @@
 #include "session_auth.h"
 #include "session_intent.h"
 #include "session_preset.h"
+#include "transport/dataplane.h"
 #include "transport/switchable_transport.h"
 #include "transport/tile_deflate.h"
 #include "transport/video_send.h"
@@ -2389,6 +2391,43 @@ bool session_controller::start(const std::string* initial_token) {
     fields.push_back({"proto", transport->name()});
     fields.push_back({"path", transport->path()});
     diag().log(diag_level::info, "session.connect", std::string(), fields);
+  }
+  // Which carrier control and file traffic actually use. The video path is
+  // deliberately separate and is not reported here.
+  const dataplane::decision plane = dataplane::choose(
+      {transport->data_carrier(), transport->data_carrier_path(),
+       transport->is_open()},
+      {options_.quic_available && options_.quic_available->load(),
+       options_.http3_available && options_.http3_available->load()});
+  {
+    std::vector<diag_field> fields;
+    fields.push_back({"transport", plane.label});
+    fields.push_back({"protocol", transport->data_carrier()});
+    fields.push_back({"path", transport->data_carrier_path()});
+    fields.push_back({"carrier", plane.carrier_kind == dataplane::kind::quic
+                                    ? "quic"
+                                    : "fallback"});
+    if (!plane.reason.empty()) fields.push_back({"reason", plane.reason});
+    diag().log(diag_level::info, "session.transport", std::string(), fields);
+    if (!plane.reason.empty()) {
+      // One line of prose, next to the structured fields: this is what a
+      // console reader sees when QUIC was expected but the session fell back.
+      diag().log(diag_level::info, "session.transport.fallback",
+                 dataplane::reason_text(plane.reason),
+                 {{"reason", plane.reason},
+                  {"transport", plane.label},
+                  {"peer", peer_ip}});
+    }
+  }
+  // The same line on stderr, where the host console and the ready log look
+  // for it. Deliberately plain: `session transport=<label>` is the contract
+  // the probe greps for.
+  std::fprintf(stderr, "session transport=%s path=%s protocol=%s\n",
+               plane.label.c_str(), transport->data_carrier_path(),
+               transport->data_carrier());
+  if (!plane.reason.empty()) {
+    std::fprintf(stderr, "session transport.fallback reason=%s (%s)\n",
+                 plane.reason.c_str(), dataplane::reason_text(plane.reason));
   }
 
   // Earliest possible rejection: the peer address is known before the hello

@@ -1,0 +1,174 @@
+# M3-1：QUIC 数据面（控制 + 文件）
+
+> 状态：已实现，待人工验收
+> 分支：`feat/m3-quic-dataplane`
+> 基线：`v0.12.82`（`a1e8b44a`）
+
+## 1. 目标与范围
+
+宿主支持 QUIC 时，会话的 **控制消息** 与 **文件传输** 走 QUIC（原生 QUIC 流或
+HTTP/3 上的 WebSocket）；**视频维持现有拉流路径**，不迁移。QUIC 不可用（端口没开、
+证书不可用、建连超时、对端只肯走别的门）时立即回落 h2/WS，会话本身不失败，且启动
+日志与控制台写明实际承载和回落原因。
+
+本阶段不改任何 MOLK 帧格式（`docs/protocol.md` 未变），也没有新增包类型：控制仍是
+`packet_type::control (0x7f)` 里的 JSON，文件仍是 `packet_type::file_data (0x12)`
+的 256 KiB 分块。变化只在“这些字节走哪条物理路径”和“日志怎么如实描述”。
+
+## 2. 承载选择
+
+一条会话的数据面承载由**会话建立时走的门**决定，宿主不暗中改道：
+
+| 会话入口 | `data_carrier()` | 日志标签 |
+|---|---|---|
+| `--quic-port` 原生 QUIC 流（`quic_listener`） | `quic` | `quic` |
+| `--http3-port` WebSocket over HTTP/3（RFC 9220） | `http3` | `http3` |
+| 中继 ladder 选中 QUIC 端点（`quic_relay_transport`） | `quic` | `quic-relay` |
+| 中继 ladder 选中 HTTP/3 端点（`h3_relay_transport`） | `http3` | `http3-relay` |
+| 中继 ladder 选中 TCP/WS/UDP 端点 | `tcp` / `websocket` / `udp` | `tcp-relay` / `ws-relay` / `udp-relay` |
+| 直连 WebSocket（`/ws/session`，h1 或 h2） | `websocket` / `http2` | `ws` / `http2` |
+| ICE 打洞后的 P2P 路径 | 按对端选择的协议 | `<proto>-p2p` |
+
+两点说明：
+
+1. **中继/ICE 复合会话**由 `switchable_transport` 负责。文件字节与控制消息在 P2P
+   升级后仍留在 relay（UDP/ICE 没有重传，文件不能落在上面），视频才切到 ICE。
+   因此 `switchable_transport::data_carrier()` 报的是 **relay 的协议**，而不是
+   `name()` 当前的活动路径。日志因此不会把“视频在 ICE 上”误写成“文件在 QUIC 上”。
+2. **宿主不能替对端选择门。** 浏览器只会连它支持的入口；本 core 的欢迎消息已经
+   通过 `transports` / `transport_ports` 公布 QUIC 与 HTTP/3 端口，是否使用由对端
+   决定。QUIC 不可用时不会多等一秒：会话在原有入口上照常建立。
+
+## 3. 回落矩阵
+
+`backend/src/transport/dataplane.{h,cpp}` 是一个纯函数决策：
+`dataplane::choose({protocol, path, open}, {host_quic, host_http3})`。
+
+| 会话承载 | 宿主 QUIC 端口 | 结果 `transport=` | `carrier=` | 回落原因 |
+|---|---|---|---|---|
+| `quic` | 任意 | `quic` / `quic-relay` | `quic` | — |
+| `http3` | 任意 | `http3` / `http3-relay` | `quic` | — |
+| 非 QUIC，`path=relay` | 任意 | `ws-relay` 等 | `fallback` | `relay-fallback` |
+| 非 QUIC，`path=direct` | 任一可用 | `ws` / `http2` | `fallback` | `peer-not-quic` |
+| 非 QUIC，`path=direct` | 都不可用 | `ws` / `http2` | `fallback` | `quic-unavailable` |
+| 任意，会话开始时已关闭 | 任意 | 实际标签 | `fallback` | `carrier-closed` |
+
+* `relay-fallback`：中继端点由目录的 ladder 排序决定，宿主自己的监听端口与这次
+  选择无关。
+* `peer-not-quic`：宿主确实在服务 QUIC，但对端从别的门进来了。
+* `quic-unavailable`：本机没有可用的 QUIC/HTTP3 监听（端口占用、证书不可用、
+  构建无 QUIC 等）。启动时的 `molink quic:` / `molink http3:` 行已经写明原因。
+* `carrier-closed`：传输对象自称 QUIC 但已经关闭，它没有真正承载过任何字节。
+
+## 4. 可观测性
+
+会话开始（`session_controller::start`）时写三处，内容一致：
+
+**控制台 / stderr（probe 断言的就是这一行）**
+
+```text
+session transport=quic path=direct protocol=quic
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+```
+
+**诊断日志（`session.transport`）**
+
+```text
+INFO session.transport transport=quic protocol=quic path=direct carrier=quic
+INFO session.transport transport=ws protocol=websocket path=direct carrier=fallback reason=peer-not-quic
+INFO session.transport.fallback reason=peer-not-quic transport=ws peer=127.0.0.1 :: QUIC is served but the peer connected over another protocol
+```
+
+`sanitize_message` / `is_secret_key` 会对诊断日志的字段做脱敏；这里没有敏感字段，
+`transport=`、`carrier=`、`reason=` 都会原样保留。
+
+## 5. 文件通道的可靠、有序与背压
+
+文件通道原本就是“可靠有序 + 拉取驱动 + 应用层背压”：
+
+* 每条 `file_data` 带 `(transfer id, offset)`，接收端按 offset 连续写入 `.part`；
+  乱序时回 `file-nack`，超出 16 个分块窗口或 30 秒无进展即失败（`file_transfer`）。
+* 下载是 **pull 驱动**：宿主每收到一个 `{"action":"pull"}` 才读 256 KiB 发一块，
+  拉取入队失败就保留同一块与 offset，由重试定时器重发，不会跳过数据。
+* 因此宿主从不会把整个文件读进内存：最多一个 256 KiB 的待发分块。
+
+本次为 QUIC 补的是**写队列背压**。`uvcpp_quic_connection::write_stream()` 只是
+“受理”，libuvcpp 自身的发送队列没有上限；在回环或高速链路上，拉取循环可以比
+网络排空快得多。`stream_transport` 新增有界模式：
+
+* 构造参数 `max_inflight`（字节）。直连 QUIC 监听器使用 **8 MiB**；TCP、ICE 和
+  进程内 writer 仍用默认值 0（无界，行为不变）。
+* 每次被 writer 受理的写入（含 `send_text` 的控制包）计入在途；QUIC 的
+  `on_write` 完成回调按 FIFO 释放（`note_write(status)`）。
+* 超出窗口的写入返回 `false`，上层保留当前 offset 等下一次 pull；这与
+  `file_transfer` 既有的重试语义天然衔接。
+* 单个视频包可以超过整个窗口，但只在窗口为空时放行（无损关键帧必须有出路）；
+  非视频包从不走这个例外。
+* `on_write` 报非零状态表示这些字节永远不会到达：传输关闭并上报一次，而不是
+  静默丢数据。
+
+## 6. 验证步骤
+
+```bash
+cmake -S backend -B build
+cmake --build build -j 8
+ctest --test-dir build --output-on-failure
+python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
+```
+
+`tools/quic_probe.py` 会：
+
+1. 用 `--no-capture --no-input` 起一个本地宿主（随机空闲端口）；
+2. 通过**原生 QUIC 入口**（ALPN `molink`）建立会话，说话的就是 MOLK 协议；
+3. 列目录（`browse`）、上传 1 MiB 随机文件（4 × 256 KiB `file_data` +
+   `complete`）、再下载回来（逐块 `pull`）；
+4. 比较源文件、宿主副本和下载副本的 SHA-256；
+5. 另开一条 WebSocket 会话，确认同机日志里同时出现 `session transport=quic`
+   与 `session transport=ws`，且 WS 那条带 `reason=peer-not-quic` 的回落行。
+
+依赖：`aioquic` 与 `websockets`。脚本会在系统临时目录下自建虚拟环境并重执行
+（`MOLINK_PROBE_PIP_INDEX` 可指定镜像）；`--no-bootstrap` 可禁用并让缺依赖直接
+报错。
+
+新增的单元测试：
+
+* `dataplane`（`backend/tests/dataplane_test.cpp`）—— 纯函数回落决策：QUIC/HTTP3
+  判定、标签拼装、四种回落原因、已关闭承载。无 socket、无 libuvcpp。
+* `stream_budget`（`backend/tests/stream_transport_budget_test.cpp`）—— 有界写
+  路径：窗口拒绝、FIFO 释放、控制包计入、超窗视频例外、拒收不计费、失败完成关闭。
+
+## 7. 已知限制
+
+* **不迁移已建立的会话。** 浏览器以 WebSocket 连入后不会在会话中途改走 QUIC；
+  要拿到 QUIC 数据面，对端需要直接连 `--quic-port` / `--http3-port`（本 core 已
+  在欢迎消息里公布）。会话中途换承载需要新的协商帧，会增加失败面与延迟，本阶段
+  明确不做。
+* **中继端点顺序由目录决定。** `p2p_manager`（不在本任务改动范围）按目录给的
+  `endpoints` 顺序建 ladder；若目录把 websocket 排在 quic 前面，回落原因会如实
+  写成 `relay-fallback`，而不会由宿主私自重排。
+* **8 MiB 在途窗口是常量。** 它大于一个 256 KiB 分块数个数量级，也小于本机
+  核心的单会话文件队列预算（4 MiB 调度器 + 8 MiB relay 预算）；没有按 RTT/BDP
+  自适应。QUIC 自己的流控与拥塞控制仍是主背压，这一层只防“应用层无限排队”。
+* **`on_write` 依赖 libuvcpp 1.8.8+ 的逐次完成契约**（一次 `write_stream()` 对应
+  一次回调）。更旧的版本不会回调，窗口只进不出；发布构建使用的 1.13.1 已满足。
+* **HTTP/3 入口没有新增应用层窗口**：`h3_ws_transport` 的发送由 libuvcpp 的
+  extended-CONNECT 流队列托管，队列满时 `send_binary` 返回非零、本层如实返回
+  `false`。文件通道在其上仍是拉取驱动、一次一块，`send_binary` 被拒时
+  `file_transfer` 保留同一 offset 重试，因此宿主侧仍然只有一块待发数据。
+* **探针要求本机可安装 `aioquic`**（首次运行需要能访问包索引）。离线环境用
+  `--no-bootstrap` 并预先装好依赖。
+
+## 8. 宿主通告 QUIC 与阶梯优先（M3-3）
+
+* `/api/transports` 新增 `endpoints` 数组，内容是宿主自己的可连接端点，形状与目录给
+  `relay_info::endpoints` 相同（`protocol`/`host`/`port`/`secure`）。只有 QUIC
+  监听确实起来时才出现 `quic` 条目；端口为 0 时数组为空，对端不会去试一个死端口。
+  `host` 取调用方请求的 `Host` 头（去掉端口），没有时退回配置的绑定地址。
+* `p2p_manager::make_relay()` 在按目录顺序建 ladder 之前先调用
+  `order_relay_endpoints()`：用 `std::stable_sort` 把所有 `quic` 端点移到最前，
+  其余端点（以及多条 QUIC 之间）保持目录给的相对顺序。QUIC 建连失败后
+  `relay_ladder` 仍按原相对顺序回落到 TCP / HTTP3 / WebSocket。
+* 两个纯函数放在 `p2p_manager.h`，单测 `p2p_relay_order` 覆盖：
+  `tcp,quic,http3 → quic,tcp,http3`、多条 QUIC 的相对顺序、无 QUIC 时不变，
+  以及 QUIC 端口为 0 时不上报。

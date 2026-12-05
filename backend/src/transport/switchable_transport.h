@@ -24,6 +24,10 @@ class switchable_transport final
 
   const char* name() const override;
   const char* path() const override;
+  /// Control and file bytes stay on the relay even after the video moved to
+  /// ICE, so the data-plane log has to report the relay, not the active path.
+  const char* data_carrier() const override;
+  const char* data_carrier_path() const override;
   std::string peer_ip() const override;
   unsigned int peer_port() const override;
 

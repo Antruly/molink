@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -19,6 +20,11 @@ namespace molink {
 ///
 /// The `protocol` argument is only the label the welcome and the toolbar
 /// report ("quic" or "tcp"); the framing is identical.
+///
+/// A bounded transport (QUIC) passes `max_inflight` and calls note_write()
+/// once per completed write. Without the bound the underlying QUIC queue
+/// grows without limit: a viewer that pulls a file faster than the network
+/// drains it makes the host buffer the whole file in memory.
 class stream_transport final : public session_transport {
  public:
   /// Writes bytes to the stream; false when the stream is gone.
@@ -30,14 +36,20 @@ class stream_transport final : public session_transport {
                          std::size_t len)>;
   using close_fn = std::function<void(int code, const std::string& reason)>;
 
+  /// No in-flight budget: the historical behaviour, kept for TCP and the
+  /// in-process writers.
+  static constexpr std::size_t kUnbounded = 0;
+
   stream_transport(write_fn write, close_fn close,
                    const char* protocol = "quic",
                    std::string peer_ip = std::string(),
-                   unsigned int peer_port = 0);
+                   unsigned int peer_port = 0,
+                   std::size_t max_inflight = kUnbounded);
   stream_transport(channel_write_fn write, close_fn close,
                    const char* protocol = "quic",
                    std::string peer_ip = std::string(),
-                   unsigned int peer_port = 0);
+                   unsigned int peer_port = 0,
+                   std::size_t max_inflight = kUnbounded);
   ~stream_transport() override;
 
   const char* name() const override { return protocol_; }
@@ -54,6 +66,17 @@ class stream_transport final : public session_transport {
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
 
+  /// Bytes accepted by write_ but not yet confirmed complete.
+  std::size_t inflight_bytes() const {
+    return inflight_.load(std::memory_order_relaxed);
+  }
+
+  /// One accepted write completed: `status` 0 when the peer confirmed all of
+  /// its bytes, non-zero when the stream died before that. Bounded writers
+  /// call this once per accepted write, in order. A non-zero status closes
+  /// the transport, because the bytes can never arrive.
+  void note_write(int status);
+
   /// Bytes received on the stream, in arrival order.
   void feed(const uint8_t* data, std::size_t len);
   /// The peer finished its side of the stream.
@@ -61,6 +84,13 @@ class stream_transport final : public session_transport {
 
  private:
   void deliver_close(int code, const std::string& reason);
+  /// True when a write of @p len on @p channel fits under the budget.
+  bool write_fits(transport_channel channel, std::size_t len) const;
+  /// Budget check, hand-off to the writer, and in-flight accounting. Both
+  /// send_text and send_binary use it, because the QUIC connection reports
+  /// every accepted write, whatever channel produced it.
+  bool accept_write(transport_channel channel, const uint8_t* data,
+                    std::size_t len);
 
   const char* protocol_;
   std::string peer_ip_;
@@ -68,6 +98,14 @@ class stream_transport final : public session_transport {
   write_fn write_;
   channel_write_fn channel_write_;
   close_fn close_;
+  /// Largest number of unconfirmed write bytes this transport holds; 0 means
+  /// unbounded.
+  std::size_t max_inflight_ = kUnbounded;
+  /// Read from worker threads (port forward) and written on the loop.
+  std::atomic<std::size_t> inflight_{0};
+  /// Lengths of the accepted writes that are still waiting for note_write(),
+  /// in the order they were accepted.
+  std::deque<std::size_t> pending_writes_;
   /// Video frames a bounded writer refused locally (the direct TCP backlog).
   std::atomic<std::uint64_t> dropped_video_{0};
   text_handler text_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -33,6 +34,43 @@
 #include "transport/switchable_transport.h"
 
 namespace molink {
+
+/// QUIC is the preferred relay carrier: it carries the control stream and
+/// file bytes with one handshake, and the ladder falls back to TCP/HTTP3/WS
+/// when it fails. The directory may list endpoints in any order, so the host
+/// moves QUIC ahead of the rest before building the ladder.
+inline bool prefers_quic(const std::string& protocol) {
+  return protocol == "quic";
+}
+
+/// Stable-sort relay endpoints in place: every QUIC endpoint moves ahead of
+/// TCP/HTTP3/WS, while the relative order of everything else (and of several
+/// QUIC endpoints among themselves) stays exactly as the directory gave it.
+inline void order_relay_endpoints(
+    std::vector<server_client::relay_endpoint>& endpoints) {
+  std::stable_sort(endpoints.begin(), endpoints.end(),
+                   [](const server_client::relay_endpoint& lhs,
+                      const server_client::relay_endpoint& rhs) {
+                     return prefers_quic(lhs.protocol) &&
+                            !prefers_quic(rhs.protocol);
+                   });
+}
+
+/// The host's own QUIC endpoint as advertised to a directory or local relay
+/// service. `quic_port <= 0` means the listener never came up, so nothing is
+/// advertised: a peer must not waste a handshake on a dead port.
+inline std::vector<server_client::relay_endpoint> advertised_quic_endpoints(
+    int quic_port, const std::string& host) {
+  std::vector<server_client::relay_endpoint> out;
+  if (quic_port <= 0 || quic_port > 65535) return out;
+  server_client::relay_endpoint endpoint;
+  endpoint.protocol = "quic";
+  endpoint.host = host;
+  endpoint.port = quic_port;
+  endpoint.secure = true;
+  out.push_back(std::move(endpoint));
+  return out;
+}
 
 /// Coordinates ICE endpoints for both roles:
 ///
