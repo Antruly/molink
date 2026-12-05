@@ -11,6 +11,7 @@ import {
   Keyboard,
   Languages,
   Moon,
+  MousePointer2,
   Network,
   Sun,
   Timer,
@@ -759,6 +760,7 @@ export function PreferencesControls({
   )
   const localMode = useAppStore((state) => state.localMode)
   const security = useAppStore((state) => state.security)
+  const saveSecurity = useAppStore((state) => state.saveSecurity)
   const defaultPreset = useAppStore((state) => state.defaultPreset)
   const setDefaultPreset = useAppStore((state) => state.setDefaultPreset)
   const advancedQuality = useAppStore((state) => state.advancedQuality)
@@ -932,6 +934,25 @@ export function PreferencesControls({
               checked={quality}
               onChange={setQuality}
               label={t('settings.watermark')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <MousePointer2 size={14} className="text-accent" />
+                {t('settings.showRemoteCursor')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.showRemoteCursorHint')}
+              </div>
+            </div>
+            <Toggle
+              checked={security?.show_remote_cursor === true}
+              onChange={(enabled) =>
+                void saveSecurity({ showRemoteCursor: enabled })
+              }
+              label={t('settings.showRemoteCursor')}
             />
           </div>
 

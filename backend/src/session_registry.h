@@ -9,6 +9,7 @@
 
 #include "capabilities.h"
 #include "clipboard_pull.h"
+#include "protocol/channel_set.h"
 #include "transport/channel_scheduler.h"
 #include "transport/session_transport.h"
 
@@ -132,6 +133,17 @@ struct session_info {
   /// each message when several viewers are connected.
   std::string client_name;
   std::string client_id;
+  /// Major wire version the viewer advertised in hello; 0 when the hello
+  /// predates the field or carried a value the host could not read. A newer
+  /// version never reaches a live session: the hello is refused first.
+  int viewer_protocol = 0;
+  /// Channel set this session may use, already intersected with what the host
+  /// serves. Every channel the host has when the viewer did not declare a
+  /// list, so a client from before the field keeps its traffic unchanged.
+  uint32_t channels = protocol::kChannelsAll;
+  /// True when `channels` came from the viewer's hello rather than the legacy
+  /// default; the welcome echoes both so the page can tell them apart.
+  bool channels_declared = false;
   /// Waiting for the local user to approve a no-code request.
   bool awaiting_approval = false;
   uint32_t access_request_id = 0;

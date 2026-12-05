@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "capture/av1_encoder.h"
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 #include "capture/frame_budget.h"
 #include "capture/pipeline_stats.h"
 #include "capture/stream_policy.h"
@@ -146,7 +146,9 @@ struct cursor_snapshot {
 
 /// One selectable monitor as reported by the capture backend. `width/height`
 /// are capture pixels; `input_width/input_height` are the units the input
-/// injector uses (points on macOS, desktop pixels on X11/Windows).
+/// injector uses (points on macOS, desktop pixels on X11/Windows). `scale` is
+/// capture pixels per input unit, derived with display_scale() so a scaled
+/// desktop reports one number instead of two sizes.
 struct display_info {
   int index = 0;
   std::string name;
@@ -156,6 +158,9 @@ struct display_info {
   uint16_t height = 0;
   int input_width = 0;
   int input_height = 0;
+  /// 1.0 unless frames and pointer coordinates use different grids (Wayland
+  /// fractional scaling, macOS Retina).
+  double scale = 1.0;
   bool primary = false;
 };
 
@@ -171,6 +176,8 @@ struct display_change_notice {
   int width = 0;
   int height = 0;
   bool primary = false;
+  /// Capture pixels per input unit of the display now captured.
+  double scale = 1.0;
   /// The complete new monitor list, already re-indexed.
   std::vector<display_info> displays;
 };
@@ -198,6 +205,9 @@ struct capture_options {
   int change_threshold = 4;
   /// Monitor index to capture initially (0 = first/primary).
   int display_index = 0;
+  /// Include the host pointer in what the viewer paints. Off by default: the
+  /// controller's own cursor is immediate, a captured cursor trails a frame.
+  bool show_remote_cursor = false;
 };
 
 /// Host-level AV1 knobs from the settings page. `qp` and `max_area_percent`
@@ -234,6 +244,10 @@ class capture_source {
   /// Wayland portal composites it into the stream). The page then hides its
   /// own cursor instead of drawing a second one.
   virtual bool embedded_cursor() const { return false; }
+
+  /// True when this capture reports the host pointer at all (embedded in the
+  /// pixels or as a separate shape the page paints). Off by default.
+  virtual bool remote_cursor() const { return false; }
 
   /// Tile format the active preset produces, for recovery paths that build
   /// tiles by hand (a refresh must not paint colour over a monochrome preset).

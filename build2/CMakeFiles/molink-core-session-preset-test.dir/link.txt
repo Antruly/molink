@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-session-preset-test.dir/link.d "CMakeFiles/molink-core-session-preset-test.dir/tests/session_preset_test.cpp.o" "CMakeFiles/molink-core-session-preset-test.dir/src/session_preset.cpp.o" "CMakeFiles/molink-core-session-preset-test.dir/src/capture/quality_profile.cpp.o" -o molink-core-session-preset-test

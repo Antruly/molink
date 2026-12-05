@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-dirty-rects-test.dir/link.d "CMakeFiles/molink-core-dirty-rects-test.dir/tests/dirty_rects_test.cpp.o" "CMakeFiles/molink-core-dirty-rects-test.dir/src/capture/dirty_rects.cpp.o" -o molink-core-dirty-rects-test

@@ -1,0 +1,2 @@
+# Empty dependencies file for molink-core-update-logic-test.
+# This may be replaced when dependencies are built.

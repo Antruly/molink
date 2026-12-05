@@ -47,6 +47,24 @@ void test_absolute_axis() {
   expect_near(absolute_axis(0.7, 0), 0.0, "an empty axis is not a division");
 }
 
+void test_pixel_order() {
+  using molink::wayland::to_bgra;
+  // BGRx: slot 0 is blue. A red pixel (B=0, G=0, R=255) keeps R in slot 2.
+  expect(to_bgra(0, 0, 255, 0xff, false).r == 255,
+         "BGRx red keeps red in slot 2");
+  expect(to_bgra(0, 0, 255, 0xff, false).b == 0,
+         "BGRx red has no blue");
+  // RGBx: slot 0 is red; it must move to slot 2.
+  expect(to_bgra(255, 0, 0, 0xff, true).r == 255,
+         "RGBx red moves red to slot 2");
+  expect(to_bgra(255, 0, 0, 0xff, true).b == 0,
+         "RGBx red has no blue");
+  // And the same for blue, so a swap cannot pass both directions.
+  expect(to_bgra(255, 0, 0, 0xff, false).b == 255, "BGRx blue stays blue");
+  expect(to_bgra(0, 0, 255, 0xff, true).b == 255, "RGBx blue moves to slot 0");
+  expect(to_bgra(1, 2, 3, 0xee, true).a == 0xee, "alpha is preserved");
+}
+
 void test_keycode_translation() {
   using molink::wayland::x11_to_evdev_keycode;
   // X keycode 38 is KEY_A (30) on the fixed evdev keymap.
@@ -61,6 +79,7 @@ void test_keycode_translation() {
 int main() {
   test_button_mapping();
   test_absolute_axis();
+  test_pixel_order();
   test_keycode_translation();
   if (failures == 0) {
     std::printf("wayland_math: all checks passed\n");

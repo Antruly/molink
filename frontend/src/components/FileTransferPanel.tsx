@@ -3906,6 +3906,12 @@ export function FileTransferPanel({
 
   const onRemoteDragStart = useCallback(
     (event: DragEvent, entry: FileEntry, entryPath: string) => {
+      // Controls inside the row (download, refresh, ...) own their presses;
+      // starting a drag from them would stage the same file a second time.
+      if ((event.target as HTMLElement).closest('[data-no-drag]')) {
+        event.preventDefault()
+        return
+      }
       const items = dragItemsAt(entry, entryPath)
       // The requirement is that the page never starts a local file drag: it
       // has no bytes yet and the shell owns the real drag. Pointer events keep
@@ -5159,6 +5165,11 @@ export function FileTransferPanel({
                               entry.size,
                             )
                           }
+                          // The row is draggable; without this, pressing the
+                          // download button also starts an HTML5 drag and the
+                          // drag-out path downloads the same file a second
+                          // time (issue: "点下载又出来一个拖动再下一次").
+                          data-no-drag
                           className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-accent"
                           aria-label={t('files.download')}
                           title={t('files.download')}

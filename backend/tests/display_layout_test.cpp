@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 
 namespace {
 
@@ -133,6 +133,45 @@ void test_find_by_name() {
          "an empty name never matches");
 }
 
+void test_next_display_index() {
+  const std::vector<display_layout_entry> list = two_monitors();
+  expect(next_display_index(list, "\\\\.\\DISPLAY2") == 1,
+         "the panel being captured is kept after a re-enumeration");
+  expect(next_display_index(list, "\\\\.\\DISPLAY9") == 0,
+         "an unplugged panel falls back to the primary monitor");
+  expect(next_display_index(list, "") == 0,
+         "no previous name selects the primary monitor");
+  std::vector<display_layout_entry> moved = two_monitors();
+  moved[0].primary = false;
+  moved[1].primary = true;
+  expect(next_display_index(moved, "\\\\.\\DISPLAY9") == 1,
+         "the fallback follows the primary flag, not the list position");
+  expect(next_display_index({}, "\\\\.\\DISPLAY1") == 0,
+         "an empty list still yields a usable index");
+}
+
+void test_display_scale() {
+  expect(display_scale(1920, 1920) == 1.0,
+         "an unscaled monitor reports 1.0");
+  expect(display_scale(3840, 1920) == 2.0, "a Retina panel reports 2.0");
+  expect(display_scale(2560, 2048) == 1.25,
+         "a 125% Wayland desktop reports 1.25");
+  expect(display_scale(3840, 2560) == 1.5,
+         "a 150% Wayland desktop reports 1.5");
+  expect(display_scale(3440, 2752) == 1.25,
+         "a fractional buffer size still yields a clean ratio");
+  expect(display_scale(2560, 1920) == 1.333,
+         "odd ratios are rounded to three decimals");
+  expect(display_scale(0, 1920) == 1.0,
+         "a missing capture size falls back to 1.0");
+  expect(display_scale(1920, 0) == 1.0,
+         "a missing input size falls back to 1.0");
+  expect(display_scale(100, 1000) == 0.25,
+         "an absurdly small ratio is clamped");
+  expect(display_scale(10000, 1000) == 4.0,
+         "an absurdly large ratio is clamped");
+}
+
 void test_reason_names() {
   expect(std::string(display_change_reason_name(
              display_change_reason::hotplug)) == "hotplug",
@@ -159,6 +198,8 @@ int main() {
   test_position_and_primary_are_hotplug();
   test_primary_selection();
   test_find_by_name();
+  test_next_display_index();
+  test_display_scale();
   test_reason_names();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

@@ -13,11 +13,20 @@ import {
   type Frame,
 } from './protocol'
 import { formatHost } from './net'
+import { readProtocolWindow } from './protocol-window'
 import {
   assessP2pVideo,
   kBackpressureGapFreshMs,
 } from './p2p-video-health'
 import { logDiag } from './diag-log'
+import {
+  TERM_FRAME_OUTPUT,
+  decodeControl,
+  decodeTerminalBody,
+  encodeTerminalInputBody,
+  isTerminalMessageType,
+  type TerminalControl,
+} from './terminal'
 import { isInputErrorCode, redactDiagnosticText } from './input-errors'
 import { H264StreamDecoder, h264StreamSupported } from './h264-stream'
 import { inflateTile, tileDeflateCapable } from './tile-deflate'
@@ -43,6 +52,7 @@ import {
   sessionTokenFor,
 } from './session-store'
 import {
+  channelsForIntent,
   normalizeSessionIntent,
   type SessionIntent,
 } from './session-intent'
@@ -59,6 +69,9 @@ export interface DisplayInfo {
   y: number
   width: number
   height: number
+  /// Capture pixels per input unit: 1.0 on an unscaled desktop, 1.25/1.5/2.0
+  /// on fractional-scale Wayland and Retina macOS.
+  scale?: number
   primary?: boolean
 }
 
@@ -103,6 +116,8 @@ export interface Welcome {
     backend?: string
     /** The host pointer is part of the picture (Wayland portal); hide ours. */
     embedded_cursor?: boolean
+    /** The host reports its pointer at all. Off by default: use our own. */
+    remote_cursor?: boolean
     /** The capture backend implements set_display_mode. */
     can_set_display_mode?: boolean
   }
@@ -173,6 +188,15 @@ export interface Welcome {
   call?: boolean
   device_name?: string
   device_id?: string
+  /// The channel set this session actually carries, one boolean per channel
+  /// name (docs/protocol.md §4.1.3). `channels.terminal` false means terminal
+  /// control and 0x1a bytes would be refused: a host with the remote terminal
+  /// switched off says so here instead of failing the first `term-open`.
+  /// Absent on hosts older than the channel negotiation.
+  channels?: Record<string, boolean>
+  /// True when `channels` echoes a list this viewer declared rather than the
+  /// legacy default that carries every host channel.
+  channels_declared?: boolean
 }
 
 export interface CursorShape {
@@ -355,6 +379,13 @@ export type SessionEvent =
       message?: string
     }
   | { kind: 'voice'; data: Uint8Array }
+  /// Terminal bytes on the session connection (packet type 0x1a). `seq` is the
+  /// number of bytes the host had already written to this terminal before the
+  /// chunk, so the same dedupe/replay rule as `/ws/terminal` applies.
+  | { kind: 'terminal-data'; id: number; seq: number; data: Uint8Array }
+  /// A `term-*` control message (or an `error` that names a terminal) from the
+  /// session connection. Same shapes as the terminal endpoint.
+  | { kind: 'terminal-control'; message: TerminalControl }
   /// A short-lived, non-fatal message for the view (for example one input
   /// event the host rejected). It must not change the session phase.
   | { kind: 'notice'; message: string }
@@ -1121,46 +1152,24 @@ export class MolinkClient {
       } else {
         // Send the code as well: if the host restarted, the resume token is
         // unknown and the code still authenticates in the same round trip.
+        const capabilities = this.helloCapabilityFields()
         this.helloPayload = {
           type: 'hello',
           token,
           // Which page opened this session. The host must not capture a
           // picture for a files/chat/terminal tab.
           intent: this.intent,
-          // The host then attaches a per-block sequence map to every frame
-          // response, which names the cells a lost frame left stale.
-          seq_clock: true,
-          // The host may deflate each tile body on the send thread (issue
-          // #177). Only advertised when this browser can actually inflate:
-          // the fallback is the host's unchanged raw tile path.
-          tile_deflate: this.videoPage && tileDeflateCapable(),
-          // Ask the host to drive the frame clock instead of answering a
-          // request per frame. The host confirms in `welcome`; until then the
-          // pull loop keeps running.
-          video_push: this.wantsVideoPush(),
-          // This browser can decode the host's H.264 stream through WebCodecs;
-          // the host picks it when AV1 is not decodable by every viewer.
-          h264_stream: this.videoPage && this.h264Capable,
-          vp9_stream: this.videoPage && this.vp9Capable,
-          vp8_stream: this.videoPage && this.vp8Capable,
-          av1_native: this.videoPage && this.av1NativeCapable,
-          // This page can answer a range fetch for a file on its local
-          // clipboard, which lets the host paste virtual files straight into
-          // the destination folder. The host confirms by echoing
-          // `clipboard_stream` in welcome; without it the upload path stays.
-          clipboard_stream: true,
-          // This page understands clipboard-sync.files and downloads the
-          // bytes with clipboard-pull. Older clients only get the legacy path
-          // list.
-          clipboard_pull: true,
-          // A browser with WebRTC lets the host send H.264 as a real video
-          // track instead of MOLK frames. A non-desktop page has no track.
-          webrtc: this.videoPage && typeof RTCPeerConnection !== 'undefined',
+          // The ability claims in both shapes: `capabilities` is what this
+          // version reads, the flat booleans are what hosts before 0.12.67
+          // understand. A field in the object wins on this host; older hosts
+          // ignore the object as an unknown field.
+          ...capabilities.flat,
+          capabilities: capabilities.capabilities,
           ...(this.resumeToken ? { session: this.resumeToken } : {}),
           ...(clientName ? { name: clientName } : {}),
           ...(clientId ? { device_id: clientId } : {}),
           client: 'molink-web',
-          protocol: 1,
+          protocol: PROTOCOL_VERSION,
         }
         this.sendHello()
       }
@@ -1216,6 +1225,14 @@ export class MolinkClient {
       // frame and the close can race, and the proxy may only deliver the
       // close.
       const closeReason = event.reason ?? ''
+      // The hello_required answer already reported the protocol window; the
+      // close that follows this page's own rejection must not replace it with
+      // a generic "closed (1008)" banner.
+      if (this.lastErrorCode === 'protocol_unsupported') {
+        this.handlers.onPhase?.('error', 'protocol_unsupported')
+        shellSession.notifyEnded('close')
+        return
+      }
       // The local core refused an outbound session because this machine is a
       // host-only target. Terminal: falling back to the direct socket or the
       // device's own socket would undo the policy the core just applied.
@@ -1562,14 +1579,12 @@ export class MolinkClient {
   private sendHello(retry = true): void {
     if (this.helloPayload === null || !this.isLive()) return
     // The payload is built when the socket opens; the codec probes settle
-    // afterwards. Refresh the capability flags so a re-send after a probe (or
-    // after a codec turned out undecodable) reaches the host instead of
+    // afterwards. Refresh both capability shapes so a re-send after a probe
+    // (or after a codec turned out undecodable) reaches the host instead of
     // replaying the snapshot taken at connect time.
-    this.helloPayload.video_push = this.wantsVideoPush()
-    this.helloPayload.h264_stream = this.h264Capable
-    this.helloPayload.vp9_stream = this.vp9Capable
-    this.helloPayload.vp8_stream = this.vp8Capable
-    this.helloPayload.av1_native = this.av1NativeCapable
+    const capabilities = this.helloCapabilityFields()
+    this.helloPayload.capabilities = capabilities.capabilities
+    Object.assign(this.helloPayload, capabilities.flat)
     this.sendJson(this.helloPayload)
     this.helloAttempts += 1
     if (!retry || this.helloTimer !== null) return
@@ -1607,6 +1622,54 @@ export class MolinkClient {
   /// keeps its own control socket but never asks for a frame or a push clock.
   private get videoPage(): boolean {
     return normalizeSessionIntent(this.intent) === 'desktop'
+  }
+
+  /// The hello capabilities as the nested object newer hosts read first, and
+  /// as the flat booleans every earlier host understands. One function keeps
+  /// the two shapes in step: a decoder probe that settles after connect
+  /// refreshes both instead of only the flat names.
+  ///
+  /// `channels` rides in the object only: a host that predates the channel
+  /// vocabulary ignores unknown fields, and this version reads the object
+  /// before the flat list, so one shape is enough here.
+  private helloCapabilityFields(): {
+    capabilities: Record<string, unknown>
+    flat: Record<string, boolean>
+  } {
+    const video = this.videoPage
+    const encoder = {
+      h264: video && this.h264Capable,
+      vp9: video && this.vp9Capable,
+      vp8: video && this.vp8Capable,
+      webrtc: video && typeof RTCPeerConnection !== 'undefined',
+      seq_clock: true,
+      tile_deflate: video && tileDeflateCapable(),
+      video_push: this.wantsVideoPush(),
+    }
+    return {
+      capabilities: {
+        video: { ...encoder },
+        clipboard: { stream: true, pull: true },
+        // The channels this page actually uses. The host answered an
+        // undeclared hello with every channel, which left the clipboard and
+        // file gates open for panel-only tabs (§4.1.3).
+        channels: channelsForIntent(this.intent),
+      },
+      flat: {
+        h264_stream: encoder.h264,
+        vp9_stream: encoder.vp9,
+        vp8_stream: encoder.vp8,
+        // av1 is injected by the local core proxy, which knows whether dav1d
+        // is available; av1_native is this page's own decoder probe.
+        av1_native: video && this.av1NativeCapable,
+        webrtc: encoder.webrtc,
+        seq_clock: encoder.seq_clock,
+        tile_deflate: encoder.tile_deflate,
+        video_push: encoder.video_push,
+        clipboard_stream: true,
+        clipboard_pull: true,
+      },
+    }
   }
 
   private wantsVideoPush(): boolean {
@@ -1931,6 +1994,34 @@ export class MolinkClient {
     this.sendRawPacket(packet)
   }
 
+  /// Terminal control on the session connection: the same JSON shapes
+  /// `/ws/terminal` uses (`term-open`, `term-attach`, `term-resize`,
+  /// `term-close`). Returns false when this session has no live transport, so
+  /// the caller can keep the message queued instead of dropping it.
+  sendTerminalControl(message: TerminalControl): boolean {
+    if (!this.isLive()) return false
+    this.sendJson(message as unknown as Record<string, unknown>)
+    return true
+  }
+
+  /// Keystrokes or paste bytes for one terminal, as a `terminal_data` packet.
+  /// `data` is UTF-8 from xterm's onData; an empty payload is a valid no-op.
+  sendTerminalInput(id: number, data: Uint8Array): boolean {
+    if (!this.isLive() || !Number.isInteger(id) || id <= 0) return false
+    const packet = encodePacket({
+      version: PROTOCOL_VERSION,
+      type: PacketType.terminalData,
+      flags: 0,
+      // 0 lets the host use the session this packet arrived on.
+      session: 0,
+      seq: 0,
+      tsUs: Date.now() * 1000,
+      payload: encodeTerminalInputBody(id, data),
+    })
+    this.sendRawPacket(packet)
+    return true
+  }
+
   setClipboard(text: string): void {
     this.sendJson({ type: 'clipboard', action: 'set', text })
   }
@@ -2036,6 +2127,12 @@ export class MolinkClient {
       return
     }
 
+    // Terminal control rides the session connection with the same shapes as
+    // `/ws/terminal`. Take it before the session switch: a `term-*` type would
+    // otherwise fall through to `default`, and a terminal `error` would be
+    // reported as a session failure.
+    if (this.routeTerminalMessage(text, message)) return
+
     switch (message.type) {
       case 'welcome': {
         const welcome = message as unknown as Welcome
@@ -2110,11 +2207,41 @@ export class MolinkClient {
         }
         break
       }
-      case 'hello_required':
+      case 'hello_required': {
+        // The host states its protocol window before asking for credentials.
+        // A page that cannot be served stops here instead of making the user
+        // spend a code on a hello the host would refuse anyway.
+        const window = readProtocolWindow(message, PROTOCOL_VERSION)
+        if (!window.compatible) {
+          this.lastErrorCode = 'protocol_unsupported'
+          this.lastErrorMessage = 'protocol_unsupported'
+          this.stopHelloRetry()
+          // The handshake deadline must not fire later and replace the reason
+          // with "host did not respond".
+          this.clearConnectWatchdogs()
+          // Close before reporting: the UI reacts to the banner by tearing the
+          // session down. 1000 is deliberate; the browser API rejects 1008
+          // (policy violation) on `WebSocket.close`, so the reason carries the
+          // code instead.
+          this.ws?.close(1000, 'protocol_unsupported')
+          logDiag('error', 'session.rejected', 'protocol_unsupported', {
+            target: this.lastConnect
+              ? `${this.lastConnect.host}:${this.lastConnect.port}`
+              : undefined,
+            host_min: Number.isFinite(window.min) ? window.min : undefined,
+            host_max: Number.isFinite(window.max) ? window.max : undefined,
+            viewer: PROTOCOL_VERSION,
+          })
+          this.handlers.onError?.('protocol_unsupported', 'protocol_unsupported')
+          this.handlers.onPhase?.('error', 'protocol_unsupported')
+          shellSession.notifyEnded('unauthorized')
+          break
+        }
         // The host asks for authentication; resend in case the first hello
         // was lost on the UDP path (a duplicate hello is harmless).
         this.sendHello()
         break
+      }
       case 'access-requested':
         this.handlers.onAccessRequested?.(message.id ?? 0)
         break
@@ -2558,6 +2685,29 @@ export class MolinkClient {
     }
   }
 
+  /// Hand one control message to the terminal channel when it belongs there.
+  /// Returns true when the message was consumed.
+  ///
+  /// A `term-*` type this version does not know is consumed too: the session
+  /// switch must not see a newer host's terminal message as session traffic.
+  /// Terminal errors name their tab (`id`); session-level errors never do, so
+  /// the id is what tells the two apart.
+  private routeTerminalMessage(text: string, message: ControlMessage): boolean {
+    const fields = message as unknown as Record<string, unknown>
+    const isTerminal =
+      isTerminalMessageType(fields.type) ||
+      (fields.type === 'error' && Number.isInteger(fields.id))
+    if (!isTerminal) return false
+    const control = decodeControl(text)
+    if (control !== null) {
+      this.handlers.onSessionEvent?.({
+        kind: 'terminal-control',
+        message: control,
+      })
+    }
+    return true
+  }
+
   private frameQueueGeneration = 0
 
   private resetFrameQueue(): void {
@@ -2615,6 +2765,19 @@ export class MolinkClient {
         this.handlers.onSessionEvent?.({
           kind: 'voice',
           data: packet.payload,
+        })
+        return
+      }
+      if (packet.type === PacketType.terminalData) {
+        const body = decodeTerminalBody(packet.payload)
+        // Only output is host -> viewer. An input body arriving back is a peer
+        // framing bug, not something to type into the terminal.
+        if (body === null || body.kind !== TERM_FRAME_OUTPUT) return
+        this.handlers.onSessionEvent?.({
+          kind: 'terminal-data',
+          id: body.id,
+          seq: body.seq,
+          data: body.data,
         })
         return
       }
@@ -3814,23 +3977,15 @@ export class MolinkClient {
     if (transport === null) return
     this.wtPending = true
     this.wt = transport
+    const capabilities = this.helloCapabilityFields()
     const hello: Record<string, unknown> = {
       type: 'hello',
       token,
       intent: this.intent,
-      seq_clock: true,
-      // Same negotiation as the WebSocket hello: raw tiles stay the fallback
-      // for a browser without DecompressionStream.
-      tile_deflate: this.videoPage && tileDeflateCapable(),
-      video_push: this.wantsVideoPush(),
-      h264_stream: this.videoPage && this.h264Capable,
-      vp9_stream: this.videoPage && this.vp9Capable,
-      vp8_stream: this.videoPage && this.vp8Capable,
-      av1_native: this.videoPage && this.av1NativeCapable,
-      clipboard_stream: true,
-      clipboard_pull: true,
+      ...capabilities.flat,
+      capabilities: capabilities.capabilities,
       client: 'molink-web',
-      protocol: 1,
+      protocol: PROTOCOL_VERSION,
     }
     if (this.resumeToken !== '') hello.session = this.resumeToken
     // Only sent when the user supplied one; a host without two-factor ignores

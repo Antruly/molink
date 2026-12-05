@@ -48,6 +48,8 @@ const char* clipboard_route_reason_name(clipboard_route_reason reason) {
       return "broadcast";
     case clipboard_route_reason::no_target:
       return "no_target";
+    case clipboard_route_reason::channel_off:
+      return "channel_off";
     case clipboard_route_reason::none:
       break;
   }
@@ -83,11 +85,21 @@ clipboard_route select_clipboard_targets(
   clipboard_route route;
   std::vector<const clipboard_route_session*> live;
   live.reserve(sessions.size());
+  bool any_live = false;
   for (const clipboard_route_session& session : sessions) {
     if (!session.authenticated || !session.connected) continue;
+    any_live = true;
+    // A viewer that declared its channels without `clipboard` is not a
+    // target at all. Counting it as live would let it become the "sole"
+    // viewer (or the most recent input) and then receive nothing, which
+    // also hides the reason from the log.
+    if (!session.clipboard_channel) continue;
     live.push_back(&session);
   }
-  if (live.empty()) return route;
+  if (live.empty()) {
+    if (any_live) route.reason = clipboard_route_reason::channel_off;
+    return route;
+  }
 
   // 1. The viewer renewed the visible-tab lease. Two windows can both be
   // visible; the one that interacted most recently is the one the user is

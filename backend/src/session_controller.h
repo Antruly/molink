@@ -5,8 +5,11 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
+
+#include <webapp/uvcpp_web_json.h>
 
 #include "access_requests.h"
 #include "audio/audio.h"
@@ -36,6 +39,8 @@ class uvcpp_timer;
 
 namespace molink {
 
+class terminal_service;
+
 struct session_options {
   std::shared_ptr<auth_state> auth;
   std::string version = "0.0.0";
@@ -56,6 +61,13 @@ struct session_options {
   std::shared_ptr<network_settings> network;
   std::shared_ptr<chat_hub> chat;
   std::shared_ptr<audio_hub> audio;
+  /// Host-global remote terminals. The same service backs `/ws/terminal` and
+  /// the `terminal` channel on this connection, so a terminal opened from one
+  /// path can be re-attached from the other.
+  std::shared_ptr<terminal_service> terminal;
+  /// Live remote-terminal switch (`terminal_enabled`). Null when the build
+  /// serves no terminal at all; the hello path masks the channel out then.
+  std::function<bool()> terminal_enabled;
   std::shared_ptr<call_hub> call;
   std::shared_ptr<voice_engine> voice;
   std::shared_ptr<std::atomic<int>> bound_port;
@@ -130,6 +142,25 @@ class session_controller final
   void attach_chat();
   void chat_history();
   void attach_call();
+  /// Registers this connection's terminal identity and output listener. Done
+  /// at start so output produced before `term-attach` is still buffered by the
+  /// host-global ring rather than dropped by a missing subscriber.
+  void start_terminal_channel();
+  /// Removes the listener and reclaims the terminals this connection opened.
+  /// Terminals another viewer opened are only detached and keep running.
+  void stop_terminal_channel();
+  /// True when a terminal can be opened on this connection right now.
+  bool terminal_channel_open() const;
+  /// `term-open` / `term-attach` / `term-resize` / `term-close` on this
+  /// socket. Same request and reply shapes as `/ws/terminal`, so the viewer
+  /// uses one parser for both paths.
+  void on_terminal_text(const std::string& type,
+                        const uvcpp::uvcpp_json& j);
+  /// Sends one output chunk as a `terminal_data` packet on the control
+  /// channel. Chunks are already bounded by the terminal service's poll.
+  void send_terminal_output(uint64_t id, uint64_t seq, const uint8_t* data,
+                            std::size_t len);
+  void send_terminal_json(const uvcpp::uvcpp_json& j);
   /// Re-aligns the injector with the capture when the host changes resolution
   /// or display layout. Called before each input message, so the click that
   /// follows a resolution change already uses the new rectangle.
@@ -217,6 +248,12 @@ class session_controller final
   int chat_subscription_ = 0;
   int audio_subscription_ = 0;
   int call_subscription_ = 0;
+  /// Terminal identity and listener for this connection; 0 when the build
+  /// serves no terminal. `terminal_attached_` is the set this viewer may send
+  /// input to and receive output for.
+  uint64_t terminal_viewer_ = 0;
+  uint64_t terminal_listener_ = 0;
+  std::set<uint64_t> terminal_attached_;
   bool voice_active_ = false;
   bool announced_initial_files_ = false;
   /// Rate limit for reporting silent input-injection failures to the client.
