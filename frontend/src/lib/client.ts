@@ -52,6 +52,7 @@ import {
   sessionTokenFor,
 } from './session-store'
 import {
+  channelsForIntent,
   normalizeSessionIntent,
   type SessionIntent,
 } from './session-intent'
@@ -1627,6 +1628,10 @@ export class MolinkClient {
   /// as the flat booleans every earlier host understands. One function keeps
   /// the two shapes in step: a decoder probe that settles after connect
   /// refreshes both instead of only the flat names.
+  ///
+  /// `channels` rides in the object only: a host that predates the channel
+  /// vocabulary ignores unknown fields, and this version reads the object
+  /// before the flat list, so one shape is enough here.
   private helloCapabilityFields(): {
     capabilities: Record<string, unknown>
     flat: Record<string, boolean>
@@ -1645,6 +1650,10 @@ export class MolinkClient {
       capabilities: {
         video: { ...encoder },
         clipboard: { stream: true, pull: true },
+        // The channels this page actually uses. The host answered an
+        // undeclared hello with every channel, which left the clipboard and
+        // file gates open for panel-only tabs (§4.1.3).
+        channels: channelsForIntent(this.intent),
       },
       flat: {
         h264_stream: encoder.h264,
