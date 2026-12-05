@@ -285,6 +285,7 @@ void print_ready(const molink::core_config& cfg, int port,
                  const std::string& token, const std::string& client_token,
                  const std::string& capture_backend,
                  const std::string& input_backend,
+                 const std::string& clipboard_backend,
                  const std::string& device_id, bool http2_available,
                  bool quic_available, bool tcp_available,
                  bool http3_available, int tile_size, int change_threshold,
@@ -321,6 +322,9 @@ void print_ready(const molink::core_config& cfg, int port,
   j["tile_size"] = tile_size;
   j["change_threshold"] = change_threshold;
   j["input"] = input_backend;
+  // Which clipboard backend this process built, so a shell or a support log
+  // can tell "clipboard off" from "clipboard started but nothing is copied".
+  j["clipboard"] = clipboard_backend;
   j["synthetic_frames"] = capture_backend == "synthetic";
   // The native picture surface, when MOLINK_SURFACE enabled it: the shell
   // opens a window on this path and draws the picture without the WebView.
@@ -1394,6 +1398,8 @@ int main(int argc, char** argv) {
   if (cfg.print_ready_json) {
     print_ready(cfg, port, auth->local_session_token(), client_token,
                 capture->backend(), input ? input->backend() : "none",
+                clipboard ? clipboard->backend()
+                          : (cfg.no_clipboard ? "disabled" : "none"),
                 identity.device_id, deps.http2_available,
                 quic_available->load(), tcp_available->load(),
                 http3_available->load(), capture_opts.tile_size,
@@ -1425,6 +1431,10 @@ int main(int argc, char** argv) {
               << "\n"
               << "  udp:     " << cfg.udp_port << " (reserved)\n"
               << "  input:   " << (input ? input->backend() : "disabled")
+              << "\n"
+              << "  clipboard: "
+              << (clipboard ? clipboard->backend()
+                            : (cfg.no_clipboard ? "disabled" : "none"))
               << "\n"
               << "  web:     "
               << (web_root.empty() ? "(none)" : web_root) << "\n"
