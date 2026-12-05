@@ -461,7 +461,8 @@ async def channel_gate_session(port: int, token: str, channels: list,
     (a receipt, `not_implemented`, a panel-shaped refusal) still counts as
     "the channel itself was fine", so the caller looks at `replies`.
     """
-    result: dict[str, Any] = {"error": None, "replies": []}
+    result: dict[str, Any] = {"error": None, "replies": [],
+                              "welcome_channels": None, "declared": None}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -482,6 +483,12 @@ async def channel_gate_session(port: int, token: str, channels: list,
                 continue
             data = json.loads(incoming)
             if data.get("type") in ("welcome", "hello_required"):
+                if data.get("type") == "welcome":
+                    # The first welcome of a query-token session predates the
+                    # hello read; the echo after it is the one that shows the
+                    # intersection. Later wins, so keep reading past it.
+                    result["welcome_channels"] = data.get("channels")
+                    result["declared"] = data.get("channels_declared")
                 continue
             if data.get("type") == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
@@ -695,12 +702,25 @@ def main() -> int:
             {"type": "audio", "action": "start"}, args.timeout))
         check(gate["error"] is not None and "channel_off" in gate["error"],
               f"audio without the audio channel is refused ({gate['error']})")
+        check((gate["welcome_channels"] or {}).get("audio") is False,
+              f"welcome withholds the audio channel it was not asked for "
+              f"({gate['welcome_channels']})")
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
             port, token, ["video", "audio"],
             {"type": "audio", "action": "start"}, args.timeout))
         check(gate["error"] is None or "channel_off" not in gate["error"],
               f"audio with the audio channel is not refused by channel ({gate['error']})")
+        # The welcome is where a client reads the intersection; the gate above
+        # only proves the host enforced it. Pin the echo itself: audio granted,
+        # every channel left out of hello named false rather than omitted.
+        welcome = gate["welcome_channels"] or {}
+        check(gate["declared"] is True,
+              f"welcome says the channel set came from hello ({gate['declared']})")
+        check(welcome.get("audio") is True and welcome.get("video") is True
+              and welcome.get("clipboard") is False
+              and welcome.get("files") is False,
+              f"welcome echoes the declared audio set ({welcome})")
 
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
