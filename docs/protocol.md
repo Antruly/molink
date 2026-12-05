@@ -248,6 +248,38 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
 「设置 → 安全 → 允许免密远程请求」对应 `/api/settings?access_requests=0|1`，
 默认开启。锁定状态下请求会被直接拒绝。
 
+### 4.1.2 能力声明（`capabilities`）
+
+客户端在 `hello` 里声明本端能解码/驱动的能力。0.12.67 起这些声明收进一个对象：
+
+```json
+{
+  "type": "hello", "token": "<token>", "intent": "desktop",
+  "capabilities": {
+    "video": {"h264":true, "vp9":true, "vp8":false, "av1":true,
+              "av1_stream":false, "webrtc":true, "seq_clock":true,
+              "tile_deflate":true, "video_push":true},
+    "clipboard": {"stream":true, "pull":true}
+  }
+}
+```
+
+平铺字段（`h264_stream`、`vp9_stream`、`vp8_stream`、`av1`、`av1_native`、
+`webrtc`、`seq_clock`、`tile_deflate`、`video_push`、`clipboard_stream`、
+`clipboard_pull`）继续有效，供 0.12.66 及更早的主机读取；本版客户端两种形状同时发送。
+
+服务端的读取规则：
+
+- 对象里的字段**优先**：该字段存在且为布尔值时以它为准，平铺字段不再覆盖；
+- 对象缺失、分组缺失或该字段缺失时，退回同名平铺字段（`video.h264` → `h264_stream`，
+  `video.av1_stream` → `av1_stream`/`av1_native`，`clipboard.stream` → `clipboard_stream` 等）；
+- 不认识的字段和错误类型（字符串、数字）直接忽略，不报错——新客户端可以只加字段；
+- `av1` 由本地核心代理按 dav1d 可用性注入，页面不自己声明。
+
+宿主在 `welcome.viewer_capabilities` 回显实际登记结果（与平铺字段同名），并写一行
+`session.hello capabilities` 诊断日志（含 `shape=object|flat` 与各能力位）。
+两边不一致时以宿主登记的为准，页面据此调整界面而不是假设声明都生效。
+
 ### 4.2 控制消息
 
 **服务端 → 客户端**
