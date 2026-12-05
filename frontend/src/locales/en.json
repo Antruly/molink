@@ -545,6 +545,7 @@
     "no_host": "Enter the address of the device.",
     "invalid_port": "Port must be a whole number between 1 and 65535.",
     "host_locked": "The host is locked. Enter the verification code to unlock it.",
+    "protocol_unsupported": "This host runs a different protocol version than this page. Update moLink on this device or on the host, then reconnect.",
     "invalid_uses": "Uses must be a whole number greater than 0.",
     "device_not_found": "No device is registered with that ID",
     "clipboard_files_failed": "Could not sync the clipboard files (copy again, or use the files panel)",
