@@ -850,6 +850,19 @@
 > 剪贴板、组合键条、切换会话三处返回都停在会话页，`logcat -b crash` 应用 0 行；
 > `testDebugUnitTest` 31 套件 174 例 0 失败，`adb install -r` Success、`firstInstallTime` 保留。
 > 未验证：真机手势返回（模拟器只有按键）与平板分屏。
+> 物理键盘（0.12.98 / 12098）：蓝牙/OTG 键盘此前只在隐藏输入框有焦点时能按出退格、回车与方向键，
+> 没开输入法时字母根本到不了主机；而且无焦点时 Compose 会把方向键当焦点移动，把焦点送进隐藏输入框
+> 并弹出键盘盖住画面。现在会话页在 Activity.dispatchKeyEvent 里接管没被本地消费的物理按键：字母/数字/
+> 符号/功能键按浏览器 `KeyboardEvent.code`（KeyA、Digit1、Comma、F1…）发送，手机真实按住的
+> Ctrl/Alt/Shift/Win（左右分开）包进同一条 `input` 批量、按下后逆序释放，与组合键条同一形状；
+> 返回键、音量/电源/媒体键仍归手机，返回键照旧先关面板再收会话；面板、对话框与打开的输入法先消费。
+> 映射抽到 `net/HardwareKeys`（`HardwareKeysTest` 6 例，共 32 套件 180 例 0 失败）。
+> 实测（molink3 5556 + `tools/fake_input_host.py` 40851）：`input keyevent 29/45/66/67/131/22/20`
+> 到主机是单条批量的 KeyA / KeyQ / Enter / Backspace / F1 / ArrowRight / ArrowDown；
+> `input keycombination 113 50`、`60 29`、`57 66` 到主机为 ControlLeft+KeyV、ShiftRight+KeyA
+> （右侧修饰键保持右侧）、AltLeft+Enter；按返回键回到首页、主机 0 条输入；打开文件面板后按键
+> 0 条到主机；点工具条键盘键后 `mInputShown=true`，`input text ok` 仍走 `text 'o'`/`text 'k'`。
+> 未验证：实体手机与真实蓝牙键盘（键位跟随手机布局）、长按连发与同时按住多个修饰键。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

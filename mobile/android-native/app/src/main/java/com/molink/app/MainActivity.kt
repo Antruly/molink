@@ -245,6 +245,24 @@ private val MolinkShapes = androidx.compose.material3.Shapes(
 )
 
 class MainActivity : ComponentActivity() {
+    /// Where an unclaimed hardware key goes. The session page installs this
+    /// while it is the visible page; the home page, dialogs and an open IME
+    /// leave it empty, so local typing is unaffected. A Bluetooth or OTG
+    /// keyboard otherwise reached nothing: the hidden IME field only receives
+    /// keys while it holds focus (after the toolbar's keyboard button).
+    ///
+    /// This runs before the view hierarchy, not after it: Compose treats an
+    /// arrow key with no focused field as a focus move, so a D-pad press would
+    /// land focus on the hidden IME field and raise the keyboard over the
+    /// remote picture instead of reaching it.
+    internal var hardwareKeySink: ((android.view.KeyEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val sink = hardwareKeySink
+        if (sink != null && sink(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Edge-to-edge: the picture is centred on the display (symmetric bars
@@ -2414,6 +2432,25 @@ private fun SessionScreen(
     val keyboardFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // A physical keyboard belongs to the remote machine while the picture is
+    // what the user is looking at. The activity's key fallback (onKeyDown) only
+    // sees the keys nothing local claimed, so this sink is a last resort: a
+    // text field, the IME, a dialog and every full-screen panel consume their
+    // keys first. Back is never forwarded (see HardwareKeys), so it keeps
+    // closing panels and then the session.
+    val activity = LocalContext.current as? MainActivity
+    val hardwareKeysAllowed by rememberUpdatedState(
+        connectionState is ConnectionState.Connected &&
+            !infoOpen && !sessionsOpen && !filesOpen && !qualityOpen &&
+            !clipboardOpen && !codePrompt && !totpPrompt && !imeVisible,
+    )
+    DisposableEffect(activity, connection) {
+        val sink: (android.view.KeyEvent) -> Boolean = { event ->
+            hardwareKeysAllowed && connection.sendHardwareKey(event)
+        }
+        activity?.hardwareKeySink = sink
+        onDispose { if (activity?.hardwareKeySink === sink) activity?.hardwareKeySink = null }
+    }
     // Bumped by the toolbar button; a LaunchedEffect then focuses and shows,
     // which is the order Android requires (show() before focus is ignored).
     var imeRequest by remember { mutableStateOf(0) }

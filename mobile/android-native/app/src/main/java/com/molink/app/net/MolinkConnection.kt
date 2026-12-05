@@ -847,12 +847,37 @@ class MolinkConnection(
     /// two socket writes, and a lost modifier-up would leave Ctrl stuck for
     /// every later keystroke. See `chordEvents` for the order.
     fun sendChord(modifiers: List<String>, code: String) {
+        val sent = sendKeyBatch(modifiers, code)
+        Log.i("MolinkInput", "chord ${modifiers.joinToString("+")}+$code sent=$sent")
+    }
+
+    /// One press from a physical (Bluetooth/OTG) keyboard. It travels as the
+    /// same batch the key strip sends -- the phone's real modifiers around the
+    /// key -- so a shortcut is one `input` message and no modifier can be left
+    /// down on the host. The matching up event is consumed by the caller
+    /// because the press already carried both edges.
+    fun sendHardwareKey(event: android.view.KeyEvent): Boolean {
+        val code = HardwareKeys.domCode(event.keyCode)
+        if (code == null) return false
+        if (event.action == android.view.KeyEvent.ACTION_UP) return true
+        if (event.action != android.view.KeyEvent.ACTION_DOWN) return false
+        val modifiers = HardwareKeys.modifiers(event.metaState)
+        val sent = sendKeyBatch(modifiers, code)
+        Log.i(
+            "MolinkInput",
+            "hardware key $code" +
+                (if (modifiers.isEmpty()) "" else " +" + modifiers.joinToString("+")) +
+                " sent=$sent",
+        )
+        return true
+    }
+
+    private fun sendKeyBatch(modifiers: List<String>, code: String): Boolean {
         val events = JSONArray()
         for ((chordCode, down) in chordEvents(modifiers, code)) {
             events.put(JSONObject().put("k", "key").put("code", chordCode).put("down", down))
         }
-        val sent = socket?.send(JSONObject().put("type", "input").put("events", events).toString())
-        Log.i("MolinkInput", "chord ${modifiers.joinToString("+")}+$code sent=$sent")
+        return socket?.send(JSONObject().put("type", "input").put("events", events).toString()) == true
     }
 
     private fun utf8Chunks(text: String): List<String> {
