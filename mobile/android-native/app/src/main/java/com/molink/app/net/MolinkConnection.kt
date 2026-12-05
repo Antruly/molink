@@ -11,6 +11,7 @@ import com.molink.app.render.ScreenRenderer
 import com.molink.app.render.SessionAudio
 import com.molink.app.render.VideoDecoder
 import com.molink.app.store.AppSettings
+import com.molink.app.store.NetworkRetry
 import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -366,8 +367,22 @@ class MolinkConnection(
     /// the host an encode per tick instead of streaming to nobody.
     private var watching = false
     private var watchLeaseJob: Job? = null
+    /// The link this session was on when it gave up. An automatic retry is
+    /// only honest if the phone has since moved to a different one.
+    @Volatile
+    private var failedOnKind: NetworkKind? = null
 
     init {
+        // Remember which link the session died on, so a later automatic retry
+        // knows the phone actually changed networks instead of re-dialling a
+        // dead host on the same one.
+        scope.launch {
+            _state.collect { state ->
+                if (state is ConnectionState.Failed) {
+                    failedOnKind = networkMonitor.kind.value
+                }
+            }
+        }
         // A phone that moves between Wi-Fi and cellular must not keep the
         // plan it picked on the other link. Only `auto` follows the network;
         // a tier the user pinned by hand is a deliberate choice and stays.
@@ -389,6 +404,20 @@ class MolinkConnection(
                     // The phone is online again: don't keep the user waiting
                     // out a backoff step that can be 8 s long.
                     Log.i(TAG, "network back (${kind.label}), reconnect now")
+                    retryNow()
+                }
+                // A card that already gave up sits outside the backoff loop:
+                // it has no job to hurry along. A link change is the one signal
+                // that the reason it failed may no longer be there, so the
+                // session rebuilds itself instead of waiting for a tap.
+                if (before.network != kind &&
+                    NetworkRetry.isWorthRetrying(_state.value, failedOnKind, kind)
+                ) {
+                    Log.i(
+                        TAG,
+                        "network ${before.network.label} -> ${kind.label}," +
+                            " retry failed session (failed on ${failedOnKind?.label})",
+                    )
                     retryNow()
                 }
                 if (before.tier == QualityTier.AUTO &&

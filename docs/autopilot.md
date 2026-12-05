@@ -1026,6 +1026,32 @@
 > 覆盖计数文案；真机未走查。另：molink3（5556）运行中被 `com.mymd.app` 反复抢焦点，本轮改在
 > molink2（5560）上实测。
 
+> 换网自动重建失败会话（0.12.108 / 12108）：失败卡片此前没有任何回魂路径 —— 重连退避耗尽后
+> 停在 Failed，只有手动点「重试」或「重试失败 · N」。手机换网（出隧道、开回 Wi-Fi、离开家里
+> 切蜂窝）正是它失败的原因消失的时刻，现在 `store/NetworkRetry` 只在同时满足四个条件时自动
+> 重拨一次：状态是 Failed、`kind == Offline`（主机答过「未开局域网访问」、地址错误、ID 查无、
+> 被拒都不重拨）、没有待补的验证码/动态码（重试只多烧一次一次性码）、当前网络可用且与
+> 失败时记录的网络类型不同（同一网络不重复打同一台死主机）。失败时的网络类型由
+> `_state.collect` 记下（`failedOnKind`），换网由已有的 `NetworkMonitor` 回调触发，连通后照常
+> 走 hello → welcome → 关键帧。对称地，`Reconnecting` 的「跳过退避立即重试」逻辑不变。
+> 实测（molink2 5560 + `tools/fake_file_host.py` 40912，宿主绑 0.0.0.0）：蜂窝下连
+> `10.0.2.2:40912`（无进程）→ 3 次探测 `ConnectException` 后失败页/失败卡；随后在 40912 起假宿主，
+> 再 `cmd wifi connect-network AndroidWifi open`，logcat
+> `02:19:31.495 MolinkNetwork: network 移动网络 -> Wi-Fi`、
+> `02:19:31.495 MolinkConnection: network 移动网络 -> Wi-Fi, retry failed session (failed on 移动网络)`、
+> `.788 hello stream=true push=true`、`.872 frame seq=1 640x360 tiles=1 codec=bgra keyframe=true
+> applied=true` —— 点按 0 次，失败卡 377 ms 内变 `已连接 · 640×360`，工具条
+> `640×360 · 42fps / 36.9MB/s · 延迟7ms`；假宿主侧同证 `http /api/device -> token`、
+> `connect from ('127.0.0.1', 32840)`、`hello from 'moLink Android (Google sdk_gphone64_x86_64)'`。
+> 反向对照：Wi-Fi 断→蜂窝、蜂窝→Wi-Fi 各触发一次自动重试（日志共 2 条），此后 15 s 不再增加，
+> 死端口每次只打 3 个探测，没有重连风暴；连着的另一路（40912）全程未断。
+> `testDebugUnitTest` 41 套件 246 例 0 失败（新增 `NetworkRetryTest` 7 例：换网/同网/无网/
+> 验证码/动态码/AccessDenied-Directory-BadAddress/非 Failed），`logcat -b crash` 应用 0 行。
+> 截图 `docs/screenshots/android-0.12.108-net-fail-home.png`、`…-net-auto-connect.png`、
+> `…-net-session.png`、`…-net-both-cards.png`。未验证：真机在真实移动网络/家庭 Wi-Fi 之间的
+> 切换；验证码与动态码两档只用单元测试覆盖（未在真会要码的宿主上实拨）；同一网络类型下
+> 网络实际恢复（路由器重启、电话但 Wi-Fi 不掉）不会触发自动重试，仍需手动。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
