@@ -37,6 +37,11 @@ struct clipboard_route_session {
   uint64_t last_input_ms = 0;
   /// When the viewer authenticated; the tie-breaker when nobody has interacted.
   uint64_t connected_ms = 0;
+  /// False when the viewer's hello declared a channel set without
+  /// `clipboard`. Such a session is never a clipboard target: it explicitly
+  /// said it does not want that channel, so sending it anyway wastes the
+  /// single connection it is being served on.
+  bool clipboard_channel = true;
 };
 
 enum class clipboard_route_reason {
@@ -46,6 +51,7 @@ enum class clipboard_route_reason {
   sole,      ///< only one viewer is connected
   broadcast, ///< several viewers; the host-wide opt-in allows fan-out
   no_target, ///< several viewers and nothing names one; deliver nowhere
+  channel_off,///< every live viewer declared channels without `clipboard`
 };
 
 const char* clipboard_route_reason_name(clipboard_route_reason reason);
