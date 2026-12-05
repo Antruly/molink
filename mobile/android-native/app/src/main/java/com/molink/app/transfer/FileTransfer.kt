@@ -133,6 +133,18 @@ class FileTransfer(
     @Volatile
     private var staleNotice = false
 
+    /// A 新建文件夹 request that has been sent but not answered. The host's
+    /// `mkdir` reply carries no id, so one request is tracked at a time; matching
+    /// the answer only by `action` would let an unrelated old reply rename a
+    /// folder the user just asked for.
+    private data class PendingFolder(
+        val request: Long,
+        val name: String,
+        val dest: String,
+    )
+    private val folderRequests = AtomicLong(1)
+    private var pendingFolder: PendingFolder? = null
+
     private val _listing = MutableStateFlow<RemoteListing?>(null)
     val listing: StateFlow<RemoteListing?> = _listing.asStateFlow()
 
@@ -258,6 +270,55 @@ class FileTransfer(
     /// "list my disks and shortcuts", which is also the only way back once a
     /// filesystem root ("/", "C:\") has no parent to climb to.
     fun browseRoots() = browse("")
+
+    /// Clears the last sentence under the list. Opening 新建文件夹 does it, so
+    /// an earlier refusal ("无法创建文件夹：…") does not sit behind a dialog
+    /// about a different folder name.
+    fun clearNotice() {
+        _notice.value = ""
+    }
+
+    /// Creates a folder under the folder the panel is showing. The host takes
+    /// the name as a path relative to `dest`; the volume list has no `dest`, so
+    /// the caller must not offer this there. The answer is not matched by an id
+    /// (the host sends none), so `pendingFolder` keeps the name for the notice
+    /// and the re-list.
+    fun createFolder(name: String, dest: String) {
+        val folder = NewFolder.name(name)
+        NewFolder.invalidReason(folder)?.let {
+            _notice.value = it
+            return
+        }
+        if (dest.isBlank()) {
+            _notice.value = "请先打开一个文件夹，再在里面新建。"
+            return
+        }
+        val request = folderRequests.getAndIncrement()
+        synchronized(lock) { pendingFolder = PendingFolder(request, folder, dest) }
+        val message = JSONObject()
+            .put("type", "file")
+            .put("action", "mkdir")
+            .put("path", folder)
+            .put("dest", dest)
+        if (!sendJson(message)) {
+            synchronized(lock) { pendingFolder = null }
+            _notice.value = NOTICE_NO_LINK
+            return
+        }
+        Log.i(TAG, "mkdir name=$folder dest=$dest sent=true")
+        scope.launch {
+            delay(MKDIR_TIMEOUT_MS)
+            val stale = synchronized(lock) {
+                if (pendingFolder?.request == request) {
+                    pendingFolder = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (stale) _notice.value = "主机没有确认新建文件夹，点刷新确认是否已创建。"
+        }
+    }
 
     fun download(entry: RemoteEntry, folder: String) {
         if (entry.dir) return
@@ -457,6 +518,7 @@ class FileTransfer(
             "cancelled" -> onHostCancel(message)
             "cancel" -> onHostCancel(message)
             "file-failed" -> onHostCancel(message)
+            "mkdir" -> onMkdir(message)
             "forbidden_path" -> {
                 _notice.value = "主机不允许写入该位置。"
                 failIfActive(message)
@@ -468,6 +530,29 @@ class FileTransfer(
     fun onChunk(id: Int, offset: Long, data: ByteArray) {
         if (id != activeHostId) return
         chunkQueue.trySend(IncomingChunk(offset, data))
+    }
+
+    /// The answer to `createFolder`. A success carries the normalized `path`,
+    /// a refusal carries `message`; either way the folder is re-listed so the
+    /// panel shows what really exists instead of what was typed.
+    private fun onMkdir(message: JSONObject) {
+        val pending = synchronized(lock) {
+            val current = pendingFolder
+            pendingFolder = null
+            current
+        } ?: return
+        if (message.optBoolean("ok", false)) {
+            Log.i(
+                TAG,
+                "mkdir ok name=${pending.name} path=${message.optString("path")}",
+            )
+            _notice.value = "已创建文件夹「${pending.name}」"
+        } else {
+            val why = NewFolder.failureText(message.optString("message"))
+            Log.w(TAG, "mkdir failed name=${pending.name} why=$why")
+            _notice.value = "无法创建文件夹：$why"
+        }
+        browse(pending.dest)
     }
 
     /// One `0x18` answer to the clipboard pull. Only the running pull cares;
@@ -482,6 +567,7 @@ class FileTransfer(
     /// attempt does not resume into bytes nobody verified.
     fun onDisconnected() {
         synchronized(lock) {
+            pendingFolder = null
             dropActive()
             while (queue.isNotEmpty()) {
                 val work = queue.removeFirst()
@@ -1229,5 +1315,8 @@ class FileTransfer(
         /// One clipboard-pull range: the host re-reads its clipboard and the
         /// reply is capped at 256 KiB, so this is a per-range budget.
         const val CLIPBOARD_TIMEOUT_MS = 10_000L
+        /// A `mkdir` answer is one small JSON line; several seconds is already
+        /// a host that is not going to answer.
+        const val MKDIR_TIMEOUT_MS = 6_000L
     }
 }

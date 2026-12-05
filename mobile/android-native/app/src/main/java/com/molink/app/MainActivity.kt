@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -175,6 +176,7 @@ import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.BrowseList
 import com.molink.app.transfer.BrowseSelection
 import com.molink.app.transfer.BrowseSort
+import com.molink.app.transfer.NewFolder
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferQueue
@@ -4631,6 +4633,10 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     // the folder on screen, so any folder change drops it.
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
+    // 新建文件夹: the dialog keeps the typed name until the host answers, and
+    // the path it will be created in is the folder on screen.
+    var newFolderOpen by remember { mutableStateOf(false) }
+    var folderDraft by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // A query typed for one folder reads as a broken list in the next one,
@@ -4721,6 +4727,27 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     // The selection has a visible entry point: a long press
                     // works, but nothing on screen says so.
                     val hasFiles = listing?.entries.orEmpty().any { !it.dir }
+                    // A folder can only be created inside a folder: the volume
+                    // list has no destination path for the host.
+                    val folder = listing?.path.orEmpty()
+                    IconButton(
+                        onClick = {
+                            connection.files.clearNotice()
+                            folderDraft = ""
+                            newFolderOpen = true
+                        },
+                        enabled = folder.isNotEmpty(),
+                    ) {
+                        Icon(
+                            Icons.Filled.CreateNewFolder,
+                            contentDescription = "新建文件夹",
+                            tint = if (folder.isNotEmpty()) {
+                                Color(0xFFA8B5C7)
+                            } else {
+                                Color(0xFF4B5A6E)
+                            },
+                        )
+                    }
                     IconButton(
                         onClick = {
                             if (selecting) {
@@ -5004,6 +5031,60 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                 }
             }
         }
+
+    // The dialog is its own window: it can sit beside the panel page and keeps
+    // the folder on screen visible behind it.
+    if (newFolderOpen) {
+        val typed = folderDraft.trim()
+        val reason = NewFolder.invalidReason(typed)
+        val target = listing?.path.orEmpty()
+        AlertDialog(
+            onDismissRequest = { newFolderOpen = false },
+            title = { Text("新建文件夹") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = folderDraft,
+                        onValueChange = { folderDraft = it },
+                        singleLine = true,
+                        label = { Text("文件夹名称") },
+                        isError = folderDraft.isNotEmpty() && reason != null,
+                    )
+                    // The host would clean a bad name into a different folder;
+                    // say why instead, before anything is sent.
+                    if (folderDraft.isNotEmpty() && reason != null) {
+                        Text(
+                            reason,
+                            color = Color(0xFFFF8F87),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    if (target.isNotEmpty()) {
+                        Text(
+                            "创建在 $target",
+                            color = Color(0xFFA8B5C7),
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = reason == null,
+                    onClick = {
+                        connection.files.createFolder(typed, target)
+                        newFolderOpen = false
+                    },
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newFolderOpen = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
