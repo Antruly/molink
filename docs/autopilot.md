@@ -1011,6 +1011,20 @@
 > （2026-12-05 15:44:43），`logcat -b crash` 应用 0 行。截图
 > `docs/screenshots/android-0.12.106-transfer-speed.png`、`…-saved-name.png`。未验证：真机上传
 > 大文件时 ack 间隔较长，速度标签更新频率低于下载；蜂窝网络下的速率与剩余时间观感。
+> 失败会话一键重试（0.12.107 / 12107）：首页会话区在存在失败卡片时显示「重试失败 · N」，
+> 一次点按重启全部 `Failed` 会话（`store/SessionRetry` 只认 Failed：Connecting/Reconnecting
+> 已经持有连接任务，再次 connect 会开第二个 socket；Connected 无可重试）。按钮覆盖被
+> 筛选折叠的失败卡片，重启后卡片自动进入对应分组，按钮随失败清零消失。实测（molink2 5560
+> + 两个 fake_file_host）：先连无监听的 `10.0.2.2:40903`，首页出现「未连接 · 1」「重试失败 · 1」
+> 与「全部 · 2 / 仅活动 · 1」；随后在同一端口起假宿主再点该按钮，4 s 内该卡片变
+> 「已连接 · 640×360」、按钮消失，另一路 `10.0.2.2:40871` 全程未断（日志无重连、rtt 5 ms）。
+> 死端口的一次重连仍按首次 3 次快速探测（0.5/1/1.5 s）后回到 Failed，日志 01:39:11/12/13
+> 三条 `device probe failed` 可见。1.3 倍字体下标题行三段与两个胶囊完整无截断。
+> `testDebugUnitTest` 40 套件 239 例 0 失败（`SessionRetryTest` 2 例），`logcat -b crash` 0 行。
+> 截图 `docs/screenshots/android-0.12.107-retry-failed.png`、`…-retry-done.png`、
+> `…-retry-failed-large-font.png`。未验证：同时失败 3 路时一次点按的并发重连只有单元测试
+> 覆盖计数文案；真机未走查。另：molink3（5556）运行中被 `com.mymd.app` 反复抢焦点，本轮改在
+> molink2（5560）上实测。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
