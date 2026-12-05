@@ -125,6 +125,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.molink.app.net.ClipboardState
 import com.molink.app.net.ClipboardText
+import com.molink.app.net.AudioState
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.DeviceId
 import com.molink.app.net.DirectoryLookup
@@ -2190,6 +2191,7 @@ private fun SessionScreen(
     val quality by connection.quality.collectAsState()
     val displays by connection.displays.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
+    val audio by connection.audio.collectAsState()
     val connectedAt by connection.connectedAt.collectAsState()
     // The tile picture is painted on the socket thread, so its frame counter
     // arrives as a flow and is mirrored into Compose state on this thread; the
@@ -2209,19 +2211,28 @@ private fun SessionScreen(
     DisposableEffect(lifecycleOwner, connection) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> connection.setWatching(true)
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP ->
+                Lifecycle.Event.ON_RESUME -> {
+                    connection.setWatching(true)
+                    // The host's sound follows the picture: both stop when the
+                    // session page is no longer looked at, and both come back
+                    // on resume without a reconnect.
+                    connection.setListening(true)
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     connection.setWatching(false)
+                    connection.setListening(false)
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        connection.setWatching(
-            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
-        )
+        val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        connection.setWatching(resumed)
+        connection.setListening(resumed)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             connection.setWatching(false)
+            connection.setListening(false)
         }
     }
     // Watching a remote desktop is not something the phone's screen timeout
@@ -3409,6 +3420,8 @@ private fun SessionScreen(
                     toolbarVisible = true
                 },
                 onSelectDisplay = { index -> connection.selectDisplay(index) },
+                audio = audio,
+                onMute = { muted -> connection.setSoundMuted(muted) },
                 onClose = { qualityOpen = false },
             )
         }
@@ -3634,6 +3647,10 @@ private fun QualityPanel(
     infoSummary: String,
     onOpenInfo: () -> Unit,
     onSelectDisplay: (Int) -> Unit,
+    /// The host's audio: whether it exists, whether it is playing, and the
+    /// user's mute switch. The section is hidden for hosts without sound.
+    audio: AudioState,
+    onMute: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -3734,6 +3751,43 @@ private fun QualityPanel(
                     .padding(top = 10.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                // Sound is a live control, so it sits at the top of the list
+                // rather than behind the detail page. Hidden entirely for a
+                // host without an audio source: a switch there would imply a
+                // capability the host does not have.
+                if (audio.available) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                            .background(Color(0x1F1E2938), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("声音", color = Color(0xFFEEF3FA), fontSize = 14.sp)
+                            Text(
+                                when {
+                                    audio.muted -> "已静音：不再向主机请求声音。"
+                                    audio.playing -> "正在播放主机的声音" +
+                                        (audio.format?.let { " · ${it.label()}" } ?: "")
+                                    else -> "会话页打开时自动播放主机的声音。"
+                                },
+                                color = Color(0xFFA8B5C7),
+                                fontSize = 11.sp,
+                            )
+                            if (audio.notice.isNotEmpty()) {
+                                Text(
+                                    audio.notice,
+                                    color = Color(0xFFFF8F87),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                        Switch(checked = !audio.muted, onCheckedChange = { on -> onMute(!on) })
+                    }
+                }
                 // A host with one screen has nothing to choose; the section
                 // only exists when the welcome listed several monitors.
                 if (displays.switchable) {

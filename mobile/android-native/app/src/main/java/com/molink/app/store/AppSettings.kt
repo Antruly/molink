@@ -107,6 +107,15 @@ class AppSettings(context: Context) {
         prefs.edit().putBoolean(KEY_TRUST_ID_CERT, enabled).apply()
     }
 
+    /// True keeps the host's desktop audio playing while a session page is on
+    /// screen. Off means the phone never asks the host for its audio at all,
+    /// which also saves the host the capture/mix work.
+    fun soundEnabled(): Boolean = prefs.getBoolean(KEY_SOUND, true)
+
+    fun setSoundEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SOUND, enabled).apply()
+    }
+
     /// How the file panel orders a folder (name ascending or descending).
     /// Folders stay first either way; see `BrowseList`.
     fun browseSort(): BrowseSort =
@@ -126,6 +135,7 @@ class AppSettings(context: Context) {
         const val KEY_SESSION_FILTER = "session_filter"
         const val KEY_ID_SERVER = "id_server"
         const val KEY_TRUST_ID_CERT = "trust_id_server_cert"
+        const val KEY_SOUND = "sound_playback"
         const val KEY_BROWSE_SORT = "browse_sort"
     }
 }

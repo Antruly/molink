@@ -805,6 +805,28 @@
 > 「包记录在、APK 丢失」的半装状态（`am start` 报 Activity 不存在、`pm path` 为空），装回一次即可；
 > `adb reboot` 会让无窗口模拟器直接退出，别用它来修；`settings put system user_rotation` 会被系统
 > 复位，锁横屏用 `cmd window user-rotation lock 1`。
+> 主机桌面声音（0.12.95 / 12095）：此前手机端没有声音，协议里的 `AUDIO`(0x13) 包与 `audio`
+> start/stop 一直没接。现在 welcome 的 `audio`/`audio_format` 一到，会话页 resumed 即发
+> `{"type":"audio","action":"start"}`，按 `started` 的采样率/声道/位深建 `AudioTrack`
+> （16 bit PCM 流模式，约 200 ms 缓冲）；PCM 包进有界队列，由单独写线程阻塞写设备，socket
+> 线程不被慢设备拖住，队列满丢最旧一块，`resume` 清空积压。画面面板顶部多「声音」开关
+> （播放中写「正在播放主机的声音 · 48000 Hz · 立体声」），关掉立即 stop 并停 track，偏好写
+> `app_settings.sound_playback`；声音跟画面走：返回首页、切后台、锁屏一起停，回会话页自动恢复，
+> 不重连。`welcome.audio=false` 的主机（本机 40701 合成 core）整段不显示；`audio_unavailable`/
+> `audio_failed` 只面板提示，不触发重连。
+> 实测（molink3 5556 + 新增 `tools/fake_audio_host.py` 40811，实时节奏 440 Hz 正弦）：
+> `audio start sent=true` → `MolinkAudio: track started 48000Hz 2ch buffer=38400B` →
+> `audio started 48000Hz 2ch 16bit`；`dumpsys media.audio_flinger` 里 Client 5153 / Track 61 /
+> `48000 2ch` / `Underruns 0`，每 100 包 `packets=5900 bytes=22640640 dropped=0`（≈50 包/s，
+> 192 KB/s）；关开关 → 宿主 `audio stop: sent 2979 chunks`、flinger `AT::remove` `Flushed 170240`；
+> 再开 → 新 Track 57 + 宿主 `audio start`；`sound_playback=false` 在 force-stop 后仍生效（进会话
+> `listening=true` 无 start），打开即恢复；返回首页/按 Home 都发 stop，回会话 `audio start
+> sent=true` 且无重连；对照 40701 面板无「声音」行。`testDebugUnitTest` 29 套件 161 例 0 失败
+> （新增 `AudioSpecTest` 5），`logcat -b crash` 应用 0 行。截图
+> `docs/screenshots/android-0.12.95-panel-sound.png`、`…-panel-muted.png`、`…-panel-no-audio.png`。
+> 坑：假宿主“发一块再 sleep(20ms)”每块实际 21+ ms，手机缓冲再大也持续 underrun（2624/19968 帧）；
+> 按绝对时刻排程后 underruns 归零——测音频要按实时节奏发。
+> 未验证：真机外放/蓝牙音量与音画同步、真实宿主的声音采集链路、AudioFocus 被抢占后的恢复。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

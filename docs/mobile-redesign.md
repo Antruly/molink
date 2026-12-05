@@ -699,6 +699,35 @@
   `docs/screenshots/android-0.12.94-home-portrait.png`、
   `…-home-landscape-two-pane.png`、`…-home-landscape-two-sessions.png`。未验证：真机横屏手势条
   高度不同的 ROM、平板竖屏（800 dp 断点只有单测）、系统字号放大。
+- 已完成（主机桌面声音，0.12.95 / 12095）：手机端此前完全没有声音——协议早就有
+  `AUDIO`（0x13）包与 `audio` 的 start/stop，客户端只处理帧和文件。现在 `welcome` 带
+  `audio: true` 与 `audio_format` 时，会话页 resumed 就发 `{"type":"audio","action":"start"}`，
+  用 `started` 回的采样率/声道/位深建 `AudioTrack`（16 bit PCM、流模式、约 200 ms 缓冲），
+  `0x13` 包按到达顺序进队列，由单独的写线程阻塞写设备，socket 线程不会被慢设备拖住；队列满
+  丢最旧一块，`resume` 控制消息或包上的 resume 标志清空积压。画面面板顶部新增「声音」开关
+  （播放中显示「正在播放主机的声音 · 48000 Hz · 立体声」），关掉立刻发 stop、停 track 并写
+  `app_settings.sound_playback`（重启保留）；开关打开时若会话页在前台立即重新 start。声音
+  跟着画面走：返回首页、切后台、锁屏与 `video-push` 一起停，回到会话页自动恢复，全程不重连。
+  `welcome.audio=false` 的主机（本机 x11-shm 合成 core）整段不显示，不留一个没有意义的开关。
+  `audio_unavailable` / `audio_failed` 只作为面板提示，不按 socket 故障重连。
+  实测（molink3 5556 + `tools/fake_audio_host.py` 40811，假宿主按实时节奏发 440 Hz）：
+  `audio start sent=true` → `MolinkAudio: track started 48000Hz 2ch buffer=38400B` →
+  `audio started 48000Hz 2ch 16bit`；`dumpsys media.audio_flinger` 中 Client 5153、Track 61、
+  `48000 2ch`、`Underruns 0`，每 100 包打印 `packets=5900 bytes=22640640 dropped=0`（约 50 包/s，
+  192 KB/s 与 48 kHz 立体声 16 bit 相符）；面板显示「正在播放主机的声音 · 48000 Hz · 立体声」。
+  关开关 → 宿主 `audio stop: sent 2979 chunks`、flinger `AT::remove` 且 `Flushed 170240`；
+  再开 → 新 Track 57 与宿主 `audio start`。`sound_playback=false` 在 force-stop 后仍生效
+  （进会话 `listening=true` 但没有任何 start），打开即恢复。返回首页 / 按 Home 都发 stop
+  （宿主 `audio stop`、`listening=false`），回会话 `audio start sent=true`，socket 未重建。
+  对照 40701（`welcome.audio=false`）面板没有「声音」行。`testDebugUnitTest` 29 套件 161 例
+  0 失败（新增 `AudioSpecTest` 5），`logcat -b crash` 应用 0 行。截图
+  `docs/screenshots/android-0.12.95-panel-sound.png`、`…-panel-muted.png`、
+  `…-panel-no-audio.png`。
+  坑：假宿主用「发一块再 sleep(20ms)」的写法，每块实际间隔 21+ ms，手机缓冲再大也持续
+  underrun（首次实测 2624 / 19968 帧）；改成按绝对时刻排程后 underruns 归零。测音频要按实时
+  节奏发，不能按“发一块睡一块”。
+  未验证：真机外放与蓝牙耳机的音量/音画同步；真实宿主的声音采集链路（本机 core 与合成宿主
+  都没有音频源，Windows 宿主未联）；AudioFocus 被电话/其他应用抢占时的恢复。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

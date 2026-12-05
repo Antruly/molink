@@ -18,6 +18,13 @@ object Molk {
     const val TYPE_ACK = 0x03
     /// File bytes: u32 transfer id, u32 reserved, u64 offset, then the bytes.
     const val TYPE_FILE_DATA = 0x12
+    /// Interleaved 16-bit little-endian PCM, one packet per host chunk. The
+    /// format comes from `welcome.audio_format` / the `audio started` reply.
+    const val TYPE_AUDIO = 0x13
+
+    /// The host's silence gate just reopened (or its audio format changed):
+    /// this packet starts a fresh chain, so a stale backlog must be dropped.
+    const val PACKET_FLAG_AUDIO_RESUME = 1 shl 4
 
     const val CODEC_BGRA = 1
     const val CODEC_H264 = 3

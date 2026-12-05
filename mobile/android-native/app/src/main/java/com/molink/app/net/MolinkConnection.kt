@@ -5,7 +5,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.molink.app.render.AudioSpec
 import com.molink.app.render.ScreenRenderer
+import com.molink.app.render.SessionAudio
 import com.molink.app.render.VideoDecoder
 import com.molink.app.store.AppSettings
 import com.molink.app.transfer.FileTransfer
@@ -56,6 +58,10 @@ data class HostSession(
     /// The host's clipboard service is up and this session may read and write
     /// it (`welcome.clipboard`). A host without it answers `not_implemented`.
     val clipboardSupported: Boolean = false,
+    /// `welcome.audio`: the host has a desktop audio source this session may
+    /// hear. `audioFormat` is the PCM shape it will send (48 kHz stereo here).
+    val audio: Boolean = false,
+    val audioFormat: AudioSpec? = null,
 )
 
 /// The host's current text clipboard, as announced on connect and whenever it
@@ -68,6 +74,24 @@ data class ClipboardState(
     val revision: Long = 0L,
     val notice: String = "",
     val noticeError: Boolean = false,
+)
+
+/// Whether this session can play the host's desktop audio, and whether it is
+/// playing now. The host announces the capability and the PCM format in
+/// `welcome`; the phone asks for the stream only while its picture is on
+/// screen, exactly like the video-push lease.
+data class AudioState(
+    /// `welcome.audio`: the host has an audio source and this session may hear it.
+    val available: Boolean = false,
+    /// The PCM shape the host declared, before the first `audio started` reply.
+    val format: AudioSpec? = null,
+    /// True between our `start` and the matching `stop`.
+    val playing: Boolean = false,
+    /// The user turned sound off in the 画面 panel. Persisted app-wide, so a
+    /// silent phone stays silent across sessions and restarts.
+    val muted: Boolean = false,
+    /// A refusal from the host (`audio_unavailable` / an unsupported format).
+    val notice: String = "",
 )
 
 
@@ -248,6 +272,14 @@ class MolinkConnection(
     /// error arriving right afterwards belongs to that request; one that
     /// arrives later is a capability problem of some other feature.
     private var lastClipboardOpAt = 0L
+
+    /// The host's desktop audio. `listening` mirrors the session page being
+    /// resumed, `muted` is the user's app-wide switch; the stream is requested
+    /// only when both say yes and the host announced the capability.
+    private val audioPlayer = SessionAudio()
+    private val _audio = MutableStateFlow(AudioState(muted = !settings.soundEnabled()))
+    val audio: StateFlow<AudioState> = _audio.asStateFlow()
+    private var listening = false
 
     /// The picture policy: the tier the user picked (persisted per host), the
     /// transport under it, and what the host actually applied. `auto` resolves
@@ -530,6 +562,91 @@ class MolinkConnection(
         watchLeaseJob = null
     }
 
+    /// The session page reports whether its picture is on screen. Audio uses
+    /// the same signal as the frame lease: a session left on the home page
+    /// must not keep playing the host's sound, and the host should not keep
+    /// capturing it.
+    fun setListening(on: Boolean) {
+        if (listening == on) return
+        listening = on
+        Log.i(TAG, "listening=$on")
+        applyAudio()
+    }
+
+    /// The 画面 panel's sound switch. Off stops the stream at once and is
+    /// remembered for later sessions; on asks again if the page is up.
+    fun setSoundMuted(muted: Boolean) {
+        if (_audio.value.muted == muted) return
+        settings.setSoundEnabled(!muted)
+        _audio.value = _audio.value.copy(muted = muted)
+        Log.i(TAG, "sound muted=$muted")
+        applyAudio()
+    }
+
+    private fun applyAudio() {
+        val state = _audio.value
+        val connected = _state.value is ConnectionState.Connected
+        val want = listening && !state.muted && state.available && connected
+        if (want && !state.playing) {
+            val sent = socket?.send("""{"type":"audio","action":"start"}""") == true
+            Log.i(TAG, "audio start sent=$sent")
+            if (sent) _audio.value = _audio.value.copy(playing = true, notice = "")
+        } else if (!want && state.playing) {
+            socket?.send("""{"type":"audio","action":"stop"}""")
+            Log.i(TAG, "audio stop")
+            audioPlayer.stop()
+            _audio.value = _audio.value.copy(playing = false)
+        }
+    }
+
+    /// `audio` / `started` / `stopped` / `resume`. The `resume` marker arrives
+    /// on the control channel before its first packet; the packet's own resume
+    /// flag is the same signal when the two travel apart.
+    private fun onAudioMessage(message: JSONObject) {
+        when (message.optString("action")) {
+            "started" -> {
+                val rate = message.optInt("sample_rate", message.optInt("rate", 0))
+                val channels = message.optInt("channels", 0)
+                val bits = message.optInt("bits", 16)
+                val announced = if (rate > 0 && channels > 0) AudioSpec(rate, channels, bits) else null
+                val format = announced ?: _audio.value.format
+                if (format == null) {
+                    Log.w(TAG, "audio started without a format")
+                    _audio.value = _audio.value.copy(playing = false, notice = "主机没有说明音频格式。")
+                    return
+                }
+                audioPlayer.start(format)
+                _audio.value = _audio.value.copy(
+                    playing = format.supported,
+                    format = format,
+                    notice = if (format.supported) "" else
+                        "手机的音频无法播放主机的 ${format.label()} 声音。",
+                )
+                Log.i(TAG, "audio started ${format.sampleRate}Hz ${format.channels}ch ${format.bits}bit")
+            }
+            "stopped" -> {
+                audioPlayer.stop()
+                _audio.value = _audio.value.copy(playing = false)
+                Log.i(TAG, "audio stopped (host)")
+            }
+            "resume" -> {
+                val rate = message.optInt("rate", 0)
+                val channels = message.optInt("channels", 0)
+                val current = _audio.value.format
+                if (rate > 0 && channels > 0 && current != null &&
+                    (rate != current.sampleRate || channels != current.channels)
+                ) {
+                    val next = current.copy(sampleRate = rate, channels = channels)
+                    Log.i(TAG, "audio format changed to ${next.label()}")
+                    audioPlayer.start(next)
+                    _audio.value = _audio.value.copy(format = next, playing = next.supported)
+                } else {
+                    audioPlayer.clearBuffer()
+                }
+            }
+        }
+    }
+
     /// Called by the connection banner: skip the remaining backoff and try the
     /// host again now. Also clears a credential failure, because the user may
     /// have changed the code on the home screen since.
@@ -583,6 +700,7 @@ class MolinkConnection(
         cleanupSocket()
         networkMonitor.close()
         video.release()
+        audioPlayer.stop()
         _state.value = ConnectionState.Idle
     }
 
@@ -594,6 +712,11 @@ class MolinkConnection(
         // finish on the next one.
         files.onDisconnected()
         stopWatchLease()
+        // Audio belongs to the socket that carried it: on the next socket a new
+        // `start` follows the new welcome, and the old track must not keep
+        // playing into the gap.
+        audioPlayer.stop()
+        _audio.value = _audio.value.copy(playing = false, available = false)
         welcomeJob?.cancel()
         welcomeJob = null
         pingJob?.cancel()
@@ -980,6 +1103,16 @@ class MolinkConnection(
                             applied = null,
                         )
                         sendPreset()
+                        // Audio is per session too: a reconnect may land on a
+                        // host whose capture just came back, and the panel's
+                        // switch state must follow this welcome, not the old one.
+                        _audio.value = _audio.value.copy(
+                            available = session.audio,
+                            format = session.audioFormat,
+                            playing = false,
+                            notice = "",
+                        )
+                        applyAudio()
                         startPing(webSocket)
                         // A pushed viewer gets a frame per capture tick; polling
                         // as well would make the host encode every frame twice.
@@ -1004,6 +1137,7 @@ class MolinkConnection(
                     // The host announces its clipboard on connect and after
                     // every change; `clipboard` is the answer to our `get`.
                     "clipboard", "clipboard-sync" -> onClipboard(message)
+                    "audio" -> onAudioMessage(message)
                     "session-preset" -> applyPresetReply(message)
                     "error" -> {
                         val code = message.optString("code")
@@ -1015,6 +1149,20 @@ class MolinkConnection(
                                 SystemClock.elapsedRealtime() - lastClipboardOpAt < CLIPBOARD_REPLY_WINDOW_MS)
                         ) {
                             noteClipboard(clipboardErrorText(code), error = true)
+                            return
+                        }
+                        if (code == "audio_unavailable" || code == "audio_failed") {
+                            // Per-feature refusal: the picture is fine, the host
+                            // just has no audio source (or could not open it).
+                            audioPlayer.stop()
+                            _audio.value = _audio.value.copy(
+                                playing = false,
+                                notice = if (code == "audio_unavailable") {
+                                    "主机上没有可用的声音采集。"
+                                } else {
+                                    "主机无法开始发送声音。"
+                                },
+                            )
                             return
                         }
                         // A rejected preset is a picker problem, not a dead
@@ -1068,8 +1216,9 @@ class MolinkConnection(
                 when (packet.type) {
                     Molk.TYPE_FRAME -> handleFrame(packet)
                     Molk.TYPE_FILE_DATA -> handleFileData(packet)
-                    // Audio and clipboard-file chunks arrive as binary
-                    // packets; they land with their own stages.
+                    Molk.TYPE_AUDIO -> handleAudio(packet)
+                    // Clipboard-file chunks arrive as binary packets too; they
+                    // land with their own stage.
                     else -> Unit
                 }
             }
@@ -1142,6 +1291,15 @@ class MolinkConnection(
             }
         })
         socket = ws
+    }
+
+    /// One PCM chunk from the host. The writer thread inside `SessionAudio`
+    /// does the blocking device write, so the socket reader is never stalled by
+    /// a slow audio device.
+    private fun handleAudio(packet: MolkPacket) {
+        if (!_audio.value.playing) return
+        val resume = (packet.flags and Molk.PACKET_FLAG_AUDIO_RESUME) != 0
+        audioPlayer.feed(packet.payload, resume)
     }
 
     /// Paints one tile frame, or hands one stream access unit to the decoder.
@@ -1435,7 +1593,20 @@ class MolinkConnection(
             streamCodecs = codecs,
             pushSupported = message.optBoolean("video_push", false),
             clipboardSupported = message.optBoolean("clipboard", false),
+            audio = message.optBoolean("audio", false),
+            audioFormat = parseAudioFormat(message.optJSONObject("audio_format")),
         )
+    }
+
+    /// `welcome.audio_format` names the rate twice (`sample_rate` and the older
+    /// `rate`); either is enough. A missing object leaves the format unknown
+    /// until the `audio started` reply, which repeats it.
+    private fun parseAudioFormat(format: JSONObject?): AudioSpec? {
+        if (format == null) return null
+        val rate = format.optInt("sample_rate", format.optInt("rate", 0))
+        val channels = format.optInt("channels", 0)
+        if (rate <= 0 || channels <= 0) return null
+        return AudioSpec(rate, channels, format.optInt("bits", 16))
     }
 
     /// Errors where retrying with the same code cannot succeed.
