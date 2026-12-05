@@ -22,8 +22,8 @@ enum class session_channel : uint8_t {
   clipboard = 3,
   files = 4,
   chat = 5,
-  /// In the vocabulary so a newer viewer can ask for it, but this host does
-  /// not serve a terminal yet: it is always dropped from the intersection.
+  /// Terminal bytes over this same connection; the host drops it from the
+  /// intersection when the remote-terminal setting is off.
   terminal = 6,
 };
 
@@ -33,14 +33,16 @@ constexpr uint32_t channel_bit(session_channel channel) {
   return 1u << static_cast<uint32_t>(channel);
 }
 
-/// Channels this host can carry today. `terminal` is deliberately absent; a
-/// viewer that asks for it gets `false` back in the welcome rather than a
-/// channel that never delivers anything.
+/// Channels this host can carry. `terminal` belongs here because the session
+/// connection serves it; the hello path clears the bit again when the
+/// remote-terminal switch is off, so the welcome never advertises a channel
+/// that will be refused.
 inline constexpr uint32_t kHostChannels =
     channel_bit(session_channel::video) | channel_bit(session_channel::audio) |
     channel_bit(session_channel::input) |
     channel_bit(session_channel::clipboard) |
-    channel_bit(session_channel::files) | channel_bit(session_channel::chat);
+    channel_bit(session_channel::files) | channel_bit(session_channel::chat) |
+    channel_bit(session_channel::terminal);
 
 /// What a session gets when it never declared a set. Every client built before
 /// this field keeps exactly the traffic it had.
