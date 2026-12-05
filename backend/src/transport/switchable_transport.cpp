@@ -98,6 +98,19 @@ const char* switchable_transport::path() const {
   return active_ ? active_->path() : "relay";
 }
 
+const char* switchable_transport::data_carrier() const {
+  // File_data and the file control messages go to the relay even once ICE is
+  // active; that relay is the carrier the data plane reports. Before one is
+  // installed the active transport is still the answer.
+  if (relay_) return relay_->data_carrier();
+  return name();
+}
+
+const char* switchable_transport::data_carrier_path() const {
+  if (relay_) return relay_->data_carrier_path();
+  return path();
+}
+
 std::string switchable_transport::peer_ip() const {
   return active_ ? active_->peer_ip() : std::string("relay");
 }

@@ -313,6 +313,7 @@ set(MOLINK_CORE_SOURCES
   src/transport/tls_pin.cpp
   src/transport/relay_ladder.cpp
   src/transport/switchable_transport.cpp
+  src/transport/dataplane.cpp
   src/transport/connect_proxy.cpp
   src/transport/direct_proxy.cpp
   src/transport/port_forward_bridge.cpp
@@ -2157,6 +2158,40 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME switchable COMMAND molink-core-switchable-test)
+
+# Whether control and file traffic ended up on QUIC, and why not when they did
+# not. Pure decision: fake carriers, no sockets, no libuvcpp.
+add_executable(molink-core-dataplane-test
+  tests/dataplane_test.cpp
+  src/transport/dataplane.cpp
+)
+target_include_directories(molink-core-dataplane-test PRIVATE src)
+set_target_properties(molink-core-dataplane-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-dataplane-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME dataplane COMMAND molink-core-dataplane-test)
+
+# The bounded write path of a QUIC stream: an in-flight window, FIFO release,
+# the oversize-video exception and the failed-completion close. Fake writer,
+# no sockets.
+add_executable(molink-core-stream-budget-test
+  tests/stream_transport_budget_test.cpp
+  src/transport/stream_transport.cpp
+  src/protocol/frame_packet.cpp
+)
+target_include_directories(molink-core-stream-budget-test PRIVATE src)
+set_target_properties(molink-core-stream-budget-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-stream-budget-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME stream_budget COMMAND molink-core-stream-budget-test)
 
 # This test compiles the production file-transfer implementation, which needs
 # libuvcpp's WebApp JSON header. Keep it out of dependency-free test builds;

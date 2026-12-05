@@ -66,6 +66,14 @@ class session_transport {
   virtual const char* path() const { return "direct"; }
   virtual std::string peer_ip() const = 0;
   virtual unsigned int peer_port() const = 0;
+  /// The wire protocol that actually carries this session's control messages
+  /// and file bytes. That is `name()` for almost every transport; a composite
+  /// one (switchable_transport keeps files on the relay after the video moved
+  /// to ICE) overrides it so the data-plane log names the real carrier.
+  virtual const char* data_carrier() const { return name(); }
+  /// The path that carrier takes ("direct", "p2p", "relay"), for the same
+  /// composite transports. Defaults to path().
+  virtual const char* data_carrier_path() const { return path(); }
   virtual transport_capabilities capabilities() const {
     return transport_capabilities();
   }
