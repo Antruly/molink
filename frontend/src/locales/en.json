@@ -729,7 +729,7 @@
     "connecting": "Connecting…",
     "opening": "Opening terminal…",
     "disconnected": "Disconnected",
-    "disconnectedHint": "The terminal is disconnected. Running processes are still on the host.",
+    "disconnectedHint": "The session is disconnected. The host ended the terminals it served for it; reconnecting opens a new one.",
     "reconnect": "Reconnect",
     "disabled": "The host has not enabled the remote terminal.",
     "disabledShort": "Not enabled",

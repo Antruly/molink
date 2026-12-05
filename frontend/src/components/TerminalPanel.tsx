@@ -1,14 +1,16 @@
 /// Remote terminal drawer.
 ///
-/// One WebSocket carries every tab in the session: the host's `/ws/terminal`
-/// endpoint keeps a viewer identity per connection and allows four live
-/// terminals for it, so opening a second socket would halve that budget. Each
-/// tab has its own host-side id, byte counter (`seq`) and xterm instance.
+/// Every tab rides the session connection: control messages keep the
+/// `/ws/terminal` shapes (`term-open`, `term-attach`, `term-resize`,
+/// `term-close`) and output arrives as `terminal_data` packets (0x1a), so no
+/// second socket is opened and the host's per-viewer terminal budget is not
+/// spent twice. Each tab has its own host-side id, byte counter (`seq`) and
+/// xterm instance.
 ///
-/// The connection is independent from the desktop session's WebSocket: a
-/// terminal process keeps running when this drawer is hidden or the network
-/// drops. `term-attach` replays the host's 1 MiB ring from the last byte the
-/// page rendered; the pure dedupe helper drops the overlap.
+/// A session that closes reclaims the terminals it opened (protocol §4.1.4),
+/// so a reconnect starts a fresh shell instead of attaching to a dead id. The
+/// byte counter is still kept per tab: a replay frame may overlap what xterm
+/// has already drawn, and the pure dedupe helper drops that overlap.
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -26,18 +28,13 @@ import {
   type MutableRefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { SessionConnection } from '../lib/session-connection'
 import {
   applyOutputFrame,
   createResizeDebouncer,
-  decodeControl,
-  decodeOutputFrame,
-  encodeControl,
-  encodeInputFrame,
-  terminalAttach,
   terminalClose,
   terminalOpen,
   terminalResize,
-  terminalSocketUrl,
   type ResizeDebouncer,
   type TerminalControl,
 } from '../lib/terminal'
@@ -213,22 +210,20 @@ export interface TerminalPanelActions {
 }
 
 export function TerminalPanel({
-  host,
-  port,
-  token,
-  sessionToken,
+  connection,
+  live,
   onClose,
   onDisabled,
   fullPage = false,
   onPopOut,
   actionsRef,
 }: {
-  host: string
-  port: number
-  /// Session credential from the host's welcome; reusable, unlike a spent
-  /// single-use code. `token` is the fallback for an older host.
-  sessionToken?: string
-  token: string
+  /// The session this drawer belongs to. The terminal has no socket of its
+  /// own; it sends control messages and reads 0x1a bytes on this connection.
+  connection: SessionConnection | null
+  /// The owner session's phase is `live`. Reconnects are handled by the
+  /// session itself, so this flips back to true on its own.
+  live: boolean
   onClose: () => void
   /// The host has `terminal_enabled=false`. The session hides the toolbar
   /// entry so it cannot be clicked again.
@@ -241,7 +236,7 @@ export function TerminalPanel({
   actionsRef?: MutableRefObject<TerminalPanelActions | null>
 }) {
   const { t } = useTranslation()
-  const [connection, setConnection] = useState<ConnectionState>('connecting')
+  const [status, setStatus] = useState<ConnectionState>('connecting')
   const [tabs, setTabs] = useState<TabState[]>([])
   const [activeKey, setActiveKey] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -252,7 +247,7 @@ export function TerminalPanel({
     else terminals.current.set(id, term)
   }, [])
 
-  const wsRef = useRef<WebSocket | null>(null)
+  const connectionRef = useRef<SessionConnection | null>(connection)
   const tabsRef = useRef<TabState[]>([])
   const activeKeyRef = useRef(0)
   const nextKeyRef = useRef(1)
@@ -275,27 +270,14 @@ export function TerminalPanel({
   const fatalRef = useRef(false)
   const tRef = useRef(t)
   const onDisabledRef = useRef(onDisabled)
-  /// Connection target captured once. The session's `welcome` (and therefore
-  /// `sessionToken`) can go null for a moment during its own reconnect; the
-  /// terminal socket must not be torn down for that.
-  const targetRef = useRef({ host, port, token, sessionToken })
+  /// True once the panel has talked to a live session; until then `live=false`
+  /// only means "still connecting", not "the connection dropped".
+  const startedRef = useRef(false)
 
   useEffect(() => {
     tRef.current = t
     onDisabledRef.current = onDisabled
-    // The session's welcome can briefly go null while its own socket
-    // reconnects; keep the last usable credential instead of falling back to
-    // a single-use code that was already spent.
-    const previous = targetRef.current
-    targetRef.current = {
-      host,
-      port,
-      token: token !== '' ? token : previous.token,
-      sessionToken:
-        sessionToken !== undefined && sessionToken !== ''
-          ? sessionToken
-          : previous.sessionToken,
-    }
+    connectionRef.current = connection
   })
 
   const commitTabs = useCallback((next: TabState[]) => {
@@ -309,10 +291,7 @@ export function TerminalPanel({
   }, [])
 
   const sendControl = useCallback((message: TerminalControl): boolean => {
-    const ws = wsRef.current
-    if (ws === null || ws.readyState !== WebSocket.OPEN) return false
-    ws.send(encodeControl(message))
-    return true
+    return connectionRef.current?.sendTerminalControl(message) ?? false
   }, [])
 
   const writeToTerminal = useCallback((id: number, data: Uint8Array) => {
@@ -347,9 +326,7 @@ export function TerminalPanel({
   const handleInput = useCallback((id: number, data: string) => {
     const tab = tabsRef.current.find((item) => item.id === id)
     if (tab === undefined || tab.phase !== 'open') return
-    const ws = wsRef.current
-    if (ws === null || ws.readyState !== WebSocket.OPEN) return
-    ws.send(encodeInputFrame(id, encoder.encode(data)))
+    connectionRef.current?.sendTerminalInput(id, encoder.encode(data))
   }, [])
 
   const handleResize = useCallback(
@@ -373,6 +350,10 @@ export function TerminalPanel({
       return
     }
     if (pendingOpenRef.current !== null) return
+    if (connectionRef.current === null || !connectionRef.current.isLive()) {
+      setNotice(tRef.current('terminal.unreachable'))
+      return
+    }
     const key = nextKeyRef.current++
     const n = nextLabelRef.current++
     const tab: TabState = {
@@ -485,17 +466,15 @@ export function TerminalPanel({
           if (message.code === 'terminal_disabled') {
             fatalRef.current = true
             disabledRef.current = true
-            setConnection('disabled')
+            setStatus('disabled')
             setNotice(tRef.current('terminal.disabled'))
             onDisabledRef.current?.()
-            wsRef.current?.close()
             return
           }
           if (message.code === 'unauthorized') {
             fatalRef.current = true
-            setConnection('fatal')
+            setStatus('fatal')
             setNotice(tRef.current('terminal.unauthorized'))
-            wsRef.current?.close()
             return
           }
           // A newer host names the terminal in the error. Older hosts sent
@@ -552,106 +531,83 @@ export function TerminalPanel({
     [commitTabs, handleExit, selectTab, sendControl, writeToTerminal],
   )
 
-  const handleMessage = useCallback(
-    (event: MessageEvent) => {
-      if (typeof event.data === 'string') {
-        const message = decodeControl(event.data)
-        if (message !== null) handleControl(message)
+  // Terminal traffic on the session connection: control messages keep the
+  // `/ws/terminal` shapes and 0x1a bytes carry output. The callbacks are stable
+  // (all of their dependencies are stable `useCallback`s), so this subscribes
+  // once per connection.
+  useEffect(() => {
+    if (connection === null) return
+    return connection.addListener((event) => {
+      if (event.kind === 'terminal-control') {
+        handleControl(event.message)
         return
       }
-      const frame = decodeOutputFrame(event.data as ArrayBuffer)
-      if (frame === null) return
-      const seq = seqRef.current.get(frame.id)
+      if (event.kind !== 'terminal-data') return
+      const seq = seqRef.current.get(event.id)
       if (seq === undefined) return
-      const applied = applyOutputFrame(seq, frame)
+      const applied = applyOutputFrame(seq, event)
       if (applied === null) return
-      seqRef.current.set(frame.id, applied.seq)
-      writeToTerminal(frame.id, applied.data)
-    },
-    [handleControl, writeToTerminal],
-  )
+      seqRef.current.set(event.id, applied.seq)
+      writeToTerminal(event.id, applied.data)
+    })
+  }, [connection, handleControl, writeToTerminal])
 
-  const connect = useCallback(() => {
-    disabledRef.current = false
-    fatalRef.current = false
-    const target = targetRef.current
-    const credential =
-      target.sessionToken !== undefined && target.sessionToken !== ''
-        ? target.sessionToken
-        : target.token
-    let ws: WebSocket
-    try {
-      ws = new WebSocket(
-        terminalSocketUrl(
-          target.host,
-          target.port,
-          window.location.protocol,
-          credential,
-        ),
-      )
-    } catch {
-      setNotice(tRef.current('terminal.unreachable'))
-      window.setTimeout(() => setConnection('closed'), 0)
+  /// A session just became live: open the first terminal if the panel has
+  /// none. A dropped session reclaims the terminals it opened (protocol
+  /// §4.1.4), so there is nothing to re-attach.
+  const resume = useCallback(() => {
+    const conn = connectionRef.current
+    if (conn === null) return
+    if (!conn.terminalChannel()) {
+      disabledRef.current = true
+      setStatus('disabled')
+      setNotice(tRef.current('terminal.disabled'))
+      onDisabledRef.current?.()
       return
     }
-    ws.binaryType = 'arraybuffer'
-    wsRef.current = ws
+    disabledRef.current = false
+    fatalRef.current = false
+    setStatus('open')
+    if (tabsRef.current.length === 0) openTab()
+  }, [openTab])
 
-    ws.onopen = () => {
-      if (wsRef.current !== ws) return
-      setConnection('open')
-      for (const tab of tabsRef.current) {
-        if (tab.id === null || tab.phase !== 'open') continue
-        attachingRef.current.push(tab.id)
-        sendControl(terminalAttach(tab.id, seqRef.current.get(tab.id) ?? 0))
-        const size = sizeRef.current.get(tab.id)
-        if (size !== undefined) {
-          sendControl(terminalResize(tab.id, size.cols, size.rows))
-        }
-      }
-      if (tabsRef.current.length === 0) {
-        openTab()
-      } else {
-        const pending = pendingOpenRef.current
-        if (pending !== null) {
-          const tab = tabsRef.current.find((item) => item.key === pending)
-          if (tab !== undefined) {
-            sendControl(terminalOpen(tab.cols, tab.rows))
-          }
-        }
-      }
-    }
-    ws.onmessage = (event) => {
-      if (wsRef.current === ws) handleMessage(event)
-    }
-    ws.onclose = () => {
-      if (wsRef.current !== ws) return
-      wsRef.current = null
-      if (fatalRef.current) return
-      setConnection('closed')
-      // A term-open whose reply never arrived cannot be attached later: its id
-      // is unknown. The tab becomes a fresh-open button instead of a ghost.
+  useEffect(() => {
+    if (!live) {
+      // Still waiting for the first welcome: keep showing "connecting".
+      if (!startedRef.current || fatalRef.current) return undefined
+      setStatus('closed')
+      // The host reclaims the terminals this connection opened when the
+      // session ends, so their ids cannot be attached again. Drop the tabs:
+      // a reconnect opens a fresh terminal.
       pendingOpenRef.current = null
       attachingRef.current = []
-      commitTabs(
-        tabsRef.current.map((tab) =>
-          tab.phase === 'opening' ? { ...tab, phase: 'lost' } : tab,
-        ),
-      )
+      seqRef.current.clear()
+      sizeRef.current.clear()
+      commitTabs([])
+      return undefined
     }
-    // onclose follows onerror for every browser; keeping onerror empty leaves
-    // the state machine in one place.
-    ws.onerror = () => undefined
-  }, [commitTabs, handleMessage, openTab, sendControl])
+    // Deferred one tick: the session flips to live during the owner tab's
+    // commit, and StrictMode runs this effect twice before a timer fires.
+    const timer = window.setTimeout(() => {
+      startedRef.current = true
+      resume()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [commitTabs, live, resume])
 
   const reconnect = useCallback(() => {
-    const old = wsRef.current
-    wsRef.current = null
-    old?.close()
     setNotice(null)
-    setConnection('connecting')
-    connect()
-  }, [connect])
+    const conn = connectionRef.current
+    if (conn === null) return
+    // The session owns reconnection; when it is still live the panel only has
+    // to re-attach (for example after the host restarted the terminal).
+    if (conn.isLive()) {
+      resume()
+      return
+    }
+    setStatus('connecting')
+    conn.reconnectNow()
+  }, [resume])
 
   /// The user closed the drawer: end every process they can see. Unmounting
   /// for another reason (switching the desktop tab unmounts the whole session
@@ -671,10 +627,6 @@ export function TerminalPanel({
   }, [onClose, sendControl])
 
   useEffect(() => {
-    // Deferred one tick: opening the socket synchronously from the effect body
-    // would set state during the commit (and StrictMode mounts the effect
-    // twice before the first connection could even open).
-    const timer = window.setTimeout(() => connect(), 0)
     // These maps live for the whole panel and are only mutated, so the
     // instances captured here are the ones the cleanup must drain.
     const resizers = resizersRef.current
@@ -683,13 +635,10 @@ export function TerminalPanel({
     const seqs = seqRef.current
     const sizes = sizeRef.current
     return () => {
-      window.clearTimeout(timer)
       // Detach only; `closePanel` is what explicitly kills processes. A tab
       // switch or a lost browser connection keeps the host session running so
-      // a reconnect could still attach to it.
-      const ws = wsRef.current
-      wsRef.current = null
-      ws?.close()
+      // a reconnect can still attach to it. The session listener is removed by
+      // its own effect.
       for (const resizer of resizers.values()) resizer.cancel()
       resizers.clear()
       writers.clear()
@@ -698,7 +647,7 @@ export function TerminalPanel({
       sizes.clear()
       attachingRef.current = []
     }
-  }, [connect])
+  }, [])
 
   const activeTab = tabs.find((tab) => tab.key === activeKey)
 
@@ -735,15 +684,15 @@ export function TerminalPanel({
     }
   }, [actionsRef, activeTerminal])
 
-  const connecting = connection === 'connecting'
+  const connecting = status === 'connecting'
   const statusText =
-    connection === 'open'
+    status === 'open'
       ? t('terminal.connected')
-      : connection === 'connecting'
+      : status === 'connecting'
         ? t('terminal.connecting')
-        : connection === 'disabled'
+        : status === 'disabled'
           ? t('terminal.disabledShort')
-          : connection === 'fatal'
+          : status === 'fatal'
             ? t('terminal.refused')
             : t('terminal.disconnected')
 
@@ -764,11 +713,11 @@ export function TerminalPanel({
         <span
           className={
             'h-1.5 w-1.5 rounded-full ' +
-            (connection === 'open'
+            (status === 'open'
               ? 'bg-accent'
               : connecting
                 ? 'animate-pulse bg-warn'
-                : connection === 'closed'
+                : status === 'closed'
                   ? 'bg-muted/60'
                   : 'bg-danger')
           }
@@ -841,7 +790,7 @@ export function TerminalPanel({
             </button>
           </div>
         ))}
-        {connection !== 'disabled' ? (
+        {status !== 'disabled' ? (
           <button
             type="button"
             onClick={openTab}
@@ -868,7 +817,7 @@ export function TerminalPanel({
         </div>
       ) : null}
 
-      {connection === 'closed' ? (
+      {status === 'closed' ? (
         <div className="mx-2 mt-2 flex shrink-0 items-center gap-2 rounded-lg border border-warn/35 bg-warn/10 px-3 py-2 text-[11px] text-warn">
           <span className="min-w-0 flex-1">{t('terminal.disconnectedHint')}</span>
           <button
@@ -882,7 +831,7 @@ export function TerminalPanel({
       ) : null}
 
       <div className="relative min-h-0 flex-1 overflow-hidden bg-[#0b0e14] p-1">
-        {connection === 'disabled' ? (
+        {status === 'disabled' ? (
           <div className="absolute inset-0 grid place-items-center px-6 text-center">
             <div className="max-w-sm text-[12px] text-muted">
               <TerminalIcon size={26} className="mx-auto mb-2 text-muted/70" />
@@ -910,11 +859,11 @@ export function TerminalPanel({
             </div>
           ),
         )}
-        {tabs.length === 0 && connection !== 'disabled' ? (
+        {tabs.length === 0 && status !== 'disabled' ? (
           <div className="absolute inset-0 grid place-items-center px-6 text-center">
             <div className="text-[12px] text-muted">
               {connecting ? t('terminal.connecting') : t('terminal.empty')}
-              {connection === 'open' ? (
+              {status === 'open' ? (
                 <button
                   type="button"
                   onClick={openTab}
