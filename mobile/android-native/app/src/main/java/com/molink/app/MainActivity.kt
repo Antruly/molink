@@ -3303,12 +3303,22 @@ private fun SessionScreen(
             }
         }
 
-        // A picture that stopped updating is not a dead session: the host is
-        // encoding a video stream this build cannot decode. Keep the last
-        // frame visible and say why it froze.
-        if (stats.hasPicture && stats.codec.isEmpty() && stats.idlePaintSeconds >= 3) {
+        // A picture that stopped updating is not a dead session. Keep the last
+        // frame visible and say why it froze: the host switched to a video
+        // stream this build cannot decode, or a decoded stream whose capture
+        // went quiet (secure desktop, encoder restart) is being repaired with
+        // keyframe requests.
+        val stalledStream = stats.streamPainted > 0L && stats.idlePaintSeconds >= 3
+        if (stats.hasPicture && stats.idlePaintSeconds >= 3 &&
+            (stats.codec.isEmpty() || stalledStream)
+        ) {
             Text(
-                "画面已暂停：主机暂时没有新的帧。",
+                when {
+                    stalledStream && stats.repairing ->
+                        "画面已暂停：主机暂时没有新的帧，正在请求关键帧…"
+                    stalledStream -> "画面已暂停：主机长时间没有新的帧，返回首页再进入会话可再请求一次。"
+                    else -> "画面已暂停：主机暂时没有新的帧。"
+                },
                 color = Color(0xFFEEF3FA),
                 fontSize = 11.sp,
                 modifier = Modifier

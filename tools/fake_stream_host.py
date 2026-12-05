@@ -177,7 +177,8 @@ def tile_frame(seq: int, screen_w: int, screen_h: int) -> bytes:
 
 class Host:
     def __init__(self, width: int, height: int, frames: list[tuple[bytes, bool]],
-                 keyframe_delay: float, prime_tile: bool, fps: float) -> None:
+                 keyframe_delay: float, prime_tile: bool, fps: float,
+                 stall_after: int = 0, stall_for: float = 0.0) -> None:
         self.width = width
         self.height = height
         self.frames = frames
@@ -187,6 +188,12 @@ class Host:
         self.index = 0
         self.seq = 0
         self.pushing = True
+        # A capture that goes quiet: after this many pushed frames nothing is
+        # sent for a while, while the socket keeps answering pings. That is
+        # what a host behind a secure desktop or a restarting encoder looks
+        # like from the phone's side.
+        self.stall_after = stall_after
+        self.stall_for = stall_for
 
     def welcome(self, name: str) -> dict:
         return {
@@ -242,21 +249,39 @@ async def handler(conn, host: Host) -> None:
     stopped = asyncio.Event()
     pushed = 0
     resume_at = 0.0
+    stall_started = False
+    stall_until = 0.0
 
     async def send(payload) -> None:
         async with send_lock:
             await conn.send(payload)
 
     async def frame_clock() -> None:
+        nonlocal pushed, stall_started, stall_until, resume_at
         while not stopped.is_set():
             await asyncio.sleep(host.interval)
             if not host.pushing:
                 continue
             now = time.monotonic()
+            if host.stall_after and not stall_started and pushed >= host.stall_after:
+                stall_started = True
+                stall_until = now + host.stall_for
+                print(
+                    f"stall: no frames for {host.stall_for:.1f}s after {pushed}",
+                    flush=True,
+                )
+            if stall_until:
+                if now < stall_until:
+                    continue
+                # The capture came back: a real host resumes on a keyframe.
+                stall_until = 0.0
+                host.restart()
+                resume_at = now + host.keyframe_delay
+                print("stall over: restarting at keyframe", flush=True)
+                continue
             if now < resume_at:
                 continue
             frame, keyframe = host.next_frame()
-            nonlocal pushed
             pushed += 1
             await send(frame)
             if pushed == 1 or keyframe:
@@ -289,19 +314,29 @@ async def handler(conn, host: Host) -> None:
             elif kind == "ping":
                 await send(json.dumps({"type": "pong", "t": doc.get("t", 0)}))
             elif kind == "video-push":
+                # The watch lease is renewed every 10 s while the page is on
+                # screen; only the off -> on edge restarts the encoder. A
+                # renewal that re-anchored the clip would give the phone a
+                # keyframe every 10 s that a real host does not send.
+                was_pushing = host.pushing
                 host.pushing = bool(doc.get("on"))
-                if host.pushing:
+                if host.pushing and not was_pushing:
                     host.restart()
                     resume_at = time.monotonic() + host.keyframe_delay
                     print(
                         f"video-push on: keyframe in {host.keyframe_delay:.1f}s", flush=True
                     )
-                else:
+                elif not host.pushing:
                     print(f"video-push off after {pushed} frames", flush=True)
             elif kind == "request-keyframe":
-                host.restart()
-                resume_at = time.monotonic() + host.keyframe_delay
-                print(f"request-keyframe: keyframe in {host.keyframe_delay:.1f}s", flush=True)
+                if stall_until and time.monotonic() < stall_until:
+                    # A real host whose capture is gone cannot produce a keyframe
+                    # either; it just queues the ask.
+                    print("request-keyframe during stall (deferred)", flush=True)
+                else:
+                    host.restart()
+                    resume_at = time.monotonic() + host.keyframe_delay
+                    print(f"request-keyframe: keyframe in {host.keyframe_delay:.1f}s", flush=True)
             elif kind == "request-frame":
                 pass
             elif kind == "session-preset":
@@ -333,11 +368,19 @@ def main() -> None:
     parser.add_argument("--prime-tile", action="store_true",
                         help="send one BGRA tile before the first stream frame, "
                              "like a host that paints before the encoder catches up")
+    parser.add_argument("--stall-after", type=int, default=0,
+                        help="stop sending frames after this many pushed frames "
+                             "(0 = never); pings keep being answered, like a host "
+                             "whose capture went behind a secure desktop")
+    parser.add_argument("--stall-for", type=float, default=8.0,
+                        help="seconds the stall lasts; the stream then resumes at "
+                             "a keyframe (only used with --stall-after)")
     args = parser.parse_args()
 
     clip = args.clip or default_clip()
     width, height, frames = load_ivf(clip)
-    host = Host(width, height, frames, args.keyframe_delay, args.prime_tile, args.fps)
+    host = Host(width, height, frames, args.keyframe_delay, args.prime_tile, args.fps,
+                stall_after=args.stall_after, stall_for=args.stall_for)
     print(
         f"clip {clip}: {width}x{height} {len(frames)} frames "
         f"({sum(1 for _, k in frames if k)} keyframes)",

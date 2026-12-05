@@ -1156,6 +1156,34 @@
 > 先收 `video-push off`（停发）、再 `on` + `request-keyframe`，关键帧前画面保持占位块
 > 而不是黑屏，1.2 s 内接上关键帧。未验证：真实捕获宿主的两路编码、真机解码与耗电。
 
+> 视频流卡住时自动修复与提示（0.12.113 / 12113）：上一轮的流路径只证明「一直有帧」；
+> 宿主捕获自己停下（锁屏/安全桌面、编码器重启、显示器休眠）时，socket 仍然好好的
+> ——`pong` 照答、`viewer` 照发——只有画面停住，而客户端原先只在瓦片路径
+> （`codec.isEmpty()`）显示「画面已暂停」，流路径是一片静默的冻结帧。
+> 现在 `net/StreamRepair` 把「流有画面但 3 s 没有新帧」判为卡住，在读秒的 `stats` 循环里
+> 每 3 s 发一次 `request-keyframe`（`picture stalled Ns, request-keyframe #K` 日志），
+> 最多 8 次（约 24 s），用完后不再打扰宿主；画面底部横幅分三段文案：修复中
+> 「…正在请求关键帧…」、预算用完「…返回首页再进入会话可再请求一次。」、以及原来瓦片路径
+> 的「主机暂时没有新的帧」。回到会话页会把修复预算清零（`setWatching`）。
+> 假宿主加了 `--stall-after N --stall-for S`：推满 N 帧后停发、`ping` 照答，期间收到的
+> `request-keyframe` 只记 `deferred`（真实宿主捕获没了也编不出关键帧），时间到后自己从
+> 关键帧恢复；顺手修掉租约续期（每 10 s 的 `video-push on`）会重启片源、凭空多给关键帧的
+> 假宿主行为，现在只有 off→on 边沿才重启。
+> 实测（molink3 5556，`10.0.2.2:40794`，20 fps、150 帧后停 25 s）：06:53:37.061
+> `first picture painted` → 06:53:43 `decoded=120 dropped=11` → 06:53:44 宿主
+> `stall: no frames for 25.0s after 150` → 06:53:47.509…06:54:08.546 客户端
+> `picture stalled 3s…24s, request-keyframe #1…#8`（每 3 s 一次，宿主侧 8 条
+> `request-keyframe during stall (deferred)`，没有第 9 条）；横幅截图
+> `android-0.12.113-stream-stall.png`。`stall over: restarting at keyframe` 后
+> `decoded` 继续 60/3 s（20 fps）、`dropped` 停在 11、宿主全程只有 1 次 `hello`（无重连），
+> 横幅消失、时间码重新走（`…-recovered.png`）。第二次用 `--stall-for 40`：8 次用完后停手，
+> 横幅变成「…返回首页再进入会话可再请求一次。」（`…-spent.png`，两行完整不截断），
+> 40 s 到点后仍自行恢复。`testDebugUnitTest` 43 套件 262 例 0 失败（新增
+> `StreamRepairTest` 7 例），`logcat -b crash` 应用 0 行，`adb install -r` Success、
+> `firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：真机；真实宿主在锁屏/安全桌面下的捕获停顿（本机没有能复现的捕获后端）；
+> 首页之外的其它 App 抢占时 `watching=false` 档只有单测。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

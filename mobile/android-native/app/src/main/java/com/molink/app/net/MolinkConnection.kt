@@ -193,6 +193,9 @@ data class FrameStats(
     /// first pong (or after a reconnect), so the toolbar shows nothing rather
     /// than a zero it did not measure.
     val latencyMs: Int? = null,
+    /// True while the client is still asking a stalled stream for a keyframe;
+    /// false once the bounded repair budget is spent.
+    val repairing: Boolean = false,
 ) {
     val hasPicture: Boolean get() = painted > 0
 }
@@ -365,6 +368,13 @@ class MolinkConnection(
     private var loggedFirstFrame = false
     private var loggedFirstStream = false
     private var lastKeyframeRequestMs = 0L
+    /// The stalled-picture repair: how many keyframes were asked for since the
+    /// last painted frame, and when the last ask went out. A stream whose host
+    /// stopped encoding (secure desktop, capture restart) leaves the socket
+    /// healthy and the picture frozen; one keyframe request per few seconds
+    /// brings it back without turning into a request storm.
+    private var repairAsks = 0
+    private var lastRepairAskMs = 0L
     private var pushMode = false
     /// True while the session page is actually on screen. The host pushes
     /// frames on its own clock only for a viewer that renews this lease, so a
@@ -643,6 +653,12 @@ class MolinkConnection(
         if (this.watching == watching) return
         this.watching = watching
         Log.i(TAG, "watching=$watching")
+        // Coming back to the page is a fresh look at the picture: a stall that
+        // spent its repair budget while the page was hidden gets a new one.
+        if (watching) {
+            repairAsks = 0
+            lastRepairAskMs = 0L
+        }
         // The welcome handler sends the current state once the host has
         // confirmed push; before that there is no session to address.
         if (!pushMode || _state.value !is ConnectionState.Connected) return
@@ -1699,6 +1715,28 @@ class MolinkConnection(
                 val painted = renderer.paintedFrames + streamPainted
                 idlePaintSeconds = if (painted == paintedSinceStats) idlePaintSeconds + 1 else 0
                 paintedSinceStats = painted
+                // A decoder that stopped producing frames is not a dead
+                // socket: the host may still be answering pings while its
+                // capture sits behind a secure desktop or restarts its
+                // encoder. Ask for a keyframe now and then so the picture
+                // comes back on its own, and stop after a bounded budget so a
+                // host that truly has no picture is not polled forever.
+                val stalled = StreamRepair.stalled(streamPainted, idlePaintSeconds)
+                if (!stalled) repairAsks = 0
+                val now = android.os.SystemClock.elapsedRealtime()
+                val repairing = StreamRepair.shouldAsk(
+                    connected = _state.value is ConnectionState.Connected,
+                    watching = watching,
+                    stalled = stalled,
+                    sinceAskMs = now - lastRepairAskMs,
+                    asks = repairAsks,
+                )
+                if (repairing) {
+                    repairAsks += 1
+                    lastRepairAskMs = now
+                    Log.i(TAG, "picture stalled ${idlePaintSeconds}s, request-keyframe #$repairAsks")
+                    requestKeyframe()
+                }
                 val videoWidth = video.width
                 val videoHeight = video.height
                 _stats.value = FrameStats(
@@ -1714,6 +1752,7 @@ class MolinkConnection(
                     streamPainted = streamPainted,
                     streamFps = streamFps,
                     latencyMs = _latency.value,
+                    repairing = stalled && repairAsks in 1 until StreamRepair.MAX_ASKS,
                 )
                 // The host's bitrate/QoS uses this to tell "the client is the
                 // limit" from "the link is". A viewer that never reports looks
