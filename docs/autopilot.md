@@ -1108,6 +1108,24 @@
 > `…-probe-two-cards.png`、`…-probe-spent.png`、`…-id-probe-reresolved.png`。
 > 未验证：真机；会话页自己的失败横幅还没有这行（只有首页卡片有），页内仍只有「重新连接」。
 
+> 会话页也显示自动探测进度（0.12.111 / 12111）：上一轮只把探测进度放进首页失败卡，
+> 会话页（用户盯着黑屏、伸手去点「重新连接」的地方）仍只有失败文案和按钮，看不出 App 正在
+> 自己探测。现在两处都读同一个 `RecoveryStatus`：画面还没出来时，占位文案下面多一行灰色
+> 倒计时；已有最后一帧时，底部「连接已断开」横幅改成两行（原因 + 倒计时）并让按钮靠右。
+> 倒计时抽到共享 composable `recoveryNote(state, recovery)`（首页卡与会话页共用，只有被探测
+> 的那一张按秒重绘），失败原因是「需要验证码/动态码」或「主机拒绝」时没有这一行（探测本就停止）。
+> 实测（molink2 5554 + `tools/fake_display_host.py` 40912）：失败页 dump 为
+> 「连接不上该主机…」+「等待主机恢复 · 7 秒后自动探测（第 1/5 次）」+「重新连接」，8 s 后
+> 同一行变「13 秒后…（第 2/5 次）」（截图 `android-0.12.111-session-probe.png`）；该端口起假宿主后
+> `04:31:09 recovery probe #2 reachable=true` → `hello` → `frame seq=1 640x360 … applied=true`，
+> 0 次点按出画面（`…-recovered.png`）。有画面的失败态：杀掉假宿主，退避到 `reconnect #15` 后转
+> 失败，底部横幅 dump 为「连接已断开」+「等待主机恢复 · 23 秒后自动探测（第 2/5 次）」+
+> 「立即重连」，文字与按钮互不遮挡（`…-banner-probe.png`）；再起同一假宿主，
+> `04:33:53 probe #2 reachable=true` → `hello` → `rtt 1/2ms`，横幅消失、最后一帧换成新画面
+> （`…-banner-recovered.png`）。`testDebugUnitTest` 42 套件 255 例 0 失败，`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 20:05:46）。
+> 未验证：真机；系统字号 1.3 倍时横幅两行与按钮的排版只按 1080 宽估算。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

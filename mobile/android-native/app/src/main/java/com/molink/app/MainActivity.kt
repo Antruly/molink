@@ -507,6 +507,22 @@ private fun sessionRecoveryOf(runtime: SessionRuntime): RecoveryStatus {
     return recovery
 }
 
+/// The one line a failed session adds while it waits for the host to come
+/// back, kept live while a probe is actually scheduled. Only the card or
+/// banner that is being probed recomposes once a second; a failure that needs
+/// a person (a code, a host that closed the door) stays still.
+@Composable
+private fun recoveryNote(state: ConnectionState?, recovery: RecoveryStatus): String? {
+    var nowMs by remember(recovery) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(recovery.running, recovery.nextAtMs) {
+        while (recovery.running) {
+            nowMs = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+    }
+    return if (state is ConnectionState.Failed) recovery.note(nowMs) else null
+}
+
 @Composable
 private fun MoLinkApp() {
     val context = LocalContext.current
@@ -969,17 +985,7 @@ private fun LiveSessionCard(
     onStop: () -> Unit,
 ) {
     val accent = Color(0xFF5EEAD4)
-    // The probe note carries a countdown, so a card that is being watched has
-    // to recompose once a second. Only that card does: a failed session with no
-    // probe (needs a code, host refused) stays still.
-    var nowMs by remember(recovery) { mutableStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(recovery.running, recovery.nextAtMs) {
-        while (recovery.running) {
-            nowMs = SystemClock.elapsedRealtime()
-            delay(1_000)
-        }
-    }
-    val probeNote = if (state is ConnectionState.Failed) recovery.note(nowMs) else null
+    val probeNote = recoveryNote(state, recovery)
     val (summary, tint) = when (state) {
         is ConnectionState.Connected ->
             "已连接 · ${state.session.screenWidth}×${state.session.screenHeight}" to accent
@@ -2442,6 +2448,9 @@ private fun SessionScreen(
     val quality by connection.quality.collectAsState()
     val displays by connection.displays.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
+    // A failed session that the app is quietly re-probing says so here too:
+    // the page's failure view must not look like a dead end waiting for a tap.
+    val recovery by connection.recovery.collectAsState()
     val audio by connection.audio.collectAsState()
     val connectedAt by connection.connectedAt.collectAsState()
     // The tile picture is painted on the socket thread, so its frame counter
@@ -2556,6 +2565,10 @@ private fun SessionScreen(
             "已连接 · ${s.session.screenWidth}×${s.session.screenHeight}"
         ConnectionState.Idle -> "未连接"
     }
+    // The same countdown the home card shows. The session page is where a
+    // user stares after the picture dies, so it must say the app is still
+    // working on it instead of leaving only a manual retry.
+    val probeNote = recoveryNote(connectionState, recovery)
     val liveStatus = when {
         // A stale fps line while the socket is down would read as "still
         // connected"; the real state is the reconnect message.
@@ -3225,6 +3238,16 @@ private fun SessionScreen(
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                 )
+                if (probeNote != null) {
+                    Text(
+                        probeNote,
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 if (connectionState is ConnectionState.Failed) {
                     val failed = connectionState as ConnectionState.Failed
                     Row(
@@ -3300,15 +3323,28 @@ private fun SessionScreen(
                     .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    when (val s = connectionState) {
-                        is ConnectionState.Reconnecting -> s.reason
-                        is ConnectionState.Failed -> "连接已断开"
-                        else -> ""
-                    },
-                    color = Color(0xFFEEF3FA),
-                    fontSize = 12.sp,
-                )
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        when (val s = connectionState) {
+                            is ConnectionState.Reconnecting -> s.reason
+                            is ConnectionState.Failed -> "连接已断开"
+                            else -> ""
+                        },
+                        color = Color(0xFFEEF3FA),
+                        fontSize = 12.sp,
+                    )
+                    // The probe clock rides under the reason so a frozen
+                    // picture does not look abandoned: the app is still
+                    // dialling the host back on its own.
+                    if (probeNote != null) {
+                        Text(
+                            probeNote,
+                            color = Color(0xFFA8B5C7),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
                 // A locked host will answer the same way however often the
                 // client retries; the code is what it is waiting for. A host
                 // with two-factor wants the authenticator's six digits after
