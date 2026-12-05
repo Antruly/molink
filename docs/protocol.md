@@ -229,6 +229,11 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
 close code `1008` 关闭——主机不认识那个布局，不做“试试看”。`welcome.viewer_protocol`
 回显主机收到的版本，`0` 表示没有可用的声明。
 
+`hello_required` 同时带 `protocol_min` / `protocol_max`，说明主机能服务的版本区间
+（当前两端都是 `1`）。客户端在交令牌前就能判断自己是否落在区间内，不必用一个注定
+被拒的 `hello` 消耗一次验证码尝试；`/healthz`、`/api/state` 回同一组数字，监控和
+目录服务不建会话也能查兼容性。
+
 令牌来自 `molink-core` 启动时的随机生成（32 位十六进制）或 `MOLINK_TOKEN` / `--token`。
 
 `welcome` 会带一个 `session_token`。断线重连时客户端把它放在 `session` 字段（`token`
@@ -292,7 +297,7 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `hello_required` | `protocol`, `service`, `version` | 等待鉴权 |
+| `hello_required` | `protocol`, `protocol_min`, `protocol_max`, `service`, `version` | 等待鉴权；`protocol_min..protocol_max` 是主机能服务的版本区间 |
 | `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数 |
 | `ping` | `t` | 应用层心跳，每 15 秒 |
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
