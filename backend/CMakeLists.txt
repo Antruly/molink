@@ -1574,7 +1574,9 @@ add_test(NAME capability COMMAND molink-core-capability-test)
 
 # Hello capability negotiation: the nested `capabilities` object, the flat
 # spellings older clients send, and the precedence between them. The reader is
-# pure JSON handling, so no transport is needed.
+# pure JSON handling; it needs the libuvcpp header, so the MOLINK_BUILD_CORE=OFF
+# protocol job (no libuvcpp) skips it like the other JSON tests.
+if(UVP_UVCPP_PREFIX)
 add_executable(molink-core-viewer-capabilities-test
   tests/viewer_capabilities_test.cpp
   src/viewer_capabilities.cpp
@@ -1584,6 +1586,7 @@ target_include_directories(molink-core-viewer-capabilities-test PRIVATE
 set_target_properties(molink-core-viewer-capabilities-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME viewer_capabilities COMMAND molink-core-viewer-capabilities-test)
+endif()
 
 # Connection budgets and per-session capability overrides. The fake transport
 # keeps this independent of libuvcpp; util.cpp supplies the session id.
