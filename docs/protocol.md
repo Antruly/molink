@@ -291,6 +291,34 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 `session.hello capabilities` 诊断日志（含 `shape=object|flat` 与各能力位）。
 两边不一致时以宿主登记的为准，页面据此调整界面而不是假设声明都生效。
 
+### 4.1.3 通道声明（`channels`）
+
+`capabilities.channels`（或平铺 `channels`）声明这条连接需要哪些逻辑通道：
+
+```json
+{"type": "hello", "token": "<token>",
+ "capabilities": {"channels": ["video", "input", "clipboard"]}}
+```
+
+可选名字：`video`、`audio`、`input`、`clipboard`、`files`、`chat`、`terminal`。
+名字精确匹配（区分大小写），宿主不认识的忽略。宿主能承载的是前六个，`terminal`
+已进词汇表但当前不服务，声明了也只会得到 `false`。
+
+读取规则（保证新字段不会弄坏旧客户端）：
+
+- 没有该字段、值不是字符串数组：按“未声明”处理，会话拿到宿主全部通道，与旧行为一致；
+- 空数组：明确表示“什么都不要”；
+- 有已知名字：取交集（`declared=true`）；未知名字只计数；
+- 一个已知名字都没有：同样按“未声明”处理，避免一个拼写错误把整条连接清空。
+
+`welcome.channels` 回显六个通道的布尔值（宿主交集结果），`welcome.channels_declared`
+说明这个集合来自 hello（`true`）还是旧客户端默认值（`false`）。`session.hello capabilities`
+日志同时带 `channels=`（逗号分隔）、`channels_declared=`、`channels_unknown=`。
+
+已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
+图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`。其余通道目前只做
+协商与回显，发送路径逐步接入。
+
 ### 4.2 控制消息
 
 **服务端 → 客户端**
@@ -298,7 +326,7 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 | type | 字段 | 说明 |
 |---|---|---|
 | `hello_required` | `protocol`, `protocol_min`, `protocol_max`, `service`, `version` | 等待鉴权；`protocol_min..protocol_max` 是主机能服务的版本区间 |
-| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数 |
+| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合 |
 | `ping` | `t` | 应用层心跳，每 15 秒 |
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
 | `access-requested` | `id` | 已登记免密请求，等待本机用户审批 |

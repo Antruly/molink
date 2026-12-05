@@ -831,6 +831,21 @@ enable_testing()
 add_test(NAME protocol COMMAND molink-core-protocol-test)
 add_test(NAME hello_version COMMAND molink-core-hello-version-test)
 
+# The hello channel-set vocabulary decides what a session may carry. Pure
+# header, so the protocol job tests it without libuvcpp.
+add_executable(molink-core-channel-set-test
+  tests/channel_set_test.cpp
+)
+target_include_directories(molink-core-channel-set-test PRIVATE src)
+set_target_properties(molink-core-channel-set-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-channel-set-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME channel_set COMMAND molink-core-channel-set-test)
+
 # CIDR parsing and matching for the IP allowlist. Pure libc (inet_pton), so it
 # builds and runs without libuvcpp.
 add_executable(molink-core-ip-allowlist-test

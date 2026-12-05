@@ -38,6 +38,7 @@
 #if MOLINK_HAVE_WEBRTC
 #include "webrtc/rtc_session.h"
 #endif
+#include "protocol/channel_set.h"
 #include "protocol/frame_packet.h"
 #include "protocol/hello_version.h"
 #include "service_control.h"
@@ -246,6 +247,8 @@ std::vector<clipboard_route_session> clipboard_route_view(
     route.foreground_ms = session.foreground_hint_ms;
     route.last_input_ms = session.last_input_ms;
     route.connected_ms = session.connected_ms;
+    route.clipboard_channel = protocol::channel_enabled(
+        session.channels, protocol::session_channel::clipboard);
     out.push_back(route);
   }
   return out;
@@ -485,6 +488,39 @@ bool bool_field(const uvcpp_json& j, const char* key, bool fallback) {
   const auto it = j.find(key);
   if (it == j.end() || !it->is_boolean()) return fallback;
   return it->get<bool>();
+}
+
+/// Read the channel list a hello asks for: `capabilities.channels` whenever
+/// that object carries one, otherwise the flat `hello.channels`. A value that
+/// is not an array of names is ignored exactly like an unknown field, so the
+/// session keeps the legacy all-channels default.
+protocol::channel_declaration read_hello_channels(const uvcpp_json& j) {
+  std::vector<std::string> names;
+  bool present = false;
+  unsigned int skipped = 0;  // entries that were not strings
+  const auto take = [&](const uvcpp_json& owner) {
+    const auto it = owner.find("channels");
+    if (it == owner.end() || !it->is_array()) return false;
+    present = true;
+    for (const uvcpp_json& value : *it) {
+      if (value.is_string()) {
+        names.push_back(value.get<std::string>());
+      } else {
+        ++skipped;
+      }
+    }
+    return true;
+  };
+  bool from_object = false;
+  if (const auto it = j.find("capabilities");
+      it != j.end() && it->is_object()) {
+    from_object = take(*it);
+  }
+  if (!from_object) take(j);
+  protocol::channel_declaration out =
+      protocol::read_channel_names(present, names);
+  out.unknown += skipped;
+  return out;
 }
 
 /// A normalized pointer coordinate as a stable log field. Five decimals is
@@ -1783,6 +1819,21 @@ void send_welcome(session_transport* transport, const session_info& session,
   registered.clipboard_stream = session.clipboard_stream;
   registered.clipboard_pull = session.clipboard_pull;
   j["viewer_capabilities"] = viewer_capabilities_json(registered);
+  // The channel set this session may actually use, after intersecting the
+  // viewer's hello with what this host serves. A viewer that sent no list gets
+  // every host channel and `channels_declared=false`; a newer viewer that
+  // asked for a subset sees exactly the subset it got, so it can hide the
+  // controls for a channel the host will never send.
+  {
+    uvcpp_json channels;
+    for (uint32_t index = 0; index < protocol::channel_count; ++index) {
+      const auto channel = static_cast<protocol::session_channel>(index);
+      channels[protocol::channel_name(channel)] =
+          protocol::channel_enabled(session.channels, channel);
+    }
+    j["channels"] = channels;
+    j["channels_declared"] = session.channels_declared;
+  }
   if (!resume_token.empty()) j["session_token"] = resume_token;
   j["protocol"] = protocol::kProtocolVersion;
   // What the viewer said it speaks, before any compatibility judgement.
@@ -2624,6 +2675,13 @@ void session_controller::announce_current_clipboard(const char* reason) {
   if (!options_.clipboard || !options_.clipboard->available()) return;
   const std::shared_ptr<session_info> session = session_.lock();
   if (!session || !session->authenticated || session->transport.expired()) return;
+  if (!protocol::channel_enabled(session->channels,
+                                 protocol::session_channel::clipboard)) {
+    // The viewer declared a channel set without clipboard. The routing path
+    // already excludes it; this keeps the per-connect snapshot from reading
+    // the host clipboard for nobody.
+    return;
+  }
   const uint32_t session_id = session->id;
   const std::string reason_text = reason != nullptr ? reason : "connect";
   std::shared_ptr<session_registry> registry = registry_;
@@ -3277,10 +3335,17 @@ void session_controller::on_text(const std::string& text) {
     // desktop page cannot accidentally re-enable the video path by repeating
     // a hello with the browser's default flags.
     session->intent = normalize_session_intent(string_field(j, "intent"));
+    // Which channels this connection wants. Read before the capabilities, and
+    // re-read on a repeat hello for the same reason they are: a page may resend
+    // hello after its decoder probe settles.
+    const protocol::channel_declaration hello_channels =
+        read_hello_channels(j);
     const auto read_hello_capabilities = [&] {
       // One reader for the flat hello fields and the nested `capabilities`
       // object; see viewer_capabilities.h for the precedence rule.
       const viewer_capabilities caps = read_viewer_capabilities(j);
+      session->channels = hello_channels.channels;
+      session->channels_declared = hello_channels.declared;
       session->av1 = caps.av1;
       session->av1_stream = caps.av1_stream;
       session->seq_clock = caps.seq_clock;
@@ -3307,6 +3372,10 @@ void session_controller::on_text(const std::string& text) {
         session->tile_deflate = false;
         session->push_enabled = false;
         session->webrtc = false;
+        // The channel set follows: this page asked for no picture, so the
+        // welcome must not claim the video channel is on.
+        session->channels &=
+            ~protocol::channel_bit(protocol::session_channel::video);
       }
       return caps;
     };
@@ -3500,7 +3569,12 @@ void session_controller::on_text(const std::string& text) {
                 {"tile_deflate", session->tile_deflate ? "1" : "0"},
                 {"video_push", session->push_enabled ? "1" : "0"},
                 {"clipboard_stream", session->clipboard_stream ? "1" : "0"},
-                {"clipboard_pull", session->clipboard_pull ? "1" : "0"}});
+                {"clipboard_pull", session->clipboard_pull ? "1" : "0"},
+                {"channels", protocol::channel_list_string(session->channels)},
+                {"channels_declared",
+                 session->channels_declared ? "1" : "0"},
+                {"channels_unknown",
+                 std::to_string(hello_channels.unknown)}});
     // A files/chat/terminal page never gets the screen or input bits, even
     // when its host-wide policy is "full". The panel routes (files, chat,
     // clipboard, terminal) keep their own bits.
