@@ -27,7 +27,10 @@ std::unique_ptr<input_injector> make_input(
     const std::function<bool()>& secure_desktop, bool wayland_capture,
     std::string& error);
 
-/// Clipboard backend for this OS: Win32, NSPasteboard or X11.
+/// Clipboard backend for this OS: Win32, NSPasteboard or the X11 selection
+/// (which also carries Wayland-native copies through the compositor's
+/// bridge). Returns nullptr with @p error set when no backend can start; the
+/// caller keeps running without clipboard sync rather than failing the host.
 std::unique_ptr<clipboard_service> make_clipboard(std::string& error);
 
 /// Frame source for this OS, with the per-platform fallback order
