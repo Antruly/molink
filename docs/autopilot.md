@@ -839,6 +839,17 @@
 > 关开关 `audio focus released`。`testDebugUnitTest` 30 套件 169 例 0 失败，`logcat -b crash`
 > 应用 0 行。截图 `docs/screenshots/android-0.12.96-panel-sound.png`、`…-panel-paused.png`、
 > `…-panel-resumed.png`、`…-panel-muted.png`。未验证：永久失焦与 duck 两档只有单测。
+> 返回键先关面板（0.12.97 / 12097）：文件浏览、画面、剪贴板、切换会话都是整页盖在画面上的，
+> 此前系统返回键只认「连接详情」，在其它页上按返回会直接把会话收起、跳回首页，用户正在看的
+> 文件夹与面板一起消失。现在按层级依次关闭：连接详情 → 切换会话 → 文件传输 → 画面 → 剪贴板 →
+> 组合键条（同时释放锁定的修饰键），全部收起后再按才回首页。顺序抽到 `ui/SessionBack`
+> （`sessionBackTarget` 纯函数，`SessionBackTest` 5 例）。实测（molink3 5556 + 本机 core 40701）：
+> 改动前在画面页按返回，dump 直接变成首页（`输入对方 ID 或地址连接` / `进行中的会话 · 2`）；
+> 改动后文件面板 → 返回落在会话画面（截图 `android-0.12.97-back-file-open.png` /
+> `…-back-file-closed.png`）、再返回才是首页；画面 → 连接详情 → 返回回到画面、再回到会话；
+> 剪贴板、组合键条、切换会话三处返回都停在会话页，`logcat -b crash` 应用 0 行；
+> `testDebugUnitTest` 31 套件 174 例 0 失败，`adb install -r` Success、`firstInstallTime` 保留。
+> 未验证：真机手势返回（模拟器只有按键）与平板分屏。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

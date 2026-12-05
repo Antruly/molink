@@ -157,6 +157,8 @@ import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.HomeLayout
 import com.molink.app.ui.QrScannerScreen
+import com.molink.app.ui.SessionBackTarget
+import com.molink.app.ui.sessionBackTarget
 import com.molink.app.ui.SessionFacts
 import com.molink.app.ui.SessionInfoPanel
 import com.molink.app.render.PictureGeometry
@@ -2484,9 +2486,39 @@ private fun SessionScreen(
         onHide()
     }
     BackHandler(onBack = { hideSession() })
-    // The detail page is a page, not a toast: back returns to the 画面 panel
-    // (or the picture) instead of putting the session away.
-    BackHandler(enabled = infoOpen) { infoOpen = false }
+    // Every full-screen page on top of the picture is closed by back before
+    // the session is put away: the file browser, 画面, the clipboard panel and
+    // the session switcher each cover the whole screen, so Android's back
+    // gesture closing the session underneath them loses the folder or the
+    // panel the user was reading (and sent them to the home page twice).
+    // The detail page sits inside 画面 and therefore closes first; the key
+    // strip is not full-screen but releasing it is the same tap as its ✕.
+    BackHandler(
+        enabled = infoOpen || sessionsOpen || filesOpen || qualityOpen ||
+            clipboardOpen || keysOpen,
+    ) {
+        when (
+            sessionBackTarget(
+                infoOpen = infoOpen,
+                sessionsOpen = sessionsOpen,
+                filesOpen = filesOpen,
+                qualityOpen = qualityOpen,
+                clipboardOpen = clipboardOpen,
+                keysOpen = keysOpen,
+            )
+        ) {
+            SessionBackTarget.Info -> infoOpen = false
+            SessionBackTarget.Sessions -> sessionsOpen = false
+            SessionBackTarget.Files -> filesOpen = false
+            SessionBackTarget.Quality -> qualityOpen = false
+            SessionBackTarget.Clipboard -> clipboardOpen = false
+            SessionBackTarget.KeyStrip -> {
+                keysOpen = false
+                releaseHeldModifiers()
+            }
+            SessionBackTarget.Leave -> hideSession()
+        }
+    }
 
     // `imePadding` keeps the picture out from under the keyboard: the layout
     // shrinks to the visible area and the aspect-fit rectangle recentres
