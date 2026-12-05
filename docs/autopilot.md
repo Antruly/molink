@@ -989,6 +989,29 @@
 > `…-clear-recents-dialog.png`、`…-clear-recents-done.png`、`…-cleared-cold-start.png`。未验证：真机
 > 手感（「清空」是 12 sp 文本，触控区靠最小触摸目标撑到 48 dp）。
 
+> 传输队列实时速率与剩余时间（0.12.106 / 12106）：队列行此前只有「18% · 3.8 MB/20.0 MB」，
+> 一个 1.2 GB 的下载看不出还要多久、链路是不是掉速了。现在每一条进度读数（下载的每块、
+> 上传的每次 ack）都当作一次采样：`transfer/TransferRate`（纯函数，新增 `TransferRateTest` 7 例）
+> 算瞬时字节率、按 1/4 权重平滑（一次 GC 或一次 4 块合并 ack 不会让数字跳变，链路真变了
+> 一两秒内跟上；没有进展的采样按 3/4 衰减，停住的传输不会一直显示旧速度），剩余时间向上取整；
+> 运行行写成「18% · 3.8 MB/20.0 MB · 977 KB/s · 剩余 18秒」，排队行仍是「排队中」，完成/
+> 取消/失败行不带速度。速率样本存在 `TransferTask` 上（`rateBps` / `sample`），面板不需要
+> 自己的定时器。
+> 实测（molink3 5556 + `tools/fake_file_host.py` 40871，20 MB、64 KiB/50 ms）：运行行
+> `18% · 3.8 MB/20.0 MB · 977 KB/s · 剩余 18秒`；按 1.2 s 间隔连打 7 次 dump 计算实测速率
+> 1.06 / 0.94 / 0.91 MB/s，与同一时刻标签 1.1 MB/s / 951 KB/s / 942 KB/s 一致（文本单行
+> 649 px，未换行未裁剪）；多选两项下载时标题「传输任务 · 2 · 进行中 1 · 等待 1」，运行行有速度、
+> 排队行只有「排队中」；完成行回到「已保存到 …」不带速度。
+> 顺带修掉实测中发现的一处错报：同一文件第二次下载时 MediaStore 会自动改名（`big.bin` →
+> `big (1).bin`），而面板仍打印请求时的名字，用户照它去 Download 里找会找不到。现在完成时
+> 从 MediaStore 行读回真实 DISPLAY_NAME（`mediaStoreName`），行名与提示都改成实际文件名，
+> 打开按钮拿到的仍是该行 URI。实测：连下两次后行名为 `big (5).bin`、提示「已保存到
+> Download/moLink/big (5).bin」，`/sdcard/Download/moLink` 里确有该文件（20 971 520 字节）。
+> `testDebugUnitTest` 39 套件 237 例 0 失败，`adb install -r` Success、`firstInstallTime` 保留
+> （2026-12-05 15:44:43），`logcat -b crash` 应用 0 行。截图
+> `docs/screenshots/android-0.12.106-transfer-speed.png`、`…-saved-name.png`。未验证：真机上传
+> 大文件时 ack 间隔较长，速度标签更新频率低于下载；蜂窝网络下的速率与剩余时间观感。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
