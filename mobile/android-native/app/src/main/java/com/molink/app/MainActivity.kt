@@ -160,6 +160,7 @@ import com.molink.app.store.PointerMode
 import com.molink.app.store.SessionBucket
 import com.molink.app.store.SessionFilter
 import com.molink.app.store.SessionGroups
+import com.molink.app.store.SessionRetry
 import com.molink.app.store.switchRowAddress
 import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
@@ -1291,6 +1292,11 @@ private fun HomeScreen(
             val cards = ordered.map { it to sessionStateOf(it) }
             val activeCount = cards.count { SessionFilter.ACTIVE.shows(it.second) }
             val shown = cards.filter { sessionFilter.shows(it.second) }
+            // A dead host keeps its card but owns no job any more: one failed
+            // link can leave several such cards (a Wi-Fi outage fails every
+            // socket at once), and restarting them one by one is a page full
+            // of taps. Retry covers the ones the filter may be hiding too.
+            val failed = cards.filter { SessionRetry.isRetryable(it.second) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1301,6 +1307,17 @@ private fun HomeScreen(
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
                 )
+                if (failed.isNotEmpty()) {
+                    TextButton(
+                        onClick = { failed.forEach { (runtime, _) -> onRetrySession(runtime) } },
+                    ) {
+                        Text(
+                            SessionRetry.label(failed.size),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 // Ending several sockets one card at a time is the common way
                 // out of a multi-session phone; this is the one-tap version.
                 TextButton(onClick = { confirmStopAll = true }) {
