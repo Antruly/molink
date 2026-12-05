@@ -971,6 +971,24 @@
 > `…-cancel-all-done.png`。未验证：真机手感；真实主机上超大文件（>1 GB）中途取消——本机宿主
 > 太快（400 MB 约 1.5 s），用 `tools/fake_file_host.py` 拉长时间验证。
 
+> 最近连接整理（0.12.105 / 12105）：此前「最近连接」只能逐行点小图标删，而且「移除」只是从列表
+> 消失——启动记录仍指向它，下次冷启动又自动连回来并把这行加回去。现在：条目两条以上时标题右侧
+> 出现「清空」，确认框写明影响面（「N 个最近连接会从列表移除（其中 M 个已收藏），之后需要重新
+> 输入地址才能连接。」），确认后一次清空（收藏项一并移除，进行中的会话不受影响）；行内「移除」
+> 同时清掉启动记录，删掉的主机不会被冷启动拉回来。文案与判定抽到 `store/RecentHosts.clearRecentsNotice`
+>（新增 `RecentHostsClearTest` 4 例）。实测（molink2 5556 + 本机 core 40701 / 起在 40731 的合成宿主）：
+> 连接两台后最近连接 2 行、标题右侧「清空」；点开提示「2 个最近连接会从列表移除，之后需要重新
+> 输入地址才能连接。」；确认后两行消失、两台会话卡片仍为「已连接」，logcat
+> `MolinkHome: recents clear count=2 launchCleared=true`，`recents.xml` 为 `[]`、`last_session.xml`
+> 为空，force-stop 后冷启动停在引导卡、无自动重连。行内「移除」复测：
+> `recents forget=10.0.2.2:40701 launch record cleared`，会话卡片保留。预置 3 条（含 1 条收藏）时
+> 标题显示「1 个收藏置顶」，确认框为「3 个最近连接会从列表移除（其中 1 个已收藏）…」；横屏两栏
+> 下同一行不裁剪（`docs/screenshots/android-0.12.105-recents-landscape.png`）。`testDebugUnitTest`
+> 38 套件 230 例 0 失败，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43），
+> `logcat -b crash` 应用 0 行。截图 `docs/screenshots/android-0.12.105-recents-header.png`、
+> `…-clear-recents-dialog.png`、`…-clear-recents-done.png`、`…-cleared-cold-start.png`。未验证：真机
+> 手感（「清空」是 12 sp 文本，触控区靠最小触摸目标撑到 48 dp）。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
