@@ -17,7 +17,9 @@ if(WIN32)
     molink-supervisor-policy
     # ws2_32: probe candidate core ports before passing --port, so a host-only
     # core does not repeatedly lose a bind race with the full product.
-    advapi32 wtsapi32 user32 gdi32 userenv ws2_32)
+    # iphlpapi: resolve the core's own listening port so the health poll can
+    # stop a core whose event loop wedged instead of supervising it forever.
+    advapi32 wtsapi32 user32 gdi32 userenv ws2_32 iphlpapi)
   # The helper writes app.exit lines with the core's own formatter so the
   # diagnostic log keeps one convention, not a second hand-rolled one.
   add_library(molink-diag STATIC

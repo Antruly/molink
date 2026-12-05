@@ -76,6 +76,9 @@ class portal {
   /// the user answers the portal dialog, or the deadline expires. Safe to call
   /// from several threads; only the first one does the work.
   bool start(std::string& err);
+  /// Whether SelectSources asks the portal to composite the pointer into the
+  /// stream. Must be set before start(); the session keeps the choice.
+  void set_embed_cursor(bool embed) { embed_cursor_ = embed; }
   bool started() const;
   void stop();
   /// Aborts a start() that is waiting for the user to answer the dialog, so
@@ -138,6 +141,8 @@ class portal {
   uint32_t devices_ = 0;
   unsigned request_serial_ = 0;
   bool started_ = false;
+  /// SelectSources cursor_mode, chosen before start().
+  bool embed_cursor_ = true;
   bool attempted_ = false;
   std::atomic<bool> cancel_requested_{false};
   std::string last_error_;

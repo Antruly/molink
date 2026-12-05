@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.52' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.77' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -1074,14 +1074,33 @@ jobs:
           pattern: moLink-*
           path: artifacts
           merge-multiple: true
+      - name: Classify the build channel
+        id: channel
+        shell: bash
+        run: |
+          # The third digit is the build channel (docs/release-policy.md §3):
+          # 0 is a formal release, anything else is a development or patch
+          # build and must be published as a pre-release.
+          rev="${GITHUB_REF_NAME#v}"
+          rev="${rev##*.}"
+          if [ "$rev" = "0" ]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "$GITHUB_REF_NAME is a formal release"
+          else
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "$GITHUB_REF_NAME is a pre-release build"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           name: moLink ${{ github.ref_name }}
           body: |
             moLink ${{ github.ref_name }}
 
+            ${{ steps.channel.outputs.prerelease == 'true' && '开发测试构建（版本第三位非 0），仅用于验证，不是正式版本。' || '正式版本。' }}
+
             See the changelog: https://github.com/Antruly/molink/blob/main/CHANGELOG.md
 
             Windows 7 (x86 and x64): use the **native-setup-x86.exe** package.
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           files: artifacts/*
           fail_on_unmatched_files: true

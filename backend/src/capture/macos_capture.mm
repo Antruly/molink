@@ -207,6 +207,7 @@ class macos_capture final : public capture_base {
       info.height = static_cast<uint16_t>(pixel_h);
       info.input_width = static_cast<int>(std::lround(bounds.size.width));
       info.input_height = static_cast<int>(std::lround(bounds.size.height));
+      info.scale = display_scale(static_cast<int>(pixel_w), info.input_width);
       info.primary = id == main_id;
       list.push_back(std::move(info));
       kept.push_back(id);

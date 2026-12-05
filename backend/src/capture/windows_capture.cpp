@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 #include "capture/frame_encode.h"
 #include "diag_log.h"
 #include "protocol/frame_packet.h"
@@ -489,9 +489,7 @@ class windows_capture final : public capture_base {
 
     // Prefer the panel we are duplicating now (its index may have shifted);
     // fall back to the primary monitor when it was unplugged.
-    int wanted = find_display_by_name(probe.layout, current_device_name_);
-    if (wanted < 0) wanted = primary_display_index(probe.layout);
-    if (wanted < 0) wanted = 0;
+    int wanted = next_display_index(probe.layout, current_device_name_);
 
     {
       std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -538,6 +536,7 @@ class windows_capture final : public capture_base {
     notice.width = current.width;
     notice.height = current.height;
     notice.primary = current.primary;
+    notice.scale = current.scale;
     notice.displays = probe.displays;
     note_display_change(std::move(notice));
 

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-virtual-file-stream-test.dir/link.d "CMakeFiles/molink-core-virtual-file-stream-test.dir/tests/virtual_file_stream_test.cpp.o" "CMakeFiles/molink-core-virtual-file-stream-test.dir/src/clipboard/virtual_file_stream.cpp.o" -o molink-core-virtual-file-stream-test

@@ -216,6 +216,8 @@ app_settings load_settings() {
       settings.download_root = value;
     } else if (key == "terminal_enabled") {
       settings.terminal_enabled = parse_bool(value, false);
+    } else if (key == "show_remote_cursor") {
+      settings.show_remote_cursor = parse_bool(value, false);
     } else if (key == "ip_allowlist") {
       settings.ip_allowlist = value;
     } else if (key == "av1_enabled") {
@@ -253,6 +255,8 @@ app_settings load_settings() {
       settings.server_invite = value;
     } else if (key == "server_ca") {
       settings.server_ca = value;
+    } else if (key == "server_insecure_tls") {
+      settings.server_insecure_tls = parse_bool(value, false);
     } else if (key == "stun_server") {
       settings.stun_server = value;
     } else if (key == "stream_enter_percent") {
@@ -385,6 +389,8 @@ void save_settings(const app_settings& settings) {
   stream << "download_root=" << single_line(settings.download_root) << "\n";
   stream << "terminal_enabled="
          << (settings.terminal_enabled ? 1 : 0) << "\n";
+  stream << "show_remote_cursor="
+         << (settings.show_remote_cursor ? 1 : 0) << "\n";
   // The settings file is line-oriented; a textarea's newlines become spaces.
   stream << "ip_allowlist=" << single_line(settings.ip_allowlist) << "\n";
   stream << "av1_enabled=" << (settings.av1_enabled ? 1 : 0) << "\n";
@@ -403,6 +409,8 @@ void save_settings(const app_settings& settings) {
   stream << "server_url=" << settings.server_url << "\n";
   stream << "server_invite=" << settings.server_invite << "\n";
   stream << "server_ca=" << settings.server_ca << "\n";
+  stream << "server_insecure_tls="
+         << (settings.server_insecure_tls ? 1 : 0) << "\n";
   stream << "stun_server=" << settings.stun_server << "\n";
   stream << "video_mode=" << settings.video_mode << "\n";
   stream << "stream_enter_percent=" << settings.stream_enter_percent << "\n";

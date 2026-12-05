@@ -9,6 +9,7 @@ import {
   type Welcome,
 } from './client'
 import type { Frame } from './protocol'
+import type { TerminalControl } from './terminal'
 import { FrameFlag } from './protocol'
 import { isDiagRecordingEnabled, logDiag } from './diag-log'
 import { PcmPlayer } from './audio'
@@ -688,6 +689,27 @@ export class SessionConnection {
   addListener(listener: SessionEventListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /// Terminal control on this session's connection (docs/protocol.md §4.1.4).
+  /// Returns false when the session has no live transport; the caller redraws
+  /// on the next welcome instead of losing the request silently.
+  sendTerminalControl(message: TerminalControl): boolean {
+    return this.client.sendTerminalControl(message)
+  }
+
+  /// Keystrokes or paste bytes for one terminal, as a `terminal_data` packet.
+  sendTerminalInput(id: number, data: Uint8Array): boolean {
+    return this.client.sendTerminalInput(id, data)
+  }
+
+  /// Whether this connection may carry the terminal channel. Hosts older than
+  /// the channel negotiation carry it too: without a declared set the session
+  /// gets every host channel, and the terminal switch is applied host-side.
+  terminalChannel(): boolean {
+    const channels = this.lastWelcome?.channels
+    if (channels === undefined) return true
+    return channels.terminal === true
   }
 
   /// Text clipboard sync is a privacy-sensitive feature; the floating toolbar

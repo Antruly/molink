@@ -274,6 +274,9 @@ set(MOLINK_CORE_SOURCES
   src/settings.cpp
   src/totp.cpp
   src/ui_store.cpp
+  src/platform/platform_input.cpp
+  src/platform/platform_clipboard.cpp
+  src/platform/platform_capture.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
@@ -326,6 +329,7 @@ set(MOLINK_CORE_SOURCES
   src/p2p/p2p_manager.cpp
   src/util.cpp
   src/session_controller.cpp
+  src/viewer_capabilities.cpp
   src/terminal/pty.cpp
   src/terminal/terminal_service.cpp
   src/terminal/terminal_ws.cpp
@@ -809,8 +813,53 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 
+# The hello `protocol` field decides whether a session is allowed at all. The
+# rule is a pure header so the protocol job can test it without libuvcpp.
+add_executable(molink-core-hello-version-test
+  tests/hello_version_test.cpp
+)
+target_include_directories(molink-core-hello-version-test PRIVATE src)
+set_target_properties(molink-core-hello-version-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-hello-version-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+
 enable_testing()
 add_test(NAME protocol COMMAND molink-core-protocol-test)
+add_test(NAME hello_version COMMAND molink-core-hello-version-test)
+
+# The hello channel-set vocabulary decides what a session may carry. Pure
+# header, so the protocol job tests it without libuvcpp.
+add_executable(molink-core-channel-set-test
+  tests/channel_set_test.cpp
+)
+target_include_directories(molink-core-channel-set-test PRIVATE src)
+set_target_properties(molink-core-channel-set-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-channel-set-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME channel_set COMMAND molink-core-channel-set-test)
+
+# Terminal packet bodies: the session channel and /ws/terminal share this
+# framing, so round-trip and truncation rules are checked without a socket.
+add_executable(molink-core-terminal-frame-test
+  tests/terminal_frame_test.cpp
+)
+target_include_directories(molink-core-terminal-frame-test PRIVATE src)
+set_target_properties(molink-core-terminal-frame-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-terminal-frame-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME terminal_frame COMMAND molink-core-terminal-frame-test)
 
 # CIDR parsing and matching for the IP allowlist. Pure libc (inet_pton), so it
 # builds and runs without libuvcpp.
@@ -1567,6 +1616,22 @@ target_include_directories(molink-core-capability-test PRIVATE src)
 set_target_properties(molink-core-capability-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME capability COMMAND molink-core-capability-test)
+
+# Hello capability negotiation: the nested `capabilities` object, the flat
+# spellings older clients send, and the precedence between them. The reader is
+# pure JSON handling; it needs the libuvcpp header, so the MOLINK_BUILD_CORE=OFF
+# protocol job (no libuvcpp) skips it like the other JSON tests.
+if(UVP_UVCPP_PREFIX)
+add_executable(molink-core-viewer-capabilities-test
+  tests/viewer_capabilities_test.cpp
+  src/viewer_capabilities.cpp
+)
+target_include_directories(molink-core-viewer-capabilities-test PRIVATE
+  src ${UVP_UVCPP_PREFIX}/include)
+set_target_properties(molink-core-viewer-capabilities-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME viewer_capabilities COMMAND molink-core-viewer-capabilities-test)
+endif()
 
 # Connection budgets and per-session capability overrides. The fake transport
 # keeps this independent of libuvcpp; util.cpp supplies the session id.
@@ -2390,6 +2455,40 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
       "LINKER:--disable-new-dtags")
   endif()
   add_test(NAME directory_http COMMAND molink-core-directory-http-test)
+endif()
+
+# The "skip the server certificate check" switch. The request mapping is a
+# pure function; the end-to-end half starts a self-signed HTTPS directory
+# (openssl req -x509) and requires the strict attempt to fail, the opt-in to
+# succeed, and a switch back to strict to rebuild the cached connection.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-insecure-tls-test
+    tests/insecure_tls_test.cpp
+    src/net/directory_http.cpp
+  )
+  target_include_directories(molink-core-insecure-tls-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-insecure-tls-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-insecure-tls-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-insecure-tls-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-insecure-tls-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-insecure-tls-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-insecure-tls-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME insecure_tls COMMAND molink-core-insecure-tls-test)
+  set_tests_properties(insecure_tls PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # ID-registration diagnostics (issue #157): a failed registration used to be

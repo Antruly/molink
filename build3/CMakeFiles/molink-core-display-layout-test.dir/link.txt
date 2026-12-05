@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-display-layout-test.dir/link.d "CMakeFiles/molink-core-display-layout-test.dir/tests/display_layout_test.cpp.o" -o molink-core-display-layout-test

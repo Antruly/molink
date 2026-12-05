@@ -174,6 +174,9 @@ export interface SessionTab {
   approvalDeadline: number | null
   /// Epoch ms of the next automatic reconnect attempt after a disconnect.
   retryAt: number | null
+  /// When this attempt entered \`connecting\`. The pane offers a cancel once a
+  /// connection has failed to come up for a few seconds.
+  connectStartedAt?: number
   controlEnabled: boolean
   mode: SessionMode
   /// What the simple home asked for before the session started.
@@ -396,17 +399,20 @@ interface AppState {
   refreshDiscovery: () => Promise<void>
   refreshDevice: () => Promise<void>
   saveSecurity: (values: {
-    allowRemote: boolean
-    allowWeb: boolean
-    discovery: boolean
-    allowAccessRequests: boolean
+    allowRemote?: boolean
+    allowWeb?: boolean
+    discovery?: boolean
+    allowAccessRequests?: boolean
     syncBetweenSessions?: boolean
     encryptRemote?: boolean
     encryptLan?: boolean
-    name: string
+    name?: string
     stunServer?: string
     ipAllowlist?: string
     portForwardEnabled?: boolean
+    serverInsecureTls?: boolean
+    terminalEnabled?: boolean
+    showRemoteCursor?: boolean
   }) => Promise<boolean>
   /// Saves the received-file storage root. Empty restores the platform
   /// default. Returns the core's error code (`bad_download_root`) and its
@@ -1821,6 +1827,7 @@ export const useAppStore = create<AppState>((set, get) => {
         runtimeTabId: id,
         ...(paneId ? { paneId } : {}),
         phase: 'connecting',
+        connectStartedAt: Date.now(),
         welcome: null,
         frame: null,
         cursorShape: null,

@@ -144,9 +144,12 @@ function FilesPane({ paneId }: { paneId: string }) {
 
 function TerminalPane({ paneId }: { paneId: string }) {
   const { t } = useTranslation()
-  const { owner, standalone } = usePaneOwner(paneId)
+  const { owner, standalone, ownerTabId } = usePaneOwner(paneId)
   const closePane = useAppStore((state) => state.closePane)
   const promotePane = useAppStore((state) => state.promotePane)
+  // The terminal rides the owner's session connection; it never opens a
+  // socket of its own.
+  const connection = owner ? sessionConnection(ownerTabId) ?? null : null
   const actions = useRef<TerminalPanelActions | null>(null)
   const title = t('terminal.title')
   const disconnect = () => closePane(paneId)
@@ -185,10 +188,8 @@ function TerminalPane({ paneId }: { paneId: string }) {
   return (
     <PaneFrame standalone={standalone} title={title} items={items}>
       <TerminalPanel
-        host={owner?.host ?? ''}
-        port={owner?.port ?? 0}
-        token={owner?.token ?? ''}
-        sessionToken={owner?.welcome?.session_token}
+        connection={connection}
+        live={owner?.phase === 'live'}
         fullPage={standalone}
         onClose={disconnect}
         {...(standalone ? {} : { onPopOut: () => promotePane(paneId) })}

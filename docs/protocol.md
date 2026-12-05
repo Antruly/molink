@@ -57,6 +57,7 @@
 | `0x17` | `CLIPBOARD_RANGE` | 虚拟文件范围回复（客户端→主机）：`u32 id` + `u32 错误码` + `u64 offset` + 字节 |
 | `0x18` | `CLIPBOARD_FILE` | 剪贴板文件范围回复（主机→客户端）：`u32 id` + `u32 状态` + `u64 offset` + 字节 |
 | `0x19` | `FORWARD_DATA` | 端口映射字节：`u16 stream`（网络序）+ 原始字节；控制消息见 §2.3 |
+| `0x1a` | `TERMINAL_DATA` | 终端字节（会话连接上的终端通道）：`u8 kind`（1 输出 / 2 输入）+ `u64 id` +（输出另有 `u64 seq`）+ 原始字节；见 §4.1.4 |
 | `0x7F` | `CONTROL` | 会话级 JSON 控制 |
 | `0x80` | `PING` | 空 |
 | `0x81` | `PONG` | 空 |
@@ -223,6 +224,17 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
 4. 连接后 5 秒内未完成鉴权 → 服务端以 `1008 "hello timeout"` 关闭。
 5. 错误令牌按来源 IP 计数，与 `/api/login` 共用阶梯封禁额度（见 §5.1）；封禁中的来源在握手后立即以 `1008` 关闭。
 
+`hello.protocol` 是观看端说的协议主版本号，可以省略：省略、或值不是正整数时
+一律按版本 1 处理（0.12.68 之前的客户端不带该字段），不会因此拒绝登录。值大于
+主机支持的主版本时，主机在鉴权前回 `error`（code `protocol_unsupported`）并以
+close code `1008` 关闭——主机不认识那个布局，不做“试试看”。`welcome.viewer_protocol`
+回显主机收到的版本，`0` 表示没有可用的声明。
+
+`hello_required` 同时带 `protocol_min` / `protocol_max`，说明主机能服务的版本区间
+（当前两端都是 `1`）。客户端在交令牌前就能判断自己是否落在区间内，不必用一个注定
+被拒的 `hello` 消耗一次验证码尝试；`/healthz`、`/api/state` 回同一组数字，监控和
+目录服务不建会话也能查兼容性。
+
 令牌来自 `molink-core` 启动时的随机生成（32 位十六进制）或 `MOLINK_TOKEN` / `--token`。
 
 `welcome` 会带一个 `session_token`。断线重连时客户端把它放在 `session` 字段（`token`
@@ -248,14 +260,126 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
 「设置 → 安全 → 允许免密远程请求」对应 `/api/settings?access_requests=0|1`，
 默认开启。锁定状态下请求会被直接拒绝。
 
+### 4.1.2 能力声明（`capabilities`）
+
+客户端在 `hello` 里声明本端能解码/驱动的能力。0.12.67 起这些声明收进一个对象：
+
+```json
+{
+  "type": "hello", "token": "<token>", "intent": "desktop",
+  "capabilities": {
+    "video": {"h264":true, "vp9":true, "vp8":false, "av1":true,
+              "av1_stream":false, "webrtc":true, "seq_clock":true,
+              "tile_deflate":true, "video_push":true},
+    "clipboard": {"stream":true, "pull":true}
+  }
+}
+```
+
+平铺字段（`h264_stream`、`vp9_stream`、`vp8_stream`、`av1`、`av1_native`、
+`webrtc`、`seq_clock`、`tile_deflate`、`video_push`、`clipboard_stream`、
+`clipboard_pull`）继续有效，供 0.12.66 及更早的主机读取；本版客户端两种形状同时发送。
+
+服务端的读取规则：
+
+- 对象里的字段**优先**：该字段存在且为布尔值时以它为准，平铺字段不再覆盖；
+- 对象缺失、分组缺失或该字段缺失时，退回同名平铺字段（`video.h264` → `h264_stream`，
+  `video.av1_stream` → `av1_stream`/`av1_native`，`clipboard.stream` → `clipboard_stream` 等）；
+- 不认识的字段和错误类型（字符串、数字）直接忽略，不报错——新客户端可以只加字段；
+- `av1` 由本地核心代理按 dav1d 可用性注入，页面不自己声明。
+
+宿主在 `welcome.viewer_capabilities` 回显实际登记结果（与平铺字段同名），并写一行
+`session.hello capabilities` 诊断日志（含 `shape=object|flat` 与各能力位）。
+两边不一致时以宿主登记的为准，页面据此调整界面而不是假设声明都生效。
+
+### 4.1.3 通道声明（`channels`）
+
+`capabilities.channels`（或平铺 `channels`）声明这条连接需要哪些逻辑通道：
+
+```json
+{"type": "hello", "token": "<token>",
+ "capabilities": {"channels": ["video", "input", "clipboard"]}}
+```
+
+可选名字：`video`、`audio`、`input`、`clipboard`、`files`、`chat`、`terminal`。
+名字精确匹配（区分大小写），宿主不认识的忽略。宿主能承载全部七个通道；`terminal`
+是否可用取决于宿主设置里的远程终端开关：关掉时宿主在 hello 里把它从交集去掉，
+`welcome.channels.terminal` 回 `false`，之后任何 `term-*` 都会被拒绝。
+
+读取规则（保证新字段不会弄坏旧客户端）：
+
+- 没有该字段、值不是字符串数组：按“未声明”处理，会话拿到宿主全部通道，与旧行为一致；
+- 空数组：明确表示“什么都不要”；
+- 有已知名字：取交集（`declared=true`）；未知名字只计数；
+- 一个已知名字都没有：同样按“未声明”处理，避免一个拼写错误把整条连接清空。
+
+`welcome.channels` 回显七个通道的布尔值（宿主交集结果），`welcome.channels_declared`
+说明这个集合来自 hello（`true`）还是旧客户端默认值（`false`）。`session.hello capabilities`
+日志同时带 `channels=`（逗号分隔）、`channels_declared=`、`channels_unknown=`。
+
+Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12.76 起）：
+
+| 页面（`intent`） | 声明 |
+| --- | --- |
+| `desktop` | `video`、`input`、`clipboard`、`files`、`chat`、`terminal`（画布、抽屉里的文件/聊天/终端面板、剪贴板同步共用一条连接） |
+| `files` | `files`、`clipboard`（面板里“主机剪贴板文件”通过 `clipboard-pull` 下载） |
+| `chat` | `chat`、`files`（附件走文件通的普通 `offer`/分块） |
+| `terminal` | `terminal` |
+
+`audio` 暂不声明：还没有页面播放远端音频，声明了只会让宿主以为对端可用。免验证码的
+`request-access` 流程审批后不发 hello，会话仍按旧默认拿到全部通道。
+
+已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
+图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`；声明里带
+`terminal` 的会话可以在这条连接上开终端（§4.1.4）；声明里没有 `files` 的会话发来的
+`file` 消息（`browse` / `request` / `pull` / `offer` / `mkdir` / `complete` /
+`cancel`）与二进制 `file_data` 分块会被拒绝，前者按面板认识的结构回
+`{"type":"file","action":<动作>,"ok":false,"code":"channel_off"}`，后者回
+`error`（`code=channel_off`），并各写一行 `file.channel.error` 日志。剪贴板文件动作
+（`clipboard-pull` / `clipboard-offer` / `clipboard-set` /
+`clipboard-fetch-failed`）虽然也走 `file` 消息，但归 `clipboard` 通道，声明了
+`clipboard` 而没有 `files` 的会话仍可下载宿主上复制的文件。未声明通道的旧客户端拿到
+全部通道，行为不变。其余通道目前只做协商与回显，发送路径逐步接入。
+
+### 4.1.4 终端通道（`terminal`）
+
+`hello` 里声明 `terminal` 后，会话连接本身就能承载终端，不再需要单独开
+`/ws/terminal`。两条路径共用同一个宿主终端服务，因此从一条路径开的终端可以在另一条
+路径上 `term-attach` 续看。控制消息与 `/ws/terminal` 完全同形：
+
+| 消息 | 方向 | 字段 |
+|---|---|---|
+| `term-open` | 客户端→主机 | `cols`、`rows`、可选 `shell` |
+| `term-opened` | 主机→客户端 | `id` |
+| `term-attach` | 客户端→主机 | `id`、`seq`（已渲染到的字节序号） |
+| `term-attached` | 主机→客户端 | `id`、`seq`（回放首字节）、`truncated` |
+| `term-resize` | 客户端→主机 | `id`、`cols`、`rows` |
+| `term-close` | 客户端→主机 | `id` |
+| `term-exit` | 主机→客户端 | `id`、`code` |
+
+字节走 `0x1a TERMINAL_DATA`，载荷与 `/ws/terminal` 的二进制帧一致：
+
+```
+输出（主机→客户端）：[0x01][u64 id][u64 seq][payload]
+输入（客户端→主机）：[0x02][u64 id][payload]
+```
+
+`seq` 是该终端累计写出的字节数，也就是本块首字节的序号；`term-attach` 带上已渲染的
+序号，主机从 1 MiB 环形缓冲回放，被淘汰时 `truncated=true` 并从最旧字节开始。单包
+最多 `64 KiB` 原始字节，走控制通道（有序、不按新旧丢弃）。输入帧只接受
+`kind=2`，客户端发输出帧、id 未 attach、未声明 `terminal` 或终端开关关闭都会收到
+`error`（`code` 分别为 `bad_packet`、`term_not_found`、`channel_off`、
+`terminal_disabled`），不会静默丢弃。连接断开时，该连接开的终端被回收
+（`term.reclaim`），别的连接开的只解除订阅并继续运行。
+
 ### 4.2 控制消息
 
 **服务端 → 客户端**
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `hello_required` | `protocol`, `service`, `version` | 等待鉴权 |
-| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数 |
+| `hello_required` | `protocol`, `protocol_min`, `protocol_max`, `service`, `version` | 等待鉴权；`protocol_min..protocol_max` 是主机能服务的版本区间 |
+| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合 |
 | `ping` | `t` | 应用层心跳，每 15 秒 |
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
 | `access-requested` | `id` | 已登记免密请求，等待本机用户审批 |
@@ -273,6 +397,7 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
   "session": "A3F-9K2-X7Q",
   "session_id": 1,
   "protocol": 1,
+  "viewer_protocol": 1,
   "service": "moLink Core",
   "version": "0.8.0",
   "transport": "websocket",
@@ -767,3 +892,7 @@ molink-core [--host <addr>] [--port <n>] [--http3-port <n>] [--quic-port <n>]
   会话流程鉴权；目录只做寻址，不转发媒体。
 - 目录客户端支持 `https://`：使用系统信任库，或在设置中提供 `server_ca`（PEM 路径）
   以信任私有 CA。服务端用 `--tls-cert/--tls-key` 开启 TLS，TLS 上只宣告 HTTP/1.1。
+- 设置里的「跳过服务器证书校验」（`server_insecure_tls=1`）会让目录请求不再校验
+  对端证书（`GET/POST /api/settings` 的 `server_insecure_tls` 字段）。默认关闭；打开后
+  无法发现中间人攻击，只应在自己控制的网络里使用。开关即时生效：下一次目录请求会
+  重建 TLS 上下文和连接。

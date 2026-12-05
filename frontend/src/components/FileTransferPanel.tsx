@@ -71,9 +71,11 @@ import type {
 } from '../lib/client'
 import type { SessionConnection } from '../lib/session-connection'
 import {
-  acceptDownloadChunk,
+  acceptDownloadChunkReason,
   clearDownloadOffset,
+  downloadChunkErrorDetail,
   downloadComplete,
+  downloadProgressDetail,
   downloadResumeKey,
   downloadSinkFor,
   downloadStartDetail,
@@ -308,6 +310,39 @@ function noteDownloadDone(job: DownloadJob): void {
     'download.done',
     `wrote=${job.received} ms=${Math.max(0, Date.now() - job.startedAt)}`,
     { wrote: job.received, ms: Math.max(0, Date.now() - job.startedAt) },
+  )
+}
+
+/// First byte of a transfer, then about one line per second. `download.start`
+/// fires before the host answers and proves the pull loop entered; this line
+/// proves the file bytes actually crossed the socket and which mode wrote
+/// them -- exactly what issue #91 needed to distinguish a dead host download
+/// from a silent save failure.
+function noteDownloadProgress(job: DownloadJob, sink: DownloadSink): void {
+  const now = Date.now()
+  if (now - job.lastProgressAt < 1_000 && job.received !== job.size) return
+  job.lastProgressAt = now
+  logDiag(
+    'info',
+    'download.progress',
+    downloadProgressDetail(sink, job.received, job.size),
+    { mode: sink, received: job.received, size: job.size },
+  )
+}
+
+/// A chunk the state machine refused, before the failure is reported. In the
+/// old code these chunks vanished without a log line, which is why a broken
+/// Web download looked like "nothing happened".
+function noteDownloadChunkError(
+  job: DownloadJob,
+  sink: DownloadSink,
+  why: string,
+): void {
+  logDiag(
+    'warn',
+    'download.chunk-error',
+    downloadChunkErrorDetail(sink, why, job.received, job.size, job.received),
+    { mode: sink, reason: why, received: job.received, size: job.size },
   )
 }
 
@@ -563,6 +598,9 @@ interface DownloadJob {
   resumeChecked: boolean
   startedAt: number
   startLogged: boolean
+  /// Last `download.progress` line, so the log shows a live transfer without
+  /// one entry per 256 KiB chunk.
+  lastProgressAt: number
   resolve: () => void
 }
 
@@ -1767,6 +1805,7 @@ export function FileTransferPanel({
         resumeChecked: false,
         startedAt: 0,
         startLogged: false,
+        lastProgressAt: 0,
       }
     },
     [],
@@ -2254,16 +2293,25 @@ export function FileTransferPanel({
     (id: number, offset: number, data: Uint8Array) => {
       const job = downloadSection.current
       if (!job || job.id !== id) return
-      if (!acceptDownloadChunk(job, offset, data.byteLength)) {
-        finishDownloadRef.current(
-          job,
-          t('files.downloadIncomplete', {
-            received: formatBytes(job.received),
-            size: formatBytes(job.size),
-          }),
-          false,
-          'order',
-        )
+      const sink = downloadSink(job)
+      const reject = acceptDownloadChunkReason(job, offset, data.byteLength)
+      if (reject !== null) {
+        // Every rejected chunk is observable: `cancelled` bytes belong to a
+        // transfer that is already on its way out, `closed` bytes are a race
+        // with finish/cancel, and `order`/`overflow` are protocol failures.
+        // The bytes counted before `finishing` flipped are `wrote`.
+        if (!job.finishing) {
+          noteDownloadChunkError(job, sink, reject)
+          finishDownloadRef.current(
+            job,
+            t('files.downloadIncomplete', {
+              received: formatBytes(job.received),
+              size: formatBytes(job.size),
+            }),
+            false,
+            reject === 'cancelled' ? 'cancelled-chunk' : 'order',
+          )
+        }
         return
       }
       if (job.fsTemp) {
@@ -2318,6 +2366,7 @@ export function FileTransferPanel({
         job.chunks.push(new Uint8Array(data))
       }
       armDownloadTimeout()
+      noteDownloadProgress(job, sink)
       if (job.taskKey !== null && job.childKey) {
         patchProgress(job.taskKey, job.childKey, job.received)
       }
@@ -3857,6 +3906,12 @@ export function FileTransferPanel({
 
   const onRemoteDragStart = useCallback(
     (event: DragEvent, entry: FileEntry, entryPath: string) => {
+      // Controls inside the row (download, refresh, ...) own their presses;
+      // starting a drag from them would stage the same file a second time.
+      if ((event.target as HTMLElement).closest('[data-no-drag]')) {
+        event.preventDefault()
+        return
+      }
       const items = dragItemsAt(entry, entryPath)
       // The requirement is that the page never starts a local file drag: it
       // has no bytes yet and the shell owns the real drag. Pointer events keep
@@ -5110,6 +5165,11 @@ export function FileTransferPanel({
                               entry.size,
                             )
                           }
+                          // The row is draggable; without this, pressing the
+                          // download button also starts an HTML5 drag and the
+                          // drag-out path downloads the same file a second
+                          // time (issue: "点下载又出来一个拖动再下一次").
+                          data-no-drag
                           className="grid h-6 w-6 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-accent"
                           aria-label={t('files.download')}
                           title={t('files.download')}

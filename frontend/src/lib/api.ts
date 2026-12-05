@@ -538,6 +538,9 @@ export interface SecuritySettings {
   allow_sync_between_sessions?: boolean
   encrypt_remote?: boolean
   encrypt_lan?: boolean
+  /// Skip the directory's certificate check. Off by default; only meant for
+  /// a server whose certificate the system trust store does not know.
+  server_insecure_tls?: boolean
   stun_server?: string
   /// Whitespace-separated CIDR list for incoming peers. Empty means no
   /// restriction; loopback is always allowed.
@@ -549,6 +552,12 @@ export interface SecuritySettings {
   /// Allow this host to open port-mapping tunnels for a viewer. Off by
   /// default; the core reads it on every forward-open.
   port_forward_enabled?: boolean
+  /// Allow viewers to open a remote terminal on this host. Off by default:
+  /// the terminal is a shell as the host user, so it is opt-in.
+  terminal_enabled?: boolean
+  /// Include the host pointer in the stream. Off by default: the viewer keeps
+  /// its own cursor, which does not wait for a frame.
+  show_remote_cursor?: boolean
   /// Storage root for files received from remote devices. The GET response
   /// carries the effective path (the stored choice, or the platform default).
   /// A new root applies to the next transfer; running transfers keep their
@@ -603,29 +612,40 @@ export function fetchSettings(token: string): Promise<SecuritySettings> {
 export function postSettings(
   token: string,
   values: {
-    allowRemote: boolean
-    allowWeb: boolean
-    discovery: boolean
-    allowAccessRequests: boolean
+    allowRemote?: boolean
+    allowWeb?: boolean
+    discovery?: boolean
+    allowAccessRequests?: boolean
     syncBetweenSessions?: boolean
     encryptRemote?: boolean
     encryptLan?: boolean
-    name: string
+    name?: string
     stunServer?: string
     ipAllowlist?: string
     audioQuality?: 'high' | 'balanced' | 'low'
     /// Only sent when the caller changes it, so the other settings keep their
     /// current values.
     portForwardEnabled?: boolean
+    terminalEnabled?: boolean
+    showRemoteCursor?: boolean
   },
 ): Promise<SecuritySettings> {
-  const query = new URLSearchParams({
-    allow_remote: values.allowRemote ? '1' : '0',
-    allow_web: values.allowWeb ? '1' : '0',
-    discovery: values.discovery ? '1' : '0',
-    access_requests: values.allowAccessRequests ? '1' : '0',
-    name: values.name,
-  })
+  // Only send what the caller changes: the core treats an absent flag as
+  // "keep the current value", while sending `0` would switch it off.
+  const query = new URLSearchParams()
+  if (values.allowRemote !== undefined) {
+    query.set('allow_remote', values.allowRemote ? '1' : '0')
+  }
+  if (values.allowWeb !== undefined) {
+    query.set('allow_web', values.allowWeb ? '1' : '0')
+  }
+  if (values.discovery !== undefined) {
+    query.set('discovery', values.discovery ? '1' : '0')
+  }
+  if (values.allowAccessRequests !== undefined) {
+    query.set('access_requests', values.allowAccessRequests ? '1' : '0')
+  }
+  if (values.name !== undefined) query.set('name', values.name)
   if (values.syncBetweenSessions !== undefined) {
     query.set('sync_between_sessions', values.syncBetweenSessions ? '1' : '0')
   }
@@ -647,6 +667,12 @@ export function postSettings(
       'port_forward_enabled',
       values.portForwardEnabled ? '1' : '0',
     )
+  }
+  if (values.terminalEnabled !== undefined) {
+    query.set('terminal_enabled', values.terminalEnabled ? '1' : '0')
+  }
+  if (values.showRemoteCursor !== undefined) {
+    query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
   }
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
