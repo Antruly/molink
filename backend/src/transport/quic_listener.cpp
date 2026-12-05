@@ -14,6 +14,15 @@
 #endif
 
 namespace molink {
+namespace {
+
+/// Unconfirmed bytes a direct QUIC session may hold before the transport
+/// refuses more. The viewer pulls file chunks one at a time, but a fast
+/// loopback pull can queue writes far faster than the network drains them;
+/// without this bound the whole file could sit in the QUIC send queue.
+constexpr std::size_t kMaxInflightBytes = 8u * 1024u * 1024u;
+
+}  // namespace
 
 struct quic_listener::impl {
 #if UVCPP_QUIC_ENABLE
@@ -108,7 +117,8 @@ bool quic_listener::start(const std::string& ip, int port, std::string& error) {
                   },
                   [connection](int, const std::string&) {
                     connection->close();
-                  });
+                  },
+                  "quic", std::string(), 0, kMaxInflightBytes);
               state->link = link;
               if (self->accept) self->accept(link);
             };
@@ -125,6 +135,15 @@ bool quic_listener::start(const std::string& ip, int port, std::string& error) {
           } else {
             state->link->peer_closed("QUIC stream read error");
           }
+        };
+
+        // Releases the in-flight budget. The callback reports every accepted
+        // write, in order; a non-zero status means those bytes never reached
+        // the peer, so the transport closes instead of silently losing them.
+        callbacks.on_write = [state](uvcpp::uvcpp_quic_connection&,
+                                     int64_t stream_id, int status) {
+          if (!state->link || stream_id != state->stream_id) return;
+          state->link->note_write(status);
         };
 
         callbacks.on_close = [state](uvcpp::uvcpp_quic_connection&, int code) {
