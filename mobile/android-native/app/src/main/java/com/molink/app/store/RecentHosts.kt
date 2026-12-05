@@ -27,6 +27,17 @@ internal fun orderRecentHosts(hosts: List<RecentHost>): List<RecentHost> =
                 .thenBy { it.address },
         )
 
+/// What the clear-all dialog promises, so the count and the fate of the pins
+/// are stated before anything is removed. Removing a recent host only forgets
+/// the shortcut: the machine, its sessions and its settings on the phone are
+/// untouched, and typing the address connects again.
+internal fun clearRecentsNotice(count: Int, favorites: Int): String {
+    if (count <= 0) return "最近连接已经是空的。"
+    val hosts = "$count 个最近连接会从列表移除"
+    val pinned = if (favorites > 0) "（其中 $favorites 个已收藏）" else ""
+    return "$hosts$pinned，之后需要重新输入地址才能连接。"
+}
+
 /// The home screen's recent hosts, kept in the app's own preferences so the
 /// list survives a restart or an update. Only the address, a display label and
 /// the time are stored: the verification code is a per-connection credential,
@@ -89,6 +100,11 @@ class RecentHostStore(context: Context) {
 
     fun forget(address: String): List<RecentHost> =
         save(list().filter { it.address != address })
+
+    /// Drops the whole list. Favourites go too: they are part of the list, and
+    /// leaving them behind would make "清空" look broken with a pinned host
+    /// still on the page. The dialog states that before it runs.
+    fun clearAll(): List<RecentHost> = save(emptyList())
 
     /// Gives a saved host a new display name. The address is the identity, so
     /// the entry keeps its position and its last-used time; only the label

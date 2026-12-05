@@ -883,7 +883,33 @@ private fun MoLinkApp() {
             },
             onConnect = { host -> connectHost(host) },
             onScan = { scanOpen = true },
-            onForget = { host -> refreshRecents(store.forget(host.address)) },
+            onForget = { host ->
+                refreshRecents(store.forget(host.address))
+                // The launch record is what a cold start dials. Removing the
+                // host from the list while that record still points at it made
+                // "移除" undo itself on the next launch (the session came back
+                // and re-added the row), so forget it too. An open session is
+                // untouched here; it just stops being the one restored.
+                if (lastStore.load()?.address == host.address) {
+                    lastStore.clear()
+                    android.util.Log.i("MolinkHome", "recents forget=${host.address} launch record cleared")
+                }
+            },
+            // Clearing the list also clears the launch record: a host that is
+            // no longer on the page must not come back by itself on the next
+            // start. No session is closed here -- open ones keep running.
+            onClearRecents = {
+                val cleared = recents.map { it.address }.toSet()
+                val left = store.clearAll()
+                val last = lastStore.load()
+                val launchCleared = last != null && last.address in cleared
+                if (launchCleared) lastStore.clear()
+                refreshRecents(left)
+                android.util.Log.i(
+                    "MolinkHome",
+                    "recents clear count=${cleared.size} launchCleared=$launchCleared",
+                )
+            },
             onToggleFavorite = { host ->
                 refreshRecents(store.setFavorite(host.address, !host.favorite))
             },
@@ -1152,6 +1178,7 @@ private fun HomeScreen(
     // is faster than typing them on a phone keyboard.
     onScan: () -> Unit,
     onForget: (Host) -> Unit,
+    onClearRecents: () -> Unit,
     onToggleFavorite: (Host) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -1162,6 +1189,9 @@ private fun HomeScreen(
     var renaming by remember { mutableStateOf<SessionRuntime?>(null) }
     var renameText by remember { mutableStateOf("") }
     var confirmStopAll by remember { mutableStateOf(false) }
+    // Clearing the whole recent list removes the only visible list of hosts on
+    // this page, so it asks once instead of acting on one tap.
+    var confirmClearRecents by remember { mutableStateOf(false) }
 
     // The page has two independent jobs -- connecting (form) and watching
     // (session cards, recents) -- so they are built as blocks and then placed
@@ -1410,6 +1440,21 @@ private fun HomeScreen(
                         color = Color(0xFF5EEAD4).copy(alpha = 0.8f),
                     )
                 }
+                // With two or more entries the only way to tidy the list used
+                // to be the small bin on each row; a phone user deleting five
+                // hosts taps five times. One entry keeps just the bin: a
+                // "clear" beside a single row is noise.
+                if (recents.size > 1) {
+                    Text(
+                        "清空",
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { confirmClearRecents = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
+                    )
+                }
             }
             // A plain Column, not a LazyColumn: the home page is itself a
             // vertical scroller, and nesting a lazy list inside it would hand
@@ -1646,6 +1691,32 @@ private fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmStopAll = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (confirmClearRecents) {
+        AlertDialog(
+            onDismissRequest = { confirmClearRecents = false },
+            title = { Text("清空最近连接") },
+            text = {
+                Text(
+                    com.molink.app.store.clearRecentsNotice(
+                        recents.size,
+                        recents.count { it.favorite },
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearRecents = false
+                        onClearRecents()
+                    },
+                ) { Text("清空", color = Color(0xFFFF8F87)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearRecents = false }) { Text("取消") }
             },
         )
     }
