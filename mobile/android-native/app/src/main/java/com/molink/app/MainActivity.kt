@@ -107,6 +107,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.ImageBitmap
@@ -142,6 +143,8 @@ import com.molink.app.store.PointerMode
 import com.molink.app.store.SessionBucket
 import com.molink.app.store.SessionFilter
 import com.molink.app.store.SessionGroups
+import com.molink.app.store.switchRowAddress
+import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.QrScannerScreen
@@ -696,41 +699,57 @@ private fun MoLinkApp() {
             onBack = { showSettings = false },
         )
     } else if (sessionOpen && active != null) {
-        SessionScreen(
-            // The session page shows the name the user gave the card; the
-            // address stays what the connection is keyed on.
-            host = active.host.copy(label = active.label),
-            connection = active.connection,
-            snapshot = active.snapshot,
-            displayMode = DisplayMode.fromWire(displayModeWire),
-            pointerMode = PointerMode.fromWire(pointerModeWire),
-            keepAwake = keepAwake,
-            onHide = { sessionOpen = false },
-            // A code typed on the session page is the session's credential from
-            // now on: the saved host list carries it (so a rotation or a task
-            // restore keeps the same connection) and the launch record stops
-            // treating this host as one it can dial without a code.
-            onSubmitCode = { value ->
-                val code = value.trim()
-                if (code.isNotEmpty()) {
-                    active.code = code
-                    sessionHosts = sessionHosts.map {
-                        if (it.address == active.host.address) it.copy(code = code) else it
+        // Keyed on the host: switching sessions from inside the page mounts a
+        // fresh page state (zoom, panel flags, the cached picture, the IME
+        // buffer), exactly as returning to the home page would. The sockets
+        // live in the registry and are untouched.
+        key(active.host.address) {
+            SessionScreen(
+                // The session page shows the name the user gave the card; the
+                // address stays what the connection is keyed on.
+                host = active.host.copy(label = active.label),
+                connection = active.connection,
+                snapshot = active.snapshot,
+                sessions = sessions,
+                displayMode = DisplayMode.fromWire(displayModeWire),
+                pointerMode = PointerMode.fromWire(pointerModeWire),
+                keepAwake = keepAwake,
+                onHide = { sessionOpen = false },
+                // A code typed on the session page is the session's credential from
+                // now on: the saved host list carries it (so a rotation or a task
+                // restore keeps the same connection) and the launch record stops
+                // treating this host as one it can dial without a code.
+                onSubmitCode = { value ->
+                    val code = value.trim()
+                    if (code.isNotEmpty()) {
+                        active.code = code
+                        sessionHosts = sessionHosts.map {
+                            if (it.address == active.host.address) it.copy(code = code) else it
+                        }
+                        active.connection.submitCode(code)
                     }
-                    active.connection.submitCode(code)
-                }
-            },
-            // The second factor never reaches the saved host list: it expires
-            // in 30 s and is not a credential a later launch could use.
-            onSubmitTotp = { value -> active.connection.submitTotp(value) },
-            onDisconnect = {
-                sessionOpen = false
-                val left = sessionHosts.filterNot { it.address == active.host.address }
-                sessionHosts = left
-                rememberLast(left)
-                if (activeAddress == active.host.address) activeAddress = null
-            },
+                },
+                // The second factor never reaches the saved host list: it expires
+                // in 30 s and is not a credential a later launch could use.
+                onSubmitTotp = { value -> active.connection.submitTotp(value) },
+                onDisconnect = {
+                    sessionOpen = false
+                    val left = sessionHosts.filterNot { it.address == active.host.address }
+                    sessionHosts = left
+                    rememberLast(left)
+                    if (activeAddress == active.host.address) activeAddress = null
+                },
+                // A tap on another session in the toolbar's list is a page change,
+                // never a reconnect: every session in the list already owns its
+                // socket. A tap on an address the list no longer holds is ignored.
+                onSwitchSession = { address ->
+                    if (sessionHosts.any { it.address == address }) {
+                        activeAddress = address
+                        sessionOpen = true
+                    }
+                },
         )
+        }
     } else {
         HomeScreen(
             recents = recents,
@@ -2004,6 +2023,10 @@ private fun SessionScreen(
     host: Host,
     connection: MolinkConnection,
     snapshot: SessionSnapshot,
+    /// Every live session in the app. With more than one, the toolbar's host
+    /// name becomes the switcher: changing page is all it takes, because each
+    /// session already owns its socket.
+    sessions: List<SessionRuntime>,
     displayMode: DisplayMode,
     pointerMode: PointerMode,
     keepAwake: Boolean,
@@ -2014,6 +2037,7 @@ private fun SessionScreen(
     /// The user typed the six digits from the host owner's authenticator app.
     onSubmitTotp: (String) -> Unit,
     onDisconnect: () -> Unit,
+    onSwitchSession: (String) -> Unit,
 ) {
     var toolbarVisible by remember { mutableStateOf(true) }
     // Credential failures get a code box instead of a dead end: the host's own
@@ -2044,6 +2068,10 @@ private fun SessionScreen(
     var qualityOpen by remember { mutableStateOf(false) }
     var keysOpen by remember { mutableStateOf(false) }
     var clipboardOpen by remember { mutableStateOf(false) }
+    // The session switcher rides on the toolbar's host name: with one session
+    // the name is just a name, with two or more it is the way to reach the
+    // other picture without a trip through the home page.
+    var sessionsOpen by remember { mutableStateOf(false) }
     // The connection belongs to the app (see SessionRuntime): this page only
     // shows it. Leaving the page detaches the video surface but keeps the
     // socket, so the home page can come back without a reconnect.
@@ -2972,8 +3000,62 @@ private fun SessionScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(host.label, color = Color.White, fontSize = 14.sp)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .then(
+                            // Only a page with another session to go to makes
+                            // the name tappable; a lone session's title must
+                            // stay inert chrome.
+                            if (sessions.size > 1) {
+                                Modifier.clickable {
+                                    sessionsOpen = true
+                                    toolbarVisible = true
+                                    android.util.Log.i(
+                                        "MolinkSession",
+                                        "switcher opened: sessions=${sessions.size}",
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    // Two hosts on one LAN differ in the last port digits, so
+                    // the port is drawn outside the ellipsizable head and the
+                    // switcher's affordance is one glyph, not a "⇄ 3 路" chip
+                    // that cost 90 px and turned `10.0.2.2:40701` into
+                    // `10.0.2.2:4…`.
+                    val labelParts = splitHostLabel(host.label)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            labelParts.head,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (labelParts.port != null) {
+                            Text(
+                                labelParts.port,
+                                color = Color(0xFFEEF3FA),
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        if (sessions.size > 1) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "⇄",
+                                color = Color(0xFF5EEAD4),
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .background(Color(0x335EEAD4), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 3.dp),
+                            )
+                        }
+                    }
                     Text(
                         statusText,
                         color = statusColor,
@@ -3166,6 +3248,20 @@ private fun SessionScreen(
                 autoCopy = autoCopyClipboard,
                 onAutoCopy = { autoCopyClipboard = it },
                 onClose = { clipboardOpen = false },
+            )
+        }
+        if (sessionsOpen && sessions.size > 1) {
+            SessionSwitchPanel(
+                currentAddress = host.address,
+                sessions = sessions,
+                onPick = { address ->
+                    sessionsOpen = false
+                    if (address != host.address) {
+                        android.util.Log.i("MolinkSession", "switch to $address")
+                        onSwitchSession(address)
+                    }
+                },
+                onClose = { sessionsOpen = false },
             )
         }
     }
@@ -3549,6 +3645,159 @@ private fun QualityPanel(
                 color = Color(0xFF6B7A90),
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+/// The in-session switcher: every live session with its current state, the one
+/// on screen marked. A tap on another row swaps the picture -- each session
+/// already owns its socket, decoder and cached frame, so this is a page change
+/// and never a reconnect. A failed row is listed too: its page is where 重试
+/// and the verification-code box live.
+@Composable
+private fun SessionSwitchPanel(
+    currentAddress: String,
+    sessions: List<SessionRuntime>,
+    onPick: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = Color(0xFF151D2B),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "切换会话 · ${sessions.size} 路",
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
+                }
+            }
+            Text(
+                "${sessions.size} 个会话都还开着，切换只换页面，不会重连。",
+                color = Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                // The session being watched comes first so 返回 is always the
+                // top row; the rest follow by display name, the same order the
+                // home page uses for its cards.
+                sessions
+                    .sortedWith(
+                        compareBy(
+                            { it.host.address != currentAddress },
+                            { it.label.lowercase() },
+                        ),
+                    )
+                    .forEach { runtime ->
+                        SwitchRow(
+                            runtime = runtime,
+                            current = runtime.host.address == currentAddress,
+                            onPick = { onPick(runtime.host.address) },
+                        )
+                    }
+            }
+        }
+    }
+}
+
+/// One row of the switcher. The state line is the notification's line, so the
+/// shade and this list never disagree about a session.
+@Composable
+private fun SwitchRow(runtime: SessionRuntime, current: Boolean, onPick: () -> Unit) {
+    val state by runtime.connection.state.collectAsState()
+    val status = com.molink.app.notify.noticeStatus(state)
+    val tint = when (state) {
+        is ConnectionState.Connected -> Color(0xFF5EEAD4)
+        is ConnectionState.Reconnecting -> Color(0xFFFFC66D)
+        is ConnectionState.Failed -> Color(0xFFFF8F87)
+        else -> Color(0xFFA8B5C7)
+    }
+    val title = runtime.label.ifBlank { runtime.host.address }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .border(
+                width = 1.dp,
+                color = if (current) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .background(
+                color = if (current) Color(0x1F5EEAD4) else Color(0x001E2938),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(enabled = !current, onClick = onPick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    color = if (current) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (current) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "当前",
+                        color = Color(0xFF052E28),
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .background(Color(0xFF5EEAD4), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            Text(
+                status.text,
+                color = tint,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            // A renamed session keeps its address here; an address-titled row
+            // would only repeat itself.
+            switchRowAddress(runtime.label, runtime.host.address)?.let { address ->
+                Text(
+                    address,
+                    color = Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!current) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = "切换到该会话",
+                tint = Color(0xFF5EEAD4),
             )
         }
     }
