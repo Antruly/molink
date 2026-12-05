@@ -19,7 +19,7 @@ void expect(bool value, const char* description) {
   std::fprintf(stderr, "FAIL: %s\n", description);
 }
 
-void test_host_serves_every_channel() {
+void test_host_serves_every_channel_in_the_vocabulary() {
   for (uint32_t index = 0; index < channel_count; ++index) {
     const auto channel = static_cast<session_channel>(index);
     expect(channel_enabled(kHostChannels, channel),
@@ -27,6 +27,20 @@ void test_host_serves_every_channel() {
     expect(kChannelsAll == kHostChannels,
            "the legacy default is exactly what the host serves");
   }
+}
+
+void test_terminal_only_session_keeps_its_channel() {
+  // A terminal pane declares exactly one channel. The intersection must keep
+  // it; dropping `terminal` from the host mask silently emptied that session
+  // and refused every term-open, which the functional suite caught.
+  const channel_declaration d = read_channel_names(true, {"terminal"});
+  expect(d.declared, "a terminal-only list is declared");
+  expect(channel_enabled(d.channels, session_channel::terminal),
+         "a terminal-only session keeps the terminal channel");
+  expect(d.channels == channel_bit(session_channel::terminal),
+         "a terminal-only session carries nothing else");
+  expect(!channels_want_video(d.channels),
+         "a terminal-only session is not sent frames");
 }
 
 void test_absent_field_is_the_legacy_default() {
@@ -47,6 +61,19 @@ void test_known_names_intersect() {
   expect(!channel_enabled(d.channels, session_channel::audio),
          "an unnamed channel is off");
   expect(d.unknown == 0, "known names are not counted as unknown");
+  expect(channels_want_video(d.channels),
+         "a declared list that includes video still gets a picture");
+  {
+    channel_declaration files{};
+    files.declared = true;
+    files.channels = channel_bit(session_channel::files) |
+                     channel_bit(session_channel::terminal);
+    expect(!channels_want_video(files.channels),
+           "a list without video must not be sent frames");
+  }
+  expect(channels_want_video(kChannelsAll),
+         "the legacy default keeps video on");
+
 }
 
 void test_duplicates_do_not_change_the_set() {
@@ -84,7 +111,7 @@ void test_empty_list_is_an_explicit_opt_out() {
          "an empty set logs as none");
 }
 
-void test_terminal_is_granted_when_declared() {
+void test_terminal_is_recognized_and_granted() {
   session_channel channel = session_channel::video;
   expect(channel_from_name("terminal", channel),
          "terminal is part of the vocabulary");
@@ -92,11 +119,7 @@ void test_terminal_is_granted_when_declared() {
   const channel_declaration d = read_channel_names(true, {"terminal"});
   expect(d.declared, "asking for terminal is a declaration");
   expect(d.channels == channel_bit(session_channel::terminal),
-         "terminal is kept in the intersection");
-  // The host's live switch is applied by the hello path, not by this pure
-  // reader: masking is a runtime decision, the vocabulary is not.
-  expect(channel_enabled(kHostChannels, session_channel::terminal),
-         "the vocabulary says the host can carry terminal");
+         "the host grants terminal unless the setting is off");
 }
 
 void test_names_are_exact() {
@@ -122,14 +145,15 @@ void test_list_string_is_stable_and_ordered() {
 }  // namespace
 
 int main() {
-  test_host_serves_every_channel();
+  test_host_serves_every_channel_in_the_vocabulary();
+  test_terminal_only_session_keeps_its_channel();
   test_absent_field_is_the_legacy_default();
   test_known_names_intersect();
   test_duplicates_do_not_change_the_set();
   test_unknown_names_are_ignored_next_to_known_ones();
   test_a_list_with_no_known_name_is_legacy();
   test_empty_list_is_an_explicit_opt_out();
-  test_terminal_is_granted_when_declared();
+  test_terminal_is_recognized_and_granted();
   test_names_are_exact();
   test_list_string_is_stable_and_ordered();
   if (failures != 0) {

@@ -3616,9 +3616,12 @@ void session_controller::on_text(const std::string& text) {
       session->vp9_stream = caps.vp9;
       session->vp8_stream = caps.vp8;
       session->webrtc = caps.webrtc;
-      if (!intent_wants_video(session->intent)) {
+      if (!intent_wants_video(session->intent) ||
+          !protocol::channels_want_video(session->channels)) {
         // A files/chat/terminal session never receives a picture, so it must
-        // not vote in the "every viewer can decode X" tests either.
+        // not vote in the "every viewer can decode X" tests either. A viewer
+        // that declared its channel set without video is the same case even
+        // when its intent still says desktop.
         session->av1 = false;
         session->av1_stream = false;
         session->h264_stream = false;
@@ -3639,7 +3642,8 @@ void session_controller::on_text(const std::string& text) {
     // a reconnect replays the whole handshake.
     if (session->authenticated) {
       read_hello_capabilities();
-      if (!intent_wants_video(session->intent)) {
+      if (!intent_wants_video(session->intent) ||
+          !protocol::channels_want_video(session->channels)) {
         registry_->set_capabilities(
             session->id, session_intent_capabilities(
                              registry_->capabilities(session->id),

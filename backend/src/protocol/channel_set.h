@@ -22,9 +22,8 @@ enum class session_channel : uint8_t {
   clipboard = 3,
   files = 4,
   chat = 5,
-  /// Terminal bytes over the session connection. Served since the terminal
-  /// moved off its own socket; a host with the remote-terminal setting off
-  /// still drops it from the intersection (see session_controller's hello).
+  /// Terminal bytes over this same connection; the host drops it from the
+  /// intersection when the remote-terminal setting is off.
   terminal = 6,
 };
 
@@ -34,19 +33,28 @@ constexpr uint32_t channel_bit(session_channel channel) {
   return 1u << static_cast<uint32_t>(channel);
 }
 
-/// Channels this host can carry. `terminal` is in the set because the session
-/// connection serves it; the hello path intersects the mask with the live
-/// remote-terminal switch, so a host with the terminal turned off answers
-/// `false` instead of advertising a channel it will refuse to open.
+/// Channels this host can carry. `terminal` belongs here because the session
+/// connection serves it; the hello path clears the bit again when the
+/// remote-terminal switch is off, so the welcome never advertises a channel
+/// that will be refused.
 inline constexpr uint32_t kHostChannels =
     channel_bit(session_channel::video) | channel_bit(session_channel::audio) |
     channel_bit(session_channel::input) |
-    channel_bit(session_channel::clipboard) | channel_bit(session_channel::files) |
-    channel_bit(session_channel::chat) | channel_bit(session_channel::terminal);
+    channel_bit(session_channel::clipboard) |
+    channel_bit(session_channel::files) | channel_bit(session_channel::chat) |
+    channel_bit(session_channel::terminal);
 
 /// What a session gets when it never declared a set. Every client built before
 /// this field keeps exactly the traffic it had.
 inline constexpr uint32_t kChannelsAll = kHostChannels;
+
+
+/// A viewer that lists its channels but leaves out video asked for a session
+/// without a picture: file transfer, chat or terminal only. The host must not
+/// send frames to it (and must not count it in "every viewer decodes X").
+constexpr bool channels_want_video(uint32_t channels) {
+  return (channels & channel_bit(session_channel::video)) != 0;
+}
 
 constexpr const char* channel_name(session_channel channel) {
   switch (channel) {
