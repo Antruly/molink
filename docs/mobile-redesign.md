@@ -628,6 +628,15 @@
   失败页（`…-switch-failed.png`）。单会话时标题不可点、无 ⇄。
   `testDebugUnitTest` 20 套件 115 例 0 失败（新增 `SessionSwitchTest` 7 例）。
   未验证：实体手机（长地址在主屏字宽下的观感、⇄ 提示的可点手感）。
+- 已完成（下载完成可直接打开，0.12.89 / 12089）：文件页的传输队列里，状态为已完成、且带本地
+  URI 的下载行多一个「打开」，用 `ACTION_VIEW` 加读授权把文件交给手机的看图/文档应用；Android
+  10+ 是 MediaStore 行 URI，8/9 是 `Download/` 目录的 FileProvider URI（`${applicationId}.files`）。
+  上传行、未完成/失败/取消的行不显示；手机没有对应应用时提示「手机上没有能打开「name」的应用」，
+  文件仍留在 `Download/moLink`。实测（molink2 + 本机 core 40701）：下载 `open-me.png` 点「打开」
+  后 `topResumedActivity=com.google.android.apps.photos/.pager.HostPhotoPagerActivity`，手机与
+  宿主 sha256 同为 `e4bbadee…bfed`；`no-viewer.bin` 点「打开」停在面板并给提示，logcat
+  `MolinkFiles: open task=2 no handler`。`testDebugUnitTest` 24 套件 130 例 0 失败。
+  未验证：Android 8/9 的 FileProvider 分支、真机查看器选择。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

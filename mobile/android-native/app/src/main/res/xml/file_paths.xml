@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the app's own download folder is shared, and only through a
+     FileProvider URI for a file the user just downloaded. -->
+<paths>
+    <external-files-path name="downloads" path="Download/" />
+</paths>

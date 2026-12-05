@@ -37,6 +37,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Android 8/9 keep downloads in the app's own Download folder, which
+             no viewer may read by path; a finished row hands the file over as
+             a granted content URI instead. Android 10+ uses MediaStore and
+             never touches this provider. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <service
             android:name=".SessionKeepAliveService"
             android:exported="false"

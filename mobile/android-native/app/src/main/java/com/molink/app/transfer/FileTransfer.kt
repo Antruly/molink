@@ -1,8 +1,10 @@
 package com.molink.app.transfer
 
+import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -10,6 +12,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.molink.app.net.Molk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,12 +64,24 @@ data class TransferTask(
     val done: Long,
     val status: TransferStatus,
     val detail: String = "",
+    /// Local URI of a finished download (MediaStore row on Android 10+, a
+    /// FileProvider URI on older releases). Empty for uploads and for rows
+    /// with no file behind them, so 打开 can be offered only when it works.
+    val openUri: String = "",
 ) {
     val active: Boolean get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING
 
     /// A failed row keeps its request until the row is cleared or the transfer
     /// succeeds, so only a failure can be offered 重试.
     val retryable: Boolean get() = status == TransferStatus.FAILED
+
+    /// A download that reached 100% and has a local file. Opening is a phone
+    /// action, not a host one: the file already sits in Download/moLink.
+    val openable: Boolean
+        get() = status == TransferStatus.DONE &&
+            kind == TransferKind.DOWNLOAD &&
+            openUri.isNotEmpty()
+
     val percent: Int
         get() = when {
             status == TransferStatus.DONE -> 100
@@ -284,6 +299,31 @@ class FileTransfer(
         }
     }
 
+    /// Hands a finished download to whatever the phone uses for that type.
+    /// The file is already local, so this never touches the socket: a
+    /// MediaStore row or a FileProvider URI is handed over with an explicit
+    /// read grant, and a phone with no handler gets a plain sentence instead
+    /// of a silent no-op.
+    fun open(taskId: Long): Boolean {
+        val task = _tasks.value.firstOrNull { it.id == taskId } ?: return false
+        if (!task.openable) return false
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(Uri.parse(task.openUri), mimeTypeOf(task.name))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            appContext.startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Log.i(TAG, "open task=$taskId no handler for ${task.name}")
+            _notice.value = "手机上没有能打开「${task.name}」的应用"
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "open task=$taskId failed: ${e.message}")
+            _notice.value = "打不开「${task.name}」，文件可能已被移走"
+            false
+        }
+    }
+
     fun clearFinished() {
         synchronized(lock) {
             val kept = _tasks.value.filter { it.active }.map { it.id }.toSet()
@@ -439,7 +479,20 @@ class FileTransfer(
                 }
                 runCatching { resolver.update(sink.uri, values, null, null) }
             }
-            finishTask(sink.localId, TransferStatus.DONE, "已保存到 ${sink.displayPath}")
+            // The row can hand the file to a viewer right away: a MediaStore
+            // URI on 10+, a FileProvider URI on 8/9 where the file lives in
+            // the app's own Download folder.
+            val openUri = sink.uri?.toString() ?: sink.file?.let { file ->
+                runCatching {
+                    FileProvider.getUriForFile(
+                        appContext, "${appContext.packageName}.files", file,
+                    ).toString()
+                }.getOrNull()
+            }.orEmpty()
+            finishTask(
+                sink.localId, TransferStatus.DONE,
+                "已保存到 ${sink.displayPath}", openUri,
+            )
             _notice.value = "已保存到 ${sink.displayPath}"
             active = null
             activeHostId = 0
@@ -778,6 +831,9 @@ class FileTransfer(
         /// Non-null on API 29+, where the row must be published when done.
         val uri: Uri?,
         val displayPath: String,
+        /// Set only on the pre-Android-10 path, where the file is addressed
+        /// through a FileProvider URI instead of a MediaStore row.
+        val file: File? = null,
     ) {
         var received = 0L
         var eofSeen = false
@@ -819,7 +875,7 @@ class FileTransfer(
                 val file = uniqueFile(dir, name)
                 DownloadSink(
                     localId, name, size, FileOutputStream(file), null,
-                    file.absolutePath,
+                    file.absolutePath, file,
                 )
             }
         } catch (e: Exception) {
@@ -892,8 +948,13 @@ class FileTransfer(
         }
     }
 
-    private fun finishTask(id: Long, status: TransferStatus, detail: String) {
-        updateTask(id) { it.copy(status = status, detail = detail) }
+    private fun finishTask(
+        id: Long,
+        status: TransferStatus,
+        detail: String,
+        openUri: String = "",
+    ) {
+        updateTask(id) { it.copy(status = status, detail = detail, openUri = openUri) }
         // A finished task needs no request any more; a failed one keeps it so
         // the row can offer 重试. Completion runs on the writer coroutine,
         // which does not hold `lock`, so touch the map under it.

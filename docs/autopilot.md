@@ -713,7 +713,20 @@
 > sha256 `62b01fba…4b1d` 一致。`/` 目录点「上级」回到「磁盘与文件夹」（`...-browse-roots.png`）。
 > `testDebugUnitTest` 24 套件 129 例 0 失败（新增 `UploadTargetTest` 4、`UploadBatch` 2 例），
 > `logcat -b crash` 应用 0 崩溃。未验证：Windows 宿主上的 `C:\` 反斜杠路径与真机文件页手感。
-> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」。
+> 下载完成的行可直接打开（0.12.89 / 12089）：上传/下载队列里，已完成的下载行多一个「打开」，
+> 用 MediaStore 的行 URI（Android 10+；8/9 走 FileProvider）加读授权交给手机的看图/文档应用，
+> 不再需要退出去文件管理器里找。手机没有对应应用时给一行「手机上没有能打开「name」的应用」，
+> 不留死按钮；上传行、未完成/失败/取消的行不显示。实测（molink2 + 本机 core 40701，宿主目录
+> `/home/zwy/molink-target`）：下载 `open-me.png` 后行尾出现「打开」，点后 `topResumedActivity`
+> 为 `com.google.android.apps.photos/.pager.HostPhotoPagerActivity`，截图为该 PNG 全屏
+> （`docs/screenshots/android-0.12.89-open-photo.png`）；手机与宿主 sha256 同为
+> `e4bbadee…bfed`。对照 `no-viewer.bin`（512 B）点「打开」→ 提示「手机上没有能打开
+> 「no-viewer.bin」的应用」，logcat `MolinkFiles: open task=2 no handler for no-viewer.bin`，
+> 停在文件面板（`...-open-rows.png`）。`testDebugUnitTest` 24 套件 130 例 0 失败
+> （`TransferTaskTest` 新增 openable 1 例），`logcat -b crash` 0 行。
+> 未验证：Android 8/9 的 FileProvider 路径（模拟器是 14）、真机上的查看器选择。
+> 下一步：真机走查仍是唯一大缺口；「会话列表筛选记忆」已在 1ea6d103 落地（本文件旧候选已过时），
+> 后续候选「文件页记住上次浏览的目录」。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

@@ -4219,6 +4219,10 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                                 // with, so the retry is one tap here instead
                                 // of finding the file in the browser again.
                                 onRetry = { connection.files.retry(task.id) },
+                                // A finished download is already on the
+                                // phone; the viewer is one tap, not a trip
+                                // through the file manager.
+                                onOpen = { connection.files.open(task.id) },
                             )
                         }
                     }
@@ -4266,7 +4270,12 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
 }
 
 @Composable
-private fun TaskRow(task: TransferTask, onCancel: () -> Unit, onRetry: () -> Unit) {
+private fun TaskRow(
+    task: TransferTask,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onOpen: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -4325,6 +4334,10 @@ private fun TaskRow(task: TransferTask, onCancel: () -> Unit, onRetry: () -> Uni
         } else if (task.retryable) {
             TextButton(onClick = onRetry) {
                 Text("重试", fontSize = 11.sp, color = Color(0xFF5EEAD4))
+            }
+        } else if (task.openable) {
+            TextButton(onClick = onOpen) {
+                Text("打开", fontSize = 11.sp, color = Color(0xFF5EEAD4))
             }
         }
     }
