@@ -1040,7 +1040,7 @@ jobs:
             "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
 
       - name: Assemble the APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: ./gradlew --no-daemon -PmolinkVersion="${PKG_VERSION#v}" :app:assembleDebug
 
       - name: Name the APK after the release
         run: |
