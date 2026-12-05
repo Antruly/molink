@@ -13,6 +13,7 @@ import {
   type Frame,
 } from './protocol'
 import { formatHost } from './net'
+import { readProtocolWindow } from './protocol-window'
 import {
   assessP2pVideo,
   kBackpressureGapFreshMs,
@@ -1143,7 +1144,7 @@ export class MolinkClient {
           ...(clientName ? { name: clientName } : {}),
           ...(clientId ? { device_id: clientId } : {}),
           client: 'molink-web',
-          protocol: 1,
+          protocol: PROTOCOL_VERSION,
         }
         this.sendHello()
       }
@@ -1199,6 +1200,14 @@ export class MolinkClient {
       // frame and the close can race, and the proxy may only deliver the
       // close.
       const closeReason = event.reason ?? ''
+      // The hello_required answer already reported the protocol window; the
+      // close that follows this page's own rejection must not replace it with
+      // a generic "closed (1008)" banner.
+      if (this.lastErrorCode === 'protocol_unsupported') {
+        this.handlers.onPhase?.('error', 'protocol_unsupported')
+        shellSession.notifyEnded('close')
+        return
+      }
       // The local core refused an outbound session because this machine is a
       // host-only target. Terminal: falling back to the direct socket or the
       // device's own socket would undo the policy the core just applied.
@@ -2131,11 +2140,41 @@ export class MolinkClient {
         }
         break
       }
-      case 'hello_required':
+      case 'hello_required': {
+        // The host states its protocol window before asking for credentials.
+        // A page that cannot be served stops here instead of making the user
+        // spend a code on a hello the host would refuse anyway.
+        const window = readProtocolWindow(message, PROTOCOL_VERSION)
+        if (!window.compatible) {
+          this.lastErrorCode = 'protocol_unsupported'
+          this.lastErrorMessage = 'protocol_unsupported'
+          this.stopHelloRetry()
+          // The handshake deadline must not fire later and replace the reason
+          // with "host did not respond".
+          this.clearConnectWatchdogs()
+          // Close before reporting: the UI reacts to the banner by tearing the
+          // session down. 1000 is deliberate; the browser API rejects 1008
+          // (policy violation) on `WebSocket.close`, so the reason carries the
+          // code instead.
+          this.ws?.close(1000, 'protocol_unsupported')
+          logDiag('error', 'session.rejected', 'protocol_unsupported', {
+            target: this.lastConnect
+              ? `${this.lastConnect.host}:${this.lastConnect.port}`
+              : undefined,
+            host_min: Number.isFinite(window.min) ? window.min : undefined,
+            host_max: Number.isFinite(window.max) ? window.max : undefined,
+            viewer: PROTOCOL_VERSION,
+          })
+          this.handlers.onError?.('protocol_unsupported', 'protocol_unsupported')
+          this.handlers.onPhase?.('error', 'protocol_unsupported')
+          shellSession.notifyEnded('unauthorized')
+          break
+        }
         // The host asks for authentication; resend in case the first hello
         // was lost on the UDP path (a duplicate hello is harmless).
         this.sendHello()
         break
+      }
       case 'access-requested':
         this.handlers.onAccessRequested?.(message.id ?? 0)
         break
@@ -3843,7 +3882,7 @@ export class MolinkClient {
       ...capabilities.flat,
       capabilities: capabilities.capabilities,
       client: 'molink-web',
-      protocol: 1,
+      protocol: PROTOCOL_VERSION,
     }
     if (this.resumeToken !== '') hello.session = this.resumeToken
     // Only sent when the user supplied one; a host without two-factor ignores
