@@ -1,5 +1,9 @@
 import { formatHost } from './net'
 import { clipboardRangeQuery } from './clipboard-lazy'
+import {
+  settingsSaveQuery,
+  type SettingsSaveValues,
+} from './settings-query'
 import type {
   PortMapping,
   PortmapCreateInput,
@@ -538,6 +542,9 @@ export interface SecuritySettings {
   allow_sync_between_sessions?: boolean
   encrypt_remote?: boolean
   encrypt_lan?: boolean
+  /// Skip the directory's certificate check. Off by default; only meant for
+  /// a server whose certificate the system trust store does not know.
+  server_insecure_tls?: boolean
   stun_server?: string
   /// Whitespace-separated CIDR list for incoming peers. Empty means no
   /// restriction; loopback is always allowed.
@@ -605,56 +612,9 @@ export function fetchSettings(token: string): Promise<SecuritySettings> {
 
 export function postSettings(
   token: string,
-  values: {
-    allowRemote: boolean
-    allowWeb: boolean
-    discovery: boolean
-    allowAccessRequests: boolean
-    syncBetweenSessions?: boolean
-    encryptRemote?: boolean
-    encryptLan?: boolean
-    name: string
-    stunServer?: string
-    ipAllowlist?: string
-    audioQuality?: 'high' | 'balanced' | 'low'
-    /// Only sent when the caller changes it, so the other settings keep their
-    /// current values.
-    portForwardEnabled?: boolean
-    terminalEnabled?: boolean
-  },
+  values: SettingsSaveValues,
 ): Promise<SecuritySettings> {
-  const query = new URLSearchParams({
-    allow_remote: values.allowRemote ? '1' : '0',
-    allow_web: values.allowWeb ? '1' : '0',
-    discovery: values.discovery ? '1' : '0',
-    access_requests: values.allowAccessRequests ? '1' : '0',
-    name: values.name,
-  })
-  if (values.syncBetweenSessions !== undefined) {
-    query.set('sync_between_sessions', values.syncBetweenSessions ? '1' : '0')
-  }
-  if (values.encryptRemote !== undefined) {
-    query.set('encrypt_remote', values.encryptRemote ? '1' : '0')
-  }
-  if (values.encryptLan !== undefined) {
-    query.set('encrypt_lan', values.encryptLan ? '1' : '0')
-  }
-  if (values.stunServer !== undefined) query.set('stun', values.stunServer)
-  if (values.ipAllowlist !== undefined) {
-    query.set('ip_allowlist', values.ipAllowlist)
-  }
-  if (values.audioQuality !== undefined) {
-    query.set('audio_quality', values.audioQuality)
-  }
-  if (values.portForwardEnabled !== undefined) {
-    query.set(
-      'port_forward_enabled',
-      values.portForwardEnabled ? '1' : '0',
-    )
-  }
-  if (values.terminalEnabled !== undefined) {
-    query.set('terminal_enabled', values.terminalEnabled ? '1' : '0')
-  }
+  const query = settingsSaveQuery(values)
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
     { method: 'POST' },

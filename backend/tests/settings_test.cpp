@@ -194,8 +194,37 @@ void test_download_root_round_trips(const fs::path& dir) {
          "clearing the setting persists and restores the default");
 }
 
-void test_one_setting_does_not_reset_another(const fs::path& dir) {
+// The directory's certificate check starts on and only the explicit setter
+// (what POST /api/settings calls) turns it off. The value survives a restart,
+// so a self-signed directory keeps working after the core restarts.
+void test_server_insecure_tls_round_trips(const fs::path& dir) {
   const fs::path settings_path = dir / "settings";
+
+  molink::app_settings seed;
+  seed.device_name = "settings-test-insecure";
+  seed.long_term_code = "Test1234";
+  molink::save_settings(seed);
+
+  molink::auth_state auth(molink::load_settings());
+  expect(!auth.settings().server_insecure_tls,
+         "server certificate verification is on by default");
+  expect(contains(read_text(settings_path), "server_insecure_tls=0\n"),
+         "the default is written explicitly");
+
+  auth.set_server_insecure_tls(true);
+  expect(auth.settings().server_insecure_tls,
+         "the setter flips the value the GET response reads");
+  expect(contains(read_text(settings_path), "server_insecure_tls=1\n"),
+         "the settings file records server_insecure_tls");
+  expect(molink::load_settings().server_insecure_tls,
+         "the choice survives a save/load round trip");
+
+  auth.set_server_insecure_tls(false);
+  expect(!molink::load_settings().server_insecure_tls,
+         "turning it back off persists too");
+}
+
+void test_one_setting_does_not_reset_another(const fs::path& dir) {  const fs::path settings_path = dir / "settings";
 
   molink::app_settings seed;
   seed.device_name = "settings-test-2";
@@ -222,6 +251,7 @@ int main() {
   set_config_dir(dir);
   test_port_forward_flag_round_trips(dir);
   test_download_root_round_trips(dir);
+  test_server_insecure_tls_round_trips(dir);
   test_one_setting_does_not_reset_another(dir);
   test_host_only_default_source();
   test_host_only_upgrade_and_opt_out();

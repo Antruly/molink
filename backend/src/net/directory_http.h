@@ -18,10 +18,19 @@ struct directory_http_request {
   /// PEM file holding the CA used for a TLS peer; empty keeps the default
   /// OpenSSL store.
   std::string ca_path;
+  /// Skip certificate verification for an https:// URL. Off by default, so a
+  /// request that does not ask for it keeps the strict peer check. When on,
+  /// `ca_path` is still loaded but the chain and host name are not checked.
+  bool insecure_tls = false;
   /// Wall-clock budget for name resolution, connect and send (each stage has
   /// its own deadline, as the synchronous libuvcpp calls used to).
   int timeout_ms = 5000;
 };
+
+/// Whether a request asks for a verified peer certificate. Kept as a single
+/// mapping so the TLS setup and the cache key cannot drift apart, and so the
+/// unit test can assert it without performing a handshake.
+bool directory_http_verify_peer(const directory_http_request& request);
 
 /// One HTTP response, including the parts the registration diagnostics need.
 ///

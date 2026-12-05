@@ -767,3 +767,7 @@ molink-core [--host <addr>] [--port <n>] [--http3-port <n>] [--quic-port <n>]
   会话流程鉴权；目录只做寻址，不转发媒体。
 - 目录客户端支持 `https://`：使用系统信任库，或在设置中提供 `server_ca`（PEM 路径）
   以信任私有 CA。服务端用 `--tls-cert/--tls-key` 开启 TLS，TLS 上只宣告 HTTP/1.1。
+- 设置里的「跳过服务器证书校验」（`server_insecure_tls=1`）会让目录请求不再校验
+  对端证书（`GET/POST /api/settings` 的 `server_insecure_tls` 字段）。默认关闭；打开后
+  无法发现中间人攻击，只应在自己控制的网络里使用。开关即时生效：下一次目录请求会
+  重建 TLS 上下文和连接。

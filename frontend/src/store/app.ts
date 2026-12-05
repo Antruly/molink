@@ -408,6 +408,7 @@ interface AppState {
     ipAllowlist?: string
     portForwardEnabled?: boolean
     terminalEnabled?: boolean
+    serverInsecureTls?: boolean
   }) => Promise<boolean>
   /// Saves the received-file storage root. Empty restores the platform
   /// default. Returns the core's error code (`bad_download_root`) and its
