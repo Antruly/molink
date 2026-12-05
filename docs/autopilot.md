@@ -902,6 +902,20 @@
 > `docs/screenshots/android-0.12.100-clipboard-files.png`。
 > 未验证：真机与真实 Windows 宿主的文件剪贴板（模拟器用合成宿主）；同名文件「打开」在
 > 没有处理应用的机型上的提示（本机 `.bin` 无处理应用，只观察到 `open task=1 no handler`）。
+> 拖动 30 秒验收（#170 复验）：本机 Xvfb 上起独立内核（x11 采集 + xtest 注入），用
+> `tools/drag_probe.py` 打开真实 Web 页面按住左键 30 s，从 (0.06,0.06) 匀速扫到
+> (0.94,0.94)。宿主 `input.drag` 恰好一次 start / 一次 end，结束点就是松手点
+> (0.94,0.94)；907 次移动，相邻间隔最长 35 ms；页面 down/up 各 1、`pointercancel`
+> 与 `lostpointercapture` 各 0；会话未重连。同期 `video.pipeline` 每 2 s 窗口
+> `trig_stream=0`、`dropped=0`、`queue_depth=1`，`target_fps` 随输入从 8 爬到 14：
+> 这段对角拖动既不是切流空档、也没有丢按钮，宿主侧全程连续。
+> 反向对照：同一用例把移动间隔改到 900 ms 立即判 FAIL（`worst gap 904ms`），
+> 说明判定不是空转。
+> 环境：本机没有 Xvfb，用 `apt-get download xvfb` 解包到临时目录运行（不需要 root）；
+> 跑内核时必须 `XDG_SESSION_TYPE=x11`，否则内核选 wayland-portal，注入会落到真实桌面。
+> 前端 dist 是 12-04 主分支构建（含 #170 修复），其后主分支未再改
+> `frontend/src/lib/pointer.ts` 与 `SessionView.tsx` 的指针处理。
+> 未验证：Windows 宿主 + 桌面壳下的同一拖动；Xvfb 里没有真实窗口内容，只判输入时间线。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
