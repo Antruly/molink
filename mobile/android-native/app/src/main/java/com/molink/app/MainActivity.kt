@@ -180,6 +180,7 @@ import com.molink.app.transfer.NewFolder
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferQueue
+import com.molink.app.transfer.TransferRate
 import com.molink.app.transfer.TransferStatus
 import com.molink.app.transfer.TransferTask
 import com.molink.app.transfer.UploadTarget
@@ -3737,6 +3738,21 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+/// The progress line of a running transfer: bytes, speed and time left. The
+/// speed is the smoothed rate the queue keeps on the row; it appears once a
+/// second reading exists, so a just-started row does not claim "0 B/s".
+private fun runningProgress(task: TransferTask): String = buildString {
+    append("${task.percent}% · ${formatBytes(task.done)}/${formatBytes(task.size)}")
+    val speed = TransferRate.speedLabel(task.rateBps)
+    if (speed.isNotEmpty()) {
+        append(" · $speed")
+        val eta = TransferRate.etaLabel(
+            TransferRate.etaSeconds(task.size, task.done, task.rateBps),
+        )
+        if (eta.isNotEmpty()) append(" · $eta")
+    }
+}
+
 /// The host folder a row lives in: a volume row carries its own absolute
 /// path, every other row is joined onto the displayed folder with the
 /// folder's own separator (a Windows host must not see `C:\Users/me`).
@@ -4630,8 +4646,7 @@ private fun ClipboardFileRow(
                         task == null -> formatBytes(file.size) + " · 点「下载」取回"
                         task.status == TransferStatus.DONE -> "已保存到 Download/moLink"
                         task.status == TransferStatus.FAILED -> task.detail.ifEmpty { "下载失败" }
-                        task.active && task.size > 0 ->
-                            "${task.percent}% · ${formatBytes(task.done)}/${formatBytes(task.size)}"
+                        task.active && task.size > 0 -> runningProgress(task)
                         else -> task.detail.ifEmpty { "已取消" }
                     },
                     color = if (task?.status == TransferStatus.FAILED) {
@@ -5326,7 +5341,7 @@ private fun TaskRow(
                     append(
                         when (task.status) {
                             TransferStatus.QUEUED -> "排队中"
-                            TransferStatus.RUNNING -> "${task.percent}% · ${formatBytes(task.done)}/${formatBytes(task.size)}"
+                            TransferStatus.RUNNING -> runningProgress(task)
                             TransferStatus.DONE -> task.detail.ifBlank { "已完成" }
                             TransferStatus.FAILED -> task.detail.ifBlank { "失败" }
                             TransferStatus.CANCELLED -> "已取消"

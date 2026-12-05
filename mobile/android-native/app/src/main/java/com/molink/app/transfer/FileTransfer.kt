@@ -76,6 +76,13 @@ data class TransferTask(
     /// an ordinary download or upload. The clipboard panel matches its rows by
     /// this id, so a download can show its progress where it was started.
     val sourceId: Int = 0,
+    /// Smoothed bytes per second while the row is running, 0 until the second
+    /// progress reading arrives. Kept on the row so the panel does not need a
+    /// timer of its own to turn progress into a speed.
+    val rateBps: Long = 0,
+    /// The progress reading `rateBps` was computed from. Bookkeeping for the
+    /// next sample; only a running row carries one.
+    val sample: TransferRate.Sample? = null,
 ) {
     val active: Boolean get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING
 
@@ -801,6 +808,13 @@ class FileTransfer(
                 }
                 runCatching { resolver.update(sink.uri, values, null, null) }
             }
+            // MediaStore renames a colliding DISPLAY_NAME ("big.bin" →
+            // "big (1).bin") while the row is written, so the final name is
+            // read back here: the row and the notice must name the file the
+            // user will actually find in Download/moLink, not the one asked for.
+            val savedName = sink.uri?.let { mediaStoreName(it, sink.name) } ?: sink.name
+            val displayPath =
+                if (sink.uri != null) "Download/moLink/$savedName" else sink.displayPath
             // The row can hand the file to a viewer right away: a MediaStore
             // URI on 10+, a FileProvider URI on 8/9 where the file lives in
             // the app's own Download folder.
@@ -813,9 +827,12 @@ class FileTransfer(
             }.orEmpty()
             finishTask(
                 sink.localId, TransferStatus.DONE,
-                "已保存到 ${sink.displayPath}", openUri,
+                "已保存到 $displayPath", openUri,
             )
-            _notice.value = "已保存到 ${sink.displayPath}"
+            if (savedName != sink.name) {
+                updateTask(sink.localId) { it.copy(name = savedName) }
+            }
+            _notice.value = "已保存到 $displayPath"
             active = null
             activeHostId = 0
             pump()
@@ -1242,6 +1259,15 @@ class FileTransfer(
         }
     }
 
+    /// The name MediaStore actually gave the row. It renames on collision
+    /// ("big.bin" → "big (1).bin") rather than refusing the insert, so the
+    /// name the panel prints has to come from the row, not from the request.
+    private fun mediaStoreName(uri: Uri, fallback: String): String = runCatching {
+        resolver.query(
+            uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+
     private fun uniqueFile(dir: File, name: String): File {
         var candidate = File(dir, name)
         if (!candidate.exists()) return candidate
@@ -1301,8 +1327,34 @@ class FileTransfer(
     // ---- helpers -------------------------------------------------------------
 
     private fun updateTask(id: Long, block: (TransferTask) -> TransferTask) {
+        val now = SystemClock.elapsedRealtime()
         _tasks.update { list ->
-            list.map { if (it.id == id) block(it) else it }
+            list.map { current ->
+                if (current.id != id) {
+                    current
+                } else {
+                    val next = block(current)
+                    if (next.status != TransferStatus.RUNNING) {
+                        // A finished row keeps no speed: it shows its result,
+                        // and a stale "1.2 MB/s" beside 「已取消」 reads wrong.
+                        next.copy(rateBps = 0, sample = null)
+                    } else {
+                        // Every progress tick is one reading for the rate; the
+                        // first one only starts the clock.
+                        val reading = TransferRate.Sample(now, next.done)
+                        val previous = current.sample
+                        val speed = if (previous == null) {
+                            0L
+                        } else {
+                            TransferRate.smoothed(
+                                current.rateBps,
+                                TransferRate.bytesPerSecond(previous, reading),
+                            )
+                        }
+                        next.copy(rateBps = speed, sample = reading)
+                    }
+                }
+            }
         }
     }
 
