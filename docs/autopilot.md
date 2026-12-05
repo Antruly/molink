@@ -930,7 +930,7 @@
 > （`docs/screenshots/android-0.12.101-batch-selection.png`、`…-batch-done.png`）。单文件回归：
 > 退出多选后点一行仍只入队一条（队列 4 行）。搜索 `-c`（匹配 1 / 3 项）后「全选」只选到 1 项；
 > 多选中点「上级」回 `/home/zwy`，选择栏消失。`testDebugUnitTest` 36 套件 215 例 0 失败
-> （新增 7），`logcat -b crash` 应用 0 崩溃，`adb install -r` Success、`firstInstallTime`
+> （其中 `BrowseSelectionTest` 7 例），`logcat -b crash` 应用 0 崩溃，`adb install -r` Success、`firstInstallTime`
 > 保留（2026-12-05 15:44:43）。未验证：真机长按手感、横屏下多选条与键盘同屏排版。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
