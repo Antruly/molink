@@ -1155,11 +1155,6 @@ int main(int argc, char** argv) {
 #endif
   };
 
-  auto p2p = std::make_shared<p2p_manager>(
-      app.loop(),
-      [&app](std::function<void()> fn) { app.post(std::move(fn)); },
-      server_client_state, registry, session_opts);
-
   // Remote terminal. The manager is host-global so a viewer disconnect only
   // detaches: the PTY keeps running and its output keeps filling the ring for
   // `term-attach`. The timer drains every session even with no viewer, which
@@ -1172,6 +1167,20 @@ int main(int argc, char** argv) {
   } else {
     terminal_timer.reset();
   }
+  // Serve the terminal on the session connection as well as on `/ws/terminal`.
+  // Both paths share one service, so a terminal opened from either can be
+  // re-attached from the other. The switch is read live: turning the terminal
+  // off stops new opens and drops the channel from the next hello, without
+  // touching a running process.
+  session_opts.terminal = terminal;
+  session_opts.terminal_enabled = [auth] {
+    return auth->settings().terminal_enabled;
+  };
+
+  auto p2p = std::make_shared<p2p_manager>(
+      app.loop(),
+      [&app](std::function<void()> fn) { app.post(std::move(fn)); },
+      server_client_state, registry, session_opts);
 
   register_http_routes(app, deps);
   app.websocket("/ws/session", make_ws_handler(registry, session_opts));

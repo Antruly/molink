@@ -32,6 +32,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from typing import Any
 
 import websockets
 
@@ -198,6 +199,184 @@ async def terminal_session(port: int, token: str, timeout: float) -> dict:
     return result
 
 
+def molk_terminal_input(term_id: int, data: bytes) -> bytes:
+    """A TERMINAL_DATA packet: MOLK header + [0x02][u64 id][payload]."""
+    body = b"\x02" + struct.pack("<Q", term_id) + data
+    return struct.pack("<4sBBHIIQII", b"MOLK", 1, 0x1A, 0, 0, 0, 0, len(body),
+                       0) + body
+
+
+def molk_terminal_outputs(message: bytes):
+    """Yield (id, seq, bytes) for every output body in one terminal packet."""
+    if len(message) < 32 + 17 or message[:4] != b"MOLK" or message[5] != 0x1A:
+        return
+    payload_len = struct.unpack_from("<I", message, 24)[0]
+    if 32 + payload_len != len(message):
+        return
+    body = message[32:]
+    if body[0] != 0x01:
+        return
+    term_id = struct.unpack_from("<Q", body, 1)[0]
+    seq = struct.unpack_from("<Q", body, 9)[0]
+    yield term_id, seq, body[17:]
+
+
+async def terminal_channel_session(port: int, token: str, timeout: float) -> dict:
+    """Terminal over the session socket: hello declares `terminal`, no /ws/terminal."""
+    result: dict[str, Any] = {
+        "welcome_channels": None, "declared": None, "opened": False,
+        "attached": None, "seq": None, "output": "", "error": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-term-channel",
+            "intent": "terminal",
+            "capabilities": {"channels": ["terminal"]},
+        }))
+        term_id = None
+        welcomes = 0
+        deadline = time.time() + timeout
+        while term_id is None and time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "welcome":
+                welcomes += 1
+                result["welcome_channels"] = data.get("channels")
+                result["declared"] = data.get("channels_declared")
+                # A session authenticated by the query token gets its first
+                # welcome before the hello is read; the hello's channel set is
+                # echoed by a second one. Keep reading until that arrives (or
+                # the host only ever sends one, which is still usable).
+                if data.get("channels_declared") is True or welcomes >= 2:
+                    break
+                continue
+            elif data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                return result
+            elif data.get("type") == "term-opened":
+                term_id = int(data.get("id", 0))
+        if result["welcome_channels"] is not None:
+            await ws.send(json.dumps({"type": "term-open", "cols": 120,
+                                      "rows": 40}))
+        while term_id is None and time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "term-opened":
+                term_id = int(data.get("id", 0))
+            elif data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                return result
+        if term_id is None:
+            result["error"] = "term-open over the session socket timed out"
+            return result
+        result["opened"] = True
+
+        # A ConPTY needs a moment before its shell reads input.
+        await asyncio.sleep(1.5)
+        command = "echo FUNC-TERM-42\r\n".encode()
+        for _ in range(3):
+            await ws.send(molk_terminal_input(term_id, command))
+            await asyncio.sleep(1.5)
+            if "FUNC-TERM-42" in result["output"]:
+                break
+            while True:
+                try:
+                    message = await asyncio.wait_for(ws.recv(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    for _, _, chunk in molk_terminal_outputs(bytes(message)):
+                        result["output"] += chunk.decode("utf-8", "replace")
+            if "FUNC-TERM-42" in result["output"]:
+                break
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, str):
+                data = json.loads(message)
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    break
+                continue
+            for _, _, chunk in molk_terminal_outputs(message):
+                result["output"] += chunk.decode("utf-8", "replace")
+            if "FUNC-TERM-42" in result["output"]:
+                break
+
+        # Re-attach from byte 0: the receipt names the first replayed byte and
+        # the ring sends the whole transcript again on this same socket.
+        await ws.send(json.dumps({"type": "term-attach", "id": term_id,
+                                  "seq": 0}))
+        attach_deadline = time.time() + max(5.0, timeout / 3)
+        replayed = ""
+        while time.time() < attach_deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, attach_deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, str):
+                data = json.loads(message)
+                if data.get("type") == "term-attached":
+                    result["attached"] = True
+                    result["seq"] = int(data.get("seq", -1))
+                elif data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    break
+                continue
+            for _, _, chunk in molk_terminal_outputs(message):
+                replayed += chunk.decode("utf-8", "replace")
+            if "FUNC-TERM-42" in replayed:
+                break
+        if "FUNC-TERM-42" not in replayed and result["error"] is None:
+            result["error"] = "term-attach replay did not return the transcript"
+    return result
+
+
+async def terminal_channel_off_session(port: int, token: str) -> dict:
+    """A hello without `terminal` must be refused by name, not silently."""
+    result: dict[str, Any] = {"error": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-term-off",
+            "intent": "terminal",
+            "capabilities": {"channels": ["video"]},
+        }))
+        await ws.send(json.dumps({"type": "term-open", "cols": 80, "rows": 24}))
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--core", required=True, help="molink-core binary")
@@ -271,6 +450,32 @@ def main() -> int:
                     print(f"terminal saw: {terminal['output']!r}", file=sys.stderr)
                 check(echoed,
                       f"terminal echoed the command output ({len(terminal['output'])} bytes)")
+
+        # M2: the same terminal over the session socket. A viewer that declares
+        # `terminal` in hello must get the channel granted, open a shell, type
+        # into it and re-attach from byte 0 without a second connection.
+        if not (terminal["error"] and "terminal_unavailable" in terminal["error"]):
+            token = http_json(port, "/api/device")["code"]["value"]
+            channel = asyncio.run(terminal_channel_session(port, token, args.timeout))
+            check(channel["error"] is None,
+                  f"terminal channel has no host error ({channel['error']})")
+            check((channel["welcome_channels"] or {}).get("terminal") is True,
+                  f"welcome grants the terminal channel ({channel['welcome_channels']})")
+            check(channel["declared"] is True,
+                  "welcome says the channel set came from hello")
+            check(channel["opened"], "term-open on the session socket opened a terminal")
+            if "FUNC-TERM-42" not in channel["output"]:
+                print(f"terminal channel saw: {channel['output']!r}", file=sys.stderr)
+            check("FUNC-TERM-42" in channel["output"],
+                  f"terminal channel echoed the command output ({len(channel['output'])} bytes)")
+            check(channel["attached"] is True and channel["seq"] == 0,
+                  f"term-attach replayed the transcript from byte 0 (seq={channel['seq']})")
+
+            # A viewer that did not ask for the channel must be refused by name.
+            token = http_json(port, "/api/device")["code"]["value"]
+            refused = asyncio.run(terminal_channel_off_session(port, token))
+            check(refused["error"] is not None and "channel_off" in refused["error"],
+                  f"term-open without the channel is refused ({refused['error']})")
 
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
