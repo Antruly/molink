@@ -321,13 +321,14 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 
 | 页面（`intent`） | 声明 |
 | --- | --- |
-| `desktop` | `video`、`input`、`clipboard`、`files`、`chat`、`terminal`（画布、抽屉里的文件/聊天/终端面板、剪贴板同步共用一条连接） |
+| `desktop` | `video`、`audio`、`input`、`clipboard`、`files`、`chat`、`terminal`（画布、抽屉里的文件/聊天/终端面板、剪贴板同步、音量按钮的远端音频共用一条连接） |
 | `files` | `files`、`clipboard`（面板里“主机剪贴板文件”通过 `clipboard-pull` 下载） |
 | `chat` | `chat`、`files`（附件走文件通的普通 `offer`/分块） |
 | `terminal` | `terminal` |
 
-`audio` 暂不声明：还没有页面播放远端音频，声明了只会让宿主以为对端可用。免验证码的
-`request-access` 流程审批后不发 hello，会话仍按旧默认拿到全部通道。
+`audio` 只有 `desktop` 声明：桌面页的音量按钮会订阅宿主音频。`files`/`chat`/`terminal`
+面板没有播放器，声明了只会让宿主以为对端可用。免验证码的 `request-access` 流程审批后
+不发 hello，会话仍按旧默认拿到全部通道。
 
 已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
 图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`；声明里带
@@ -341,12 +342,12 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 `clipboard` 而没有 `files` 的会话仍可下载宿主上复制的文件。未声明通道的旧客户端拿到
 全部通道，行为不变。
 
-入站消息同样按通道拒收（0.12.82 起）：`input`、`clipboard-sync`、`clipboard`、
-`chat` 只接受声明了对应通道的会话，否则回
+入站消息同样按通道拒收（0.12.82 起，`audio` 自 0.12.83）：`input`、`clipboard-sync`、
+`clipboard`、`chat`、`audio` 只接受声明了对应通道的会话，否则回
 `{"type":"error","code":"channel_off","message":"this session did not negotiate the <通道> channel"}`
 并写一行 `session.channel.error` 日志（带 `peer`、`type`、`channel`）。声明里没有
-`chat` 的会话也不再订阅聊天，宿主不会把别人的聊天内容推给它。`audio` 暂不做入站门禁：
-前端还没有页面声明它，现在拒绝会把现有的音频请求全部挡掉。
+`chat` 的会话也不再订阅聊天，宿主不会把别人的聊天内容推给它；未声明 `audio` 的会话
+发来的 `audio start/stop` 不会再悄悄订阅宿主音频。
 
 ### 4.1.4 终端通道（`terminal`）
 

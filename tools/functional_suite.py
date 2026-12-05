@@ -685,6 +685,23 @@ def main() -> int:
         check(gate["error"] is None and sent.get("text") == "FUNC-CHAT-GATE",
               f"chat message travels on the chat channel ({sent.get('text')!r})")
 
+        # Audio is the last channel that negotiated but did not enforce. A
+        # viewer that never declared it must not be able to subscribe to the
+        # host's loopback; the same request on a declared channel gets past the
+        # gate (and then, on a host without a loopback, `audio_unavailable`).
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "clipboard"],
+            {"type": "audio", "action": "start"}, args.timeout))
+        check(gate["error"] is not None and "channel_off" in gate["error"],
+              f"audio without the audio channel is refused ({gate['error']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        gate = asyncio.run(channel_gate_session(
+            port, token, ["video", "audio"],
+            {"type": "audio", "action": "start"}, args.timeout))
+        check(gate["error"] is None or "channel_off" not in gate["error"],
+              f"audio with the audio channel is not refused by channel ({gate['error']})")
+
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
         names = [entry.get("name") for entry in listing.get("entries", [])]
