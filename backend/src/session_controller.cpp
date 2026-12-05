@@ -4965,6 +4965,34 @@ void session_controller::on_text(const std::string& text) {
     if (!require_auth()) return;
     if (!files_) return;
     const std::string action = string_field(j, "action");
+    // The `file` message carries two channels' traffic: file transfer itself
+    // and the clipboard file flow (`clipboard-pull` and friends, which move a
+    // file that was copied on the host). A session that never negotiated the
+    // channel is answered in the shape that panel understands, instead of the
+    // message being silently dropped.
+    const bool clipboard_action =
+        action == "clipboard-pull" || action == "clipboard-offer" ||
+        action == "clipboard-set" || action == "clipboard-fetch-failed";
+    const protocol::session_channel channel =
+        clipboard_action ? protocol::session_channel::clipboard
+                         : protocol::session_channel::files;
+    if (!protocol::channel_enabled(session->channels, channel)) {
+      const std::string message =
+          std::string("this session did not negotiate the ") +
+          protocol::channel_name(channel) + " channel";
+      uvcpp_json out;
+      out["type"] = "file";
+      out["action"] = action;
+      out["ok"] = false;
+      out["code"] = "channel_off";
+      out["message"] = message;
+      send_json(transport.get(), out);
+      diag().log(diag_level::warn, "file.channel.error", message,
+                 {{"peer", peer_ip},
+                  {"action", action},
+                  {"channel", protocol::channel_name(channel)}});
+      return;
+    }
     // File browsing/downloading and uploading are separate grants: a "view
     // only" session may do neither, and "assist" may only use the keyboard.
     const bool file_write =
@@ -5852,6 +5880,16 @@ void session_controller::on_binary(const uint8_t* data, std::size_t len) {
       if (!session->authenticated || !files_) {
         send_error(transport.get(), "unauthorized",
                    "send a hello message with a valid token");
+        break;
+      }
+      if (!protocol::channel_enabled(session->channels,
+                                    protocol::session_channel::files)) {
+        send_error(transport.get(), "channel_off",
+                   "this session did not negotiate the files channel");
+        diag().log(diag_level::warn, "file.channel.error",
+                   "file chunk arrived without the files channel",
+                   {{"peer", transport->peer_ip()},
+                    {"bytes", std::to_string(len)}});
         break;
       }
       if (!registry_->has_capability(session->id, capability::files_write)) {

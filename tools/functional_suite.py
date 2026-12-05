@@ -380,6 +380,78 @@ async def terminal_channel_off_session(port: int, token: str) -> dict:
     return result
 
 
+async def files_channel_session(port: int, token: str, channels: list,
+                                timeout: float) -> dict:
+    """File browsing over the session socket, with and without `files`."""
+    result: dict[str, Any] = {"error": None, "reply": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-files",
+            "intent": "desktop",
+            "capabilities": {"channels": channels},
+        }))
+        await ws.send(json.dumps({"type": "file", "action": "browse",
+                                  "path": "/"}))
+        deadline = time.time() + max(5.0, timeout / 3)
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+            if data.get("type") == "file" and data.get("action") in ("browse",
+                                                                   "listing"):
+                result["reply"] = data
+                break
+    return result
+
+
+async def clipboard_file_pull_session(port: int, token: str, channels: list,
+                                      timeout: float) -> dict:
+    """A clipboard file pull on a session that has `clipboard`, not `files`.
+
+    The reply rides the file transport as a CLIPBOARD_FILE packet; an unknown
+    id must come back as `gone` (2), not as a `channel_off` refusal.
+    """
+    result: dict[str, Any] = {"error": None, "status": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-clip-files",
+            "intent": "desktop",
+            "capabilities": {"channels": channels},
+        }))
+        await ws.send(json.dumps({"type": "file", "action": "clipboard-pull",
+                                  "id": 999, "offset": 0, "length": 64}))
+        deadline = time.time() + max(5.0, timeout / 3)
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, str):
+                data = json.loads(message)
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    break
+                continue
+            if (len(message) >= 40 and message[:4] == b"MOLK"
+                    and message[5] == 0x18):
+                result["status"] = struct.unpack_from("<I", message, 32 + 4)[0]
+                break
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--core", required=True, help="molink-core binary")
@@ -492,6 +564,38 @@ def main() -> int:
             refused = asyncio.run(terminal_channel_off_session(port, token))
             check(refused["error"] is not None and "channel_off" in refused["error"],
                   f"term-open without the channel is refused ({refused['error']})")
+
+        # M2: file traffic belongs to the `files` channel. A viewer that did
+        # not declare it is answered by name; a viewer that did gets the
+        # listing over the same session socket.
+        token = http_json(port, "/api/device")["code"]["value"]
+        off = asyncio.run(files_channel_session(port, token, ["video"],
+                                               args.timeout))
+        refused = off["reply"] or {}
+        check(off["error"] is None,
+              f"file probe without the channel has no host error ({off['error']})")
+        check(refused.get("action") == "browse" and refused.get("ok") is False
+              and refused.get("code") == "channel_off",
+              f"browse without the files channel is refused by name ({refused})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        on = asyncio.run(files_channel_session(port, token,
+                                              ["video", "files"], args.timeout))
+        allowed = on["reply"] or {}
+        check(on["error"] is None,
+              f"file probe with the channel has no host error ({on['error']})")
+        check(allowed.get("action") == "listing" and allowed.get("ok") is True,
+              f"browse with the files channel lists the root ({allowed.get('action')}, "
+              f"{len(allowed.get('entries') or [])} entries)")
+
+        # Clipboard file pulls travel in `file` messages but belong to the
+        # clipboard channel: they still reach the host without `files`.
+        token = http_json(port, "/api/device")["code"]["value"]
+        clip = asyncio.run(clipboard_file_pull_session(
+            port, token, ["video", "clipboard"], args.timeout))
+        check(clip["error"] is None,
+              f"clipboard file pull without files has no host error ({clip['error']})")
+        check(clip["status"] == 2,
+              f"clipboard file pull answered gone for an unknown id (status={clip['status']})")
 
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
