@@ -223,6 +223,12 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
 4. 连接后 5 秒内未完成鉴权 → 服务端以 `1008 "hello timeout"` 关闭。
 5. 错误令牌按来源 IP 计数，与 `/api/login` 共用阶梯封禁额度（见 §5.1）；封禁中的来源在握手后立即以 `1008` 关闭。
 
+`hello.protocol` 是观看端说的协议主版本号，可以省略：省略、或值不是正整数时
+一律按版本 1 处理（0.12.68 之前的客户端不带该字段），不会因此拒绝登录。值大于
+主机支持的主版本时，主机在鉴权前回 `error`（code `protocol_unsupported`）并以
+close code `1008` 关闭——主机不认识那个布局，不做“试试看”。`welcome.viewer_protocol`
+回显主机收到的版本，`0` 表示没有可用的声明。
+
 令牌来自 `molink-core` 启动时的随机生成（32 位十六进制）或 `MOLINK_TOKEN` / `--token`。
 
 `welcome` 会带一个 `session_token`。断线重连时客户端把它放在 `session` 字段（`token`
@@ -305,6 +311,7 @@ AV1 不可用、观看端没有解码能力或单帧编码失败时，服务端�
   "session": "A3F-9K2-X7Q",
   "session_id": 1,
   "protocol": 1,
+  "viewer_protocol": 1,
   "service": "moLink Core",
   "version": "0.8.0",
   "transport": "websocket",
