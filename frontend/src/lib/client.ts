@@ -19,6 +19,14 @@ import {
   kBackpressureGapFreshMs,
 } from './p2p-video-health'
 import { logDiag } from './diag-log'
+import {
+  TERM_FRAME_OUTPUT,
+  decodeControl,
+  decodeTerminalBody,
+  encodeTerminalInputBody,
+  isTerminalMessageType,
+  type TerminalControl,
+} from './terminal'
 import { isInputErrorCode, redactDiagnosticText } from './input-errors'
 import { H264StreamDecoder, h264StreamSupported } from './h264-stream'
 import { inflateTile, tileDeflateCapable } from './tile-deflate'
@@ -179,6 +187,15 @@ export interface Welcome {
   call?: boolean
   device_name?: string
   device_id?: string
+  /// The channel set this session actually carries, one boolean per channel
+  /// name (docs/protocol.md §4.1.3). `channels.terminal` false means terminal
+  /// control and 0x1a bytes would be refused: a host with the remote terminal
+  /// switched off says so here instead of failing the first `term-open`.
+  /// Absent on hosts older than the channel negotiation.
+  channels?: Record<string, boolean>
+  /// True when `channels` echoes a list this viewer declared rather than the
+  /// legacy default that carries every host channel.
+  channels_declared?: boolean
 }
 
 export interface CursorShape {
@@ -361,6 +378,13 @@ export type SessionEvent =
       message?: string
     }
   | { kind: 'voice'; data: Uint8Array }
+  /// Terminal bytes on the session connection (packet type 0x1a). `seq` is the
+  /// number of bytes the host had already written to this terminal before the
+  /// chunk, so the same dedupe/replay rule as `/ws/terminal` applies.
+  | { kind: 'terminal-data'; id: number; seq: number; data: Uint8Array }
+  /// A `term-*` control message (or an `error` that names a terminal) from the
+  /// session connection. Same shapes as the terminal endpoint.
+  | { kind: 'terminal-control'; message: TerminalControl }
   /// A short-lived, non-fatal message for the view (for example one input
   /// event the host rejected). It must not change the session phase.
   | { kind: 'notice'; message: string }
@@ -1961,6 +1985,34 @@ export class MolinkClient {
     this.sendRawPacket(packet)
   }
 
+  /// Terminal control on the session connection: the same JSON shapes
+  /// `/ws/terminal` uses (`term-open`, `term-attach`, `term-resize`,
+  /// `term-close`). Returns false when this session has no live transport, so
+  /// the caller can keep the message queued instead of dropping it.
+  sendTerminalControl(message: TerminalControl): boolean {
+    if (!this.isLive()) return false
+    this.sendJson(message as unknown as Record<string, unknown>)
+    return true
+  }
+
+  /// Keystrokes or paste bytes for one terminal, as a `terminal_data` packet.
+  /// `data` is UTF-8 from xterm's onData; an empty payload is a valid no-op.
+  sendTerminalInput(id: number, data: Uint8Array): boolean {
+    if (!this.isLive() || !Number.isInteger(id) || id <= 0) return false
+    const packet = encodePacket({
+      version: PROTOCOL_VERSION,
+      type: PacketType.terminalData,
+      flags: 0,
+      // 0 lets the host use the session this packet arrived on.
+      session: 0,
+      seq: 0,
+      tsUs: Date.now() * 1000,
+      payload: encodeTerminalInputBody(id, data),
+    })
+    this.sendRawPacket(packet)
+    return true
+  }
+
   setClipboard(text: string): void {
     this.sendJson({ type: 'clipboard', action: 'set', text })
   }
@@ -2065,6 +2117,12 @@ export class MolinkClient {
       this.handlers.onError?.('control message was not valid JSON')
       return
     }
+
+    // Terminal control rides the session connection with the same shapes as
+    // `/ws/terminal`. Take it before the session switch: a `term-*` type would
+    // otherwise fall through to `default`, and a terminal `error` would be
+    // reported as a session failure.
+    if (this.routeTerminalMessage(text, message)) return
 
     switch (message.type) {
       case 'welcome': {
@@ -2618,6 +2676,29 @@ export class MolinkClient {
     }
   }
 
+  /// Hand one control message to the terminal channel when it belongs there.
+  /// Returns true when the message was consumed.
+  ///
+  /// A `term-*` type this version does not know is consumed too: the session
+  /// switch must not see a newer host's terminal message as session traffic.
+  /// Terminal errors name their tab (`id`); session-level errors never do, so
+  /// the id is what tells the two apart.
+  private routeTerminalMessage(text: string, message: ControlMessage): boolean {
+    const fields = message as unknown as Record<string, unknown>
+    const isTerminal =
+      isTerminalMessageType(fields.type) ||
+      (fields.type === 'error' && Number.isInteger(fields.id))
+    if (!isTerminal) return false
+    const control = decodeControl(text)
+    if (control !== null) {
+      this.handlers.onSessionEvent?.({
+        kind: 'terminal-control',
+        message: control,
+      })
+    }
+    return true
+  }
+
   private frameQueueGeneration = 0
 
   private resetFrameQueue(): void {
@@ -2675,6 +2756,19 @@ export class MolinkClient {
         this.handlers.onSessionEvent?.({
           kind: 'voice',
           data: packet.payload,
+        })
+        return
+      }
+      if (packet.type === PacketType.terminalData) {
+        const body = decodeTerminalBody(packet.payload)
+        // Only output is host -> viewer. An input body arriving back is a peer
+        // framing bug, not something to type into the terminal.
+        if (body === null || body.kind !== TERM_FRAME_OUTPUT) return
+        this.handlers.onSessionEvent?.({
+          kind: 'terminal-data',
+          id: body.id,
+          seq: body.seq,
+          data: body.data,
         })
         return
       }

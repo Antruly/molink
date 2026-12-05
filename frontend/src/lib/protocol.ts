@@ -42,6 +42,12 @@ export const PacketType = {
    * the bytes. Answers a `{"type":"file","action":"clipboard-pull"}`.
    */
   clipboardFile: 0x18,
+  /**
+   * Terminal bytes on the session connection: the body repeats the
+   * `/ws/terminal` framing, u8 kind (1 output / 2 input), u64 id and — for
+   * output — u64 seq, then the raw bytes. See docs/protocol.md §4.1.4.
+   */
+  terminalData: 0x1a,
   control: 0x7f,
   ping: 0x80,
   pong: 0x81,
