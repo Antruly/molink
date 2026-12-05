@@ -813,8 +813,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 
+# The hello `protocol` field decides whether a session is allowed at all. The
+# rule is a pure header so the protocol job can test it without libuvcpp.
+add_executable(molink-core-hello-version-test
+  tests/hello_version_test.cpp
+)
+target_include_directories(molink-core-hello-version-test PRIVATE src)
+set_target_properties(molink-core-hello-version-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-hello-version-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+
 enable_testing()
 add_test(NAME protocol COMMAND molink-core-protocol-test)
+add_test(NAME hello_version COMMAND molink-core-hello-version-test)
 
 # CIDR parsing and matching for the IP allowlist. Pure libc (inet_pton), so it
 # builds and runs without libuvcpp.

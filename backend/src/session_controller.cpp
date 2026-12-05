@@ -39,6 +39,7 @@
 #include "webrtc/rtc_session.h"
 #endif
 #include "protocol/frame_packet.h"
+#include "protocol/hello_version.h"
 #include "service_control.h"
 #include "session_auth.h"
 #include "session_intent.h"
@@ -1784,6 +1785,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   j["viewer_capabilities"] = viewer_capabilities_json(registered);
   if (!resume_token.empty()) j["session_token"] = resume_token;
   j["protocol"] = protocol::kProtocolVersion;
+  // What the viewer said it speaks, before any compatibility judgement.
+  // 0 = the hello predates the field or its value was unreadable; every such
+  // session is treated as version 1, which is what those clients send.
+  j["viewer_protocol"] = session.viewer_protocol;
   j["service"] = MOLINK_CORE_SERVICE;
   j["version"] = opt.version;
   // Echo the purpose so a page can tell a desktop session from a files/chat/
@@ -3224,6 +3229,34 @@ void session_controller::on_text(const std::string& text) {
   }
 
   if (type == "hello") {
+    // Wire-version gate. `protocol` is optional, so a client from before the
+    // field existed keeps working as version 1; a malformed value is ignored
+    // like any other unknown field rather than failing an otherwise valid
+    // hello. A newer major version is different: its message layout is not
+    // known here, so the session is declined before any of it is decoded.
+    double hello_protocol_value = 0;
+    const bool hello_protocol_present =
+        number_field(j, "protocol", hello_protocol_value);
+    const protocol::hello_version hello_version =
+        protocol::negotiate_hello_version(hello_protocol_present,
+                                          hello_protocol_value);
+    session->viewer_protocol = hello_version.claimed;
+    if (!hello_version.compatible()) {
+      const std::string claimed =
+          hello_version.claimed > 0
+              ? std::to_string(hello_version.claimed)
+              : std::string("unreadable");
+      diag().log(diag_level::warn, "session.hello", "protocol unsupported",
+                 {{"peer", peer_ip},
+                  {"viewer", claimed},
+                  {"host", std::to_string(protocol::kProtocolVersion)}});
+      send_error(transport.get(), "protocol_unsupported",
+                 "host speaks protocol " +
+                     std::to_string(protocol::kProtocolVersion) +
+                     ", viewer asked for " + claimed);
+      close_transport(transport_close::policy, "protocol version");
+      return;
+    }
     // Optional client identity; the shared chat uses it to say who typed a
     // message when several people are connected.
     const std::string client_name = string_field(j, "name");
@@ -3443,6 +3476,15 @@ void session_controller::on_text(const std::string& text) {
     diag().log(diag_level::info, "session.hello", "capabilities",
                {{"peer", peer_ip},
                 {"shape", caps.nested_object ? "object" : "flat"},
+                {"protocol",
+                 session->viewer_protocol > 0
+                     ? std::to_string(session->viewer_protocol)
+                     : (hello_version.verdict ==
+                                protocol::hello_version_verdict::invalid
+                            ? std::string("unreadable")
+                            : std::string("legacy"))},
+                {"verdict",
+                 protocol::hello_version_verdict_name(hello_version.verdict)},
                 {"h264", session->h264_stream ? "1" : "0"},
                 {"vp9", session->vp9_stream ? "1" : "0"},
                 {"vp8", session->vp8_stream ? "1" : "0"},

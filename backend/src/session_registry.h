@@ -132,6 +132,10 @@ struct session_info {
   /// each message when several viewers are connected.
   std::string client_name;
   std::string client_id;
+  /// Major wire version the viewer advertised in hello; 0 when the hello
+  /// predates the field or carried a value the host could not read. A newer
+  /// version never reaches a live session: the hello is refused first.
+  int viewer_protocol = 0;
   /// Waiting for the local user to approve a no-code request.
   bool awaiting_approval = false;
   uint32_t access_request_id = 0;
