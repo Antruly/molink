@@ -655,6 +655,24 @@
 > 模拟器上没构造出该态。
 > 截图 `docs/screenshots/android-0.12.84-notice-retry.png`。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」。
+> 文件失败重试（0.12.85 / 12085）：传输失败后此前只能回文件页重新找到文件再点一次。现在
+> `FileTransfer` 把每项传输的请求（下载的远端路径、上传的 SAF URI 与名字/大小）留在 `retryable`
+> 表里，任务行处于 FAILED 时给「重试」（纯属性 `TransferTask.retryable`）：置回排队、进度归零、
+> 重走 `request`/`offer`；成功完成即释放请求，「清除记录」一并释放；`retry` 仍先过「仅 Wi-Fi
+> 传文件」守卫，连接已断时按一次普通失败收尾。顺带修掉文件页的一句陈旧提示：断线时浏览留下的
+> 「连接已断开，无法读取主机文件」在下一份 listing 到达后清空，不再在已恢复的连接上挂着。
+> 实测（molink2 + 0.12.56 合成宿主 40841，`/home/zwy/molink-retry/retry-a.bin` 400 MB）：
+> 先把文件改名，让宿主回 `file`/`sending` `ok=false` `"not a file"` → 行内「主机拒绝了这次下载」
+> 与右侧「重试」（截图 `android-0.12.85-retry-failed.png`）；恢复文件后点「重试」→「传输任务 ·
+> 1 · 进行中 1」、24%→79% 进度（`…-retry-running.png`）→「已保存到 Download/moLink/retry-a.bin」，
+> 设备 sha256 `6ed5e85372e48880…cc5704` 与宿主源文件一致（`…-retry-done.png`）。再测断线：
+> 传输到 40% 时 `fuser -k` 掉宿主 → 行内「连接已断开」+「重试」、会话按 0.5/1/2/4 s 退避重连；
+> 重启宿主后自动 `hello` 恢复，点「重试」→ 日志 `retry task=2 name=retry-a.bin size=419430400` →
+> 419430400 字节、sha256 同前（存为 `retry-a (1).bin`）。`testDebugUnitTest` 20 套件 108 例
+> 0 失败（新增 `TransferTaskTest` 2 例），`logcat -b crash` 应用 0 崩溃。
+> 未验证：上传失败后的重试（与下载共用同一路径，未在 SAF 选择器下实测）、真机。
+> 下一步：真机走查仍是唯一大缺口；功能候补「上传多选与批量入队」「会话页内快速切换另一路会话」。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
