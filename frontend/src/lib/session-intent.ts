@@ -48,13 +48,14 @@ export type SessionChannel =
 /// clipboard pushes and could open a terminal.
 ///
 /// - `desktop` keeps everything: the one connection backs the canvas, its
-///   files/chat/terminal drawers and the clipboard sync.
+///   files/chat/terminal drawers, the clipboard sync and the remote audio the
+///   speaker button starts.
 /// - `files` also takes `clipboard` — the panel lists what was copied on the
 ///   host and downloads it through `clipboard-pull`.
 /// - `chat` also takes `files` — attachments are ordinary file-channel offers.
 /// - `terminal` needs only the terminal channel.
 ///
-/// `audio` is deliberately absent until a page actually plays remote audio.
+/// No panel page plays remote audio, so only `desktop` declares `audio`.
 export function channelsForIntent(
   intent: SessionIntent | undefined,
 ): SessionChannel[] {
@@ -66,7 +67,7 @@ export function channelsForIntent(
     case 'terminal':
       return ['terminal']
     default:
-      return ['video', 'input', 'clipboard', 'files', 'chat', 'terminal']
+      return ['video', 'audio', 'input', 'clipboard', 'files', 'chat', 'terminal']
   }
 }
 

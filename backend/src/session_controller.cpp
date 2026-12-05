@@ -3474,8 +3474,8 @@ void session_controller::on_text(const std::string& text) {
   /// viewer did not declare that channel in hello. Without this, a hello list
   /// that missed a name looked like a dead panel: the message was accepted and
   /// then did nothing, so the cause never reached the log or the page. The
-  /// files and terminal paths already answer this way; input, clipboard and
-  /// chat now do too.
+  /// files and terminal paths already answer this way; input, clipboard, chat
+  /// and audio now do too.
   auto require_channel = [&](protocol::session_channel channel) -> bool {
     if (protocol::channel_enabled(session->channels, channel)) return true;
     const std::string message =
@@ -4906,12 +4906,13 @@ void session_controller::on_text(const std::string& text) {
 
   if (type == "audio") {
     if (!require_auth()) return;
+    if (!require_cap(capability::audio)) return;
+    if (!require_channel(protocol::session_channel::audio)) return;
     if (!intent_wants_video(session->intent)) {
       send_error(transport.get(), "intent_mismatch",
                  "a panel-only session has no picture to accompany audio");
       return;
     }
-    if (!require_cap(capability::audio)) return;
     const std::string action = string_field(j, "action");
     if (!options_.audio || !options_.audio->available()) {
       send_error(transport.get(), "audio_unavailable",

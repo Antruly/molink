@@ -20,6 +20,7 @@ const KNOWN = [
 test('a desktop tab keeps every channel its drawers and clipboard need', () => {
   assert.deepEqual(channelsForIntent('desktop'), [
     'video',
+    'audio',
     'input',
     'clipboard',
     'files',
@@ -58,10 +59,11 @@ test('every declared name is one the host knows, without duplicates', () => {
   }
 })
 
-test('no page declares audio or a channel its panel does not render', () => {
-  // Audio arrives in M4; declaring it now would make the host believe a page
-  // can play it.
-  for (const intent of ['desktop', 'files', 'chat', 'terminal']) {
+test('only the desktop page declares audio', () => {
+  // The desktop speaker button streams host audio; no panel page has a
+  // player, so declaring it there would promise a channel nothing consumes.
+  assert.ok(channelsForIntent('desktop').includes('audio'))
+  for (const intent of ['files', 'chat', 'terminal']) {
     assert.ok(!channelsForIntent(intent).includes('audio'), `${intent}: audio`)
   }
   assert.ok(!channelsForIntent('files').includes('video'))
