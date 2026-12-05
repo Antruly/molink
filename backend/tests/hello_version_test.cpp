@@ -79,6 +79,25 @@ void test_huge_values_do_not_overflow() {
   expect(infinite.compatible(), "infinity does not fail the hello");
 }
 
+void test_served_window_matches_the_verdict() {
+  // What hello_required advertises must be exactly what the hello gate
+  // accepts: a viewer that checks the window before sending its token must
+  // not then be refused, and a viewer outside it must not be let through.
+  expect(protocol_version_served(1), "the current version is inside the window");
+  expect(protocol_version_served(kProtocolMax),
+         "the newest version is inside the window");
+  expect(!protocol_version_served(kProtocolMax + 1),
+         "a newer major is outside the window");
+  expect(!protocol_version_served(kProtocolMin - 1),
+         "a retired version is outside the window");
+  for (int v = 1; v <= 4; ++v) {
+    const hello_version n = negotiate_hello_version(true,
+                                                    static_cast<double>(v));
+    expect(protocol_version_served(v) == n.compatible(),
+           "the advertised window and the hello verdict agree");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -87,6 +106,7 @@ int main() {
   test_future_major_is_refused();
   test_unreadable_values_are_ignored();
   test_huge_values_do_not_overflow();
+  test_served_window_matches_the_verdict();
   std::printf("hello_version: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

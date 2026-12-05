@@ -12,6 +12,22 @@ namespace molink::protocol {
 /// is the only version whose message layout the host knows). It is optional,
 /// so every client built before the field existed keeps working: a missing
 /// value means version 1, which is what those clients actually send.
+
+/// Oldest wire version this host still serves. There has only ever been one
+/// layout, so the window is a single version today; the constant exists so the
+/// host can state its window before the viewer sends credentials, and so a
+/// later retired layout only has to raise this number.
+inline constexpr int kProtocolMin = 1;
+/// Newest wire version this host serves. Kept as its own name because the
+/// packet header and the hello share the same number but are advertised
+/// separately.
+inline constexpr int kProtocolMax = kProtocolVersion;
+
+/// True when a viewer announcing @p version can be served by this host.
+inline bool protocol_version_served(int version) {
+  return version >= kProtocolMin && version <= kProtocolMax;
+}
+
 enum class hello_version_verdict : unsigned char {
   /// No `protocol` key: a client from before the field, treated as version 1.
   absent,

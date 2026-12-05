@@ -2585,6 +2585,11 @@ bool session_controller::start(const std::string* initial_token) {
     uvcpp_json j;
     j["type"] = "hello_required";
     j["protocol"] = protocol::kProtocolVersion;
+    // The window, stated before the viewer sends credentials. A page that
+    // cannot be served can stop here instead of spending a login attempt on a
+    // hello the host would refuse anyway.
+    j["protocol_min"] = protocol::kProtocolMin;
+    j["protocol_max"] = protocol::kProtocolMax;
     j["service"] = MOLINK_CORE_SERVICE;
     j["version"] = options_.version;
     send_json(transport.get(), j);

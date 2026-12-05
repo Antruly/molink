@@ -52,6 +52,7 @@
 #include "net/ip_allowlist.h"
 #include "platform/platform.h"
 #include "portmap_api.h"
+#include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "ui_store.h"
 #include "util.h"
@@ -926,7 +927,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     j["service"] = MOLINK_CORE_SERVICE;
     j["version"] = MOLINK_VERSION;
     j["platform"] = molink::platform::name();
-    j["protocol"] = 1;
+    // Same numbers hello_required states on the wire, so a monitor or the
+    // directory can check compatibility without opening a session.
+    j["protocol"] = protocol::kProtocolVersion;
+    j["protocol_min"] = protocol::kProtocolMin;
+    j["protocol_max"] = protocol::kProtocolMax;
     j["pid"] = current_pid();
     j["session_id"] = current_session_id();
     j["uptime_ms"] = uptime_ms(deps.started_ms);
@@ -944,7 +949,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["device_id"] = deps.device_id;
             const bool local = is_loopback_peer(req.peer_ip());
             j["local"] = local;
@@ -2649,7 +2656,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
     j["session_id"] = current_session_id();
             j["tls"] = deps.tls_enabled;
@@ -4276,7 +4285,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["product"] = MOLINK_PRODUCT_NAME;
             j["device_id"] = deps.device_id;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
     j["session_id"] = current_session_id();
             j["uptime_ms"] = uptime_ms(deps.started_ms);
