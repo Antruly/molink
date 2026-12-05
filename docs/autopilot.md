@@ -1141,6 +1141,21 @@
 > `adb install -r` Success、`firstInstallTime` 保留（2026-12-05 20:05:46）。
 > 未验证：真机。
 
+> 视频流路径用假 VP9 宿主实测（客户端 0.12.112，本轮只加测试工具与记录，App 代码未改）：
+> 仓库此前没有一个会真正推 VP9 的假宿主，客户端 MediaCodec 路径只能靠真实捕获宿主验证，
+> 而本机常驻核心只出 640×360 合成瓦片（`welcome.stream_codecs=['tiles']`）。新增
+> `tools/fake_stream_host.py`：`/api/device` 发令牌，`welcome` 报
+> `stream_codecs=['vp9','tiles']` 与 `video_push`，用 ffmpeg/libvpx 预生成的 640×360 VP9
+> IVF（24 帧 GOP）按每帧真实的 keyframe 标志打成 MOLK 单瓦片流；`video-push on/off`、
+> `request-keyframe`（可延迟关键帧模拟宿主捕获往返）、`ping→pong` 都按真实宿主的行为回答。
+> 实测（molink3 5556，连 `10.0.2.2:40791`）：首连 `MolinkVideo: decoder started
+> video/x-vnd.on2.vp9 640x360` → `first picture painted` → 每 3 s `decoded` +60
+> （20.0 fps），dropped 只在会话页挂上表面前累计 10、之后 0；`cmd window user-rotation
+> lock 1` 旋转后解码计数继续上升（2280→2340…），假宿主日志无第二次 `hello`/connect，
+> 横屏 2340×1080 画面带 1920 宽、左右黑边 210/210，竖屏 866/866；回首页再进会话时宿主
+> 先收 `video-push off`（停发）、再 `on` + `request-keyframe`，关键帧前画面保持占位块
+> 而不是黑屏，1.2 s 内接上关键帧。未验证：真实捕获宿主的两路编码、真机解码与耗电。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
