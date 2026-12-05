@@ -16,12 +16,20 @@ The probe also proves the M1 reconnect budget: it reconnects with the resume
 token from the first welcome (no second code) and fails when the p95 time to
 the authenticated welcome exceeds 1.5 s.
 
+`--loss` and `--reorder` put a lossy UDP relay in front of the host's QUIC
+listener, so the M2 "3% loss stays watchable" acceptance runs without root:
+`tc netem` needs CAP_NET_ADMIN, a relay only needs a socket. The same session
+then has to authenticate, move a 1 MiB file byte-for-byte and keep receiving
+video frames with no gap longer than --max-frame-gap-ms.
+
 The QUIC client uses `aioquic`. If it is not importable, the probe creates a
 private virtualenv in the system temp directory and re-executes itself there;
 pass `--no-bootstrap` to make a missing dependency an error instead.
 
 Usage:
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
+    python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3loss \
+        --loss 0.03 --reorder 0.01 --video-soak 8 --min-frames 20
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ import urllib.request
 MAGIC = b"MOLK"
 HEADER = struct.Struct("<4sBBHIIQII")  # 32 bytes
 PACKET_CONTROL = 0x7F
+PACKET_FRAME = 0x02
 PACKET_FILE_DATA = 0x12
 
 
@@ -121,6 +130,153 @@ def wait_until(predicate, deadline: float, interval: float = 0.1):
             return value
         time.sleep(interval)
     return None
+
+
+# --------------------------------------------------------------------------
+# Lossy UDP relay (3% loss without root)
+# --------------------------------------------------------------------------
+
+class _RelayProtocol(asyncio.DatagramProtocol):
+    def __init__(self, relay: "LossyRelay", direction: str) -> None:
+        self.relay = relay
+        self.direction = direction
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        self.relay.handle(self.direction, data, addr)
+
+    def error_received(self, exc: Exception) -> None:
+        # An ICMP "port unreachable" from a client that already closed is a
+        # normal part of a reconnect; it must not kill the relay.
+        pass
+
+
+class LossyRelay:
+    """Forwards QUIC datagrams while dropping and reordering a fraction.
+
+    The host is untouched: the viewer talks to the relay's address and every
+    datagram crosses it exactly as it would cross a lossy link. This is the
+    same impairment `tc netem loss 3%` applies, but it only needs a socket, so
+    it runs without root and inside an unprivileged test job.
+
+    QUIC connections are told apart by connection id inside the payload, not
+    by UDP address, so replies are handed to every client address that spoke
+    recently; each client's stack ignores packets for connection ids it does
+    not own.
+    """
+
+    CLIENT_WINDOW = 5.0
+
+    def __init__(self, upstream_port: int, loss: float, reorder: float,
+                 seed: int, reorder_delay_ms: float = 8.0) -> None:
+        self.upstream_port = upstream_port
+        self.loss = max(0.0, min(1.0, loss))
+        self.reorder = max(0.0, min(1.0, reorder))
+        self.random = random.Random(seed)
+        self.reorder_delay = reorder_delay_ms / 1000.0
+        self.loop = asyncio.get_running_loop()
+        self.clients: dict[tuple[str, int], float] = {}
+        self.front: asyncio.DatagramTransport | None = None
+        self.back: asyncio.DatagramTransport | None = None
+        self.held: list[tuple[float, asyncio.DatagramTransport,
+                              list[tuple[str, int]], bytes]] = []
+        self.stats = {
+            "to_host": {"recv": 0, "forwarded": 0, "dropped": 0,
+                        "reordered": 0, "bytes": 0},
+            "to_client": {"recv": 0, "forwarded": 0, "dropped": 0,
+                          "reordered": 0, "bytes": 0},
+        }
+        self._flusher: asyncio.Task | None = None
+
+    @property
+    def port(self) -> int:
+        assert self.front is not None
+        return self.front.get_extra_info("sockname")[1]
+
+    async def start(self) -> "LossyRelay":
+        # The client-facing socket is what the probe connects to.
+        self.front, _ = await self.loop.create_datagram_endpoint(
+            lambda: _RelayProtocol(self, "to_host"),
+            local_addr=("127.0.0.1", 0))
+        # The host-facing socket is where every upstream reply lands.
+        self.back, _ = await self.loop.create_datagram_endpoint(
+            lambda: _RelayProtocol(self, "to_client"),
+            local_addr=("127.0.0.1", 0))
+        self._flusher = asyncio.create_task(self._flush_held())
+        return self
+
+    def _destination(self, direction: str, addr) -> list[tuple[str, int]]:
+        if direction == "to_host":
+            return [("127.0.0.1", self.upstream_port)]
+        now = self.loop.time()
+        recent = [client for client, seen in self.clients.items()
+                  if now - seen <= self.CLIENT_WINDOW]
+        return recent or [addr]
+
+    def handle(self, direction: str, data: bytes, addr) -> None:
+        stats = self.stats[direction]
+        stats["recv"] += 1
+        stats["bytes"] += len(data)
+        if direction == "to_host":
+            self.clients[addr] = self.loop.time()
+        destinations = self._destination(direction, addr)
+        transport = self.front if direction == "to_client" else self.back
+        assert transport is not None
+        if self.random.random() < self.loss:
+            stats["dropped"] += 1
+            return
+        if self.random.random() < self.reorder:
+            stats["reordered"] += 1
+            # Deliver late so the next datagram overtakes it: this is the
+            # reordering half of a weak link, not a simple delay.
+            self.held.append((self.loop.time() + self.reorder_delay,
+                              transport, destinations, data))
+            return
+        for destination in destinations:
+            transport.sendto(data, destination)
+        stats["forwarded"] += 1
+
+    async def _flush_held(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(0.002)
+                now = self.loop.time()
+                due = [item for item in self.held if item[0] <= now]
+                if not due:
+                    continue
+                self.held = [item for item in self.held if item[0] > now]
+                for _at, transport, destinations, data in sorted(due):
+                    for destination in destinations:
+                        transport.sendto(data, destination)
+        except asyncio.CancelledError:
+            raise
+
+    def report(self) -> dict:
+        """Measured impairment, so a run cannot pass with an idle relay."""
+        report = {}
+        for name, stats in self.stats.items():
+            received = stats["recv"]
+            report[name] = {
+                "received": received,
+                "forwarded": stats["forwarded"],
+                "bytes": stats["bytes"],
+                "drop_rate": stats["dropped"] / received if received else 0.0,
+                "reorder_rate": stats["reordered"] / received if received else 0.0,
+            }
+        return report
+
+    async def close(self) -> None:
+        if self._flusher is not None:
+            self._flusher.cancel()
+            try:
+                await self._flusher
+            except asyncio.CancelledError:
+                pass
+            self._flusher = None
+        for transport in (self.front, self.back):
+            if transport is not None:
+                transport.close()
+        self.front = self.back = None
+
 
 
 class Host:
@@ -219,6 +375,11 @@ class QuicSession:
         self.parser = MolkParser()
         self.controls: asyncio.Queue = asyncio.Queue()
         self.file_packets: list[tuple[int, int, bytes]] = []
+        self.frames = 0
+        self.frame_bytes = 0
+        self.first_frame_at: float | None = None
+        self.last_frame_at: float | None = None
+        self.max_frame_gap_ms = 0.0
         self.closed = False
         self._pending = asyncio.Queue()
 
@@ -231,10 +392,24 @@ class QuicSession:
                 if item is not None:
                     self.file_packets.append(item)
                     self._pending.put_nowait(("file", item))
+            elif ptype == PACKET_FRAME:
+                # A frame that crossed the wire is the "still watchable"
+                # signal; the gap between two frames is what a stall looks
+                # like to a viewer.
+                now = time.perf_counter()
+                if self.first_frame_at is None:
+                    self.first_frame_at = now
+                elif self.last_frame_at is not None:
+                    self.max_frame_gap_ms = max(
+                        self.max_frame_gap_ms, (now - self.last_frame_at) * 1000)
+                self.last_frame_at = now
+                self.frames += 1
+                self.frame_bytes += len(payload)
             else:
                 self._pending.put_nowait(("binary", (ptype, payload)))
         if event.end_stream:
             self.closed = True
+
 
     def send_bytes(self, data: bytes) -> None:
         self.protocol._quic.send_stream_data(self.stream_id, data)
@@ -382,6 +557,49 @@ async def exercise_file_channel(session: QuicSession, upload_dir: str,
     return host_path, hashlib.sha256(bytes(received)).hexdigest()
 
 
+async def soak_video(session: QuicSession, seconds: float,
+                     codec: str = "") -> dict:
+    """Keep a video session open and measure what a viewer would see.
+
+    `--no-capture` makes the host run the synthetic frame source, so this
+    measures the video path itself (capture -> encode -> transport) without a
+    screen. A viewer judges a weak link by whether frames keep arriving, so
+    the acceptance is frame count plus the longest gap between two frames.
+
+    `codec` asks the host for a real encoder. The synthetic source otherwise
+    sends raw BGRA frames (~900 KiB each at 640x360), which is not the shape a
+    desktop viewer receives and would make a loss test measure the raw path.
+    """
+    if codec:
+        session.send_json({"type": "stream-codec", "value": codec})
+        ack = await session.recv_json("stream-codec", timeout=10.0)
+        print(f"ok: video codec {ack.get('value')} requested")
+    started = time.perf_counter()
+    await asyncio.sleep(seconds)
+    elapsed = max(time.perf_counter() - started, 1e-6)
+    result = {
+        "seconds": elapsed,
+        "frames": session.frames,
+        "bytes": session.frame_bytes,
+        "max_gap_ms": session.max_frame_gap_ms,
+        "fps": session.frames / elapsed,
+        "first_frame_ms": ((session.first_frame_at - started) * 1000
+                           if session.first_frame_at else None),
+    }
+    if result["first_frame_ms"] is None:
+        print(f"note: no video frame arrived in {elapsed:.1f} s")
+    else:
+        first = result["first_frame_ms"]
+        window = ("already flowing when the soak began" if first < 0
+                  else f"first frame {first:.0f} ms")
+        print(f"video: {result['frames']} frames in {elapsed:.1f} s "
+              f"({result['fps']:.1f} fps), max gap "
+              f"{result['max_gap_ms']:.0f} ms, "
+              f"{result['bytes'] / max(1, result['frames']) / 1024:.1f} KiB/frame, "
+              f"{window}")
+    return result
+
+
 # --------------------------------------------------------------------------
 # Reconnect budget (M1: a resuming viewer is back within 1.5 s)
 # --------------------------------------------------------------------------
@@ -392,7 +610,8 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[min(len(ordered), rank) - 1]
 
 
-async def reconnect_once(host: "Host", resume: str, index: int) -> float:
+async def reconnect_once(host: "Host", resume: str, index: int,
+                         port: int | None = None) -> float:
     """Reconnect with the resume token and time the authenticated welcome.
 
     A reconnect presents `session` (the token the first welcome handed out),
@@ -428,7 +647,8 @@ async def reconnect_once(host: "Host", resume: str, index: int) -> float:
 
     started = time.perf_counter()
     seen["started"] = started
-    _welcome, ready_ms = await run_quic_session(host.quic_port, hello, body)
+    _welcome, ready_ms = await run_quic_session(
+        port if port is not None else host.quic_port, hello, body)
     seen.setdefault("listing_ms", (time.perf_counter() - started) * 1000)
     print(f"reconnect {index}: welcome {ready_ms:.1f} ms, "
           f"file round trip {seen['listing_ms']:.1f} ms")
@@ -436,10 +656,11 @@ async def reconnect_once(host: "Host", resume: str, index: int) -> float:
 
 
 async def measure_reconnects(host: "Host", resume: str,
-                             samples: int) -> list[float]:
+                             samples: int,
+                             port: int | None = None) -> list[float]:
     latencies = []
     for index in range(1, samples + 1):
-        latencies.append(await reconnect_once(host, resume, index))
+        latencies.append(await reconnect_once(host, resume, index, port))
     return latencies
 
 
@@ -520,6 +741,55 @@ def check_logs(host: Host, expected_resumes: int = 0) -> tuple[list[str], list[s
     return lines, failures
 
 
+def check_relay(report: dict | None, args) -> list[str]:
+    """Assert the impairment actually happened, not just that it was asked for.
+
+    A relay that never saw traffic, or dropped 0.2% because the two peers
+    only met once, would let the run pass on a clean path. Every direction
+    must have carried real traffic and hit the target rate within sampling
+    noise.
+    """
+    failures: list[str] = []
+    if args.loss <= 0 and args.reorder <= 0:
+        if report is not None:
+            failures.append("a relay report exists for a clean run")
+        return failures
+    if report is None:
+        return ["loss was requested but no relay report was produced"]
+    for direction, stats in report.items():
+        print(f"relay {direction}: {stats['received']} datagrams "
+              f"({stats['bytes']} bytes), dropped {stats['drop_rate']:.2%}, "
+              f"reordered {stats['reorder_rate']:.2%}")
+        if stats["received"] < 100:
+            failures.append(
+                f"relay {direction} carried only {stats['received']} "
+                "datagrams; the impairment never exercised the session")
+            continue
+        if args.loss > 0 and abs(stats["drop_rate"] - args.loss) > 0.015:
+            failures.append(
+                f"relay {direction} dropped {stats['drop_rate']:.2%}, "
+                f"target {args.loss:.2%} (seed {args.loss_seed})")
+        if args.reorder > 0 and stats["reorder_rate"] <= 0.0:
+            failures.append(f"relay {direction} reordered nothing")
+    return failures
+
+
+def check_video(video: dict | None, args) -> list[str]:
+    """The M2 acceptance in one place: frames kept coming, no long stall."""
+    if args.video_soak <= 0:
+        return []
+    if not video or not video.get("frames"):
+        return [f"no video frame arrived in {args.video_soak:.0f} s"]
+    failures: list[str] = []
+    if args.min_frames and video["frames"] < args.min_frames:
+        failures.append(f"only {video['frames']} frames arrived, "
+                        f"minimum is {args.min_frames}")
+    if video["max_gap_ms"] > args.max_frame_gap_ms:
+        failures.append(f"longest frame gap {video['max_gap_ms']:.0f} ms "
+                        f"exceeds {args.max_frame_gap_ms:.0f} ms")
+    return failures
+
+
 # --------------------------------------------------------------------------
 # Dependency bootstrap
 # --------------------------------------------------------------------------
@@ -577,6 +847,24 @@ def main() -> int:
                              "(0 disables the reconnect budget check)")
     parser.add_argument("--reconnect-budget-ms", type=float, default=1500.0,
                         help="p95 reconnect-to-welcome budget in milliseconds")
+    parser.add_argument("--loss", type=float, default=0.0,
+                        help="fraction of QUIC datagrams the relay drops "
+                             "(0.03 = 3%%), applied in both directions")
+    parser.add_argument("--reorder", type=float, default=0.0,
+                        help="fraction of datagrams the relay delivers late")
+    parser.add_argument("--loss-seed", type=int, default=20261206,
+                        help="seed for the relay's drop/reorder decisions")
+    parser.add_argument("--video-soak", type=float, default=0.0,
+                        help="seconds to keep the session open counting "
+                             "video frames (needs the synthetic capture)")
+    parser.add_argument("--video-codec", default="",
+                        help="encoder to request before the soak (e.g. h264); "
+                             "local builds without an encoder refuse it, so "
+                             "the default negotiates nothing")
+    parser.add_argument("--min-frames", type=int, default=0,
+                        help="minimum frames that must arrive during the soak")
+    parser.add_argument("--max-frame-gap-ms", type=float, default=1500.0,
+                        help="longest allowed gap between two frames")
     args = parser.parse_args()
 
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
@@ -604,19 +892,22 @@ def main() -> int:
         print(f"ok: host ready on {host.port} "
               f"(quic {host.quic_port}, http3 {host.http3_port})")
 
-        received_digest, resume_token = asyncio.run(
-            _run_quic(host, token, payload, source_digest))
+        outcome = asyncio.run(run_checks(
+            host, token, payload, source_digest, args))
+        received_digest = outcome["digest"]
+        resume_token = outcome["resume"]
+        reconnects = outcome["reconnects"]
         if received_digest != source_digest:
             failures.append(
                 f"download sha256 mismatch: {received_digest} != {source_digest}")
+        failures.extend(check_relay(outcome["relay"], args))
+        failures.extend(check_video(outcome["video"], args))
 
         # M1 budget: the resume token a viewer got in its welcome must bring it
         # back within 1.5 s, through QUIC, without spending another code.
         if not resume_token:
             failures.append("the first welcome carried no resume token")
         elif args.reconnect_samples > 0:
-            reconnects = asyncio.run(measure_reconnects(
-                host, resume_token, args.reconnect_samples))
             p50 = percentile(reconnects, 0.5)
             p95 = percentile(reconnects, 0.95)
             print(f"reconnect latency p50={p50:.1f}ms p95={p95:.1f}ms "
@@ -661,8 +952,10 @@ def main() -> int:
 
 
 async def _run_quic(host: Host, token: str, payload: bytes,
-                    source_digest: str) -> tuple[str, str]:
-    result = {"digest": "", "session_token": ""}
+                    source_digest: str, port: int | None = None,
+                    video_soak: float = 0.0,
+                    video_codec: str = ""):
+    result = {"digest": "", "session_token": "", "video": None}
 
     async def body(session: QuicSession, welcome: dict) -> None:
         result["session_token"] = welcome.get("session_token", "")
@@ -672,16 +965,57 @@ async def _run_quic(host: Host, token: str, payload: bytes,
               f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
         print(f"sha256 (download)  {digest}")
         result["digest"] = digest
+        if video_soak > 0:
+            result["video"] = await soak_video(session, video_soak,
+                                               video_codec)
 
     hello = {
         "type": "hello",
         "token": token,
         "name": "quic-probe",
         "intent": "desktop",
-        "capabilities": {"channels": ["video", "files"]},
+        "video_push": True,
+        "capabilities": {
+            "channels": ["video", "files"],
+            "video": {"h264": True, "video_push": True,
+                      "tile_deflate": True},
+        },
     }
-    await run_quic_session(host.quic_port, hello, body)
-    return result["digest"], result["session_token"]
+    await run_quic_session(port if port is not None else host.quic_port,
+                           hello, body)
+    return result["digest"], result["session_token"], result["video"]
+
+
+async def run_checks(host: Host, token: str, payload: bytes,
+                     source_digest: str, args) -> dict:
+    """Run the session and its reconnects on one loop, behind the relay.
+
+    The relay is an asyncio datagram endpoint; a reconnect that ran in a new
+    asyncio.run() loop would bypass it and quietly test a clean path after the
+    first session. One loop keeps every connection impaired.
+    """
+    relay = None
+    if args.loss > 0 or args.reorder > 0:
+        relay = await LossyRelay(host.quic_port, args.loss, args.reorder,
+                                 args.loss_seed).start()
+        print(f"ok: lossy relay 127.0.0.1:{relay.port} -> quic "
+              f"{host.quic_port} (loss {args.loss:.1%}, "
+              f"reorder {args.reorder:.1%})")
+    port = relay.port if relay is not None else host.quic_port
+    outcome: dict = {"digest": "", "resume": "", "video": None,
+                     "reconnects": [], "relay": None}
+    try:
+        outcome["digest"], outcome["resume"], outcome["video"] = \
+            await _run_quic(host, token, payload, source_digest, port,
+                            args.video_soak, args.video_codec)
+        if outcome["resume"] and args.reconnect_samples > 0:
+            outcome["reconnects"] = await measure_reconnects(
+                host, outcome["resume"], args.reconnect_samples, port)
+    finally:
+        if relay is not None:
+            outcome["relay"] = relay.report()
+            await relay.close()
+    return outcome
 
 
 if __name__ == "__main__":

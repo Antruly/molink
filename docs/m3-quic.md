@@ -179,3 +179,40 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
 * 两个纯函数放在 `p2p_manager.h`，单测 `p2p_relay_order` 覆盖：
   `tcp,quic,http3 → quic,tcp,http3`、多条 QUIC 的相对顺序、无 QUIC 时不变，
   以及 QUIC 端口为 0 时不上报。
+
+## 9. 3% 丢包验收（M2）
+
+`tc netem` 需要 `CAP_NET_ADMIN`，CI 与普通开发机都没有；探针改为在应用层放一个
+UDP 中继：客户端连中继，中继按固定种子丢包/迟到再转发给宿主的 `--quic-port`。
+链路受损方式与 netem 相同，但只需要一个 socket。
+
+```bash
+python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3loss \
+    --loss 0.03 --reorder 0.01 --reconnect-samples 5 \
+    --video-soak 10 --min-frames 100
+```
+
+一次会话里同时断言：
+
+1. **中继真的造成了损伤**：两个方向都至少 100 个数据报，实测丢包率与目标相差
+   ≤ 1.5 个百分点（0.12.87 实测 3.08% / 2.86%），乱序率不为 0；
+2. **控制面与文件通道完好**：hello/welcome、列目录、1 MiB 上传+下载，三份
+   SHA-256 一致；重连仍用 `session_token`，P95 ≤ 1.5 s；
+3. **视频不卡死**：`--video-soak` 期间持续收到帧，最长帧间隔 ≤
+   `--max-frame-gap-ms`（默认 1500 ms）。帧计数来自 MOLK `frame (0x02)` 包，
+   与客户端看到的一致。
+
+0.12.87 本机结果（`--no-capture` 合成源 + `tile_deflate`，165 KiB/帧）：
+
+| 场景 | 帧数 | 最长帧间隔 | 重连 P95 | 文件 SHA-256 |
+|---|---|---|---|---|
+| 无损伤 | 124 / 8 s | 106 ms | 16.5 ms | 一致 |
+| 3% 丢包 + 1% 乱序 | 164 / 10 s | 156 ms | 12.0 ms | 一致 |
+
+把预算压到 1 ms 时同一命令 `FAIL: longest frame gap 181 ms exceeds the 1 ms
+budget`（exit 1），说明门是活的。
+
+限制：本机构建没有 H.264 编码器（`stream-codec h264` 返回 `bad_codec`），所以
+上面的帧是 deflate 压缩的平铺帧，不是编码流；有编码器的构建加
+`--video-codec h264` 可测编码路径。逐 PR CI 的 Ubuntu 24.04 缺 QUIC OpenSSL
+API，这项仍只在本机与发布构建环境跑。
