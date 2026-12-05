@@ -40,11 +40,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -151,6 +153,7 @@ import com.molink.app.store.switchRowAddress
 import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
+import com.molink.app.ui.HomeLayout
 import com.molink.app.ui.QrScannerScreen
 import com.molink.app.ui.SessionFacts
 import com.molink.app.ui.SessionInfoPanel
@@ -1047,6 +1050,33 @@ private fun GuideStep(index: String, text: String) {
     }
 }
 
+/// The page title and the gear, shared by both home layouts so the header does
+/// not scroll away and settings stays reachable with a full list of cards.
+@Composable
+private fun HomeHeader(onOpenSettings: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "moLink",
+            fontSize = 30.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+        )
+        // Settings used to have no home; the gear is the one place they live,
+        // and it sits on the title row so it costs no vertical space.
+        IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = "设置",
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun HomeScreen(
     recents: List<Host>,
@@ -1087,39 +1117,13 @@ private fun HomeScreen(
     var renameText by remember { mutableStateOf("") }
     var confirmStopAll by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .displayCutoutPadding()
-            // Several session cards plus the form outgrow a phone in portrait;
-            // the page scrolls instead of clipping the connect button.
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "moLink",
-                fontSize = 30.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            // Settings used to have no home; the gear is the one place they
-            // live, and it sits on the title row so it costs no vertical space.
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = "设置",
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
+    // The page has two independent jobs -- connecting (form) and watching
+    // (session cards, recents) -- so they are built as blocks and then placed
+    // either stacked (portrait) or side by side (landscape, tablet). The
+    // connect button is its own block because the wide layout keeps it pinned
+    // to the bottom of the form column: in a 1080 px-high landscape window the
+    // form filled the column and the primary action was cut off at the edge.
+    val formFields: @Composable ColumnScope.() -> Unit = {
         Text(
             "输入对方 ID 或地址连接",
             fontSize = 14.sp,
@@ -1160,6 +1164,9 @@ private fun HomeScreen(
             label = { Text("验证码（可留空）") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         )
+    }
+
+    val connectButton: @Composable () -> Unit = {
         Button(
             onClick = {
                 val value = address.trim()
@@ -1187,7 +1194,9 @@ private fun HomeScreen(
             Spacer(Modifier.width(8.dp))
             Text("连接")
         }
+    }
 
+    val listContent: @Composable ColumnScope.() -> Unit = {
         // Every session that is still connected stays listed here while the
         // user is on this page; tapping a card's button goes back to that
         // picture without a reconnect. Several hosts can run side by side.
@@ -1459,6 +1468,81 @@ private fun HomeScreen(
                     checked = autoRestore,
                     onCheckedChange = onToggleAutoRestore,
                 )
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding(),
+    ) {
+        val twoPane = HomeLayout.twoPane(this.maxWidth.value)
+        Column(
+            Modifier
+                .fillMaxSize()
+                // A landscape window is only ~410 dp tall: the portrait padding
+                // pushed the second field under the pinned connect button.
+                .padding(horizontal = 24.dp, vertical = if (twoPane) 16.dp else 32.dp),
+        ) {
+            // The title and its gear stay put while the body scrolls: settings
+            // is the one control with no other way in.
+            HomeHeader(onOpenSettings)
+            if (twoPane) {
+                // Landscape and tablets: the form keeps the left column at the
+                // top, the cards and recents fill the right one, and each
+                // column scrolls on its own. A new session must not push the
+                // connect button off screen, which is what the single column
+                // did at 1080 px height.
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(HomeLayout.FORM_WEIGHT)
+                            .fillMaxHeight(),
+                    ) {
+                        // Only the fields scroll; the button keeps its place.
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            formFields()
+                        }
+                        Box(Modifier.padding(top = 12.dp)) { connectButton() }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(HomeLayout.LIST_WEIGHT)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        content = listContent,
+                    )
+                }
+            } else {
+                // Portrait phone: one column that scrolls, form first.
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    formFields()
+                    connectButton()
+                    listContent()
+                }
             }
         }
     }

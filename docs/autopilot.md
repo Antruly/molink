@@ -792,7 +792,19 @@
 > `firstInstallTime` 保留（2026-12-03 17:13:57）。截图
 > `docs/screenshots/android-0.12.93-home-portrait.png`、`…-home-landscape.png`、
 > `…-home-landscape-scrolled.png`。未验证：真机字号放大与不同 ROM 的横屏手势条高度。
-> 横屏仍是单列，会话卡片要滚一下；左右两栏布局未做。
+> 横屏当时仍是单列，会话卡片要滚一下；左右两栏在 0.12.94 补上（见下）。
+> 首页横屏左右两栏（0.12.94 / 12094）：宽度 ≥720 dp 时首页分成两栏——左栏标题/地址/验证码 +
+> 固定在底部的「连接」，右栏进行中的会话与最近连接，两栏各自滚动；竖屏保持单列。断点与权重在
+> `ui/HomeLayout`（`HomeLayoutTest` 7 例）。实测（新建 AVD molink3 5556，本机 core 40701）：
+> 竖屏布局与 0.12.93 一致；横屏左栏 `连接` [671,877][749,932]、右栏卡片 [1296,473]；连第二个
+> （未监听）地址后左栏按钮位置不动、右栏出现「未连接」卡片，右栏单独滚动。`testDebugUnitTest`
+> 28 套件 156 例 0 失败，`logcat -b crash` 应用 0 行。截图
+> `docs/screenshots/android-0.12.94-home-portrait.png`、`…-home-landscape-two-pane.png`、
+> `…-home-landscape-two-sessions.png`。未验证：真机横屏手势条高度、平板竖屏断点、系统字号放大。
+> 坑：`adb shell am force-stop` 后再 `adb install -r` 时若宿主（模拟器所在机器）中途重启，会留下
+> 「包记录在、APK 丢失」的半装状态（`am start` 报 Activity 不存在、`pm path` 为空），装回一次即可；
+> `adb reboot` 会让无窗口模拟器直接退出，别用它来修；`settings put system user_rotation` 会被系统
+> 复位，锁横屏用 `cmd window user-rotation lock 1`。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
