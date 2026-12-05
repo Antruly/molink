@@ -49,3 +49,36 @@ object RecoveryProbe {
     const val PROBE_TIMEOUT_MS = 2_000
     private const val MAX_INTERVAL_MS = 240_000L
 }
+
+/// What the home page's failed card says about the background probe. The
+/// connection publishes it so the card can show the same clock the probe
+/// actually waits on, instead of guessing from the failure message.
+data class RecoveryStatus(
+    /// A probe is scheduled and the loop is waiting for it.
+    val running: Boolean = false,
+    /// Probes already attempted; the next one is number `probes + 1`.
+    val probes: Int = 0,
+    /// `elapsedRealtime()` when the next probe fires, while `running`.
+    val nextAtMs: Long = 0,
+    /// Every probe was spent without reaching the host: the card now waits
+    /// for a person or a network change.
+    val spent: Boolean = false,
+)
+
+/// The one line a failed card adds while it is being watched. `null` means
+/// there is nothing to say (the session is not in the probe path at all).
+fun RecoveryStatus.note(nowMs: Long): String? {
+    if (spent) {
+        return "自动探测已停止（${RecoveryProbe.MAX_PROBES} 次都没连上）；可点「重试」再试一次。"
+    }
+    if (!running) return null
+    val attempt = (probes + 1).coerceAtMost(RecoveryProbe.MAX_PROBES)
+    // Round up: "0 秒后" for a probe that is still a few hundred ms away
+    // reads like a stuck counter.
+    val left = ((nextAtMs - nowMs + 999) / 1000).coerceAtLeast(0)
+    return if (left > 0) {
+        "等待主机恢复 · $left 秒后自动探测（第 $attempt/${RecoveryProbe.MAX_PROBES} 次）"
+    } else {
+        "正在探测主机（第 $attempt/${RecoveryProbe.MAX_PROBES} 次）…"
+    }
+}

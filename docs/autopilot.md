@@ -1080,6 +1080,34 @@
 > 未验证：真机在真实路由器重启/宿主重启下的恢复时延；设备 ID 主机换了地址时探测仍打上次
 > 解析出的地址，需要换网重拨或手动重试才会重新解析。
 
+> 失败卡显示自动探测进度（0.12.110 / 12110）：上一轮的后台探测对用户不可见——失败卡只有一句
+> 「连接不上该主机」，看不出 App 已经在按 15/30/60/120/240 秒自动探测，用户会顺手点「重试」
+> 多付一次重连。现在 `MolinkConnection` 发布 `RecoveryStatus`（running / probes / nextAtMs /
+> spent），`RecoveryProbe.note` 渲染成一行：「等待主机恢复 · 26 秒后自动探测（第 2/5 次）」
+> 「正在探测主机（第 3/5 次）…」「自动探测已停止（5 次都没连上）；可点「重试」再试一次。」；
+> 只有被探测的那张卡按秒重绘（`remember(recovery)` + 1 s ticker），其它失败态不刷新。
+> 同轮补上设备 ID 主机换址：探测前重新解析目录（`resolveProbeEndpoint`），地址变了就探测新地址，
+> 目录答不出/查无时保留上次地址（目录可能就在那条断掉的链路上）。
+> 实测（molink3 5556 + `fake_display_host` + 自签 HTTPS 目录）：
+> ① 冷启动自动恢复 `10.0.2.2:40924`（无进程）→ 失败卡 dump 为「等待主机恢复 · 4 秒后自动探测
+> （第 1/5 次）」，`03:44:32.967 recovery probe #1 10.0.2.2:40924 reachable=false`，随后卡片
+> 「28 秒后自动探测（第 2/5 次）」；原地起假宿主后 `03:45:02.973 probe #2 reachable=true` →
+> `.507 hello` → `.550 frame seq=1 640x360 tiles=1 codec=bgra keyframe=true applied=true`，0 次
+> 点按，卡片「已连接 · 640×360」。
+> ② 预算耗尽：另连无监听的 `10.0.2.2:40953`，`probe #1..#5` 在 03:48:07/37、03:49:37、03:51:37、
+> 03:55:37 各一次，`03:55:37.103 budget spent`，卡片变「自动探测已停止（5 次都没连上）；可点
+> 「重试」再试一次。」；同进程里 HAE-SUP-XRM 会话全程未断。
+> ③ 设备 ID 换址：自签 HTTPS 目录（`https://10.0.2.2:28443`，证书 SAN=IP:10.0.2.2）先答
+> `port 40981`（无监听），连接失败后把答案改成 40982 并在该端口起假宿主 →
+> `03:46:47.225 recovery probe re-resolved HAE-SUP-XRM -> 10.0.2.2:40982 (was 10.0.2.2:40981)`
+> → `.230 probe #2 reachable=true` → `.750 hello` → `.765 frame … applied=true`，卡片
+> 「已连接 · 640×360」。
+> `testDebugUnitTest` 42 套件 255 例 0 失败（`RecoveryProbeTest` 新增 2 例），`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 截图 `docs/screenshots/android-0.12.110-probe-waiting.png`、`…-probe-recovered.png`、
+> `…-probe-two-cards.png`、`…-probe-spent.png`、`…-id-probe-reresolved.png`。
+> 未验证：真机；会话页自己的失败横幅还没有这行（只有首页卡片有），页内仍只有「重新连接」。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

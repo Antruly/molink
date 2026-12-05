@@ -13,6 +13,7 @@ import com.molink.app.render.VideoDecoder
 import com.molink.app.store.AppSettings
 import com.molink.app.store.NetworkRetry
 import com.molink.app.store.RecoveryProbe
+import com.molink.app.store.RecoveryStatus
 import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -383,6 +384,12 @@ class MolinkConnection(
     @Volatile
     private var lastPort: Int = 0
     private var recoveryJob: Job? = null
+    /// The background probe behind a failed card. Published so the card can
+    /// say "自动探测将在 N 秒后再试一次" instead of looking stuck, which is
+    /// exactly when a user would spend a manual retry on a host that is
+    /// already being watched.
+    private val _recovery = MutableStateFlow(RecoveryStatus())
+    val recovery: StateFlow<RecoveryStatus> = _recovery.asStateFlow()
 
     init {
         // Remember which link the session died on, so a later automatic retry
@@ -1216,26 +1223,74 @@ class MolinkConnection(
         recoveryJob = scope.launch {
             var probes = 0
             while (!closed) {
-                delay(RecoveryProbe.intervalMs(probes))
+                val wait = RecoveryProbe.intervalMs(probes)
+                _recovery.value = RecoveryStatus(
+                    running = true,
+                    probes = probes,
+                    nextAtMs = SystemClock.elapsedRealtime() + wait,
+                )
+                delay(wait)
                 when (RecoveryProbe.step(_state.value, networkMonitor.kind.value)) {
-                    RecoveryProbe.Step.Stop -> return@launch
+                    RecoveryProbe.Step.Stop -> {
+                        _recovery.value = RecoveryStatus()
+                        return@launch
+                    }
                     RecoveryProbe.Step.Wait -> continue
                     RecoveryProbe.Step.Probe -> Unit
                 }
-                val host = lastHost ?: return@launch
+                val host = lastHost ?: run {
+                    _recovery.value = RecoveryStatus()
+                    return@launch
+                }
                 val port = lastPort
-                if (port <= 0) return@launch
+                if (port <= 0) {
+                    _recovery.value = RecoveryStatus()
+                    return@launch
+                }
+                // A host dialled by device ID can come back at a different
+                // address (its router hands out a new one on reboot). Ask the
+                // directory again before knocking, or the probe keeps dialling
+                // the address the host had before it went down and the card
+                // never recovers even though the host is back.
+                val endpoint = resolveProbeEndpoint(host, port)
                 probes += 1
-                val reachable = probeTcp(host, port)
-                Log.i(TAG, "recovery probe #$probes $host:$port reachable=$reachable")
+                val reachable = probeTcp(endpoint.first, endpoint.second)
+                Log.i(TAG, "recovery probe #$probes ${endpoint.first}:${endpoint.second} reachable=$reachable")
                 if (reachable) {
+                    _recovery.value = RecoveryStatus()
                     retryNow()
                     return@launch
                 }
                 if (probes >= RecoveryProbe.MAX_PROBES) {
                     Log.i(TAG, "recovery probe budget spent; waiting for a person or a link change")
+                    _recovery.value = RecoveryStatus(probes = probes, spent = true)
                     return@launch
                 }
+            }
+        }
+    }
+
+    /// The address to probe. A plain address is used as it is; a device ID is
+    /// looked up again, because the whole point of the directory is that the
+    /// host's address can change while the ID stays. A lookup that fails or
+    /// answers "not found" keeps the last known address: the directory may
+    /// itself be behind the link that is down, and the probe is cheaper than
+    /// a reconnect anyway.
+    private suspend fun resolveProbeEndpoint(host: String, port: Int): Pair<String, Int> {
+        if (!DeviceId.looksLikeId(address)) return host to port
+        val id = DeviceId.normalize(address) ?: return host to port
+        return when (val found = directory.resolve(id)) {
+            is DirectoryResult.Found -> {
+                if (found.host != host || found.port != port) {
+                    Log.i(TAG, "recovery probe re-resolved ${DeviceId.display(id)} -> ${found.host}:${found.port} (was $host:$port)")
+                }
+                lastHost = found.host
+                lastPort = found.port
+                found.host to found.port
+            }
+            is DirectoryResult.Failed -> {
+                Log.i(TAG, "recovery probe keeps $host:$port (directory: ${found.message})")
+                host to port
             }
         }
     }
@@ -1243,6 +1298,7 @@ class MolinkConnection(
     private fun stopRecoveryProbe() {
         recoveryJob?.cancel()
         recoveryJob = null
+        _recovery.value = RecoveryStatus()
     }
 
     private suspend fun probeTcp(host: String, port: Int): Boolean =

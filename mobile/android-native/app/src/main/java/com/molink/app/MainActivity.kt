@@ -158,6 +158,8 @@ import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
 import com.molink.app.store.PointerMode
 import com.molink.app.store.SessionBucket
+import com.molink.app.store.RecoveryStatus
+import com.molink.app.store.note
 import com.molink.app.store.SessionFilter
 import com.molink.app.store.SessionGroups
 import com.molink.app.store.SessionRetry
@@ -494,6 +496,15 @@ internal class SessionRegistry(private val context: Context) {
 private fun sessionStateOf(runtime: SessionRuntime): ConnectionState {
     val state by runtime.connection.state.collectAsState()
     return state
+}
+
+/// The state of the reachability probe behind a failed card. Read through its
+/// own composable for the same reason as [sessionStateOf]: the card should not
+/// take the connection apart by hand.
+@Composable
+private fun sessionRecoveryOf(runtime: SessionRuntime): RecoveryStatus {
+    val recovery by runtime.connection.recovery.collectAsState()
+    return recovery
 }
 
 @Composable
@@ -951,12 +962,24 @@ private fun LiveSessionCard(
     label: String,
     address: String,
     state: ConnectionState?,
+    recovery: RecoveryStatus,
     onOpen: () -> Unit,
     onRetry: () -> Unit,
     onRename: () -> Unit,
     onStop: () -> Unit,
 ) {
     val accent = Color(0xFF5EEAD4)
+    // The probe note carries a countdown, so a card that is being watched has
+    // to recompose once a second. Only that card does: a failed session with no
+    // probe (needs a code, host refused) stays still.
+    var nowMs by remember(recovery) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(recovery.running, recovery.nextAtMs) {
+        while (recovery.running) {
+            nowMs = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+    }
+    val probeNote = if (state is ConnectionState.Failed) recovery.note(nowMs) else null
     val (summary, tint) = when (state) {
         is ConnectionState.Connected ->
             "已连接 · ${state.session.screenWidth}×${state.session.screenHeight}" to accent
@@ -998,6 +1021,18 @@ private fun LiveSessionCard(
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // The failure sentence is the reason; this line is what the
+                    // app is doing about it, so a card under automatic recovery
+                    // does not read as "stuck, tap 重试".
+                    if (probeNote != null) {
+                        Text(
+                            probeNote,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1373,6 +1408,7 @@ private fun HomeScreen(
                         label = runtime.label,
                         address = runtime.host.address,
                         state = state,
+                        recovery = sessionRecoveryOf(runtime),
                         onOpen = { onOpenSession(runtime) },
                         onRetry = { onRetrySession(runtime) },
                         onRename = {
