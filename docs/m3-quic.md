@@ -124,8 +124,15 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
 3. 列目录（`browse`）、上传 1 MiB 随机文件（4 × 256 KiB `file_data` +
    `complete`）、再下载回来（逐块 `pull`）；
 4. 比较源文件、宿主副本和下载副本的 SHA-256；
-5. 另开一条 WebSocket 会话，确认同机日志里同时出现 `session transport=quic`
+5. 用欢迎消息里的 `session_token` 重连 8 次（`--reconnect-samples`），每次都
+   以 `hello.session` 认证、列一次目录，输出到欢迎的 P50/P95 并断言 P95
+   ≤ 1.5 s（`--reconnect-budget-ms`）；日志里必须出现相应条数的
+   `session.auth ... method=resume`，证明重连没有消耗一次性验证码；
+6. 另开一条 WebSocket 会话，确认同机日志里同时出现 `session transport=quic`
    与 `session transport=ws`，且 WS 那条带 `reason=peer-not-quic` 的回落行。
+
+重连预算只覆盖 QUIC 的控制面（欢迎 + 文件通道往返）：视频仍走媒体承载，
+“首帧 ≤ 1.5 s”由功能套件的 WebSocket 重连检查度量（重连后到第一帧的时间）。
 
 依赖：`aioquic` 与 `websockets`。脚本会在系统临时目录下自建虚拟环境并重执行
 （`MOLINK_PROBE_PIP_INDEX` 可指定镜像）；`--no-bootstrap` 可禁用并让缺依赖直接

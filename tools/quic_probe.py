@@ -12,9 +12,13 @@ channel exactly as a viewer does:
     carrier that actually carried the session (QUIC for this run), and that a
     WebSocket session on the same host is logged as the fallback with a reason.
 
+The probe also proves the M1 reconnect budget: it reconnects with the resume
+token from the first welcome (no second code) and fails when the p95 time to
+the authenticated welcome exceeds 1.5 s.
+
 The QUIC client uses `aioquic`. If it is not importable, the probe creates a
-private virtualenv under the work directory and re-executes itself there; pass
-`--no-bootstrap` to make a missing dependency an error instead.
+private virtualenv in the system temp directory and re-executes itself there;
+pass `--no-bootstrap` to make a missing dependency an error instead.
 
 Usage:
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
@@ -278,11 +282,13 @@ def quic_protocol_class():
     return ProbeProtocol
 
 
-async def run_quic_session(host: str, port: int, token: str,
-                           body) -> None:
-    """Connect, authenticate, run `body(session)`, and keep the QUIC
-    connection open for the whole session (closing the `connect()` context
-    closes the connection)."""
+async def run_quic_session(port: int, hello: dict, body=None):
+    """Open one QUIC connection, send `hello`, and run `body(session, welcome)`.
+
+    Returns `(welcome, ready_ms)`; `ready_ms` is measured from opening the
+    connection to the welcome, which is what a reconnect is judged on before
+    the session can move bytes again.
+    """
     from aioquic.asyncio.client import connect
     from aioquic.quic.configuration import QuicConfiguration
 
@@ -293,20 +299,18 @@ async def run_quic_session(host: str, port: int, token: str,
     config.max_stream_data = 32 * 1024 * 1024
     protocol_class = quic_protocol_class()
 
+    started = time.perf_counter()
     async with connect("127.0.0.1", port, configuration=config,
                        create_protocol=protocol_class) as protocol:
         stream_id = protocol._quic.get_next_available_stream_id()
         session = QuicSession(protocol, stream_id)
         protocol.session = session
-        session.send_json({
-            "type": "hello",
-            "token": token,
-            "name": "quic-probe",
-            "intent": "desktop",
-            "capabilities": {"channels": ["video", "files"]},
-        })
-        await session.recv_json("welcome", timeout=10.0)
-        await body(session)
+        session.send_json(hello)
+        welcome = await session.recv_json("welcome", timeout=10.0)
+        ready_ms = (time.perf_counter() - started) * 1000
+        if body is not None:
+            await body(session, welcome)
+    return welcome, ready_ms
 
 
 async def exercise_file_channel(session: QuicSession, upload_dir: str,
@@ -379,6 +383,69 @@ async def exercise_file_channel(session: QuicSession, upload_dir: str,
 
 
 # --------------------------------------------------------------------------
+# Reconnect budget (M1: a resuming viewer is back within 1.5 s)
+# --------------------------------------------------------------------------
+
+def percentile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    rank = max(1, int(len(ordered) * fraction + 0.999))
+    return ordered[min(len(ordered), rank) - 1]
+
+
+async def reconnect_once(host: "Host", resume: str, index: int) -> float:
+    """Reconnect with the resume token and time the authenticated welcome.
+
+    A reconnect presents `session` (the token the first welcome handed out),
+    not a code: that is the path a viewer takes after a network drop, and it
+    must not spend another use of a one-time code. The session is then asked
+    for a file listing, so a welcome that authenticates but leaves the channel
+    dead fails instead of passing on timing alone.
+    """
+    hello = {
+        "type": "hello",
+        "session": resume,
+        "name": f"quic-reconnect-{index}",
+        "intent": "files",
+        "capabilities": {"channels": ["files"]},
+    }
+    seen: dict[str, float] = {}
+
+    async def body(session: QuicSession, welcome: dict) -> None:
+        if welcome.get("session_token") != resume:
+            raise RuntimeError(
+                "the reconnect welcome did not echo the presented session token")
+        if not (welcome.get("channels") or {}).get("files"):
+            raise RuntimeError(
+                f"the reconnect welcome dropped the files channel: "
+                f"{welcome.get('channels')}")
+        session.send_json({"type": "file", "action": "browse", "path": ""})
+        listing = await session.recv_json(
+            "file", timeout=10.0,
+            where=lambda m: m.get("action") == "listing")
+        if not listing.get("ok"):
+            raise RuntimeError(f"browse after reconnect failed: {listing}")
+        seen["listing_ms"] = (time.perf_counter() - seen["started"]) * 1000
+
+    started = time.perf_counter()
+    seen["started"] = started
+    _welcome, ready_ms = await run_quic_session(host.quic_port, hello, body)
+    seen.setdefault("listing_ms", (time.perf_counter() - started) * 1000)
+    print(f"reconnect {index}: welcome {ready_ms:.1f} ms, "
+          f"file round trip {seen['listing_ms']:.1f} ms")
+    return ready_ms
+
+
+async def measure_reconnects(host: "Host", resume: str,
+                             samples: int) -> list[float]:
+    latencies = []
+    for index in range(1, samples + 1):
+        latencies.append(await reconnect_once(host, resume, index))
+    return latencies
+
+
+
+
+# --------------------------------------------------------------------------
 # WebSocket fallback session (only logs; proves the fallback line)
 # --------------------------------------------------------------------------
 
@@ -414,7 +481,7 @@ TRANSPORT_LINE = re.compile(r"session transport=(\S+) path=(\S+) protocol=(\S+)"
 FALLBACK_LINE = re.compile(r"session transport\.fallback reason=(\S+)")
 
 
-def check_logs(host: Host) -> tuple[list[str], list[str]]:
+def check_logs(host: Host, expected_resumes: int = 0) -> tuple[list[str], list[str]]:
     console = host.log_text()
     diag = host.diag_text()
     lines = TRANSPORT_LINE.findall(console)
@@ -444,6 +511,12 @@ def check_logs(host: Host) -> tuple[list[str], list[str]]:
         failures.append(
             "the fallback log line does not name `peer-not-quic` "
             f"(reasons: {reasons})")
+    resumes = re.findall(r"session\.auth [^\n]*method=resume [^\n]*ok=1", diag)
+    print(f"resume-token authentications: {len(resumes)}")
+    if len(resumes) < expected_resumes:
+        failures.append(
+            f"only {len(resumes)} resume-token authentications for "
+            f"{expected_resumes} reconnects; the reconnect may have spent a code")
     return lines, failures
 
 
@@ -499,6 +572,11 @@ def main() -> int:
                         help="fail instead of creating a private virtualenv")
     parser.add_argument("--keep", action="store_true",
                         help="keep the work directory and the host running")
+    parser.add_argument("--reconnect-samples", type=int, default=5,
+                        help="reconnects with the resume token to time "
+                             "(0 disables the reconnect budget check)")
+    parser.add_argument("--reconnect-budget-ms", type=float, default=1500.0,
+                        help="p95 reconnect-to-welcome budget in milliseconds")
     args = parser.parse_args()
 
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
@@ -519,18 +597,35 @@ def main() -> int:
     source_digest = hashlib.sha256(payload).hexdigest()
     print(f"sha256 (source)   {source_digest}")
     received_digest = ""
+    reconnects: list[float] = []
     try:
         device = host.wait_ready(args.timeout)
         token = device["code"]["value"]
         print(f"ok: host ready on {host.port} "
               f"(quic {host.quic_port}, http3 {host.http3_port})")
 
-        session = asyncio.run(_run_quic(host, token, payload,
-                                        source_digest))
-        received_digest = session
+        received_digest, resume_token = asyncio.run(
+            _run_quic(host, token, payload, source_digest))
         if received_digest != source_digest:
             failures.append(
                 f"download sha256 mismatch: {received_digest} != {source_digest}")
+
+        # M1 budget: the resume token a viewer got in its welcome must bring it
+        # back within 1.5 s, through QUIC, without spending another code.
+        if not resume_token:
+            failures.append("the first welcome carried no resume token")
+        elif args.reconnect_samples > 0:
+            reconnects = asyncio.run(measure_reconnects(
+                host, resume_token, args.reconnect_samples))
+            p50 = percentile(reconnects, 0.5)
+            p95 = percentile(reconnects, 0.95)
+            print(f"reconnect latency p50={p50:.1f}ms p95={p95:.1f}ms "
+                  f"({len(reconnects)} samples, budget "
+                  f"{args.reconnect_budget_ms:.0f}ms)")
+            if p95 > args.reconnect_budget_ms:
+                failures.append(
+                    f"reconnect p95 {p95:.1f} ms exceeds the "
+                    f"{args.reconnect_budget_ms:.0f} ms budget")
 
         # A second session over WebSocket proves the fallback line names a
         # different, truthful carrier. The verification code is single-use,
@@ -547,7 +642,7 @@ def main() -> int:
         host.stop()
 
     print(f"sha256 (received) {received_digest or '<none>'}")
-    lines, log_failures = check_logs(host)
+    lines, log_failures = check_logs(host, len(reconnects))
     failures.extend(log_failures)
 
     print("--- session transport lines ---")
@@ -566,10 +661,11 @@ def main() -> int:
 
 
 async def _run_quic(host: Host, token: str, payload: bytes,
-                    source_digest: str) -> str:
-    result = {"digest": ""}
+                    source_digest: str) -> tuple[str, str]:
+    result = {"digest": "", "session_token": ""}
 
-    async def body(session: QuicSession) -> None:
+    async def body(session: QuicSession, welcome: dict) -> None:
+        result["session_token"] = welcome.get("session_token", "")
         host_path, digest = await exercise_file_channel(
             session, host.upload_dir, payload)
         print("sha256 (host copy) "
@@ -577,8 +673,15 @@ async def _run_quic(host: Host, token: str, payload: bytes,
         print(f"sha256 (download)  {digest}")
         result["digest"] = digest
 
-    await run_quic_session("127.0.0.1", host.quic_port, token, body)
-    return result["digest"]
+    hello = {
+        "type": "hello",
+        "token": token,
+        "name": "quic-probe",
+        "intent": "desktop",
+        "capabilities": {"channels": ["video", "files"]},
+    }
+    await run_quic_session(host.quic_port, hello, body)
+    return result["digest"], result["session_token"]
 
 
 if __name__ == "__main__":
