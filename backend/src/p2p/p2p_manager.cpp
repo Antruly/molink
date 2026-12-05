@@ -432,13 +432,16 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
 
 std::shared_ptr<relay_session> p2p_manager::make_relay(
     const server_client::relay_info& info) {
-  // One factory per advertised endpoint, in the directory's preference order.
-  // relay_ladder starts them one at a time and moves on when an attempt fails
-  // before pairing, so a blocked UDP port falls through to TCP and then WS.
+  // One factory per advertised endpoint. The directory's relative order is
+  // kept, except that QUIC endpoints move to the front (see
+  // order_relay_endpoints): the control stream prefers QUIC, and the ladder
+  // still falls through to TCP, HTTP3 or WebSocket when QUIC fails.
+  std::vector<server_client::relay_endpoint> endpoints = info.endpoints;
+  order_relay_endpoints(endpoints);
   std::vector<relay_ladder::factory> factories;
   uvcpp::uvcpp_loop* loop = loop_;
   post_fn post = post_;
-  for (const server_client::relay_endpoint& endpoint : info.endpoints) {
+  for (const server_client::relay_endpoint& endpoint : endpoints) {
     if (endpoint.protocol == "quic" && endpoint.port > 0 &&
         !endpoint.host.empty()) {
       plog("relay endpoint quic " + endpoint.host + ":" +

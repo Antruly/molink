@@ -2640,6 +2640,32 @@ if(MOLINK_BUILD_CORE)
   add_test(NAME relay_ladder COMMAND molink-core-relay-ladder-test)
 endif()
 
+# Relay endpoint ordering and the host's QUIC advertisement are pure helpers
+# shared by p2p_manager and /api/transports. p2p_manager.h pulls in the
+# transport headers (ice_agent.h needs libjuice), so the test takes both the
+# libuvcpp and libjuice include paths but runs no networking.
+if(MOLINK_BUILD_CORE)
+  add_executable(molink-core-p2p-relay-order-test
+    tests/p2p_relay_order_test.cpp
+  )
+  target_include_directories(molink-core-p2p-relay-order-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-p2p-relay-order-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+  endif()
+  # p2p_manager.h includes ice_agent.h, which needs libjuice's headers.
+  target_link_libraries(molink-core-p2p-relay-order-test PRIVATE
+    ${MOLINK_LIBJUICE_TARGET})
+  set_target_properties(molink-core-p2p-relay-order-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-p2p-relay-order-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  add_test(NAME p2p_relay_order COMMAND molink-core-p2p-relay-order-test)
+endif()
+
 if (MSVC)
   # MSVC reads a source without a BOM in the system code page. On a Chinese
   # Windows install that is GBK (936), so a UTF-8 source with Chinese comments
