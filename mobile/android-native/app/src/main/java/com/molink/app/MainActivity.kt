@@ -3956,7 +3956,14 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                             .verticalScroll(tasksScroll),
                     ) {
                         tasks.forEach { task ->
-                            TaskRow(task = task, onCancel = { connection.files.cancel(task.id) })
+                            TaskRow(
+                                task = task,
+                                onCancel = { connection.files.cancel(task.id) },
+                                // A failed row keeps the request it started
+                                // with, so the retry is one tap here instead
+                                // of finding the file in the browser again.
+                                onRetry = { connection.files.retry(task.id) },
+                            )
                         }
                     }
                 }
@@ -3993,7 +4000,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
 }
 
 @Composable
-private fun TaskRow(task: TransferTask, onCancel: () -> Unit) {
+private fun TaskRow(task: TransferTask, onCancel: () -> Unit, onRetry: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -4049,6 +4056,10 @@ private fun TaskRow(task: TransferTask, onCancel: () -> Unit) {
         }
         if (task.active) {
             TextButton(onClick = onCancel) { Text("取消", fontSize = 11.sp) }
+        } else if (task.retryable) {
+            TextButton(onClick = onRetry) {
+                Text("重试", fontSize = 11.sp, color = Color(0xFF5EEAD4))
+            }
         }
     }
 }

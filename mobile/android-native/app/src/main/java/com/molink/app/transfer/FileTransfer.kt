@@ -63,6 +63,10 @@ data class TransferTask(
     val detail: String = "",
 ) {
     val active: Boolean get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING
+
+    /// A failed row keeps its request until the row is cleared or the transfer
+    /// succeeds, so only a failure can be offered 重试.
+    val retryable: Boolean get() = status == TransferStatus.FAILED
     val percent: Int
         get() = when {
             status == TransferStatus.DONE -> 100
@@ -122,6 +126,10 @@ class FileTransfer(
     }
 
     private val queue = ArrayDeque<Work>()
+    /// Finished tasks keep their request so a failure can be retried from the
+    /// queue row without browsing to the file again. Entries leave when the
+    /// task succeeds or its row is cleared.
+    private val retryable = HashMap<Long, Work>()
     private var active: Work? = null
     private var activeHostId = 0
     private var downloadSink: DownloadSink? = null
@@ -161,7 +169,7 @@ class FileTransfer(
             .put("action", "browse")
             .put("path", path)
         if (!sendJson(message)) {
-            _notice.value = "连接已断开，无法读取主机文件。"
+            _notice.value = NOTICE_NO_LINK
         }
     }
 
@@ -218,8 +226,39 @@ class FileTransfer(
         }
     }
 
+    /// Re-queues a failed task with the request it started with, so a dropped
+    /// link does not cost the user a second trip through the browser. The
+    /// network guard is re-checked here: a retry tapped on cellular must be
+    /// refused exactly like the first attempt was.
+    fun retry(taskId: Long) {
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            return
+        }
+        synchronized(lock) {
+            val work = retryable[taskId] ?: return
+            val task = _tasks.value.firstOrNull { it.id == taskId } ?: return
+            if (task.status != TransferStatus.FAILED) return
+            if (active?.localId == taskId || queue.any { it.localId == taskId }) return
+            Log.i(TAG, "retry task=$taskId name=${task.name} size=${task.size}")
+            updateTask(taskId) {
+                it.copy(
+                    done = 0,
+                    status = TransferStatus.QUEUED,
+                    detail = if (work is Work.Upload) "等待上传" else "等待下载",
+                )
+            }
+            queue.addLast(work)
+            pump()
+        }
+    }
+
     fun clearFinished() {
-        _tasks.update { list -> list.filter { it.active } }
+        synchronized(lock) {
+            val kept = _tasks.value.filter { it.active }.map { it.id }.toSet()
+            _tasks.update { list -> list.filter { it.active } }
+            retryable.keys.retainAll(kept)
+        }
     }
 
     // ---- events from the socket ----------------------------------------------
@@ -604,6 +643,7 @@ class FileTransfer(
                     detail = if (work is Work.Upload) "等待上传" else "等待下载",
                 )
             }
+            retryable[work.localId] = work
             queue.addLast(work)
             pump()
         }
@@ -654,6 +694,12 @@ class FileTransfer(
     // ---- listing -------------------------------------------------------------
 
     private fun onListing(message: JSONObject) {
+        // A browse attempted while the link was down left the "connection is
+        // gone" line behind; a listing that arrived proves it is back, so the
+        // panel must not keep saying the opposite.
+        if (message.optBoolean("ok", true) && _notice.value == NOTICE_NO_LINK) {
+            _notice.value = ""
+        }
         if (!message.optBoolean("ok", true)) {
             _notice.value = "无法打开该文件夹：${message.optString("message", "主机拒绝了请求")}"
             return
@@ -806,6 +852,12 @@ class FileTransfer(
 
     private fun finishTask(id: Long, status: TransferStatus, detail: String) {
         updateTask(id) { it.copy(status = status, detail = detail) }
+        // A finished task needs no request any more; a failed one keeps it so
+        // the row can offer 重试. Completion runs on the writer coroutine,
+        // which does not hold `lock`, so touch the map under it.
+        if (status == TransferStatus.DONE) {
+            synchronized(lock) { retryable.remove(id) }
+        }
     }
 
     private fun safeFileName(raw: String): String {
@@ -833,6 +885,7 @@ class FileTransfer(
 
     private companion object {
         const val TAG = "MolinkFiles"
+        const val NOTICE_NO_LINK = "连接已断开，无法读取主机文件。"
         const val UPLOAD_WINDOW_CHUNKS = 4L
         const val ACK_TIMEOUT_MS = 8_000L
         const val EOF_GRACE_MS = 1_500L
