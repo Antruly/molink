@@ -57,6 +57,7 @@
 | `0x17` | `CLIPBOARD_RANGE` | 虚拟文件范围回复（客户端→主机）：`u32 id` + `u32 错误码` + `u64 offset` + 字节 |
 | `0x18` | `CLIPBOARD_FILE` | 剪贴板文件范围回复（主机→客户端）：`u32 id` + `u32 状态` + `u64 offset` + 字节 |
 | `0x19` | `FORWARD_DATA` | 端口映射字节：`u16 stream`（网络序）+ 原始字节；控制消息见 §2.3 |
+| `0x1a` | `TERMINAL_DATA` | 终端字节（会话连接上的终端通道）：`u8 kind`（1 输出 / 2 输入）+ `u64 id` +（输出另有 `u64 seq`）+ 原始字节；见 §4.1.4 |
 | `0x7F` | `CONTROL` | 会话级 JSON 控制 |
 | `0x80` | `PING` | 空 |
 | `0x81` | `PONG` | 空 |
@@ -301,8 +302,9 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 ```
 
 可选名字：`video`、`audio`、`input`、`clipboard`、`files`、`chat`、`terminal`。
-名字精确匹配（区分大小写），宿主不认识的忽略。宿主能承载的是前六个，`terminal`
-已进词汇表但当前不服务，声明了也只会得到 `false`。
+名字精确匹配（区分大小写），宿主不认识的忽略。宿主能承载全部七个通道；`terminal`
+是否可用取决于宿主设置里的远程终端开关：关掉时宿主在 hello 里把它从交集去掉，
+`welcome.channels.terminal` 回 `false`，之后任何 `term-*` 都会被拒绝。
 
 读取规则（保证新字段不会弄坏旧客户端）：
 
@@ -316,8 +318,40 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 日志同时带 `channels=`（逗号分隔）、`channels_declared=`、`channels_unknown=`。
 
 已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
-图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`。其余通道目前只做
-协商与回显，发送路径逐步接入。
+图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`；声明里带
+`terminal` 的会话可以在这条连接上开终端（§4.1.4）。其余通道目前只做协商与回显，
+发送路径逐步接入。
+
+### 4.1.4 终端通道（`terminal`）
+
+`hello` 里声明 `terminal` 后，会话连接本身就能承载终端，不再需要单独开
+`/ws/terminal`。两条路径共用同一个宿主终端服务，因此从一条路径开的终端可以在另一条
+路径上 `term-attach` 续看。控制消息与 `/ws/terminal` 完全同形：
+
+| 消息 | 方向 | 字段 |
+|---|---|---|
+| `term-open` | 客户端→主机 | `cols`、`rows`、可选 `shell` |
+| `term-opened` | 主机→客户端 | `id` |
+| `term-attach` | 客户端→主机 | `id`、`seq`（已渲染到的字节序号） |
+| `term-attached` | 主机→客户端 | `id`、`seq`（回放首字节）、`truncated` |
+| `term-resize` | 客户端→主机 | `id`、`cols`、`rows` |
+| `term-close` | 客户端→主机 | `id` |
+| `term-exit` | 主机→客户端 | `id`、`code` |
+
+字节走 `0x1a TERMINAL_DATA`，载荷与 `/ws/terminal` 的二进制帧一致：
+
+```
+输出（主机→客户端）：[0x01][u64 id][u64 seq][payload]
+输入（客户端→主机）：[0x02][u64 id][payload]
+```
+
+`seq` 是该终端累计写出的字节数，也就是本块首字节的序号；`term-attach` 带上已渲染的
+序号，主机从 1 MiB 环形缓冲回放，被淘汰时 `truncated=true` 并从最旧字节开始。单包
+最多 `64 KiB` 原始字节，走控制通道（有序、不按新旧丢弃）。输入帧只接受
+`kind=2`，客户端发输出帧、id 未 attach、未声明 `terminal` 或终端开关关闭都会收到
+`error`（`code` 分别为 `bad_packet`、`term_not_found`、`channel_off`、
+`terminal_disabled`），不会静默丢弃。连接断开时，该连接开的终端被回收
+（`term.reclaim`），别的连接开的只解除订阅并继续运行。
 
 ### 4.2 控制消息
 

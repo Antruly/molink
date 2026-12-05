@@ -41,6 +41,9 @@
 #include "protocol/channel_set.h"
 #include "protocol/frame_packet.h"
 #include "protocol/hello_version.h"
+#include "protocol/terminal_frame.h"
+#include "terminal/pty.h"
+#include "terminal/terminal_service.h"
 #include "service_control.h"
 #include "session_auth.h"
 #include "session_intent.h"
@@ -2523,6 +2526,11 @@ bool session_controller::start(const std::string* initial_token) {
       [weak](int code, const std::string& reason) {
         if (auto self = weak.lock()) self->on_close(code, reason);
       });
+  // The terminal channel shares this socket with the picture. Registration
+  // happens before the hello so a viewer that opens a terminal immediately
+  // after authenticating already has a listener; the host-global ring keeps
+  // the bytes either way.
+  start_terminal_channel();
 
   if (initial_token != nullptr) {
     // The idle lock guards the *web page*, not remote access itself. Only a
@@ -2962,6 +2970,244 @@ void session_controller::send_json_string(const std::string& text) {
   }
 }
 
+bool session_controller::terminal_channel_open() const {
+  if (!options_.terminal || !options_.terminal_enabled) return false;
+  return options_.terminal_enabled();
+}
+
+void session_controller::start_terminal_channel() {
+  if (!options_.terminal || terminal_viewer_ != 0) return;
+  terminal_viewer_ = options_.terminal->register_viewer();
+  std::weak_ptr<session_controller> weak = weak_from_this();
+  terminal_listener_ = options_.terminal->add_listener(
+      [weak](uint64_t id, uint64_t seq, const uint8_t* data,
+             std::size_t len) {
+        if (auto self = weak.lock()) {
+          self->send_terminal_output(id, seq, data, len);
+        }
+      },
+      [weak](uint64_t id, int code) {
+        auto self = weak.lock();
+        if (!self || self->terminal_attached_.erase(id) == 0) return;
+        uvcpp_json j;
+        j["type"] = "term-exit";
+        j["id"] = id;
+        j["code"] = code;
+        self->send_terminal_json(j);
+      });
+}
+
+void session_controller::stop_terminal_channel() {
+  if (options_.terminal) {
+    if (terminal_listener_ != 0) {
+      options_.terminal->remove_listener(terminal_listener_);
+      terminal_listener_ = 0;
+    }
+    if (terminal_viewer_ != 0) {
+      // Reclaims the terminals this connection opened; another viewer's
+      // terminals are only detached and keep running.
+      options_.terminal->release_viewer(terminal_viewer_);
+      terminal_viewer_ = 0;
+    }
+  }
+  terminal_attached_.clear();
+}
+
+void session_controller::send_terminal_json(const uvcpp_json& j) {
+  std::shared_ptr<session_transport> transport = transport_;
+  if (!transport || !transport->is_open()) return;
+  const std::string body = uvcpp_json_dump(j);
+  transport->send_text(transport_channel::control, body);
+}
+
+void session_controller::send_terminal_output(uint64_t id, uint64_t seq,
+                                              const uint8_t* data,
+                                              std::size_t len) {
+  if (len == 0 || data == nullptr) return;
+  if (terminal_attached_.count(id) == 0) return;
+  std::shared_ptr<session_transport> transport = transport_;
+  if (!transport || !transport->is_open()) return;
+  const std::shared_ptr<session_info> session = session_.lock();
+  const uint32_t session_id = session ? session->id : 0;
+  std::size_t offset = 0;
+  while (offset < len) {
+    // Parenthesised: windows.h defines min()/max() as macros.
+    const std::size_t chunk =
+        (std::min)(protocol::kTerminalChunkBytes, len - offset);
+    const std::vector<uint8_t> body = protocol::encode_terminal_output(
+        id, seq + offset, data + offset, chunk);
+    std::vector<uint8_t> out;
+    std::string err;
+    if (!protocol::encode_packet_into(
+            out, static_cast<uint8_t>(protocol::packet_type::terminal_data),
+            0, session_id, 0, epoch_us(), body.data(), body.size(), err)) {
+      return;
+    }
+    // Terminal bytes are a reliable stream, not a picture: they ride the
+    // control channel, which is ordered and never drops a frame for being
+    // stale. The ring buffer still covers a slow viewer: `term-attach` with
+    // the last rendered sequence number replays whatever the socket missed.
+    transport->send_binary(transport_channel::control, out.data(), out.size());
+    offset += chunk;
+  }
+}
+
+void session_controller::on_terminal_text(const std::string& type,
+                                          const uvcpp_json& j) {
+  std::shared_ptr<session_transport> transport = transport_;
+  const std::shared_ptr<session_info> session = session_.lock();
+  if (!transport || !session || !options_.terminal) return;
+
+  const std::string peer_ip = transport->peer_ip();
+  // Same error shape as `/ws/terminal`: `id` names the tab the error belongs
+  // to, so the page can flag that tab instead of showing a detached message.
+  const auto fail = [this, &peer_ip](const char* code,
+                                     const std::string& message,
+                                     uint64_t id) {
+    uvcpp_json j;
+    j["type"] = "error";
+    j["code"] = code;
+    if (!message.empty()) j["message"] = message;
+    if (id != 0) j["id"] = id;
+    send_terminal_json(j);
+    std::vector<diag_field> fields;
+    fields.push_back({"peer", peer_ip});
+    fields.push_back({"err_code", code});
+    if (id != 0) fields.push_back({"id", std::to_string(id)});
+    diag().log(diag_level::warn, "term.channel.error", message, fields);
+  };
+
+  if (!terminal_channel_open()) {
+    fail("terminal_disabled", "the host has not enabled the remote terminal", 0);
+    return;
+  }
+  if (!protocol::channel_enabled(session->channels,
+                                 protocol::session_channel::terminal)) {
+    // Declaring a channel set without `terminal` is a deliberate opt-out; the
+    // request is refused by name rather than silently ignored.
+    fail("channel_off", "this session did not negotiate the terminal channel", 0);
+    return;
+  }
+  if (terminal_viewer_ == 0) {
+    fail("terminal_unavailable", "the terminal service is not attached", 0);
+    return;
+  }
+
+  const auto read_id = [&j]() -> uint64_t {
+    const auto it = j.find("id");
+    if (it == j.end() || !it->is_number()) return 0;
+    const double value = it->get<double>();
+    if (!(value >= 1.0) || value > 9007199254740991.0) return 0;
+    return static_cast<uint64_t>(value);
+  };
+  const auto read_dimension = [&j](const char* key, int fallback) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number()) return fallback;
+    const double value = it->get<double>();
+    if (!(value > 0.0)) return fallback;
+    if (value > 1000.0) return 1000;
+    return static_cast<int>(value);
+  };
+
+  if (type == "term-open") {
+    const int cols = read_dimension("cols", 80);
+    const int rows = read_dimension("rows", 24);
+    const std::string shell = string_field(j, "shell");
+    if (shell.size() > 4096) {
+      fail("bad_terminal_request", "shell command is too long", 0);
+      return;
+    }
+    std::string err;
+    const uint64_t id =
+        options_.terminal->open(terminal_viewer_, shell, cols, rows, err);
+    if (id == 0) {
+      // Same distinction as `/ws/terminal`: a host without a PTY backend is
+      // `terminal_unavailable`, not a retryable open failure.
+      const bool unavailable =
+          err.rfind("terminal_unavailable", 0) == 0 || !pty_supported();
+      fail(unavailable ? "terminal_unavailable" : "terminal_open_failed", err,
+           0);
+      return;
+    }
+    terminal_attached_.insert(id);
+    uvcpp_json reply;
+    reply["type"] = "term-opened";
+    reply["id"] = id;
+    send_terminal_json(reply);
+    diag().log(diag_level::info, "term.channel.open", "terminal opened",
+               {{"peer", peer_ip},
+                {"id", std::to_string(id)},
+                {"cols", std::to_string(cols)},
+                {"rows", std::to_string(rows)}});
+    return;
+  }
+
+  const uint64_t id = read_id();
+  if (id == 0) {
+    fail("bad_terminal_request", "a positive id is required", 0);
+    return;
+  }
+
+  if (type == "term-attach") {
+    uint64_t from_seq = 0;
+    if (const auto it = j.find("seq"); it != j.end() && it->is_number()) {
+      const double value = it->get<double>();
+      if (value > 0.0) {
+        from_seq = static_cast<uint64_t>(
+            (std::min)(value, 9007199254740991.0));
+      }
+    }
+    std::vector<uint8_t> replay;
+    uint64_t replay_seq = 0;
+    bool truncated = false;
+    std::string err;
+    if (!options_.terminal->attach(terminal_viewer_, id, from_seq, replay,
+                                   replay_seq, truncated, err)) {
+      fail(err == "terminal not found" ? "term_not_found" : "term_limit", err,
+           id);
+      return;
+    }
+    terminal_attached_.insert(id);
+    // Receipt first: `seq` is the first replayed byte and `truncated` says the
+    // requested offset was already evicted from the 1 MiB ring, so the page
+    // can show the gap notice before the replay frames arrive.
+    uvcpp_json receipt;
+    receipt["type"] = "term-attached";
+    receipt["id"] = id;
+    receipt["seq"] = replay_seq;
+    receipt["truncated"] = truncated;
+    send_terminal_json(receipt);
+    send_terminal_output(id, replay_seq, replay.data(), replay.size());
+    int code = 0;
+    if (options_.terminal->exit_code(id, code)) {
+      terminal_attached_.erase(id);
+      uvcpp_json exit;
+      exit["type"] = "term-exit";
+      exit["id"] = id;
+      exit["code"] = code;
+      send_terminal_json(exit);
+    }
+    return;
+  }
+
+  if (type == "term-resize") {
+    const int cols = read_dimension("cols", 80);
+    const int rows = read_dimension("rows", 24);
+    if (terminal_attached_.count(id) == 0 ||
+        !options_.terminal->resize(id, cols, rows)) {
+      fail("term_not_found", "terminal is not open", id);
+    }
+    return;
+  }
+
+  // term-close
+  if (terminal_attached_.erase(id) == 0) {
+    fail("term_not_found", "terminal is not open", id);
+    return;
+  }
+  options_.terminal->close(id, "viewer");
+}
+
 bool session_controller::send_file_chunk(uint32_t id, uint64_t offset,
                                          const uint8_t* data,
                                          std::size_t len) {
@@ -3345,6 +3591,15 @@ void session_controller::on_text(const std::string& text) {
       // object; see viewer_capabilities.h for the precedence rule.
       const viewer_capabilities caps = read_viewer_capabilities(j);
       session->channels = hello_channels.channels;
+      // The terminal channel is part of the host vocabulary, but this host may
+      // have the feature switched off (or the build may not serve it). The
+      // welcome must then answer `false`, never advertise an open that will be
+      // refused. Re-applied on a repeat hello, so toggling the setting off
+      // takes effect for the next handshake instead of only the next process.
+      if (!terminal_channel_open()) {
+        session->channels &=
+            ~protocol::channel_bit(protocol::session_channel::terminal);
+      }
       session->channels_declared = hello_channels.declared;
       session->av1 = caps.av1;
       session->av1_stream = caps.av1_stream;
@@ -5303,6 +5558,16 @@ void session_controller::on_text(const std::string& text) {
     return;
   }
 
+  if (type == "term-open" || type == "term-attach" || type == "term-resize" ||
+      type == "term-close") {
+    // The terminal channel on this socket carries the same requests as the
+    // standalone `/ws/terminal` endpoint; a page that negotiated `terminal`
+    // in hello does not need a second connection (M2 channel reuse).
+    if (!require_auth()) return;
+    on_terminal_text(type, j);
+    return;
+  }
+
   if (type == "bye") {
     close_transport(transport_close::normal, "client said bye");
     return;
@@ -5659,6 +5924,44 @@ void session_controller::on_binary(const uint8_t* data, std::size_t len) {
       }
       break;
     }
+    case protocol::packet_type::terminal_data: {
+      // Keyboard/paste bytes for one terminal. Only input frames are accepted
+      // here: an output frame arriving from a viewer would be a peer typing
+      // into its own screen, and accepting it would let a viewer forge the
+      // byte stream a second viewer is watching.
+      if (!session->authenticated || !options_.terminal ||
+          terminal_viewer_ == 0) {
+        send_error(transport.get(), "unauthorized",
+                   "send a hello message with a valid token");
+        break;
+      }
+      if (!terminal_channel_open() ||
+          !protocol::channel_enabled(session->channels,
+                                     protocol::session_channel::terminal)) {
+        send_error(transport.get(), "terminal_disabled",
+                   "this session has no terminal channel");
+        break;
+      }
+      protocol::terminal_body body;
+      if (!protocol::decode_terminal_body(pkt.payload.data(),
+                                          pkt.payload.size(), body)) {
+        send_error(transport.get(), "bad_packet",
+                   "terminal frame is truncated or names no terminal");
+        break;
+      }
+      if (body.kind != protocol::kTerminalInput) {
+        send_error(transport.get(), "bad_packet",
+                   "terminal output frames are host to viewer only");
+        break;
+      }
+      if (terminal_attached_.count(body.id) == 0) {
+        send_error(transport.get(), "term_not_found",
+                   "terminal is not open");
+        break;
+      }
+      options_.terminal->write(body.id, body.data, body.len);
+      break;
+    }
     case protocol::packet_type::input:
       send_error(transport.get(), "not_implemented",
                  "input injection is not implemented");
@@ -5733,6 +6036,9 @@ void session_controller::finish_close(int code, const std::string& reason) {
   }
   if (options_.call) options_.call->hangup(session->id);
   stop_voice();
+  // Detach the terminal listener before the transport disappears; a viewer
+  // that drops reclaims the terminals it opened, exactly like `/ws/terminal`.
+  stop_terminal_channel();
   if (file_retry_timer_) file_retry_timer_->stop();
   // Wake any clipboard thread blocked on this session's lazy offer before the
   // transport goes away, then release the host clipboard if we owned it.

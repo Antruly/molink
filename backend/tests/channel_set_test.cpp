@@ -19,13 +19,11 @@ void expect(bool value, const char* description) {
   std::fprintf(stderr, "FAIL: %s\n", description);
 }
 
-void test_host_serves_every_channel_but_terminal() {
+void test_host_serves_every_channel() {
   for (uint32_t index = 0; index < channel_count; ++index) {
     const auto channel = static_cast<session_channel>(index);
-    const bool want = channel != session_channel::terminal;
-    expect(channel_enabled(kHostChannels, channel) == want,
-           want ? "the host serves this channel"
-                : "terminal is not served yet");
+    expect(channel_enabled(kHostChannels, channel),
+           "the host serves this channel");
     expect(kChannelsAll == kHostChannels,
            "the legacy default is exactly what the host serves");
   }
@@ -86,14 +84,19 @@ void test_empty_list_is_an_explicit_opt_out() {
          "an empty set logs as none");
 }
 
-void test_terminal_is_recognized_but_never_granted() {
+void test_terminal_is_granted_when_declared() {
   session_channel channel = session_channel::video;
   expect(channel_from_name("terminal", channel),
          "terminal is part of the vocabulary");
   expect(channel == session_channel::terminal, "the name maps to terminal");
   const channel_declaration d = read_channel_names(true, {"terminal"});
   expect(d.declared, "asking for terminal is a declaration");
-  expect(d.channels == 0, "terminal is dropped from the intersection");
+  expect(d.channels == channel_bit(session_channel::terminal),
+         "terminal is kept in the intersection");
+  // The host's live switch is applied by the hello path, not by this pure
+  // reader: masking is a runtime decision, the vocabulary is not.
+  expect(channel_enabled(kHostChannels, session_channel::terminal),
+         "the vocabulary says the host can carry terminal");
 }
 
 void test_names_are_exact() {
@@ -112,21 +115,21 @@ void test_list_string_is_stable_and_ordered() {
          "the log list follows the enum order");
   expect(channel_list_string(0) == "none", "an empty mask logs as none");
   expect(channel_list_string(kHostChannels) ==
-             "video,audio,input,clipboard,files,chat",
+             "video,audio,input,clipboard,files,chat,terminal",
          "the full set names every served channel");
 }
 
 }  // namespace
 
 int main() {
-  test_host_serves_every_channel_but_terminal();
+  test_host_serves_every_channel();
   test_absent_field_is_the_legacy_default();
   test_known_names_intersect();
   test_duplicates_do_not_change_the_set();
   test_unknown_names_are_ignored_next_to_known_ones();
   test_a_list_with_no_known_name_is_legacy();
   test_empty_list_is_an_explicit_opt_out();
-  test_terminal_is_recognized_but_never_granted();
+  test_terminal_is_granted_when_declared();
   test_names_are_exact();
   test_list_string_is_stable_and_ordered();
   if (failures != 0) {

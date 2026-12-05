@@ -846,6 +846,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME channel_set COMMAND molink-core-channel-set-test)
 
+# Terminal packet bodies: the session channel and /ws/terminal share this
+# framing, so round-trip and truncation rules are checked without a socket.
+add_executable(molink-core-terminal-frame-test
+  tests/terminal_frame_test.cpp
+)
+target_include_directories(molink-core-terminal-frame-test PRIVATE src)
+set_target_properties(molink-core-terminal-frame-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-terminal-frame-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME terminal_frame COMMAND molink-core-terminal-frame-test)
+
 # CIDR parsing and matching for the IP allowlist. Pure libc (inet_pton), so it
 # builds and runs without libuvcpp.
 add_executable(molink-core-ip-allowlist-test

@@ -111,6 +111,11 @@ enum class packet_type : uint8_t {
   /// The matching `forward-open` / `forward-close` control messages travel as
   /// JSON text with the same stream id.
   forward_data = 0x19,
+  /// Terminal bytes on the session connection: the same body `/ws/terminal`
+  /// used — u8 kind (1 = output, 2 = input), u64 terminal id, and for output a
+  /// u64 sequence number, then the raw bytes. See protocol/terminal_frame.h.
+  /// The four `term-*` control messages travel as JSON text on this socket.
+  terminal_data = 0x1a,
   control = 0x7f,    ///< JSON control payload, session-scoped
   ping = 0x80,       ///< empty payload
   pong = 0x81,       ///< empty payload
