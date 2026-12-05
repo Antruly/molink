@@ -278,6 +278,12 @@ class FileTransfer(
         _notice.value = ""
     }
 
+    /// One line for the panel outside the task rows — the queue's 全部取消
+    /// reports how many transfers it actually stopped here.
+    fun showNotice(text: String) {
+        _notice.value = text
+    }
+
     /// Creates a folder under the folder the panel is showing. The host takes
     /// the name as a path relative to `dest`; the volume list has no `dest`, so
     /// the caller must not offer this there. The answer is not matched by an id
@@ -437,6 +443,39 @@ class FileTransfer(
                 finishTask(taskId, TransferStatus.CANCELLED, "已取消")
                 pump()
             }
+        }
+    }
+
+    /// Drops every task this session still has queued or running. A batch
+    /// download of twenty files makes one mis-tap cost twenty cancels, so the
+    /// queue header offers this as one action. The running one also tells the
+    /// host to cancel by the id it was given, so the host stops sending rather
+    /// than noticing the file disappear; a half-written download is deleted.
+    fun cancelAll(): Int {
+        synchronized(lock) {
+            var count = 0
+            while (queue.isNotEmpty()) {
+                val waiting = queue.removeFirst()
+                finishTask(waiting.localId, TransferStatus.CANCELLED, "已取消")
+                count++
+            }
+            val work = active
+            if (work != null) {
+                if (activeHostId > 0) {
+                    sendJson(
+                        JSONObject().put("type", "file")
+                            .put("action", "cancel").put("id", activeHostId),
+                    )
+                }
+                dropActive()
+                finishTask(work.localId, TransferStatus.CANCELLED, "已取消")
+                count++
+            }
+            if (count > 0) {
+                Log.i(TAG, "cancel all tasks=$count")
+                pump()
+            }
+            return count
         }
     }
 

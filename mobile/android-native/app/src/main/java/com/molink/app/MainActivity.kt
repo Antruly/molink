@@ -4637,6 +4637,10 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     // the path it will be created in is the folder on screen.
     var newFolderOpen by remember { mutableStateOf(false) }
     var folderDraft by remember { mutableStateOf("") }
+    // 全部取消: a batch download queues a dozen rows at once, and stopping
+    // them one by one is not a queue action. The dialog re-reads the live
+    // task list, so the count it warns about is the one being stopped.
+    var cancelAllOpen by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // A query typed for one folder reads as a broken list in the next one,
@@ -4959,12 +4963,40 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     // the list lands below the fold. Say how many there are and
                     // follow the newest row; progress updates alone do not move
                     // the list, so reading an older row stays possible.
-                    Text(
-                        TransferQueue.header(tasks),
-                        color = Color(0xFFA8B5C7),
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            TransferQueue.header(tasks),
+                            color = Color(0xFFA8B5C7),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(top = 6.dp, bottom = 2.dp),
+                        )
+                        // Only while something can actually be stopped: a row
+                        // that has already finished keeps its 清除记录 at the
+                        // bottom instead. A plain clickable Text, not a
+                        // TextButton: the button's minimum width and padding
+                        // squeezed the label out of a long header line (a batch
+                        // makes 「传输任务 · 12 · 进行中 1 · 等待 9」 long).
+                        if (TransferQueue.activeCount(tasks) > 0) {
+                            Text(
+                                "全部取消",
+                                color = Color(0xFFFF8F87),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .clickable { cancelAllOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                     val tasksScroll = rememberScrollState()
                     val newest = tasks.lastOrNull()
                     LaunchedEffect(newest?.id, newest?.status, tasksScroll.maxValue) {
@@ -5082,6 +5114,38 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
             },
             dismissButton = {
                 TextButton(onClick = { newFolderOpen = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (cancelAllOpen) {
+        val active = TransferQueue.activeCount(tasks)
+        AlertDialog(
+            onDismissRequest = { cancelAllOpen = false },
+            title = { Text("取消全部传输？") },
+            text = {
+                Text(
+                    if (active > 0) TransferQueue.cancelSummary(tasks) else "队列里已经没有进行中的传输了。",
+                    color = Color(0xFFA8B5C7),
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = active > 0,
+                    onClick = {
+                        val stopped = connection.files.cancelAll()
+                        connection.files.showNotice(
+                            if (stopped > 0) "已取消 $stopped 个传输。" else "队列里没有传输。",
+                        )
+                        cancelAllOpen = false
+                    },
+                ) { Text("全部取消", color = Color(0xFFFF8F87)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelAllOpen = false }) {
+                    Text(if (active > 0) "继续传输" else "知道了")
+                }
             },
         )
     }

@@ -48,4 +48,47 @@ class TransferQueueTest {
             ),
         )
     }
+
+    @Test
+    fun activeCountIgnoresFinishedRows() {
+        val tasks = listOf(
+            task(1, TransferStatus.RUNNING),
+            task(2, TransferStatus.QUEUED),
+            task(3, TransferStatus.QUEUED),
+            task(4, TransferStatus.DONE),
+            task(5, TransferStatus.FAILED),
+            task(6, TransferStatus.CANCELLED),
+        )
+        assertEquals(3, TransferQueue.activeCount(tasks))
+        assertEquals(0, TransferQueue.activeCount(listOf(task(7, TransferStatus.DONE))))
+    }
+
+    @Test
+    fun cancelSummarySeparatesRunningFromWaiting() {
+        assertEquals(
+            "将停止正在进行的传输，并取消排队的 2 个；未下载完的部分会被删除。",
+            TransferQueue.cancelSummary(
+                listOf(
+                    task(1, TransferStatus.RUNNING),
+                    task(2, TransferStatus.QUEUED),
+                    task(3, TransferStatus.QUEUED),
+                ),
+            ),
+        )
+        assertEquals(
+            "将停止正在进行的传输，未下载完的部分会被删除。",
+            TransferQueue.cancelSummary(listOf(task(1, TransferStatus.RUNNING))),
+        )
+        assertEquals(
+            "将取消排队的 4 个传输，还没有开始传任何数据。",
+            TransferQueue.cancelSummary(
+                listOf(TransferStatus.QUEUED, TransferStatus.QUEUED, TransferStatus.QUEUED, TransferStatus.QUEUED)
+                    .mapIndexed { i, s -> task(i + 1L, s) },
+            ),
+        )
+        assertEquals(
+            "将取消排队中的传输，还没有开始传任何数据。",
+            TransferQueue.cancelSummary(listOf(task(1, TransferStatus.QUEUED))),
+        )
+    }
 }
