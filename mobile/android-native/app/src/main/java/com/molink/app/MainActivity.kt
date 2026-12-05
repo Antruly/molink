@@ -1016,7 +1016,12 @@ private fun LiveSessionCard(
                         summary,
                         fontSize = 12.sp,
                         color = tint,
-                        maxLines = 2,
+                        // A failure's copy is a full sentence with the fix in
+                        // its tail ("…还要在主机「偏好设置 → 安全」里打开
+                        // 「允许局域网/IP 访问」"). Two lines cut that off right
+                        // where the user needs it, so failures get more room;
+                        // status lines still stay short.
+                        maxLines = if (state is ConnectionState.Failed) 4 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     // A renamed session keeps its address here: the name is
@@ -1343,7 +1348,15 @@ private fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "进行中的会话 · ${cards.size}",
+                    // A failed socket is listed here too, so "进行中的会话"
+                    // would promise a live session above a red card. Count it
+                    // separately rather than renaming the section: the number
+                    // that matters is how many are actually running.
+                    if (activeCount == cards.size) {
+                        "进行中的会话 · ${cards.size}"
+                    } else {
+                        "会话 · ${cards.size} · 进行中 $activeCount"
+                    },
                     modifier = Modifier.weight(1f),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
