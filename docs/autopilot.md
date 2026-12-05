@@ -782,6 +782,18 @@
 > 诊断文本，验证前先在剪贴板面板关掉它。
 > 下一步：真机走查仍是唯一大缺口，功能候补已清空。
 
+> 首页连接表单上移（0.12.93 / 12093）：此前「输入对方 ID 或地址连接」提示在会话卡片上方，而
+> 地址/验证码/连接按钮排在所有卡片之后——有一路会话时，提示与输入框之间隔着一整张卡片；横屏
+> 1080 高时表单整个落到屏幕外，连接新主机必须先滑一段。现在表单紧跟提示，会话卡片与最近连接
+> 排在后面。实测（molink2 5556 + 本机 core 40701）：竖屏输入框 [66,488]、验证码 [66,752]、连接
+> [66,972]，会话卡片 [66,1324]；横屏输入框 [202,418]/[202,682]、连接按钮 [202,902] 全部在
+> 1080 高度内，卡片 [202,701] 在其下方，滚动后「断开 / 返回会话」可见。
+> `testDebugUnitTest` 27 套件 149 例 0 失败，`logcat -b crash` 0 行，`adb install -r` Success、
+> `firstInstallTime` 保留（2026-12-03 17:13:57）。截图
+> `docs/screenshots/android-0.12.93-home-portrait.png`、`…-home-landscape.png`、
+> `…-home-landscape-scrolled.png`。未验证：真机字号放大与不同 ROM 的横屏手势条高度。
+> 横屏仍是单列，会话卡片要滚一下；左右两栏布局未做。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

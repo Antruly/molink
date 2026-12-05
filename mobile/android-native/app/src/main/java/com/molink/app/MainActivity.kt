@@ -1125,6 +1125,69 @@ private fun HomeScreen(
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
         )
+        // The address field sits directly under the hint that asks for it:
+        // with a live session card the form used to start below the card, and
+        // in landscape it slid off screen with no hint nearby. Connecting is
+        // still the first task on this page; the session list follows.
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it; error = null },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("远程 ID / 地址") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            isError = error != null,
+            supportingText = { if (error != null) Text(error!!) },
+            trailingIcon = {
+                IconButton(onClick = onScan, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        Icons.Filled.QrCodeScanner,
+                        contentDescription = "扫码连接",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            },
+        )
+        // Optional: a phone on the same network cannot read the host's
+        // local-only /api/device, so the code shown on the host is what it
+        // presents instead. Left blank, the client tries the local token.
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("验证码（可留空）") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        )
+        Button(
+            onClick = {
+                val value = address.trim()
+                // A directory ID is typed as `F2W-KSE-44Y` (or without the
+                // dashes); store the grouped form so the card and the recent
+                // list show what the host screen shows.
+                val id = if (DeviceId.looksLikeId(value)) DeviceId.normalize(value) else null
+                val canonical = id?.let { DeviceId.display(it) } ?: value
+                val alreadyOpen = sessions.any { it.host.address == canonical }
+                when {
+                    value.isEmpty() -> error = "先输入对方 ID 或地址"
+                    // Refuse a typo here: creating a session for an address
+                    // the connection cannot parse only lands on an error page.
+                    id == null && MolinkAddress.parse(value) == null ->
+                        error = "地址格式不正确，请填写主机地址（例如 192.168.1.10:28418）或 9 位设备 ID"
+                    !alreadyOpen && sessions.size >= MAX_SESSIONS ->
+                        error = "同时最多 $MAX_SESSIONS 个会话，先在卡片上断开一个"
+                    else -> onConnect(Host(canonical, canonical, code.trim()))
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(50),
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("连接")
+        }
+
         // Every session that is still connected stays listed here while the
         // user is on this page; tapping a card's button goes back to that
         // picture without a reconnect. Several hosts can run side by side.
@@ -1263,65 +1326,6 @@ private fun HomeScreen(
                 }
             }
         }
-        OutlinedTextField(
-            value = address,
-            onValueChange = { address = it; error = null },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("远程 ID / 地址") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            isError = error != null,
-            supportingText = { if (error != null) Text(error!!) },
-            trailingIcon = {
-                IconButton(onClick = onScan, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        Icons.Filled.QrCodeScanner,
-                        contentDescription = "扫码连接",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            },
-        )
-        // Optional: a phone on the same network cannot read the host's
-        // local-only /api/device, so the code shown on the host is what it
-        // presents instead. Left blank, the client tries the local token.
-        OutlinedTextField(
-            value = code,
-            onValueChange = { code = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("验证码（可留空）") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        )
-        Button(
-            onClick = {
-                val value = address.trim()
-                // A directory ID is typed as `F2W-KSE-44Y` (or without the
-                // dashes); store the grouped form so the card and the recent
-                // list show what the host screen shows.
-                val id = if (DeviceId.looksLikeId(value)) DeviceId.normalize(value) else null
-                val canonical = id?.let { DeviceId.display(it) } ?: value
-                val alreadyOpen = sessions.any { it.host.address == canonical }
-                when {
-                    value.isEmpty() -> error = "先输入对方 ID 或地址"
-                    // Refuse a typo here: creating a session for an address
-                    // the connection cannot parse only lands on an error page.
-                    id == null && MolinkAddress.parse(value) == null ->
-                        error = "地址格式不正确，请填写主机地址（例如 192.168.1.10:28418）或 9 位设备 ID"
-                    !alreadyOpen && sessions.size >= MAX_SESSIONS ->
-                        error = "同时最多 $MAX_SESSIONS 个会话，先在卡片上断开一个"
-                    else -> onConnect(Host(canonical, canonical, code.trim()))
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(50),
-        ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("连接")
-        }
-
         if (recents.isEmpty()) {
             if (sessions.isEmpty()) {
                 FirstRunGuide()
