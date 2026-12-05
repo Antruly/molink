@@ -135,6 +135,8 @@ import com.molink.app.net.FrameStats
 import com.molink.app.net.Molk
 import com.molink.app.net.MolinkAddress
 import com.molink.app.net.MolinkConnection
+import com.molink.app.net.MouseButtons
+import com.molink.app.net.MouseWheel
 import com.molink.app.net.NetworkKind
 import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
@@ -191,6 +193,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -257,10 +260,22 @@ class MainActivity : ComponentActivity() {
     /// remote picture instead of reaching it.
     internal var hardwareKeySink: ((android.view.KeyEvent) -> Boolean)? = null
 
+    /// Where a physical mouse's hover, wheel and side-button events go. The
+    /// session page installs this while the picture is what the user is
+    /// looking at; the home page, full-screen panels and an open IME leave it
+    /// empty, so scrolling a file list or a settings page stays local.
+    internal var hardwarePointerSink: ((android.view.MotionEvent) -> Boolean)? = null
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val sink = hardwareKeySink
         if (sink != null && sink(event)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+        val sink = hardwarePointerSink
+        if (sink != null && sink(event)) return true
+        return super.dispatchGenericMotionEvent(event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2068,6 +2083,87 @@ private fun picturePoint(position: Offset, view: PictureView): Pair<Double, Doub
     return normalized(position, rect)
 }
 
+/// A physical mouse (OTG or Bluetooth) is a different device from a finger.
+/// Android sends its hover motion, wheel and non-primary buttons as generic
+/// motion events, which the touch gesture never sees; this turns them into the
+/// host's `move` / `wheel` / `button` messages. The primary button arrives as
+/// a normal touch stream and deliberately stays with the gesture path, so a
+/// left-button drag keeps the pointer capture and edge clamp it already has.
+private class MouseDriver(private val connection: MolinkConnection) {
+    private val wheel = MouseWheel()
+    private val held = mutableSetOf<Int>()
+    private var lastHoverLogAt = 0L
+
+    fun handle(event: android.view.MotionEvent, view: PictureView): Boolean {
+        val point = picturePoint(Offset(event.x, event.y), view)
+        return when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_HOVER_MOVE -> {
+                // The letterbox bars and the toolbar are not part of the
+                // remote screen; a pointer moving there has nowhere to go.
+                if (point == null) return false
+                connection.sendMove(point.first, point.second)
+                val now = SystemClock.uptimeMillis()
+                if (now - lastHoverLogAt > 400) {
+                    lastHoverLogAt = now
+                    android.util.Log.i(
+                        "MolinkInput",
+                        "mouse hover %.4f,%.4f".format(point.first, point.second),
+                    )
+                }
+                true
+            }
+            android.view.MotionEvent.ACTION_SCROLL -> {
+                if (point == null) return false
+                val notches = wheel.take(
+                    event.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL),
+                    event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL),
+                )
+                if (!notches.empty) {
+                    connection.sendWheel(notches.dx, notches.dy)
+                    android.util.Log.i(
+                        "MolinkInput",
+                        "mouse wheel dx=${notches.dx} dy=${notches.dy}",
+                    )
+                }
+                true
+            }
+            android.view.MotionEvent.ACTION_BUTTON_PRESS -> {
+                val button = MouseButtons.hostButton(event.actionButton) ?: return false
+                if (point == null) {
+                    // The click landed on a bar or the toolbar; nothing to
+                    // send, but the release must still be swallowed below.
+                    return true
+                }
+                if (held.add(button)) {
+                    connection.sendPress(point.first, point.second, button)
+                    android.util.Log.i(
+                        "MolinkInput",
+                        "mouse button=$button down %.4f,%.4f".format(point.first, point.second),
+                    )
+                }
+                true
+            }
+            android.view.MotionEvent.ACTION_BUTTON_RELEASE -> {
+                val button = MouseButtons.hostButton(event.actionButton) ?: return false
+                if (held.remove(button)) {
+                    connection.sendRelease(button)
+                    android.util.Log.i("MolinkInput", "mouse button=$button up")
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    /// Leaving the page with a button still down would keep the host holding
+    /// it: a right-click menu would stay open and a middle-button paste would
+    /// never finish.
+    fun releaseAll() {
+        held.toList().forEach { connection.sendRelease(it) }
+        held.clear()
+    }
+}
+
 /// Two points define a span; more fingers are unsupported by the gesture and
 /// reduced to their bounding extent.
 private fun spanOf(points: List<androidx.compose.ui.input.pointer.PointerInputChange>): Float {
@@ -2439,14 +2535,14 @@ private fun SessionScreen(
     // keys first. Back is never forwarded (see HardwareKeys), so it keeps
     // closing panels and then the session.
     val activity = LocalContext.current as? MainActivity
-    val hardwareKeysAllowed by rememberUpdatedState(
+    val hardwareInputAllowed by rememberUpdatedState(
         connectionState is ConnectionState.Connected &&
             !infoOpen && !sessionsOpen && !filesOpen && !qualityOpen &&
             !clipboardOpen && !codePrompt && !totpPrompt && !imeVisible,
     )
     DisposableEffect(activity, connection) {
         val sink: (android.view.KeyEvent) -> Boolean = { event ->
-            hardwareKeysAllowed && connection.sendHardwareKey(event)
+            hardwareInputAllowed && connection.sendHardwareKey(event)
         }
         activity?.hardwareKeySink = sink
         onDispose { if (activity?.hardwareKeySink === sink) activity?.hardwareKeySink = null }
@@ -2578,6 +2674,23 @@ private fun SessionScreen(
             )
             val view = PictureView(base, zoom, pan)
             val viewNow by rememberUpdatedState(view)
+            // A physical mouse owns the picture only while the session is what
+            // the user is looking at. Its hover, wheel and side buttons arrive
+            // as generic motion events; the primary button still comes in as a
+            // touch stream and keeps using the gesture below.
+            val mouse = remember(connection) { MouseDriver(connection) }
+            DisposableEffect(activity, connection) {
+                val sink: (android.view.MotionEvent) -> Boolean = { event ->
+                    hardwareInputAllowed && mouse.handle(event, viewNow)
+                }
+                activity?.hardwarePointerSink = sink
+                onDispose {
+                    if (activity?.hardwarePointerSink === sink) {
+                        activity?.hardwarePointerSink = null
+                    }
+                    mouse.releaseAll()
+                }
+            }
             // Re-entering the page re-attaches the texture and the new chain
             // starts at the next keyframe. Until the decoder has produced a
             // frame since this page opened, the cached picture stands in --
@@ -2669,6 +2782,12 @@ private fun SessionScreen(
                         val doubleTapSlopPx = DOUBLE_TAP_SLOP_DP.dp.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            // A mouse always points directly (whatever touch
+                            // mode is selected) and has its own right button,
+                            // so the touchpad and long-press shortcuts do not
+                            // apply to it.
+                            val mousePointer = down.type == PointerType.Mouse
+                            val trackpad = trackpadNow && !mousePointer
                             val shown = viewNow
                             val downRect = shown.rect ?: return@awaitEachGesture
                             if (!downRect.contains(down.position.x, down.position.y)) {
@@ -2682,7 +2801,7 @@ private fun SessionScreen(
                                 focusManager.clearFocus(force = true)
                             }
                             val now = SystemClock.uptimeMillis()
-                            val doubleTap = !trackpadNow && shown.zoom > 1.001f &&
+                            val doubleTap = !trackpad && shown.zoom > 1.001f &&
                                 now - lastTapAt[0] < DOUBLE_TAP_MS &&
                                 (down.position - lastTapPos[0]).getDistance() < doubleTapSlopPx
                             lastTapAt[0] = now
@@ -2704,7 +2823,7 @@ private fun SessionScreen(
                             val start = picturePoint(down.position, shown)
                             var last = down.position
                             var moved = false
-                            var leftDown = start != null && !trackpadNow
+                            var leftDown = start != null && !trackpad
                             var multi = false
                             var intent = INTENT_NONE
                             var announced = INTENT_NONE
@@ -2716,7 +2835,7 @@ private fun SessionScreen(
                             // 触控板: the down itself presses nothing on the
                             // host. A tap clicks where the cursor stands, and
                             // only a swipe longer than the slop moves it.
-                            if (start != null && !trackpadNow) {
+                            if (start != null && !trackpad) {
                                 android.util.Log.i(
                                     "MolinkInput",
                                     "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
@@ -2734,7 +2853,8 @@ private fun SessionScreen(
                             try {
                                 while (true) {
                                     val stillPossible =
-                                        !moved && !multi && (leftDown || trackpadNow) && !longPressDone
+                                        !moved && !multi && !mousePointer &&
+                                            (leftDown || trackpad) && !longPressDone
                                     val remaining = LONG_PRESS_MS - (SystemClock.uptimeMillis() - downAt)
                                     val event = if (stillPossible && remaining > 0) {
                                         withTimeoutOrNull(remaining) { awaitPointerEvent() }
@@ -2745,7 +2865,7 @@ private fun SessionScreen(
                                         longPressDone = true
                                         // 触控板: the right click lands where the
                                         // cursor is, not under the finger.
-                                        val point = if (trackpadNow) {
+                                        val point = if (trackpad) {
                                             cursor.x.toDouble() to cursor.y.toDouble()
                                         } else {
                                             picturePoint(last, viewNow)
@@ -2766,7 +2886,7 @@ private fun SessionScreen(
                                             android.util.Log.i(
                                                 "MolinkInput",
                                                 "long-press right click" +
-                                                    if (trackpadNow) " (触控板)" else "",
+                                                    if (trackpad) " (触控板)" else "",
                                             )
                                         }
                                         continue
@@ -2778,7 +2898,7 @@ private fun SessionScreen(
                                         val delta = change.position - last
                                         if (!multi && delta.getDistance() > moveSlopPx) {
                                             moved = true
-                                            if (trackpadNow) {
+                                            if (trackpad) {
                                                 // Relative movement: the same
                                                 // finger travel across the
                                                 // picture moves the host pointer
@@ -2918,7 +3038,7 @@ private fun SessionScreen(
                                 if (leftDown) connection.sendRelease(Molk.BUTTON_LEFT)
                                 // 触控板: lifting without a swipe is the click,
                                 // at the cursor the ring is drawn on.
-                                if (trackpadNow && start != null && !moved && !longPressDone) {
+                                if (trackpad && start != null && !moved && !longPressDone) {
                                     connection.sendPress(
                                         cursor.x.toDouble(), cursor.y.toDouble(), Molk.BUTTON_LEFT,
                                     )

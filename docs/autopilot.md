@@ -863,6 +863,21 @@
 > （右侧修饰键保持右侧）、AltLeft+Enter；按返回键回到首页、主机 0 条输入；打开文件面板后按键
 > 0 条到主机；点工具条键盘键后 `mInputShown=true`，`input text ok` 仍走 `text 'o'`/`text 'k'`。
 > 未验证：实体手机与真实蓝牙键盘（键位跟随手机布局）、长按连发与同时按住多个修饰键。
+> 物理鼠标（0.12.99 / 12099）：OTG/蓝牙鼠标此前只能当手指用——悬停不移动指针、滚轮不滚动、
+> 右键中键没有。现在会话页在 `MainActivity.dispatchGenericMotionEvent` 接管鼠标的通用运动事件：
+> 悬停（`ACTION_HOVER_MOVE`）按当前缩放/平移换算成归一化坐标发 `move`；滚轮（`ACTION_SCROLL`）
+> 发 `wheel`（`net/MouseWheel` 累计 1/120 细分、向上=负 dy、单事件上限 8 档）；右键/中键
+> （`ACTION_BUTTON_PRESS/RELEASE`）按下时把坐标一并发出、抬起释放（`net/MouseButtons`：
+> Android 2/4 → 宿主 3/2），离开会话页或页面销毁时补发未释放的按键。左键仍走触摸通路，
+> 拖动保留 pointer capture 与边缘夹取；鼠标按住 520 ms 不再触发“长按=右键”
+> （`PointerType.Mouse`），触控板模式对鼠标强制直接指针。
+> 实测（molink3 5556 + `tools/fake_input_host.py` 40851）：`input mouse motionevent DOWN/MOVE/UP`
+> 到主机是 `move 0.5,0.22016 | button 1 down` → `move 0.59259,0.30247` → `button 1 up`；
+> 同一位置按住 1.3 s 只有 press/release、无右键，手指按住 520 ms 仍发 `button 3 down/up`（对照）；
+> `testDebugUnitTest` 33 套件 188 例 0 失败（新增 `PhysicalMouseTest` 8），`logcat -b crash` 0 行。
+> 未验证：悬停/滚轮/右键的真机注入——模拟器没有鼠标输入设备（`getevent` 只有触摸屏与键盘），
+> `input mouse roll` 被 InputDispatcher 以 “pointer is not down” 丢弃，`input trackball roll`
+> 被转成方向键，控制台 `EV_REL` 也进不了任何设备；这三档只有单测与协议形状覆盖，真机未验证。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
