@@ -746,6 +746,23 @@
 > `logcat -b crash` 0 行；`adb install -r` Success，`firstInstallTime` 保留
 > （2026-12-03 17:13:57）。未验证：Windows 宿主 `C:\` 形式的记住与失效回退、真机手感。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话详情/连接信息页」「文件页按名称排序搜索」。
+> 文件页排序与搜索（0.12.91 / 12091）：路径行下新增「搜索当前文件夹」输入框与「名称 ↑/↓」排序片。
+> 过滤和排序都在手机上做（`transfer/BrowseList` 纯函数，单测 5 例）：目录恒在文件前，两个方向都
+> 忽略大小写比较名称；查询只对当前目录生效，进入/退回目录时自动清空并收起键盘；无匹配给
+> 「没有名称包含「query」的文件。」，有匹配显示「匹配 N / M 项」。排序写进 `app_settings`
+> （`browse_sort`），离开面板、杀进程后保持。
+> 实测（molink2 5556 + 本机 core 40701，宿主 `/home/zwy/molink-sort`：3 目录 + 4 文件）：
+> 升序 alpha-dir/beta-dir/Zeta-dir/apple.txt/Banana.bin/cherry-2024.log/Zulu.dat，降序
+> Zeta-dir/beta-dir/alpha-dir/Zulu.dat/cherry-2024.log/Banana.bin/apple.txt；重装后打开文件页
+> 直接停在该目录且排序片仍是「名称 ↓」；搜索 `an` →「匹配 1 / 7 项」只留 Banana.bin，`zzz` →
+> 无匹配提示，清空后 7 项回来。`testDebugUnitTest` 27 套件 139 例 0 失败，`logcat -b crash` 0 行，
+> `adb install -r` Success、`firstInstallTime` 保留（2026-12-03 17:13:57）。截图
+> `docs/screenshots/android-0.12.91-sort-asc.png`、`…-sort-desc.png`、`…-search.png`、`…-search-none.png`。
+> 未验证：真机中文输入（`adb input text` 只能 ASCII）、千级目录滚动观感。
+> 坑：宿主剪贴板被 GMS 当成 `ACTION_REMOTE_COPY` 时 `RemoteCopyShareSheetActivity` 会反复抢焦点，
+> 每次都盖住工具栏；`pm disable --user 0 com.google.android.gms/.nearby.sharing.RemoteCopyShareSheetActivity`
+> （模拟器已 `adb root`）可让 UI 自动化继续。
+> 下一步：真机走查仍是唯一大缺口；功能候补「会话详情/连接信息页」。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -77,6 +78,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -112,6 +114,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.IntOffset
@@ -152,6 +155,8 @@ import com.molink.app.ui.QrScannerScreen
 import com.molink.app.render.PictureGeometry
 import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
+import com.molink.app.transfer.BrowseList
+import com.molink.app.transfer.BrowseSort
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferQueue
@@ -4047,6 +4052,23 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris -> if (uris.isNotEmpty()) connection.files.upload(uris, uploadDest) }
 
+    val context = LocalContext.current
+    val settings = remember { AppSettings(context) }
+    // The order survives leaving the panel; the query is per folder, because
+    // a filter typed for one folder reads as a broken list in the next one.
+    var sort by remember { mutableStateOf(settings.browseSort()) }
+    var query by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // A query typed for one folder reads as a broken list in the next one,
+    // and a user who just tapped into a folder does not want the keyboard
+    // still covering the bottom half of the folder they opened.
+    LaunchedEffect(listing?.path) {
+        query = ""
+        focus.clearFocus()
+        keyboard?.hide()
+    }
+
     LaunchedEffect(Unit) {
         // Reopen where this host's panel was last left; a first visit (or a
         // folder the host no longer has) still lands on the volume list.
@@ -4127,13 +4149,40 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BrowseSearchField(query = query, onQueryChange = { query = it })
+                    Spacer(Modifier.width(8.dp))
+                    BrowseSortChip(sort) { next ->
+                        sort = next
+                        settings.setBrowseSort(next)
+                    }
+                }
+
                 val entries = listing?.entries.orEmpty()
-                if (entries.isEmpty()) {
+                // Filtering and ordering are local: a big folder answers as
+                // fast as the text arrives and the host's own order does not
+                // matter. Folders stay first in both directions.
+                val rows = BrowseList.arrange(entries, query, sort)
+                if (rows.isEmpty() && listing != null) {
                     Text(
-                        "这个文件夹是空的。",
+                        if (query.isBlank()) "这个文件夹是空的。"
+                        else "没有名称包含「${query.trim()}」的文件。",
                         color = Color(0xFF6B7A90),
                         fontSize = 12.sp,
                         modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                }
+                if (query.isNotBlank() && rows.isNotEmpty()) {
+                    Text(
+                        "匹配 ${rows.size} / ${entries.size} 项",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(bottom = 2.dp),
                     )
                 }
                 // A plain scroll column, not a LazyColumn: the whole tree is a
@@ -4144,11 +4193,13 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                         .weight(1f)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    entries.forEach { entry ->
+                    rows.forEach { entry ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
                                     if (entry.dir) {
                                         connection.files.browse(
                                             entryPath(listing?.path.orEmpty(), entry),
@@ -4282,6 +4333,73 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                 }
             }
         }
+}
+
+@Composable
+private fun RowScope.BrowseSearchField(query: String, onQueryChange: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .weight(1f)
+            .height(38.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF1E2938))
+            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(50))
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.Search,
+            contentDescription = null,
+            tint = Color(0xFFA8B5C7),
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = TextStyle(color = Color(0xFFEEF3FA), fontSize = 13.sp),
+            cursorBrush = SolidColor(Color(0xFF5EEAD4)),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text("搜索当前文件夹", color = Color(0xFF6B7A90), fontSize = 13.sp)
+                    }
+                    inner()
+                }
+            },
+            modifier = Modifier.weight(1f),
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "清除搜索",
+                    tint = Color(0xFFA8B5C7),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+/// The folder order. Two states only, so the chip itself flips them instead
+/// of opening a menu; its label is the current order.
+@Composable
+private fun BrowseSortChip(sort: BrowseSort, onToggle: (BrowseSort) -> Unit) {
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF1E2938))
+            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(50))
+            .clickable { onToggle(sort.toggled()) }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(sort.label, color = Color(0xFFA8B5C7), fontSize = 11.sp)
+    }
 }
 
 @Composable

@@ -637,6 +637,20 @@
   宿主 sha256 同为 `e4bbadee…bfed`；`no-viewer.bin` 点「打开」停在面板并给提示，logcat
   `MolinkFiles: open task=2 no handler`。`testDebugUnitTest` 24 套件 130 例 0 失败。
   未验证：Android 8/9 的 FileProvider 分支、真机查看器选择。
+- 已完成（文件页排序与搜索，0.12.91 / 12091）：文件页在路径行下多一行「搜索当前文件夹」输入框
+  与「名称 ↑/↓」排序片。过滤与排序都在手机上做（`transfer/BrowseList` 纯函数），敲字不发请求，
+  千条目录也跟得上输入；目录始终排在文件前，两个方向都按名称忽略大小写比较（同名字再按原字符串
+  稳定排序）。查询只作用于当前目录，进入下一层或回到上层时自动清空并收起键盘；无匹配时写
+  「没有名称包含「query」的文件。」，有匹配时给「匹配 N / M 项」。排序写进 `app_settings`
+  的 `browse_sort`，离开面板、杀进程后仍保持。
+  实测（molink2 5556 + 本机 core 40701，宿主目录 `/home/zwy/molink-sort`：3 个目录 + 4 个文件）：
+  升序 `alpha-dir, beta-dir, Zeta-dir, apple.txt, Banana.bin, cherry-2024.log, Zulu.dat`，
+  降序 `Zeta-dir, beta-dir, alpha-dir, Zulu.dat, cherry-2024.log, Banana.bin, apple.txt`
+  （目录仍在最前）；杀进程重装后打开文件页直接停在该目录、排序片仍是「名称 ↓」；搜索 `an` →
+  「匹配 1 / 7 项」只留 `Banana.bin`，`zzz` → 上述无匹配提示，清空后 7 项回来。
+  `testDebugUnitTest` 27 套件 139 例 0 失败（新增 `BrowseListTest` 5）。截图
+  `docs/screenshots/android-0.12.91-sort-asc.png`、`…-sort-desc.png`、`…-search.png`、`…-search-none.png`。
+  未验证：真机上的中文输入（`adb input text` 只能打 ASCII）、超大目录（千级）滚动观感。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

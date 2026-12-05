@@ -2,6 +2,8 @@ package com.molink.app.store
 
 import android.content.Context
 
+import com.molink.app.transfer.BrowseSort
+
 /// How the remote picture is placed on the phone screen. Both modes keep the
 /// host's aspect ratio: `fit` leaves symmetric bars, `fill` crops the edges of
 /// a picture that would otherwise be smaller than the phone.
@@ -105,6 +107,15 @@ class AppSettings(context: Context) {
         prefs.edit().putBoolean(KEY_TRUST_ID_CERT, enabled).apply()
     }
 
+    /// How the file panel orders a folder (name ascending or descending).
+    /// Folders stay first either way; see `BrowseList`.
+    fun browseSort(): BrowseSort =
+        BrowseSort.fromWire(prefs.getString(KEY_BROWSE_SORT, null))
+
+    fun setBrowseSort(sort: BrowseSort) {
+        prefs.edit().putString(KEY_BROWSE_SORT, sort.wire).apply()
+    }
+
     private companion object {
         const val PREFS = "app_settings"
         const val KEY_DISPLAY = "display_mode"
@@ -115,5 +126,6 @@ class AppSettings(context: Context) {
         const val KEY_SESSION_FILTER = "session_filter"
         const val KEY_ID_SERVER = "id_server"
         const val KEY_TRUST_ID_CERT = "trust_id_server_cert"
+        const val KEY_BROWSE_SORT = "browse_sort"
     }
 }
