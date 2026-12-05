@@ -10,6 +10,7 @@ import {
   KeyRound,
   Keyboard,
   Languages,
+  LayoutGrid,
   Moon,
   MousePointer2,
   Network,
@@ -735,6 +736,10 @@ export function PreferencesControls({
   const setWatermarkFade = useAppStore((state) => state.setWatermarkFade)
   const autoAudio = useAppStore((state) => state.autoAudio)
   const setAutoAudio = useAppStore((state) => state.setAutoAudio)
+  const newConnectionMode = useAppStore((state) => state.newConnectionMode)
+  const setNewConnectionMode = useAppStore(
+    (state) => state.setNewConnectionMode,
+  )
   const remoteClipboardFiles = useAppStore(
     (state) => state.remoteClipboardFiles,
   )
@@ -845,6 +850,25 @@ export function PreferencesControls({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <LayoutGrid size={14} className="text-accent" />
+                {t('settings.newConnectionWindow')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.newConnectionWindowHint')}
+              </div>
+            </div>
+            <Toggle
+              checked={newConnectionMode !== 'tab'}
+              onChange={(enabled) =>
+                setNewConnectionMode(enabled ? 'sessions' : 'tab')
+              }
+              label={t('settings.newConnectionWindow')}
+            />
           </div>
 
           <div className="space-y-2">
