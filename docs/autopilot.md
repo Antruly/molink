@@ -635,8 +635,26 @@
 > `…-home-reasons.png`。
 > 未验证：真机（厂商通知样式、系统字号放大），以及 0.12.83 的发布包——本轮按发布纪律没有建
 > `android-*` 单平台 tag/release，APK 只能挂在 v<版本> release 上。
-> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」「失败通知里直接给
-> 「重试」动作（现在只有断开，重试要点进会话页）」。`
+> 通知里的重试（0.12.84 / 12084）：失败会话此前只有「断开」，想重连得点进会话页。现在
+> 通知行按 `canRetry`（纯函数）决定是否给「重试」：只在会话真的在等待时出现——失败且不是
+> 缺验证码/动态码，或正在退避重连；点击走服务 `ACTION_RETRY` → `SessionRegistry.retry(address)`，
+> 只对 Failed/Reconnecting 生效，已连接的陈旧通知不会开出第二条 socket。单会话前台通知从
+> intent 带上该标记，多会话每行各自判断；顺带给三个 PendingIntent 分开请求码
+> （notice/stop/retry），此前 断开 与 打开 同用一个 id。
+> 实测（molink2 + 0.12.56 合成宿主 40821）：连 `10.0.2.2:40821`（无监听）→ 通知行
+> 「未连接 · 连不上主机」，展开可见「重试」「断开」（`dumpsys notification` actions=2、
+> `channel=molink_alerts importance=3`、bigText 为短行+完整建议）；起宿主后点「重试」→ logcat
+> `retry request: 10.0.2.2:40821 state=Failed restarted=true` → `hello` → `surface 640x360
+> ready` → 首帧 `applied=true`，通知原地变「已连接 · 640×360」、actions=1、渠道回到
+> `molink_sessions`，分组头从「2 个会话 · 1 个需要处理」回到「2 个会话正在进行」；对
+> `192.168.2.112:40821`（宿主拒绝）的失败行再点「重试」→ 仍回到同一条「未连接 · 局域网访问
+> 关闭」，宿主 `sessions=1` 未增加、无第二次连接；三路时失败行两枚动作、健康行只有「断开」；
+> 只留失败会话时前台通知本身就是它且带「重试」（EXTRA_RETRY 生效）。`logcat -b crash` 应用
+> 0 崩溃；`testDebugUnitTest` 19 套件 106 例 0 失败（SessionNoticesTest 新增 1 例、扩了 id 断言）。
+> 未验证：真机（通知动作栏样式、系统字号放大）；缺验证码/动态码两档不给「重试」只有单测断言，
+> 模拟器上没构造出该态。
+> 截图 `docs/screenshots/android-0.12.84-notice-retry.png`。
+> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」。
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
