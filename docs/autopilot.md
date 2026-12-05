@@ -1052,6 +1052,34 @@
 > 切换；验证码与动态码两档只用单元测试覆盖（未在真会要码的宿主上实拨）；同一网络类型下
 > 网络实际恢复（路由器重启、电话但 Wi-Fi 不掉）不会触发自动重试，仍需手动。
 
+> 同一网络下的失败会话自动恢复（0.12.109 / 12109）：上一轮只在网络类型变化时重建失败会话，
+> 路由器重启、宿主重启这类「手机链路没动、通路自己回来了」的情况仍停在失败卡上等手动重试。
+> 现在 `Failed + Offline`（且不需要验证码/动态码）的会话会在后台做轻量探测：对最后一次拨号
+> 的地址每 15/30/60/120/240 秒做一次裸 TCP 连接（2 s 超时，不握手、不发 hello），连上才调
+> `retryNow()`；5 次探完记 `recovery probe budget spent` 后停下，对真正离线的主机不会变成持续
+> 拨号风暴。判定与间隔抽到 `store/RecoveryProbe`（`Step` / `intervalMs`，新增
+> `RecoveryProbeTest` 7 例），连接层在进入 Failed 时启动、离开 Failed（手动重试、换网重拨、
+> 连接成功、断开）立即取消，地址取 `attemptConnect` 里刚解析的 `lastHost/lastPort`。
+> 实测（molink3 5556，默认网络切到 Wi-Fi 101，全程无 `MolinkNetwork` 切换行）：
+> 连无进程的 `10.0.2.2:40922` → 3 次 `ConnectException` 后失败页；02:58:58
+> `recovery probe #1 10.0.2.2:40922 reachable=false`；在原端口起 `tools/fake_file_host.py`
+> 后 02:59:28 `.026 probe #2 reachable=true`、`.557 hello stream=true push=true`、
+> `.595 frame seq=1 640x360 tiles=1 codec=bgra keyframe=true applied=true` —— 点按 0 次，
+> 首页卡片 `已连接 · 640×360`、工具条 `640×360 · 40fps / 35.2MB/s · 延迟6ms`，画面带
+> 640×360 tile（中心像素 #1E2938）与对称黑边。第二组用有色宿主
+> `tools/fake_display_host.py`（40924，640×360 深蓝底 + 青色竖带）：失败后起宿主，
+> `03:03:31 recovery probe #1 … reachable=true` → hello/welcome → 会话页工具条
+> `10.0.2.2:40924 / 640×360 · 10fps / 8.8MB/s · 延迟4ms`，画面深蓝底 + 青带、黑边 866/867 像素。
+> 反向对照：`10.0.2.2:40923` 始终保持无监听，`probe #1..#5` 按 15/30/60/120/240 s 各打一次，
+> 03:08:37.722 第 5 次后 `recovery probe budget spent`，不再有第 6 次、也没有 hello；
+> 同进程里 40922/40924 两路会话全程未断。`testDebugUnitTest` 42 套件 253 例 0 失败，
+> `logcat -b crash` 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留
+> （2026-12-05 15:44:43）。截图 `docs/screenshots/android-0.12.109-same-link-failed.png`（失败页）、
+> `…-same-link-failed-home.png`（失败卡与已连接卡并存）、`…-same-link-recovered-home.png`、
+> `…-same-link-recovered-session.png`、`…-recovery-session-colour.png`。
+> 未验证：真机在真实路由器重启/宿主重启下的恢复时延；设备 ID 主机换了地址时探测仍打上次
+> 解析出的地址，需要换网重拨或手动重试才会重新解析。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

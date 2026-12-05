@@ -12,6 +12,7 @@ import com.molink.app.render.SessionAudio
 import com.molink.app.render.VideoDecoder
 import com.molink.app.store.AppSettings
 import com.molink.app.store.NetworkRetry
+import com.molink.app.store.RecoveryProbe
 import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +36,8 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 /// What the host said in its `welcome`, reduced to what the session screen
@@ -371,15 +375,28 @@ class MolinkConnection(
     /// only honest if the phone has since moved to a different one.
     @Volatile
     private var failedOnKind: NetworkKind? = null
+    /// Where the last attempt was dialling. A failed card probes this address
+    /// with one bare TCP connect before spending a real reconnect on it, so a
+    /// host that is still down is not turned into a retry loop.
+    @Volatile
+    private var lastHost: String? = null
+    @Volatile
+    private var lastPort: Int = 0
+    private var recoveryJob: Job? = null
 
     init {
         // Remember which link the session died on, so a later automatic retry
         // knows the phone actually changed networks instead of re-dialling a
-        // dead host on the same one.
+        // dead host on the same one. A failed card also starts the slow
+        // reachability probe: the same link may outlive a router reboot or a
+        // host restart, and that recovery must not need a tap.
         scope.launch {
             _state.collect { state ->
                 if (state is ConnectionState.Failed) {
                     failedOnKind = networkMonitor.kind.value
+                    startRecoveryProbe()
+                } else {
+                    stopRecoveryProbe()
                 }
             }
         }
@@ -820,6 +837,7 @@ class MolinkConnection(
     fun close() {
         closed = true
         reconnectJob?.cancel()
+        stopRecoveryProbe()
         cleanupSocket()
         networkMonitor.close()
         video.release()
@@ -1061,6 +1079,8 @@ class MolinkConnection(
             return
         }
         val (host, port) = endpoint
+        lastHost = host
+        lastPort = port
         // A typed verification code is a complete credential, so it is the only
         // thing sent when the user provided one. Without it the client asks the
         // host for its loopback session token -- which a phone off the host's
@@ -1180,6 +1200,60 @@ class MolinkConnection(
         4 -> 4_000L
         else -> 8_000L
     }
+
+    /// A failed card is not necessarily a dead host: the phone's link can stay
+    /// exactly as it was while the router in between reboots or the host
+    /// finishes restarting. Re-dialling on a fixed clock would spend a full
+    /// reconnect (and its three probes) on a host that is still down, so the
+    /// cheap test comes first: one bare TCP connect to the address of the last
+    /// attempt. Only a connection that succeeds wakes the session up. The gap
+    /// grows (15 s → 4 min) and the budget ends after five probes, which
+    /// covers the usual "came back within a couple of minutes" case without
+    /// leaving the radio busy all night.
+    private fun startRecoveryProbe() {
+        if (closed) return
+        if (recoveryJob?.isActive == true) return
+        recoveryJob = scope.launch {
+            var probes = 0
+            while (!closed) {
+                delay(RecoveryProbe.intervalMs(probes))
+                when (RecoveryProbe.step(_state.value, networkMonitor.kind.value)) {
+                    RecoveryProbe.Step.Stop -> return@launch
+                    RecoveryProbe.Step.Wait -> continue
+                    RecoveryProbe.Step.Probe -> Unit
+                }
+                val host = lastHost ?: return@launch
+                val port = lastPort
+                if (port <= 0) return@launch
+                probes += 1
+                val reachable = probeTcp(host, port)
+                Log.i(TAG, "recovery probe #$probes $host:$port reachable=$reachable")
+                if (reachable) {
+                    retryNow()
+                    return@launch
+                }
+                if (probes >= RecoveryProbe.MAX_PROBES) {
+                    Log.i(TAG, "recovery probe budget spent; waiting for a person or a link change")
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun stopRecoveryProbe() {
+        recoveryJob?.cancel()
+        recoveryJob = null
+    }
+
+    private suspend fun probeTcp(host: String, port: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), RecoveryProbe.PROBE_TIMEOUT_MS)
+                }
+                true
+            }.getOrDefault(false)
+        }
 
     private fun openSocket(host: String, port: Int, sessionToken: String, hostName: String) {
         val url = "ws://$host:$port/ws/session"
