@@ -183,23 +183,37 @@ class FileTransfer(
         enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
     }
 
-    fun upload(uri: Uri) {
+    fun upload(uri: Uri) = upload(listOf(uri))
+
+    /// Queue a whole picker selection. Files keep the order the picker
+    /// returned them and run one after another like every other transfer; a
+    /// file whose size cannot be read is skipped and counted instead of
+    /// aborting the rest of the choice.
+    fun upload(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         transferGuard?.invoke()?.let { blocked ->
             _notice.value = blocked
             return
         }
         scope.launch {
-            val meta = readMeta(uri)
-            if (meta == null) {
-                _notice.value = "无法读取所选文件，请换一个文件再试。"
-                return@launch
+            var queued = 0
+            var skipped = 0
+            for (uri in uris) {
+                val meta = readMeta(uri)
+                if (meta == null) {
+                    skipped++
+                    continue
+                }
+                enqueue(
+                    Work.Upload(
+                        nextTaskId.getAndIncrement(), uri, meta.first, meta.second,
+                        resume = "android|${meta.first}|${meta.second}",
+                    ),
+                )
+                queued++
             }
-            enqueue(
-                Work.Upload(
-                    nextTaskId.getAndIncrement(), uri, meta.first, meta.second,
-                    resume = "android|${meta.first}|${meta.second}",
-                ),
-            )
+            Log.i(TAG, "upload batch picked=${uris.size} queued=$queued skipped=$skipped")
+            UploadBatch.notice(queued, skipped)?.let { _notice.value = it }
         }
     }
 

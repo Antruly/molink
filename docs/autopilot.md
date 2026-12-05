@@ -683,7 +683,22 @@
 > （`…-switch-failed.png`）；单会话标题不可点、无 ⇄。`testDebugUnitTest` 20 套件 115 例
 > 0 失败（新增 SessionSwitchTest 7）。坑：给标题旁的「⇄ 3 路」药丸占 90 px，会把
 > `10.0.2.2:40701` 截成 `10.0.2.4…`——端口必须单独渲染。未验证：真机长地址观感与 ⇄ 手感。
-> 下一步：真机走查仍是唯一大缺口；功能候补「上传多选与批量入队」。
+> 上传多选与批量入队（0.12.87 / 12087）：文件页「上传文件 · 可多选」改用系统多选
+> 选择器，一次选中的文件按选择顺序逐个入队（`FileTransfer.upload(uris)`），与其它
+> 传输共用一条队列、一次只跑一个；单个文件读不出大小时跳过并计数，底部提示
+> 「已加入 N 个上传任务，另有 M 个文件无法读取」，单文件成功不打扰。队列标题同时
+> 区分状态：此前把排队中的行也算进「进行中」，批量入队时 3 个任务只跑 1 个却写
+> 「进行中 3」；现在「传输任务 · N · 进行中 X · 等待 Y」（`TransferQueue.header` 纯函数）。
+> 实测（molink2 + 本机 core 40701）：一次选 u7(600MB)+u5(200MB)+u6(200MB) → logcat
+> `upload batch picked=3 queued=3 skipped=0`，队列「传输任务 · 3 · 进行中 1 · 等待 2」、
+> u5/u6 行「排队中」+「取消」、提示「已加入 3 个上传任务，按顺序上传。」
+> （`android-0.12.87-upload-batch.png`）；三个文件依次完成，宿主
+> `/home/zwy/moLink/__ffff_127.0.0.1/2026-12-05/` 的 `u7.bin`(629145600 字节)、
+> `u5 (3).bin`、`u6 (3).bin` sha256 与手机源文件逐一相同（`…-upload-batch-done.png`）。
+> 回归：单文件选择仍是一行任务、无批量提示（`upload batch picked=1 queued=1`）；
+> `testDebugUnitTest` 23 套件 123 例 0 失败（新增 `UploadBatchTest` 5、`TransferQueueTest` 3），
+> `logcat -b crash` 应用 0 崩溃。未验证：真机多选选择器与长文件名观感。
+> 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

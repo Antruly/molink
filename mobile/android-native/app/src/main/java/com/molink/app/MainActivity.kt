@@ -153,6 +153,7 @@ import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
 import com.molink.app.transfer.RemoteEntry
 import com.molink.app.transfer.TransferKind
+import com.molink.app.transfer.TransferQueue
 import com.molink.app.transfer.TransferStatus
 import com.molink.app.transfer.TransferTask
 import androidx.compose.ui.Alignment
@@ -4037,8 +4038,8 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     val tasks by connection.files.tasks.collectAsState()
     val notice by connection.files.notice.collectAsState()
     val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) connection.files.upload(uri) }
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris -> if (uris.isNotEmpty()) connection.files.upload(uris) }
 
     LaunchedEffect(Unit) {
         if (connection.files.listing.value == null) connection.files.browse("")
@@ -4185,11 +4186,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     // follow the newest row; progress updates alone do not move
                     // the list, so reading an older row stays possible.
                     Text(
-                        buildString {
-                            append("传输任务 · ${tasks.size}")
-                            val active = tasks.count { it.active }
-                            if (active > 0) append(" · 进行中 $active")
-                        },
+                        TransferQueue.header(tasks),
                         color = Color(0xFFA8B5C7),
                         fontSize = 11.sp,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
@@ -4236,7 +4233,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("上传文件", fontSize = 14.sp)
+                        Text("上传文件 · 可多选", fontSize = 14.sp)
                     }
                     if (tasks.any { !it.active }) {
                         TextButton(onClick = { connection.files.clearFinished() }) {
