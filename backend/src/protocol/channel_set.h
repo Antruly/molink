@@ -48,6 +48,13 @@ inline constexpr uint32_t kHostChannels =
 /// this field keeps exactly the traffic it had.
 inline constexpr uint32_t kChannelsAll = kHostChannels;
 
+
+/// A viewer that lists its channels but leaves out video asked for a session
+/// without a picture: file transfer, chat or terminal only.
+constexpr bool channels_want_video(uint32_t channels) {
+  return (channels & channel_bit(session_channel::video)) != 0;
+}
+
 constexpr const char* channel_name(session_channel channel) {
   switch (channel) {
     case session_channel::video:

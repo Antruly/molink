@@ -3616,9 +3616,14 @@ void session_controller::on_text(const std::string& text) {
       session->vp9_stream = caps.vp9;
       session->vp8_stream = caps.vp8;
       session->webrtc = caps.webrtc;
-      if (!intent_wants_video(session->intent)) {
-        // A files/chat/terminal session never receives a picture, so it must
-        // not vote in the "every viewer can decode X" tests either.
+      // A session that did not ask for video - by intent or by leaving the
+      // channel out of its declared set - must not receive frames and must not
+      // vote in the "every viewer can decode X" tests. The channel mask itself
+      // is left as the viewer declared it; only the stream capabilities change.
+      const bool wants_video =
+          intent_wants_video(session->intent) &&
+          protocol::channels_want_video(session->channels);
+      if (!wants_video) {
         session->av1 = false;
         session->av1_stream = false;
         session->h264_stream = false;
@@ -3627,10 +3632,6 @@ void session_controller::on_text(const std::string& text) {
         session->tile_deflate = false;
         session->push_enabled = false;
         session->webrtc = false;
-        // The channel set follows: this page asked for no picture, so the
-        // welcome must not claim the video channel is on.
-        session->channels &=
-            ~protocol::channel_bit(protocol::session_channel::video);
       }
       return caps;
     };
