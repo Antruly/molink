@@ -952,6 +952,24 @@
 > Windows 宿主 `C:\` 下的创建。
 > 截图 `docs/screenshots/android-0.12.102-new-folder-dialog.png`、`…-new-folder-invalid.png`、
 > `…-new-folder-created.png`。
+> 传输队列全部取消（0.12.103 / 12103）：多选下载十几项后只能逐行取消。队列标题行右侧新增
+> 「全部取消」，只在存在进行中/排队任务时出现；确认框按当前队列说明影响（进行中 1 个 + 排队 N 个）；
+> 确认后 `FileTransfer.cancelAll()` 清空排队任务、给正在跑的那一项发
+> `{"type":"file","action":"cancel","id":<host id>}`、删掉半截下载文件，行状态变「已取消」，
+> 面板提示「已取消 N 个传输」。标题行改为单行省略、取消入口用紧凑可点文本——`TextButton`
+> 的最小宽度曾让标签在长标题（`传输任务 · 12 · 进行中 1 · 等待 9`）下整段消失。
+> 判定与文案抽到 `TransferQueue.activeCount` / `cancelSummary`（`TransferQueueTest` 新增 2 例）。
+> 实测（molink2 5558 + `tools/fake_file_host.py` 40871，50 MB 文件、64 KiB/50 ms 分块）：
+> 三项并发（1 进行 + 2 排队）时标题「传输任务 · 3 · 进行中 1 · 等待 2」右侧出现红色「全部取消」，
+> 点开显示「将停止正在进行的传输，并取消排队的 2 个；未下载完的部分会被删除。」；确认后三行
+> 全部「已取消」、标题回到「传输任务 · 3」、提示「已取消 3 个传输。」；假宿主打印
+> `{"type":"file","action":"cancel","id":7}` 与 `CANCEL RECEIVED id=7 after … bytes`；
+> `/sdcard/Download/moLink` 没有 `big.bin`/`small.bin` 半截文件；`MolinkFiles: cancel all tasks=3`，
+> `logcat -b crash` 应用 0 行。`testDebugUnitTest` 37 套件 226 例 0 失败，`adb install -r` Success、
+> `firstInstallTime` 保留（2026-12-05 15:44:43）。截图
+> `docs/screenshots/android-0.12.103-cancel-all-button.png`、`…-cancel-all-dialog.png`、
+> `…-cancel-all-done.png`。未验证：真机手感；真实主机上超大文件（>1 GB）中途取消——本机宿主
+> 太快（400 MB 约 1.5 s），用 `tools/fake_file_host.py` 拉长时间验证。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
