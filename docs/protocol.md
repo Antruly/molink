@@ -319,8 +319,15 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 
 已生效的行为：声明里没有 `clipboard` 的会话不再收到任何宿主剪贴板推送（文本、文件、
 图片），`clipboard.route` 日志在无其他候选时记 `reason=channel_off`；声明里带
-`terminal` 的会话可以在这条连接上开终端（§4.1.4）。其余通道目前只做协商与回显，
-发送路径逐步接入。
+`terminal` 的会话可以在这条连接上开终端（§4.1.4）；声明里没有 `files` 的会话发来的
+`file` 消息（`browse` / `request` / `pull` / `offer` / `mkdir` / `complete` /
+`cancel`）与二进制 `file_data` 分块会被拒绝，前者按面板认识的结构回
+`{"type":"file","action":<动作>,"ok":false,"code":"channel_off"}`，后者回
+`error`（`code=channel_off`），并各写一行 `file.channel.error` 日志。剪贴板文件动作
+（`clipboard-pull` / `clipboard-offer` / `clipboard-set` /
+`clipboard-fetch-failed`）虽然也走 `file` 消息，但归 `clipboard` 通道，声明了
+`clipboard` 而没有 `files` 的会话仍可下载宿主上复制的文件。未声明通道的旧客户端拿到
+全部通道，行为不变。其余通道目前只做协商与回显，发送路径逐步接入。
 
 ### 4.1.4 终端通道（`terminal`）
 
