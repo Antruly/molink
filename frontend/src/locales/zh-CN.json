@@ -729,7 +729,7 @@
     "connecting": "连接中…",
     "opening": "正在打开终端…",
     "disconnected": "已断开",
-    "disconnectedHint": "终端已断开。正在运行的进程仍在主机上。",
+    "disconnectedHint": "会话已断开，主机已回收本会话的终端；重新连接会打开一个新终端。",
     "reconnect": "重新连接",
     "disabled": "主机未启用远程终端。",
     "disabledShort": "未启用",
