@@ -46,6 +46,57 @@ jobs:
           [ "$got" = "$core" ] || fail "release-desktop PKG_VERSION fallback=$got, version.h=$core"
           echo "version sources agree: $core"
 
+  policy:
+    # docs/release-policy.md is the rule; this job is the gate.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Docs and CI changes do not need a version bump
+        id: scope
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
+          echo "$changed"
+          if [ -z "$changed" ] || echo "$changed" | grep -qvE '^(docs/|\.github/|README\.md|[A-Za-z0-9_-]+\.md$)'; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Version increments the way the policy says
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          base=$(git show "origin/${{ github.base_ref }}:backend/src/version.h" | sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p')
+          head=$(sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' backend/src/version.h)
+          echo "base=$base head=$head"
+          python3 .github/scripts/check-version-bump.py "$base" "$head"
+
+      - name: Major bumps need the project-management label
+        if: steps.scope.outputs.docs_only != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          base=$(git show "origin/${{ github.base_ref }}:backend/src/version.h" | sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p')
+          head=$(sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' backend/src/version.h)
+          if [ "${base%%.*}" != "${head%%.*}" ]; then
+            labels=$(gh pr view "${{ github.event.pull_request.number }}" --json labels -q '[.labels[].name]|join(",")')
+            case ",$labels," in
+              *,major-release,*) echo "major bump approved by label" ;;
+              *) echo "::error title=major-bump::主版本变更需要 major-release 标签（仅项目管理添加）"; exit 1 ;;
+            esac
+          fi
+
+      - name: A platform may not have its own release tag
+        run: python3 .github/scripts/check-tag-rules.py
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -137,6 +188,9 @@ jobs:
 
   macos-shell:
     runs-on: macos-latest
+    # The shell links a WebView2 SDK download plus the native UI; the default
+    # job budget was not enough and every run was cancelled mid-build.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 

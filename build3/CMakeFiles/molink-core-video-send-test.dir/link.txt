@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-video-send-test.dir/link.d "CMakeFiles/molink-core-video-send-test.dir/tests/video_send_test.cpp.o" "CMakeFiles/molink-core-video-send-test.dir/src/transport/video_send.cpp.o" "CMakeFiles/molink-core-video-send-test.dir/src/protocol/frame_packet.cpp.o" -o molink-core-video-send-test

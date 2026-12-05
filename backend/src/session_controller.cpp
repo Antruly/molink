@@ -38,7 +38,12 @@
 #if MOLINK_HAVE_WEBRTC
 #include "webrtc/rtc_session.h"
 #endif
+#include "protocol/channel_set.h"
 #include "protocol/frame_packet.h"
+#include "protocol/hello_version.h"
+#include "protocol/terminal_frame.h"
+#include "terminal/pty.h"
+#include "terminal/terminal_service.h"
 #include "service_control.h"
 #include "session_auth.h"
 #include "session_intent.h"
@@ -50,6 +55,7 @@
 #include "util.h"
 #include "version.h"
 #include "video_mode.h"
+#include "viewer_capabilities.h"
 
 namespace molink {
 namespace {
@@ -244,6 +250,8 @@ std::vector<clipboard_route_session> clipboard_route_view(
     route.foreground_ms = session.foreground_hint_ms;
     route.last_input_ms = session.last_input_ms;
     route.connected_ms = session.connected_ms;
+    route.clipboard_channel = protocol::channel_enabled(
+        session.channels, protocol::session_channel::clipboard);
     out.push_back(route);
   }
   return out;
@@ -285,6 +293,7 @@ uvcpp_json display_json(const display_info& display) {
   item["y"] = display.y;
   item["width"] = display.width;
   item["height"] = display.height;
+  item["scale"] = display.scale;
   item["primary"] = display.primary;
   return item;
 }
@@ -484,6 +493,39 @@ bool bool_field(const uvcpp_json& j, const char* key, bool fallback) {
   return it->get<bool>();
 }
 
+/// Read the channel list a hello asks for: `capabilities.channels` whenever
+/// that object carries one, otherwise the flat `hello.channels`. A value that
+/// is not an array of names is ignored exactly like an unknown field, so the
+/// session keeps the legacy all-channels default.
+protocol::channel_declaration read_hello_channels(const uvcpp_json& j) {
+  std::vector<std::string> names;
+  bool present = false;
+  unsigned int skipped = 0;  // entries that were not strings
+  const auto take = [&](const uvcpp_json& owner) {
+    const auto it = owner.find("channels");
+    if (it == owner.end() || !it->is_array()) return false;
+    present = true;
+    for (const uvcpp_json& value : *it) {
+      if (value.is_string()) {
+        names.push_back(value.get<std::string>());
+      } else {
+        ++skipped;
+      }
+    }
+    return true;
+  };
+  bool from_object = false;
+  if (const auto it = j.find("capabilities");
+      it != j.end() && it->is_object()) {
+    from_object = take(*it);
+  }
+  if (!from_object) take(j);
+  protocol::channel_declaration out =
+      protocol::read_channel_names(present, names);
+  out.unknown += skipped;
+  return out;
+}
+
 /// A normalized pointer coordinate as a stable log field. Five decimals is
 /// the precision the wire uses, so a diagnostic line can be compared with
 /// what the viewer logged.
@@ -499,7 +541,9 @@ std::string coord_field(double value) {
 bool clipboard_stream_capable(const uvcpp_json& j) {
   const char* env = std::getenv("MOLINK_CLIPBOARD_STREAM");
   if (env != nullptr && std::string(env) == "0") return false;
-  return bool_field(j, "clipboard_stream", false);
+  // The same reader as hello, so a `capabilities.clipboard.stream` in an
+  // access request is understood the same way.
+  return read_viewer_capabilities(j).clipboard_stream;
 }
 
 /// Publish a host clipboard file list to every authenticated viewer.
@@ -1760,8 +1804,45 @@ void send_welcome(session_transport* transport, const session_info& session,
   // object; the same bits gate the controls they already know.
   j["capabilities"] = capabilities_json(session.capabilities);
   j["capabilities_mask"] = session.capabilities;
+  // What the host registered from this viewer's hello. The fields are the
+  // session's own flags, so a non-desktop intent (video stripped) or the
+  // clipboard kill switch shows up here as the host will act, not as the
+  // viewer claimed. The page still advertises in hello; this echo lets it see
+  // the registration instead of assuming the two agree.
+  viewer_capabilities registered;
+  registered.seq_clock = session.seq_clock;
+  registered.tile_deflate = session.tile_deflate;
+  registered.video_push = session.push_enabled;
+  registered.h264 = session.h264_stream;
+  registered.vp9 = session.vp9_stream;
+  registered.vp8 = session.vp8_stream;
+  registered.av1 = session.av1;
+  registered.av1_stream = session.av1_stream;
+  registered.webrtc = session.webrtc;
+  registered.clipboard_stream = session.clipboard_stream;
+  registered.clipboard_pull = session.clipboard_pull;
+  j["viewer_capabilities"] = viewer_capabilities_json(registered);
+  // The channel set this session may actually use, after intersecting the
+  // viewer's hello with what this host serves. A viewer that sent no list gets
+  // every host channel and `channels_declared=false`; a newer viewer that
+  // asked for a subset sees exactly the subset it got, so it can hide the
+  // controls for a channel the host will never send.
+  {
+    uvcpp_json channels;
+    for (uint32_t index = 0; index < protocol::channel_count; ++index) {
+      const auto channel = static_cast<protocol::session_channel>(index);
+      channels[protocol::channel_name(channel)] =
+          protocol::channel_enabled(session.channels, channel);
+    }
+    j["channels"] = channels;
+    j["channels_declared"] = session.channels_declared;
+  }
   if (!resume_token.empty()) j["session_token"] = resume_token;
   j["protocol"] = protocol::kProtocolVersion;
+  // What the viewer said it speaks, before any compatibility judgement.
+  // 0 = the hello predates the field or its value was unreadable; every such
+  // session is treated as version 1, which is what those clients send.
+  j["viewer_protocol"] = session.viewer_protocol;
   j["service"] = MOLINK_CORE_SERVICE;
   j["version"] = opt.version;
   // Echo the purpose so a page can tell a desktop session from a files/chat/
@@ -1964,6 +2045,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   // same position.
   j["tiles"]["embedded_cursor"] =
       opt.capture ? opt.capture->embedded_cursor() : false;
+  // False by default: the viewer keeps its own cursor, which follows input
+  // without waiting for a frame.
+  j["tiles"]["remote_cursor"] =
+      opt.capture ? opt.capture->remote_cursor() : false;
   // Clients use this to offer the resolution menu only where it can work.
   j["tiles"]["can_set_display_mode"] =
       opt.capture && opt.capture->supports_display_mode();
@@ -2142,12 +2227,16 @@ void session_controller::sync_input_rect() {
   options_.input->set_display_rect(display.x, display.y, display.input_width,
                                    display.input_height);
   // Resolution changes must be visible in the log: a click that lands at the
-  // old offset is otherwise very hard to attribute.
+  // old offset is otherwise very hard to attribute. The scale is what the
+  // viewer divides by when the desktop is not 1:1.
+  char scale[16] = {};
+  std::snprintf(scale, sizeof(scale), "%.3f", display.scale);
   diag().log(diag_level::info, "input.rect", "input.rect updated",
              {{"w", std::to_string(display.input_width)},
               {"h", std::to_string(display.input_height)},
               {"x", std::to_string(display.x)},
-              {"y", std::to_string(display.y)}});
+              {"y", std::to_string(display.y)},
+              {"scale", scale}});
 }
 
 void session_controller::send_lazy_offer_reply(bool ok, bool stream,
@@ -2437,17 +2526,25 @@ bool session_controller::start(const std::string* initial_token) {
       [weak](int code, const std::string& reason) {
         if (auto self = weak.lock()) self->on_close(code, reason);
       });
+  // The terminal channel shares this socket with the picture. Registration
+  // happens before the hello so a viewer that opens a terminal immediately
+  // after authenticating already has a listener; the host-global ring keeps
+  // the bytes either way.
+  start_terminal_channel();
 
   if (initial_token != nullptr) {
-    // A locked core answers the first packet with `host_locked` instead of
-    // blaming the code. The page re-shows the code entry form and sends the
-    // code in a hello; a session token is deliberately not enough to unlock
-    // the host (see session_auth.h).
+    // The idle lock guards the *web page*, not remote access itself. Only a
+    // browser reaches this path (`/ws/session?token=...`); a moLink client
+    // connects with start(nullptr) and authenticates on its hello. A browser
+    // tab left unattended must ask for the verification code again, but that
+    // code has to be *able* to clear the lock — verifying first and then
+    // asking hello_credential_may_unlock is what keeps a forgotten code from
+    // becoming an unrecoverable state.
     const bool locked = hello_needs_unlock(options_.lock.get(), peer_ip);
     bool token_ok = false;
     bool session_token = false;
     bool totp_pending = false;
-    if (!locked && options_.auth) {
+    if (options_.auth) {
       // With two-factor on, a bare code in the query string cannot carry the
       // second factor. Verify the first one without consuming it and let the
       // hello message (which has a `totp` field) finish the login.
@@ -2455,13 +2552,19 @@ bool session_controller::start(const std::string* initial_token) {
       const login_result result = options_.auth->login(
           *initial_token, std::string(), /*consume=*/!totp_on);
       if (result.ok) {
-        token_ok = true;
         session_token = result.session_token;
+        // A verification code unlocks an idle-locked host; a session token
+        // kept from before the lock does not (see session_auth.h). The lock
+        // has to be checked *after* login, not used to skip it: skipping the
+        // login while locked left only the web UI able to clear the lock, so
+        // a viewer reconnecting through the directory was answered
+        // `host_locked` forever even with the correct code.
+        token_ok = hello_credential_may_unlock(locked, session_token);
       } else if (result.totp_required) {
         totp_pending = true;
       }
     }
-    if (!locked && token_ok) {
+    if (token_ok) {
       diag().log(diag_level::info, "session.auth", "token accepted",
                  {{"peer", peer_ip},
                   {"method", session_token ? "session" : "token"},
@@ -2484,24 +2587,34 @@ bool session_controller::start(const std::string* initial_token) {
       } else {
         issue_resume_token();
       }
+      // The verification code just cleared the idle lock for this peer. Done
+      // after the session was registered so a rejected registration does not
+      // unlock the host without a session to show for it.
+      if (locked && options_.lock) options_.lock->unlock();
       if (options_.lock) options_.lock->record_success(peer_ip);
     } else if (!locked && totp_pending) {
       // Keep the connection alive until the hello carries the six-digit code.
       // This is not a failed attempt: the first factor was correct.
-    } else if (!locked) {
-      diag().log(diag_level::warn, "session.auth", "token rejected",
-                 {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
-      if (options_.lock) {
-        const int delay = options_.lock->record_failure(peer_ip);
-        if (delay != 0) {
-          const bool banned = delay < 0;
-          send_error(transport.get(),
-                     banned ? "ip_banned" : "too_many_attempts",
-                     banned ? "this address is blocked"
-                            : "too many failed attempts; wait before trying again");
-          close_transport(transport_close::policy,
-                           banned ? "ip banned" : "too many attempts");
-          return false;
+    } else {
+      // A valid session token that merely may not unlock is not a failed
+      // attempt: the peer proved it holds a real credential. Charging it to
+      // the per-address budget would let a page reconnect itself into a ban
+      // while the host sits locked.
+      if (!(locked && session_token)) {
+        diag().log(diag_level::warn, "session.auth", "token rejected",
+                   {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
+        if (options_.lock) {
+          const int delay = options_.lock->record_failure(peer_ip);
+          if (delay != 0) {
+            const bool banned = delay < 0;
+            send_error(transport.get(),
+                       banned ? "ip_banned" : "too_many_attempts",
+                       banned ? "this address is blocked"
+                              : "too many failed attempts; wait before trying again");
+            close_transport(transport_close::policy,
+                             banned ? "ip banned" : "too many attempts");
+            return false;
+          }
         }
       }
       send_error(transport.get(), "host_locked",
@@ -2520,20 +2633,22 @@ bool session_controller::start(const std::string* initial_token) {
   }
   if (session->authenticated) {
     send_welcome_message();
-  } else if (options_.lock && options_.lock->locked() &&
-             !is_loopback_peer(peer_ip)) {
-    // The page connected while the host was idle-locked. Do not leave it
-    // waiting for a hello that cannot succeed with a stale token: name the
-    // lock on the first packet (the page then shows the verification-code
-    // form). Loopback is exempt, like everywhere else in the lock gate.
-    send_error(transport.get(), "host_locked",
-               "the host is locked; enter the verification code to unlock it");
-    close_transport(transport_close::policy, "host locked");
-    return false;
   } else {
+    // Do not name the lock here. At this point the peer has not said what it
+    // is, so a `host_locked` would turn away native viewers (desktop shell,
+    // Android, the directory relay) that are not the web page the lock is
+    // about — that left them permanently locked out with no way back. Asking
+    // for a hello costs one round trip and lets the hello answer with the
+    // right error for the client it turns out to be: `host_locked` for a
+    // stale browser tab, a normal login for everything else.
     uvcpp_json j;
     j["type"] = "hello_required";
     j["protocol"] = protocol::kProtocolVersion;
+    // The window, stated before the viewer sends credentials. A page that
+    // cannot be served can stop here instead of spending a login attempt on a
+    // hello the host would refuse anyway.
+    j["protocol_min"] = protocol::kProtocolMin;
+    j["protocol_max"] = protocol::kProtocolMax;
     j["service"] = MOLINK_CORE_SERVICE;
     j["version"] = options_.version;
     send_json(transport.get(), j);
@@ -2568,6 +2683,13 @@ void session_controller::announce_current_clipboard(const char* reason) {
   if (!options_.clipboard || !options_.clipboard->available()) return;
   const std::shared_ptr<session_info> session = session_.lock();
   if (!session || !session->authenticated || session->transport.expired()) return;
+  if (!protocol::channel_enabled(session->channels,
+                                 protocol::session_channel::clipboard)) {
+    // The viewer declared a channel set without clipboard. The routing path
+    // already excludes it; this keeps the per-connect snapshot from reading
+    // the host clipboard for nobody.
+    return;
+  }
   const uint32_t session_id = session->id;
   const std::string reason_text = reason != nullptr ? reason : "connect";
   std::shared_ptr<session_registry> registry = registry_;
@@ -2846,6 +2968,244 @@ void session_controller::send_json_string(const std::string& text) {
   if (transport && transport->is_open()) {
     transport->send_text(transport_channel::control, text);
   }
+}
+
+bool session_controller::terminal_channel_open() const {
+  if (!options_.terminal || !options_.terminal_enabled) return false;
+  return options_.terminal_enabled();
+}
+
+void session_controller::start_terminal_channel() {
+  if (!options_.terminal || terminal_viewer_ != 0) return;
+  terminal_viewer_ = options_.terminal->register_viewer();
+  std::weak_ptr<session_controller> weak = weak_from_this();
+  terminal_listener_ = options_.terminal->add_listener(
+      [weak](uint64_t id, uint64_t seq, const uint8_t* data,
+             std::size_t len) {
+        if (auto self = weak.lock()) {
+          self->send_terminal_output(id, seq, data, len);
+        }
+      },
+      [weak](uint64_t id, int code) {
+        auto self = weak.lock();
+        if (!self || self->terminal_attached_.erase(id) == 0) return;
+        uvcpp_json j;
+        j["type"] = "term-exit";
+        j["id"] = id;
+        j["code"] = code;
+        self->send_terminal_json(j);
+      });
+}
+
+void session_controller::stop_terminal_channel() {
+  if (options_.terminal) {
+    if (terminal_listener_ != 0) {
+      options_.terminal->remove_listener(terminal_listener_);
+      terminal_listener_ = 0;
+    }
+    if (terminal_viewer_ != 0) {
+      // Reclaims the terminals this connection opened; another viewer's
+      // terminals are only detached and keep running.
+      options_.terminal->release_viewer(terminal_viewer_);
+      terminal_viewer_ = 0;
+    }
+  }
+  terminal_attached_.clear();
+}
+
+void session_controller::send_terminal_json(const uvcpp_json& j) {
+  std::shared_ptr<session_transport> transport = transport_;
+  if (!transport || !transport->is_open()) return;
+  const std::string body = uvcpp_json_dump(j);
+  transport->send_text(transport_channel::control, body);
+}
+
+void session_controller::send_terminal_output(uint64_t id, uint64_t seq,
+                                              const uint8_t* data,
+                                              std::size_t len) {
+  if (len == 0 || data == nullptr) return;
+  if (terminal_attached_.count(id) == 0) return;
+  std::shared_ptr<session_transport> transport = transport_;
+  if (!transport || !transport->is_open()) return;
+  const std::shared_ptr<session_info> session = session_.lock();
+  const uint32_t session_id = session ? session->id : 0;
+  std::size_t offset = 0;
+  while (offset < len) {
+    // Parenthesised: windows.h defines min()/max() as macros.
+    const std::size_t chunk =
+        (std::min)(protocol::kTerminalChunkBytes, len - offset);
+    const std::vector<uint8_t> body = protocol::encode_terminal_output(
+        id, seq + offset, data + offset, chunk);
+    std::vector<uint8_t> out;
+    std::string err;
+    if (!protocol::encode_packet_into(
+            out, static_cast<uint8_t>(protocol::packet_type::terminal_data),
+            0, session_id, 0, epoch_us(), body.data(), body.size(), err)) {
+      return;
+    }
+    // Terminal bytes are a reliable stream, not a picture: they ride the
+    // control channel, which is ordered and never drops a frame for being
+    // stale. The ring buffer still covers a slow viewer: `term-attach` with
+    // the last rendered sequence number replays whatever the socket missed.
+    transport->send_binary(transport_channel::control, out.data(), out.size());
+    offset += chunk;
+  }
+}
+
+void session_controller::on_terminal_text(const std::string& type,
+                                          const uvcpp_json& j) {
+  std::shared_ptr<session_transport> transport = transport_;
+  const std::shared_ptr<session_info> session = session_.lock();
+  if (!transport || !session || !options_.terminal) return;
+
+  const std::string peer_ip = transport->peer_ip();
+  // Same error shape as `/ws/terminal`: `id` names the tab the error belongs
+  // to, so the page can flag that tab instead of showing a detached message.
+  const auto fail = [this, &peer_ip](const char* code,
+                                     const std::string& message,
+                                     uint64_t id) {
+    uvcpp_json j;
+    j["type"] = "error";
+    j["code"] = code;
+    if (!message.empty()) j["message"] = message;
+    if (id != 0) j["id"] = id;
+    send_terminal_json(j);
+    std::vector<diag_field> fields;
+    fields.push_back({"peer", peer_ip});
+    fields.push_back({"err_code", code});
+    if (id != 0) fields.push_back({"id", std::to_string(id)});
+    diag().log(diag_level::warn, "term.channel.error", message, fields);
+  };
+
+  if (!terminal_channel_open()) {
+    fail("terminal_disabled", "the host has not enabled the remote terminal", 0);
+    return;
+  }
+  if (!protocol::channel_enabled(session->channels,
+                                 protocol::session_channel::terminal)) {
+    // Declaring a channel set without `terminal` is a deliberate opt-out; the
+    // request is refused by name rather than silently ignored.
+    fail("channel_off", "this session did not negotiate the terminal channel", 0);
+    return;
+  }
+  if (terminal_viewer_ == 0) {
+    fail("terminal_unavailable", "the terminal service is not attached", 0);
+    return;
+  }
+
+  const auto read_id = [&j]() -> uint64_t {
+    const auto it = j.find("id");
+    if (it == j.end() || !it->is_number()) return 0;
+    const double value = it->get<double>();
+    if (!(value >= 1.0) || value > 9007199254740991.0) return 0;
+    return static_cast<uint64_t>(value);
+  };
+  const auto read_dimension = [&j](const char* key, int fallback) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number()) return fallback;
+    const double value = it->get<double>();
+    if (!(value > 0.0)) return fallback;
+    if (value > 1000.0) return 1000;
+    return static_cast<int>(value);
+  };
+
+  if (type == "term-open") {
+    const int cols = read_dimension("cols", 80);
+    const int rows = read_dimension("rows", 24);
+    const std::string shell = string_field(j, "shell");
+    if (shell.size() > 4096) {
+      fail("bad_terminal_request", "shell command is too long", 0);
+      return;
+    }
+    std::string err;
+    const uint64_t id =
+        options_.terminal->open(terminal_viewer_, shell, cols, rows, err);
+    if (id == 0) {
+      // Same distinction as `/ws/terminal`: a host without a PTY backend is
+      // `terminal_unavailable`, not a retryable open failure.
+      const bool unavailable =
+          err.rfind("terminal_unavailable", 0) == 0 || !pty_supported();
+      fail(unavailable ? "terminal_unavailable" : "terminal_open_failed", err,
+           0);
+      return;
+    }
+    terminal_attached_.insert(id);
+    uvcpp_json reply;
+    reply["type"] = "term-opened";
+    reply["id"] = id;
+    send_terminal_json(reply);
+    diag().log(diag_level::info, "term.channel.open", "terminal opened",
+               {{"peer", peer_ip},
+                {"id", std::to_string(id)},
+                {"cols", std::to_string(cols)},
+                {"rows", std::to_string(rows)}});
+    return;
+  }
+
+  const uint64_t id = read_id();
+  if (id == 0) {
+    fail("bad_terminal_request", "a positive id is required", 0);
+    return;
+  }
+
+  if (type == "term-attach") {
+    uint64_t from_seq = 0;
+    if (const auto it = j.find("seq"); it != j.end() && it->is_number()) {
+      const double value = it->get<double>();
+      if (value > 0.0) {
+        from_seq = static_cast<uint64_t>(
+            (std::min)(value, 9007199254740991.0));
+      }
+    }
+    std::vector<uint8_t> replay;
+    uint64_t replay_seq = 0;
+    bool truncated = false;
+    std::string err;
+    if (!options_.terminal->attach(terminal_viewer_, id, from_seq, replay,
+                                   replay_seq, truncated, err)) {
+      fail(err == "terminal not found" ? "term_not_found" : "term_limit", err,
+           id);
+      return;
+    }
+    terminal_attached_.insert(id);
+    // Receipt first: `seq` is the first replayed byte and `truncated` says the
+    // requested offset was already evicted from the 1 MiB ring, so the page
+    // can show the gap notice before the replay frames arrive.
+    uvcpp_json receipt;
+    receipt["type"] = "term-attached";
+    receipt["id"] = id;
+    receipt["seq"] = replay_seq;
+    receipt["truncated"] = truncated;
+    send_terminal_json(receipt);
+    send_terminal_output(id, replay_seq, replay.data(), replay.size());
+    int code = 0;
+    if (options_.terminal->exit_code(id, code)) {
+      terminal_attached_.erase(id);
+      uvcpp_json exit;
+      exit["type"] = "term-exit";
+      exit["id"] = id;
+      exit["code"] = code;
+      send_terminal_json(exit);
+    }
+    return;
+  }
+
+  if (type == "term-resize") {
+    const int cols = read_dimension("cols", 80);
+    const int rows = read_dimension("rows", 24);
+    if (terminal_attached_.count(id) == 0 ||
+        !options_.terminal->resize(id, cols, rows)) {
+      fail("term_not_found", "terminal is not open", id);
+    }
+    return;
+  }
+
+  // term-close
+  if (terminal_attached_.erase(id) == 0) {
+    fail("term_not_found", "terminal is not open", id);
+    return;
+  }
+  options_.terminal->close(id, "viewer");
 }
 
 bool session_controller::send_file_chunk(uint32_t id, uint64_t offset,
@@ -3178,6 +3538,34 @@ void session_controller::on_text(const std::string& text) {
   }
 
   if (type == "hello") {
+    // Wire-version gate. `protocol` is optional, so a client from before the
+    // field existed keeps working as version 1; a malformed value is ignored
+    // like any other unknown field rather than failing an otherwise valid
+    // hello. A newer major version is different: its message layout is not
+    // known here, so the session is declined before any of it is decoded.
+    double hello_protocol_value = 0;
+    const bool hello_protocol_present =
+        number_field(j, "protocol", hello_protocol_value);
+    const protocol::hello_version hello_version =
+        protocol::negotiate_hello_version(hello_protocol_present,
+                                          hello_protocol_value);
+    session->viewer_protocol = hello_version.claimed;
+    if (!hello_version.compatible()) {
+      const std::string claimed =
+          hello_version.claimed > 0
+              ? std::to_string(hello_version.claimed)
+              : std::string("unreadable");
+      diag().log(diag_level::warn, "session.hello", "protocol unsupported",
+                 {{"peer", peer_ip},
+                  {"viewer", claimed},
+                  {"host", std::to_string(protocol::kProtocolVersion)}});
+      send_error(transport.get(), "protocol_unsupported",
+                 "host speaks protocol " +
+                     std::to_string(protocol::kProtocolVersion) +
+                     ", viewer asked for " + claimed);
+      close_transport(transport_close::policy, "protocol version");
+      return;
+    }
     // Optional client identity; the shared chat uses it to say who typed a
     // message when several people are connected.
     const std::string client_name = string_field(j, "name");
@@ -3193,34 +3581,41 @@ void session_controller::on_text(const std::string& text) {
     // desktop page cannot accidentally re-enable the video path by repeating
     // a hello with the browser's default flags.
     session->intent = normalize_session_intent(string_field(j, "intent"));
-    bool hello_av1_native = false;
+    // Which channels this connection wants. Read before the capabilities, and
+    // re-read on a repeat hello for the same reason they are: a page may resend
+    // hello after its decoder probe settles.
+    const protocol::channel_declaration hello_channels =
+        read_hello_channels(j);
     const auto read_hello_capabilities = [&] {
-      session->av1 = bool_field(j, "av1", false);
-      // The page names its stateful AV1 decoder `av1_native`; the local core's
-      // proxy renames that to `av1_stream` while it sits in the path. The proxy
-      // no longer decodes AV1 itself, so both names mean the same thing: this
-      // viewer can take the low-delay AV1 stream.
-      hello_av1_native = bool_field(j, "av1_native", false);
-      session->av1_stream =
-          bool_field(j, "av1_stream", false) || hello_av1_native;
-      session->seq_clock = bool_field(j, "seq_clock", false);
-      // Issue #177: the viewer can inflate per-tile zlib streams. The field is
-      // optional, so a client that never sends it keeps the old raw path. The
-      // hyphenated spelling is accepted because the issue named it
-      // `tile-deflate`; JSON field names in hello are otherwise snake_case.
-      session->tile_deflate = bool_field(j, "tile_deflate", false) ||
-                              bool_field(j, "tile-deflate", false);
+      // One reader for the flat hello fields and the nested `capabilities`
+      // object; see viewer_capabilities.h for the precedence rule.
+      const viewer_capabilities caps = read_viewer_capabilities(j);
+      session->channels = hello_channels.channels;
+      // The terminal channel is part of the host vocabulary, but this host may
+      // have the feature switched off (or the build may not serve it). The
+      // welcome must then answer `false`, never advertise an open that will be
+      // refused. Re-applied on a repeat hello, so toggling the setting off
+      // takes effect for the next handshake instead of only the next process.
+      if (!terminal_channel_open()) {
+        session->channels &=
+            ~protocol::channel_bit(protocol::session_channel::terminal);
+      }
+      session->channels_declared = hello_channels.declared;
+      session->av1 = caps.av1;
+      session->av1_stream = caps.av1_stream;
+      session->seq_clock = caps.seq_clock;
+      session->tile_deflate = caps.tile_deflate;
       session->clipboard_stream = clipboard_stream_capable(j);
-      session->clipboard_pull = bool_field(j, "clipboard_pull", false);
+      session->clipboard_pull = caps.clipboard_pull;
       // `video_push` only says "the host may drive my frame clock". It does
       // not say the window is on screen: only an explicit `video-push on`
       // grants a foreground lease, so a client that advertises this in hello
       // and then minimises cannot keep receiving the clipboard.
-      session->push_enabled = bool_field(j, "video_push", false);
-      session->h264_stream = bool_field(j, "h264_stream", false);
-      session->vp9_stream = bool_field(j, "vp9_stream", false);
-      session->vp8_stream = bool_field(j, "vp8_stream", false);
-      session->webrtc = bool_field(j, "webrtc", false);
+      session->push_enabled = caps.video_push;
+      session->h264_stream = caps.h264;
+      session->vp9_stream = caps.vp9;
+      session->vp8_stream = caps.vp8;
+      session->webrtc = caps.webrtc;
       if (!intent_wants_video(session->intent)) {
         // A files/chat/terminal session never receives a picture, so it must
         // not vote in the "every viewer can decode X" tests either.
@@ -3232,7 +3627,12 @@ void session_controller::on_text(const std::string& text) {
         session->tile_deflate = false;
         session->push_enabled = false;
         session->webrtc = false;
+        // The channel set follows: this page asked for no picture, so the
+        // welcome must not claim the video channel is on.
+        session->channels &=
+            ~protocol::channel_bit(protocol::session_channel::video);
       }
+      return caps;
     };
     // A repeat hello must not cost another use of a multi-use code: the relay
     // proxy replays one when its first datagram races the session setup, and
@@ -3259,9 +3659,13 @@ void session_controller::on_text(const std::string& text) {
     }
     // A locked host still accepts a session that presents the verification
     // code: the lock asks for the code again, it is not a blanket refusal.
-    // (Access requests without a code remain blocked below.)
+    // The lock exists for the *web page* — an unattended browser tab on some
+    // other machine must re-enter the code. A moLink client (desktop shell,
+    // Android) is a trusted viewer with its own credential and must never be
+    // turned away by it, so the gate is keyed on the `client` the hello names.
+    const bool web_client = string_field(j, "client") == "molink-web";
     const bool locked_for_peer =
-        hello_needs_unlock(options_.lock.get(), peer_ip);
+        web_client && hello_needs_unlock(options_.lock.get(), peer_ip);
     // `session` is the reconnect credential from a previous welcome. It is a
     // session token, not a code: checking it through valid_session() keeps it
     // from bypassing the temporary code's usage budget.
@@ -3394,7 +3798,38 @@ void session_controller::on_text(const std::string& text) {
                 {"method", resume.empty() ? "code" : "resume"},
                 {"ok", "1"},
                 {"locked", locked_for_peer ? "1" : "0"}});
-    read_hello_capabilities();
+    const viewer_capabilities caps = read_hello_capabilities();
+    // What this host registered from the viewer, after any intent stripping.
+    // One line per session, so "the page says it can do X but the host
+    // behaves otherwise" is answerable from the log without opening the page.
+    diag().log(diag_level::info, "session.hello", "capabilities",
+               {{"peer", peer_ip},
+                {"shape", caps.nested_object ? "object" : "flat"},
+                {"protocol",
+                 session->viewer_protocol > 0
+                     ? std::to_string(session->viewer_protocol)
+                     : (hello_version.verdict ==
+                                protocol::hello_version_verdict::invalid
+                            ? std::string("unreadable")
+                            : std::string("legacy"))},
+                {"verdict",
+                 protocol::hello_version_verdict_name(hello_version.verdict)},
+                {"h264", session->h264_stream ? "1" : "0"},
+                {"vp9", session->vp9_stream ? "1" : "0"},
+                {"vp8", session->vp8_stream ? "1" : "0"},
+                {"av1", session->av1 ? "1" : "0"},
+                {"av1_stream", session->av1_stream ? "1" : "0"},
+                {"webrtc", session->webrtc ? "1" : "0"},
+                {"seq_clock", session->seq_clock ? "1" : "0"},
+                {"tile_deflate", session->tile_deflate ? "1" : "0"},
+                {"video_push", session->push_enabled ? "1" : "0"},
+                {"clipboard_stream", session->clipboard_stream ? "1" : "0"},
+                {"clipboard_pull", session->clipboard_pull ? "1" : "0"},
+                {"channels", protocol::channel_list_string(session->channels)},
+                {"channels_declared",
+                 session->channels_declared ? "1" : "0"},
+                {"channels_unknown",
+                 std::to_string(hello_channels.unknown)}});
     // A files/chat/terminal page never gets the screen or input bits, even
     // when its host-wide policy is "full". The panel routes (files, chat,
     // clipboard, terminal) keep their own bits.
@@ -3411,10 +3846,10 @@ void session_controller::on_text(const std::string& text) {
     // tiles" can be told apart from "the page never asked for a stream".
     if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
       std::fprintf(stderr,
-                   "host: hello av1=%d av1_stream=%d av1_native=%d "
+                   "host: hello av1=%d av1_stream=%d "
                    "h264_stream=%d webrtc=%d video_push=%d vp9=%d vp8=%d\n",
                    session->av1 ? 1 : 0, session->av1_stream ? 1 : 0,
-                   hello_av1_native ? 1 : 0, session->h264_stream ? 1 : 0,
+                   session->h264_stream ? 1 : 0,
                    session->webrtc ? 1 : 0, session->push_enabled ? 1 : 0,
                    session->vp9_stream ? 1 : 0,
                    session->vp8_stream ? 1 : 0);
@@ -4530,6 +4965,34 @@ void session_controller::on_text(const std::string& text) {
     if (!require_auth()) return;
     if (!files_) return;
     const std::string action = string_field(j, "action");
+    // The `file` message carries two channels' traffic: file transfer itself
+    // and the clipboard file flow (`clipboard-pull` and friends, which move a
+    // file that was copied on the host). A session that never negotiated the
+    // channel is answered in the shape that panel understands, instead of the
+    // message being silently dropped.
+    const bool clipboard_action =
+        action == "clipboard-pull" || action == "clipboard-offer" ||
+        action == "clipboard-set" || action == "clipboard-fetch-failed";
+    const protocol::session_channel channel =
+        clipboard_action ? protocol::session_channel::clipboard
+                         : protocol::session_channel::files;
+    if (!protocol::channel_enabled(session->channels, channel)) {
+      const std::string message =
+          std::string("this session did not negotiate the ") +
+          protocol::channel_name(channel) + " channel";
+      uvcpp_json out;
+      out["type"] = "file";
+      out["action"] = action;
+      out["ok"] = false;
+      out["code"] = "channel_off";
+      out["message"] = message;
+      send_json(transport.get(), out);
+      diag().log(diag_level::warn, "file.channel.error", message,
+                 {{"peer", peer_ip},
+                  {"action", action},
+                  {"channel", protocol::channel_name(channel)}});
+      return;
+    }
     // File browsing/downloading and uploading are separate grants: a "view
     // only" session may do neither, and "assist" may only use the keyboard.
     const bool file_write =
@@ -5123,6 +5586,16 @@ void session_controller::on_text(const std::string& text) {
     return;
   }
 
+  if (type == "term-open" || type == "term-attach" || type == "term-resize" ||
+      type == "term-close") {
+    // The terminal channel on this socket carries the same requests as the
+    // standalone `/ws/terminal` endpoint; a page that negotiated `terminal`
+    // in hello does not need a second connection (M2 channel reuse).
+    if (!require_auth()) return;
+    on_terminal_text(type, j);
+    return;
+  }
+
   if (type == "bye") {
     close_transport(transport_close::normal, "client said bye");
     return;
@@ -5409,6 +5882,16 @@ void session_controller::on_binary(const uint8_t* data, std::size_t len) {
                    "send a hello message with a valid token");
         break;
       }
+      if (!protocol::channel_enabled(session->channels,
+                                    protocol::session_channel::files)) {
+        send_error(transport.get(), "channel_off",
+                   "this session did not negotiate the files channel");
+        diag().log(diag_level::warn, "file.channel.error",
+                   "file chunk arrived without the files channel",
+                   {{"peer", transport->peer_ip()},
+                    {"bytes", std::to_string(len)}});
+        break;
+      }
       if (!registry_->has_capability(session->id, capability::files_write)) {
         send_forbidden(transport.get(), capability::files_write);
         break;
@@ -5477,6 +5960,44 @@ void session_controller::on_binary(const uint8_t* data, std::size_t len) {
         } catch (...) {
         }
       }
+      break;
+    }
+    case protocol::packet_type::terminal_data: {
+      // Keyboard/paste bytes for one terminal. Only input frames are accepted
+      // here: an output frame arriving from a viewer would be a peer typing
+      // into its own screen, and accepting it would let a viewer forge the
+      // byte stream a second viewer is watching.
+      if (!session->authenticated || !options_.terminal ||
+          terminal_viewer_ == 0) {
+        send_error(transport.get(), "unauthorized",
+                   "send a hello message with a valid token");
+        break;
+      }
+      if (!terminal_channel_open() ||
+          !protocol::channel_enabled(session->channels,
+                                     protocol::session_channel::terminal)) {
+        send_error(transport.get(), "terminal_disabled",
+                   "this session has no terminal channel");
+        break;
+      }
+      protocol::terminal_body body;
+      if (!protocol::decode_terminal_body(pkt.payload.data(),
+                                          pkt.payload.size(), body)) {
+        send_error(transport.get(), "bad_packet",
+                   "terminal frame is truncated or names no terminal");
+        break;
+      }
+      if (body.kind != protocol::kTerminalInput) {
+        send_error(transport.get(), "bad_packet",
+                   "terminal output frames are host to viewer only");
+        break;
+      }
+      if (terminal_attached_.count(body.id) == 0) {
+        send_error(transport.get(), "term_not_found",
+                   "terminal is not open");
+        break;
+      }
+      options_.terminal->write(body.id, body.data, body.len);
       break;
     }
     case protocol::packet_type::input:
@@ -5553,6 +6074,9 @@ void session_controller::finish_close(int code, const std::string& reason) {
   }
   if (options_.call) options_.call->hangup(session->id);
   stop_voice();
+  // Detach the terminal listener before the transport disappears; a viewer
+  // that drops reclaims the terminals it opened, exactly like `/ws/terminal`.
+  stop_terminal_channel();
   if (file_retry_timer_) file_retry_timer_->stop();
   // Wake any clipboard thread blocked on this session's lazy offer before the
   // transport goes away, then release the host clipboard if we owned it.
@@ -6553,6 +7077,7 @@ void session_supervisor::run() {
         message["index"] = notice.index;
         message["width"] = notice.width;
         message["height"] = notice.height;
+        message["scale"] = notice.scale;
         message["primary"] = notice.primary;
         message["reason"] = display_change_reason_name(notice.reason);
         message["displays"] = uvcpp_json::array();

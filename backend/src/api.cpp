@@ -50,7 +50,9 @@
 #include "download_root.h"
 #include "identity.h"
 #include "net/ip_allowlist.h"
+#include "platform/platform.h"
 #include "portmap_api.h"
+#include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "ui_store.h"
 #include "util.h"
@@ -924,7 +926,12 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     j["status"] = "ok";
     j["service"] = MOLINK_CORE_SERVICE;
     j["version"] = MOLINK_VERSION;
-    j["protocol"] = 1;
+    j["platform"] = molink::platform::name();
+    // Same numbers hello_required states on the wire, so a monitor or the
+    // directory can check compatibility without opening a session.
+    j["protocol"] = protocol::kProtocolVersion;
+    j["protocol_min"] = protocol::kProtocolMin;
+    j["protocol_max"] = protocol::kProtocolMax;
     j["pid"] = current_pid();
     j["session_id"] = current_session_id();
     j["uptime_ms"] = uptime_ms(deps.started_ms);
@@ -942,7 +949,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["device_id"] = deps.device_id;
             const bool local = is_loopback_peer(req.peer_ip());
             j["local"] = local;
@@ -2647,7 +2656,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
     j["session_id"] = current_session_id();
             j["tls"] = deps.tls_enabled;
@@ -2672,6 +2683,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["platform"] = device_platform();
             j["addresses"] = uvcpp_json::array();
             for (const std::string& address : local_ipv4_addresses()) {
+              j["addresses"].push_back(address);
+            }
+            // IPv6 literal: the client brackets it when a port is appended.
+            for (const std::string& address : local_ipv6_addresses()) {
               j["addresses"].push_back(address);
             }
             j["code"]["mode"] = code.mode;
@@ -3127,6 +3142,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       const display_info display = deps.capture->current_display_info();
       j["max_width"] = display.width;
       j["max_height"] = display.height;
+      j["display_scale"] = display.scale;
     }
     if (deps.capture) {
       const quality_mode mode = deps.capture->quality();
@@ -3329,6 +3345,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["download_root"] = effective_download_root(settings);
             j["download_root_default"] = default_download_root();
             j["terminal_enabled"] = settings.terminal_enabled;
+            j["show_remote_cursor"] = settings.show_remote_cursor;
             j["port_forward_enabled"] = settings.port_forward_enabled;
             j["ip_allowlist"] = settings.ip_allowlist;
             j["device_name"] = settings.device_name;
@@ -3381,6 +3398,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                  flag("terminal_enabled", before.terminal_enabled);
              const bool server_insecure_tls =
                  flag("server_insecure_tls", before.server_insecure_tls);
+             const bool show_remote_cursor =
+                 flag("show_remote_cursor", before.show_remote_cursor);
              const bool port_forward_enabled = flag(
                  "port_forward_enabled", before.port_forward_enabled);
              const std::string* sandbox_roots =
@@ -3474,6 +3493,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              // The next directory request rebuilds its TLS context, so the
              // switch applies immediately without a restart.
              deps.auth->set_server_insecure_tls(server_insecure_tls);
+             deps.auth->set_show_remote_cursor(show_remote_cursor);
              // The session controller reads this through a live callback, so
              // the next forward-open is refused or allowed without a restart.
              deps.auth->set_port_forward_enabled(port_forward_enabled);
@@ -3533,6 +3553,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              j["download_root_default"] = default_download_root();
              j["terminal_enabled"] = after.terminal_enabled;
              j["server_insecure_tls"] = after.server_insecure_tls;
+             j["show_remote_cursor"] = after.show_remote_cursor;
              j["port_forward_enabled"] = after.port_forward_enabled;
              j["ip_allowlist"] = after.ip_allowlist;
              j["stun_server"] = after.stun_server;
@@ -4264,7 +4285,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["product"] = MOLINK_PRODUCT_NAME;
             j["device_id"] = deps.device_id;
             j["version"] = MOLINK_VERSION;
-            j["protocol"] = 1;
+            j["protocol"] = protocol::kProtocolVersion;
+            j["protocol_min"] = protocol::kProtocolMin;
+            j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
     j["session_id"] = current_session_id();
             j["uptime_ms"] = uptime_ms(deps.started_ms);

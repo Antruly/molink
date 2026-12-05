@@ -91,6 +91,33 @@ void test_one_viewer_is_sole() {
          "the reason is sole");
 }
 
+void test_clipboard_channel_off_is_never_a_target() {
+  // The viewer declared a channel set without `clipboard`. It must not become
+  // the "sole" viewer and receive a channel it said it does not want.
+  clipboard_route_session solo = session(7);
+  solo.clipboard_channel = false;
+  const clipboard_route route = select_clipboard_targets({solo}, 10'000);
+  expect(route.targets.empty(), "a clipboard-less viewer gets no clipboard");
+  expect(route.active == 0, "nothing is active for the clipboard");
+  expect(route.reason == clipboard_route_reason::channel_off,
+         "the reason names the channel rather than no_target");
+}
+
+void test_clipboard_channel_off_falls_through_to_a_willing_viewer() {
+  // One viewer is on screen but does not want the clipboard; another wants it
+  // but is not foreground. The willing one is the only target.
+  std::vector<clipboard_route_session> sessions;
+  clipboard_route_session foreground = session(1, true, true, 0);
+  foreground.clipboard_channel = false;
+  sessions.push_back(foreground);
+  sessions.push_back(session(2, true, false, 0));
+  const clipboard_route route = select_clipboard_targets(sessions, 10'000);
+  expect(route.targets.size() == 1 && route.targets[0] == 2,
+         "the only viewer that wants the clipboard is the target");
+  expect(route.reason == clipboard_route_reason::sole,
+         "with one eligible viewer the sole rule applies");
+}
+
 void test_foreground_wins_over_input() {
   std::vector<clipboard_route_session> sessions;
   sessions.push_back(session(1, true, false, 9'000));
@@ -305,6 +332,8 @@ int main() {
   test_no_sessions_has_no_targets();
   test_unauthenticated_and_disconnected_are_skipped();
   test_one_viewer_is_sole();
+  test_clipboard_channel_off_is_never_a_target();
+  test_clipboard_channel_off_falls_through_to_a_willing_viewer();
   test_foreground_wins_over_input();
   test_two_foregrounds_pick_the_most_recent_input();
   test_input_fallback_uses_recent_input();

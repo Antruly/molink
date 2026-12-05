@@ -12,6 +12,7 @@
 
 #include "auth_state.h"
 #include "diag_log.h"
+#include "protocol/terminal_frame.h"
 
 namespace molink {
 namespace {
@@ -21,25 +22,17 @@ namespace {
 //
 //   output (host -> viewer): [0x01][u64 id][u64 seq][payload]
 //   input  (viewer -> host): [0x02][u64 id][payload]
-constexpr uint8_t kFrameOutput = 0x01;
-constexpr uint8_t kFrameInput = 0x02;
-constexpr std::size_t kOutputHeaderSize = 1 + 8 + 8;
-constexpr std::size_t kInputHeaderSize = 1 + 8;
-constexpr std::size_t kReplayChunk = 64u * 1024u;
-
-void put_u64(uint8_t* out, uint64_t value) {
-  for (int i = 0; i < 8; ++i) {
-    out[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xff);
-  }
-}
-
-uint64_t get_u64(const uint8_t* in) {
-  uint64_t value = 0;
-  for (int i = 0; i < 8; ++i) {
-    value |= static_cast<uint64_t>(in[i]) << (8 * i);
-  }
-  return value;
-}
+//
+// The same body is what a `terminal_data` packet carries on the session
+// connection, so both paths use protocol/terminal_frame.h rather than keeping
+// two copies of the framing that could drift apart.
+using protocol::kTerminalInput;
+using protocol::kTerminalOutput;
+constexpr std::size_t kOutputHeaderSize = protocol::kTerminalOutputHeaderSize;
+constexpr std::size_t kInputHeaderSize = protocol::kTerminalInputHeaderSize;
+constexpr std::size_t kReplayChunk = protocol::kTerminalChunkBytes;
+constexpr uint8_t kFrameOutput = kTerminalOutput;
+constexpr uint8_t kFrameInput = kTerminalInput;
 
 class terminal_connection final
     : public std::enable_shared_from_this<terminal_connection> {
@@ -115,8 +108,8 @@ class terminal_connection final
     if (closed_ || conn_ == nullptr || len == 0) return;
     std::vector<uint8_t> frame(kOutputHeaderSize + len);
     frame[0] = kFrameOutput;
-    put_u64(frame.data() + 1, id);
-    put_u64(frame.data() + 9, seq);
+    protocol::put_u64le(frame.data() + 1, id);
+    protocol::put_u64le(frame.data() + 9, seq);
     std::memcpy(frame.data() + kOutputHeaderSize, data, len);
     conn_->send_binary(reinterpret_cast<const char*>(frame.data()),
                        frame.size());
@@ -152,7 +145,7 @@ class terminal_connection final
   void on_binary(const uint8_t* data, std::size_t len) {
     if (closed_ || data == nullptr) return;
     if (len < kInputHeaderSize || data[0] != kFrameInput) return;
-    const uint64_t id = get_u64(data + 1);
+    const uint64_t id = protocol::get_u64le(data + 1);
     if (attached_.count(id) == 0) return;
     service_->write(id, data + kInputHeaderSize, len - kInputHeaderSize);
   }

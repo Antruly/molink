@@ -81,6 +81,23 @@ bool read_numlock_raw() {
   return (GetKeyState(VK_NUMLOCK) & 0x0001) != 0;
 }
 
+/// The character a keypad digit or decimal key stands for, or nullptr when the
+/// code is not one of the keys NumLock switches.
+const char* numpad_character(const std::string& code) {
+  const std::string canonical = canonical_key_code(code);
+  if (canonical == "NumpadDecimal") return ".";
+  if (canonical.size() == 7 && canonical.compare(0, 6, "Numpad") == 0) {
+    const char digit = canonical[6];
+    if (digit >= '0' && digit <= '9') {
+      static char buffer[2];
+      buffer[0] = digit;
+      buffer[1] = '\0';
+      return buffer;
+    }
+  }
+  return nullptr;
+}
+
 class windows_input final : public input_injector {
  public:
   ~windows_input() override { release_all(); }
@@ -195,36 +212,32 @@ class windows_input final : public input_injector {
         layout_keymap_ ? (mapping.value == 0 ? mapping.scan : 0) : mapping.scan;
     const unsigned int vk = mapping.value;
     const held_key id{scan != 0 ? scan : vk, vk, mapping.extended};
-    const bool numlock_sensitive = key_depends_on_numlock(code);
-    const bool numlock_event =
-        canonical_key_code(code) == "NumLock";
-    // Read before the key-down: an explicit NumLock press toggles whatever the
-    // state was. The key-up does not toggle again.
+    const bool numlock_event = canonical_key_code(code) == "NumLock";
     const bool numlock_before =
         (numlock_event && down) ? numlock_state() : false;
-
-    // An explicit NumLock press hands control back to the client: do not undo
-    // the user's toggle when the keypad key is released.
-    if (numlock_event) {
-      numlock_forced_ = false;
-      numlock_held_.clear();
+    // A Windows keypad digit with NumLock off arrives as End/Down/... .
+    // Toggling NumLock around the press used to make that work, but it changed
+    // the host's real state: after a remote session the keypad kept sending
+    // navigation keys. Type the digit as text and leave the host's toggle
+    // alone.
+    if (const char* typed = numpad_character(code); typed != nullptr &&
+        down && !numlock_state()) {
+      if (!inject_text(typed)) return status::unavailable;
+      typed_keys_.insert(canonical_key_code(code));
+      std::fprintf(stderr, "input: numlock off; typed '%s' for %s\n", typed,
+                   code.c_str());
+      return status::ok;
     }
-
-    if (down && numlock_sensitive && !numlock_state()) {
-      // A Windows keypad digit with NumLock off arrives as End/Down/... .
-      // Turn NumLock on for the key press and restore the host state when the
-      // last keypad key is released.
-      if (tap_numlock(true)) {
-        numlock_forced_ = true;
-        std::fprintf(stderr,
-                     "input: numlock was off; enabled it for %s (restored on "
-                     "release)\n",
-                     code.c_str());
-      }
+    if (!down && !typed_keys_.empty() &&
+        typed_keys_.erase(canonical_key_code(code)) > 0) {
+      // The key-down went out as text; its key-up has no key to release.
+      return status::ok;
     }
-    if (numlock_sensitive) {
-      if (down) numlock_held_.insert(static_cast<WORD>(id.scan));
-      else numlock_held_.erase(static_cast<WORD>(id.scan));
+    if (numlock_event && down && !numlock_client_state_valid_) {
+      // An explicit toggle belongs to the user, but a disconnect must not
+      // leave the host flipped from where the session found it.
+      numlock_client_state_ = numlock_before;
+      numlock_client_state_valid_ = true;
     }
 
     INPUT input = key_input(vk, scan, mapping.extended, down);
@@ -237,15 +250,6 @@ class windows_input final : public input_injector {
       numlock_shadow_ = !numlock_before;
       numlock_shadow_valid_ = true;
       numlock_changed_at_ = GetTickCount64();
-    }
-
-    if (!down && numlock_sensitive && numlock_held_.empty() && numlock_forced_) {
-      // Only restore if the compensation really took effect; tapping a
-      // NumLock that is already off would turn it on.
-      if (numlock_state()) tap_numlock(false);
-      numlock_forced_ = false;
-      std::fprintf(stderr,
-                   "input: numlock restored to off after keypad input\n");
     }
     return status::ok;
   }
@@ -293,15 +297,32 @@ class windows_input final : public input_injector {
       SendInput(1, &input, sizeof(input));
     }
     held_keys_.clear();
-    // Never strand the host with NumLock on because a client disconnected
-    // while a keypad key was held.
-    if (numlock_forced_) {
-      if (numlock_state()) tap_numlock(false);
-      numlock_forced_ = false;
-      std::fprintf(stderr,
-                   "input: numlock restored to off after input release\n");
+    // Put NumLock back the way the session found it. Keypad digits no longer
+    // touch it, so only an explicit toggle from the client can differ.
+    if (numlock_client_state_valid_ && numlock_state() != numlock_client_state_) {
+      tap_numlock(numlock_client_state_);
+      std::fprintf(stderr, "input: numlock restored to %d after detach\n",
+                   numlock_client_state_ ? 1 : 0);
     }
-    numlock_held_.clear();
+    numlock_client_state_valid_ = false;
+    typed_keys_.clear();
+  }
+
+  /// Type @p text through KEYEVENTF_UNICODE. Used only for keypad digits when
+  /// the host has NumLock off, where the physical key would mean navigation.
+  bool inject_text(const char* text) {
+    for (const char* it = text; *it != '\0'; ++it) {
+      INPUT inputs[2]{};
+      for (int i = 0; i < 2; ++i) {
+        inputs[i].type = INPUT_KEYBOARD;
+        inputs[i].ki.wVk = 0;
+        inputs[i].ki.wScan = static_cast<WORD>(*it);
+        inputs[i].ki.dwFlags = KEYEVENTF_UNICODE;
+        if (i == 1) inputs[i].ki.dwFlags |= KEYEVENTF_KEYUP;
+      }
+      if (SendInput(2, inputs, sizeof(INPUT)) != 2) return false;
+    }
+    return true;
   }
 
  private:
@@ -337,8 +358,10 @@ class windows_input final : public input_injector {
 
   std::set<int> held_buttons_;
   std::set<held_key> held_keys_;
-  std::set<WORD> numlock_held_;
-  bool numlock_forced_ = false;
+  /// Keypad keys whose key-down went out as text because NumLock was off.
+  std::set<std::string> typed_keys_;
+  bool numlock_client_state_ = false;
+  bool numlock_client_state_valid_ = false;
   bool numlock_shadow_ = false;
   bool numlock_shadow_valid_ = false;
   ULONGLONG numlock_changed_at_ = 0;

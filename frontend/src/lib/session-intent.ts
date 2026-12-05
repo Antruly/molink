@@ -30,6 +30,46 @@ export function isPaneIntent(intent: SessionIntent): intent is PaneKind {
   return intent === 'files' || intent === 'chat' || intent === 'terminal'
 }
 
+/// The protocol's channel vocabulary (§4.1.3). Names are matched by the host
+/// exactly as written here, so a typo would silently fall back to "declared
+/// nothing known" and cost the connection its gated channels.
+export type SessionChannel =
+  | 'video'
+  | 'audio'
+  | 'input'
+  | 'clipboard'
+  | 'files'
+  | 'chat'
+  | 'terminal'
+
+/// The channels a tab says it needs in its hello. Declaring them is what makes
+/// the host's per-connection gating real: without a declaration the host keeps
+/// the legacy "every channel" default, so a files tab would still receive
+/// clipboard pushes and could open a terminal.
+///
+/// - `desktop` keeps everything: the one connection backs the canvas, its
+///   files/chat/terminal drawers and the clipboard sync.
+/// - `files` also takes `clipboard` — the panel lists what was copied on the
+///   host and downloads it through `clipboard-pull`.
+/// - `chat` also takes `files` — attachments are ordinary file-channel offers.
+/// - `terminal` needs only the terminal channel.
+///
+/// `audio` is deliberately absent until a page actually plays remote audio.
+export function channelsForIntent(
+  intent: SessionIntent | undefined,
+): SessionChannel[] {
+  switch (normalizeSessionIntent(intent)) {
+    case 'files':
+      return ['files', 'clipboard']
+    case 'chat':
+      return ['chat', 'files']
+    case 'terminal':
+      return ['terminal']
+    default:
+      return ['video', 'input', 'clipboard', 'files', 'chat', 'terminal']
+  }
+}
+
 /// The page a tab renders. Kept as one function so the router, the tab label
 /// and the tests cannot disagree.
 export function pageFeatures(intent: SessionIntent | undefined): PageFeatures {

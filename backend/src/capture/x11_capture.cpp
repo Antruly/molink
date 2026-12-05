@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-#include "capture/display_layout.h"
+#include "platform/display_layout.h"
 #include "capture/frame_encode.h"
 #include "capture/frame_schedule.h"
 #include "diag_log.h"
@@ -266,6 +266,7 @@ class x11_capture final : public capture_base {
     return use_shm_.load() ? "x11-shm" : "x11";
   }
   bool is_real() const override { return true; }
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -381,7 +382,9 @@ class x11_capture final : public capture_base {
       XRectangle dirty{};
       bool have_dirty = false;
       bool want_capture = false;
-      update_cursor();
+      // With the setting off the pointer is not reported at all, so the page
+      // keeps its own immediate cursor instead of painting a delayed one.
+      if (options_.show_remote_cursor) update_cursor();
 
       capture_trigger trigger = capture_trigger::timer;
       uint64_t trigger_us = epoch_us();
@@ -687,9 +690,7 @@ class x11_capture final : public capture_base {
 
     // Keep capturing the same panel when it still exists; otherwise fall to
     // the primary one, which is what the user expects after unplugging.
-    int wanted = find_display_by_name(probe.layout, previous_name);
-    if (wanted < 0) wanted = primary_display_index(probe.layout);
-    if (wanted < 0) wanted = 0;
+    int wanted = next_display_index(probe.layout, previous_name);
 
     std::string apply_error;
     if (!apply_display(wanted, apply_error)) {
@@ -708,6 +709,7 @@ class x11_capture final : public capture_base {
     notice.width = current.width;
     notice.height = current.height;
     notice.primary = current.primary;
+    notice.scale = current.scale;
     notice.displays = probe.displays;
     note_display_change(std::move(notice));
 

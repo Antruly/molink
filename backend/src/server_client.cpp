@@ -925,8 +925,10 @@ std::string directory_address(const std::string& url) {
     }
   }
 
+  // The directory may be dual-stack or IPv6-only; ask for whatever the name
+  // resolves to and let the socket family follow the answer.
   addrinfo hints{};
-  hints.ai_family = AF_INET;
+  hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_DGRAM;
   addrinfo* resolved = nullptr;
   if (getaddrinfo(host.c_str(), port.c_str(), &hints, &resolved) != 0) {
@@ -935,34 +937,54 @@ std::string directory_address(const std::string& url) {
 
   std::string result;
 #if defined(_WIN32)
-  SOCKET socket_handle = ::socket(AF_INET, SOCK_DGRAM, 0);
+  SOCKET socket_handle =
+      ::socket(resolved->ai_family, SOCK_DGRAM, resolved->ai_protocol);
   if (socket_handle != INVALID_SOCKET) {
     if (::connect(socket_handle,
                   static_cast<const sockaddr*>(resolved->ai_addr),
                   static_cast<int>(resolved->ai_addrlen)) == 0) {
-      sockaddr_in local{};
+      sockaddr_storage local{};
       int length = sizeof(local);
-      if (::getsockname(socket_handle,
-                        reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-        char text[INET_ADDRSTRLEN] = {};
-        if (inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-          result = text;
+      if (::getsockname(socket_handle, reinterpret_cast<sockaddr*>(&local),
+                        &length) == 0) {
+        char text[INET6_ADDRSTRLEN] = {};
+        if (local.ss_family == AF_INET) {
+          const auto* v4 = reinterpret_cast<const sockaddr_in*>(&local);
+          if (inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) {
+            result = text;
+          }
+        } else if (local.ss_family == AF_INET6) {
+          const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&local);
+          if (inet_ntop(AF_INET6, &v6->sin6_addr, text, sizeof(text)) !=
+              nullptr) {
+            result = text;
+          }
         }
       }
     }
     ::closesocket(socket_handle);
   }
 #else
-  const int socket_handle = ::socket(AF_INET, SOCK_DGRAM, 0);
+  const int socket_handle =
+      ::socket(resolved->ai_family, SOCK_DGRAM, resolved->ai_protocol);
   if (socket_handle >= 0) {
     if (::connect(socket_handle, resolved->ai_addr, resolved->ai_addrlen) == 0) {
-      sockaddr_in local{};
+      sockaddr_storage local{};
       socklen_t length = sizeof(local);
       if (::getsockname(socket_handle, reinterpret_cast<sockaddr*>(&local),
                         &length) == 0) {
-        char text[INET_ADDRSTRLEN] = {};
-        if (inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-          result = text;
+        char text[INET6_ADDRSTRLEN] = {};
+        if (local.ss_family == AF_INET) {
+          const auto* v4 = reinterpret_cast<const sockaddr_in*>(&local);
+          if (inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) {
+            result = text;
+          }
+        } else if (local.ss_family == AF_INET6) {
+          const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&local);
+          if (inet_ntop(AF_INET6, &v6->sin6_addr, text, sizeof(text)) !=
+              nullptr) {
+            result = text;
+          }
         }
       }
     }

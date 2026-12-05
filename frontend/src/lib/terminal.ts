@@ -206,6 +206,71 @@ export function decodeOutputFrame(
   }
 }
 
+// ------------------------------------------------ session channel (0x1a)
+//
+// The session connection carries the same bodies inside a MOLK
+// `terminal_data` packet (§4.1.4 of docs/protocol.md): a viewer that declared
+// the `terminal` channel opens, attaches and types without a second socket.
+// Both paths share one parser, so a frame that decodes here also decodes from
+// `/ws/terminal`.
+
+/// One decoded `terminal_data` body. `seq` is only meaningful for output.
+export interface TerminalBody {
+  kind: number
+  id: number
+  seq: number
+  data: Uint8Array
+}
+
+/// Mirror of `protocol::decode_terminal_body`: an empty body, an unknown kind,
+/// a body shorter than its header, or id 0 is rejected (the service numbers
+/// terminals from 1, so 0 always means a truncated or hand-built frame).
+export function decodeTerminalBody(
+  buffer: ArrayBuffer | ArrayBufferView,
+): TerminalBody | null {
+  const bytes = asBytes(buffer)
+  if (bytes.length === 0) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const kind = bytes[0]
+  if (kind === TERM_FRAME_OUTPUT) {
+    if (bytes.length < TERM_OUTPUT_HEADER_SIZE) return null
+    const id = getU64(view, 1)
+    if (id === 0) return null
+    return {
+      kind,
+      id,
+      seq: getU64(view, 9),
+      data: bytes.slice(TERM_OUTPUT_HEADER_SIZE),
+    }
+  }
+  if (kind === TERM_FRAME_INPUT) {
+    if (bytes.length < TERM_INPUT_HEADER_SIZE) return null
+    const id = getU64(view, 1)
+    if (id === 0) return null
+    return { kind, id, seq: 0, data: bytes.slice(TERM_INPUT_HEADER_SIZE) }
+  }
+  return null
+}
+
+/// Body of one `terminal_data` packet travelling viewer -> host. A zero-length
+/// payload is still a valid frame; the host treats it as a no-op.
+export function encodeTerminalInputBody(
+  id: number,
+  data: Uint8Array,
+): Uint8Array {
+  const body = new Uint8Array(TERM_INPUT_HEADER_SIZE + data.length)
+  body[0] = TERM_FRAME_INPUT
+  putU64(new DataView(body.buffer), 1, id)
+  body.set(data, TERM_INPUT_HEADER_SIZE)
+  return body
+}
+
+/// Types the terminal channel owns on the session connection. Anything else
+/// (`welcome`, `error`, `clipboard-sync` …) belongs to the session layer.
+export function isTerminalMessageType(type: unknown): boolean {
+  return typeof type === 'string' && type.startsWith('term-')
+}
+
 // ------------------------------------------------------------ replay dedupe
 
 export interface DedupedOutput {
