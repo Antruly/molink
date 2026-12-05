@@ -827,6 +827,18 @@
 > 坑：假宿主“发一块再 sleep(20ms)”每块实际 21+ ms，手机缓冲再大也持续 underrun（2624/19968 帧）；
 > 按绝对时刻排程后 underruns 归零——测音频要按实时节奏发。
 > 未验证：真机外放/蓝牙音量与音画同步、真实宿主的声音采集链路、AudioFocus 被抢占后的恢复。
+> 音频焦点（0.12.96 / 12096）：开播前请求 AUDIOFOCUS_GAIN（USAGE_MEDIA/CONTENT_TYPE_MOVIE），
+> 短暂中断暂停 track 并丢弃期间 PCM、GAIN 后原地续播；可 duck 的短音降到 0.2 音量；
+> 永久失去焦点停 track 并发 `audio stop`，面板转琥珀「已暂停 · 其它应用正在使用声音…」，
+> 回会话页或重开开关重新申请；关开关/回首页/断线都 abandon，焦点栈不留记录。规则抽到
+> `render/AudioFocusPolicy`（新增 `AudioFocusTest` 8 例）。实测（molink3 5556 + 假宿主 40811）：
+> `audio focus requested granted=true`、`dumpsys audio` 栈内 `pack=com.molink.app gain: GAIN`；
+> `adb emu gsm call 5551234` → `audio focus change=-2 action=Pause` + `paused for focus
+> (transient)`，面板「已暂停 · 有来电或其它提示音，结束后自动继续。」；`gsm cancel` →
+> `change=1 action=Resume` + `resumed after focus gain`，packets 400→500 继续，无重连；
+> 关开关 `audio focus released`。`testDebugUnitTest` 30 套件 169 例 0 失败，`logcat -b crash`
+> 应用 0 行。截图 `docs/screenshots/android-0.12.96-panel-sound.png`、`…-panel-paused.png`、
+> `…-panel-resumed.png`、`…-panel-muted.png`。未验证：永久失焦与 duck 两档只有单测。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

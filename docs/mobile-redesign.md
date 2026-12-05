@@ -727,7 +727,27 @@
   underrun（首次实测 2624 / 19968 帧）；改成按绝对时刻排程后 underruns 归零。测音频要按实时
   节奏发，不能按“发一块睡一块”。
   未验证：真机外放与蓝牙耳机的音量/音画同步；真实宿主的声音采集链路（本机 core 与合成宿主
-  都没有音频源，Windows 宿主未联）；AudioFocus 被电话/其他应用抢占时的恢复。
+  都没有音频源，Windows 宿主未联）。音频焦点在 0.12.96 补上（见下）。
+- 已完成（音频焦点，0.12.96 / 12096）：手机播主机声音时此前不向系统申请音频焦点，
+  来电或别的应用出声只会两边一起响。现在开播前请求 `AUDIOFOCUS_GAIN`（USAGE_MEDIA /
+  CONTENT_TYPE_MOVIE），丢焦点分三档：短暂中断（来电、提示音）暂停 track、保留流，期间
+  收到的 PCM 直接丢弃，`GAIN` 后原地续播；允许 duck 的短音只把音量降到 0.2；永久失去焦点
+  则停 track 并发 `audio stop`（不再让主机白采集），面板「声音」行转琥珀色
+  「已暂停 · 其它应用正在使用声音，关闭再打开开关即可恢复。」，回会话页或重开开关会重新
+  申请焦点。停播（关开关、回首页、断线）都 `abandonAudioFocusRequest`，焦点栈不留记录。
+  规则抽成 `render/AudioFocusPolicy`（纯函数，`AudioFocusTest` 8 例）。
+  实测（molink3 5556 + 假宿主 40811）：开播 `audio focus requested granted=true`、
+  `track started … focus=true`，`dumpsys audio` 焦点栈为 `pack=com.molink.app gain: GAIN`；
+  `adb emu gsm call 5551234` 后 0.2 s 内 `audio focus change=-2 action=Pause` 与
+  `paused for focus (transient)`，面板变「已暂停 · 有来电或其它提示音，结束后自动继续。」
+  （该 AVD 上来电界面不进前台，会话面板仍在屏幕上）；`gsm cancel` →
+  `change=1 action=Resume`、`resumed after focus gain`，面板回「正在播放主机的声音」，
+  packets 继续增长（400→500），无重连；关开关 `audio focus released`、焦点栈清空。
+  `testDebugUnitTest` 30 套件 169 例 0 失败，`logcat -b crash` 应用 0 行。截图
+  `docs/screenshots/android-0.12.96-panel-sound.png`、`…-panel-paused.png`、
+  `…-panel-resumed.png`、`…-panel-muted.png`。
+  未验证：永久失去焦点与 duck 两档只有单测（模拟器上没有能稳定抢焦点的应用）；
+  真机蓝牙路由、音量与音画同步。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

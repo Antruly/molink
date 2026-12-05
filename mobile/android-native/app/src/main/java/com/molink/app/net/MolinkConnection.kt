@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.molink.app.render.AudioFocusEvent
 import com.molink.app.render.AudioSpec
 import com.molink.app.render.ScreenRenderer
 import com.molink.app.render.SessionAudio
@@ -90,6 +91,10 @@ data class AudioState(
     /// The user turned sound off in the 画面 panel. Persisted app-wide, so a
     /// silent phone stays silent across sessions and restarts.
     val muted: Boolean = false,
+    /// The phone took audio for a call or another app. A transient pause keeps
+    /// the stream and resumes on focus gain; a permanent loss stops it and the
+    /// panel says how to bring it back.
+    val pausedByFocus: Boolean = false,
     /// A refusal from the host (`audio_unavailable` / an unsupported format).
     val notice: String = "",
 )
@@ -276,7 +281,7 @@ class MolinkConnection(
     /// The host's desktop audio. `listening` mirrors the session page being
     /// resumed, `muted` is the user's app-wide switch; the stream is requested
     /// only when both say yes and the host announced the capability.
-    private val audioPlayer = SessionAudio()
+    private val audioPlayer = SessionAudio(context) { event -> onAudioFocus(event) }
     private val _audio = MutableStateFlow(AudioState(muted = !settings.soundEnabled()))
     val audio: StateFlow<AudioState> = _audio.asStateFlow()
     private var listening = false
@@ -569,6 +574,12 @@ class MolinkConnection(
     fun setListening(on: Boolean) {
         if (listening == on) return
         listening = on
+        // Coming back to the page is a fresh request for sound: a permanent
+        // focus loss earlier cleared the track, and this is the cheap way back
+        // without hunting for the panel switch.
+        if (on && _audio.value.pausedByFocus) {
+            _audio.value = _audio.value.copy(pausedByFocus = false)
+        }
         Log.i(TAG, "listening=$on")
         applyAudio()
     }
@@ -578,15 +589,40 @@ class MolinkConnection(
     fun setSoundMuted(muted: Boolean) {
         if (_audio.value.muted == muted) return
         settings.setSoundEnabled(!muted)
-        _audio.value = _audio.value.copy(muted = muted)
+        _audio.value = _audio.value.copy(
+            muted = muted,
+            pausedByFocus = if (muted) _audio.value.pausedByFocus else false,
+        )
         Log.i(TAG, "sound muted=$muted")
         applyAudio()
+    }
+
+    /// Focus changes arrive on the main thread from [SessionAudio]. A transient
+    /// pause only touches the panel copy; a permanent loss also tells the host
+    /// to stop capturing, since nothing here will play it.
+    private fun onAudioFocus(event: AudioFocusEvent) {
+        when (event) {
+            AudioFocusEvent.Paused -> {
+                _audio.value = _audio.value.copy(pausedByFocus = true)
+                Log.i(TAG, "audio paused for focus (transient)")
+            }
+            AudioFocusEvent.PausedForGood -> {
+                _audio.value = _audio.value.copy(pausedByFocus = true, playing = false)
+                socket?.send("""{"type":"audio","action":"stop"}""")
+                Log.i(TAG, "audio stopped: another app owns audio focus")
+            }
+            AudioFocusEvent.Resumed -> {
+                _audio.value = _audio.value.copy(pausedByFocus = false)
+                Log.i(TAG, "audio resumed after focus gain")
+            }
+        }
     }
 
     private fun applyAudio() {
         val state = _audio.value
         val connected = _state.value is ConnectionState.Connected
-        val want = listening && !state.muted && state.available && connected
+        val want = listening && !state.muted && state.available && connected &&
+            !state.pausedByFocus
         if (want && !state.playing) {
             val sent = socket?.send("""{"type":"audio","action":"start"}""") == true
             Log.i(TAG, "audio start sent=$sent")
@@ -615,12 +651,17 @@ class MolinkConnection(
                     _audio.value = _audio.value.copy(playing = false, notice = "主机没有说明音频格式。")
                     return
                 }
-                audioPlayer.start(format)
+                val started = audioPlayer.start(format)
                 _audio.value = _audio.value.copy(
-                    playing = format.supported,
+                    playing = started,
                     format = format,
-                    notice = if (format.supported) "" else
-                        "手机的音频无法播放主机的 ${format.label()} 声音。",
+                    pausedByFocus = false,
+                    notice = when {
+                        !format.supported ->
+                            "手机的音频无法播放主机的 ${format.label()} 声音。"
+                        !started -> "其它应用正在使用声音，暂时无法播放主机的声音。"
+                        else -> ""
+                    },
                 )
                 Log.i(TAG, "audio started ${format.sampleRate}Hz ${format.channels}ch ${format.bits}bit")
             }
@@ -638,8 +679,8 @@ class MolinkConnection(
                 ) {
                     val next = current.copy(sampleRate = rate, channels = channels)
                     Log.i(TAG, "audio format changed to ${next.label()}")
-                    audioPlayer.start(next)
-                    _audio.value = _audio.value.copy(format = next, playing = next.supported)
+                    val restarted = audioPlayer.start(next)
+                    _audio.value = _audio.value.copy(format = next, playing = restarted)
                 } else {
                     audioPlayer.clearBuffer()
                 }
@@ -716,7 +757,11 @@ class MolinkConnection(
         // `start` follows the new welcome, and the old track must not keep
         // playing into the gap.
         audioPlayer.stop()
-        _audio.value = _audio.value.copy(playing = false, available = false)
+        _audio.value = _audio.value.copy(
+            playing = false,
+            available = false,
+            pausedByFocus = false,
+        )
         welcomeJob?.cancel()
         welcomeJob = null
         pingJob?.cancel()

@@ -144,6 +144,7 @@ import com.molink.app.net.TotpCode
 import com.molink.app.net.latencyTier
 import com.molink.app.net.formatThroughput
 import com.molink.app.net.planFor
+import com.molink.app.render.AudioFocusPolicy
 import com.molink.app.store.AppSettings
 import com.molink.app.store.DisplayMode
 import com.molink.app.store.PointerMode
@@ -3770,11 +3771,18 @@ private fun QualityPanel(
                             Text(
                                 when {
                                     audio.muted -> "已静音：不再向主机请求声音。"
+                                    // Focus paused the track: a transient loss
+                                    // (call, beep) keeps the stream, a
+                                    // permanent one stopped it until the user
+                                    // asks again.
+                                    audio.pausedByFocus ->
+                                        AudioFocusPolicy.pauseLabel(permanent = !audio.playing)
                                     audio.playing -> "正在播放主机的声音" +
                                         (audio.format?.let { " · ${it.label()}" } ?: "")
                                     else -> "会话页打开时自动播放主机的声音。"
                                 },
-                                color = Color(0xFFA8B5C7),
+                                color = if (audio.pausedByFocus && !audio.muted) Color(0xFFFFC66D)
+                                else Color(0xFFA8B5C7),
                                 fontSize = 11.sp,
                             )
                             if (audio.notice.isNotEmpty()) {

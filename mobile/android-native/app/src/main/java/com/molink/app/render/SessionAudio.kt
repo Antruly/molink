@@ -1,8 +1,13 @@
 package com.molink.app.render
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -38,9 +43,40 @@ data class AudioSpec(val sampleRate: Int, val channels: Int, val bits: Int) {
 /// dedicated writer thread does the blocking write. A queue that fills up
 /// drops its oldest chunk, which keeps latency bounded instead of playing
 /// further and further behind the picture.
-class SessionAudio {
+/// What the player did because the phone's audio focus moved. The connection
+/// turns these into panel copy; the player itself never sends protocol
+/// messages.
+enum class AudioFocusEvent {
+    /// A call or another brief interruption paused the track; the stream is
+    /// still flowing and a gain resumes it.
+    Paused,
+
+    /// Another app now owns audio: playback stays off until the user asks for
+    /// it again.
+    PausedForGood,
+
+    /// Focus came back and playback continues.
+    Resumed,
+}
+
+class SessionAudio(
+    context: Context,
+    /// Called on the main thread whenever focus pauses or resumes playback.
+    private val onFocus: (AudioFocusEvent) -> Unit = {},
+) {
     private val queue = LinkedBlockingQueue<ByteArray>(QUEUE_CHUNKS)
+    private val audioManager =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change -> handleFocus(change) }
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusHeld = false
     @Volatile private var running = false
+    /// Focus paused playback but the track and the host stream are still here;
+    /// the writer drops packets instead of playing them, so a call does not
+    /// leave seconds of stale audio queued for afterwards.
+    @Volatile private var suspended = false
+    private var ducked = false
     private var writer: Thread? = null
     private var track: AudioTrack? = null
     @Volatile private var spec: AudioSpec? = null
@@ -49,14 +85,14 @@ class SessionAudio {
     private var droppedCount = 0L
 
     /// Starts (or restarts) playback for one format. A format the phone cannot
-    /// play leaves no track and says why in the log; the connection turns that
-    /// into a panel notice.
+    /// play, or audio the system will not hand over, leaves no track and says
+    /// why in the log; the connection turns that into a panel notice.
     @Synchronized
-    fun start(spec: AudioSpec) {
+    fun start(spec: AudioSpec): Boolean {
         stop()
         if (!spec.supported) {
             Log.w(TAG, "audio format unsupported: ${spec.label()} ${spec.bits}bit")
-            return
+            return false
         }
         val channelMask =
             if (spec.channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
@@ -67,7 +103,14 @@ class SessionAudio {
         )
         if (minBuffer <= 0) {
             Log.w(TAG, "no AudioTrack buffer for ${spec.label()} (min=$minBuffer)")
-            return
+            return false
+        }
+        // Ask the phone for audio before building a track: a call or another
+        // media app may already own it, and playing over a call is worse than
+        // a panel notice saying the sound is busy.
+        if (!requestFocus()) {
+            Log.w(TAG, "audio focus refused for ${spec.label()}")
+            return false
         }
         // ~200 ms of audio keeps the track fed across a slow frame batch without
         // adding a noticeable delay to the picture.
@@ -96,18 +139,26 @@ class SessionAudio {
         }
         if (created == null || created.state != AudioTrack.STATE_INITIALIZED) {
             created?.release()
+            releaseFocus()
             Log.w(TAG, "AudioTrack not initialized for ${spec.label()}")
-            return
+            return false
         }
         created.play()
         track = created
         this.spec = spec
+        suspended = false
+        ducked = false
         running = true
         writer = Thread({ writerLoop(created) }, "molink-audio").apply {
             isDaemon = true
             start()
         }
-        Log.i(TAG, "track started ${spec.sampleRate}Hz ${spec.channels}ch buffer=${bufferBytes}B")
+        Log.i(
+            TAG,
+            "track started ${spec.sampleRate}Hz ${spec.channels}ch buffer=${bufferBytes}B " +
+                "focus=$focusHeld",
+        )
+        return true
     }
 
     /// Hands one host packet to the writer. Never blocks the socket reader.
@@ -118,6 +169,9 @@ class SessionAudio {
             // to before the gap and would play stale audio.
             queue.clear()
         }
+        // While a call holds focus the packets are dropped, not queued: they
+        // would otherwise play as a burst when the call ends.
+        if (suspended) return
         packetCount += 1
         if (!queue.offer(pcm)) {
             queue.poll()
@@ -141,6 +195,8 @@ class SessionAudio {
     @Synchronized
     fun stop() {
         running = false
+        suspended = false
+        ducked = false
         queue.clear()
         writer?.let { runCatching { it.join(400) } }
         writer = null
@@ -152,6 +208,99 @@ class SessionAudio {
         }
         track = null
         spec = null
+        releaseFocus()
+    }
+
+    /// Asks the phone for media audio. Requesting `AUDIOFOCUS_GAIN` is the
+    /// honest thing for a remote desktop: the user opened sound, so the music
+    /// app in the background should pause rather than mixing with it.
+    private fun requestFocus(): Boolean {
+        val manager = audioManager ?: return true
+        if (focusHeld) return true
+        val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusListener, mainHandler)
+            .build()
+            .also { focusRequest = it }
+        val result = try {
+            manager.requestAudioFocus(request)
+        } catch (e: Throwable) {
+            Log.w(TAG, "audio focus request failed: ${e.message}")
+            AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+        focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        Log.i(TAG, "audio focus requested granted=$focusHeld")
+        return focusHeld
+    }
+
+    private fun releaseFocus() {
+        val held = focusHeld
+        focusHeld = false
+        val manager = audioManager ?: return
+        val request = focusRequest ?: return
+        if (!held) return
+        runCatching { manager.abandonAudioFocusRequest(request) }
+        Log.i(TAG, "audio focus released")
+    }
+
+    /// Delivered on the main thread. Focus changes never touch the socket:
+    /// they pause or duck the local track, and the connection reacts to
+    /// [AudioFocusEvent] for the panel and (on a permanent loss) the stream.
+    private fun handleFocus(raw: Int) {
+        val change = when (raw) {
+            AudioManager.AUDIOFOCUS_GAIN -> FocusChange.Gain
+            AudioManager.AUDIOFOCUS_LOSS -> FocusChange.Loss
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> FocusChange.LossTransient
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusChange.LossTransientCanDuck
+            else -> return
+        }
+        // A permanent loss revokes the grant: the next start must request it
+        // again, even if this player never gets a gain for it.
+        if (change == FocusChange.Loss) focusHeld = false
+        val audio = track
+        val action = AudioFocusPolicy.decide(
+            change = change,
+            playing = running && audio != null,
+            suspended = suspended,
+            ducked = ducked,
+        )
+        Log.i(TAG, "audio focus change=$raw action=$action")
+        when (action) {
+            FocusAction.None -> Unit
+            FocusAction.Pause -> {
+                suspended = true
+                queue.clear()
+                runCatching { audio?.pause() }
+                onFocus(AudioFocusEvent.Paused)
+            }
+            FocusAction.PauseForGood -> {
+                suspended = true
+                ducked = false
+                queue.clear()
+                runCatching { audio?.pause() }
+                onFocus(AudioFocusEvent.PausedForGood)
+            }
+            FocusAction.Duck -> {
+                ducked = true
+                runCatching { audio?.setVolume(AudioFocusPolicy.DUCK_VOLUME) }
+            }
+            FocusAction.Resume -> {
+                suspended = false
+                if (ducked) {
+                    ducked = false
+                    runCatching { audio?.setVolume(AudioFocusPolicy.FULL_VOLUME) }
+                }
+                queue.clear()
+                runCatching { audio?.play() }
+                onFocus(AudioFocusEvent.Resumed)
+            }
+        }
     }
 
     private fun writerLoop(audio: AudioTrack) {
@@ -162,6 +311,8 @@ class SessionAudio {
                 return
             } ?: continue
             if (!running) return
+            // Paused by focus: keep draining so the queue stays empty.
+            if (suspended) continue
             val written = try {
                 audio.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
             } catch (e: Throwable) {
