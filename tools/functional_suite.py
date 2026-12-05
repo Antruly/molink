@@ -94,7 +94,7 @@ def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
 async def desktop_session(port: int, token: str, timeout: float) -> dict:
     """A viewer session: welcome, then tiles, then an input round trip."""
     result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
-              "backend": ""}
+              "backend": "", "session_token": "", "channels": {}}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -124,6 +124,8 @@ async def desktop_session(port: int, token: str, timeout: float) -> dict:
             kind = data.get("type")
             if kind == "welcome":
                 result["welcome"] = True
+                result["session_token"] = data.get("session_token", "")
+                result["channels"] = data.get("channels") or {}
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 break
@@ -148,6 +150,52 @@ async def desktop_session(port: int, token: str, timeout: float) -> dict:
                         result["error"] = f"input: {data.get('code')} {data.get('message')}"
             except asyncio.TimeoutError:
                 pass
+    return result
+
+
+async def reconnect_session(port: int, resume: str, timeout: float) -> dict:
+    """A viewer that dropped comes back with its resume token.
+
+    The measured interval is the M1 acceptance: from opening the socket to the
+    first video frame, not merely to the welcome. A session that authenticates
+    but leaves the viewer on a black screen has not recovered.
+    """
+    result = {"ms": 0.0, "welcome_ms": 0.0, "frames": 0, "welcome": False,
+              "error": None, "channels": {}}
+    started = time.monotonic()
+    url = f"ws://127.0.0.1:{port}/ws/session?token={resume}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-reconnect",
+            "intent": "desktop",
+            "video_push": True,
+            "channels": ["video"],
+        }))
+        deadline = started + timeout
+        while time.monotonic() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                result["frames"] += 1
+                if result["frames"] == 1:
+                    result["ms"] = (time.monotonic() - started) * 1000
+                    break
+                continue
+            data = json.loads(message)
+            kind = data.get("type")
+            if kind == "welcome":
+                result["welcome"] = True
+                result["welcome_ms"] = (time.monotonic() - started) * 1000
+                result["channels"] = data.get("channels") or {}
+            elif kind == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+    if result["error"] is None and result["frames"] == 0:
+        result["error"] = "reconnect produced no frame"
     return result
 
 
@@ -555,6 +603,25 @@ def main() -> int:
             check(backend != "synthetic",
                   f"capture is not the synthetic fallback (backend={backend or 'unreported'})")
         print(f"note: capture backend = {backend or 'unreported'}")
+
+        # M1 acceptance: a viewer that dropped must be back within 1.5 s, with
+        # a picture. The metric is the first frame after the reconnect, not the
+        # welcome: a welcome without a frame is exactly the black-screen case.
+        resume_token = desktop.get("session_token", "")
+        if check(bool(resume_token), "desktop welcome handed out a resume token"):
+            reconnect = asyncio.run(reconnect_session(port, resume_token,
+                                                      args.timeout))
+            check(reconnect["error"] is None,
+                  f"reconnect with the resume token has no host error "
+                  f"({reconnect['error']})")
+            check(reconnect["frames"] > 0,
+                  f"reconnect resumed video ({reconnect['frames']} frames)")
+            check(reconnect["ms"] > 0 and reconnect["ms"] <= 1500.0,
+                  f"reconnect reached the first frame within 1.5 s "
+                  f"({reconnect['ms']:.0f} ms, welcome at "
+                  f"{reconnect['welcome_ms']:.0f} ms)")
+            print(f"note: reconnect first frame {reconnect['ms']:.0f} ms "
+                  f"(budget 1500 ms), welcome {reconnect['welcome_ms']:.0f} ms")
 
         # A second code: the first one was spent by the desktop session.
         token = http_json(port, "/api/device")["code"]["value"]
