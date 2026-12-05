@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -4047,7 +4048,9 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     ) { uris -> if (uris.isNotEmpty()) connection.files.upload(uris, uploadDest) }
 
     LaunchedEffect(Unit) {
-        if (connection.files.listing.value == null) connection.files.browse("")
+        // Reopen where this host's panel was last left; a first visit (or a
+        // folder the host no longer has) still lands on the volume list.
+        if (connection.files.listing.value == null) connection.files.browseRemembered()
     }
 
     // Full-screen rather than a bottom sheet with a scrim: a scrim's tap
@@ -4106,6 +4109,18 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                         maxLines = 1,
                         modifier = Modifier.weight(1f),
                     )
+                    // The panel reopens where it was left, so a user who only
+                    // wants another drive needs one tap instead of climbing
+                    // out of a deep folder.
+                    if (!listing?.path.isNullOrEmpty()) {
+                        IconButton(onClick = { connection.files.browseRoots() }) {
+                            Icon(
+                                Icons.Filled.Storage,
+                                contentDescription = "磁盘与文件夹",
+                                tint = Color(0xFFA8B5C7),
+                            )
+                        }
+                    }
                     IconButton(onClick = { connection.files.browse(listing?.path.orEmpty()) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = Color(0xFFA8B5C7))
                     }

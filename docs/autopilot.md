@@ -725,8 +725,27 @@
 > 停在文件面板（`...-open-rows.png`）。`testDebugUnitTest` 24 套件 130 例 0 失败
 > （`TransferTaskTest` 新增 openable 1 例），`logcat -b crash` 0 行。
 > 未验证：Android 8/9 的 FileProvider 路径（模拟器是 14）、真机上的查看器选择。
-> 下一步：真机走查仍是唯一大缺口；「会话列表筛选记忆」已在 1ea6d103 落地（本文件旧候选已过时），
-> 后续候选「文件页记住上次浏览的目录」。
+> 文件页按主机记住上次浏览的文件夹（0.12.90 / 12090）：面板此前每次都从「磁盘与文件夹」开始，
+> 每天下载同一个目录都要重新点进去。现在每次成功列出的绝对路径写进独立的
+> `browse_history` 偏好（键是会话地址，两台主机各记各的），下次打开面板直接落到那里；
+> 记的是空路径时仍回卷列表，所以从根目录退出不会被再拽回深层。记住的目录被改名/删除时，
+> 主机回 `listing ok=false`，面板自动回到卷列表并提示「上次浏览的文件夹已不存在，已回到
+> 「磁盘与文件夹」。」，该句在下一次手动导航时清掉（不会挂在自己打开的文件夹上）。
+> 路径行右侧多一枚「磁盘与文件夹」图标（仅在非根目录出现），从深层一步回卷列表。
+> 判定抽到 `store/BrowseMemory`（`startPath` / `staleRestore` 纯函数）。
+> 实测（molink2 5556 + 本机 core 40701，宿主目录 `/home/zwy/molink-target`）：
+> 首次打开 `browse restore … path=<roots>`、卷列表两行；进 Home → molink-target 后
+> `browse_history.xml` 记下 `/home/zwy/molink-target`；关面板 → force-stop → 冷启动
+> （自动恢复会话）→ 开文件页，log `browse restore … path=/home/zwy/molink-target`，
+> 面板直接列出该目录 5 个文件与「上传到此文件夹 · 可多选」，截图
+> `docs/screenshots/android-0.12.90-browse-restored.png`；把宿主目录改名后冷启动再开，
+> log `browse restore stale … path=/home/zwy/molink-target`、偏好被清空、面板停在卷列表
+> 并显示上述提示（`…-browse-stale.png`），再点 Home 提示消失、偏好写成 `/home/zwy`
+> （`…-browse-notice-cleared.png`）；深层点「磁盘与文件夹」一步回卷列表、偏好写回空串。
+> `testDebugUnitTest` 25 套件 134 例 0 失败（新增 `BrowseMemoryTest` 4），
+> `logcat -b crash` 0 行；`adb install -r` Success，`firstInstallTime` 保留
+> （2026-12-03 17:13:57）。未验证：Windows 宿主 `C:\` 形式的记住与失效回退、真机手感。
+> 下一步：真机走查仍是唯一大缺口；功能候补「会话详情/连接信息页」「文件页按名称排序搜索」。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

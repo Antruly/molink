@@ -14,6 +14,8 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.molink.app.net.Molk
+import com.molink.app.store.BrowseHistory
+import com.molink.app.store.BrowseMemory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,6 +102,10 @@ data class TransferTask(
 /// progress is honest and a phone's radio does not interleave two streams.
 class FileTransfer(
     context: Context,
+    /// The address this session was dialled with. The panel remembers the
+    /// folder it was last showing per host, so reopening it lands there
+    /// instead of at the volume list.
+    private val address: String,
     private val sendJson: (JSONObject) -> Boolean,
     private val sendBinary: (ByteArray) -> Boolean,
 ) {
@@ -107,6 +113,19 @@ class FileTransfer(
     private val resolver: ContentResolver = appContext.contentResolver
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+
+    private val browseHistory = BrowseHistory(appContext)
+    /// Non-empty while the panel is opening the remembered folder. A failed
+    /// answer then falls back to the volume list; without it a folder that
+    /// disappeared on the host would leave the panel on an error page.
+    /// Written by the UI thread, read by the socket thread when the answer
+    /// lands.
+    @Volatile
+    private var restoring: String = ""
+    /// True while the fallback sentence is on screen; the next user browse
+    /// clears it. Set on the socket thread, cleared by the panel.
+    @Volatile
+    private var staleNotice = false
 
     private val _listing = MutableStateFlow<RemoteListing?>(null)
     val listing: StateFlow<RemoteListing?> = _listing.asStateFlow()
@@ -183,6 +202,17 @@ class FileTransfer(
     // ---- commands from the UI -------------------------------------------------
 
     fun browse(path: String) {
+        // The fallback sentence belongs to the page it landed on. Once the user
+        // navigates again it is no longer true, so it must not hang over a
+        // folder they opened themselves.
+        if (staleNotice) {
+            staleNotice = false
+            if (_notice.value == NOTICE_STALE_BROWSE) _notice.value = ""
+        }
+        requestBrowse(path)
+    }
+
+    private fun requestBrowse(path: String) {
         val message = JSONObject()
             .put("type", "file")
             .put("action", "browse")
@@ -190,6 +220,17 @@ class FileTransfer(
         if (!sendJson(message)) {
             _notice.value = NOTICE_NO_LINK
         }
+    }
+
+    /// Opens the folder this host's panel last showed. The panel calls this
+    /// instead of `browse("")` so the user does not walk the same path down
+    /// every day; a host that has never been browsed still gets the roots.
+    fun browseRemembered() {
+        val saved = browseHistory.remembered(address)
+        val start = BrowseMemory.startPath(saved)
+        restoring = start
+        Log.i(TAG, "browse restore address=$address path=${start.ifEmpty { "<roots>" }}")
+        browse(start)
     }
 
     /// The volume list the panel opens with. The host treats an empty path as
@@ -789,6 +830,8 @@ class FileTransfer(
     // ---- listing -------------------------------------------------------------
 
     private fun onListing(message: JSONObject) {
+        val attemptedRestore = restoring
+        restoring = ""
         // A browse attempted while the link was down left the "connection is
         // gone" line behind; a listing that arrived proves it is back, so the
         // panel must not keep saying the opposite.
@@ -796,10 +839,27 @@ class FileTransfer(
             _notice.value = ""
         }
         if (!message.optBoolean("ok", true)) {
+            // The remembered folder may have been renamed or deleted on the
+            // host since the last visit. Falling back to the volume list is
+            // the only answer that leaves a usable page behind.
+            if (BrowseMemory.staleRestore(attemptedRestore, browseHistory.remembered(address))) {
+                browseHistory.forget(address)
+                Log.i(TAG, "browse restore stale address=$address path=$attemptedRestore")
+                staleNotice = true
+                _notice.value = NOTICE_STALE_BROWSE
+                // Straight to the wire: the public `browse` would clear the
+                // sentence the fallback just set.
+                requestBrowse("")
+                return
+            }
             _notice.value = "无法打开该文件夹：${message.optString("message", "主机拒绝了请求")}"
             return
         }
         val path = message.optString("path")
+        // Every listing that paints becomes the place the next open lands.
+        // An empty path is the volume list, which is also worth remembering:
+        // a user who went back to the roots should not be dropped deep again.
+        browseHistory.remember(address, path)
         val entries = mutableListOf<RemoteEntry>()
         val array = message.optJSONArray("entries") ?: JSONArray()
         for (i in 0 until array.length()) {
@@ -989,6 +1049,7 @@ class FileTransfer(
     private companion object {
         const val TAG = "MolinkFiles"
         const val NOTICE_NO_LINK = "连接已断开，无法读取主机文件。"
+        const val NOTICE_STALE_BROWSE = "上次浏览的文件夹已不存在，已回到「磁盘与文件夹」。"
         const val UPLOAD_WINDOW_CHUNKS = 4L
         const val ACK_TIMEOUT_MS = 8_000L
         const val EOF_GRACE_MS = 1_500L

@@ -216,6 +216,7 @@ class MolinkConnection(
     /// socket, so a transfer started after a reconnect uses the new one.
     val files = FileTransfer(
         context,
+        address = address,
         sendJson = { message -> socket?.send(message.toString()) == true },
         sendBinary = { bytes -> socket?.send(bytes.toByteString()) == true },
     )
