@@ -50,6 +50,7 @@
 #include "util.h"
 #include "version.h"
 #include "video_mode.h"
+#include "viewer_capabilities.h"
 
 namespace molink {
 namespace {
@@ -500,7 +501,9 @@ std::string coord_field(double value) {
 bool clipboard_stream_capable(const uvcpp_json& j) {
   const char* env = std::getenv("MOLINK_CLIPBOARD_STREAM");
   if (env != nullptr && std::string(env) == "0") return false;
-  return bool_field(j, "clipboard_stream", false);
+  // The same reader as hello, so a `capabilities.clipboard.stream` in an
+  // access request is understood the same way.
+  return read_viewer_capabilities(j).clipboard_stream;
 }
 
 /// Publish a host clipboard file list to every authenticated viewer.
@@ -1761,6 +1764,24 @@ void send_welcome(session_transport* transport, const session_info& session,
   // object; the same bits gate the controls they already know.
   j["capabilities"] = capabilities_json(session.capabilities);
   j["capabilities_mask"] = session.capabilities;
+  // What the host registered from this viewer's hello. The fields are the
+  // session's own flags, so a non-desktop intent (video stripped) or the
+  // clipboard kill switch shows up here as the host will act, not as the
+  // viewer claimed. The page still advertises in hello; this echo lets it see
+  // the registration instead of assuming the two agree.
+  viewer_capabilities registered;
+  registered.seq_clock = session.seq_clock;
+  registered.tile_deflate = session.tile_deflate;
+  registered.video_push = session.push_enabled;
+  registered.h264 = session.h264_stream;
+  registered.vp9 = session.vp9_stream;
+  registered.vp8 = session.vp8_stream;
+  registered.av1 = session.av1;
+  registered.av1_stream = session.av1_stream;
+  registered.webrtc = session.webrtc;
+  registered.clipboard_stream = session.clipboard_stream;
+  registered.clipboard_pull = session.clipboard_pull;
+  j["viewer_capabilities"] = viewer_capabilities_json(registered);
   if (!resume_token.empty()) j["session_token"] = resume_token;
   j["protocol"] = protocol::kProtocolVersion;
   j["service"] = MOLINK_CORE_SERVICE;
@@ -3218,34 +3239,25 @@ void session_controller::on_text(const std::string& text) {
     // desktop page cannot accidentally re-enable the video path by repeating
     // a hello with the browser's default flags.
     session->intent = normalize_session_intent(string_field(j, "intent"));
-    bool hello_av1_native = false;
     const auto read_hello_capabilities = [&] {
-      session->av1 = bool_field(j, "av1", false);
-      // The page names its stateful AV1 decoder `av1_native`; the local core's
-      // proxy renames that to `av1_stream` while it sits in the path. The proxy
-      // no longer decodes AV1 itself, so both names mean the same thing: this
-      // viewer can take the low-delay AV1 stream.
-      hello_av1_native = bool_field(j, "av1_native", false);
-      session->av1_stream =
-          bool_field(j, "av1_stream", false) || hello_av1_native;
-      session->seq_clock = bool_field(j, "seq_clock", false);
-      // Issue #177: the viewer can inflate per-tile zlib streams. The field is
-      // optional, so a client that never sends it keeps the old raw path. The
-      // hyphenated spelling is accepted because the issue named it
-      // `tile-deflate`; JSON field names in hello are otherwise snake_case.
-      session->tile_deflate = bool_field(j, "tile_deflate", false) ||
-                              bool_field(j, "tile-deflate", false);
+      // One reader for the flat hello fields and the nested `capabilities`
+      // object; see viewer_capabilities.h for the precedence rule.
+      const viewer_capabilities caps = read_viewer_capabilities(j);
+      session->av1 = caps.av1;
+      session->av1_stream = caps.av1_stream;
+      session->seq_clock = caps.seq_clock;
+      session->tile_deflate = caps.tile_deflate;
       session->clipboard_stream = clipboard_stream_capable(j);
-      session->clipboard_pull = bool_field(j, "clipboard_pull", false);
+      session->clipboard_pull = caps.clipboard_pull;
       // `video_push` only says "the host may drive my frame clock". It does
       // not say the window is on screen: only an explicit `video-push on`
       // grants a foreground lease, so a client that advertises this in hello
       // and then minimises cannot keep receiving the clipboard.
-      session->push_enabled = bool_field(j, "video_push", false);
-      session->h264_stream = bool_field(j, "h264_stream", false);
-      session->vp9_stream = bool_field(j, "vp9_stream", false);
-      session->vp8_stream = bool_field(j, "vp8_stream", false);
-      session->webrtc = bool_field(j, "webrtc", false);
+      session->push_enabled = caps.video_push;
+      session->h264_stream = caps.h264;
+      session->vp9_stream = caps.vp9;
+      session->vp8_stream = caps.vp8;
+      session->webrtc = caps.webrtc;
       if (!intent_wants_video(session->intent)) {
         // A files/chat/terminal session never receives a picture, so it must
         // not vote in the "every viewer can decode X" tests either.
@@ -3258,6 +3270,7 @@ void session_controller::on_text(const std::string& text) {
         session->push_enabled = false;
         session->webrtc = false;
       }
+      return caps;
     };
     // A repeat hello must not cost another use of a multi-use code: the relay
     // proxy replays one when its first datagram races the session setup, and
@@ -3423,7 +3436,24 @@ void session_controller::on_text(const std::string& text) {
                 {"method", resume.empty() ? "code" : "resume"},
                 {"ok", "1"},
                 {"locked", locked_for_peer ? "1" : "0"}});
-    read_hello_capabilities();
+    const viewer_capabilities caps = read_hello_capabilities();
+    // What this host registered from the viewer, after any intent stripping.
+    // One line per session, so "the page says it can do X but the host
+    // behaves otherwise" is answerable from the log without opening the page.
+    diag().log(diag_level::info, "session.hello", "capabilities",
+               {{"peer", peer_ip},
+                {"shape", caps.nested_object ? "object" : "flat"},
+                {"h264", session->h264_stream ? "1" : "0"},
+                {"vp9", session->vp9_stream ? "1" : "0"},
+                {"vp8", session->vp8_stream ? "1" : "0"},
+                {"av1", session->av1 ? "1" : "0"},
+                {"av1_stream", session->av1_stream ? "1" : "0"},
+                {"webrtc", session->webrtc ? "1" : "0"},
+                {"seq_clock", session->seq_clock ? "1" : "0"},
+                {"tile_deflate", session->tile_deflate ? "1" : "0"},
+                {"video_push", session->push_enabled ? "1" : "0"},
+                {"clipboard_stream", session->clipboard_stream ? "1" : "0"},
+                {"clipboard_pull", session->clipboard_pull ? "1" : "0"}});
     // A files/chat/terminal page never gets the screen or input bits, even
     // when its host-wide policy is "full". The panel routes (files, chat,
     // clipboard, terminal) keep their own bits.
@@ -3440,10 +3470,10 @@ void session_controller::on_text(const std::string& text) {
     // tiles" can be told apart from "the page never asked for a stream".
     if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
       std::fprintf(stderr,
-                   "host: hello av1=%d av1_stream=%d av1_native=%d "
+                   "host: hello av1=%d av1_stream=%d "
                    "h264_stream=%d webrtc=%d video_push=%d vp9=%d vp8=%d\n",
                    session->av1 ? 1 : 0, session->av1_stream ? 1 : 0,
-                   hello_av1_native ? 1 : 0, session->h264_stream ? 1 : 0,
+                   session->h264_stream ? 1 : 0,
                    session->webrtc ? 1 : 0, session->push_enabled ? 1 : 0,
                    session->vp9_stream ? 1 : 0,
                    session->vp8_stream ? 1 : 0);

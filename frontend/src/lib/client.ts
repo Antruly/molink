@@ -1126,41 +1126,19 @@ export class MolinkClient {
       } else {
         // Send the code as well: if the host restarted, the resume token is
         // unknown and the code still authenticates in the same round trip.
+        const capabilities = this.helloCapabilityFields()
         this.helloPayload = {
           type: 'hello',
           token,
           // Which page opened this session. The host must not capture a
           // picture for a files/chat/terminal tab.
           intent: this.intent,
-          // The host then attaches a per-block sequence map to every frame
-          // response, which names the cells a lost frame left stale.
-          seq_clock: true,
-          // The host may deflate each tile body on the send thread (issue
-          // #177). Only advertised when this browser can actually inflate:
-          // the fallback is the host's unchanged raw tile path.
-          tile_deflate: this.videoPage && tileDeflateCapable(),
-          // Ask the host to drive the frame clock instead of answering a
-          // request per frame. The host confirms in `welcome`; until then the
-          // pull loop keeps running.
-          video_push: this.wantsVideoPush(),
-          // This browser can decode the host's H.264 stream through WebCodecs;
-          // the host picks it when AV1 is not decodable by every viewer.
-          h264_stream: this.videoPage && this.h264Capable,
-          vp9_stream: this.videoPage && this.vp9Capable,
-          vp8_stream: this.videoPage && this.vp8Capable,
-          av1_native: this.videoPage && this.av1NativeCapable,
-          // This page can answer a range fetch for a file on its local
-          // clipboard, which lets the host paste virtual files straight into
-          // the destination folder. The host confirms by echoing
-          // `clipboard_stream` in welcome; without it the upload path stays.
-          clipboard_stream: true,
-          // This page understands clipboard-sync.files and downloads the
-          // bytes with clipboard-pull. Older clients only get the legacy path
-          // list.
-          clipboard_pull: true,
-          // A browser with WebRTC lets the host send H.264 as a real video
-          // track instead of MOLK frames. A non-desktop page has no track.
-          webrtc: this.videoPage && typeof RTCPeerConnection !== 'undefined',
+          // The ability claims in both shapes: `capabilities` is what this
+          // version reads, the flat booleans are what hosts before 0.12.67
+          // understand. A field in the object wins on this host; older hosts
+          // ignore the object as an unknown field.
+          ...capabilities.flat,
+          capabilities: capabilities.capabilities,
           ...(this.resumeToken ? { session: this.resumeToken } : {}),
           ...(clientName ? { name: clientName } : {}),
           ...(clientId ? { device_id: clientId } : {}),
@@ -1567,14 +1545,12 @@ export class MolinkClient {
   private sendHello(retry = true): void {
     if (this.helloPayload === null || !this.isLive()) return
     // The payload is built when the socket opens; the codec probes settle
-    // afterwards. Refresh the capability flags so a re-send after a probe (or
-    // after a codec turned out undecodable) reaches the host instead of
+    // afterwards. Refresh both capability shapes so a re-send after a probe
+    // (or after a codec turned out undecodable) reaches the host instead of
     // replaying the snapshot taken at connect time.
-    this.helloPayload.video_push = this.wantsVideoPush()
-    this.helloPayload.h264_stream = this.h264Capable
-    this.helloPayload.vp9_stream = this.vp9Capable
-    this.helloPayload.vp8_stream = this.vp8Capable
-    this.helloPayload.av1_native = this.av1NativeCapable
+    const capabilities = this.helloCapabilityFields()
+    this.helloPayload.capabilities = capabilities.capabilities
+    Object.assign(this.helloPayload, capabilities.flat)
     this.sendJson(this.helloPayload)
     this.helloAttempts += 1
     if (!retry || this.helloTimer !== null) return
@@ -1612,6 +1588,46 @@ export class MolinkClient {
   /// keeps its own control socket but never asks for a frame or a push clock.
   private get videoPage(): boolean {
     return normalizeSessionIntent(this.intent) === 'desktop'
+  }
+
+  /// The hello capabilities as the nested object newer hosts read first, and
+  /// as the flat booleans every earlier host understands. One function keeps
+  /// the two shapes in step: a decoder probe that settles after connect
+  /// refreshes both instead of only the flat names.
+  private helloCapabilityFields(): {
+    capabilities: Record<string, unknown>
+    flat: Record<string, boolean>
+  } {
+    const video = this.videoPage
+    const encoder = {
+      h264: video && this.h264Capable,
+      vp9: video && this.vp9Capable,
+      vp8: video && this.vp8Capable,
+      webrtc: video && typeof RTCPeerConnection !== 'undefined',
+      seq_clock: true,
+      tile_deflate: video && tileDeflateCapable(),
+      video_push: this.wantsVideoPush(),
+    }
+    return {
+      capabilities: {
+        video: { ...encoder },
+        clipboard: { stream: true, pull: true },
+      },
+      flat: {
+        h264_stream: encoder.h264,
+        vp9_stream: encoder.vp9,
+        vp8_stream: encoder.vp8,
+        // av1 is injected by the local core proxy, which knows whether dav1d
+        // is available; av1_native is this page's own decoder probe.
+        av1_native: video && this.av1NativeCapable,
+        webrtc: encoder.webrtc,
+        seq_clock: encoder.seq_clock,
+        tile_deflate: encoder.tile_deflate,
+        video_push: encoder.video_push,
+        clipboard_stream: true,
+        clipboard_pull: true,
+      },
+    }
   }
 
   private wantsVideoPush(): boolean {
@@ -3819,21 +3835,13 @@ export class MolinkClient {
     if (transport === null) return
     this.wtPending = true
     this.wt = transport
+    const capabilities = this.helloCapabilityFields()
     const hello: Record<string, unknown> = {
       type: 'hello',
       token,
       intent: this.intent,
-      seq_clock: true,
-      // Same negotiation as the WebSocket hello: raw tiles stay the fallback
-      // for a browser without DecompressionStream.
-      tile_deflate: this.videoPage && tileDeflateCapable(),
-      video_push: this.wantsVideoPush(),
-      h264_stream: this.videoPage && this.h264Capable,
-      vp9_stream: this.videoPage && this.vp9Capable,
-      vp8_stream: this.videoPage && this.vp8Capable,
-      av1_native: this.videoPage && this.av1NativeCapable,
-      clipboard_stream: true,
-      clipboard_pull: true,
+      ...capabilities.flat,
+      capabilities: capabilities.capabilities,
       client: 'molink-web',
       protocol: 1,
     }

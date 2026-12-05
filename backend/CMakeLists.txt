@@ -329,6 +329,7 @@ set(MOLINK_CORE_SOURCES
   src/p2p/p2p_manager.cpp
   src/util.cpp
   src/session_controller.cpp
+  src/viewer_capabilities.cpp
   src/terminal/pty.cpp
   src/terminal/terminal_service.cpp
   src/terminal/terminal_ws.cpp
@@ -1570,6 +1571,19 @@ target_include_directories(molink-core-capability-test PRIVATE src)
 set_target_properties(molink-core-capability-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME capability COMMAND molink-core-capability-test)
+
+# Hello capability negotiation: the nested `capabilities` object, the flat
+# spellings older clients send, and the precedence between them. The reader is
+# pure JSON handling, so no transport is needed.
+add_executable(molink-core-viewer-capabilities-test
+  tests/viewer_capabilities_test.cpp
+  src/viewer_capabilities.cpp
+)
+target_include_directories(molink-core-viewer-capabilities-test PRIVATE
+  src ${UVP_UVCPP_PREFIX}/include)
+set_target_properties(molink-core-viewer-capabilities-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME viewer_capabilities COMMAND molink-core-viewer-capabilities-test)
 
 # Connection budgets and per-session capability overrides. The fake transport
 # keeps this independent of libuvcpp; util.cpp supplies the session id.
