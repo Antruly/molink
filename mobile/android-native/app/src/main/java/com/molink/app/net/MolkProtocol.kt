@@ -21,6 +21,9 @@ object Molk {
     /// Interleaved 16-bit little-endian PCM, one packet per host chunk. The
     /// format comes from `welcome.audio_format` / the `audio started` reply.
     const val TYPE_AUDIO = 0x13
+    /// One `clipboard-pull` answer: u32 file id, u32 status, u64 offset, then
+    /// the bytes of that range (host to client, protocol 4.9).
+    const val TYPE_CLIPBOARD_FILE = 0x18
 
     /// The host's silence gate just reopened (or its audio format changed):
     /// this packet starts a fresh chain, so a stale backlog must be dropped.

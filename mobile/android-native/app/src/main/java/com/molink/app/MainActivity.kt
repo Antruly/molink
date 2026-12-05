@@ -125,6 +125,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.molink.app.net.ClipboardState
 import com.molink.app.net.ClipboardText
+import com.molink.app.net.HostClipboardFile
+import com.molink.app.transfer.clipboardTaskFor
 import com.molink.app.net.AudioState
 import com.molink.app.net.ConnectionState
 import com.molink.app.net.DeviceId
@@ -4281,6 +4283,9 @@ private fun ClipboardPanel(
 ) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    // The file list rows follow the transfer each 下载 started; the tasks live
+    // in the session's transfer queue, next to the file panel's own rows.
+    val tasks by connection.files.tasks.collectAsState()
     var draft by remember { mutableStateOf("") }
     // Panel-local feedback (the phone side of the clipboard); host failures
     // arrive through `state.notice`.
@@ -4327,53 +4332,96 @@ private fun ClipboardPanel(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp),
             )
-            Text(
-                if (state.remoteText.isEmpty()) "还没有收到主机的剪贴板内容。"
-                else ClipboardText.summary(state.remoteText),
-                color = Color(0xFF6B7A90),
-                fontSize = 11.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        state.remoteText.ifEmpty { "（空）" },
-                        color = if (state.remoteText.isEmpty()) Color(0xFF6B7A90) else Color(0xFFEEF3FA),
-                        fontSize = 12.sp,
-                        maxLines = 8,
-                        overflow = TextOverflow.Ellipsis,
+            if (state.files.isEmpty()) {
+                Text(
+                    if (state.remoteText.isEmpty()) "还没有收到主机的剪贴板内容。"
+                    else ClipboardText.summary(state.remoteText),
+                    color = Color(0xFF6B7A90),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            state.remoteText.ifEmpty { "（空）" },
+                            color = if (state.remoteText.isEmpty()) Color(0xFF6B7A90) else Color(0xFFEEF3FA),
+                            fontSize = 12.sp,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = {
+                            if (state.remoteText.isEmpty()) {
+                                localNote = "主机剪贴板是空的，没有可复制的文本。"
+                            } else {
+                                manager?.setPrimaryClip(
+                                    ClipData.newPlainText("moLink", state.remoteText),
+                                )
+                                localNote = "已复制到手机剪贴板（${ClipboardText.summary(state.remoteText)}）。"
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("复制到手机", fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { connection.requestClipboard() }) {
+                        Text("刷新", fontSize = 13.sp)
+                    }
+                }
+            } else {
+                // The host clipboard holds files, not text: showing an empty
+                // text box beside them would claim the opposite. Each file can
+                // be taken into Download/moLink, and the row follows the task
+                // the tap started (progress, cancel, open).
+                Text(
+                    "主机复制了 ${state.files.size} 个文件。",
+                    color = Color(0xFF6B7A90),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                state.files.forEach { file ->
+                    ClipboardFileRow(
+                        file = file,
+                        task = clipboardTaskFor(file, tasks),
+                        onDownload = {
+                            connection.files.downloadClipboardFile(file)
+                            localNote = ""
+                        },
+                        onRetry = { taskId ->
+                            connection.files.retry(taskId)
+                            localNote = ""
+                        },
+                        onCancel = { taskId -> connection.files.cancel(taskId) },
+                        onOpen = { taskId -> connection.files.open(taskId) },
                     )
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = {
-                        if (state.remoteText.isEmpty()) {
-                            localNote = "主机剪贴板是空的，没有可复制的文本。"
-                        } else {
-                            manager?.setPrimaryClip(
-                                ClipData.newPlainText("moLink", state.remoteText),
-                            )
-                            localNote = "已复制到手机剪贴板（${ClipboardText.summary(state.remoteText)}）。"
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("复制到手机", fontSize = 13.sp)
-                }
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { connection.requestClipboard() }) {
-                    Text("刷新", fontSize = 13.sp)
+                    Text(
+                        "下载后保存在 Download/moLink。",
+                        color = Color(0xFF6B7A90),
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { connection.requestClipboard() }) {
+                        Text("刷新", fontSize = 13.sp)
+                    }
                 }
             }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
@@ -4465,6 +4513,70 @@ private fun ClipboardPanel(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
             )
+        }
+    }
+}
+
+/// One file the host put on its clipboard, with the state of the transfer its
+/// 下载 button started. A row without a task is the resting state; a running
+/// task shows its own percentage here so the tap has a visible effect without
+/// sending the user to the file panel.
+@Composable
+private fun ClipboardFileRow(
+    file: HostClipboardFile,
+    task: TransferTask?,
+    onDownload: () -> Unit,
+    onRetry: (Long) -> Unit,
+    onCancel: (Long) -> Unit,
+    onOpen: (Long) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+            .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    file.name,
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        task == null -> formatBytes(file.size) + " · 点「下载」取回"
+                        task.status == TransferStatus.DONE -> "已保存到 Download/moLink"
+                        task.status == TransferStatus.FAILED -> task.detail.ifEmpty { "下载失败" }
+                        task.active && task.size > 0 ->
+                            "${task.percent}% · ${formatBytes(task.done)}/${formatBytes(task.size)}"
+                        else -> task.detail.ifEmpty { "已取消" }
+                    },
+                    color = if (task?.status == TransferStatus.FAILED) {
+                        Color(0xFFFF8F87)
+                    } else {
+                        Color(0xFF6B7A90)
+                    },
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (task == null) {
+                TextButton(onClick = onDownload) { Text("下载", fontSize = 12.sp) }
+            } else if (task.active) {
+                TextButton(onClick = { onCancel(task.id) }) { Text("取消", fontSize = 12.sp) }
+            } else if (task.status == TransferStatus.DONE) {
+                TextButton(onClick = { onOpen(task.id) }) { Text("打开", fontSize = 12.sp) }
+            } else if (task.status == TransferStatus.FAILED) {
+                TextButton(onClick = { onRetry(task.id) }) { Text("重试", fontSize = 12.sp) }
+            } else {
+                TextButton(onClick = onDownload) { Text("下载", fontSize = 12.sp) }
+            }
         }
     }
 }

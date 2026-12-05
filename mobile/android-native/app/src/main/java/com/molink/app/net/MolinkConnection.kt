@@ -59,6 +59,10 @@ data class HostSession(
     /// The host's clipboard service is up and this session may read and write
     /// it (`welcome.clipboard`). A host without it answers `not_implemented`.
     val clipboardSupported: Boolean = false,
+    /// `welcome.clipboard_pull`: the host can hand out the files on its
+    /// clipboard by `(id, offset, length)` instead of a host path. A host
+    /// without it still announces file lists, but the phone cannot take them.
+    val clipboardPull: Boolean = false,
     /// `welcome.audio`: the host has a desktop audio source this session may
     /// hear. `audioFormat` is the PCM shape it will send (48 kHz stereo here).
     val audio: Boolean = false,
@@ -75,6 +79,9 @@ data class ClipboardState(
     val revision: Long = 0L,
     val notice: String = "",
     val noticeError: Boolean = false,
+    /// The files the host announced on its clipboard (protocol 4.9). Empty
+    /// whenever the host's clipboard holds text instead.
+    val files: List<HostClipboardFile> = emptyList(),
 )
 
 /// Whether this session can play the host's desktop audio, and whether it is
@@ -455,7 +462,9 @@ class MolinkConnection(
     }
 
     /// Ask the host for its current text clipboard. The host also announces it
-    /// on connect and after every change, so this is the manual refresh.
+    /// on connect and after every change, so this is the manual refresh. A host
+    /// that can hand out clipboard files gets the file list asked for as well:
+    /// the panel shows both and the answer names which one the clipboard holds.
     fun requestClipboard() {
         val session = (_state.value as? ConnectionState.Connected)?.session
         if (session != null && !session.clipboardSupported) {
@@ -463,11 +472,15 @@ class MolinkConnection(
             return
         }
         lastClipboardOpAt = SystemClock.elapsedRealtime()
-        val sent = socket?.send("""{"type":"clipboard","action":"get"}""") == true
-        if (!sent) {
+        val ws = socket
+        if (ws == null || !ws.send("""{"type":"clipboard","action":"get"}""")) {
             noteClipboard("连接还没建立，稍后再试。", error = true)
             return
         }
+        // A host without `clipboard_pull` cannot serve the bytes, but asking
+        // still tells the panel what its clipboard holds, so the user sees a
+        // file list instead of an empty text box.
+        ws.send("""{"type":"clipboard","action":"files"}""")
         noteClipboard("正在读取主机剪贴板…")
     }
 
@@ -494,20 +507,60 @@ class MolinkConnection(
     }
 
     /// One `clipboard`/`clipboard-sync` message: a text value, a file list, or
-    /// an empty answer. A file list is announced here too; this build has no
-    /// file clipboard, so it says so instead of pretending the text replaced.
+    /// an empty answer. A file list replaces the text (the host clipboard holds
+    /// one or the other), so the panel never shows yesterday's text next to
+    /// today's files. The revision is not bumped: the screen mirrors text into
+    /// the phone clipboard, and an empty string there would wipe it.
     private fun onClipboard(message: JSONObject) {
-        if (!message.has("text")) {
-            if (message.has("files")) {
-                noteClipboard("主机剪贴板是文件，手机端暂不支持文件剪贴板。")
+        val array = message.optJSONArray("files")
+        if (array != null) {
+            val files = ArrayList<HostClipboardFile>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val file = HostClipboardFile(
+                    id = item.optInt("id"),
+                    name = item.optString("name").ifBlank { "文件" },
+                    size = item.optLong("size", -1L),
+                )
+                if (file.pullable) files.add(file)
             }
+            if (files.isEmpty()) {
+                // Every id list is followed by a legacy path-only list (the
+                // entries have no `id`), and a clipboard that changed to text
+                // announces no files at all. Neither can be pulled, so keep the
+                // list the id announcement just set instead of blanking it.
+                Log.i(TAG, "clipboard <- host file list without ids (${array.length()}), keeping list")
+                return
+            }
+            val pull = (_state.value as? ConnectionState.Connected)?.session?.clipboardPull == true
+            _clipboard.value = _clipboard.value.copy(
+                files = files,
+                remoteText = "",
+                remoteAt = System.currentTimeMillis(),
+                notice = if (files.isNotEmpty() && !pull) {
+                    "主机剪贴板是文件，这台主机不支持直接取回。"
+                } else {
+                    ""
+                },
+                noticeError = false,
+            )
+            Log.i(TAG, "clipboard <- host files=${files.size} pull=$pull")
             return
         }
+        if (!message.has("text")) return
         val text = message.optString("text")
+        if (isFileUriList(text)) {
+            // The same copy also arrives as its raw `text/uri-list` text. It is
+            // a file clipboard, not text the user could paste, and letting it
+            // through would wipe the file list on every announcement.
+            Log.i(TAG, "clipboard <- host uri-list text, files=${_clipboard.value.files.size}")
+            return
+        }
         clipboardRevision += 1
         val waiting = _clipboard.value.notice.startsWith("正在读取")
         _clipboard.value = _clipboard.value.copy(
             remoteText = text,
+            files = emptyList(),
             remoteAt = System.currentTimeMillis(),
             revision = clipboardRevision,
             // The refresh landed: the "reading…" line must not outlive it.
@@ -1162,9 +1215,15 @@ class MolinkConnection(
                         // host would reject a stale number and spend one of
                         // its failed-attempt slots.
                         totp = ""
-                        // A fresh socket starts with a clean clipboard notice;
-                        // the host re-announces its clipboard on connect.
-                        _clipboard.value = _clipboard.value.copy(notice = "", noticeError = false)
+                        // A fresh socket starts with a clean clipboard notice
+                        // and no file list: the host re-announces whichever
+                        // one its clipboard holds, and the previous session's
+                        // ids mean nothing on this connection.
+                        _clipboard.value = _clipboard.value.copy(
+                            notice = "",
+                            noticeError = false,
+                            files = emptyList(),
+                        )
                         // The preset is viewer-owned and per session; a
                         // reconnect starts from the host's default, so send
                         // ours again before asking for the first picture.
@@ -1287,8 +1346,7 @@ class MolinkConnection(
                     Molk.TYPE_FRAME -> handleFrame(packet)
                     Molk.TYPE_FILE_DATA -> handleFileData(packet)
                     Molk.TYPE_AUDIO -> handleAudio(packet)
-                    // Clipboard-file chunks arrive as binary packets too; they
-                    // land with their own stage.
+                    Molk.TYPE_CLIPBOARD_FILE -> handleClipboardFile(packet)
                     else -> Unit
                 }
             }
@@ -1424,6 +1482,20 @@ class MolinkConnection(
         val data = ByteArray(payload.size - 16)
         System.arraycopy(payload, 16, data, 0, data.size)
         files.onChunk(id, offset, data)
+    }
+
+    /// `clipboard_file`: u32 file id, u32 status, u64 offset, then the bytes of
+    /// one requested range. The transfer queue owns the file on disk; this only
+    /// hands the range over.
+    private fun handleClipboardFile(packet: MolkPacket) {
+        val payload = packet.payload
+        if (payload.size < 16) return
+        val view = java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val id = view.getInt(0)
+        val status = view.getInt(4)
+        val offset = view.getLong(8)
+        val data = payload.copyOfRange(16, payload.size)
+        files.onClipboardChunk(id, status, offset, data)
     }
 
     /// The pull model: one `request-frame` per answered frame. The host owns
@@ -1663,6 +1735,7 @@ class MolinkConnection(
             streamCodecs = codecs,
             pushSupported = message.optBoolean("video_push", false),
             clipboardSupported = message.optBoolean("clipboard", false),
+            clipboardPull = message.optBoolean("clipboard_pull", false),
             audio = message.optBoolean("audio", false),
             audioFormat = parseAudioFormat(message.optJSONObject("audio_format")),
         )

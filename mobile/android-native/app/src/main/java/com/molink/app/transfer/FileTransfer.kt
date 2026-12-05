@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.molink.app.net.ClipboardPull
+import com.molink.app.net.HostClipboardFile
 import com.molink.app.net.Molk
 import com.molink.app.store.BrowseHistory
 import com.molink.app.store.BrowseMemory
@@ -70,6 +72,10 @@ data class TransferTask(
     /// FileProvider URI on older releases). Empty for uploads and for rows
     /// with no file behind them, so 打开 can be offered only when it works.
     val openUri: String = "",
+    /// The host clipboard file this row came from (`clipboard-pull` id), 0 for
+    /// an ordinary download or upload. The clipboard panel matches its rows by
+    /// this id, so a download can show its progress where it was started.
+    val sourceId: Int = 0,
 ) {
     val active: Boolean get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING
 
@@ -161,6 +167,16 @@ class FileTransfer(
             /// under its download root).
             val dest: String,
         ) : Work(localId)
+
+        /// A file taken off the host's clipboard by `(id, offset, length)`.
+        /// Nothing is asked of the host's file system: the host re-reads its
+        /// own clipboard for every range.
+        class Clipboard(
+            localId: Long,
+            val hostId: Int,
+            val name: String,
+            val size: Long,
+        ) : Work(localId)
     }
 
     private val queue = ArrayDeque<Work>()
@@ -181,6 +197,11 @@ class FileTransfer(
     private var uploadNacked = false
     private val uploadAck = Channel<Unit>(Channel.CONFLATED)
     private val chunkQueue = Channel<IncomingChunk>(Channel.UNLIMITED)
+    /// `0x18` answers to the clipboard pull that is running. The pull asks for
+    /// one range at a time, so the channel only ever holds the reply it waits
+    /// for (and possibly a stale one drained when a new pull starts).
+    private val clipboardReplies = Channel<ClipboardReply>(Channel.UNLIMITED)
+    private var clipboardJob: Job? = null
     private val nextTaskId = AtomicLong(1)
 
     init {
@@ -246,6 +267,31 @@ class FileTransfer(
         }
         val path = entry.path.ifEmpty { joinPath(folder, entry.name) }
         enqueue(Work.Download(nextTaskId.getAndIncrement(), path, entry.name, entry.size))
+    }
+
+    /// Takes one file off the host's clipboard into `Download/moLink`.
+    ///
+    /// Nothing on the host is asked to package it: the phone pulls 256 KiB
+    /// ranges by `(id, offset)` and the host re-reads its clipboard for every
+    /// range, so a copy that changed under the transfer ends as a refusal
+    /// rather than a truncated file.
+    fun downloadClipboardFile(file: HostClipboardFile) {
+        if (!file.pullable) {
+            _notice.value = "这个剪贴板文件没有可用的内容。"
+            return
+        }
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            return
+        }
+        enqueue(
+            Work.Clipboard(
+                nextTaskId.getAndIncrement(),
+                file.id,
+                file.name,
+                file.size,
+            ),
+        )
     }
 
     fun upload(uri: Uri) = upload(listOf(uri))
@@ -332,7 +378,11 @@ class FileTransfer(
                 it.copy(
                     done = 0,
                     status = TransferStatus.QUEUED,
-                    detail = if (work is Work.Upload) "等待上传" else "等待下载",
+                    detail = when (work) {
+                        is Work.Upload -> "等待上传"
+                        is Work.Clipboard -> "等待取回"
+                        is Work.Download -> "等待下载"
+                    },
                 )
             }
             queue.addLast(work)
@@ -398,6 +448,13 @@ class FileTransfer(
     fun onChunk(id: Int, offset: Long, data: ByteArray) {
         if (id != activeHostId) return
         chunkQueue.trySend(IncomingChunk(offset, data))
+    }
+
+    /// One `0x18` answer to the clipboard pull. Only the running pull cares;
+    /// replies that arrive while an ordinary download runs are dropped.
+    fun onClipboardChunk(id: Int, status: Int, offset: Long, data: ByteArray) {
+        if (active !is Work.Clipboard) return
+        clipboardReplies.trySend(ClipboardReply(id, status, offset, data))
     }
 
     /// The socket is gone. Nothing in flight can finish: the host forgot these
@@ -502,6 +559,85 @@ class FileTransfer(
             val current = downloadSink
             if (current === sink && current.received < current.size) {
                 failActive("传输不完整（${current.received}/${current.size} 字节）")
+            }
+        }
+    }
+
+    // ---- clipboard files -----------------------------------------------------
+
+    /// Pulls one host clipboard file range by range. The host answers one
+    /// `0x18` packet per request, so the loop is strictly one request in
+    /// flight: a queue of requests would only make a refused copy harder to
+    /// place. A refusal deletes the partial row, exactly like a failed
+    /// download, so the phone never keeps a half file.
+    private fun startClipboardPull(work: Work.Clipboard) {
+        updateTask(work.localId) {
+            it.copy(status = TransferStatus.RUNNING, detail = "正在读取主机剪贴板…")
+        }
+        clipboardJob = scope.launch {
+            // A reply a cancelled pull never consumed must not be judged
+            // against this file.
+            while (clipboardReplies.tryReceive().isSuccess) Unit
+            val sink = openSink(work.localId, work.name, work.size)
+            if (sink == null) {
+                failActive("无法在 Download 中创建文件")
+                return@launch
+            }
+            synchronized(lock) {
+                downloadSink = sink
+                updateTask(work.localId) {
+                    it.copy(name = sink.name, status = TransferStatus.RUNNING, detail = "下载中")
+                }
+            }
+            val pull = ClipboardPull(work.hostId, work.size)
+            try {
+                while (true) {
+                    if (active !== work) return@launch
+                    val range = pull.next() ?: break
+                    val sent = sendJson(
+                        JSONObject().put("type", "file")
+                            .put("action", "clipboard-pull")
+                            .put("id", range.id)
+                            .put("offset", range.offset)
+                            .put("length", range.length),
+                    )
+                    if (!sent) {
+                        failActive("连接已断开")
+                        return@launch
+                    }
+                    val reply = withTimeoutOrNull(CLIPBOARD_TIMEOUT_MS) {
+                        clipboardReplies.receive()
+                    }
+                    if (reply == null) {
+                        failActive("主机长时间没有返回剪贴板文件，请重试")
+                        return@launch
+                    }
+                    when (val judged = pull.accept(
+                        reply.id, reply.status, reply.offset, reply.data.size,
+                    )) {
+                        is ClipboardPull.Reply.Refused -> {
+                            Log.i(TAG, "clipboard pull refused id=${work.hostId}: ${judged.message}")
+                            failActive(judged.message)
+                            return@launch
+                        }
+                        is ClipboardPull.Reply.Accepted -> {
+                            sink.stream.write(reply.data)
+                            sink.stream.flush()
+                            sink.received = pull.received
+                            updateTask(work.localId) { it.copy(done = pull.received) }
+                            if (judged.complete) break
+                        }
+                    }
+                }
+                if (pull.received < work.size) {
+                    failActive("传输不完整（${pull.received}/${work.size} 字节）")
+                    return@launch
+                }
+                Log.i(TAG, "clipboard pull done id=${work.hostId} name=${sink.name} bytes=${pull.received}")
+                completeDownload(sink)
+            } catch (e: Exception) {
+                Log.w(TAG, "clipboard write failed: ${e.message}")
+                failActive("写入失败：${e.message ?: "存储不可用"}")
             }
         }
     }
@@ -746,6 +882,8 @@ class FileTransfer(
     private fun dropActive() {
         uploadJob?.cancel()
         uploadJob = null
+        clipboardJob?.cancel()
+        clipboardJob = null
         val sink = downloadSink
         downloadSink = null
         if (sink != null) {
@@ -767,14 +905,21 @@ class FileTransfer(
                     name = when (work) {
                         is Work.Download -> work.name
                         is Work.Upload -> work.name
+                        is Work.Clipboard -> work.name
                     },
                     size = when (work) {
                         is Work.Download -> work.size
                         is Work.Upload -> work.size
+                        is Work.Clipboard -> work.size
                     },
                     done = 0,
                     status = TransferStatus.QUEUED,
-                    detail = if (work is Work.Upload) "等待上传" else "等待下载",
+                    detail = when (work) {
+                        is Work.Upload -> "等待上传"
+                        is Work.Clipboard -> "等待取回"
+                        is Work.Download -> "等待下载"
+                    },
+                    sourceId = (work as? Work.Clipboard)?.hostId ?: 0,
                 )
             }
             retryable[work.localId] = work
@@ -804,6 +949,7 @@ class FileTransfer(
                         failActive("连接已断开")
                     }
                 }
+                is Work.Clipboard -> startClipboardPull(work)
                 is Work.Upload -> {
                     updateTask(work.localId) {
                         it.copy(status = TransferStatus.RUNNING, detail = "正在等待主机接收…")
@@ -900,6 +1046,13 @@ class FileTransfer(
     }
 
     private class IncomingChunk(val offset: Long, val data: ByteArray)
+
+    private class ClipboardReply(
+        val id: Int,
+        val status: Int,
+        val offset: Long,
+        val data: ByteArray,
+    )
 
     /// Creates the destination row. API 29+ writes through MediaStore into the
     /// public Download folder (no permission, and the file survives an
@@ -1053,5 +1206,8 @@ class FileTransfer(
         const val UPLOAD_WINDOW_CHUNKS = 4L
         const val ACK_TIMEOUT_MS = 8_000L
         const val EOF_GRACE_MS = 1_500L
+        /// One clipboard-pull range: the host re-reads its clipboard and the
+        /// reply is capped at 256 KiB, so this is a per-range budget.
+        const val CLIPBOARD_TIMEOUT_MS = 10_000L
     }
 }

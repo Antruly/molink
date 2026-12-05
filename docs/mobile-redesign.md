@@ -204,7 +204,16 @@
   「发送」以 `clipboard set` 发给主机，主机写进它自己的系统剪贴板并通知其它 viewer。
   超过 192 KB 或空文本在本地就拒绝（`ClipboardText`，单测 `ClipboardTextTest`）；
   `not_implemented` / `clipboard_too_large` / `bad_clipboard` 与请求后 5 秒内的 `forbidden`
-  只在面板提示，不会当成断线去重连。主机剪贴板是文件时面板明确说明当前版本不支持。
+  只在面板提示，不会当成断线去重连。
+  文件剪贴板（0.12.100 / 12100）：`hello` 声明 `clipboard_pull`，`welcome.clipboard_pull`
+  为真时面板列出主机复制的文件（`clipboard-sync.files` 的 `id/name/size`，8 个上限），
+  每行「下载」按 256 KiB 分块发 `{"type":"file","action":"clipboard-pull","id","offset","length"}`，
+  收 `0x18`（`u32 id + u32 status + u64 offset + 字节`）写进 `Download/moLink`，行内跟进
+  百分比、取消、完成后「打开」（无处理应用时提示）。主机报状态 2（剪贴板已变化）或偏移
+  不符即整行失败并删掉半截文件，不留不完整的下载；同一份复制的 `text/uri-list` 文本不再
+  当成文本剪贴板，避免把文件列表冲掉。分块与状态判定在 `net/ClipboardPull`、行匹配在
+  `transfer/ClipboardTask`（单测覆盖），端到端用 `tools/fake_clipboard_host.py`
+  （`--with-gone-file` 可演示状态 2 的拒绝路径）。
 - 已完成（切后台/旋转、会话恢复）：配置变更只重排画面，`TextureView` 与解码器都不重建
   （实测旋转与 Home 返回后 `decoded` 计数继续累加、无 `decoder started`、无重连）。
   系统回收进程后任务回来时，`rememberSaveable` 恢复会话并自动重连；会话页把上一帧

@@ -878,6 +878,30 @@
 > 未验证：悬停/滚轮/右键的真机注入——模拟器没有鼠标输入设备（`getevent` 只有触摸屏与键盘），
 > `input mouse roll` 被 InputDispatcher 以 “pointer is not down” 丢弃，`input trackball roll`
 > 被转成方向键，控制台 `EV_REL` 也进不了任何设备；这三档只有单测与协议形状覆盖，真机未验证。
+> 剪贴板文件（0.12.100 / 12100）：手机此前只能同步剪贴板文本，主机复制文件时面板只说
+> 「当前版本不支持」。现在 `hello` 照旧声明 `clipboard_pull`，`welcome.clipboard_pull`
+> 为真时剪贴板面板列出主机复制的最多 8 个文件，每行「下载」按 256 KiB 分块发
+> `{"type":"file","action":"clipboard-pull","id","offset","length"}`，主机回 `0x18`
+> （`u32 id + u32 status + u64 offset + 字节`，单块上限 256 KiB）逐块写进
+> `Download/moLink`；行内跟进进度、取消、完成后「打开」。主机报状态 2（剪贴板已变化）、
+> 偏移不符或未知状态时整行失败并删除半截文件，绝不留不完整的下载；同一份复制的
+> `text/uri-list` 文本被识别为文件剪贴板，不再当成文本冲掉列表；下载行按
+> `sourceId + 名称（去重后缀）+ 大小` 匹配本次剪贴板，旧的同 id 任务不会冒领。
+> 逻辑在 `net/ClipboardPull`、`net/ClipboardFiles`、`transfer/ClipboardTask`。
+> 实测（molink2 5560 + `tools/fake_clipboard_host.py` 40861，640×360 合成画面）：
+> 面板显示「主机复制了 2 个文件」`clip-big.bin 300 KB` / `clip-note.txt 20 B`；点下载后主机
+> 收到两条拉取 `offset=0 length=262144`、`offset=262144 length=45063`，各回一个 `0x18`；
+> 手机 `/sdcard/Download/moLink/clip-big.bin` 307207 字节，`sha256=454740a4b9e3…aa13`
+> 与宿主公布值一致，面板两行变「已保存到 Download/moLink」+「打开」；第二次下载同名文件
+> 落成 `clip-note (1).txt`（20 字节，`sha256=31fae275…9564`）仍匹配到同一行。
+> 拒绝路径（`--with-gone-file`，主机对 id=3 每个区间回状态 2）：面板该行显示
+> 「主机剪贴板已经变化，这个文件不在剪贴板里了。」+「重试」，`Download/moLink` 没有新增
+> 文件，logcat `clipboard pull refused id=3`；`testDebugUnitTest` 35 套件 207 例 0 失败
+> （新增 `ClipboardPullTest` 13、`ClipboardTaskTest` 6），`adb install -r` Success、
+> `firstInstallTime` 保留，`logcat -b crash` 应用 0 行。截图
+> `docs/screenshots/android-0.12.100-clipboard-files.png`。
+> 未验证：真机与真实 Windows 宿主的文件剪贴板（模拟器用合成宿主）；同名文件「打开」在
+> 没有处理应用的机型上的提示（本机 `.bin` 无处理应用，只观察到 `open task=1 no handler`）。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
