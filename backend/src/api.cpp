@@ -50,6 +50,7 @@
 #include "download_root.h"
 #include "identity.h"
 #include "net/ip_allowlist.h"
+#include "p2p/p2p_manager.h"
 #include "platform/platform.h"
 #include "portmap_api.h"
 #include "protocol/hello_version.h"
@@ -1127,6 +1128,33 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                 tcp_data_port, "MOLK session stream over TLS/TCP");
             add("udp", "data", false, false, udp_port,
                 "direct data channel (planned)");
+            // Advertise the host's own QUIC endpoint in the shape the
+            // directory/relay ladder consumes. A listener that never came up
+            // advertises nothing: a peer must not try a dead port. The host is
+            // the address the caller used to reach us (Host header), falling
+            // back to the configured bind address.
+            std::string external_host = req.header("Host");
+            if (!external_host.empty()) {
+              const auto close = external_host.rfind(']');
+              const auto colon = external_host.rfind(':');
+              if (colon != std::string::npos &&
+                  (close == std::string::npos || colon > close)) {
+                external_host.resize(colon);
+              }
+            }
+            if (external_host.empty()) external_host = deps.config.host;
+            uvcpp_json endpoint_list = uvcpp_json::array();
+            for (const server_client::relay_endpoint& endpoint :
+                 advertised_quic_endpoints(
+                     quic_reachable ? quic_port : 0, external_host)) {
+              uvcpp_json item;
+              item["protocol"] = endpoint.protocol;
+              item["host"] = endpoint.host;
+              item["port"] = endpoint.port;
+              item["secure"] = endpoint.secure;
+              endpoint_list.push_back(std::move(item));
+            }
+            j["endpoints"] = std::move(endpoint_list);
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
           });

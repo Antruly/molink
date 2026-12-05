@@ -158,3 +158,17 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
   `file_transfer` 保留同一 offset 重试，因此宿主侧仍然只有一块待发数据。
 * **探针要求本机可安装 `aioquic`**（首次运行需要能访问包索引）。离线环境用
   `--no-bootstrap` 并预先装好依赖。
+
+## 8. 宿主通告 QUIC 与阶梯优先（M3-3）
+
+* `/api/transports` 新增 `endpoints` 数组，内容是宿主自己的可连接端点，形状与目录给
+  `relay_info::endpoints` 相同（`protocol`/`host`/`port`/`secure`）。只有 QUIC
+  监听确实起来时才出现 `quic` 条目；端口为 0 时数组为空，对端不会去试一个死端口。
+  `host` 取调用方请求的 `Host` 头（去掉端口），没有时退回配置的绑定地址。
+* `p2p_manager::make_relay()` 在按目录顺序建 ladder 之前先调用
+  `order_relay_endpoints()`：用 `std::stable_sort` 把所有 `quic` 端点移到最前，
+  其余端点（以及多条 QUIC 之间）保持目录给的相对顺序。QUIC 建连失败后
+  `relay_ladder` 仍按原相对顺序回落到 TCP / HTTP3 / WebSocket。
+* 两个纯函数放在 `p2p_manager.h`，单测 `p2p_relay_order` 覆盖：
+  `tcp,quic,http3 → quic,tcp,http3`、多条 QUIC 的相对顺序、无 QUIC 时不变，
+  以及 QUIC 端口为 0 时不上报。
