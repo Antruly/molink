@@ -932,6 +932,26 @@
 > 多选中点「上级」回 `/home/zwy`，选择栏消失。`testDebugUnitTest` 36 套件 215 例 0 失败
 > （其中 `BrowseSelectionTest` 7 例），`logcat -b crash` 应用 0 崩溃，`adb install -r` Success、`firstInstallTime`
 > 保留（2026-12-05 15:44:43）。未验证：真机长按手感、横屏下多选条与键盘同屏排版。
+> 文件页新建文件夹（0.12.102 / 12102）：文件页此前只能浏览、下载、上传，想传到主机上一个还不存在的
+> 目录只能先回电脑建好。现在路径行加「新建文件夹」图标（卷列表页置灰——那里没有可写的目标路径），
+> 弹框输入名称并显示「创建在 <当前路径>」，确认后发
+> `{"type":"file","action":"mkdir","path":name,"dest":<当前绝对路径>}`，主机回 `mkdir` 后重列当前
+> 目录并提示「已创建文件夹「name」」。名称先在手机校验（`transfer/NewFolder`，纯函数）：空、超过
+> 60 字、带 `/` `\` 或 `: * ? " < > |`、以点开头或结尾、Windows 保留名（CON/PRN/AUX/NUL/COM1–9/
+> LPT1–9）、控制字符都给出原因并禁用「创建」，免得主机静默清洗成另一个名字；主机的英文拒绝
+> （Permission denied / Read-only / No space left）翻成中文，其余原样显示；6 s 无应答提示点刷新确认。
+> 实测（molink2 5554 + 本机 core 40701）：进 `/home/zwy` 点图标 → 输入 `a/b` → 红字「名称里不能带
+> 斜杠」、「创建」置灰；改 `nf-test-1047` → logcat `mkdir name=nf-test-1047 dest=/home/zwy sent=true`
+> → `mkdir ok name=nf-test-1047 path=nf-test-1047`，宿主目录 `/home/zwy/nf-test-1047` 建立
+> （`drwxrwxr-x`），面板自动重列并提示「已创建文件夹「nf-test-1047」」，搜索 `nf-test` 见
+> 1045/1046/1047 三行（`docs/screenshots/android-0.12.102-new-folder-created.png`）。失败路径在
+> `/home`（普通用户不可写）→ `mkdir failed … why=could not create the folder: Permission denied`
+> → 面板「无法创建文件夹：主机没有写入该位置的权限。」，宿主未产生目录。`testDebugUnitTest`
+> 37 套件 224 例 0 失败（新增 `NewFolderTest` 9），`logcat -b crash` 应用 0 崩溃，`adb install -r`
+> Success、`firstInstallTime` 保留（2026-12-05 20:05:46）。未验证：真机键盘弹出时弹框避让、
+> Windows 宿主 `C:\` 下的创建。
+> 截图 `docs/screenshots/android-0.12.102-new-folder-dialog.png`、`…-new-folder-invalid.png`、
+> `…-new-folder-created.png`。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
