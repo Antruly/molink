@@ -5612,6 +5612,14 @@ void session_controller::on_text(const std::string& text) {
                  "a files/chat/terminal session cannot inject input");
       return;
     }
+    if (!protocol::channel_enabled(session->channels,
+                                   protocol::session_channel::input)) {
+      // The viewer listed its channels and left input out: a watch-only page.
+      // Refusing by name is what the other channels already do.
+      send_error(transport.get(), "channel_off",
+                 "this session did not negotiate the input channel");
+      return;
+    }
     // A viewer that sent input is the one the user is working in. With no
     // `video-push` foreground signal (legacy clients), this is what makes the
     // clipboard route to the right session.
