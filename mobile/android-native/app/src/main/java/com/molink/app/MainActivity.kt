@@ -152,6 +152,8 @@ import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.QrScannerScreen
+import com.molink.app.ui.SessionFacts
+import com.molink.app.ui.SessionInfoPanel
 import com.molink.app.render.PictureGeometry
 import com.molink.app.render.TrackpadPointer
 import com.molink.app.render.SessionSnapshot
@@ -2076,6 +2078,9 @@ private fun SessionScreen(
     var qualityOpen by remember { mutableStateOf(false) }
     var keysOpen by remember { mutableStateOf(false) }
     var clipboardOpen by remember { mutableStateOf(false) }
+    // The detail page is reached from the 画面 panel (a row, not another
+    // toolbar icon: eight icons leave no room for the host name).
+    var infoOpen by remember { mutableStateOf(false) }
     // The session switcher rides on the toolbar's host name: with one session
     // the name is just a name, with two or more it is the way to reach the
     // other picture without a trip through the home page.
@@ -2097,6 +2102,7 @@ private fun SessionScreen(
     val quality by connection.quality.collectAsState()
     val displays by connection.displays.collectAsState()
     val clipboard by connection.clipboard.collectAsState()
+    val connectedAt by connection.connectedAt.collectAsState()
     // The tile picture is painted on the socket thread, so its frame counter
     // arrives as a flow and is mirrored into Compose state on this thread; the
     // canvas reads that inside the draw scope, which invalidates the draw
@@ -2240,6 +2246,64 @@ private fun SessionScreen(
             ) { append("延迟${latencyMs}ms") }
         }
     }
+    // One snapshot of everything the detail page says, so the page and the
+    // copied diagnostics cannot drift from each other. Built from the same
+    // state the toolbar draws, so a reconnect or a codec switch is reflected
+    // on the next composition.
+    val appVersion = remember(appContext) {
+        runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+    val infoStateLabel = when (val s = connectionState) {
+        is ConnectionState.Connecting -> "正在连接"
+        is ConnectionState.Reconnecting -> "重连中（第 ${s.attempt} 次）"
+        is ConnectionState.Failed -> "连接失败"
+        is ConnectionState.Connected -> "已连接"
+        ConnectionState.Idle -> "未连接"
+    }
+    val infoFacts = SessionFacts(
+        appVersion = appVersion,
+        androidLabel = "Android ${Build.VERSION.RELEASE}（SDK ${Build.VERSION.SDK_INT}）",
+        phoneModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+        hostName = host.label,
+        address = host.address,
+        deviceId = DeviceId.normalize(host.address)?.let { DeviceId.display(it) } ?: "",
+        stateLabel = infoStateLabel,
+        uptimeSeconds = connectedAt
+            ?.let { ((SystemClock.elapsedRealtime() - it) / 1000).coerceAtLeast(0) }
+            ?: -1,
+        sessionCount = sessions.size,
+        sessionLimit = MAX_SESSIONS,
+        screenWidth = liveWidth,
+        screenHeight = liveHeight,
+        displayLabel = displays.currentDisplay()?.label().orEmpty(),
+        displayIndex = displays.current
+            .coerceIn(0, (displays.displays.size - 1).coerceAtLeast(0)),
+        displayCount = displays.displays.size.coerceAtLeast(1),
+        codec = stats.codec,
+        fps = stats.fps,
+        kbps = stats.kbps,
+        latencyMs = if (connectionState is ConnectionState.Connected) stats.latencyMs else null,
+        network = quality.network.label,
+        tier = quality.tier.label,
+        applied = quality.applied?.let { applied ->
+            // No codec here: the acknowledgement is taken before the host's
+            // encoder switch finishes and still says `tiles` while the 解码 row
+            // above already shows the live decoder. One of them must win, and
+            // the live one is the picture the user is looking at.
+            listOf(
+                presetLabel(applied.preset),
+                if (applied.fps > 0) "${applied.fps}fps" else "",
+            ).filter { it.isNotBlank() }.joinToString(" ")
+        }.orEmpty(),
+        hostService = sessionScreen?.service.orEmpty(),
+        hostVersion = sessionScreen?.version.orEmpty(),
+        captureBackend = sessionScreen?.captureBackend.orEmpty(),
+        tileCodec = sessionScreen?.tileCodec.orEmpty(),
+        push = sessionScreen?.pushSupported == true,
+        streamCodecs = sessionScreen?.streamCodecs ?: emptyList(),
+    )
     // The IME is opened only by the toolbar button or the keyboard handle; a
     // tap on the picture is a mouse event and never raises it. The host has no
     // "editable field took focus" message yet, so the toolbar is the entry
@@ -2320,6 +2384,9 @@ private fun SessionScreen(
         onHide()
     }
     BackHandler(onBack = { hideSession() })
+    // The detail page is a page, not a toast: back returns to the 画面 panel
+    // (or the picture) instead of putting the session away.
+    BackHandler(enabled = infoOpen) { infoOpen = false }
 
     // `imePadding` keeps the picture out from under the keyboard: the layout
     // shrinks to the visible area and the aspect-fit rectangle recentres
@@ -3245,8 +3312,25 @@ private fun SessionScreen(
                 quality = quality,
                 stats = stats,
                 displays = displays,
+                // The detail page lives here rather than behind an eighth
+                // toolbar icon: that row is already seven wide, and the host
+                // name beside it is the part users need to read.
+                infoSummary = "${host.address} · $infoStateLabel",
+                onOpenInfo = {
+                    infoOpen = true
+                    toolbarVisible = true
+                },
                 onSelectDisplay = { index -> connection.selectDisplay(index) },
                 onClose = { qualityOpen = false },
+            )
+        }
+        if (infoOpen) {
+            // Drawn after the other panels so closing 画面 behind it is not
+            // required: the detail page covers whatever opened it.
+            SessionInfoPanel(
+                facts = infoFacts,
+                connectedAt = connectedAt,
+                onClose = { infoOpen = false },
             )
         }
         if (clipboardOpen) {
@@ -3458,6 +3542,9 @@ private fun QualityPanel(
     quality: QualityState,
     stats: FrameStats,
     displays: DisplayState,
+    /// One line for the detail row under the acknowledgement.
+    infoSummary: String,
+    onOpenInfo: () -> Unit,
     onSelectDisplay: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -3527,6 +3614,30 @@ private fun QualityPanel(
                     fontSize = 11.sp,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
+            }
+            // The detail page: address, versions, decoder path and the copied
+            // diagnostics block. It rides here so the toolbar keeps its seven
+            // icons and the host name keeps its column.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenInfo)
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("连接详情", color = Color(0xFFEEF3FA), fontSize = 13.sp)
+                    Text(
+                        infoSummary,
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text("›", color = Color(0xFF5EEAD4), fontSize = 18.sp)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
             Column(

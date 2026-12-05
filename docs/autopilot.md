@@ -764,6 +764,24 @@
 > （模拟器已 `adb root`）可让 UI 自动化继续。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话详情/连接信息页」。
 
+> 会话详情页（0.12.92 / 12092）：入口在「画面」面板顶部的「连接详情」行（不加第八枚工具条图标，
+> 主机名那一列已经只剩 ~125 dp）。详情页列出连接（地址/设备 ID/状态与本次连接时长/会话数）、
+> 画面（分辨率/解码/帧率/码率）、链路（网络/画质与主机回执/延迟）、主机（版本/采集后端/瓦片编码/
+> 推流/视频编码）、本机（客户端版本/Android 版本/机型），底部一段 8 行诊断文本与「复制诊断信息」。
+> 汇总排版在 `ui/SessionInfo`（纯函数，`SessionInfoTest` 10 例）。实测（molink2 5556 + 本机 core
+> 40701，vp9 1920×1080）：详情页 `已连接 · 00:00:16`、`vp9`、`2 ms`、`moLink Core 0.12.70 ·
+> 采集 wayland-portal · 瓦片 bgra · 推流 开`；复制后 logcat `MolinkSession: info copied (244 chars)`，
+> 剪贴板面板「从手机粘贴」回「已从手机剪贴板取到 244 字 · 341 字节。」且文本逐行一致。
+> `testDebugUnitTest` 27 套件 149 例 0 失败，`logcat -b crash` 0 行，`adb install -r` Success、
+> `firstInstallTime` 保留（2026-12-03 17:13:57）。截图
+> `docs/screenshots/android-0.12.92-info-row.png`、`…-info-top.png`、`…-info-diagnostics.png`、
+> `…-info-copied.png`、`…-info-clipboard.png`。未验证：真机字号/状态栏高度排布、系统剪贴板预览
+> 在不同 ROM 的位置。
+> 坑：点完「复制诊断信息」后 Android 自己的剪贴板预览会盖住按钮左半，截图要在 0.7 s 内拍，
+> 或直接用「从手机粘贴」证明内容；自动接收主机剪贴板开着时，宿主推的文本会立刻覆盖刚复制的
+> 诊断文本，验证前先在剪贴板面板关掉它。
+> 下一步：真机走查仍是唯一大缺口，功能候补已清空。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

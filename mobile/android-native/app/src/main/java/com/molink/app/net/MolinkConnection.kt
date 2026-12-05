@@ -224,6 +224,13 @@ class MolinkConnection(
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
+    /// `elapsedRealtime()` when the current socket said `welcome`, null while
+    /// there is no live session. The detail page shows the length of *this*
+    /// connection; a reconnect starts a new one, so a dropped link is not
+    /// silently reported as an hour-long session.
+    private val _connectedAt = MutableStateFlow<Long?>(null)
+    val connectedAt: StateFlow<Long?> = _connectedAt.asStateFlow()
+
     /// Round-trip time in milliseconds, smoothed over the last few `ping`s. The
     /// host echoes the ping's own timestamp, so this is the real link latency
     /// and not a guess; the toolbar shows it and the host's bitrate policy
@@ -605,6 +612,7 @@ class MolinkConnection(
         // The next socket has its own path: a number measured on the old one
         // (another network, another host) must not sit in the toolbar.
         _latency.value = null
+        _connectedAt.value = null
     }
 
     /// Pointer motion in picture coordinates, already normalized to [0, 1].
@@ -954,6 +962,7 @@ class MolinkConnection(
                         // from the beginning again.
                         attempt = 0
                         probeAttempts = 0
+                        _connectedAt.value = SystemClock.elapsedRealtime()
                         _state.value = ConnectionState.Connected(session)
                         // The second factor is single-use and expires in 30 s,
                         // so it must not ride along on a later reconnect: the

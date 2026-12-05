@@ -651,6 +651,27 @@
   `testDebugUnitTest` 27 套件 139 例 0 失败（新增 `BrowseListTest` 5）。截图
   `docs/screenshots/android-0.12.91-sort-asc.png`、`…-sort-desc.png`、`…-search.png`、`…-search-none.png`。
   未验证：真机上的中文输入（`adb input text` 只能打 ASCII）、超大目录（千级）滚动观感。
+- 已完成（会话详情页，0.12.92 / 12092）：工具条的七枚图标不再增加，入口是「画面」面板顶部的
+  「连接详情」行（地址 · 状态）。详情页分五组：连接（主机名/地址/设备 ID/状态与本次连接时长/
+  本机会话数）、画面（分辨率/解码/帧率/码率，多显示器时才列显示器）、链路（网络/画质档位与
+  主机回执/延迟）、主机（版本/采集后端/瓦片编码/帧推送/视频编码）、本机（客户端版本/Android
+  版本与 SDK/机型）；时长每秒自增，重连后从新连接算起。页面底部是等宽「诊断信息」文本（8 行，
+  不含验证码也不含剪贴板内容）和「复制诊断信息」，复制后按钮变「已复制到手机剪贴板」，系统
+  剪贴板预览同时出现（Android 自身行为，应用不再叠加提示条）。汇总与排版在 `ui/SessionInfo`
+  （纯函数）；主机没改名时只显示「主机 <地址>」一行，不重复地址；主机回执的 codec 不写进这
+  一页（回执早于编码器切换、可能仍写 tiles），解码一行只报实际在解的名字。
+  实测（molink2 5556 + 本机 core 40701，vp9 1920×1080）：「画面」面板出现「连接详情 /
+  10.0.2.2:40701 · 已连接」行（`docs/screenshots/android-0.12.92-info-row.png`）；详情页
+  状态 `已连接 · 00:00:16`、解码 `vp9`、延迟 `2 ms`、主机 `moLink Core 0.12.70 · 采集
+  wayland-portal · 瓦片 bgra · 推流 开`（`…-info-top.png`），下滚见诊断文本
+  （`…-info-diagnostics.png`）；点复制 logcat `MolinkSession: info copied (244 chars)`，按钮
+  显示「已复制到手机剪贴板」（`…-info-copied.png`）；剪贴板面板点「从手机粘贴」得到
+  「已从手机剪贴板取到 244 字 · 341 字节。」，输入框内容与页面文本逐行一致
+  （`…-info-clipboard.png`）。`testDebugUnitTest` 27 套件 149 例 0 失败（新增
+  `SessionInfoTest` 10），`logcat -b crash` 0 行，`adb install -r` Success、`firstInstallTime`
+  保留（2026-12-03 17:13:57）。未验证：真机字号放大/状态栏高度下的排布、系统剪贴板预览在
+  不同 ROM 的位置；本机 core 的 wayland-portal 采集出黑画面，详情页「采集」一行如实写出，
+  与页面本身无关。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明
