@@ -156,6 +156,7 @@ import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferQueue
 import com.molink.app.transfer.TransferStatus
 import com.molink.app.transfer.TransferTask
+import com.molink.app.transfer.UploadTarget
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -4037,9 +4038,13 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
     val listing by connection.files.listing.collectAsState()
     val tasks by connection.files.tasks.collectAsState()
     val notice by connection.files.notice.collectAsState()
+    // The folder on screen when 上传 was tapped. The picker is a separate
+    // activity; the panel is still on that same folder when it returns, so the
+    // choice is recorded here and the files land there.
+    var uploadDest by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris -> if (uris.isNotEmpty()) connection.files.upload(uris) }
+    ) { uris -> if (uris.isNotEmpty()) connection.files.upload(uris, uploadDest) }
 
     LaunchedEffect(Unit) {
         if (connection.files.listing.value == null) connection.files.browse("")
@@ -4079,14 +4084,19 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
-                        onClick = { listing?.parent?.let { connection.files.browse(it) } },
-                        enabled = !listing?.parent.isNullOrEmpty(),
+                        onClick = {
+                            val parent = listing?.parent
+                            if (!parent.isNullOrEmpty()) connection.files.browse(parent)
+                            // A filesystem root has no parent; up then returns
+                            // to the volume list the panel opened with.
+                            else connection.files.browseRoots()
+                        },
+                        enabled = listing != null,
                     ) {
                         Icon(
                             Icons.Filled.ArrowUpward,
                             contentDescription = "上级文件夹",
-                            tint = if (!listing?.parent.isNullOrEmpty()) Color(0xFFEEF3FA)
-                            else Color(0xFF4B5A6E),
+                            tint = if (listing != null) Color(0xFFEEF3FA) else Color(0xFF4B5A6E),
                         )
                     }
                     Text(
@@ -4227,13 +4237,23 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(
-                        onClick = { picker.launch(arrayOf("*/*")) },
+                        onClick = {
+                            uploadDest = UploadTarget.destFor(listing)
+                            picker.launch(arrayOf("*/*"))
+                        },
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f).height(42.dp),
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("上传文件 · 可多选", fontSize = 14.sp)
+                        // Inside a folder the upload goes there, so the button
+                        // says so; on the volume list there is no folder yet
+                        // and the host picks its own download folder.
+                        val target = UploadTarget.destFor(listing)
+                        Text(
+                            if (target.isNotEmpty()) "上传到此文件夹 · 可多选" else "上传文件 · 可多选",
+                            fontSize = 14.sp,
+                        )
                     }
                     if (tasks.any { !it.active }) {
                         TextButton(onClick = { connection.files.clearFinished() }) {

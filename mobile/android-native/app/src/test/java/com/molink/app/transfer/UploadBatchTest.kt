@@ -43,4 +43,20 @@ class UploadBatchTest {
         )
         assertNull(UploadBatch.notice(queued = 0, skipped = 0))
     }
+
+    @Test
+    fun batchNamesTheTargetFolder() {
+        assertEquals(
+            "已加入 3 个上传任务，保存到 pictures。按顺序上传。",
+            UploadBatch.notice(queued = 3, skipped = 0, target = "pictures"),
+        )
+    }
+
+    @Test
+    fun targetAndSkipsShareOneLine() {
+        assertEquals(
+            "已加入 2 个上传任务，保存到 pictures。另有 1 个文件无法读取。",
+            UploadBatch.notice(queued = 2, skipped = 1, target = "pictures"),
+        )
+    }
 }

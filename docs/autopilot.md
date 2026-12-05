@@ -698,6 +698,21 @@
 > 回归：单文件选择仍是一行任务、无批量提示（`upload batch picked=1 queued=1`）；
 > `testDebugUnitTest` 23 套件 123 例 0 失败（新增 `UploadBatchTest` 5、`TransferQueueTest` 3），
 > `logcat -b crash` 应用 0 崩溃。未验证：真机多选选择器与长文件名观感。
+> 上传到当前目录与返回卷列表（0.12.88 / 12088）：文件页的上传此前一律落到宿主默认的
+> `<下载根>/<设备>/<日期>/`，用户在某个目录里点上传也会"消失"到别处。现在 `offer.dest`
+> 带上面板正在显示的绝对路径，按钮随之显示「上传到此文件夹 · 可多选」；卷列表页不带
+> `dest`，仍走宿主默认目录。上传完成后队列为空且目标正是屏幕上的目录时自动重发一次
+> `browse`，新文件立刻出现在列表里。另修掉到了文件系统根就回不去卷列表的问题：`parent`
+> 为空的「上级」按钮改为 `browse` 空路径（宿主回卷列表）。
+> 实测（molink2 + 本机 core 40701 0.12.67，宿主目录 `/home/zwy/molink-target`）：
+> 浏览进 `molink-target` 后按钮变「上传到此文件夹 · 可多选」，上传 3 MB 文件 → logcat
+> `upload batch picked=1 queued=1 skipped=0 dest=/home/zwy/molink-target`，宿主
+> `molink-target/upload-into-folder (1).bin` 3145728 字节、sha256
+> `f66889b1…6e03f` 与手机源文件一致，面板自动刷新出该行（`android-0.12.88-upload-into-folder.png`）；
+> 根目录上传对照 → `dest=` 空，文件落到 `moLink/__ffff_127.0.0.1/2026-12-05/upload-default.bin`，
+> sha256 `62b01fba…4b1d` 一致。`/` 目录点「上级」回到「磁盘与文件夹」（`...-browse-roots.png`）。
+> `testDebugUnitTest` 24 套件 129 例 0 失败（新增 `UploadTargetTest` 4、`UploadBatch` 2 例），
+> `logcat -b crash` 应用 0 崩溃。未验证：Windows 宿主上的 `C:\` 反斜杠路径与真机文件页手感。
 > 下一步：真机走查仍是唯一大缺口；功能候补「会话列表按状态分组的筛选记忆」。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

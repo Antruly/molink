@@ -122,6 +122,10 @@ class FileTransfer(
             val name: String,
             val size: Long,
             val resume: String,
+            /// Absolute host folder the user was browsing when the file was
+            /// picked. Empty keeps the host's own layout (device/day folder
+            /// under its download root).
+            val dest: String,
         ) : Work(localId)
     }
 
@@ -173,6 +177,11 @@ class FileTransfer(
         }
     }
 
+    /// The volume list the panel opens with. The host treats an empty path as
+    /// "list my disks and shortcuts", which is also the only way back once a
+    /// filesystem root ("/", "C:\") has no parent to climb to.
+    fun browseRoots() = browse("")
+
     fun download(entry: RemoteEntry, folder: String) {
         if (entry.dir) return
         transferGuard?.invoke()?.let { blocked ->
@@ -188,13 +197,16 @@ class FileTransfer(
     /// Queue a whole picker selection. Files keep the order the picker
     /// returned them and run one after another like every other transfer; a
     /// file whose size cannot be read is skipped and counted instead of
-    /// aborting the rest of the choice.
-    fun upload(uris: List<Uri>) {
+    /// aborting the rest of the choice. @p dest is the host folder being
+    /// browsed when the picker opened, so the files land where the user was
+    /// looking; an empty value keeps the host's own per-day folder.
+    fun upload(uris: List<Uri>, dest: String = "") {
         if (uris.isEmpty()) return
         transferGuard?.invoke()?.let { blocked ->
             _notice.value = blocked
             return
         }
+        val target = dest.trim()
         scope.launch {
             var queued = 0
             var skipped = 0
@@ -208,12 +220,17 @@ class FileTransfer(
                     Work.Upload(
                         nextTaskId.getAndIncrement(), uri, meta.first, meta.second,
                         resume = "android|${meta.first}|${meta.second}",
+                        dest = target,
                     ),
                 )
                 queued++
             }
-            Log.i(TAG, "upload batch picked=${uris.size} queued=$queued skipped=$skipped")
-            UploadBatch.notice(queued, skipped)?.let { _notice.value = it }
+            Log.i(
+                TAG,
+                "upload batch picked=${uris.size} queued=$queued skipped=$skipped dest=$target",
+            )
+            UploadBatch.notice(queued, skipped, UploadTarget.folderName(target))
+                ?.let { _notice.value = it }
         }
     }
 
@@ -593,10 +610,19 @@ class FileTransfer(
             if (path.isNotBlank()) "已保存到主机：$path" else "已完成",
         )
         _notice.value = if (path.isNotBlank()) "主机已保存：$path" else "上传完成"
+        val shown = _listing.value?.path
         synchronized(lock) {
             active = null
             activeHostId = 0
             pump()
+            // The folder on screen just gained a file. Reload it so the row
+            // shows up without the user reaching for 刷新; a batch that still
+            // has rows queued waits until the last one lands.
+            if (active == null && queue.isEmpty() &&
+                work is Work.Upload && work.dest.isNotBlank() && work.dest == shown
+            ) {
+                browse(work.dest)
+            }
         }
     }
 
@@ -688,12 +714,14 @@ class FileTransfer(
                     updateTask(work.localId) {
                         it.copy(status = TransferStatus.RUNNING, detail = "正在等待主机接收…")
                     }
+                    // An explicit `dest` overrides the host's per-day folder,
+                    // so the file lands in the folder the panel is showing.
                     if (!sendJson(
                             JSONObject().put("type", "file")
                                 .put("action", "offer")
                                 .put("name", work.name)
                                 .put("size", work.size)
-                                .put("dest", "")
+                                .put("dest", work.dest)
                                 .put("offset", 0)
                                 .put("resume", work.resume),
                         )
