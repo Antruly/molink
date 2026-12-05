@@ -3304,6 +3304,14 @@ void session_controller::send_audio(audio_pcm_ptr pcm, bool resume) {
 }
 
 void session_controller::attach_chat() {
+  const std::shared_ptr<session_info> session = session_.lock();
+  if (session &&
+      !protocol::channel_enabled(session->channels,
+                                 protocol::session_channel::chat)) {
+    // A page that declared its channels without `chat` does not subscribe:
+    // otherwise every chat message on the host would still be pushed to it.
+    return;
+  }
   if (!options_.chat || chat_subscription_ != 0) return;
   chat_history();
   std::weak_ptr<session_transport> transport = transport_;
@@ -3459,6 +3467,25 @@ void session_controller::on_text(const std::string& text) {
   auto require_cap = [&](capability value) -> bool {
     if (registry_->has_capability(session->id, value)) return true;
     send_forbidden(transport.get(), value);
+    return false;
+  };
+
+  /// Messages that only exist on one channel are refused by name when the
+  /// viewer did not declare that channel in hello. Without this, a hello list
+  /// that missed a name looked like a dead panel: the message was accepted and
+  /// then did nothing, so the cause never reached the log or the page. The
+  /// files and terminal paths already answer this way; input, clipboard and
+  /// chat now do too.
+  auto require_channel = [&](protocol::session_channel channel) -> bool {
+    if (protocol::channel_enabled(session->channels, channel)) return true;
+    const std::string message =
+        std::string("this session did not negotiate the ") +
+        protocol::channel_name(channel) + " channel";
+    send_error(transport.get(), "channel_off", message);
+    diag().log(diag_level::warn, "session.channel.error", message,
+               {{"peer", peer_ip},
+                {"type", type},
+                {"channel", protocol::channel_name(channel)}});
     return false;
   };
 
@@ -4399,6 +4426,7 @@ void session_controller::on_text(const std::string& text) {
       return;
     }
     if (!require_cap(capability::clipboard_write)) return;
+    if (!require_channel(protocol::session_channel::clipboard)) return;
     const std::string text = string_field(j, "text");
     if (text.empty() || text.size() > 192 * 1024) return;
     const std::string hash = clipboard_hash(text);
@@ -4524,6 +4552,7 @@ void session_controller::on_text(const std::string& text) {
   }
 
   if (type == "clipboard") {
+    if (!require_channel(protocol::session_channel::clipboard)) return;
     if (!options_.clipboard || !options_.clipboard->available()) {
       send_error(transport.get(), "not_implemented",
                  "clipboard is unavailable on this host");
@@ -4937,6 +4966,7 @@ void session_controller::on_text(const std::string& text) {
   if (type == "chat") {
     if (!require_auth()) return;
     if (!require_cap(capability::chat)) return;
+    if (!require_channel(protocol::session_channel::chat)) return;
     const std::string action = string_field(j, "action");
     if (action == "history") {
       chat_history();
@@ -5607,6 +5637,7 @@ void session_controller::on_text(const std::string& text) {
 
   if (type == "input") {
     if (!require_cap(capability::input)) return;
+    if (!require_channel(protocol::session_channel::input)) return;
     if (!intent_allows_input(session->intent)) {
       send_error(transport.get(), "intent_mismatch",
                  "a files/chat/terminal session cannot inject input");
