@@ -916,6 +916,22 @@
 > 前端 dist 是 12-04 主分支构建（含 #170 修复），其后主分支未再改
 > `frontend/src/lib/pointer.ts` 与 `SessionView.tsx` 的指针处理。
 > 未验证：Windows 宿主 + 桌面壳下的同一拖动；Xvfb 里没有真实窗口内容，只判输入时间线。
+> 文件页多选批量下载（0.12.101 / 12101）：文件页此前一次只能点一个文件，取一整个文件夹的
+> 小文件要按十几次。现在路径行的「多选」图标（或长按文件行）进入多选：行首出现选中圈，
+> 列表上方给出「已选 N 项 / 全选 / 取消 / 下载 N 项」，选中的文件按顺序逐条入队，与上传共用
+> 同一条队列、一次只跑一个；点「下载 N 项」后离开多选。选择只属于当前文件夹，换文件夹即
+> 清空；「全选」只选当前搜索筛出的文件；文件夹不进选择（协议不打包目录）。判定与文案抽到
+> `transfer/BrowseSelection`（新增 `BrowseSelectionTest` 7 例）。
+> 实测（molink3 5556 + 本机 core 40701，宿主 `/home/zwy/molink-batch`：3.0 MB / 300 KB / 2 KB）：
+> 长按 batch-a.bin → 「已选 1 项」，点 batch-c.txt → 「已选 2 项」，「全选」→ 「已选 3 项」，
+> 点「下载 3 项」→ logcat `download batch queued=3 folder=/home/zwy/molink-batch`，队列
+> 「传输任务 · 3」三行依次「已保存到 Download/moLink/…」；手机三文件 3145728 / 307200 / 2048
+> 字节，sha256 `90d521b8…9bc5` / `05cd3feb…1f9f` / `a4c17883…9b3e` 与宿主源文件逐一相同
+> （`docs/screenshots/android-0.12.101-batch-selection.png`、`…-batch-done.png`）。单文件回归：
+> 退出多选后点一行仍只入队一条（队列 4 行）。搜索 `-c`（匹配 1 / 3 项）后「全选」只选到 1 项；
+> 多选中点「上级」回 `/home/zwy`，选择栏消失。`testDebugUnitTest` 36 套件 215 例 0 失败
+> （新增 7），`logcat -b crash` 应用 0 崩溃，`adb install -r` Success、`firstInstallTime`
+> 保留（2026-12-05 15:44:43）。未验证：真机长按手感、横屏下多选条与键盘同屏排版。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
