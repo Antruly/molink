@@ -246,6 +246,8 @@ set(MOLINK_CORE_SOURCES
   src/capture/frame_encode.cpp
   src/capture/pipeline_stats.cpp
   src/stats/host_stats.cpp
+  src/notify/telegram_rules.cpp
+  src/notify/telegram.cpp
   src/capture/dirty_rects.cpp
   src/capture/av1_encoder.cpp
   src/capture/vpx_stream_encoder.cpp
@@ -1428,6 +1430,27 @@ target_include_directories(molink-core-host-stats-test PRIVATE src)
 set_target_properties(molink-core-host-stats-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME host_stats COMMAND molink-core-host-stats-test)
+
+# Telegram access-request alerts: configuration rules, message/payload text,
+# Bot API answer parsing and the exactly-once tracker. No socket is opened, so
+# one fake environment drives every case. <nlohmann/json.hpp> arrives with the
+# uvcpp package, which is why this lives under the core build.
+if(MOLINK_BUILD_CORE)
+add_executable(molink-core-telegram-test
+  tests/telegram_test.cpp
+  src/notify/telegram_rules.cpp
+)
+target_include_directories(molink-core-telegram-test PRIVATE src)
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  get_target_property(_tg_inc ${UVP_UVCPP_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
+  if(_tg_inc)
+    target_include_directories(molink-core-telegram-test PRIVATE ${_tg_inc})
+  endif()
+endif()
+set_target_properties(molink-core-telegram-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME telegram COMMAND molink-core-telegram-test)
+endif()  # MOLINK_BUILD_CORE
 
 # Host -> viewer clipboard file ranges: id/order validation, "the clipboard
 # changed" (status 2), chunk bounds and short-read handling. Platform-neutral;
