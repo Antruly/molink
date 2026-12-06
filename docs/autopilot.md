@@ -1526,6 +1526,29 @@
 > `docs/release-policy.md`「只有一个 v<版本> tag，Android APK 随主 release 发」这条规程，原生客户端目前
 > 没有任何发布路径。并入主干需要先定版本号口径（客户端 0.12.127 已经高于主干 0.12.95，直接对齐会让
 > versionCode 回退、覆盖安装失败）。
+> 会话切换页如实统计并可原地重试（0.12.128 / 12128）：切换页标题下那行原来固定写「N 个会话都还开着，
+> 切换只换页面，不会重连」，而列表里可以有失败会话（红色「未连接 · 连不上主机」就在下一行），两种说法
+> 直接矛盾；失败行也只能点进去到它的页面按「重新连接」，正在看另一路画面时等于要离开画面。现在
+> `store/SessionSwitch.switchNote(总数, 在线数)`（纯函数，`SessionSwitchTest` 新增 4 例）按行统计：
+> 全部在线保持原句，有没连上的写成「N 个会话 · M 个没连上；切换只换页面，不会重连」；面板用每个会话的
+> `state` 订阅（`LaunchedEffect` + `collect`）更新这一行。失败/退避中的非当前行右侧多一枚琥珀色「重试」
+> （复用通知那套 `notify.canRetry`，需要验证码/动态码的两种失败不给），点了就地 `retryNow()`，不切页、
+> 不动当前会话的 socket 与画面；当前行不重复给按钮（它自己的失败页就有「重新连接」）。
+> 实测（molink3 5556 + 本机 core 40701 + `tools/fake_display_host.py` 40999）：
+> ① 40701 在线 + 40999 未监听 → 切换页标题下「2 个会话 · 1 个没连上；切换只换页面，不会重连。」，
+> 失败行「未连接 · 连不上主机」+「重试」，当前行无按钮（截图
+> `docs/screenshots/android-0.12.128-switcher-before.png` 为改前同一状态：写着「2 个会话都还开着」，
+> `…-switcher-failed.png` 为改后）；② 宿主仍断开时点「重试」→ logcat `switch row retry: 10.0.2.2:40999`
+> 与三条 `device probe failed: ConnectException`，随后回到失败态，当前 40701 的 `video-push on=true`
+> 照常续约、无第二次 `hello`；③ 在 40999 起假宿主后点「重试」→ `hello stream=true av1=true push=true`、
+> `frame seq=1 640x360 tiles=1 codec=bgra keyframe=true applied=true`，该行 2 秒内变「已连接 · 640×360」、
+> 「重试」消失，标题行同时回到「2 个会话都还开着…」（订阅生效），40701 画面与连接未受影响
+> （`…-switcher-recovered.png`）；④ 横屏 1.3 倍、三路（1 路失败）时「重试」完整显示，与右侧切换箭头
+> 相隔 17 px，标题三段不裁剪（`…-switcher-landscape.png`）。`testDebugUnitTest` 49 套件 306 例 0 失败，
+> `logcat -b crash` 应用 0 行，`adb install -r` Success、versionName 0.12.128 / versionCode 12128、
+> `firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机；「需要验证码/动态码」两种失败不给「重试」只有 `canRetry` 的单测与通知侧的既有覆盖，
+> 本轮没在会要码的宿主上构造该态；切换页在平板/折叠屏的行宽只按 1.3 倍手机推过。
 
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

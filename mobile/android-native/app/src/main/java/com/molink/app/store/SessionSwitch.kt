@@ -17,6 +17,20 @@ fun splitHostLabel(label: String): HostLabelParts {
     return HostLabelParts(trimmed.substring(0, colon), ":$port")
 }
 
+/// The line under the switcher's title. It used to claim every listed session
+/// was still open, which the panel itself contradicted the moment one of them
+/// was failed (`未连接 · 连不上主机` two rows below). The count now follows the
+/// rows: a list with a failed session says how many are not up instead.
+fun switchNote(total: Int, online: Int): String {
+    if (total <= 0) return ""
+    val down = (total - online).coerceAtLeast(0)
+    return if (down == 0) {
+        "$total 个会话都还开着，切换只换页面，不会重连。"
+    } else {
+        "$total 个会话 · $down 个没连上；切换只换页面，不会重连。"
+    }
+}
+
 /// One row of the in-session session switcher. The row's title falls back to
 /// the address when the user never renamed the host, so the secondary line --
 /// the address -- would repeat the title word for word and steal the width the

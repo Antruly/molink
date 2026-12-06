@@ -18,6 +18,31 @@ class SessionSwitchTest {
         assertNull(switchRowAddress("  ", "10.0.2.2:40731"))
     }
 
+    @Test fun `a switcher with every session up says so`() {
+        assertEquals(
+            "2 个会话都还开着，切换只换页面，不会重连。",
+            switchNote(total = 2, online = 2),
+        )
+    }
+
+    @Test fun `a failed session is counted instead of called open`() {
+        assertEquals(
+            "2 个会话 · 1 个没连上；切换只换页面，不会重连。",
+            switchNote(total = 2, online = 1),
+        )
+    }
+
+    @Test fun `a whole list still down keeps the count honest`() {
+        assertEquals(
+            "3 个会话 · 3 个没连上；切换只换页面，不会重连。",
+            switchNote(total = 3, online = 0),
+        )
+    }
+
+    @Test fun `an empty switcher has no note`() {
+        assertEquals("", switchNote(total = 0, online = 0))
+    }
+
     @Test fun `an address is split so the port can survive an ellipsis`() {
         val parts = splitHostLabel("10.0.2.2:40731")
         assertEquals("10.0.2.2", parts.head)

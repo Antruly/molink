@@ -167,6 +167,7 @@ import com.molink.app.store.note
 import com.molink.app.store.SessionFilter
 import com.molink.app.store.SessionGroups
 import com.molink.app.store.SessionRetry
+import com.molink.app.store.switchNote
 import com.molink.app.store.switchRowAddress
 import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
@@ -4731,8 +4732,9 @@ private fun SegmentRow(
 /// The in-session switcher: every live session with its current state, the one
 /// on screen marked. A tap on another row swaps the picture -- each session
 /// already owns its socket, decoder and cached frame, so this is a page change
-/// and never a reconnect. A failed row is listed too: its page is where 重试
-/// and the verification-code box live.
+/// and never a reconnect. A failed row is listed too and carries its own 重试:
+/// the current picture is not disturbed by restarting another session, and the
+/// row that needs a verification code still points at its page.
 @Composable
 private fun SessionSwitchPanel(
     currentAddress: String,
@@ -4766,8 +4768,24 @@ private fun SessionSwitchPanel(
                     Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
                 }
             }
+            // The note follows the rows instead of asserting that every
+            // session is up: a failed row right below used to contradict it.
+            var online by remember(sessions) {
+                mutableStateOf(
+                    sessions.count { it.connection.state.value is ConnectionState.Connected },
+                )
+            }
+            LaunchedEffect(sessions) {
+                sessions.forEach { runtime ->
+                    launch {
+                        runtime.connection.state.collect {
+                            online = sessions.count { it.connection.state.value is ConnectionState.Connected }
+                        }
+                    }
+                }
+            }
             Text(
-                "${sessions.size} 个会话都还开着，切换只换页面，不会重连。",
+                switchNote(sessions.size, online),
                 color = Color(0xFFA8B5C7),
                 fontSize = 11.sp,
                 modifier = Modifier.padding(bottom = 10.dp),
@@ -4872,6 +4890,31 @@ private fun SwitchRow(runtime: SessionRuntime, current: Boolean, onPick: () -> U
             }
         }
         if (!current) {
+            // A failed or backing-off row can be restarted from here: the
+            // user is watching another picture and should not have to switch
+            // pages just to hit 重新连接 on the failed one. It retries where it
+            // stands, so the current picture keeps its socket and its frame.
+            if (com.molink.app.notify.canRetry(state)) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "重试",
+                    color = Color(0xFFFFC66D),
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .border(1.dp, Color(0x66FFC66D), RoundedCornerShape(8.dp))
+                        .clickable {
+                            android.util.Log.i(
+                                "MolinkSession",
+                                "switch row retry: ${runtime.host.address}",
+                            )
+                            runtime.connection.retryNow()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+                // The retry chip and the switch arrow are two different
+                // actions; without a gap the arrow reads as its icon.
+                Spacer(Modifier.width(6.dp))
+            }
             Icon(
                 Icons.Filled.PlayArrow,
                 contentDescription = "切换到该会话",
