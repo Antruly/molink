@@ -231,6 +231,7 @@ set(MOLINK_CORE_SOURCES
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
+  src/audio/pulse_audio.cpp
   src/audio/windows_voice.cpp
   src/capture/capture.cpp
   src/capture/quality_profile.cpp
@@ -1336,6 +1337,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME audio COMMAND molink-core-audio-test)
+
+# Linux loopback capture: with a sound server present this records the monitor
+# of the default sink; without one it must report "not available" cleanly. The
+# client is opened at runtime, so the target only needs the dl loader.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(molink-core-pulse-audio-test
+    tests/pulse_audio_test.cpp
+    src/audio/pulse_audio.cpp
+  )
+  target_include_directories(molink-core-pulse-audio-test PRIVATE src)
+  target_link_libraries(molink-core-pulse-audio-test PRIVATE ${CMAKE_DL_LIBS})
+  set_target_properties(molink-core-pulse-audio-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME pulse_audio COMMAND molink-core-pulse-audio-test)
+endif()
 
 # The media pipeline window: injected clock, fake samples, and the exact
 # percentiles/counters the video.pipeline line reports.
