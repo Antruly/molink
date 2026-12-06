@@ -611,6 +611,36 @@
     "clear": "Clear note",
     "edit": "Edit note"
   },
+  "stats": {
+    "title": "Live statistics",
+    "live": "Capturing",
+    "idle": "Idle",
+    "uptime": "up {{value}}",
+    "capture": "Capture",
+    "encode": "Encode",
+    "bitrate": "Bitrate",
+    "dropped": "Dropped",
+    "sessions": "Sessions (authed / all)",
+    "queue": "Queue depth",
+    "backend": "Capture backend",
+    "stopped": "stopped",
+    "encodeP95": "Encode P95",
+    "pending": "unauthenticated",
+    "rtt": "RTT {{value}} ms",
+    "noViewer": "no viewer report",
+    "stale": "stale",
+    "noSessions": "No sessions connected.",
+    "noChannels": "no channels negotiated",
+    "channels": {
+      "video": "Video",
+      "audio": "Audio",
+      "input": "Input",
+      "clipboard": "Clipboard",
+      "files": "Files",
+      "chat": "Chat",
+      "terminal": "Terminal"
+    }
+  },
   "service": {
     "promptTitle": "Install the background service?",
     "promptBody": "The optional service enables remote access from the lock/login screen and Windows session switching.",

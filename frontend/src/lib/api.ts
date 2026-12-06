@@ -762,6 +762,79 @@ export function postServiceAction(
   )
 }
 
+/// Channel booleans are what the session negotiated, not health flags: false
+/// means the viewer never asked for that channel (or the host refused it).
+export interface HostStatsChannels {
+  video: boolean
+  audio: boolean
+  input: boolean
+  clipboard: boolean
+  files: boolean
+  chat: boolean
+  terminal: boolean
+}
+
+export interface HostStatsViewer {
+  paint_fps: number
+  dropped: number
+  rx_rate: number
+  rtt_ms: number
+  /// Milliseconds since the viewer last reported; 0 means no report yet.
+  age_ms: number
+}
+
+export interface HostStatsSession {
+  id: number
+  session: string
+  authenticated: boolean
+  intent: string
+  channels_declared: number
+  channels: HostStatsChannels
+  frames_sent: number
+  viewer: HostStatsViewer
+}
+
+export interface HostStats {
+  version: string
+  totals: {
+    uptime_ms: number
+    sessions: number
+    authenticated_sessions: number
+  }
+  pipeline: {
+    /// False before the first frame of the measurement window.
+    measured: boolean
+    window_us: number
+    captured: number
+    encoded: number
+    sent: number
+    dropped: number
+    bytes: number
+    queue_depth: number
+    capture_fps: number
+    encode_fps: number
+    kbps: number
+    drop_ratio: number
+    age_p95_us: number
+    encode_p95_us: number
+  }
+  capture?: {
+    backend: string
+    running: boolean
+    frames: number
+    keyframes: number
+    bytes: number
+  }
+  sessions: HostStatsSession[]
+}
+
+/// Loopback-only read of the host's capture and session statistics. Older
+/// cores answer 404; callers should treat that as "no panel" rather than an
+/// error.
+export function fetchHostStats(token: string): Promise<HostStats> {
+  return request<HostStats>('/api/stats', {}, token)
+}
+
 export function postAccessDecision(
   token: string,
   id: number,
