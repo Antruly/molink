@@ -380,6 +380,10 @@ class QuicSession:
         self.first_frame_at: float | None = None
         self.last_frame_at: float | None = None
         self.max_frame_gap_ms = 0.0
+        # Longest gap inside the current window. The concurrent file pass
+        # resets it so a stall caused by file traffic cannot hide behind a
+        # quiet period before the transfer started.
+        self.gap_window_ms = 0.0
         self.closed = False
         self._pending = asyncio.Queue()
 
@@ -400,8 +404,9 @@ class QuicSession:
                 if self.first_frame_at is None:
                     self.first_frame_at = now
                 elif self.last_frame_at is not None:
-                    self.max_frame_gap_ms = max(
-                        self.max_frame_gap_ms, (now - self.last_frame_at) * 1000)
+                    gap_ms = (now - self.last_frame_at) * 1000
+                    self.max_frame_gap_ms = max(self.max_frame_gap_ms, gap_ms)
+                    self.gap_window_ms = max(self.gap_window_ms, gap_ms)
                 self.last_frame_at = now
                 self.frames += 1
                 self.frame_bytes += len(payload)
@@ -439,6 +444,10 @@ class QuicSession:
 
     async def wait_file_packet(self, timeout: float = 10.0):
         return await asyncio.wait_for(self._pending.get(), timeout)
+
+    def reset_gap_window(self) -> None:
+        """Start measuring the longest frame gap from now on."""
+        self.gap_window_ms = 0.0
 
 
 def quic_protocol_class():
@@ -557,8 +566,53 @@ async def exercise_file_channel(session: QuicSession, upload_dir: str,
     return host_path, hashlib.sha256(bytes(received)).hexdigest()
 
 
+async def wait_first_frame(session: QuicSession, timeout: float = 10.0,
+                           at_least: int = 1) -> None:
+    """Block until the host's synthetic source is pushing frames."""
+    deadline = time.time() + timeout
+    while session.frames < at_least:
+        if time.time() > deadline:
+            raise TimeoutError(
+                f"only {session.frames} video frame(s) before the file pass")
+        await asyncio.sleep(0.02)
+
+
+async def transfer_with_video(session: QuicSession, upload_dir: str,
+                              payload: bytes) -> tuple[str, str, dict]:
+    """Upload and download while video frames keep arriving on the session.
+
+    The file channel is pull-driven and reliable; video is newest-frame-wins.
+    Sharing one QUIC stream means a burst of frames can delay a `pull`, and a
+    file chunk can delay a frame. Neither may stall the other: the file has to
+    arrive byte-exact, and the viewer has to keep seeing frames.
+    """
+    started = time.perf_counter()
+    frames_before = session.frames
+    bytes_before = session.frame_bytes
+    # Measure stalls from this instant, not from the session's first frame:
+    # an earlier idle period must not mask a stall caused by file traffic.
+    session.reset_gap_window()
+    host_path, digest = await exercise_file_channel(session, upload_dir, payload)
+    elapsed = max(time.perf_counter() - started, 1e-6)
+    frames = session.frames - frames_before
+    stats = {
+        "seconds": elapsed,
+        "frames": frames,
+        "frame_bytes": session.frame_bytes - bytes_before,
+        "max_gap_ms": session.gap_window_ms,
+        "mib": len(payload) / (1024 * 1024),
+        "mib_per_s": len(payload) / (1024 * 1024) / elapsed,
+        "fps": frames / elapsed,
+    }
+    print(f"concurrent: {stats['mib']:.1f} MiB file in {elapsed:.2f} s "
+          f"({stats['mib_per_s']:.1f} MiB/s) while {frames} video frames "
+          f"arrived ({stats['fps']:.1f} fps), max gap "
+          f"{stats['max_gap_ms']:.0f} ms")
+    return host_path, digest, stats
+
+
 async def soak_video(session: QuicSession, seconds: float,
-                     codec: str = "") -> dict:
+                     codec: str = "", during=None) -> dict:
     """Keep a video session open and measure what a viewer would see.
 
     `--no-capture` makes the host run the synthetic frame source, so this
@@ -569,13 +623,21 @@ async def soak_video(session: QuicSession, seconds: float,
     `codec` asks the host for a real encoder. The synthetic source otherwise
     sends raw BGRA frames (~900 KiB each at 640x360), which is not the shape a
     desktop viewer receives and would make a loss test measure the raw path.
+
+    `during` runs once frames are flowing and before the remaining soak time;
+    the concurrent file pass uses it so both channels compete on one session.
     """
     if codec:
         session.send_json({"type": "stream-codec", "value": codec})
         ack = await session.recv_json("stream-codec", timeout=10.0)
         print(f"ok: video codec {ack.get('value')} requested")
     started = time.perf_counter()
-    await asyncio.sleep(seconds)
+    concurrent = None
+    if during is not None:
+        concurrent = await during()
+    remaining = seconds - (time.perf_counter() - started)
+    if remaining > 0:
+        await asyncio.sleep(remaining)
     elapsed = max(time.perf_counter() - started, 1e-6)
     result = {
         "seconds": elapsed,
@@ -585,6 +647,7 @@ async def soak_video(session: QuicSession, seconds: float,
         "fps": session.frames / elapsed,
         "first_frame_ms": ((session.first_frame_at - started) * 1000
                            if session.first_frame_at else None),
+        "concurrent": concurrent,
     }
     if result["first_frame_ms"] is None:
         print(f"note: no video frame arrived in {elapsed:.1f} s")
@@ -790,6 +853,32 @@ def check_video(video: dict | None, args) -> list[str]:
     return failures
 
 
+def check_concurrent(video: dict | None, args) -> list[str]:
+    """File and video on one stream: the file arrives, the picture keeps up."""
+    if args.concurrent_file_mib <= 0:
+        return []
+    if args.video_soak <= 0:
+        return ["--concurrent-file-mib needs --video-soak so both run together"]
+    concurrent = (video or {}).get("concurrent")
+    if not concurrent:
+        return ["the file transfer did not run during the video soak"]
+    failures: list[str] = []
+    if abs(concurrent["mib"] - args.concurrent_file_mib) > 1e-6:
+        failures.append(f"the concurrent pass moved {concurrent['mib']:.2f} MiB, "
+                        f"not {args.concurrent_file_mib:.2f}")
+    if concurrent["frames"] < args.concurrent_min_frames:
+        failures.append(
+            f"only {concurrent['frames']} frames arrived during the "
+            f"{concurrent['mib']:.1f} MiB file pass, minimum is "
+            f"{args.concurrent_min_frames}")
+    if concurrent["max_gap_ms"] > args.max_frame_gap_ms:
+        failures.append(
+            f"longest frame gap during the file pass "
+            f"{concurrent['max_gap_ms']:.0f} ms exceeds "
+            f"{args.max_frame_gap_ms:.0f} ms")
+    return failures
+
+
 # --------------------------------------------------------------------------
 # Dependency bootstrap
 # --------------------------------------------------------------------------
@@ -865,6 +954,11 @@ def main() -> int:
                         help="minimum frames that must arrive during the soak")
     parser.add_argument("--max-frame-gap-ms", type=float, default=1500.0,
                         help="longest allowed gap between two frames")
+    parser.add_argument("--concurrent-file-mib", type=float, default=0.0,
+                        help="transfer this many MiB while the video soak is "
+                             "running instead of before it (needs --video-soak)")
+    parser.add_argument("--concurrent-min-frames", type=int, default=0,
+                        help="frames that must arrive during the file pass")
     args = parser.parse_args()
 
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
@@ -881,7 +975,9 @@ def main() -> int:
     host = Host(core, args.workdir)
     host.start()
     failures: list[str] = []
-    payload = random.Random(20261206).randbytes(1024 * 1024)
+    payload_size = (int(args.concurrent_file_mib * 1024 * 1024)
+                    if args.concurrent_file_mib > 0 else 1024 * 1024)
+    payload = random.Random(20261206).randbytes(payload_size)
     source_digest = hashlib.sha256(payload).hexdigest()
     print(f"sha256 (source)   {source_digest}")
     received_digest = ""
@@ -902,6 +998,7 @@ def main() -> int:
                 f"download sha256 mismatch: {received_digest} != {source_digest}")
         failures.extend(check_relay(outcome["relay"], args))
         failures.extend(check_video(outcome["video"], args))
+        failures.extend(check_concurrent(outcome["video"], args))
 
         # M1 budget: the resume token a viewer got in its welcome must bring it
         # back within 1.5 s, through QUIC, without spending another code.
@@ -954,11 +1051,29 @@ def main() -> int:
 async def _run_quic(host: Host, token: str, payload: bytes,
                     source_digest: str, port: int | None = None,
                     video_soak: float = 0.0,
-                    video_codec: str = ""):
+                    video_codec: str = "", concurrent: bool = False):
     result = {"digest": "", "session_token": "", "video": None}
 
     async def body(session: QuicSession, welcome: dict) -> None:
         result["session_token"] = welcome.get("session_token", "")
+        if concurrent and video_soak > 0:
+            # The file bytes and the video frames share this one stream, so
+            # the transfer starts only after the picture is actually flowing:
+            # a session that never delivered a frame proves nothing about
+            # whether file traffic can starve it.
+            async def during() -> dict:
+                await wait_first_frame(session)
+                host_path, digest, stats = await transfer_with_video(
+                    session, host.upload_dir, payload)
+                print("sha256 (host copy) "
+                      f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
+                print(f"sha256 (download)  {digest}")
+                result["digest"] = digest
+                return stats
+
+            result["video"] = await soak_video(session, video_soak,
+                                               video_codec, during)
+            return
         host_path, digest = await exercise_file_channel(
             session, host.upload_dir, payload)
         print("sha256 (host copy) "
@@ -1007,7 +1122,8 @@ async def run_checks(host: Host, token: str, payload: bytes,
     try:
         outcome["digest"], outcome["resume"], outcome["video"] = \
             await _run_quic(host, token, payload, source_digest, port,
-                            args.video_soak, args.video_codec)
+                            args.video_soak, args.video_codec,
+                            args.concurrent_file_mib > 0)
         if outcome["resume"] and args.reconnect_samples > 0:
             outcome["reconnects"] = await measure_reconnects(
                 host, outcome["resume"], args.reconnect_samples, port)
