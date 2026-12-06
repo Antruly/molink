@@ -88,4 +88,39 @@ class QualityPresetsTest {
             }
         }
     }
+
+    @Test
+    fun backOntoTheStreamAsksForAKeyframe() {
+        // 无损 was showing a tile, then the user picks 高清: the decoder has no
+        // chain for the restarted encoder, so the client asks at the ack
+        // instead of waiting for the host's next scheduled keyframe.
+        assertTrue(presetNeedsKeyframe("preset", onStreamPath = false, hasPicture = true, watching = true))
+    }
+
+    @Test
+    fun aStreamThatIsAlreadyRunningNeedsNoAsk() {
+        // hd -> balanced stays on the stream; the host's encoder restart
+        // carries its own keyframe and an extra ask would be noise.
+        assertTrue(!presetNeedsKeyframe("preset", onStreamPath = true, hasPicture = true, watching = true))
+    }
+
+    @Test
+    fun movingToTheTilePathNeverAsksForAStreamKeyframe() {
+        assertTrue(!presetNeedsKeyframe("bgra", onStreamPath = true, hasPicture = true, watching = true))
+        assertTrue(!presetNeedsKeyframe("bgra", onStreamPath = false, hasPicture = true, watching = true))
+    }
+
+    @Test
+    fun theFirstPlanOfASessionDoesNotAsk() {
+        // Nothing is on screen yet on connect, so the host's own first
+        // keyframe is the right one; a second request would race it.
+        assertTrue(!presetNeedsKeyframe("preset", onStreamPath = false, hasPicture = false, watching = true))
+    }
+
+    @Test
+    fun aHiddenSessionIsNotWokenForAKeyframe() {
+        // Home page / another app / lock screen: the lease is off, and the
+        // surface re-attach on return does the asking.
+        assertTrue(!presetNeedsKeyframe("preset", onStreamPath = false, hasPicture = true, watching = false))
+    }
 }

@@ -30,6 +30,18 @@ object StreamRepair {
     /// keep the banner but stop spending the request every few seconds.
     const val MAX_ASKS = 8
 
+    /// Count the seconds the picture has not moved, for the stall policy.
+    /// A page that is not on screen is not a stalled picture: the host was
+    /// told to stop pushing, so its counter restarts at zero instead of
+    /// carrying the hidden minutes into the first tick after a return (which
+    /// used to pop the repair banner and spend an ask half a second in).
+    fun idleSeconds(watching: Boolean, painted: Long, sinceStats: Long, previous: Int): Int =
+        when {
+            !watching -> 0
+            painted == sinceStats -> previous + 1
+            else -> 0
+        }
+
     /// True when the picture on screen came from the decoder and it has not
     /// changed for long enough to be a stall rather than a static desktop.
     ///

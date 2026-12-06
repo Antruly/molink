@@ -1210,6 +1210,30 @@
 > `logcat -b crash` 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
 > 未验证：真实宿主在无损档下的瓦片节奏（假宿主只发两帧）、真机。
 
+> 切回流与回到会话不再空等关键帧（0.12.115 / 12115）：0.12.114 修的是「切到无损后别误报卡住」，
+> 反方向的空档还在——从「无损」点回「高清」时主机先回 `session-preset`、编码器随后才重启（真机
+> 上回执里的 `actual` 甚至还是 `codec: tiles`），客户端只等主机自己的关键帧，画面停在旧瓦片上；
+> 隐藏一段时间再进会话时，卡住计数把隐藏的秒数也算进去，回来第一秒就弹「正在请求关键帧…」并
+> 额外要一次（表面重挂已经要过一次）。现在：
+> ① `applyPresetReply` 按**自己发出去的 plan**判断（不看回执里的 `actual`）：plan 不是 `bgra`、
+> 当前不在流路径、且已有画面时，收到回执就发 `request-keyframe`（`QualityPresets.presetNeedsKeyframe`
+> 纯函数）；隐藏中（`watching=false`）不发，回页面时表面重挂本来就发。
+> ② 卡住计数只在「正在看」时累加（`StreamRepair.idleSeconds`），隐藏期间归零；`attachVideoSurface`
+> 把 repair 时钟重置到这次请求上，回会话不会被半秒后又补一发。
+> ③ 流画面回来时打一行 `stream picture back after Nms (from hd|surface)`，切换/回页的等待可见可测。
+> 实测（molink3 5556 + `tools/fake_stream_host.py` 40797，20 fps VP9，`--preset-switch-delay 6`
+> 模拟「回执先到、编码器 6 s 后才起」）：改前点「高清」后 6.6 s 内无新画面（截图逐帧比对，
+> 12 帧画面区 md5 全同，宿主 0 条 `request-keyframe`）；改后 `preset hd back on the stream:
+> request-keyframe` → `stream picture back after 1213ms (from hd)`，两张相隔 2.2 s 的截图画面区
+> md5 不同（`a84fa85d…` / `ec27e89f…`）。隐藏 10 s 再回会话：改前回来 0.55 s 就 `picture
+> stalled 9s, request-keyframe #1`；改后同一路径 0 条 `picture stalled`，改为
+> `stream picture back after 1226ms (from surface)`，截图色条与时间码正常、无暂停横幅。
+> 回归：切到「无损」停 12 s 仍 0 条 `picture stalled`、无横幅；`testDebugUnitTest` 43 套件 270 例
+> 0 失败（新增 `presetNeedsKeyframe` 5 例、`idleSeconds` 2 例），`logcat -b crash` 应用 0 行，
+> `adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：真实宿主在编码器重启期间对 `request-keyframe` 的处理（假宿主会立刻用新链给关键帧，
+> 真机可能把请求延后到编码器就绪——那时收益变小但不会有害）；真机。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

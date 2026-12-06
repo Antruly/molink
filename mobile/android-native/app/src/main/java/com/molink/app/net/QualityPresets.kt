@@ -79,6 +79,22 @@ fun planFor(tier: QualityTier, network: NetworkKind): PresetPlan = when (tier) {
     QualityTier.TRUECOLOR -> PresetPlan("truecolor", 18, 0, 0, "cq", "bgra", "444")
 }
 
+/// A preset acknowledgement only says the host accepted the plan; its encoder
+/// may still be restarting (the ack can be sent before the switch finishes).
+/// When the plan moves this viewer back from the pixel-exact tile path onto a
+/// video stream, the decoder holds the old tile picture until a fresh chain
+/// starts. Asking for a keyframe at the ack is cheap: a host without an encoder
+/// yet defers the ask to its next keyframe, and a host that has one answers at
+/// once instead of leaving the phone on a still picture for a whole GOP. A
+/// hidden session has already turned its lease off, and returning to the page
+/// asks with its new surface, so it is left alone here.
+fun presetNeedsKeyframe(
+    format: String,
+    onStreamPath: Boolean,
+    hasPicture: Boolean,
+    watching: Boolean,
+): Boolean = watching && format != "bgra" && !onStreamPath && hasPicture
+
 /// What the host reported in its `session-preset` acknowledgement. It is an
 /// observation, not a command: the picker keeps showing the user's tier and
 /// this line shows what the encoder actually runs.

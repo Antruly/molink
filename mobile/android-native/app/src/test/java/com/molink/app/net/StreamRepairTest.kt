@@ -1,5 +1,6 @@
 package com.molink.app.net
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,5 +63,19 @@ class StreamRepairTest {
     fun `repair stops after the bounded number of asks`() {
         assertTrue(ask(asks = StreamRepair.MAX_ASKS - 1))
         assertFalse(ask(asks = StreamRepair.MAX_ASKS))
+    }
+
+    @Test
+    fun `a hidden page does not count idle seconds`() {
+        // The host stops pushing while the page is away, so the frames that
+        // "did not arrive" were never asked for. Carrying them into the return
+        // made every re-entry start at 3 s and ask for a keyframe at once.
+        assertEquals(0, StreamRepair.idleSeconds(watching = false, painted = 900, sinceStats = 900, previous = 41))
+    }
+
+    @Test
+    fun `a still picture counts up while it is watched`() {
+        assertEquals(4, StreamRepair.idleSeconds(watching = true, painted = 900, sinceStats = 900, previous = 3))
+        assertEquals(0, StreamRepair.idleSeconds(watching = true, painted = 960, sinceStats = 900, previous = 3))
     }
 }

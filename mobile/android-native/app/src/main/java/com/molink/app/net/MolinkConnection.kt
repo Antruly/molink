@@ -377,6 +377,15 @@ class MolinkConnection(
     @Volatile
     private var streamPath = false
     private var lastKeyframeRequestMs = 0L
+    /// The plan of the last `session-preset` this viewer sent, so its
+    /// acknowledgement can be read against what was actually asked for (the
+    /// `actual` block names the encoder that ran, which lags a switch).
+    private var lastPresetPlan: PresetPlan? = null
+    /// When a preset reply put this viewer back on the video stream after the
+    /// tile path; the first stream picture that follows logs how long the wait
+    /// was, and a still picture is what the user sees until then.
+    private var streamWaitSinceMs = 0L
+    private var streamWaitPreset = ""
     /// The stalled-picture repair: how many keyframes were asked for since the
     /// last painted frame, and when the last ask went out. A stream whose host
     /// stopped encoding (secure desktop, capture restart) leaves the socket
@@ -505,6 +514,7 @@ class MolinkConnection(
         val ws = socket ?: return
         val state = _quality.value
         val plan = planFor(state.tier, state.network)
+        lastPresetPlan = plan
         val sent = ws.send(plan.toJson().toString())
         Log.i(TAG, "preset ${state.tier.wire} on ${state.network.label} -> ${plan.preset} sent=$sent")
     }
@@ -526,6 +536,17 @@ class MolinkConnection(
             "preset applied ${applied.preset}: ${applied.codec} ${applied.fps}fps " +
                 "${applied.format}/${applied.chroma} q=${applied.quality}",
         )
+        // The ack names whichever encoder ran at that instant, so the plan the
+        // viewer actually sent decides whether this reply moves the picture
+        // back onto the stream.
+        val plan = lastPresetPlan
+        val painted = renderer.paintedFrames > 0 || video.decodedFrames.get() > 0
+        if (plan != null && presetNeedsKeyframe(plan.format, streamPath, painted, watching)) {
+            streamWaitSinceMs = SystemClock.elapsedRealtime()
+            streamWaitPreset = plan.preset
+            Log.i(TAG, "preset ${plan.preset} back on the stream: request-keyframe")
+            requestKeyframe()
+        }
     }
 
     fun connect() {
@@ -667,6 +688,10 @@ class MolinkConnection(
         if (watching) {
             repairAsks = 0
             lastRepairAskMs = 0L
+        } else {
+            // A hidden page is not waiting for a picture; the surface attach on
+            // return starts the measurement again.
+            streamWaitSinceMs = 0L
         }
         // The welcome handler sends the current state once the host has
         // confirmed push; before that there is no session to address.
@@ -1043,6 +1068,18 @@ class MolinkConnection(
     /// means a new decoder chain, so the host is asked for a keyframe.
     fun attachVideoSurface(surface: Surface, width: Int, height: Int) {
         video.attach(surface, width, height)
+        val now = SystemClock.elapsedRealtime()
+        // The repair clock starts at this ask, not at the last picture the page
+        // showed before it was hidden: a host that takes a moment to answer
+        // must not get a second keyframe request half a second later.
+        lastRepairAskMs = now
+        // A new surface on the tile path needs the same fresh chain: the wait
+        // is measured from here so the log names the surface, not a stale
+        // preset acknowledgement from before the page was hidden.
+        if (!streamPath && (renderer.paintedFrames > 0 || video.decodedFrames.get() > 0)) {
+            streamWaitSinceMs = now
+            streamWaitPreset = "surface"
+        }
         requestKeyframe()
     }
 
@@ -1627,6 +1664,11 @@ class MolinkConnection(
             return
         }
         if (Molk.isStreamCodec(frame.codec)) {
+            if (streamWaitSinceMs != 0L && frame.tiles.isNotEmpty()) {
+                val waited = SystemClock.elapsedRealtime() - streamWaitSinceMs
+                Log.i(TAG, "stream picture back after ${waited}ms (from $streamWaitPreset)")
+                streamWaitSinceMs = 0L
+            }
             streamPath = true
             if (frame.tiles.isEmpty()) {
                 // The host has no picture for this viewer right now (the
@@ -1649,6 +1691,9 @@ class MolinkConnection(
         }
         val applied = renderer.apply(frame)
         streamPath = false
+        // A tile frame after a stream plan means the host stayed on the tile
+        // path; the marker would otherwise blame a later stream frame.
+        streamWaitSinceMs = 0L
         if (!loggedFirstFrame && frame.tiles.isNotEmpty()) {
             loggedFirstFrame = true
             Log.i(
@@ -1727,7 +1772,16 @@ class MolinkConnection(
                 val streamFps = (streamPainted - lastStreamPainted).coerceAtLeast(0L).toInt()
                 lastStreamPainted = streamPainted
                 val painted = renderer.paintedFrames + streamPainted
-                idlePaintSeconds = if (painted == paintedSinceStats) idlePaintSeconds + 1 else 0
+                // Time spent on the home page, in another app or behind the
+                // lock screen is not a stall: the host was told to stop pushing,
+                // so counting those seconds would make every return look like a
+                // frozen picture and pop the repair banner at once.
+                idlePaintSeconds = StreamRepair.idleSeconds(
+                    watching = watching,
+                    painted = painted,
+                    sinceStats = paintedSinceStats,
+                    previous = idlePaintSeconds,
+                )
                 paintedSinceStats = painted
                 // A decoder that stopped producing frames is not a dead
                 // socket: the host may still be answering pings while its
