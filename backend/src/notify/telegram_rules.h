@@ -16,12 +16,50 @@ struct telegram_config {
   std::string token;
   std::string chat_id;
   std::string api_base = "https://api.telegram.org";
-  /// Event subscription. Only `access_request` is sent today; the list is
-  /// parsed as a list anyway, so a later event type can be added without
-  /// changing the configuration format. Unknown names are ignored and do not
-  /// enable anything: a typo must not look like a working subscription.
+  /// Event subscription. `access_request` is the default; `session_event`
+  /// adds authenticated-session disconnect and failed-sign-in alerts. Unknown
+  /// names are ignored and do not enable anything: a typo must not look like a
+  /// working subscription.
   bool access_requests = false;
+  bool session_events = false;
 };
+
+/// One thing that happened on the host, independent of the Bot API. Produced
+/// on the session thread and queued for the notifier; no credentials, viewer
+/// input or screen content is part of it.
+struct session_event {
+  enum class kind {
+    /// A hello was refused because the credential did not verify.
+    auth_failed,
+    /// A session that had authenticated ended.
+    closed,
+  };
+  kind type = kind::closed;
+  std::string peer_ip;
+  /// Viewer name from hello (empty when it never got that far).
+  std::string client;
+  /// "code" / "resume" / "totp" for auth_failed; the transport's close reason
+  /// for closed.
+  std::string reason;
+  /// How long the session was authenticated, in milliseconds.
+  uint64_t duration_ms = 0;
+};
+
+/// One plain-text message for a session event:
+///
+///   「zwy-unbuntu26」会话已断开
+///   来源：192.168.2.50
+///   客户端：办公室电脑
+///   时长：3 分 12 秒
+///   原因：peer closed (1000)
+///
+/// The failed-sign-in form names the method instead of a duration:
+///
+///   「zwy-unbuntu26」有登录尝试失败
+///   来源：192.168.2.50
+///   方式：验证码
+std::string session_event_text(const std::string& device_name,
+                               const session_event& event);
 
 /// `getenv`, but injectable: the parsing rules are unit-tested with a fake
 /// environment, and nothing else in the module reads the process environment.

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "notify/session_events.h"
 #include "notify/telegram_rules.h"
 
 namespace {
@@ -88,6 +89,119 @@ void test_config_gates() {
              {"MOLINK_TELEGRAM_EVENTS", " alerts , access_request "},
          })),
          "unknown names are skipped and the known one still subscribes");
+}
+
+void test_session_event_config() {
+  auto both = config_from({
+      {"MOLINK_TELEGRAM_BOT_TOKEN", "1:x"},
+      {"MOLINK_TELEGRAM_CHAT_ID", "42"},
+      {"MOLINK_TELEGRAM_EVENTS", "access_request, session_event"},
+  });
+  expect(both.access_requests && both.session_events,
+         "a comma list subscribes to both event types");
+
+  auto only = config_from({
+      {"MOLINK_TELEGRAM_BOT_TOKEN", "1:x"},
+      {"MOLINK_TELEGRAM_CHAT_ID", "42"},
+      {"MOLINK_TELEGRAM_EVENTS", "session-event"},
+  });
+  expect(only.session_events && !only.access_requests,
+         "session-event alone is recognised");
+  expect(molink::notify::telegram_usable(only),
+         "session events alone can start the notifier");
+
+  const auto alias = config_from({
+      {"MOLINK_TELEGRAM_BOT_TOKEN", "1:x"},
+      {"MOLINK_TELEGRAM_CHAT_ID", "42"},
+      {"MOLINK_TELEGRAM_EVENTS", "SESSION_EVENTS"},
+  });
+  expect(alias.session_events, "the plural spelling and case are accepted");
+}
+
+void test_session_event_text() {
+  molink::notify::session_event closed;
+  closed.type = molink::notify::session_event::kind::closed;
+  closed.peer_ip = "192.168.2.50";
+  closed.client = "办公室电脑";
+  closed.reason = "peer closed (1000)";
+  closed.duration_ms = 192000;  // 3 min 12 s
+  const std::string text = molink::notify::session_event_text("书房主机", closed);
+  expect(contains(text, "「书房主机」"), "the host name is in the close text");
+  expect(contains(text, "会话已断开"), "the close text says what happened");
+  expect(contains(text, "192.168.2.50"), "the peer address is in the close text");
+  expect(contains(text, "办公室电脑"), "the viewer name is in the close text");
+  expect(contains(text, "时长：3 分 12 秒"),
+         "the duration is human readable");
+  expect(contains(text, "peer closed (1000)"),
+         "the close reason is carried through");
+
+  closed.duration_ms = 900;
+  expect(contains(molink::notify::session_event_text("", closed),
+                  "时长：不到 1 秒"),
+         "a sub-second session does not print 0 秒");
+
+  molink::notify::session_event failed;
+  failed.type = molink::notify::session_event::kind::auth_failed;
+  failed.peer_ip = "::ffff:127.0.0.1";
+  failed.client = "探针";
+  failed.reason = "totp";
+  const std::string failed_text =
+      molink::notify::session_event_text("", failed);
+  expect(contains(failed_text, "「这台电脑」"),
+         "an unnamed host has a fallback in event text");
+  expect(contains(failed_text, "登录尝试失败"),
+         "the failure text says what happened");
+  expect(contains(failed_text, "方式：两步验证码"),
+         "the second factor is named, not printed as a raw field");
+  failed.reason = "resume";
+  expect(contains(molink::notify::session_event_text("", failed),
+                  "方式：会话令牌"),
+         "a rejected session token is named");
+  failed.reason = "code";
+  expect(contains(molink::notify::session_event_text("", failed),
+                  "方式：验证码"),
+         "a rejected code is named");
+}
+
+void test_session_event_queue() {
+  molink::notify::session_event_queue queue;
+  for (int i = 0; i < 40; ++i) {
+    molink::notify::session_event event;
+    event.peer_ip = std::to_string(i);
+    queue.publish(event);
+  }
+  expect(queue.size() == molink::notify::session_event_queue::kMaxPending,
+         "the queue is bounded");
+  expect(queue.dropped() == 8, "the oldest events are the ones dropped");
+  const auto first = queue.take(4);
+  expect(first.size() == 4 && first.front().peer_ip == "8" &&
+             first.back().peer_ip == "11",
+         "take() returns the oldest surviving events");
+  const auto rest = queue.take(1000);
+  expect(rest.size() == 28 && queue.size() == 0,
+         "take() drains at most what was asked and never more");
+}
+
+void test_session_event_gate() {
+  molink::notify::session_event_gate gate;
+  molink::notify::session_event closed;
+  closed.type = molink::notify::session_event::kind::closed;
+  closed.duration_ms = molink::notify::session_event_gate::kMinClosedMs - 1;
+  expect(!gate.allow(closed, 0), "a probe-length session is not reported");
+  closed.duration_ms = molink::notify::session_event_gate::kMinClosedMs;
+  expect(gate.allow(closed, 0), "a real visit is reported");
+
+  molink::notify::session_event failed;
+  failed.type = molink::notify::session_event::kind::auth_failed;
+  failed.peer_ip = "192.168.2.50";
+  expect(gate.allow(failed, 1000), "the first failed sign-in is reported");
+  expect(!gate.allow(failed, 2000),
+         "a retry from the same address inside the cooldown is dropped");
+  expect(gate.allow(failed, 61000),
+         "the cooldown expires after a minute");
+  failed.peer_ip = "192.168.2.51";
+  expect(gate.allow(failed, 61500),
+         "another address has its own cooldown");
 }
 
 void test_mask() {
@@ -303,6 +417,10 @@ int main() {
   test_config_defaults();
   test_config_full();
   test_config_gates();
+  test_session_event_config();
+  test_session_event_text();
+  test_session_event_queue();
+  test_session_event_gate();
   test_mask();
   test_url();
   test_text();

@@ -42,6 +42,9 @@ constexpr uint64_t kCommandBacklogSeconds = 120;
 /// The loop applies an approval synchronously; it needs one event-loop turn,
 /// not a network round trip, so two seconds only covers a wedged loop.
 constexpr auto kCommandWait = std::chrono::seconds(2);
+/// Four sends are already up to 40 s of timeout in one tick; a longer backlog
+/// is drained over the following ticks instead of starving the approval poll.
+constexpr std::size_t kEventsPerTick = 4;
 
 struct endpoint {
   bool tls = false;
@@ -195,17 +198,20 @@ http_answer http_call(const std::string& url, const std::string* payload,
 
 telegram_notifier::telegram_notifier(
     telegram_config config, std::string device_name,
-    std::shared_ptr<access_request_registry> registry, loop_post post_to_loop)
+    std::shared_ptr<access_request_registry> registry,
+    std::shared_ptr<session_event_queue> events, loop_post post_to_loop)
     : config_(std::move(config)),
       device_name_(std::move(device_name)),
       registry_(std::move(registry)),
+      events_(std::move(events)),
       post_(std::move(post_to_loop)) {}
 
 telegram_notifier::~telegram_notifier() { stop(); }
 
 void telegram_notifier::start() {
   if (thread_.joinable()) return;
-  if (!telegram_usable(config_) || !registry_) return;
+  if (!telegram_usable(config_)) return;
+  if (!registry_ && !(events_ && config_.session_events)) return;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     stop_ = false;
@@ -236,6 +242,9 @@ telegram_notifier::counters telegram_notifier::snapshot() const {
   out.approved = approved_.load();
   out.denied = denied_.load();
   out.ignored = ignored_.load();
+  out.events_sent = events_sent_.load();
+  out.events_failed = events_failed_.load();
+  out.events_dropped = events_dropped_.load();
   return out;
 }
 
@@ -245,7 +254,10 @@ void telegram_notifier::run() {
       std::unique_lock<std::mutex> lock(mutex_);
       if (wake_.wait_for(lock, kPollInterval, [this] { return stop_; })) break;
     }
-    if (!registry_) break;
+    if (!registry_ && !events_) break;
+
+    send_session_events();
+    if (!registry_) continue;
 
     const uint64_t tick_now = steady_ms();
     if (tick_now - last_poll_ms_ >= kUpdatesIntervalMs) {
@@ -300,6 +312,39 @@ void telegram_notifier::run() {
                     {"error", outcome.error},
                     {"ms", std::to_string(elapsed)}});
       }
+    }
+  }
+}
+
+void telegram_notifier::send_session_events() {
+  if (!events_ || !config_.session_events) return;
+  const std::vector<session_event> batch = events_->take(kEventsPerTick);
+  for (const session_event& event : batch) {
+    const char* kind = event.type == session_event::kind::auth_failed
+                           ? "auth_failed"
+                           : "closed";
+    if (!gate_.allow(event, steady_ms())) {
+      ++events_dropped_;
+      continue;
+    }
+    const uint64_t started = steady_ms();
+    const send_outcome outcome =
+        send_text(session_event_text(device_name_, event));
+    const uint64_t elapsed = steady_ms() - started;
+    if (outcome.ok) {
+      ++events_sent_;
+      diag().log(diag_level::info, "telegram.event", kind,
+                 {{"peer", event.peer_ip},
+                  {"chat", config_.chat_id},
+                  {"status", std::to_string(outcome.status)},
+                  {"ms", std::to_string(elapsed)}});
+    } else {
+      ++events_failed_;
+      diag().log(diag_level::warn, "telegram.event", kind,
+                 {{"peer", event.peer_ip},
+                  {"status", std::to_string(outcome.status)},
+                  {"error", outcome.error},
+                  {"ms", std::to_string(elapsed)}});
     }
   }
 }

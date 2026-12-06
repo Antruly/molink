@@ -15,7 +15,11 @@ the way a phone or browser would. The probe then asserts what the host sent:
 * inbound `/approve` / `/deny`: a command from another chat is ignored, the
   bound chat's command authenticates the waiting viewer and is confirmed back,
   a stale id is answered as gone, and every command writes a `telegram.command`
-  diag line.
+  diag line;
+* `session_event` subscription: a wrong verification code produces one failed
+  sign-in message, and each authenticated viewer that disconnects produces one
+  close message with its peer and duration, while a denied (never
+  authenticated) connection produces none.
 
 Usage:
     telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
@@ -263,8 +267,47 @@ class Requester:
         await self.ws.close()
 
 
+async def bad_hello(port: int, wrong_code: str, name: str) -> None:
+    """Sends one hello with a wrong credential and waits for the refusal."""
+    ws = await websockets.connect(
+        f"ws://127.0.0.1:{port}/ws/session", max_size=None, open_timeout=10
+    )
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            raw = await asyncio.wait_for(ws.recv(), timeout=10)
+            if isinstance(raw, (bytes, bytearray)):
+                continue
+            if json.loads(raw).get("type") == "hello_required":
+                break
+        else:
+            raise RuntimeError("the host never sent hello_required")
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "hello",
+                    "token": wrong_code,
+                    "name": name,
+                    "client": "probe-x",
+                }
+            )
+        )
+        while time.time() < deadline:
+            raw = await asyncio.wait_for(ws.recv(), timeout=10)
+            if isinstance(raw, (bytes, bytearray)):
+                continue
+            if json.loads(raw).get("type") == "error":
+                return
+        raise RuntimeError("the wrong hello was not refused")
+    finally:
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 - the host may have closed first
+            pass
+
+
 async def scenario(port: int, bot: FakeBot, timeout: float,
-                   session_token: str) -> None:
+                   session_token: str, wrong_code: str) -> None:
     first = await Requester.open(port, "探针手机", "probe-client")
     print(f"request-access id={first.id}")
     check(first.id > 0, "the host assigned a pending request id")
@@ -359,10 +402,36 @@ async def scenario(port: int, bot: FakeBot, timeout: float,
           "the deny confirmation names the request")
     print("deny confirmation: " + denied)
 
+    # Session events: one wrong credential, then the authenticated viewers
+    # disconnect. The denied fourth viewer never authenticated, so it must not
+    # produce a close message.
+    await bad_hello(port, wrong_code, "探针失败")
+    check(bot.wait_for(8, timeout), "a failed sign-in is announced")
+    if len(bot.snapshot()) >= 8:
+        failed = bot.snapshot()[7]["body"].get("text", "")
+        check("登录尝试失败" in failed and "探针失败" in failed,
+              "the failed sign-in names the viewer")
+        check("127.0.0.1" in failed and "方式：验证码" in failed,
+              "the failed sign-in carries the peer and method")
+        print("failed sign-in: " + failed.replace("\n", " | "))
+
     await first.close()
     await second.close()
     await third.close()
     await fourth.close()
+    check(bot.wait_for(11, timeout + 5),
+          "disconnecting authenticated viewers is announced")
+    await asyncio.sleep(1.5)
+    texts = [item["body"].get("text", "") for item in bot.snapshot()]
+    closed = [text for text in texts if "会话已断开" in text]
+    check(len(closed) == 3,
+          "each authenticated session produces one close message")
+    check(all("127.0.0.1" in text and "时长：" in text for text in closed),
+          "every close message carries the peer and duration")
+    check(not any("第四台设备" in text for text in closed),
+          "a denied connection that never authenticated is not reported")
+    for text in closed:
+        print("session close: " + text.replace("\n", " | "))
 
 
 def log_lines(directory: str):
@@ -400,6 +469,7 @@ def main() -> int:
             "MOLINK_TELEGRAM_BOT_TOKEN": BOT_TOKEN,
             "MOLINK_TELEGRAM_CHAT_ID": CHAT_ID,
             "MOLINK_TELEGRAM_API_BASE": f"http://127.0.0.1:{bot.port}",
+            "MOLINK_TELEGRAM_EVENTS": "access_request,session_event",
         }
     )
     log_path = os.path.join(workdir, "core.log")
@@ -437,7 +507,11 @@ def main() -> int:
         )
         session_token = login.get("session_token", "")
         check(bool(session_token), "/api/login returned a session token")
-        asyncio.run(scenario(port, bot, args.timeout, session_token))
+        # A hello must be refused for a code that is not the current one.
+        wrong_code = "000000" if code != "000000" else "111111"
+        asyncio.run(
+            scenario(port, bot, args.timeout, session_token, wrong_code)
+        )
 
         with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
             core_log = handle.read()
@@ -460,7 +534,12 @@ def main() -> int:
               "a stale id is audited as missing")
         check(any("ignored messages" in line for line in lines),
               "messages from other chats are counted")
-        for line in notify + commands:
+        events = [line for line in lines if "telegram.event" in line]
+        check(sum(1 for line in events if " closed" in line) >= 3,
+              "each close message is audited as telegram.event closed")
+        check(any("auth_failed" in line for line in events),
+              "the failed sign-in is audited as telegram.event auth_failed")
+        for line in notify + commands + events:
             print("diag: " + line)
         diag_text = "\n".join(lines)
         check(BOT_TOKEN not in diag_text,

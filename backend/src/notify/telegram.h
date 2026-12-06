@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 
+#include "notify/session_events.h"
 #include "notify/telegram_rules.h"
 
 namespace molink {
@@ -17,12 +18,14 @@ class access_request_registry;
 
 namespace notify {
 
-/// Pushes "someone is asking to connect" to a bound Telegram chat.
+/// Pushes host events to a bound Telegram chat: pending access requests, and
+/// (when subscribed) failed sign-ins and authenticated sessions ending.
 ///
-/// The notifier owns one thread and one outbound POST per pending request. It
-/// never sits in the approval path: the registry is polled once a second, so a
-/// request that the local user answers within that window is simply never
-/// announced, and a telegram.org outage cannot delay the desktop dialog.
+/// The notifier owns one thread. It never sits in the approval path: the
+/// registry is polled once a second, so a request that the local user answers
+/// within that window is simply never announced, and a telegram.org outage
+/// cannot delay the desktop dialog. Session events arrive through a bounded
+/// queue filled by the session thread, for the same reason.
 class telegram_notifier {
  public:
   /// Runs a closure on the application loop. The approval callbacks in the
@@ -32,6 +35,7 @@ class telegram_notifier {
 
   telegram_notifier(telegram_config config, std::string device_name,
                     std::shared_ptr<access_request_registry> registry,
+                    std::shared_ptr<session_event_queue> events = {},
                     loop_post post_to_loop = {});
   ~telegram_notifier();
 
@@ -52,11 +56,18 @@ class telegram_notifier {
     uint64_t approved = 0;
     uint64_t denied = 0;
     uint64_t ignored = 0;
+    uint64_t events_sent = 0;
+    uint64_t events_failed = 0;
+    uint64_t events_dropped = 0;
   };
   counters snapshot() const;
 
  private:
   void run();
+  /// Drains queued session events and sends at most kEventsPerTick of them.
+  /// Runs before the access-request poll so a disconnect notice is not stuck
+  /// behind an approval round trip.
+  void send_session_events();
   /// One `sendMessage`. Returns the parsed Bot API answer; a transport failure
   /// arrives as `ok=false` with the reason in `error`.
   send_outcome send_text(const std::string& text) const;
@@ -74,6 +85,8 @@ class telegram_notifier {
   telegram_config config_;
   std::string device_name_;
   std::shared_ptr<access_request_registry> registry_;
+  std::shared_ptr<session_event_queue> events_;
+  session_event_gate gate_;
   loop_post post_;
   std::thread thread_;
   std::mutex mutex_;
@@ -92,6 +105,9 @@ class telegram_notifier {
   std::atomic<uint64_t> approved_{0};
   std::atomic<uint64_t> denied_{0};
   std::atomic<uint64_t> ignored_{0};
+  std::atomic<uint64_t> events_sent_{0};
+  std::atomic<uint64_t> events_failed_{0};
+  std::atomic<uint64_t> events_dropped_{0};
 };
 
 }  // namespace notify

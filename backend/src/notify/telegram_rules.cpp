@@ -98,6 +98,10 @@ telegram_config parse_telegram_config(env_lookup lookup) {
         name == "access_requests") {
       config.access_requests = true;
     }
+    if (name == "session_event" || name == "session-event" ||
+        name == "session_events") {
+      config.session_events = true;
+    }
     if (comma == std::string::npos) break;
     start = comma + 1;
   }
@@ -106,7 +110,7 @@ telegram_config parse_telegram_config(env_lookup lookup) {
 
 bool telegram_usable(const telegram_config& config) {
   return !config.token.empty() && !config.chat_id.empty() &&
-         config.access_requests;
+         (config.access_requests || config.session_events);
 }
 
 std::string mask_bot_token(const std::string& token) {
@@ -196,6 +200,63 @@ std::string access_request_text(const std::string& device_name,
   text += " 允许，或 /deny ";
   text += std::to_string(id);
   text += " 拒绝；也可在桌面端处理。";
+  return text;
+}
+
+namespace {
+
+std::string duration_text(uint64_t ms) {
+  if (ms < 1000) return "不到 1 秒";
+  const uint64_t seconds = ms / 1000;
+  if (seconds < 60) return std::to_string(seconds) + " 秒";
+  const uint64_t minutes = seconds / 60;
+  if (minutes < 60) {
+    const uint64_t rest = seconds % 60;
+    return rest == 0 ? std::to_string(minutes) + " 分"
+                     : std::to_string(minutes) + " 分 " +
+                           std::to_string(rest) + " 秒";
+  }
+  const uint64_t hours = minutes / 60;
+  const uint64_t rest = minutes % 60;
+  return rest == 0 ? std::to_string(hours) + " 小时"
+                   : std::to_string(hours) + " 小时 " + std::to_string(rest) +
+                         " 分";
+}
+
+std::string method_text(const std::string& reason) {
+  if (reason == "code") return "验证码";
+  if (reason == "resume") return "会话令牌";
+  if (reason == "totp") return "两步验证码";
+  return reason.empty() ? "未知" : bounded(reason, 120);
+}
+
+}  // namespace
+
+std::string session_event_text(const std::string& device_name,
+                               const session_event& event) {
+  std::string text;
+  text += "「";
+  text += device_name.empty() ? "这台电脑" : device_name;
+  text += "」";
+  if (event.type == session_event::kind::auth_failed) {
+    text += "有登录尝试失败\n";
+    text += "来源：";
+    text += event.peer_ip.empty() ? "未知地址" : event.peer_ip;
+    text += "\n客户端：";
+    text += event.client.empty() ? "未知" : bounded(event.client, 64);
+    text += "\n方式：";
+    text += method_text(event.reason);
+    return text;
+  }
+  text += "会话已断开\n";
+  text += "来源：";
+  text += event.peer_ip.empty() ? "未知地址" : event.peer_ip;
+  text += "\n客户端：";
+  text += event.client.empty() ? "未知" : bounded(event.client, 64);
+  text += "\n时长：";
+  text += duration_text(event.duration_ms);
+  text += "\n原因：";
+  text += bounded(event.reason.empty() ? "连接关闭" : event.reason, 120);
   return text;
 }
 
