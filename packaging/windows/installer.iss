@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.103"
+  #define AppVersion "0.12.104"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
@@ -129,6 +129,17 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM molink-core.exe"; Flags: 
 Filename: "{app}\molink-service.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated
 #endif
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink"""; Flags: runhidden
+
+[UninstallDelete]
+#ifndef NoService
+; molink-service.exe --uninstall now removes its own binaries, runtime DLLs,
+; install.log and core.pid/core.path/core.port (and is a no-op success when the
+; service was never registered, error 1060). This entry is the net for files a
+; still-mapped helper could not delete, and for installs that never reached
+; CreateService. The host-only product keeps its data directory on purpose;
+; the full product's service directory holds no user data, only service state.
+Type: filesandordirs; Name: "{commonappdata}\moLink\service"
+#endif
 
 [Code]
 // The shell hides to the tray on WM_CLOSE, so Windows' Restart Manager cannot

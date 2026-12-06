@@ -78,6 +78,26 @@ int default_port_for(std::wstring_view service_name) {
          static_cast<int>(hash % static_cast<std::uint32_t>(span));
 }
 
+bool is_service_dir_artifact(std::wstring_view file_name) {
+  if (file_name.empty()) return false;
+  // Runtime DLLs are copied wholesale by install_service(); the service
+  // directory belongs to the service, so any DLL in it came from the package.
+  const std::size_t dot = file_name.find_last_of(L'.');
+  if (dot != std::wstring_view::npos &&
+      equals_ignore_case(file_name.substr(dot), L".dll")) {
+    return true;
+  }
+  static const wchar_t* const kArtifacts[] = {
+      L"molink-service.exe", L"molink-helper.exe", L"install.log",
+      L"service.log",        L"helper.log",        L"core.pid",
+      L"core.path",          L"core.port",
+  };
+  for (const wchar_t* artifact : kArtifacts) {
+    if (equals_ignore_case(file_name, artifact)) return true;
+  }
+  return false;
+}
+
 bool is_core_path_in_dir(std::wstring_view core_path,
                          std::wstring_view directory) {
   if (core_path.empty() || directory.empty()) return false;

@@ -81,6 +81,15 @@ std::wstring global_object_name(std::wstring_view service_name,
 /// two installations of the same service always start at the same port.
 int default_port_for(std::wstring_view service_name);
 
+/// True when `file_name` is a file the service created inside its data
+/// directory: molink-service.exe, molink-helper.exe, the runtime DLLs copied
+/// next to them, install.log and the core.pid/core.path/core.port hints.
+///
+/// Uninstall uses this to clear the directory it owns without touching files a
+/// user dropped there. It lives here (Win32-free) so the file set that install
+/// writes and uninstall removes stays pinned by a host-independent unit test.
+bool is_service_dir_artifact(std::wstring_view file_name);
+
 /// True when `core_path` is exactly `<directory>\molink-core.exe`.
 ///
 /// This is a pure string comparison (case-insensitive, either slash accepted)

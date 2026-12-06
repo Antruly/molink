@@ -12,6 +12,7 @@ namespace {
 using molink::service_paths::default_port_for;
 using molink::service_paths::global_object_name;
 using molink::service_paths::is_core_path_in_dir;
+using molink::service_paths::is_service_dir_artifact;
 using molink::service_paths::is_legacy_service;
 using molink::service_paths::paths;
 using molink::service_paths::resolve;
@@ -207,6 +208,38 @@ int main() {
          "an unqueryable process path is not assumed to be ours");
   expect(!is_core_path_in_dir(host_dir + L"\\molink-core.exe", std::wstring()),
          "an empty install dir matches nothing");
+
+  // 8. Uninstall clears exactly the files the service install created. The
+  //    runtime DLLs and the pid/path/port hints are what used to survive and
+  //    make the next install trip over a still-mapped DLL.
+  expect(is_service_dir_artifact(L"molink-service.exe"),
+         "the staged service binary is an install artifact");
+  expect(is_service_dir_artifact(L"MOLINK-HELPER.EXE"),
+         "the helper is matched case-insensitively");
+  expect(is_service_dir_artifact(L"uvcpp.dll"),
+         "a copied runtime DLL is an install artifact");
+  expect(is_service_dir_artifact(L"libcrypto-3-x64.DLL"),
+         "any DLL in the service directory belongs to the service");
+  expect(is_service_dir_artifact(L"install.log"),
+         "install.log is written by install_service()");
+  expect(is_service_dir_artifact(L"service.log"),
+         "the service log stays in the directory the service owns");
+  expect(is_service_dir_artifact(L"helper.log"),
+         "the helper log stays in the directory the service owns");
+  expect(is_service_dir_artifact(L"core.pid"),
+         "the supervised core's pid file is service state");
+  expect(is_service_dir_artifact(L"core.path"),
+         "the core path hint is service state");
+  expect(is_service_dir_artifact(L"core.port"),
+         "the core port hint is service state");
+  expect(!is_service_dir_artifact(L"molink-core.exe"),
+         "the core itself lives in the app directory, not the service dir");
+  expect(!is_service_dir_artifact(L"notes.txt"),
+         "a user file the service never wrote is left alone");
+  expect(!is_service_dir_artifact(L"web"),
+         "a subdirectory entry is not a file artifact");
+  expect(!is_service_dir_artifact(L""),
+         "an empty name matches nothing");
 
   std::printf("service_paths: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

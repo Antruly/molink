@@ -998,26 +998,59 @@ bool install_service() {
   return started;
 }
 
+/// Delete everything install_service() put in the service directory, then the
+/// directory itself. Uninstall used to delete only the two executables, so the
+/// copied runtime DLLs, install.log and core.pid/core.path/core.port stayed
+/// behind and RemoveDirectory always failed: the next install then refused to
+/// overwrite files a leftover service process still had mapped.
+void remove_service_dir_artifacts(const std::wstring& dir) {
+  if (dir.empty()) return;
+  WIN32_FIND_DATAW entry{};
+  HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &entry);
+  if (find != INVALID_HANDLE_VALUE) {
+    do {
+      if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+      if (!molink::service_paths::is_service_dir_artifact(entry.cFileName)) {
+        continue;
+      }
+      const std::wstring path = dir + L"\\" + entry.cFileName;
+      if (DeleteFileW(path.c_str())) continue;
+      // A DLL can still be mapped by a dying helper; clear the read-only bit
+      // and retry once, then leave it for the installer's own cleanup.
+      SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+      DeleteFileW(path.c_str());
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+  }
+  RemoveDirectoryW(dir.c_str());
+}
+
+/// `molink-service.exe --uninstall` must be idempotent: the installer runs it
+/// even when the service was never registered (a previously unchecked service
+/// task, or an install that failed before CreateService), and returning false
+/// on ERROR_SERVICE_DOES_NOT_EXIST (1060) aborted before the service directory
+/// was cleaned, leaving the residue behind for the next install to trip over.
 bool uninstall_service() {
   SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
   if (manager == nullptr) return false;
+  bool ok = true;
   SC_HANDLE service = OpenServiceW(manager, service_name(),
                                    DELETE | SERVICE_STOP |
                                        SERVICE_QUERY_STATUS);
-  if (service == nullptr) {
-    CloseServiceHandle(manager);
-    return false;
+  if (service != nullptr) {
+    stop_service_handle(service);
+    ok = DeleteService(service) != 0;
+    if (!ok) install_error(L"DeleteService", GetLastError());
+    CloseServiceHandle(service);
+  } else {
+    const DWORD error = GetLastError();
+    if (error != ERROR_SERVICE_DOES_NOT_EXIST) {
+      install_error(L"OpenService", error);
+      ok = false;
+    }
   }
-  stop_service_handle(service);
-  const bool ok = DeleteService(service) != 0;
-  CloseServiceHandle(service);
   CloseServiceHandle(manager);
-  const std::wstring dir = program_data_service_dir();
-  if (!dir.empty()) {
-    DeleteFileW((dir + L"\\molink-service.exe").c_str());
-    DeleteFileW((dir + L"\\molink-helper.exe").c_str());
-    RemoveDirectoryW(dir.c_str());
-  }
+  remove_service_dir_artifacts(program_data_service_dir());
   return ok;
 }
 

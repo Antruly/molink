@@ -200,6 +200,52 @@ def check_uninstall(iss: str) -> None:
         raise Failure("host-only.iss must not delete the preserved data directory")
 
 
+def check_full_installer(iss: str) -> None:
+    """Rules for packaging/windows/installer.iss (full product).
+
+    These are the two host-reliability regressions that only show up on a
+    Windows install, not in a compile:
+      * the service registration must not be gated by the "service" task: the
+        task is checkedonce, so Windows remembers an unchecked choice and the
+        next upgrade lands files but never calls CreateService, leaving
+        `sc query moLinkSession` at 1060;
+      * uninstall must call --uninstall and must remove the service directory,
+        otherwise the copied runtime DLLs and logs survive and the next install
+        cannot overwrite them.
+    """
+    run = section(iss, "Run")
+    uninstall = section(iss, "UninstallRun")
+    if "--install" in run:
+        for line in run.splitlines():
+            if "--install" in line and re.search(r"Tasks:\s*service\b", line):
+                raise Failure(
+                    "the --install entry is gated by Tasks: service; an "
+                    "unchecked remembered task leaves the service unregistered "
+                    "(error 1060)"
+                )
+        if "--uninstall" not in uninstall:
+            raise Failure(
+                "[UninstallRun] does not run molink-service.exe --uninstall"
+            )
+        deletes = section(iss, "UninstallDelete")
+        if "{commonappdata}\\moLink\\service" not in deletes:
+            raise Failure(
+                "[UninstallDelete] must remove {commonappdata}\\moLink\\service; "
+                "the service DLLs, logs and pid/hint files are residue otherwise"
+            )
+        if "{commonappdata}\\moLinkHost" in deletes:
+            raise Failure(
+                "[UninstallDelete] must not remove the host-only product's data"
+            )
+        return
+    # The Win7 x86 script registers the service with sc.exe behind an opt-in
+    # "service" task, so a skipped registration is valid there; uninstall must
+    # still delete a registration that does exist.
+    if not re.search(r"sc\.exe\"?; Parameters: \"delete moLinkSession",
+                     uninstall):
+        raise Failure("[UninstallRun] does not delete the moLinkSession service")
+
+
 def check_x86(ps1: str, iss: str) -> None:
     if "ValidateSet('x64', 'x86')" not in ps1 and 'ValidateSet("x64", "x86")' not in ps1:
         raise Failure("build-host-only.ps1 must accept an -Arch parameter")
@@ -244,6 +290,8 @@ def main() -> int:
         check_install(iss)
         check_uninstall(iss)
         check_x86(ps1, iss)
+        for full_script in full_iss:
+            check_full_installer(full_script)
     except Failure as exc:
         print(f"host-only installer check failed: {exc}", file=sys.stderr)
         return 1
