@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.84"
+  #define AppVersion "0.12.85"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
@@ -102,6 +102,16 @@ Name: "service"; Description: "安装 moLink 后台服务（支持锁屏/登录�
 
 [Files]
 Source: "{#PkgDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifndef NoService
+; Older releases registered moLinkSession against binaries in
+; {commonappdata}\moLink\service and nothing ever refreshed them. An upgrade
+; would then leave the old service build in place: the registered image is
+; stale, so `sc start` answers error 1053 ("did not respond to the start
+; request in time") and the shell reports "The background service is not
+; running" even on a fresh install. Copy the current binaries over them.
+Source: "{#PkgDir}\molink-service.exe"; DestDir: "{commonappdata}\moLink\service"; Flags: ignoreversion
+Source: "{#PkgDir}\molink-helper.exe"; DestDir: "{commonappdata}\moLink\service"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; AppUserModelID: "com.molink.desktop"
@@ -111,6 +121,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink"""; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""moLink"" dir=in action=allow program=""{app}\molink-core.exe"" profile=any enable=yes"; Flags: runhidden; Tasks: firewall
 #ifndef NoService
+; The service holds its own image open; stop it and kill the helper before the
+; new binaries land, otherwise the copy is skipped (sharing violation) and the
+; stale build keeps running.
+Filename: "{sys}\sc.exe"; Parameters: "stop moLinkSession"; Flags: runhidden; Tasks: service
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM molink-service.exe"; Flags: runhidden; Tasks: service
 Filename: "{app}\molink-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated; Tasks: service
 #endif
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
