@@ -1233,6 +1233,7 @@
 > `adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
 > 未验证：真实宿主在编码器重启期间对 `request-keyframe` 的处理（假宿主会立刻用新链给关键帧，
 > 真机可能把请求延后到编码器就绪——那时收益变小但不会有害）；真机。
+> 截图 `docs/screenshots/android-0.12.115-preset-back-stream.png`、`…-resume-from-home.png`。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
