@@ -67,6 +67,17 @@ jobs:
             --loss 0.03 --reorder 0.01 \
             --video-soak 8 --min-frames 20
 
+      # The capture target is host-wide: a monitor switch from one viewer has to
+      # reach every other viewer, and the first picture of the new monitor has
+      # to be a keyframe. The synthetic source publishes two differently sized
+      # monitors, so the whole path runs on a headless runner.
+      - name: Display switch acceptance (two viewers, synthetic monitors)
+        run: |
+          python3 tools/display_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/display" \
+            --timeout 20
+
       - name: Upload the core log
         if: failure()
         uses: actions/upload-artifact@v4

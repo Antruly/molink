@@ -4532,10 +4532,18 @@ void session_controller::on_text(const std::string& text) {
       send_error(transport.get(), "bad_display", "unknown monitor index");
       return;
     }
+    const display_info& target = displays[static_cast<std::size_t>(index)];
+    // The capture target is host-wide, so a switch is worth a line of its own:
+    // "the viewer was looking at the wrong screen" is otherwise untraceable
+    // after the fact, since the welcome only shows the state at connect time.
+    diag().log(diag_level::info, "display.select", std::string(),
+               {{"peer", peer_ip},
+                {"index", std::to_string(index)},
+                {"name", target.name},
+                {"width", std::to_string(target.width)},
+                {"height", std::to_string(target.height)}});
     if (options_.input) {
-      const display_info& target = displays[index];
-      options_.input->set_display_rect(target.x, target.y,
-                                       target.input_width,
+      options_.input->set_display_rect(target.x, target.y, target.input_width,
                                        target.input_height);
     }
     uvcpp_json ack;
@@ -6592,7 +6600,11 @@ void session_supervisor::run_push_clock() {
 void session_supervisor::run() {
   using namespace std::chrono;
   const auto tick = milliseconds(250);
-  int last_display = -1;
+  // Baseline the display at the moment the supervisor starts, not at its first
+  // tick: a switch that lands in the first second would otherwise be recorded
+  // silently and the other viewers would never hear about it.
+  int last_display =
+      options_.capture ? options_.capture->current_display() : -1;
   while (running_.load()) {
     for (int i = 0; i < 4 && running_.load(); ++i) {
       std::this_thread::sleep_for(tick);

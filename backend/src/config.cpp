@@ -161,6 +161,15 @@ bool parse_args(int argc, char** argv, core_config& cfg, std::string& err) {
       cfg.no_capture = true;
       continue;
     }
+    if (arg == "--synthetic-displays") {
+      std::string v;
+      if (!value(v)) return false;
+      if (!parse_int(v, 1, 8, cfg.synthetic_displays)) {
+        err = "invalid --synthetic-displays: " + v + " (1..8)";
+        return false;
+      }
+      continue;
+    }
     if (arg == "--no-input") {
       cfg.no_input = true;
       continue;

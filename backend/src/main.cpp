@@ -265,6 +265,8 @@ void print_usage() {
       << "  --change-threshold <n>  per-channel delta treated as unchanged\n"
       << "                        (default 4; 0 = exact comparison)\n"
       << "  --no-capture         use synthetic test frames instead of the screen\n"
+      << "  --synthetic-displays <n>  monitors the synthetic source publishes\n"
+      << "                       (1..8; default 1)\n"
       << "  --no-input           disable pointer and keyboard injection\n"
       << "  --no-compress        send raw BGRA tiles instead of zlib-compressed\n"
       << "  --no-clipboard       disable clipboard synchronization\n"
@@ -725,6 +727,7 @@ int main(int argc, char** argv) {
       cfg.tile_size > 0 ? static_cast<uint16_t>(cfg.tile_size)
                         : choose_tile_size();
   capture_opts.change_threshold = cfg.change_threshold;
+  capture_opts.synthetic_displays = cfg.synthetic_displays;
   capture_opts.compress = !cfg.no_compress;
   capture_opts.show_remote_cursor = auth->settings().show_remote_cursor;
 #if defined(_WIN32)

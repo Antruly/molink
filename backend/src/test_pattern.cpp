@@ -17,7 +17,7 @@ inline uint8_t clamp_byte(int v) {
 bool build_test_frame_payload(uint32_t frame_seq,
                               const test_pattern_options& opts,
                               std::vector<uint8_t>& out, bool& keyframe,
-                              std::string& err) {
+                              std::string& err, bool force_keyframe) {
   if (opts.width == 0 || opts.height == 0 || opts.tile == 0) {
     err = "test pattern dimensions must be non-zero";
     return false;
@@ -28,7 +28,7 @@ bool build_test_frame_payload(uint32_t frame_seq,
     return false;
   }
 
-  keyframe = (frame_seq % 60u == 0u);
+  keyframe = force_keyframe || (frame_seq % 60u == 0u);
 
   protocol::frame_header fh;
   fh.frame_seq = frame_seq;
