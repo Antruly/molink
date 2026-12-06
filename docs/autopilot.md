@@ -1487,6 +1487,24 @@
 > 纯色，与 Xvfb 当时循环的底色一致），说明两路码流都是有效图像而不是空壳。
 > 未验证：Wayland portal 采集后端（本机无人值守拿不到 ScreenCast，X11 路径同构）、Windows 后端
 > 仍只编一路、两路编码同时运行的 CPU/码率上限、真实浏览器与手机同时在线时的观感。
+> 多编码器并集回到主干（PR #323）：上面这条修复此前只活在客户端分支上，主干（0.12.93）仍按
+> 「所有观众交集」只开一路，PR #237 自 12-02 起一直冲突。本轮在独立工作树
+> `~/dev/molink-cc-stream` 从 `origin/main` 重建整条线：帧级变体 → 并集选路 → primary 优先 →
+> 两路同时出画（4 个提交，外加版本号 0.12.94 的 16 处副本同步），只丢掉 `docs/autopilot.md`
+> （它只属于本客户端分支）。冲突只有一处：主干在选路前已重构过 `pinned`/`codec_available`，
+> 解决方式是保留主干的 plan 计算、把 `stream = plan.primary` 接上，主干原来的
+> `choose_video_codec`/`all_*` 遗留写法删除（`all_*` 仍用于日志行）。
+> 在本机新工作树重建（X11 + Wayland + VP9/VP8 + NVENC；sysroot 头文件要显式
+> `CMAKE_CXX_FLAGS=-I…/sysroot/usr/include/{pipewire-0.3,spa-0.2,dbus-1.0,…}`，链接要
+> `CMAKE_EXE_LINKER_FLAGS=-L…/sysroot/usr/lib/x86_64-linux-gnu`，只用 `PKG_CONFIG_SYSROOT_DIR`
+> 会把 uvcpp 的 `-I` 前缀套错）：`ctest -R "stream|encoder|video|routing|session|codec|frame"`
+> 21/21 通过（`nvenc_stream` 环境性跳过）。Xvfb `:99` 1280×800 双客户端复跑同一条用例：
+> `stream choice=3 primary=3 secondary=4 usable=1`，VP9 客户端 227 帧 / VP8 客户端 227 帧，
+> 各 3 个关键帧、各约 19 fps；两个关键帧解码均 1280×800，中心像素 `#7e3f1e`/`#803e1e` 与 Xvfb
+> 底色 `#804020` 一致，画面区 sha256 `85e34c26…`/`0ccd1ecb…`。PR #323（`feat/multi-encoder-union`，
+> 版本 0.12.94）。未验证：Wayland 采集后端、Windows 后端第二路、两路同时编码的 CPU/码率上限。
+> 坑：ghfast 镜像第二次推同一分支仍报 `cannot lock ref`，本次用临时分支 `tmp-union-094` +
+> `gh api PATCH git/refs/heads/…` 更新，再删临时分支。
 
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
