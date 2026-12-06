@@ -3114,7 +3114,16 @@ private fun SessionScreen(
                             val start = picturePoint(down.position, shown)
                             var last = down.position
                             var moved = false
-                            var leftDown = start != null && !trackpad
+                            // The press waits for the gesture to prove it is a
+                            // mouse gesture: a second finger landing a few
+                            // milliseconds later turns the same touch into a
+                            // pinch or a two-finger scroll, and a press sent on
+                            // the first contact would click the remote desktop
+                            // under the user's fingers. It goes out on the first
+                            // drag, on the long-press deadline, or with the
+                            // release when the finger simply lifts (a tap).
+                            var leftDown = false
+                            var pressPending = start != null && !trackpad
                             var multi = false
                             var intent = INTENT_NONE
                             var announced = INTENT_NONE
@@ -3132,7 +3141,6 @@ private fun SessionScreen(
                                     "down ${down.position.x.toInt()},${down.position.y.toInt()} " +
                                         "-> ${start.first},${start.second} zoom=${shown.zoom}",
                                 )
-                                connection.sendPress(start.first, start.second, Molk.BUTTON_LEFT)
                             }
                             // A still finger is a right click (the web client's
                             // 520 ms rule). The wait uses the pointer scope's
@@ -3145,7 +3153,8 @@ private fun SessionScreen(
                                 while (true) {
                                     val stillPossible =
                                         !moved && !multi && !mousePointer &&
-                                            (leftDown || trackpad) && !longPressDone
+                                            (leftDown || pressPending || trackpad) &&
+                                            !longPressDone
                                     val remaining = LONG_PRESS_MS - (SystemClock.uptimeMillis() - downAt)
                                     val event = if (stillPossible && remaining > 0) {
                                         withTimeoutOrNull(remaining) { awaitPointerEvent() }
@@ -3166,6 +3175,10 @@ private fun SessionScreen(
                                                 connection.sendRelease(Molk.BUTTON_LEFT)
                                                 leftDown = false
                                             }
+                                            // A right click never presses the left
+                                            // button first: the press that was
+                                            // waiting for the drag is dropped.
+                                            pressPending = false
                                             connection.sendPress(
                                                 point.first, point.second, Molk.BUTTON_RIGHT,
                                             )
@@ -3214,6 +3227,19 @@ private fun SessionScreen(
                                             } else {
                                                 val rectNow = viewNow.rect
                                                 if (rectNow != null) {
+                                                    val pressFrom = start
+                                                    if (pressPending && pressFrom != null) {
+                                                        // The gesture is a drag:
+                                                        // press where the finger
+                                                        // went down, then move.
+                                                        connection.sendPress(
+                                                            pressFrom.first,
+                                                            pressFrom.second,
+                                                            Molk.BUTTON_LEFT,
+                                                        )
+                                                        pressPending = false
+                                                        leftDown = true
+                                                    }
                                                     val point = normalized(change.position, rectNow)
                                                     connection.sendMove(
                                                         point.first, point.second,
@@ -3232,6 +3258,16 @@ private fun SessionScreen(
                                         // scrolls or zooms.
                                         multi = true
                                         moved = true
+                                        if (pressPending) {
+                                            // The finger that landed first was
+                                            // the start of a pinch or a scroll,
+                                            // not a click: drop its press.
+                                            pressPending = false
+                                            android.util.Log.i(
+                                                "MolinkInput",
+                                                "multi-touch cancelled the pending click",
+                                            )
+                                        }
                                         if (leftDown) {
                                             connection.sendRelease(Molk.BUTTON_LEFT)
                                             leftDown = false
@@ -3327,6 +3363,20 @@ private fun SessionScreen(
                                 }
                             } finally {
                                 if (leftDown) connection.sendRelease(Molk.BUTTON_LEFT)
+                                // A tap: the press never had a reason to go out
+                                // earlier, so press and release travel together
+                                // at the point the finger went down.
+                                val tapAt = start
+                                if (pressPending && tapAt != null && !trackpad) {
+                                    connection.sendPress(
+                                        tapAt.first, tapAt.second, Molk.BUTTON_LEFT,
+                                    )
+                                    connection.sendRelease(Molk.BUTTON_LEFT)
+                                    android.util.Log.i(
+                                        "MolinkInput",
+                                        "tap %.5f,%.5f".format(tapAt.first, tapAt.second),
+                                    )
+                                }
                                 // 触控板: lifting without a swipe is the click,
                                 // at the cursor the ring is drawn on.
                                 if (trackpad && start != null && !moved && !longPressDone) {

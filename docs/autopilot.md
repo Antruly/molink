@@ -1551,6 +1551,37 @@
 > 本轮没在会要码的宿主上构造该态；切换页在平板/折叠屏的行宽只按 1.3 倍手机推过。
 
 
+> 捏合与双指滚动不再点一下主机（0.12.129 / 12129）：单指按下时主机立刻收到 `button 1 down`，
+> 而真机上第二根手指总在几十毫秒后才落到屏上，同一段触摸于是被当成「按下 → 抬起」——用户
+> 只是想放大或滚一下，主机上的图标/文件却被点开了；520 ms 长按右键也要先按左键再松开。现在
+> 左键改为待发：按下只记落点，第一次拖动（越过 6 dp 滑动阈值）时以落点发 `move`+`button`，
+> 原地抬起（单击）在抬起瞬间发送按下与抬起，长按只发右键、不发左键，第二根手指落下则丢弃
+> 待发的按下（`multi-touch cancelled the pending click`）。触控板模式（按下不发给主机）与
+> 物理鼠标（左键走触摸通路）行为不变。
+> 实测（molink3 5556 + `tools/fake_input_host.py` 40851，640×360 瓦片 10 fps）：
+> ① 旧包上 4 次捏合在主机侧各留下一次点击（`input #1/#2`、`#5/#6`、`#9/#10`、`#11/#12`
+> 全是 `move … | button 1 down` + `button 1 up`；只有 `#3/#4` 与 `#7/#8` 是真正的单击）；
+> 新包捏合日志只有
+> `multi-touch cancelled the pending click` 与 `two-finger pinch`，主机 0 条 `input`。
+> ② 单击仍点得准：点 (540,1000) 在 2.90× 下 → 日志 `tap 0.49693,0.40366`，主机
+> `#13 move 0.49693,0.40366 | button 1 down` + `#14 button 1 up`。
+> ③ 拖动：`#15 move 0.4523,0.40366 | button 1 down`（起点就是落点）→ `#16..#39` 24 条
+> `move` → `#40 button 1 up`。
+> ④ 长按 900 ms：主机只有 `#41 move 0.48418,0.517 | button 3 down` 与 `#42 button 3 up`，
+> 全程没有左键。
+> ⑤ 双指滚动（两指同一 SYN 帧）：10 条 `wheel dx=-1`、0 条 `button`。
+> ⑥ 缩放仍只在本机：捏合到 2.92× 后画面带顶边由 866 升到 284（放大后的带子含底部
+> 「2.9×」提示时测到 2163），双击后回到 866..1473（608 px）；点时按缩放矩形反算，点 (300,900) 得到
+> `0.42592,0.35187`，与按 3.00× 矩形算的 0.4259/0.3522 一致。
+> ⑦ 回归：触控板模式下轻点仍是 `trackpad click 0.5000,0.5000`（光标处，不按手指位置）；
+> `input mouse motionevent DOWN/MOVE/UP` 仍是 press 在落点 → move → up。
+> `testDebugUnitTest` 49 套件 306 例 0 失败，`logcat -b crash` 应用 0 行，`adb install -r`
+> Success、versionName 0.12.129 / versionCode 12129、`firstInstallTime` 仍为
+> 2026-12-05 15:44:43。截图 `docs/screenshots/android-0.12.129-zoom-gesture.png`、
+> `…-zoom-reset.png`。
+> 未验证：真机（两根手指的落屏间隔、按压力度与屏幕边缘）、平板；待发的按下若在第二根
+> 手指落下前已越过 6 dp（快速双指滑动开头），仍会发出一小段带按键的拖动。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
