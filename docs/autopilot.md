@@ -1184,6 +1184,32 @@
 > 未验证：真机；真实宿主在锁屏/安全桌面下的捕获停顿（本机没有能复现的捕获后端）；
 > 首页之外的其它 App 抢占时 `watching=false` 档只有单测。
 
+> 切档后不再误判画面卡住（0.12.114 / 12114）：0.12.113 的卡住自愈只看「解码器出过画面 + 3 s 没新帧」，
+> 而画质切到「无损」时主机把这一路改回 BGRA 瓦片（不再有解码器），解码计数还停在上一次流的值上，
+> 于是静态桌面会被当成卡住的流：横幅「正在请求关键帧…」并每 3 s 向主机要一次关键帧（主机这时
+> 根本没有编码器）。现在 `streamPath` 记录最新一帧来自流还是瓦片（新连接与瓦片帧置 false，流帧置 true），
+> 卡住判定和横幅都要求它在流路径上；工具条的「当前解码」按同一标记取值，切到瓦片后显示 bgra 而不是
+> 残留的 vp9。`VideoDecoder` 同时改为按真实输出记录 `hasPicture`，只有已经出过画面才在关键帧上
+> flush——新表面接上后的第一个关键帧不再冲刷一个空解码器。
+> 假宿主补上真实的 `session-preset` 行为：`bgra`（无损）切到瓦片、按 10 fps 只补两帧然后静止；
+> 流档位则按档位 fps 重启编码器、`--preset-switch-delay`（默认 0.9 s）后给关键帧。
+> 实测（molink3 5556，`10.0.2.2:40797` 20 fps VP9 假宿主）：高清 → 面板
+> 「主机已应用：高清 · 45 fps · 当前解码 vp9」、`decoded` 每秒 +60；点「无损」→ 宿主
+> `preset truecolor bgra/444: tiles at 10 fps`、客户端 `preset applied truecolor: tiles 18fps bgra/444`
+> 与 `frame seq=1900 640x360 tiles=1 codec=bgra … applied=true`，面板转
+> 「主机已应用：无损 · 18 fps · 当前解码 bgra」，画面停在静态瓦片
+> （`docs/screenshots/android-0.12.114-preset-tiles.png`、`…-preset-tiles-picture.png`）；
+> 之后 16 s 无新帧，logcat 0 条 `picture stalled`、宿主 0 条 `request-keyframe`、画面无横幅。
+> 切回「高清」→ `preset applied hd: vp9 45fps`、`decoded` 1920→2040（无 `decoder started` 重建、
+> 无黑屏），工具条「640×360 · 43fps」。
+> 回归（同一客户端，宿主换成 `--stall-after 100 --stall-for 25`）：`picture stalled 3s/#1`、
+> `6s/#2`…，宿主 2 条 `request-keyframe during stall (deferred)`，横幅
+> 「画面已暂停：主机暂时没有新的帧，正在请求关键帧…」（`…-stream-stall-again.png`）；
+> 到点恢复后 `decoded` 2820→3060、`dropped` 停在 10、横幅消失（`…-stream-recovered.png`）。
+> `testDebugUnitTest` 43 套件 263 例 0 失败（`StreamRepairTest` 新增「瓦片路径不算卡住」），
+> `logcat -b crash` 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：真实宿主在无损档下的瓦片节奏（假宿主只发两帧）、真机。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

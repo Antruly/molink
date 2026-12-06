@@ -32,8 +32,13 @@ object StreamRepair {
 
     /// True when the picture on screen came from the decoder and it has not
     /// changed for long enough to be a stall rather than a static desktop.
-    fun stalled(streamPainted: Long, idleSeconds: Int): Boolean =
-        streamPainted > 0L && idleSeconds >= IDLE_SECONDS
+    ///
+    /// `streamPath` is the newest source: a host that moved this viewer back
+    /// to tiles (the 无损 preset) paints BGRA frames instead, and those do not
+    /// need keyframe repair even though the decoder counter is still non-zero
+    /// from the stream that ran before.
+    fun stalled(streamPath: Boolean, streamPainted: Long, idleSeconds: Int): Boolean =
+        streamPath && streamPainted > 0L && idleSeconds >= IDLE_SECONDS
 
     /// Whether this tick should send a keyframe request.
     fun shouldAsk(

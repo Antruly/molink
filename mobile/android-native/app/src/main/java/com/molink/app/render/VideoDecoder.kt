@@ -112,6 +112,7 @@ class VideoDecoder {
                             codecKind = -1
                             lastCodec = ""
                             awaitingKeyframe = true
+                            hasPicture = false
                             Log.i(TAG, "surface ${command.width}x${command.height} ready")
                         }
                         surface = command.surface
@@ -125,6 +126,7 @@ class VideoDecoder {
                         surface = null
                         lastCodec = ""
                         awaitingKeyframe = true
+                        hasPicture = false
                     }
                     is Command.Frame -> {
                         val target = surface
@@ -141,6 +143,7 @@ class VideoDecoder {
                             codecKind = -1
                             lastCodec = ""
                             awaitingKeyframe = true
+                            hasPicture = false
                         }
                         if (codec == null) {
                             codec = create(command.codec, target, surfaceWidth, surfaceHeight)
@@ -176,7 +179,7 @@ class VideoDecoder {
                 }
             }
             val decoder = codec ?: continue
-            drain(decoder, info)
+            if (drain(decoder, info)) hasPicture = true
         }
     }
 
@@ -210,17 +213,18 @@ class VideoDecoder {
         }
     }
 
-    private fun drain(codec: MediaCodec, info: MediaCodec.BufferInfo) {
+    private fun drain(codec: MediaCodec, info: MediaCodec.BufferInfo): Boolean {
+        var painted = false
         while (true) {
             val result = try {
                 codec.dequeueOutputBuffer(info, 0)
             } catch (e: MediaCodec.CodecException) {
                 Log.w(TAG, "output failed: ${e.diagnosticInfo}", e)
                 lastError = e.diagnosticInfo
-                return
+                return painted
             } catch (e: IllegalStateException) {
                 Log.w(TAG, "decoder stopped: ${e.message}")
-                return
+                return painted
             }
             when {
                 result >= 0 -> {
@@ -228,6 +232,7 @@ class VideoDecoder {
                     // the SurfaceView's rect, which the screen sizes to the
                     // host's aspect ratio.
                     codec.releaseOutputBuffer(result, true)
+                    painted = true
                     val count = decodedFrames.incrementAndGet()
                     if (count == 1L) {
                         Log.i(TAG, "first picture painted (${System.identityHashCode(codec)})")
@@ -247,7 +252,7 @@ class VideoDecoder {
                     Log.i(TAG, "decoder output ${width}x${height} $lastCodec")
                 }
                 result == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
-                else -> return
+                else -> return painted
             }
         }
     }

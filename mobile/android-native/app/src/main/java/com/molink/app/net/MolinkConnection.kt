@@ -193,6 +193,11 @@ data class FrameStats(
     /// first pong (or after a reconnect), so the toolbar shows nothing rather
     /// than a zero it did not measure.
     val latencyMs: Int? = null,
+    /// True while the newest picture came from the decoder rather than the
+    /// tile path. A host moves a viewer between the two when the preset
+    /// changes (无损 is BGRA tiles), and stall repair only applies to the
+    /// stream side.
+    val streamLive: Boolean = false,
     /// True while the client is still asking a stalled stream for a keyframe;
     /// false once the bounded repair budget is spent.
     val repairing: Boolean = false,
@@ -367,6 +372,10 @@ class MolinkConnection(
     private var idlePaintSeconds = 0
     private var loggedFirstFrame = false
     private var loggedFirstStream = false
+    /// True when the newest frame was a stream access unit, false when it was
+    /// a tile. A preset switch can move the viewer between the two routes.
+    @Volatile
+    private var streamPath = false
     private var lastKeyframeRequestMs = 0L
     /// The stalled-picture repair: how many keyframes were asked for since the
     /// last painted frame, and when the last ask went out. A stream whose host
@@ -1431,6 +1440,9 @@ class MolinkConnection(
                         // The decoder has no picture yet: a keyframe is the only
                         // frame it can start from.
                         webSocket.send("""{"type":"request-keyframe"}""")
+                        // A new socket starts on the tile side until a stream
+                        // frame proves which route this host chose for us.
+                        streamPath = false
                         startStats()
                     }
                     "pong" -> notePong(message)
@@ -1615,6 +1627,7 @@ class MolinkConnection(
             return
         }
         if (Molk.isStreamCodec(frame.codec)) {
+            streamPath = true
             if (frame.tiles.isEmpty()) {
                 // The host has no picture for this viewer right now (the
                 // capture is between keyframes). Keep the last decoded frame.
@@ -1635,6 +1648,7 @@ class MolinkConnection(
             return
         }
         val applied = renderer.apply(frame)
+        streamPath = false
         if (!loggedFirstFrame && frame.tiles.isNotEmpty()) {
             loggedFirstFrame = true
             Log.i(
@@ -1721,7 +1735,7 @@ class MolinkConnection(
                 // encoder. Ask for a keyframe now and then so the picture
                 // comes back on its own, and stop after a bounded budget so a
                 // host that truly has no picture is not polled forever.
-                val stalled = StreamRepair.stalled(streamPainted, idlePaintSeconds)
+                val stalled = StreamRepair.stalled(streamPath, streamPainted, idlePaintSeconds)
                 if (!stalled) repairAsks = 0
                 val now = android.os.SystemClock.elapsedRealtime()
                 val repairing = StreamRepair.shouldAsk(
@@ -1747,10 +1761,12 @@ class MolinkConnection(
                     idlePaintSeconds = idlePaintSeconds,
                     width = if (videoWidth > 0) videoWidth else renderer.width,
                     height = if (videoHeight > 0) videoHeight else renderer.height,
-                    codec = video.lastCodec.ifEmpty { renderer.lastCodec },
+                    codec = if (streamPath) video.lastCodec.ifEmpty { renderer.lastCodec }
+                    else renderer.lastCodec.ifEmpty { video.lastCodec },
                     decodeError = video.lastError,
                     streamPainted = streamPainted,
                     streamFps = streamFps,
+                    streamLive = streamPath,
                     latencyMs = _latency.value,
                     repairing = stalled && repairAsks in 1 until StreamRepair.MAX_ASKS,
                 )

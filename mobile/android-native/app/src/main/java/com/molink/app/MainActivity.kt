@@ -2857,7 +2857,7 @@ private fun SessionScreen(
             // otherwise the texture shows black for the first round trip.
             val streamBaseline = remember { longArrayOf(-1L) }
             if (streamBaseline[0] < 0L) streamBaseline[0] = stats.streamPainted
-            val streamActive = stats.streamPainted > streamBaseline[0]
+            val streamActive = stats.streamLive && stats.streamPainted > streamBaseline[0]
             // The video path: MediaCodec paints into this surface, which the
             // window compositor scales into the transformed rectangle. It sits
             // under the Compose canvas, so it is invisible on the tile path.
@@ -3308,7 +3308,7 @@ private fun SessionScreen(
         // stream this build cannot decode, or a decoded stream whose capture
         // went quiet (secure desktop, encoder restart) is being repaired with
         // keyframe requests.
-        val stalledStream = stats.streamPainted > 0L && stats.idlePaintSeconds >= 3
+        val stalledStream = stats.streamLive && stats.streamPainted > 0L && stats.idlePaintSeconds >= 3
         if (stats.hasPicture && stats.idlePaintSeconds >= 3 &&
             (stats.codec.isEmpty() || stalledStream)
         ) {

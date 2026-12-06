@@ -21,10 +21,17 @@ class StreamRepairTest {
 
     @Test
     fun `a static desktop with a live stream is a stall only after three seconds`() {
-        assertFalse(StreamRepair.stalled(streamPainted = 120, idleSeconds = 2))
-        assertTrue(StreamRepair.stalled(streamPainted = 120, idleSeconds = 3))
+        assertFalse(StreamRepair.stalled(streamPath = true, streamPainted = 120, idleSeconds = 2))
+        assertTrue(StreamRepair.stalled(streamPath = true, streamPainted = 120, idleSeconds = 3))
         // No stream picture at all: the tile path has its own banner.
-        assertFalse(StreamRepair.stalled(streamPainted = 0, idleSeconds = 30))
+        assertFalse(StreamRepair.stalled(streamPath = true, streamPainted = 0, idleSeconds = 30))
+    }
+
+    @Test
+    fun `a host that moved the viewer back to tiles is not a stall`() {
+        // 无损 switches the route to BGRA tiles; the decoder counter still
+        // holds the frames from the stream that ran before it.
+        assertFalse(StreamRepair.stalled(streamPath = false, streamPainted = 900, idleSeconds = 30))
     }
 
     @Test

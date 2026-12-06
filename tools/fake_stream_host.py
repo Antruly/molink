@@ -18,6 +18,10 @@ stand-in:
     `--keyframe-delay` seconds so the client's placeholder-before-keyframe path
     is observable in a screenshot;
   * `request-keyframe` restarts the clip at its next keyframe;
+  * `session-preset` is answered like a real host: `applied` with the encoder's
+    `actual` values, an encoder restart (pause + keyframe) when the plan stays
+    on the stream, and a switch to BGRA tiles for the 无损 plan (`format
+    bgra`); the fps of the plan becomes the push cadence;
   * `ping` is answered with `pong` so the client's silence watchdog stays quiet.
 
 Usage:
@@ -178,7 +182,8 @@ def tile_frame(seq: int, screen_w: int, screen_h: int) -> bytes:
 class Host:
     def __init__(self, width: int, height: int, frames: list[tuple[bytes, bool]],
                  keyframe_delay: float, prime_tile: bool, fps: float,
-                 stall_after: int = 0, stall_for: float = 0.0) -> None:
+                 stall_after: int = 0, stall_for: float = 0.0,
+                 switch_delay: float = 0.9) -> None:
         self.width = width
         self.height = height
         self.frames = frames
@@ -188,6 +193,15 @@ class Host:
         self.index = 0
         self.seq = 0
         self.pushing = True
+        # The route the viewer is on. A real core serves `preset`/stream plans
+        # from the encoder and `bgra` (无损) from the tile path, so a preset
+        # switch can move one viewer between them without a reconnect.
+        self.streaming = True
+        self.switch_delay = switch_delay
+        # In tile mode a real host sends a tile only when the picture changes,
+        # so the fake sends the first couple and then stays quiet: that is what
+        # makes the "static desktop on the tile path" state observable.
+        self.tiles_sent = 0
         # A capture that goes quiet: after this many pushed frames nothing is
         # sent for a while, while the socket keeps answering pings. That is
         # what a host behind a secure desktop or a restarting encoder looks
@@ -281,6 +295,15 @@ async def handler(conn, host: Host) -> None:
                 continue
             if now < resume_at:
                 continue
+            if not host.streaming:
+                # 无损: the host serves BGRA tiles instead of a stream, and
+                # only when the picture changes. Two frames establish the
+                # picture; after that the desktop is static and quiet.
+                if host.tiles_sent < 2:
+                    await send(tile_frame(host.seq, host.width, host.height))
+                    host.seq += 1
+                    host.tiles_sent += 1
+                continue
             frame, keyframe = host.next_frame()
             pushed += 1
             await send(frame)
@@ -340,12 +363,54 @@ async def handler(conn, host: Host) -> None:
             elif kind == "request-frame":
                 pass
             elif kind == "session-preset":
-                await send(json.dumps({
-                    "type": "session-preset",
-                    "applied": False,
-                    "preset": doc.get("preset"),
-                    "actual": "vp9",
-                }))
+                preset = doc.get("preset") or "auto"
+                fmt = str(doc.get("format") or "preset")
+                chroma = str(doc.get("chroma") or "420")
+                fps = float(doc.get("fps") or 0)
+                if fmt == "bgra":
+                    # 无损 is the pixel-exact tile path: no encoder at all.
+                    host.streaming = False
+                    host.interval = 0.1
+                    host.tiles_sent = 0
+                    resume_at = 0.0
+                    await send(json.dumps({
+                        "type": "session-preset",
+                        "applied": True,
+                        "preset": preset,
+                        "actual": {
+                            "fps": int(fps) if fps > 0 else 18,
+                            "quality": "cq",
+                            "format": "bgra",
+                            "chroma": chroma,
+                            "codec": "tiles",
+                        },
+                    }))
+                    print(f"preset {preset} {fmt}/{chroma}: tiles at 10 fps", flush=True)
+                else:
+                    # A stream plan: the encoder restarts, so the viewer keeps
+                    # its last frame until the next keyframe arrives.
+                    host.streaming = True
+                    if fps > 0:
+                        host.interval = 1.0 / fps
+                    host.restart()
+                    resume_at = time.monotonic() + host.switch_delay
+                    await send(json.dumps({
+                        "type": "session-preset",
+                        "applied": True,
+                        "preset": preset,
+                        "actual": {
+                            "fps": int(fps) if fps > 0 else 24,
+                            "quality": str(doc.get("quality") or 0),
+                            "format": fmt,
+                            "chroma": chroma,
+                            "codec": "vp9",
+                        },
+                    }))
+                    print(
+                        f"preset {preset} {fps:g}fps: encoder restart, "
+                        f"keyframe in {host.switch_delay:.1f}s",
+                        flush=True,
+                    )
     except websockets.exceptions.ConnectionClosed:
         # A phone that leaves the session page and hangs up closes the socket
         # without a close frame now and then; that is a normal disconnect.
@@ -375,12 +440,16 @@ def main() -> None:
     parser.add_argument("--stall-for", type=float, default=8.0,
                         help="seconds the stall lasts; the stream then resumes at "
                              "a keyframe (only used with --stall-after)")
+    parser.add_argument("--preset-switch-delay", type=float, default=0.9,
+                        help="seconds between a `session-preset` ack and the "
+                             "restarted encoder's keyframe")
     args = parser.parse_args()
 
     clip = args.clip or default_clip()
     width, height, frames = load_ivf(clip)
     host = Host(width, height, frames, args.keyframe_delay, args.prime_tile, args.fps,
-                stall_after=args.stall_after, stall_for=args.stall_for)
+                stall_after=args.stall_after, stall_for=args.stall_for,
+                switch_delay=args.preset_switch_delay)
     print(
         f"clip {clip}: {width}x{height} {len(frames)} frames "
         f"({sum(1 for _, k in frames if k)} keyframes)",
