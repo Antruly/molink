@@ -1082,14 +1082,14 @@ bool can_decode_stream(const std::shared_ptr<session_info>& session,
   }
 }
 
-/// True when the session can decode at least one stream variant of @p frame.
-/// Frames captured before the multi-encoder change carry only `av1_payload`,
-/// so an empty variant list keeps the old single-codec check.
+/// True when the session can decode the frame's primary stream or one of its
+/// extra variants. The primary is checked first: a frame that carries a
+/// variant for another viewer's codec must still reach the viewer that can
+/// decode the primary, or that viewer falls back to tiles whenever a second
+/// viewer with a different codec joins.
 bool frame_decodable(const std::shared_ptr<session_info>& session,
                      const captured_frame& frame) {
-  if (frame.variants.empty()) {
-    return can_decode_stream(session, frame.av1_payload);
-  }
+  if (can_decode_stream(session, frame.av1_payload)) return true;
   for (const auto& variant : frame.variants) {
     if (can_decode_stream(session, variant.payload)) return true;
   }
@@ -6997,8 +6997,10 @@ void session_supervisor::run() {
                                : 0));
         }
       }
-      options_.capture->set_vp9_stream_allowed(stream == stream_choice::vp9);
-      options_.capture->set_vp8_stream_allowed(stream == stream_choice::vp8);
+      // The union plan above already applied every kept rung to the capture.
+      // Writing vp8/vp9 again from the single primary here would clear the
+      // secondary encoder's flag on every tick, so the viewer that needs the
+      // second rung would fall back to tiles even though the plan covers it.
       if (!live) options_.capture->set_active(false);
     }
 
