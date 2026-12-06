@@ -1629,6 +1629,27 @@
 > 未验证：真机（三键导航下隐藏导航条的手感、各家 ROM 的沉浸模式确认弹窗）、平板/折叠屏；
 > 通知栏要连滑两次才展开（immersive sticky 的系统行为）。
 > 下一步：真机走查仍是最大缺口；桌面端遗留（拖动断线、多编码器双客户端实测）可作下一项。
+> 传输结束有系统通知（0.12.132 / 12132）：此前下载/上传结束只写在文件页的任务行里，用户按下返回
+> 去首页或切到别的应用后，文件何时落到 Download/moLink 没有任何提示，失败也一样静默。现在
+> `SessionRegistry` 为每个会话额外订阅 `files.tasks`，任务进入 DONE/FAILED 时按会话发一条
+> `molink_transfers` 通知（标题/正文由纯函数 `notify/TransferText.transferNoticeText` 生成，按会话
+> 合并成一条：单个是「下载完成 · big (9).bin / 已保存到 …」，一批是「N 个传输结束 · M 个失败」）；
+> 文件页正开着该会话时跳过，因为任务行已经在眼前。点通知经前台服务 `ACTION_OPEN`
+> +`EXTRA_FILES` 回到该会话并直接打开文件页。
+> 实测（molink3 5556 + `tools/fake_file_host.py` 40911/40912，20 MB 与 300 MB）：
+> ① 20 MB 下载在文件页内完成 → `dumpsys notification --noredact` 只有旧的失败行，没有新行（抑制生效）；
+> ② 300 MB 下载中途停掉宿主 → 首页上方出现 `molink_transfers` 行，`android.title=下载失败 · big.bin`、
+> `android.text=连接已断开`，`contentIntent` 为 startService；
+> ③ 换 40912（20 MB，每块 60 ms）在文件页点下载后立刻按两次返回回首页 → 26 s 后新行
+> `android.title=下载完成 · big (8).bin`、`android.text=已保存到 Download/moLink/big (8).bin`；
+> ④ 下拉通知栏截图（`docs/screenshots/android-0.12.132-transfer-notification.png`）显示同一行；
+> 点该行后 App 落在 40912 的文件页（标题「文件传输」、路径 `/fake`、任务行
+> `big (7).bin`/`big (8).bin` 均「已保存」，截图 `…-transfer-notify-opened.png`），证明深链生效。
+> `testDebugUnitTest` 51 套件 317 例 0 失败（新增 `TransferTextTest` 7），`logcat -b crash` 应用 0 行，
+> `adb install -r` Success、versionName 0.12.132 / versionCode 12132、`firstInstallTime` 仍为
+> 2026-12-05 15:44:43。
+> 未验证：真机各 ROM 的通知渠道设置与锁屏展示、批量多文件时通知合并的观感（单测覆盖文案，未跑 10 个
+> 文件的实批）、通知被用户关掉后是否还能在应用内看到结果（文件页任务行不受影响）。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

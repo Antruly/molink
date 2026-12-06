@@ -33,17 +33,80 @@ class MoLinkApplication : Application() {
     private val _openRequest = MutableStateFlow<String?>(null)
     val openRequest: StateFlow<String?> = _openRequest.asStateFlow()
 
+    /// Set together with [openRequest] when the tap came from a transfer
+    /// result: the session page then opens on its file browser instead of the
+    /// picture, because the row the user tapped was about a file.
+    private val _openFilesRequest = MutableStateFlow<String?>(null)
+    val openFilesRequest: StateFlow<String?> = _openFilesRequest.asStateFlow()
+
+    /// The session whose file browser is on screen right now, or null. A
+    /// transfer that ends while its own browser is open is already visible as
+    /// a row, so no shade notification is posted for it.
+    @Volatile
+    var openFilesAddress: String? = null
+
     override fun onCreate() {
         super.onCreate()
         SessionKeepAlive.ensureChannels(this)
     }
 
-    fun requestOpen(address: String) {
+    fun requestOpen(address: String, files: Boolean = false) {
         _openRequest.value = address
+        if (files) _openFilesRequest.value = address
     }
 
     fun consumeOpen() {
         _openRequest.value = null
+    }
+
+    fun consumeOpenFiles() {
+        _openFilesRequest.value = null
+    }
+}
+
+/// The shade row for a finished transfer. One row per session, posted only
+/// while that session's file browser is not on screen: the panel already
+/// shows the same outcome as a task row, and a second copy in the shade is
+/// noise. Tapping it lands on the session page with the file browser open.
+internal object TransferNotices {
+    const val CHANNEL_ID = "molink_transfers"
+
+    fun post(
+        context: Context,
+        address: String,
+        label: String,
+        text: com.molink.app.notify.TransferNoticeText,
+        failed: Boolean,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val id = com.molink.app.notify.transferNoticeId(address)
+        val open = PendingIntent.getService(
+            context,
+            id,
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_OPEN)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, address)
+                .putExtra(SessionKeepAliveService.EXTRA_FILES, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_molink)
+            .setContentTitle(text.title)
+            .setContentText(text.text)
+            // The host name is the sub-text, the same rule as the session rows:
+            // an unnamed host would otherwise repeat its address.
+            .apply { if (label.isNotBlank() && label != address) setSubText(label) }
+            .setContentIntent(open)
+            // A finished transfer is not ongoing: a tap opens and the row goes.
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(!failed)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(if (failed) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
+        if (text.text.length > 40) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
+        }
+        manager.notify(id, builder.build())
     }
 }
 
@@ -88,6 +151,20 @@ internal object SessionKeepAlive {
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = context.getString(R.string.notice_alert_channel_desc)
+                    setShowBadge(true)
+                },
+            )
+        }
+        // A transfer that ended while the user was elsewhere is worth a row but
+        // not a buzz when it worked; a failure is allowed to make a sound.
+        if (manager.getNotificationChannel(TransferNotices.CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    TransferNotices.CHANNEL_ID,
+                    context.getString(R.string.transfer_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = context.getString(R.string.transfer_channel_desc)
                     setShowBadge(true)
                 },
             )

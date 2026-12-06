@@ -434,7 +434,7 @@ internal class SessionRegistry(private val context: Context) {
         listed.filter { it.host.address !in wanted }.forEach { stale ->
             listed.remove(stale)
             byAddress.remove(stale.host.address)?.connection?.close()
-            watchers.remove(stale.host.address)?.cancel()
+            unwatch(stale.host.address)
         }
         hosts.forEach { host ->
             if (byAddress[host.address] == null) {
@@ -449,8 +449,44 @@ internal class SessionRegistry(private val context: Context) {
     }
 
     private fun watch(runtime: SessionRuntime) {
-        watchers[runtime.host.address] = scope.launch {
+        val address = runtime.host.address
+        watchers[address] = scope.launch {
             runtime.connection.state.collect { publish() }
+        }
+        // A transfer that ends while the user has left the file browser is
+        // otherwise silent: the task row lives in a panel that is gone, and the
+        // file only shows up later in Download/moLink. Post one shade row per
+        // session for the batch that just ended, unless that session's browser
+        // is on screen -- the row is already visible there, and a second copy
+        // in the shade is noise.
+        watchers["$address/files"] = scope.launch {
+            val reported = mutableSetOf<Long>()
+            runtime.connection.files.tasks.collect { tasks ->
+                val fresh = tasks.filter {
+                    (it.status == TransferStatus.DONE || it.status == TransferStatus.FAILED) &&
+                        reported.add(it.id)
+                }
+                if (fresh.isEmpty()) return@collect
+                if ((context as? MoLinkApplication)?.openFilesAddress == address) {
+                    return@collect
+                }
+                val items = fresh.map {
+                    com.molink.app.notify.FinishedTransfer(
+                        name = it.name,
+                        upload = it.kind == TransferKind.UPLOAD,
+                        failed = it.status == TransferStatus.FAILED,
+                        detail = it.detail,
+                    )
+                }
+                val text = com.molink.app.notify.transferNoticeText(items) ?: return@collect
+                TransferNotices.post(
+                    context = context,
+                    address = address,
+                    label = runtime.label,
+                    text = text,
+                    failed = fresh.any { it.status == TransferStatus.FAILED },
+                )
+            }
         }
     }
 
@@ -469,9 +505,17 @@ internal class SessionRegistry(private val context: Context) {
 
     fun close(address: String) {
         listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
-        watchers.remove(address)?.cancel()
+        unwatch(address)
         byAddress.remove(address)?.connection?.close()
         publish()
+    }
+
+    /// Both collectors that follow one session (state rows and finished
+    /// transfers) go with it; a stale one would keep posting for a host the
+    /// user already hung up on.
+    private fun unwatch(address: String) {
+        watchers.remove(address)?.cancel()
+        watchers.remove("$address/files")?.cancel()
     }
 
     fun closeAll() {
@@ -765,6 +809,22 @@ private fun MoLinkApp() {
     // A tap on a session's notification row asks for that host. The address
     // arrives through the Application because the activity is singleTop: the
     // request can land while the session page is already showing another host.
+    // A transfer result opens the session on its file browser: the tap was
+    // about a file, and hunting for the folder again is not the follow-up the
+    // user asked for. The flag is consumed by the page once it has opened the
+    // panel.
+    val openFilesRequest by app.openFilesRequest.collectAsState()
+    var openFilesOnEntry by remember { mutableStateOf(false) }
+    LaunchedEffect(openFilesRequest, sessionHosts) {
+        val address = openFilesRequest ?: return@LaunchedEffect
+        app.consumeOpenFiles()
+        if (sessionHosts.any { it.address == address }) {
+            activeAddress = address
+            sessionOpen = true
+            openFilesOnEntry = true
+        }
+    }
+
     val openRequest by app.openRequest.collectAsState()
     LaunchedEffect(openRequest, sessionHosts) {
         val address = openRequest ?: return@LaunchedEffect
@@ -846,6 +906,8 @@ private fun MoLinkApp() {
                 onDisplayMode = ::applyDisplayMode,
                 onPointerMode = ::applyPointerMode,
                 keepAwake = keepAwake,
+                openFilesOnEntry = openFilesOnEntry,
+                onOpenFilesConsumed = { openFilesOnEntry = false },
                 onHide = { sessionOpen = false },
                 // A code typed on the session page is the session's credential from
                 // now on: the saved host list carries it (so a rotation or a task
@@ -2638,6 +2700,10 @@ private fun SessionScreen(
     onDisplayMode: (DisplayMode) -> Unit,
     onPointerMode: (PointerMode) -> Unit,
     keepAwake: Boolean,
+    /// A transfer result asked for this host's file browser; the page opens it
+    /// once and clears the request through [onOpenFilesConsumed].
+    openFilesOnEntry: Boolean,
+    onOpenFilesConsumed: () -> Unit,
     onHide: () -> Unit,
     /// The user typed the code shown on the host's screen (idle lock, or a
     /// phone that could not read the host's local token).
@@ -2673,6 +2739,24 @@ private fun SessionScreen(
     // The file and quality panels are modal over the picture; they are opened
     // from the toolbar and never from a tap on the remote screen.
     var filesOpen by remember { mutableStateOf(false) }
+    // A transfer result lands here on its file browser. Opening the panel from
+    // the notification path is the same state change the toolbar icon makes.
+    LaunchedEffect(openFilesOnEntry) {
+        if (openFilesOnEntry) {
+            filesOpen = true
+            onOpenFilesConsumed()
+        }
+    }
+    // While this page's browser is on screen, finished transfers are already
+    // visible as rows and need no shade notice. Published for the registry,
+    // which watches the socket rather than the page.
+    val sessionApp = LocalContext.current.applicationContext as? MoLinkApplication
+    DisposableEffect(sessionApp, filesOpen, host.address) {
+        if (filesOpen) sessionApp?.openFilesAddress = host.address
+        onDispose {
+            if (sessionApp?.openFilesAddress == host.address) sessionApp?.openFilesAddress = null
+        }
+    }
     var qualityOpen by remember { mutableStateOf(false) }
     var keysOpen by remember { mutableStateOf(false) }
     var clipboardOpen by remember { mutableStateOf(false) }

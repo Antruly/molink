@@ -57,8 +57,9 @@ class SessionKeepAliveService : Service() {
             val app = application as? MoLinkApplication
             if (!address.isNullOrBlank() && app != null) {
                 // Set the request first: a cold start reads it while composing
-                // and lands on the session page directly.
-                app.requestOpen(address)
+                // and lands on the session page directly. A transfer row also
+                // asks for the file browser, since the tap was about a file.
+                app.requestOpen(address, files = intent.getBooleanExtra(EXTRA_FILES, false))
                 Handler(Looper.getMainLooper()).post {
                     startActivity(
                         Intent(this, MainActivity::class.java).addFlags(
@@ -162,6 +163,8 @@ class SessionKeepAliveService : Service() {
         const val EXTRA_ALERT = "alert"
         /// Set when the single session's row should carry 重试 as well.
         const val EXTRA_RETRY = "retry"
+        /// Set by a transfer result: open that session on its file browser.
+        const val EXTRA_FILES = "files"
         const val ACTION_STOP_ALL = "com.molink.app.STOP_ALL_SESSIONS"
         const val ACTION_STOP_ONE = "com.molink.app.STOP_ONE_SESSION"
         const val ACTION_OPEN = "com.molink.app.OPEN_SESSION"

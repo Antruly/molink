@@ -10,6 +10,8 @@
     <string name="keep_alive_attention">%1$d 个会话 · %2$d 个需要处理</string>
     <string name="notice_alert_channel">会话中断提醒</string>
     <string name="notice_alert_channel_desc">会话断开或需要验证码时提醒一次</string>
+    <string name="transfer_channel">文件传输结果</string>
+    <string name="transfer_channel_desc">离开文件页后，下载或上传结束时告知结果</string>
     <string name="notice_close">断开</string>
     <string name="notice_retry">重试</string>
 </resources>
