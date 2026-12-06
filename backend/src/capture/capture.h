@@ -9,6 +9,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,17 @@ struct captured_frame {
   /// tiles. The session then sends only the AV1 packet; sending both would
   /// waste the link on a duplicate image.
   bool av1_only = false;
+  /// One entry per codec that was encoded from the same captured picture.
+  /// `av1_payload` above is the **primary** stream (the field predates VP9 and
+  /// H.264 primaries); each entry here is a lower rung for a viewer that
+  /// cannot decode the primary. The session picks primary first, then the
+  /// first variant the viewer can decode. Empty means "primary only".
+  struct stream_variant {
+    uint8_t codec = 0;  ///< protocol::codec of `payload`
+    bool keyframe = false;
+    std::vector<uint8_t> payload;
+  };
+  std::vector<stream_variant> variants;
 };
 
 /// The pointer cursor as the display reports it. Cursor pixels are not part of
@@ -829,6 +841,15 @@ class capture_base : public capture_source {
   /// 1.0, which is the expensive half of a GDI frame on Windows 7.
   av1_stream_encoder* stream_for_frame_moving(double moving, int screen_w,
                                               int screen_h, bool& keyframe);
+  /// Secondary stream encoder for the next codec on the ladder, or null when
+  /// every viewer shares one codec. Built once and kept, so a viewer with a
+  /// different codec joins without rebuilding the primary.
+  av1_stream_encoder* secondary_stream_encoder(bool& keyframe);
+  /// True when a second codec exists for viewers the primary cannot serve.
+  bool secondary_stream_possible() const {
+    return secondary_available_ && stream_encoder_ != nullptr &&
+           video_codec_ != secondary_codec_;
+  }
   /// True when AV1 should carry the entire picture instead of only patches.
   bool quality_av1_full_frame() const {
     av1_encoding_settings settings;
@@ -977,6 +998,16 @@ class capture_base : public capture_source {
   /// Env overrides for the hysteresis/timing are applied once per source.
   bool stream_config_loaded_ = false;
   std::shared_ptr<av1_stream_encoder> stream_encoder_;
+  /// Second codec kept warm so a viewer that cannot decode the primary still
+  /// gets a stream instead of forcing everybody onto a new encoder.
+  std::shared_ptr<av1_stream_encoder> stream_encoder_secondary_;
+  std::atomic<bool> secondary_keyframe_pending_{false};
+  bool secondary_available_ = false;
+  video_codec secondary_codec_ = video_codec::vp9_stream;
+  /// Rungs of the last ladder, in preference order, so the secondary encoder
+  /// can skip a codec this build cannot encode and take the next one.
+  std::vector<video_codec> ladder_;
+  std::set<video_codec> secondary_failed_;
   /// Make-before-break: while the new codec's encoder is being built, the
   /// old one keeps producing frames. The swap happens on the next frame.
   std::shared_ptr<av1_stream_encoder> stream_encoder_next_;

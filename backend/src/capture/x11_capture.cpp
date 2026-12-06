@@ -1183,6 +1183,13 @@ class x11_capture final : public capture_base {
                                            header.screen_h, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    // A viewer that cannot decode the primary gets the second rung of the
+    // ladder from the same picture. The encoder is built on demand and kept,
+    // and the tile set is copied before the primary encode consumes it.
+    const bool want_secondary =
+        encoding.av1_stream != nullptr && secondary_stream_possible();
+    std::vector<protocol::tile_blob> tiles_backup;
+    if (want_secondary) tiles_backup = tiles;
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
 
@@ -1190,6 +1197,37 @@ class x11_capture final : public capture_base {
     if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride, payload,
                            &av1_payload, err, &av1_only)) {
       return false;
+    }
+    std::vector<captured_frame::stream_variant> variants;
+    bool secondary_keyframe = false;
+    av1_stream_encoder* secondary =
+        (want_secondary && av1_only) ? secondary_stream_encoder(secondary_keyframe)
+                                     : nullptr;
+    if (av1_only && secondary != nullptr) {
+      std::vector<protocol::tile_blob> tiles_second = tiles_backup;
+      encode_options second = encoding;
+      second.av1_stream = secondary;
+      second.av1_stream_keyframe = secondary_keyframe;
+      protocol::frame_header second_header = header;
+      if (secondary_keyframe) {
+        second_header.flags |= protocol::kFrameFlagKeyframe;
+      } else {
+        second_header.flags &= ~protocol::kFrameFlagKeyframe;
+      }
+      std::vector<uint8_t> second_payload;
+      std::vector<uint8_t> second_stream;
+      std::string second_error;
+      bool second_only = false;
+      if (encode_capture_frame(second_header, tiles_second, second,
+                               frame_.data(), stride, second_payload,
+                               &second_stream, second_error, &second_only) &&
+          second_only && second_stream.size() > 6) {
+        captured_frame::stream_variant variant;
+        variant.codec = second_stream[6];
+        variant.keyframe = secondary_keyframe;
+        variant.payload = std::move(second_stream);
+        variants.push_back(std::move(variant));
+      }
     }
     const uint64_t encode_end_us = epoch_us();
     note_build_time(static_cast<uint64_t>(
@@ -1215,6 +1253,7 @@ class x11_capture final : public capture_base {
     frame->payload = std::move(payload);
     frame->av1_payload = std::move(av1_payload);
     frame->av1_only = av1_only;
+    frame->variants = std::move(variants);
     publish(std::move(frame));
 
     have_previous_ = true;
