@@ -4853,7 +4853,6 @@ private fun ClipboardPanel(
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Row(
@@ -4870,6 +4869,118 @@ private fun ClipboardPanel(
                     Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
                 }
             }
+            // The composer comes before the scrolling half on purpose. Both
+            // halves are read in one place and written in the other: the host's
+            // clipboard, the file picker and the auto-receive switch live in
+            // the scroll area below, while this bar is where the text goes. A
+            // landscape keyboard leaves about 140 dp above it, and in a single
+            // scrolling column the field and its 发送 button ended up under the
+            // keyboard, so the text just typed could not be sent without
+            // closing the keyboard first. Measured before the weighted half, the
+            // bar always keeps its height; the keyboard only shortens the scroll
+            // area.
+            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+                // The field and its two actions come first: they are measured
+                // before the status lines, so a short page clips the notice
+                // rather than the buttons (at 1.3x font a squeezed column had
+                // room for the notice and none for the 发送 label).
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp, max = 96.dp)
+                            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                "在这里输入要发送的文本，或点「从手机粘贴」。",
+                                color = Color(0xFF6B7A90),
+                                fontSize = 11.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            textStyle = TextStyle(color = Color(0xFFEEF3FA), fontSize = 12.sp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = {
+                        val text = phoneClipboardText()
+                        if (text.isEmpty()) {
+                            localNote = "手机剪贴板没有文本。"
+                        } else {
+                            draft = text
+                            localNote = "已从手机剪贴板取到 ${ClipboardText.summary(text)}。"
+                        }
+                    }) {
+                        Text("从手机粘贴", fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    Button(
+                        onClick = { connection.sendClipboard(draft) },
+                        shape = RoundedCornerShape(50),
+                        enabled = canWrite && draft.isNotEmpty(),
+                    ) {
+                        Text("发送", fontSize = 13.sp)
+                    }
+                }
+                if (state.notice.isNotEmpty() || localNote.isNotEmpty()) {
+                    // Notices can be two lines each; the cap keeps them from
+                    // eating the composer on a short landscape page.
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 64.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        if (state.notice.isNotEmpty()) {
+                            Text(
+                                state.notice,
+                                color = if (state.noticeError) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (localNote.isNotEmpty()) {
+                            Text(
+                                localNote,
+                                color = Color(0xFFA8B5C7),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+                if (!canWrite) {
+                    Text(
+                        "主机未授予写入剪贴板的权限，本会话只能读取。",
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            // A keyboard in landscape leaves this half about 16 dp: too little
+            // for the host text, the file picker and the switch, and enough
+            // only to clip a section label in half. Like the file panel's
+            // navigation rows it steps aside while the keyboard is up and
+            // comes back when the keyboard closes.
+            if (maxHeight >= 96.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    // The composer floats over this column; the padding keeps
+                    // the last lines of the host's text reachable above it.
+                    .padding(bottom = 104.dp),
+            ) {
             Text(
                 "主机剪贴板",
                 color = Color(0xFF5EEAD4),
@@ -4970,82 +5081,6 @@ private fun ClipboardPanel(
             }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
             Text(
-                "发送到主机",
-                color = Color(0xFF5EEAD4),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
-            )
-            if (!canWrite) {
-                Text(
-                    "主机未授予写入剪贴板的权限，本会话只能读取。",
-                    color = Color(0xFFA8B5C7),
-                    fontSize = 11.sp,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 160.dp)
-                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1E2938), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                if (draft.isEmpty()) {
-                    Text(
-                        "在这里输入要发送的文本，或先点「从手机粘贴」。",
-                        color = Color(0xFF6B7A90),
-                        fontSize = 12.sp,
-                    )
-                }
-                BasicTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    textStyle = TextStyle(color = Color(0xFFEEF3FA), fontSize = 12.sp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = {
-                    val text = phoneClipboardText()
-                    if (text.isEmpty()) {
-                        localNote = "手机剪贴板没有文本。"
-                    } else {
-                        draft = text
-                        localNote = "已从手机剪贴板取到 ${ClipboardText.summary(text)}。"
-                    }
-                }) {
-                    Text("从手机粘贴", fontSize = 13.sp)
-                }
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = { connection.sendClipboard(draft) },
-                    shape = RoundedCornerShape(50),
-                    enabled = canWrite && draft.isNotEmpty(),
-                ) {
-                    Text("发送", fontSize = 13.sp)
-                }
-            }
-            if (state.notice.isNotEmpty()) {
-                Text(
-                    state.notice,
-                    color = if (state.noticeError) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            if (localNote.isNotEmpty()) {
-                Text(
-                    localNote,
-                    color = Color(0xFFA8B5C7),
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
-            Text(
                 "发送文件到主机",
                 color = Color(0xFF5EEAD4),
                 fontSize = 12.sp,
@@ -5114,6 +5149,9 @@ private fun ClipboardPanel(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
             )
+            }
+            }
+            }
         }
     }
 }
