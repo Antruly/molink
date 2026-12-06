@@ -1505,6 +1505,27 @@
 > 版本 0.12.94）。未验证：Wayland 采集后端、Windows 后端第二路、两路同时编码的 CPU/码率上限。
 > 坑：ghfast 镜像第二次推同一分支仍报 `cannot lock ref`，本次用临时分支 `tmp-union-094` +
 > `gh api PATCH git/refs/heads/…` 更新，再删临时分支。
+> 会话工具条 1.3 倍字号下不再截断地址与延迟（0.12.127 / 12127）：竖屏（393×851 dp）首行有七个 36 dp 按钮，
+> 文本列只剩约 92 dp；14 sp 的 `10.0.2.2:40701` 在 1.0 倍时刚好放下，1.3 倍时画成 `10.0....  :40701`——
+> 被省略掉的正是区分两台主机的地址，第三行 `延迟8...` 也只剩开头。现在 `ui/ToolbarLayout.twoRows(宽度, 字号)`
+> （纯函数，6 例单测）判定：宽度 < 480 dp 且字号 ≥ 1.1 倍时，工具条改为两行——首行只放主机名与按钮，第二行
+> 状态文本独占整行；端口在窄列里落到地址下一行（`stackLabelPort`），延迟也单独占一行，不再被换行挤出
+> `maxLines`。横屏 851 dp 与平板保持单行，1.0 倍竖屏的排版一字不变。
+> 实测（molink3 5556 + 本机 core 40701 瓦片 640×360）：1.3 倍竖屏工具条文本 `10.0.2.2` [22,153][222,242] /
+> `:40701` [22,242][191,331] / `640×360 · 9fps` + `1.4MB/s` + `延迟3ms` [22,337][309,595]，无省略号
+> （`docs/screenshots/android-0.12.127-toolbar-portrait-font130.png`）；1.0 倍竖屏仍是三行、地址端口同一行
+> [22,153][293,219]（`…-toolbar-portrait.png`）；横屏 1.3 倍仍是单行 `10.0.2.2:40701` + `延迟7ms`
+> （`…-toolbar-landscape-font130.png`）。工具条增高只在 1.3 倍竖屏（底边 367 → 611 px），画面band
+> `cropdetect` 前后不变（`crop=1080:608`，上下各 866 px 对称）；`testDebugUnitTest` 49 套件 302 例 0 失败，
+> `logcat -b crash` 0 行，`adb install -r` Success、versionName 0.12.127 / versionCode 12127、
+> `firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：两路会话时「⇄」药丸与端口同行的排布、真机各输入法下的字号（Google Sans vs 系统字体宽度）、
+> 平板横竖屏（按判据仍是单行、宽度 851 dp 时地址与状态都放得下）。
+> 旁证：`mobile/android-native` 从未进入 `main`——本分支根提交 `a6281bfa` 与 `origin/main` 的 `a4bffd13`
+> 不是同一条历史（`git merge-base` 无解），`origin/main` 只有旧的 `mobile/android` WebView 壳，所以按
+> `docs/release-policy.md`「只有一个 v<版本> tag，Android APK 随主 release 发」这条规程，原生客户端目前
+> 没有任何发布路径。并入主干需要先定版本号口径（客户端 0.12.127 已经高于主干 0.12.95，直接对齐会让
+> versionCode 回退、覆盖安装失败）。
 
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

@@ -174,6 +174,7 @@ import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.HomeLayout
 import com.molink.app.ui.FileChrome
 import com.molink.app.ui.PanelLayout
+import com.molink.app.ui.ToolbarLayout
 import com.molink.app.ui.QrScannerScreen
 import com.molink.app.ui.SessionBackTarget
 import com.molink.app.ui.sessionBackTarget
@@ -2719,6 +2720,13 @@ private fun SessionScreen(
     // died. Three colours say more than the figure: green is a local/fast
     // link, amber is a distant one, red is a link a tap can feel.
     val latencyMs = if (connectionState is ConnectionState.Connected) stats.latencyMs else null
+    val latencyTone = latencyMs?.let {
+        when (latencyTier(it)) {
+            0 -> Color(0xFF5EEAD4)
+            1 -> Color(0xFFFFC66D)
+            else -> Color(0xFFFF8F87)
+        }
+    }
     val statusColor = if (connectionState is ConnectionState.Failed) {
         Color(0xFFFF8F87)
     } else {
@@ -2728,15 +2736,17 @@ private fun SessionScreen(
         append(liveStatus)
         if (latencyMs != null) {
             append(" · ")
-            withStyle(
-                SpanStyle(
-                    color = when (latencyTier(latencyMs)) {
-                        0 -> Color(0xFF5EEAD4)
-                        1 -> Color(0xFFFFC66D)
-                        else -> Color(0xFFFF8F87)
-                    },
-                ),
-            ) { append("延迟${latencyMs}ms") }
+            withStyle(SpanStyle(color = latencyTone!!)) { append("延迟${latencyMs}ms") }
+        }
+    }
+    // The two-row shape gives the status the full width but at 1.3x the
+    // ` · 延迟11ms` tail was still the first thing wrapped past the second
+    // line, so the figure vanished. There it gets a line of its own.
+    val statusTextWrapped = buildAnnotatedString {
+        append(liveStatus)
+        if (latencyMs != null) {
+            append("\n")
+            withStyle(SpanStyle(color = latencyTone!!)) { append("延迟${latencyMs}ms") }
         }
     }
     // One snapshot of everything the detail page says, so the page and the
@@ -3664,7 +3674,7 @@ private fun SessionScreen(
             keyboardActions = KeyboardActions(),
         )
         if (toolbarVisible) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -3675,177 +3685,225 @@ private fun SessionScreen(
                     // name and status text slide under the cutout.
                     .displayCutoutPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .then(
-                            // Only a page with another session to go to makes
-                            // the name tappable; a lone session's title must
-                            // stay inert chrome.
-                            if (sessions.size > 1) {
-                                Modifier.clickable {
-                                    sessionsOpen = true
-                                    toolbarVisible = true
-                                    android.util.Log.i(
-                                        "MolinkSession",
-                                        "switcher opened: sessions=${sessions.size}",
+                // On a portrait phone the seven buttons leave the label column
+                // about 92 dp: `10.0.2.2:40701` fits at 1.0x, but at 1.3x it
+                // drew as `10.0.... :40701` -- the address, the part that tells
+                // two hosts apart, was what got clipped, and the latency lost
+                // its number too. The two-row shape gives the status the full
+                // width and drops the port under the address.
+                val labelParts = splitHostLabel(host.label)
+                val twoRows = ToolbarLayout.twoRows(
+                    widthDp = maxWidth.value,
+                    fontScale = LocalDensity.current.fontScale,
+                )
+                val stackPort = ToolbarLayout.stackLabelPort(twoRows, labelParts.port != null)
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .then(
+                                    // Only a page with another session to go to makes
+                                    // the name tappable; a lone session's title must
+                                    // stay inert chrome.
+                                    if (sessions.size > 1) {
+                                        Modifier.clickable {
+                                            sessionsOpen = true
+                                            toolbarVisible = true
+                                            android.util.Log.i(
+                                                "MolinkSession",
+                                                "switcher opened: sessions=${sessions.size}",
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            // Two hosts on one LAN differ in the last port
+                            // digits, so the port is drawn outside the
+                            // ellipsizable head and the switcher's affordance
+                            // is one glyph, not a "⇄ 3 路" chip that cost
+                            // 90 px and turned `10.0.2.2:40701` into
+                            // `10.0.2.2:4…`.
+                            if (stackPort) {
+                                Text(
+                                    labelParts.head,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!stackPort) {
+                                    Text(
+                                        labelParts.head,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
-                            } else {
-                                Modifier
-                            },
-                        ),
-                ) {
-                    // Two hosts on one LAN differ in the last port digits, so
-                    // the port is drawn outside the ellipsizable head and the
-                    // switcher's affordance is one glyph, not a "⇄ 3 路" chip
-                    // that cost 90 px and turned `10.0.2.2:40701` into
-                    // `10.0.2.2:4…`.
-                    val labelParts = splitHostLabel(host.label)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (labelParts.port != null) {
+                                    Text(
+                                        labelParts.port,
+                                        color = Color(0xFFEEF3FA),
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (sessions.size > 1) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "⇄",
+                                        color = Color(0xFF5EEAD4),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .background(
+                                                Color(0x335EEAD4),
+                                                RoundedCornerShape(5.dp),
+                                            )
+                                            .padding(horizontal = 3.dp),
+                                    )
+                                }
+                                if (caps.viewOnly) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "仅查看",
+                                        color = Color(0xFF5EEAD4),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .background(
+                                                Color(0x335EEAD4),
+                                                RoundedCornerShape(5.dp),
+                                            )
+                                            .padding(horizontal = 3.dp),
+                                    )
+                                }
+                            }
+                            if (!twoRows) {
+                                Text(
+                                    statusText,
+                                    color = statusColor,
+                                    fontSize = 11.sp,
+                                    // The label column beside the buttons is
+                                    // narrow; a third line would grow the
+                                    // toolbar and cover more of the picture
+                                    // for no information.
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        // Seven icons need a smaller box than Material's 48 dp
+                        // default, or the host name loses its column entirely.
+                        // —— controls that need a capability the welcome did not grant
+                        // are absent rather than dead. The host's 「仅查看」 policy hides
+                        // the keyboard, the key strip, the clipboard and the file page.
+                        if (caps.input) {
+                            IconButton(onClick = {
+                                if (imeVisibleNow) {
+                                    keyboard?.hide()
+                                    focusManager.clearFocus(force = true)
+                                    gestureHint = ""
+                                } else {
+                                    // A latched modifier would wrap the IME's text events
+                                    // into shortcuts; the strip lets go before the keyboard
+                                    // comes up.
+                                    releaseHeldModifiers()
+                                    keysOpen = false
+                                    imeRequest += 1
+                                }
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Filled.Keyboard,
+                                    contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
+                                    tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
+                                )
+                            }
+                        }
+                        if (caps.clipboard) {
+                            IconButton(
+                                onClick = {
+                                    clipboardOpen = true
+                                    // The strip's latched modifiers must not wrap the
+                                    // panel's IME input into shortcuts.
+                                    releaseHeldModifiers()
+                                    keysOpen = false
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.ContentPaste,
+                                    contentDescription = "剪贴板",
+                                    tint = if (clipboardOpen) Color(0xFF5EEAD4) else Color.White,
+                                )
+                            }
+                        }
+                        if (caps.input) {
+                            IconButton(onClick = {
+                                keysOpen = !keysOpen
+                                if (!keysOpen) releaseHeldModifiers()
+                            }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Filled.MoreHoriz,
+                                    contentDescription = "组合键",
+                                    tint = if (keysOpen) Color(0xFF5EEAD4) else Color.White,
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
+                            qualityOpen = true
+                            toolbarVisible = true
+                        }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Filled.Tune,
+                                // The panel holds both the monitor picker and the
+                                // quality tiers, so the label names the picture
+                                // rather than one of its two sections.
+                                contentDescription = "画面与画质",
+                                tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
+                            )
+                        }
+                        if (caps.files) {
+                            IconButton(
+                                onClick = { filesOpen = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Folder,
+                                    contentDescription = "文件传输",
+                                    tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
+                                )
+                            }
+                        }
+                        // Back to the home page with the session still running; the
+                        // home page then shows it as a live session the user can
+                        // return to or end. The X is the only way to hang up.
+                        IconButton(onClick = { hideSession() }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Filled.ArrowBack,
+                                contentDescription = "返回首页，保持连接",
+                                tint = Color.White,
+                            )
+                        }
+                        IconButton(onClick = onDisconnect, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
+                        }
+                    }
+                    if (twoRows) {
                         Text(
-                            labelParts.head,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            maxLines = 1,
+                            statusTextWrapped,
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (labelParts.port != null) {
-                            Text(
-                                labelParts.port,
-                                color = Color(0xFFEEF3FA),
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                            )
-                        }
-                        if (sessions.size > 1) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "⇄",
-                                color = Color(0xFF5EEAD4),
-                                fontSize = 10.sp,
-                                modifier = Modifier
-                                    .background(Color(0x335EEAD4), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 3.dp),
-                            )
-                        }
-                        if (caps.viewOnly) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "仅查看",
-                                color = Color(0xFF5EEAD4),
-                                fontSize = 10.sp,
-                                modifier = Modifier
-                                    .background(Color(0x335EEAD4), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 3.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        statusText,
-                        color = statusColor,
-                        fontSize = 11.sp,
-                        // Five toolbar buttons leave the label a narrow
-                        // column; a third line would grow the toolbar and
-                        // cover more of the picture for no information.
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                // Seven icons need a smaller box than Material's 48 dp
-                // default, or the host name loses its column entirely.
-                // —— controls that need a capability the welcome did not grant
-                // are absent rather than dead. The host's 「仅查看」 policy hides
-                // the keyboard, the key strip, the clipboard and the file page.
-                if (caps.input) {
-                    IconButton(onClick = {
-                        if (imeVisibleNow) {
-                            keyboard?.hide()
-                            focusManager.clearFocus(force = true)
-                            gestureHint = ""
-                        } else {
-                            // A latched modifier would wrap the IME's text events
-                            // into shortcuts; the strip lets go before the keyboard
-                            // comes up.
-                            releaseHeldModifiers()
-                            keysOpen = false
-                            imeRequest += 1
-                        }
-                    }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            Icons.Filled.Keyboard,
-                            contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
-                            tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
                         )
                     }
-                }
-                if (caps.clipboard) {
-                    IconButton(
-                        onClick = {
-                            clipboardOpen = true
-                            // The strip's latched modifiers must not wrap the
-                            // panel's IME input into shortcuts.
-                            releaseHeldModifiers()
-                            keysOpen = false
-                        },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.ContentPaste,
-                            contentDescription = "剪贴板",
-                            tint = if (clipboardOpen) Color(0xFF5EEAD4) else Color.White,
-                        )
-                    }
-                }
-                if (caps.input) {
-                    IconButton(onClick = {
-                        keysOpen = !keysOpen
-                        if (!keysOpen) releaseHeldModifiers()
-                    }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            Icons.Filled.MoreHoriz,
-                            contentDescription = "组合键",
-                            tint = if (keysOpen) Color(0xFF5EEAD4) else Color.White,
-                        )
-                    }
-                }
-                IconButton(onClick = {
-                    qualityOpen = true
-                    toolbarVisible = true
-                }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.Tune,
-                        // The panel holds both the monitor picker and the
-                        // quality tiers, so the label names the picture
-                        // rather than one of its two sections.
-                        contentDescription = "画面与画质",
-                        tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
-                    )
-                }
-                if (caps.files) {
-                    IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            Icons.Filled.Folder,
-                            contentDescription = "文件传输",
-                            tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
-                        )
-                    }
-                }
-                // Back to the home page with the session still running; the
-                // home page then shows it as a live session the user can
-                // return to or end. The X is the only way to hang up.
-                IconButton(onClick = { hideSession() }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.ArrowBack,
-                        contentDescription = "返回首页，保持连接",
-                        tint = Color.White,
-                    )
-                }
-                IconButton(onClick = onDisconnect, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                 }
             }
         } else {
