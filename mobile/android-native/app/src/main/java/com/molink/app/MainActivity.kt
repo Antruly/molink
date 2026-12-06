@@ -172,6 +172,7 @@ import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.HomeLayout
+import com.molink.app.ui.FileChrome
 import com.molink.app.ui.PanelLayout
 import com.molink.app.ui.QrScannerScreen
 import com.molink.app.ui.SessionBackTarget
@@ -5265,7 +5266,12 @@ private fun FilePanel(
         color = Color(0xFF151D2B),
         modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
+        // The panel is drawn inside the session page's IME padding, so a
+        // keyboard takes its height rather than covering it. `maxHeight` here
+        // is therefore what is left above the keyboard, and a landscape screen
+        // leaves too little for the title and path rows plus a usable search
+        // field (see `FileChrome`).
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -5273,109 +5279,122 @@ private fun FilePanel(
                 .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "文件传输",
-                        color = Color(0xFFEEF3FA),
-                        fontSize = 16.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = {
-                            val parent = listing?.parent
-                            if (!parent.isNullOrEmpty()) connection.files.browse(parent)
-                            // A filesystem root has no parent; up then returns
-                            // to the volume list the panel opened with.
-                            else connection.files.browseRoots()
-                        },
-                        enabled = listing != null,
+            val compact = FileChrome.compact(maxHeight.value)
+            val entries = listing?.entries.orEmpty()
+            val rows = BrowseList.arrange(entries, query, sort)
+            Column(
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                // The title and path rows are navigation chrome; in the space a
+                // landscape keyboard leaves there is no room for them beside
+                // the matches. The search field below keeps its place in both
+                // shapes: swapping it for a copy would lose its focus, and the
+                // keyboard closed the instant it opened.
+                if (!compact) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Filled.ArrowUpward,
-                            contentDescription = "上级文件夹",
-                            tint = if (listing != null) Color(0xFFEEF3FA) else Color(0xFF4B5A6E),
+                        Text(
+                            "文件传输",
+                            color = Color(0xFFEEF3FA),
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                    Text(
-                        listing?.path?.ifEmpty { "磁盘与文件夹" } ?: "正在读取…",
-                        color = Color(0xFFEEF3FA),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
-                    // The panel reopens where it was left, so a user who only
-                    // wants another drive needs one tap instead of climbing
-                    // out of a deep folder.
-                    if (!listing?.path.isNullOrEmpty()) {
-                        IconButton(onClick = { connection.files.browseRoots() }) {
-                            Icon(
-                                Icons.Filled.Storage,
-                                contentDescription = "磁盘与文件夹",
-                                tint = Color(0xFFA8B5C7),
-                            )
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
                         }
                     }
-                    // The selection has a visible entry point: a long press
-                    // works, but nothing on screen says so.
-                    val hasFiles = listing?.entries.orEmpty().any { !it.dir }
-                    // A folder can only be created inside a folder: the volume
-                    // list has no destination path for the host.
-                    val folder = listing?.path.orEmpty()
-                    IconButton(
-                        onClick = {
-                            connection.files.clearNotice()
-                            folderDraft = ""
-                            newFolderOpen = true
-                        },
-                        enabled = canWrite && folder.isNotEmpty(),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Filled.CreateNewFolder,
-                            contentDescription = "新建文件夹",
-                            tint = if (canWrite && folder.isNotEmpty()) {
-                                Color(0xFFA8B5C7)
-                            } else {
-                                Color(0xFF4B5A6E)
+                        IconButton(
+                            onClick = {
+                                val parent = listing?.parent
+                                if (!parent.isNullOrEmpty()) connection.files.browse(parent)
+                                // A filesystem root has no parent; up then returns
+                                // to the volume list the panel opened with.
+                                else connection.files.browseRoots()
                             },
+                            enabled = listing != null,
+                        ) {
+                            Icon(
+                                Icons.Filled.ArrowUpward,
+                                contentDescription = "上级文件夹",
+                                tint = if (listing != null) Color(0xFFEEF3FA) else Color(0xFF4B5A6E),
+                            )
+                        }
+                        Text(
+                            listing?.path?.ifEmpty { "磁盘与文件夹" } ?: "正在读取…",
+                            color = Color(0xFFEEF3FA),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                    IconButton(
-                        onClick = {
-                            if (selecting) {
-                                selecting = false
-                                selected = emptySet()
-                            } else {
-                                selecting = true
+                        // The panel reopens where it was left, so a user who only
+                        // wants another drive needs one tap instead of climbing
+                        // out of a deep folder.
+                        if (!listing?.path.isNullOrEmpty()) {
+                            IconButton(onClick = { connection.files.browseRoots() }) {
+                                Icon(
+                                    Icons.Filled.Storage,
+                                    contentDescription = "磁盘与文件夹",
+                                    tint = Color(0xFFA8B5C7),
+                                )
                             }
-                        },
-                        enabled = hasFiles,
-                    ) {
-                        Icon(
-                            if (selecting) Icons.Filled.Close else Icons.Filled.Checklist,
-                            contentDescription = if (selecting) "取消多选" else "多选",
-                            tint = when {
-                                selecting -> Color(0xFF5EEAD4)
-                                hasFiles -> Color(0xFFA8B5C7)
-                                else -> Color(0xFF4B5A6E)
+                        }
+                        // The selection has a visible entry point: a long press
+                        // works, but nothing on screen says so.
+                        val hasFiles = listing?.entries.orEmpty().any { !it.dir }
+                        // A folder can only be created inside a folder: the volume
+                        // list has no destination path for the host.
+                        val folder = listing?.path.orEmpty()
+                        IconButton(
+                            onClick = {
+                                connection.files.clearNotice()
+                                folderDraft = ""
+                                newFolderOpen = true
                             },
-                        )
+                            enabled = canWrite && folder.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Filled.CreateNewFolder,
+                                contentDescription = "新建文件夹",
+                                tint = if (canWrite && folder.isNotEmpty()) {
+                                    Color(0xFFA8B5C7)
+                                } else {
+                                    Color(0xFF4B5A6E)
+                                },
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (selecting) {
+                                    selecting = false
+                                    selected = emptySet()
+                                } else {
+                                    selecting = true
+                                }
+                            },
+                            enabled = hasFiles,
+                        ) {
+                            Icon(
+                                if (selecting) Icons.Filled.Close else Icons.Filled.Checklist,
+                                contentDescription = if (selecting) "取消多选" else "多选",
+                                tint = when {
+                                    selecting -> Color(0xFF5EEAD4)
+                                    hasFiles -> Color(0xFFA8B5C7)
+                                    else -> Color(0xFF4B5A6E)
+                                },
+                            )
+                        }
+                        IconButton(onClick = { connection.files.browse(listing?.path.orEmpty()) }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = Color(0xFFA8B5C7))
+                        }
                     }
-                    IconButton(onClick = { connection.files.browse(listing?.path.orEmpty()) }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = Color(0xFFA8B5C7))
-                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
                 }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
 
                 Row(
                     modifier = Modifier
@@ -5389,13 +5408,47 @@ private fun FilePanel(
                         sort = next
                         settings.setBrowseSort(next)
                     }
+                    if (compact) {
+                        IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "关闭",
+                                tint = Color(0xFFA8B5C7),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
 
-                val entries = listing?.entries.orEmpty()
+                if (compact) {
+                    CompactFileMatches(
+                        hint = when {
+                            query.isBlank() -> "输入名称筛选这个文件夹。"
+                            rows.isEmpty() -> "没有名称包含「${query.trim()}」的文件。"
+                            else -> "匹配 ${rows.size} / ${entries.size} 项"
+                        },
+                        path = listing?.path?.ifEmpty { "磁盘与文件夹" } ?: "正在读取…",
+                        rows = rows,
+                        onEntry = { entry ->
+                            focus.clearFocus()
+                            keyboard?.hide()
+                            if (entry.dir) {
+                                connection.files.browse(entryPath(listing?.path.orEmpty(), entry))
+                            } else {
+                                connection.files.download(entry, listing?.path.orEmpty())
+                            }
+                        },
+                    )
+                    // Above the keyboard there is room for the field and the
+                    // matches only; the keyboard's back arrow restores the rest.
+                    return@Column
+                }
+
                 // Filtering and ordering are local: a big folder answers as
                 // fast as the text arrives and the host's own order does not
-                // matter. Folders stay first in both directions.
-                val rows = BrowseList.arrange(entries, query, sort)
+                // matter. Folders stay first in both directions. (Computed
+                // above the layout branch: the compact panel needs the same
+                // rows before either shape is drawn.)
 
                 if (selecting) {
                     // The bar sits above the list instead of replacing the
@@ -5662,6 +5715,7 @@ private fun FilePanel(
                 }
             }
         }
+    }
 
     // The dialog is its own window: it can sit beside the panel page and keeps
     // the folder on screen visible behind it.
@@ -5814,6 +5868,76 @@ private fun BrowseSortChip(sort: BrowseSort, onToggle: (BrowseSort) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(sort.label, color = Color(0xFFA8B5C7), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun ColumnScope.CompactFileMatches(
+    hint: String,
+    path: String,
+    rows: List<RemoteEntry>,
+    onEntry: (RemoteEntry) -> Unit,
+) {
+    // A landscape window with the keyboard up leaves ~110 dp, which is not
+    // enough for a title row, a path row and a readable list at once. While
+    // typing, filtering is the only thing happening, so the panel keeps the
+    // field, the match count and the matches -- side by side, because width is
+    // the one dimension landscape has -- until the keyboard is put away.
+    Spacer(Modifier.height(2.dp))
+    Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        Column(modifier = Modifier.weight(0.45f)) {
+            Text(
+                hint,
+                color = Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                maxLines = 2,
+            )
+            Text(
+                path,
+                color = Color(0xFF6B7A90),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(
+            modifier = Modifier.weight(0.55f).verticalScroll(rememberScrollState()),
+        ) {
+            rows.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEntry(entry) }
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (entry.dir) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                        contentDescription = null,
+                        tint = if (entry.dir) Color(0xFF5EEAD4) else Color(0xFFA8B5C7),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        entry.name,
+                        color = Color(0xFFEEF3FA),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                    if (!entry.dir) {
+                        Text(
+                            formatBytes(entry.size),
+                            color = Color(0xFFA8B5C7),
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

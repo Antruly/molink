@@ -1394,6 +1394,32 @@
 > versionCode 12122，`firstInstallTime` 仍为 2026-12-05 15:44:43（覆盖安装未卸载）。
 > 未验证：真机与平板/折叠屏（两栏阈值只按 dp 推算）；多显示器宿主的「显示器」栏与有声音宿主的
 > 「声音」卡片放进右栏后的排版（本机宿主只有一块屏、没有音频源，两段在两种排版下都没渲染过）。
+> 多显示器栏在两种排版下的实测（同一客户端 0.12.122，本轮只加验证记录）：`tools/fake_display_host.py`
+> （640×360 主屏 / 800×600 副屏，40995）上横屏开「画面」面板，右栏下滚即见「显示器」小节与两行
+> 「主屏 · 640×360」「副屏 · 800×600」，当前项带勾（`docs/screenshots/android-0.12.122-panel-displays.png`）；
+> 点副屏 → 客户端 `display select 副屏 · 800×600 sent=true`、`display now 副屏 · 800×600 of 2`，
+> 宿主 `display: switch 0 -> 1`，勾选移到副屏、工具条转 `800×600 · 9fps`，画面由深蓝+青带换成
+> 深紫+琥珀带、左右黑边对称（`…-panel-displays-switched.png`）；转竖屏单栏同样列出两行、勾在副屏
+> （`…-panel-displays-portrait.png`）。右栏文字在 1.0 倍字号下无截断。
+> 横屏文件页搜索被键盘压成 3 px（0.12.123 / 12123）：文件页在横屏（2340×1080）点开搜索框时，
+> 面板被键盘压到只剩约 110 dp，标题行、路径行与搜索框排在带权重的列表之前、按剩余高度依次测量，
+> 搜索框被测成 3 px，用户看不到自己在输什么、结果也全在键盘下面（改前 `…-file-ime-before.png`）。
+> 现在 `ui/FileChrome.compact(可用高度)`（纯函数，`FileChromeTest` 5 例）在不足 260 dp 时判为紧凑：
+> 标题行与路径行让位，正文改左右两栏——左栏搜索框、匹配计数、当前路径，右栏结果单行列出（文件夹
+> 青色、文件带大小），横屏缺的是高度而不是宽度。搜索框在两种形态里必须是同一个节点（不是复制一份），
+> 否则它获得焦点的一瞬就会被重组换掉、键盘立刻自己收起（首版即踩：`mInputShown` 一直 false）；
+> 收起键盘即恢复完整面板，查询与筛选结果保留，竖屏（键盘弹出后仍有约 480 dp）不受影响。
+> 实测（molink3 5556 + 本机 core 40701 瓦片 640×360）：横屏进 `/home/zwy/molink-sort` 点搜索框 →
+> `mInputShown=true`，搜索框整行显示 `an`、左栏「匹配 1 / 7 项」+ 路径、右栏 `Banana.bin 8 KB`
+> （`docs/screenshots/android-0.12.123-file-compact.png`）；在 `/home/zwy` 输 `molink-sort` →
+> 「匹配 1 / 57 项」，点结果直接进入该目录、键盘收起（`…-file-compact-folder.png`）；按返回收起键盘
+> → 完整面板恢复、查询与筛选仍在（`…-file-full-after.png`）；竖屏同一路径搜索框仍 48 dp、列表行高
+> 不变（`…-file-portrait-ime.png`）。`testDebugUnitTest` 48 套件 296 例 0 失败，`logcat -b crash` 0 行，
+> `adb install -r` Success、`firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机横屏手势条与各输入法高度差异（阈值只按这台模拟器的键盘高度定）、紧凑形态下的多选与
+> 上传入口（有意让位给搜索，键盘收起后恢复）、平板分屏。
+> 下一步：真机走查仍是唯一大缺口；会话页其它整页（剪贴板、组合键条、连接详情）在横屏+输入法下的
+> 排版可照同一判据复查。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
