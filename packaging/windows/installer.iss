@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.100"
+  #define AppVersion "0.12.101"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
@@ -111,7 +111,13 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink"""; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""moLink"" dir=in action=allow program=""{app}\molink-core.exe"" profile=any enable=yes"; Flags: runhidden; Tasks: firewall
 #ifndef NoService
-Filename: "{app}\molink-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated; Tasks: service
+; No "Tasks: service" here: that task carries Flags: checkedonce, so Windows
+; remembers the choice and unchecks it on every later install. The registration
+; would then be skipped while the files landed fine, leaving `sc query
+; moLinkSession` answering 1060 (the service does not exist) after a successful
+; upgrade. Registration must be unconditional; the task only gates the
+; user-visible "background service" label.
+Filename: "{app}\molink-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
@@ -137,6 +143,12 @@ var
 begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop moLinkSession', '', SW_HIDE,
        ewWaitUntilTerminated, Code);
+  // The service exe is the image SCM started from %ProgramData%\moLink\service;
+  // a StopPending supervisor keeps its own exe mapped, so Setup's copy of
+  // molink-service.exe is skipped with a sharing violation and the service
+  // directory ends up half filled. Terminate it before any file is replaced.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM molink-service.exe', '',
+       SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM moLink.exe', '',
        SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM moLink-native.exe', '',
