@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Remoting is the app's main job: a session that the phone's battery
+         saver suspends while the screen is off is a broken session. The
+         permission is only what lets the settings page open the system's
+         "don't optimise" request; the user still confirms it. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Connected by scanning the host's QR code. The gallery picker needs no
          permission, so a user who refuses the camera can still scan a
          screenshot. -->

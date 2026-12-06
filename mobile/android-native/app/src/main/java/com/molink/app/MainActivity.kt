@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
@@ -159,6 +161,7 @@ import com.molink.app.net.formatThroughput
 import com.molink.app.net.planFor
 import com.molink.app.render.AudioFocusPolicy
 import com.molink.app.store.AppSettings
+import com.molink.app.store.BackgroundKeep
 import com.molink.app.store.DisplayMode
 import com.molink.app.store.PointerMode
 import com.molink.app.store.SessionBucket
@@ -651,6 +654,25 @@ private fun MoLinkApp() {
             registry.refresh()
         }
     }
+    // Battery optimisation is a system switch, not an app preference: read it
+    // from PowerManager and re-read it whenever the page resumes, because the
+    // user flips it in the system UI and comes back. Hoisted to this level so
+    // the home page hint and the settings card cannot disagree.
+    var batteryExempt by remember { mutableStateOf(ignoringBatteryOptimizations(context)) }
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryExempt = ignoringBatteryOptimizations(context)
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val openBatterySettings = {
+        context.activityOrNull()?.let { openBatteryOptimizationSettings(it) }
+        Unit
+    }
     LaunchedEffect(sessions.size) {
         if (sessions.isNotEmpty() &&
             !notificationAsked &&
@@ -775,6 +797,8 @@ private fun MoLinkApp() {
             wifiOnlyTransfers = wifiOnlyTransfers,
             pointerMode = PointerMode.fromWire(pointerModeWire),
             keepAwake = keepAwake,
+            batteryExempt = batteryExempt,
+            onOpenBattery = openBatterySettings,
             idServer = idServer,
             trustServerCert = trustServerCert,
             onDisplayMode = ::applyDisplayMode,
@@ -861,6 +885,11 @@ private fun MoLinkApp() {
             sessions = sessions,
             restoredAddress = autoRestoredAddress,
             notificationBlocked = notificationBlocked,
+            // The system's own battery-optimisation switch, which decides
+            // whether a background session keeps its network while the screen
+            // is off; the card below the notification one sends the user to it.
+            batteryExempt = batteryExempt,
+            onOpenBatterySettings = openBatterySettings,
             autoRestore = autoRestore,
             sessionFilter = SessionFilter.fromWire(sessionFilterWire),
             onSelectSessionFilter = { filter ->
@@ -1285,6 +1314,11 @@ private fun HomeScreen(
     // then explains the consequence and links to the system switch.
     notificationBlocked: Boolean,
     onOpenNotificationSettings: () -> Unit,
+    // Whether the system exempts the app from battery optimisation. A session
+    // can stay connected with the screen off only if it does; the card is
+    // shown while sessions are open and the exemption is missing.
+    batteryExempt: Boolean,
+    onOpenBatterySettings: () -> Unit,
     // Whether a cold start dials the remembered host; the switch at the foot
     // of the page owns it.
     autoRestore: Boolean,
@@ -1317,6 +1351,15 @@ private fun HomeScreen(
     // Clearing the whole recent list removes the only visible list of hosts on
     // this page, so it asks once instead of acting on one tap.
     var confirmClearRecents by remember { mutableStateOf(false) }
+    // The battery card protects a running connection, not a dead card: only a
+    // session that is connected or trying counts. Its state is read the same
+    // way the cards read theirs.
+    val liveSessionCount = sessions.count {
+        val state = it.connection.state.value
+        state is ConnectionState.Connected ||
+            state is ConnectionState.Connecting ||
+            state is ConnectionState.Reconnecting
+    }
 
     // The page has two independent jobs -- connecting (form) and watching
     // (session cards, recents) -- so they are built as blocks and then placed
@@ -1557,6 +1600,42 @@ private fun HomeScreen(
                     ) {
                         TextButton(onClick = onOpenNotificationSettings) {
                             Text("去开启", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        if (BackgroundKeep.showHomeCard(batteryExempt, liveSessionCount)) {
+            // A live socket is only half the promise: once the screen is off,
+            // the system's battery saver may hold back its network. The card
+            // names the consequence and the one switch that lifts it; it is
+            // absent when there is no session to protect or the app is already
+            // exempt.
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        Color(0xFFF0C36B).copy(alpha = 0.45f),
+                        RoundedCornerShape(12.dp),
+                    ),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text("后台连接可能被系统限制", color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "锁屏或切到后台后，系统省电可能限制网络、回收进程，导致会话掉线。" +
+                            "把 moLink 加入电池优化白名单可以避免。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onOpenBatterySettings) {
+                            Text("去设置", fontSize = 12.sp)
                         }
                     }
                 }
@@ -1884,6 +1963,8 @@ private fun SettingsScreen(
     wifiOnlyTransfers: Boolean,
     pointerMode: PointerMode,
     keepAwake: Boolean,
+    batteryExempt: Boolean,
+    onOpenBattery: () -> Unit,
     idServer: String,
     trustServerCert: Boolean,
     onDisplayMode: (DisplayMode) -> Unit,
@@ -2048,6 +2129,42 @@ private fun SettingsScreen(
                             )
                         }
                         Switch(checked = keepAwake, onCheckedChange = onKeepAwake)
+                    }
+                }
+                // The one setting here that is not the app's own: Android (and
+                // each maker's battery manager on top of it) decides whether a
+                // background session keeps its network. State it, and open the
+                // system switch; there is deliberately no toggle that could
+                // disagree with PowerManager.
+                SettingCard(
+                    title = "后台运行",
+                    description = BackgroundKeep.description(batteryExempt),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "电池优化",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                BackgroundKeep.stateLabel(batteryExempt),
+                                fontSize = 12.sp,
+                                color = if (batteryExempt) {
+                                    Color(0xFF5EEAD4).copy(alpha = 0.8f)
+                                } else {
+                                    Color(0xFFF0C36B).copy(alpha = 0.9f)
+                                },
+                            )
+                        }
+                        TextButton(onClick = onOpenBattery) {
+                            Text(BackgroundKeep.buttonLabel(batteryExempt), fontSize = 12.sp)
+                        }
                     }
                 }
                 SettingCard(
@@ -2260,6 +2377,41 @@ private fun SettingCard(
             content()
         }
     }
+}
+
+/// Battery optimisation is per-package system state, not an app preference.
+/// A composition that read it once would keep saying "may be limited" after
+/// the user allowed it and came back, so the callers re-read it on ON_RESUME.
+private fun ignoringBatteryOptimizations(context: Context): Boolean {
+    val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return power.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+/// The Activity hosting a (possibly wrapped) Compose context.
+private fun Context.activityOrNull(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+/// Opens the system's "don't optimise" request for this package. A ROM
+/// without the per-package dialog still has the optimisation list, so that
+/// page is the fallback instead of a dead button.
+private fun openBatteryOptimizationSettings(activity: Activity) {
+    val direct = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${activity.packageName}"),
+    )
+    val opened = runCatching { activity.startActivity(direct) }.isSuccess
+    if (!opened) {
+        runCatching {
+            activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+    android.util.Log.i("MolinkSettings", "battery optimisations opened=$opened")
 }
 
 /// The picture occupies the largest centred rectangle with the host's aspect

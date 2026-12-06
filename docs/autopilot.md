@@ -1582,6 +1582,34 @@
 > 未验证：真机（两根手指的落屏间隔、按压力度与屏幕边缘）、平板；待发的按下若在第二根
 > 手指落下前已越过 6 dp（快速双指滑动开头），仍会发出一小段带按键的拖动。
 
+> 后台连接的白名单引导（0.12.130 / 12130）：会话跑在前台服务里，但系统省电（Doze/应用待机）
+> 在锁屏后仍会限制后台网络，厂商省电还会直接回收进程——用户只能自己去系统设置里翻，App 此前
+> 一个字都没说。现在设置页新增「后台运行」卡，状态直接读
+> `PowerManager.isIgnoringBatteryOptimizations`（只展示，不做成可能与系统不一致的开关）：未加入时
+> 写「省电策略可能限制后台连接」+ 一段后果说明 +「去设置」，已加入时写「已加入白名单」+「查看」；
+> 按钮发 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（带 `package:`），没有该对话框的 ROM
+> 退回电池优化列表，日志 `battery optimisations opened=…`。首页在有「已连接/连接中/重连中」的
+> 会话且尚未加入白名单时多一张琥珀色卡片（失败卡不算，没有可保护的连接），已加入时不出现；
+> 状态在 `ON_RESUME` 重读，从系统页返回即时更新。判定与文案抽到 `store/BackgroundKeep`
+> （`BackgroundKeepTest` 4 例）。
+> 实测（molink3 5556 + 本机 core 40701 彩条 640×360）：
+> ① 未加入时首页（40701 已连接 + 40851 失败）出现「后台连接可能被系统限制」卡，标题/正文/
+> 「去设置」完整（截图 `android-0.12.130-home-battery-card.png`）；点「去设置」弹出系统
+> 「Let app always run in background?」（`…-battery-dialog.png`），点 Allow 后
+> `dumpsys deviceidle whitelist` 多出 `user,com.molink.app,10192`，返回首页卡片随即消失；
+> 设置页该卡为「已加入白名单 / 查看」、说明改为「系统不再为省电限制…」
+> （`…-settings-battery.png`）。
+> ② 反向：`cmd deviceidle whitelist -com.molink.app` 后按 Home 再回前台，设置页立刻变回
+> 「省电策略可能限制后台连接 / 去设置」（`…-settings-battery-restricted.png`），回首页卡片也回来。
+> ③ 断开唯一在线会话（只剩失败卡）后首页不再出现该卡片（`showHomeCard(liveSessions=0)`），
+> 重新连接后又出现。
+> `testDebugUnitTest` 50 套件 310 例 0 失败（新增 `BackgroundKeepTest` 4），`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、versionName 0.12.130 / versionCode 12130、
+> `firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机各厂商（MIUI/EMUI/ColorOS 等）的自有省电开关——那些页面不认这个标准 intent，
+> 只能保证进得去系统电池优化列表；无该对话框 ROM 上的 fallback 分支未实测。
+> 下一步：真机走查仍是最大缺口；桌面端遗留（拖动断线、多编码器双客户端实测）可作下一项。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；
