@@ -454,39 +454,74 @@ internal class SessionRegistry(private val context: Context) {
         watchers[address] = scope.launch {
             runtime.connection.state.collect { publish() }
         }
-        // A transfer that ends while the user has left the file browser is
-        // otherwise silent: the task row lives in a panel that is gone, and the
-        // file only shows up later in Download/moLink. Post one shade row per
-        // session for the batch that just ended, unless that session's browser
-        // is on screen -- the row is already visible there, and a second copy
-        // in the shade is noise.
+        // A transfer that keeps running after the user has left the file
+        // browser, and one that ends there, are otherwise invisible: the task
+        // row lives in a panel that is gone, and the file only shows up later
+        // in Download/moLink. Both states are one shade row per session -- the
+        // running one carries the progress bar, the ended batch replaces it
+        // with the result. One collector drives both so the two can never
+        // fight over the same id (a finished batch must not be cancelled by
+        // the progress update that follows it).
         watchers["$address/files"] = scope.launch {
             val reported = mutableSetOf<Long>()
+            // What the shade currently shows, so the bar is only re-posted
+            // when the percentage moves (a chunk every few hundred ms would
+            // otherwise post a hundred identical rows).
+            var shownPercent = -1
+            var shownIndeterminate = false
             runtime.connection.files.tasks.collect { tasks ->
+                val hidden = (context as? MoLinkApplication)?.openFilesAddress != address
                 val fresh = tasks.filter {
                     (it.status == TransferStatus.DONE || it.status == TransferStatus.FAILED) &&
                         reported.add(it.id)
                 }
-                if (fresh.isEmpty()) return@collect
-                if ((context as? MoLinkApplication)?.openFilesAddress == address) {
+                // The panel is on screen: its own task rows say everything,
+                // and a shade row would duplicate them.
+                val line = com.molink.app.transfer.TransferProgress.line(tasks)
+                if (!hidden) {
+                    if (shownPercent >= 0 || shownIndeterminate) {
+                        TransferNotices.clearProgress(context, address)
+                        shownPercent = -1
+                        shownIndeterminate = false
+                    }
                     return@collect
                 }
-                val items = fresh.map {
-                    com.molink.app.notify.FinishedTransfer(
-                        name = it.name,
-                        upload = it.kind == TransferKind.UPLOAD,
-                        failed = it.status == TransferStatus.FAILED,
-                        detail = it.detail,
-                    )
+                if (fresh.isNotEmpty()) {
+                    val items = fresh.map {
+                        com.molink.app.notify.FinishedTransfer(
+                            name = it.name,
+                            upload = it.kind == TransferKind.UPLOAD,
+                            failed = it.status == TransferStatus.FAILED,
+                            detail = it.detail,
+                        )
+                    }
+                    val text = com.molink.app.notify.transferNoticeText(items)
+                    if (text != null) {
+                        TransferNotices.post(
+                            context = context,
+                            address = address,
+                            label = runtime.label,
+                            text = text,
+                            failed = fresh.any { it.status == TransferStatus.FAILED },
+                        )
+                        // The result just replaced the bar under the same id;
+                        // nothing left to clear or re-post for this emission.
+                        shownPercent = -1
+                        shownIndeterminate = false
+                        if (line == null) return@collect
+                    }
                 }
-                val text = com.molink.app.notify.transferNoticeText(items) ?: return@collect
-                TransferNotices.post(
-                    context = context,
-                    address = address,
-                    label = runtime.label,
-                    text = text,
-                    failed = fresh.any { it.status == TransferStatus.FAILED },
-                )
+                if (line == null) {
+                    if (shownPercent >= 0 || shownIndeterminate) {
+                        TransferNotices.clearProgress(context, address)
+                    }
+                    shownPercent = -1
+                    shownIndeterminate = false
+                } else if (line.indeterminate != shownIndeterminate || line.percent != shownPercent) {
+                    TransferNotices.postProgress(context, address, runtime.label, line)
+                    shownPercent = line.percent
+                    shownIndeterminate = line.indeterminate
+                }
             }
         }
     }
@@ -504,6 +539,15 @@ internal class SessionRegistry(private val context: Context) {
         if (waiting) runtime.connection.retryNow()
     }
 
+    /// 取消传输 on the running transfer's shade row: stops that session's
+    /// queue in place, keeping the socket and the picture. Returns how many
+    /// tasks were stopped, for the log line.
+    fun cancelTransfers(address: String): Int {
+        val cancelled = byAddress[address]?.connection?.files?.cancelAll() ?: 0
+        android.util.Log.i("MolinkNotify", "cancel transfers: $address tasks=$cancelled")
+        return cancelled
+    }
+
     fun close(address: String) {
         listed.firstOrNull { it.host.address == address }?.let { listed.remove(it) }
         unwatch(address)
@@ -511,17 +555,19 @@ internal class SessionRegistry(private val context: Context) {
         publish()
     }
 
-    /// Both collectors that follow one session (state rows and finished
-    /// transfers) go with it; a stale one would keep posting for a host the
-    /// user already hung up on.
+    /// Both collectors that follow one session (state rows and transfer rows)
+    /// go with it; a stale one would keep posting for a host the user already
+    /// hung up on, and a running transfer's bar would outlive the session.
     private fun unwatch(address: String) {
         watchers.remove(address)?.cancel()
         watchers.remove("$address/files")?.cancel()
+        TransferNotices.clearProgress(context, address)
     }
 
     fun closeAll() {
         watchers.values.forEach { it.cancel() }
         watchers.clear()
+        byAddress.keys.forEach { TransferNotices.clearProgress(context, it) }
         byAddress.values.forEach { it.connection.close() }
         byAddress.clear()
         listed.clear()

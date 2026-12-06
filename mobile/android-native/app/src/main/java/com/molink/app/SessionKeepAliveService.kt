@@ -52,6 +52,17 @@ class SessionKeepAliveService : Service() {
             }
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_CANCEL_TRANSFERS) {
+            val address = intent.getStringExtra(EXTRA_ADDRESS)
+            Handler(Looper.getMainLooper()).post {
+                // 取消传输 on the progress row stops the queue of that one
+                // session; every other session keeps its sockets and files.
+                if (!address.isNullOrBlank()) {
+                    (application as? MoLinkApplication)?.registry?.cancelTransfers(address)
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_OPEN) {
             val address = intent.getStringExtra(EXTRA_ADDRESS)
             val app = application as? MoLinkApplication
@@ -169,6 +180,8 @@ class SessionKeepAliveService : Service() {
         const val ACTION_STOP_ONE = "com.molink.app.STOP_ONE_SESSION"
         const val ACTION_OPEN = "com.molink.app.OPEN_SESSION"
         const val ACTION_RETRY = "com.molink.app.RETRY_SESSION"
+        /// 取消传输 on the running transfer's progress row.
+        const val ACTION_CANCEL_TRANSFERS = "com.molink.app.CANCEL_TRANSFERS"
         private const val NOTIFICATION_ID = 0x4D4C
     }
 }

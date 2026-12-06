@@ -106,7 +106,69 @@ internal object TransferNotices {
         if (text.text.length > 40) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
         }
+        // Same id as the running row: this call replaces the progress bar with
+        // the result (the bar goes with the notification it belonged to), and
+        // its auto-cancel and non-ongoing flags win.
         manager.notify(id, builder.build())
+    }
+
+    /// The row that stays up while the queue is moving. Same id as [post], so
+    /// the running bar is replaced -- not stacked under -- by the result row
+    /// when the batch ends. Silent and non-alerting: a download must not buzz
+    /// the phone every percent.
+    fun postProgress(
+        context: Context,
+        address: String,
+        label: String,
+        line: com.molink.app.transfer.TransferProgressLine,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val id = com.molink.app.notify.transferNoticeId(address)
+        val open = PendingIntent.getService(
+            context,
+            id,
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_OPEN)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, address)
+                .putExtra(SessionKeepAliveService.EXTRA_FILES, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val cancel = PendingIntent.getService(
+            context,
+            com.molink.app.notify.transferCancelId(address),
+            Intent(context, SessionKeepAliveService::class.java)
+                .setAction(SessionKeepAliveService.ACTION_CANCEL_TRANSFERS)
+                .putExtra(SessionKeepAliveService.EXTRA_ADDRESS, address),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_molink)
+            .setContentTitle(line.title)
+            .setContentText(line.text)
+            .apply { if (label.isNotBlank() && label != address) setSubText(label) }
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, context.getString(R.string.transfer_cancel), cancel)
+        if (line.indeterminate) {
+            builder.setProgress(0, 0, true)
+        } else {
+            builder.setProgress(100, line.percent, false)
+        }
+        manager.notify(id, builder.build())
+    }
+
+    /// The queue stopped moving (finished, cancelled, or the session went
+    /// away). A result row may have just replaced it under the same id, so
+    /// this is only called when there is no result to show.
+    fun clearProgress(context: Context, address: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(com.molink.app.notify.transferNoticeId(address))
     }
 }
 

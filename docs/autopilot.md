@@ -1667,6 +1667,38 @@
 > `adb install -r` Success、versionName 0.12.133 / versionCode 12133、`firstInstallTime` 仍为
 > 2026-12-05 15:44:43。
 > 未验证：1.3× 字体下这一行只有省略号（百分比在前，名字会被裁）；真机窄屏上长文件名的观感。
+> 传输进度常驻通知（0.12.134 / 12134）：传输此前只有「结束」时进通知栏——离开文件页后，正在跑
+> 的下载在首页卡片上有一行，锁屏或切到别的应用就完全看不到进度，也不知道还要多久。现在每个会话
+> 一条 `molink_transfers` 常驻行（与结束行同一个 id，结束时原地换成结果，不叠两条）：
+> 标题「正在下载 45% · big.bin」，正文「45% · 18.0 MB/40.0 MB · 857 KB/s · 剩余 43秒」（与队列行同一份
+> 数字），进度条 0–100，只有排队时用无限进度条并写「传输排队中 N 个」；静音、只提醒一次，右侧
+> 「取消传输」走服务 `ACTION_CANCEL_TRANSFERS` → `SessionRegistry.cancelTransfers` → `FileTransfer.cancelAll`，
+> 只停这一路、不断开、不删别的会话。百分比只在新值变化时重发（一次传输 ≤100 次 notify，
+> `numRateViolations=0`）。文件页开着时不发（面板任务行已经写着同样的话），关掉会话或全部断开时清掉。
+> 判定与文案抽到 `transfer/TransferProgress.line`（`TransferProgressTest` 7 例）。
+> 实测（molink3 5556 + `tools/fake_file_host.py --port 40960 --size-mb 60 --delay 0.4`）：
+> ① 点 big.bin 后两次返回 → `dumpsys notification` 里 `android.title=正在下载 10% · big.bin`、
+> `android.text=10% · 6.0 MB/60.0 MB · 808 KB/s · 剩余 1分09秒`、`android.progress=10 /
+> progressMax=100`、`channel=molink_transfers 文件传输`、`actions=[0] "取消传输"`；下拉通知栏截图
+> 为「正在下载 10% · big.bin」+ 约 10% 的进度条（`docs/screenshots/android-0.12.134-progress-shade.png`，
+> 百分比写在标题里是因为进度模板折叠时只画标题和进度条、正文不显示——首版只写正文，实测看不见）。
+> ② 下拉展开该行：正文完整、右侧「取消传输」（`…-progress-expanded.png`，当时 12%、剩余 5分56秒）。
+> ③ 点「取消传输」→ logcat `MolinkFiles: cancel all tasks=1` + `MolinkNotify: cancel transfers:
+> 10.0.2.2:40960 tasks=1`，假宿主 `{"type":"file","action":"cancel","id":7}` →
+> `CANCEL RECEIVED id=7 after 15663104 bytes`；通知行消失（只剩会话行，
+> `…-progress-cancelled.png`），`Download/moLink` 没有新增半截文件，会话仍是「已连接 · 640×360」。
+> ④ 另一路 60 MB 正常跑完：同一 id 的行变成 `下载完成 · big.bin` / `已保存到 Download/moLink/big (13).bin`，
+> `progress=0`、`flags=0x18`（不再常驻），60 629 504 字节文件在盘上。
+> ⑤ 面板开着的回归：在文件页点下载 3 s 后 `dumpsys notification` 只有会话行（没有传输行），
+> 面板自身「传输任务 · 1 · 进行中 1」；随后面板「全部取消」确认框文案不变、取消成功。
+> `testDebugUnitTest` 52 套件 331 例 0 失败（新增 `TransferProgressTest` 7），`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、versionName 0.12.134 / versionCode 12134、`firstInstallTime`
+> 仍为 2026-12-05 15:44:43。
+> 未验证：真机锁屏/锁屏通知的样式与节流；上传与批量（多文件）只有单测文案；后台被杀导致的
+> 半截下载（见下条观察）。
+> 观察（未修）：用 `adb install -r` 覆盖安装会在传输中途杀掉进程，MediaStore 里留下
+> `.pending-<id>-big.bin`（本轮 48 MB、02:12）且 `IS_PENDING=1` 的行不会被收尾；冷启动清理这类
+> 未完成下载可以作下一项。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

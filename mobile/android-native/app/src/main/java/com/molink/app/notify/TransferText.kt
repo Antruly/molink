@@ -45,6 +45,13 @@ fun transferNoticeText(items: List<FinishedTransfer>): TransferNoticeText? {
 }
 
 /// One row per session, so a batch updates the row it already owns instead of
-/// adding another. Kept away from `noticeId`/`stopId` ranges because the two
-/// notifications belong to the same app and must not cancel each other.
+/// adding another -- the same id carries the running progress and then the
+/// result, so a finished batch replaces its own progress bar. Kept away from
+/// `noticeId`/`stopId` ranges because those notifications belong to the same
+/// app and must not cancel each other.
 fun transferNoticeId(address: String): Int = 0x7D0000 or (address.hashCode() and 0xFFFF)
+
+/// A cancel request from the progress row. Its own range: a PendingIntent's
+/// request code must not collide with the open one, or a tap on the row would
+/// arrive as a cancel.
+fun transferCancelId(address: String): Int = 0x7D8000 or (address.hashCode() and 0x7FFF)
