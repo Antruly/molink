@@ -125,6 +125,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -171,6 +172,7 @@ import com.molink.app.store.splitHostLabel
 import com.molink.app.store.LastSessionStore
 import com.molink.app.store.RecentHostStore
 import com.molink.app.ui.HomeLayout
+import com.molink.app.ui.PanelLayout
 import com.molink.app.ui.QrScannerScreen
 import com.molink.app.ui.SessionBackTarget
 import com.molink.app.ui.sessionBackTarget
@@ -4233,257 +4235,54 @@ private fun QualityPanel(
                     Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("当前网络", color = Color(0xFFA8B5C7), fontSize = 12.sp)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    quality.network.label,
-                    color = if (quality.network == NetworkKind.NONE) Color(0xFFFF8F87)
-                    else Color(0xFF5EEAD4),
-                    fontSize = 13.sp,
-                )
-            }
-            val applied = quality.applied
-            // The acknowledgement is taken before the host's encoder switch
-            // finishes, so it still names the tile path while a stream already
-            // flows. Whenever the client can name what it is decoding -- tile
-            // or stream -- that is the honest line; only before the first
-            // frame do the ack values stand in.
-            Text(
-                when {
-                    applied == null -> "正在等待主机确认画质…"
-                    stats.codec.isNotEmpty() ->
-                        "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
-                            "当前解码 ${stats.codec}"
-                    else ->
-                        "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
-                            "${applied.format}/${applied.chroma}"
-                },
-                color = Color(0xFFA8B5C7),
-                fontSize = 11.sp,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-            if (quality.error != null) {
-                Text(
-                    quality.error,
-                    color = Color(0xFFFF8F87),
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-            }
-            // The detail page: address, versions, decoder path and the copied
-            // diagnostics block. It rides here so the toolbar keeps its seven
-            // icons and the host name keeps its column.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
-                    .clickable(onClick = onOpenInfo)
-                    .padding(horizontal = 13.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("连接详情", color = Color(0xFFEEF3FA), fontSize = 13.sp)
-                    Text(
-                        infoSummary,
-                        color = Color(0xFFA8B5C7),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text("›", color = Color(0xFF5EEAD4), fontSize = 18.sp)
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = 10.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                // Placement and pointer style first: they change what the
-                // picture in front of the user looks like, and both used to
-                // cost a trip back to the home page and its settings page.
-                Text(
-                    "显示与触控",
-                    color = Color(0xFFEEF3FA),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
-                )
-                SegmentRow(
-                    title = "显示方式",
-                    options = DisplayMode.entries.map { it.wire to it.label },
-                    selected = displayMode.wire,
-                    hint = displayMode.hint,
-                    onPick = { wire -> onDisplayMode(DisplayMode.fromWire(wire)) },
-                )
-                SegmentRow(
-                    title = "触控方式",
-                    options = PointerMode.entries.map { it.wire to it.label },
-                    selected = pointerMode.wire,
-                    hint = pointerMode.hint,
-                    onPick = { wire -> onPointerMode(PointerMode.fromWire(wire)) },
-                )
-                Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
-                // Sound is a live control, so it sits at the top of the list
-                // rather than behind the detail page. Hidden entirely for a
-                // host without an audio source: a switch there would imply a
-                // capability the host does not have.
-                if (audio.available) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
-                            .background(Color(0x1F1E2938), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            // A landscape screen has half the height for the same sections, so the
+            // panel splits: quality on the left, the summary and the local view
+            // preferences on the right, each column scrolling on its own.
+            val config = LocalConfiguration.current
+            val twoColumns = PanelLayout.twoColumns(config.screenWidthDp, config.screenHeightDp)
+            if (twoColumns) {
+                Row(modifier = Modifier.weight(1f).padding(top = 10.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("声音", color = Color(0xFFEEF3FA), fontSize = 14.sp)
-                            Text(
-                                when {
-                                    audio.muted -> "已静音：不再向主机请求声音。"
-                                    // Focus paused the track: a transient loss
-                                    // (call, beep) keeps the stream, a
-                                    // permanent one stopped it until the user
-                                    // asks again.
-                                    audio.pausedByFocus ->
-                                        AudioFocusPolicy.pauseLabel(permanent = !audio.playing)
-                                    audio.playing -> "正在播放主机的声音" +
-                                        (audio.format?.let { " · ${it.label()}" } ?: "")
-                                    else -> "会话页打开时自动播放主机的声音。"
-                                },
-                                color = if (audio.pausedByFocus && !audio.muted) Color(0xFFFFC66D)
-                                else Color(0xFFA8B5C7),
-                                fontSize = 11.sp,
-                            )
-                            if (audio.notice.isNotEmpty()) {
-                                Text(
-                                    audio.notice,
-                                    color = Color(0xFFFF8F87),
-                                    fontSize = 11.sp,
-                                )
-                            }
-                        }
-                        Switch(checked = !audio.muted, onCheckedChange = { on -> onMute(!on) })
+                        QualitySection(quality = quality, onSelect = { connection.selectQuality(it) })
                     }
-                }
-                // A host with one screen has nothing to choose; the section
-                // only exists when the welcome listed several monitors.
-                if (displays.switchable) {
-                    Text("显示器", color = Color(0xFFEEF3FA), fontSize = 14.sp)
-                    Text(
-                        "主机正在采集的屏幕；切换对这台主机上的所有会话生效。",
-                        color = Color(0xFFA8B5C7),
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
-                    )
-                    displays.displays.forEach { display ->
-                        val selected = display.index == displays.current
-                        val pending = display.index == displays.pending
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .background(
-                                    color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .clickable { onSelectDisplay(display.index) }
-                                .padding(horizontal = 13.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    display.label(),
-                                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
-                                    fontSize = 14.sp,
-                                )
-                                val note = when {
-                                    pending -> "正在切换…"
-                                    else -> display.badge()
-                                }
-                                if (note.isNotEmpty()) {
-                                    Text(
-                                        note,
-                                        color = if (pending) Color(0xFFFFC66D) else Color(0xFFA8B5C7),
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                            }
-                            if (selected) {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = "正在使用",
-                                    tint = Color(0xFF5EEAD4),
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        "画质",
-                        color = Color(0xFFEEF3FA),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
-                    )
-                }
-                QualityTier.entries.forEach { tier ->
-                    val selected = tier == quality.tier
-                    val plan = planFor(tier, quality.network)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            .background(
-                                color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            .clickable { connection.selectQuality(tier) }
-                            .padding(horizontal = 13.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Spacer(Modifier.width(18.dp))
+                    Column(
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                tier.label,
-                                color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
-                                fontSize = 14.sp,
-                            )
-                            Text(
-                                tier.hint,
-                                color = Color(0xFFA8B5C7),
-                                fontSize = 11.sp,
-                            )
-                            if (tier == QualityTier.AUTO) {
-                                Text(
-                                    "${quality.network.label}下：${planSummary(plan)}",
-                                    color = Color(0xFF5EEAD4),
-                                    fontSize = 11.sp,
-                                )
-                            }
-                        }
-                        if (selected) {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = "已选择",
-                                tint = Color(0xFF5EEAD4),
-                            )
-                        }
+                        PanelSummary(
+                            quality = quality,
+                            stats = stats,
+                            infoSummary = infoSummary,
+                            onOpenInfo = onOpenInfo,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        DisplayTouchSection(displayMode, pointerMode, onDisplayMode, onPointerMode)
+                        AudioSection(audio = audio, onMute = onMute)
+                        DisplayPickerSection(displays = displays, onSelectDisplay = onSelectDisplay)
                     }
+                }
+            } else {
+                PanelSummary(
+                    quality = quality,
+                    stats = stats,
+                    infoSummary = infoSummary,
+                    onOpenInfo = onOpenInfo,
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A4C62)))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 10.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    DisplayTouchSection(displayMode, pointerMode, onDisplayMode, onPointerMode)
+                    Spacer(Modifier.height(10.dp))
+                    AudioSection(audio = audio, onMute = onMute)
+                    DisplayPickerSection(displays = displays, onSelectDisplay = onSelectDisplay)
+                    Spacer(Modifier.height(12.dp))
+                    QualitySection(quality = quality, onSelect = { connection.selectQuality(it) })
                 }
             }
             Text(
@@ -4492,6 +4291,292 @@ private fun QualityPanel(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+    }
+}
+
+/// Network, the host's acknowledgement and the 连接详情 entry. Pinned above
+/// the body on a tall screen; on a short one it scrolls with the right
+/// column so the quality tiers start at the top of the panel.
+@Composable
+private fun PanelSummary(
+    quality: QualityState,
+    stats: FrameStats,
+    infoSummary: String,
+    onOpenInfo: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("当前网络", color = Color(0xFFA8B5C7), fontSize = 12.sp)
+        Spacer(Modifier.weight(1f))
+        Text(
+            quality.network.label,
+            color = if (quality.network == NetworkKind.NONE) Color(0xFFFF8F87)
+            else Color(0xFF5EEAD4),
+            fontSize = 13.sp,
+        )
+    }
+    val applied = quality.applied
+    // The acknowledgement is taken before the host's encoder switch
+    // finishes, so it still names the tile path while a stream already
+    // flows. Whenever the client can name what it is decoding -- tile
+    // or stream -- that is the honest line; only before the first
+    // frame do the ack values stand in.
+    Text(
+        when {
+            applied == null -> "正在等待主机确认画质…"
+            stats.codec.isNotEmpty() ->
+                "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
+                    "当前解码 ${stats.codec}"
+            else ->
+                "主机已应用：${presetLabel(applied.preset)} · ${applied.fps} fps · " +
+                    "${applied.format}/${applied.chroma}"
+        },
+        color = Color(0xFFA8B5C7),
+        fontSize = 11.sp,
+        modifier = Modifier.padding(bottom = 4.dp),
+    )
+    if (quality.error != null) {
+        Text(
+            quality.error,
+            color = Color(0xFFFF8F87),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+    }
+    // The detail page: address, versions, decoder path and the copied
+    // diagnostics block. It rides here so the toolbar keeps its seven
+    // icons and the host name keeps its column.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpenInfo)
+            .padding(horizontal = 13.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("连接详情", color = Color(0xFFEEF3FA), fontSize = 13.sp)
+            Text(
+                infoSummary,
+                color = Color(0xFFA8B5C7),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("›", color = Color(0xFF5EEAD4), fontSize = 18.sp)
+    }
+}
+
+/// The two local view preferences as a pair of segmented rows. One definition
+/// for both panel layouts so portrait and landscape cannot drift apart.
+@Composable
+private fun DisplayTouchSection(
+    displayMode: DisplayMode,
+    pointerMode: PointerMode,
+    onDisplayMode: (DisplayMode) -> Unit,
+    onPointerMode: (PointerMode) -> Unit,
+) {
+    // Placement and pointer style first: they change what the
+    // picture in front of the user looks like, and both used to
+    // cost a trip back to the home page and its settings page.
+    Text(
+        "显示与触控",
+        color = Color(0xFFEEF3FA),
+        fontSize = 14.sp,
+        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+    )
+    SegmentRow(
+        title = "显示方式",
+        options = DisplayMode.entries.map { it.wire to it.label },
+        selected = displayMode.wire,
+        hint = displayMode.hint,
+        onPick = { wire -> onDisplayMode(DisplayMode.fromWire(wire)) },
+    )
+    SegmentRow(
+        title = "触控方式",
+        options = PointerMode.entries.map { it.wire to it.label },
+        selected = pointerMode.wire,
+        hint = pointerMode.hint,
+        onPick = { wire -> onPointerMode(PointerMode.fromWire(wire)) },
+    )
+    Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
+}
+
+/// The host's audio switch. Absent for a host with no sound source: a switch
+/// there would imply a capability the host does not have.
+@Composable
+private fun AudioSection(audio: AudioState, onMute: (Boolean) -> Unit) {
+    // Sound is a live control, so it sits at the top of the list
+    // rather than behind the detail page. Hidden entirely for a
+    // host without an audio source: a switch there would imply a
+    // capability the host does not have.
+    if (audio.available) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .border(1.dp, Color(0xFF3A4C62), RoundedCornerShape(12.dp))
+                .background(Color(0x1F1E2938), RoundedCornerShape(12.dp))
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("声音", color = Color(0xFFEEF3FA), fontSize = 14.sp)
+                Text(
+                    when {
+                        audio.muted -> "已静音：不再向主机请求声音。"
+                        // Focus paused the track: a transient loss
+                        // (call, beep) keeps the stream, a
+                        // permanent one stopped it until the user
+                        // asks again.
+                        audio.pausedByFocus ->
+                            AudioFocusPolicy.pauseLabel(permanent = !audio.playing)
+                        audio.playing -> "正在播放主机的声音" +
+                            (audio.format?.let { " · ${it.label()}" } ?: "")
+                        else -> "会话页打开时自动播放主机的声音。"
+                    },
+                    color = if (audio.pausedByFocus && !audio.muted) Color(0xFFFFC66D)
+                    else Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                )
+                if (audio.notice.isNotEmpty()) {
+                    Text(
+                        audio.notice,
+                        color = Color(0xFFFF8F87),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            Switch(checked = !audio.muted, onCheckedChange = { on -> onMute(!on) })
+        }
+    }
+}
+
+/// Monitor picker; empty for a single-screen host, which is why the caller can
+/// hand it in unconditionally.
+@Composable
+private fun DisplayPickerSection(displays: DisplayState, onSelectDisplay: (Int) -> Unit) {
+    // A host with one screen has nothing to choose; the section
+    // only exists when the welcome listed several monitors.
+    if (displays.switchable) {
+        Text("显示器", color = Color(0xFFEEF3FA), fontSize = 14.sp)
+        Text(
+            "主机正在采集的屏幕；切换对这台主机上的所有会话生效。",
+            color = Color(0xFFA8B5C7),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+        )
+        displays.displays.forEach { display ->
+            val selected = display.index == displays.current
+            val pending = display.index == displays.pending
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .background(
+                        color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onSelectDisplay(display.index) }
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        display.label(),
+                        color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                        fontSize = 14.sp,
+                    )
+                    val note = when {
+                        pending -> "正在切换…"
+                        else -> display.badge()
+                    }
+                    if (note.isNotEmpty()) {
+                        Text(
+                            note,
+                            color = if (pending) Color(0xFFFFC66D) else Color(0xFFA8B5C7),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+                if (selected) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "正在使用",
+                        tint = Color(0xFF5EEAD4),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// The quality tiers. The heading is written here rather than by the caller:
+/// a single-screen host used to reach the list with no title above it.
+@Composable
+private fun QualitySection(quality: QualityState, onSelect: (QualityTier) -> Unit) {
+    Text(
+        "画质",
+        color = Color(0xFFEEF3FA),
+        fontSize = 14.sp,
+        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+    )
+    QualityTier.entries.forEach { tier ->
+        val selected = tier == quality.tier
+        val plan = planFor(tier, quality.network)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .border(
+                    width = 1.dp,
+                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .background(
+                    color = if (selected) Color(0x1F5EEAD4) else Color(0x001E2938),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .clickable { onSelect(tier) }
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tier.label,
+                    color = if (selected) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                    fontSize = 14.sp,
+                )
+                Text(
+                    tier.hint,
+                    color = Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                )
+                if (tier == QualityTier.AUTO) {
+                    Text(
+                        "${quality.network.label}下：${planSummary(plan)}",
+                        color = Color(0xFF5EEAD4),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "已选择",
+                    tint = Color(0xFF5EEAD4),
+                )
+            }
         }
     }
 }

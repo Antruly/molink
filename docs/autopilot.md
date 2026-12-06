@@ -1372,6 +1372,28 @@
 > 提示与画质行不重叠（`…-panel-font130.png`）。`testDebugUnitTest` 46 套件 286 例 0 失败，
 > `logcat -b crash` 0 行，`adb install -r` Success。
 > 未验证：真机手感（药丸在 48 dp 触摸目标上的观感）；横屏下与其它面板同屏排版。
+> 横屏「画面」面板改双栏（0.12.122 / 12122）：上一轮把「显示与触控」放在面板最上面之后，横屏
+> （1080×2340 转 2340×1080，面板正文只剩约 127 dp）一开面板只看得见这一节，六档画质全部落到
+> 折叠线以下——面板的主内容反而要划三屏。现在 `ui/PanelLayout.twoColumns(宽, 高)`（纯函数，单测
+> `PanelLayoutTest` 5 例）只在「屏矮（<600 dp）且每栏仍有 ≥320 dp」时把正文拆成两栏：左栏画质档位、
+> 右栏「连接详情 / 显示与触控 / 声音 / 显示器」，两栏各自滚动；竖屏、平板（≥600 dp 高）与小横窗
+> 仍是原来的单栏，摘要区照旧钉在顶部。顺带把单显示器宿主一直缺的「画质」小标题补上（它此前只在
+> 主机有多块屏、跟着「显示器」栏才出现），摘要块与三个段落抽成 `PanelSummary` / `DisplayTouchSection`
+> / `AudioSection` / `DisplayPickerSection`，两种排版共用一份实现。
+> 实测（molink3 5556 + 本机 core 40701 瓦片 640×360，`cmd window user-rotation lock 1`）：横屏开面板
+> 左栏直接是「画质」+自动/流畅/均衡三档、右栏是当前网络/主机已应用/连接详情/显示与触控
+> （`docs/screenshots/android-0.12.122-panel-landscape.png`）；两栏分别上滑互不影响，左栏到最后是
+> 无损/极速、右栏是触控方式两枚药丸与各自提示
+> （`…-panel-landscape-scrolled.png`）；转回竖屏仍是单栏：显示与触控 → 触控方式 → 画质六档
+> （`…-panel-portrait.png`），上滑后摘要三行（当前网络/已应用/连接详情）留在原位、档位滚到极速，
+> 说明钉顶与滚动分工正确。系统字号 1.3 倍下横屏两栏文字不溢出列宽、右栏最长的
+> 「主机已应用：高清 · 45 fps · 当前解码 deflate-bgra」完整显示（`…-panel-landscape-font130.png`），
+> 竖屏 1.3 倍六档单栏可滚到底（`…-panel-portrait-font130.png`）。旋转与字号变更全程同一进程
+> （pid 不变）、`MolinkConnection` 无 `reconnect` 行，宿主 `/healthz` `sessions=1`；`logcat -b crash`
+> 0 行；`testDebugUnitTest` 47 套件 291 例 0 失败；`adb install -r` Success，versionName 0.12.122 /
+> versionCode 12122，`firstInstallTime` 仍为 2026-12-05 15:44:43（覆盖安装未卸载）。
+> 未验证：真机与平板/折叠屏（两栏阈值只按 dp 推算）；多显示器宿主的「显示器」栏与有声音宿主的
+> 「声音」卡片放进右栏后的排版（本机宿主只有一块屏、没有音频源，两段在两种排版下都没渲染过）。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
