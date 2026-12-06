@@ -1170,6 +1170,12 @@ export class MolinkClient {
           ...(clientId ? { device_id: clientId } : {}),
           client: 'molink-web',
           protocol: PROTOCOL_VERSION,
+          // The window this page can read. A host whose range overlaps it
+          // carries the session at the highest shared version; a host from
+          // before the window existed ignores both fields and reads
+          // `protocol` above.
+          protocol_min: PROTOCOL_VERSION,
+          protocol_max: PROTOCOL_VERSION,
         }
         this.sendHello()
       }

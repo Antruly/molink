@@ -3604,31 +3604,68 @@ void session_controller::on_text(const std::string& text) {
   }
 
   if (type == "hello") {
-    // Wire-version gate. `protocol` is optional, so a client from before the
-    // field existed keeps working as version 1; a malformed value is ignored
+    // Wire-version gate. The three fields are optional, so a client from
+    // before them keeps working as version 1; a malformed value is ignored
     // like any other unknown field rather than failing an otherwise valid
-    // hello. A newer major version is different: its message layout is not
-    // known here, so the session is declined before any of it is decoded.
-    double hello_protocol_value = 0;
-    const bool hello_protocol_present =
-        number_field(j, "protocol", hello_protocol_value);
+    // hello. A viewer that can read more than one layout may state a window
+    // (`protocol_min`/`protocol_max`) instead of a single version; the session
+    // runs whenever the viewer's window and this host's overlap. A window with
+    // no overlap is declined before any of its messages are decoded.
+    protocol::hello_version_claim hello_claim;
+    hello_claim.has_version = number_field(j, "protocol", hello_claim.version);
+    hello_claim.has_min = number_field(j, "protocol_min", hello_claim.min);
+    hello_claim.has_max = number_field(j, "protocol_max", hello_claim.max);
     const protocol::hello_version hello_version =
-        protocol::negotiate_hello_version(hello_protocol_present,
-                                          hello_protocol_value);
+        protocol::negotiate_hello_claim(hello_claim);
     session->viewer_protocol = hello_version.claimed;
     if (!hello_version.compatible()) {
       const std::string claimed =
           hello_version.claimed > 0
               ? std::to_string(hello_version.claimed)
               : std::string("unreadable");
+      // The fields only reach this block when the host must refuse, so any
+      // stated bound is a usable whole number; print it as one instead of the
+      // default six decimals.
+      auto bound_text = [](double value) {
+        return std::to_string(static_cast<int>(value));
+      };
       diag().log(diag_level::warn, "session.hello", "protocol unsupported",
                  {{"peer", peer_ip},
                   {"viewer", claimed},
-                  {"host", std::to_string(protocol::kProtocolVersion)}});
+                  {"viewer_min", hello_claim.has_min
+                                     ? bound_text(hello_claim.min)
+                                     : std::string("")},
+                  {"viewer_max", hello_claim.has_max
+                                     ? bound_text(hello_claim.max)
+                                     : std::string("")},
+                  {"verdict", protocol::hello_version_verdict_name(
+                                  hello_version.verdict)},
+                  {"host", std::to_string(protocol::kProtocolVersion)},
+                  {"host_min", std::to_string(protocol::kProtocolMin)},
+                  {"host_max", std::to_string(protocol::kProtocolMax)}});
+      const std::string viewer_window =
+          hello_claim.window_stated()
+              ? (hello_claim.has_min && hello_claim.has_max
+                     ? "viewer accepts protocol " + bound_text(hello_claim.min) +
+                           ".." + bound_text(hello_claim.max)
+                     : hello_claim.has_min
+                           ? "viewer accepts protocol " +
+                                 bound_text(hello_claim.min) + " and newer"
+                           : "viewer accepts protocol up to " +
+                                 bound_text(hello_claim.max))
+              : (hello_version.verdict ==
+                         protocol::hello_version_verdict::too_old
+                     ? "viewer speaks only up to protocol " + claimed
+                     : "viewer asked for protocol " + claimed);
+      const std::string direction =
+          hello_version.verdict == protocol::hello_version_verdict::too_old
+              ? " (too old)"
+              : " (too new)";
       send_error(transport.get(), "protocol_unsupported",
                  "host speaks protocol " +
-                     std::to_string(protocol::kProtocolVersion) +
-                     ", viewer asked for " + claimed);
+                     std::to_string(protocol::kProtocolMin) + ".." +
+                     std::to_string(protocol::kProtocolMax) + ", " +
+                     viewer_window + direction);
       close_transport(transport_close::policy, "protocol version");
       return;
     }
