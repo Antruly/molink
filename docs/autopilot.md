@@ -1453,6 +1453,26 @@
 > 旁证发现（本轮未改）：系统字号变更不在 `configChanges` 里，改字号会重建 Activity，会话页的缩放、
 > 打开的条带/面板与滚动位置随之复原；连画面本身不断（会话在应用级），但属于“不该被当成一次切换”的状态丢失。
 > 下一步：把 `fontScale` 加进 `configChanges`，用「会话页开着条带改字号」验证状态保留；再复查真机与平板。
+> 系统字号变更就地重排（0.12.126 / 12126）：`MainActivity` 的 `configChanges` 只有
+> orientation/screenSize/screenLayout/keyboardHidden/density，改系统字号会重建 Activity——
+> 会话本身不断（socket 在应用级），但页面上的本地缩放、已打开的条带与面板、剪贴板草稿、滚动
+> 位置全被复原，看着像一次切换。现在把 `fontScale` 并入同一列表，靠 Compose 的
+> `AndroidComposeView.onConfigurationChanged` 重新读 density 就地重排。实测（molink3 5556 +
+> 本机 core 40701 瓦片 640×360，横屏）：会话页开着组合键条，字体 1.0 → 1.3 后条带仍在且按新
+> 字号重排——Ctrl 芯片 62→82 px 宽，单键行 815–881 → 793–881，条带标题上移到 519–605，
+> 左栏九键仍完整（`docs/screenshots/android-0.12.126-font-strip-130.png`；改前同一操作条带整条
+> 消失，仅剩画面与底部手柄，`…android-0.12.125-font-change-strip-gone.png`）；1.3 → 1.0 反向
+> 同样保留。横屏「画面」面板开着时 1.3 → 1.0，面板不关、两栏重排，左栏由自动/流畅两档变为
+> 自动/流畅/均衡可见（`…-font-panel-100.png` 对 `…-font-panel-130.png`）；剪贴板页输入框里
+> 已有 `fontkeep`，改字号后文字仍在、键盘仍开、发送区按钮完整（`…-font-draft-kept.png`）。
+> 全程同一进程（pid 29013）、`logcat` 无 `ActivityTaskManager` 重建行、无 `hello`/重连，
+> `video-push` 仍每 10 s 续约；1.3 倍字号下工具条主机名与两行状态不裁切
+> （`…-toolbar-font130.png`），画面左右黑边 210/210 对称（`cropdetect` 1920×900 居中）。
+> `testDebugUnitTest` 48 套件 296 例 0 失败，`logcat -b crash` 0 行，`adb install -r` Success，
+> versionName 0.12.126 / versionCode 12126，`firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机改字号时各家输入法高度变化（本模拟器 Gboard 弹出时字段与按钮仍完整）、平板/折叠屏、
+> 真机横屏手势条；本地缩放未单独用捏合复测（与条带/面板同为 `remember` 状态，机制相同）。
+> 下一步：真机走查仍是最大缺口；桌面端遗留（拖动断线、多编码器双客户端实测）可作下一项。
 
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，

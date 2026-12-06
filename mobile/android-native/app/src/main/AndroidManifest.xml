@@ -25,9 +25,12 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.MoLink">
+        <!-- fontScale is handled in place: a system font-size change must not
+             recreate the activity, or the session's zoom, open panels and
+             scroll positions reset mid-use. Compose re-reads the density. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
