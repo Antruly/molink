@@ -1282,6 +1282,35 @@
 > 未验证：真机上的策略切换手感；`forbidden` 只在代码路径上拦截（新界面已不产生该错误），
 > 未构造出运行中收窄权限的宿主。
 
+> 手机文件放进主机剪贴板（0.12.118 / 12118）：此前只能把主机剪贴板里的文件拉到手机
+> （0.12.100），反方向缺失——手机拍的照片要先用文件页上传，再在电脑上自己找路径复制。
+> 现在剪贴板面板下半区「发送文件到主机」可多选：文件走普通上传通道（进度、取消、仅 Wi-Fi
+> 守卫同文件页），每个 `done` 的绝对路径收进 `transfer/ClipboardBatch`，最后一个文件落定时
+> 一次发 `{"type":"file","action":"clipboard-set","paths":[...]}`；主机回
+> `{"action":"clipboard","ok":true,"count":N}` 后行内写「已把 N 个文件放进主机剪贴板，
+> 可在远程桌面粘贴」。批量而非逐个发送，避免中途失败留下半份剪贴板；整批都没落地时不发
+> 空的 clipboard-set。可选按钮要求 `clipboard_write` + `files_write` + `welcome.clipboard`
+> 三者同时成立，缺哪项就在旁边写明原因（不授权上传 / 不授权写剪贴板 / 主机无剪贴板后端）。
+> `tools/fake_file_host.py` 补上 `offer`/`0x12` 上传、`complete`→`done` 与 `clipboard-set`
+> 应答（`--no-clipboard` 模拟无剪贴板后端）。
+> 实测（molink3 5556，会抢焦点的 com.mymd.app 已在前台时仍以单条 adb shell 串起操作）：
+> ① 假宿主 40891（clipboard=true）：面板「发送文件到主机」可选；多选 clip-b.png(12 000 B)
+> + clip-a.bin(48 000 B) → 宿主日志 `offer id=100/101` → 两次 `complete` → 一条
+> `clipboard-set #1 paths=['/tmp/molink-clip-uploads/clip-b.png',
+> '/tmp/molink-clip-uploads/clip-a.bin'] present=2`，面板「已把 2 个文件放进主机剪贴板，
+> 可在远程桌面粘贴。」；两文件 sha256 `e9be1975…bcc6` / `540b0fea…31de` 与手机源文件一致
+> （`docs/screenshots/android-0.12.118-clipboard-sent.png`）。单文件回归：再选 clip-a.bin →
+> `clipboard-set #2 paths=['…/clip-a (1).bin'] present=1`、面板「已把 1 个文件…」，
+> sha256 仍 `540b0fea…31de`。
+> ② 本机 core 40701（构建时无 X11 剪贴板，`welcome.clipboard=false`）：面板「发送文件到
+> 主机」按钮置灰、旁注「主机没有启用剪贴板，文件放不进去。」（`…-clipboard-host-off.png`），
+> 不再白传一遍文件才失败。
+> 未验证：真实 Windows 宿主的 CF_HDROP 粘贴（本机 core 无剪贴板后端，假宿主只证明协议形状
+> 与落地路径）；真机 SAF 多选手感；「整批落定才发」的失败分支只有 `ClipboardBatchTest`
+> 6 例覆盖，未在真机断开上传途中复现。
+> `testDebugUnitTest` 46 套件 286 例 0 失败，`logcat -b crash` 应用 0 行，`adb install -r`
+> Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

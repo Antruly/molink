@@ -218,6 +218,16 @@
   当成文本剪贴板，避免把文件列表冲掉。分块与状态判定在 `net/ClipboardPull`、行匹配在
   `transfer/ClipboardTask`（单测覆盖），端到端用 `tools/fake_clipboard_host.py`
   （`--with-gone-file` 可演示状态 2 的拒绝路径）。
+  手机文件 → 主机剪贴板（0.12.118 / 12118）：面板下半区「发送文件到主机」多选手机文件，
+  先按普通上传通道传到主机（进度、取消、仅 Wi-Fi 守卫都与文件页一致，上传行出现在文件页
+  队列里），每个 `done` 的绝对路径收集起来，最后一个文件结束后再发一条
+  `{"type":"file","action":"clipboard-set","paths":[...]}`，主机回
+  `{"action":"clipboard","ok":true,"count":N}` 后提示「已把 N 个文件放进主机剪贴板，可在
+  远程桌面粘贴」。逐文件发送会在中途失败时留下一半的剪贴板内容，所以只有整批落定才发送；
+  失败/取消的文件只是少一个路径，整批都没落地则不发空的 `clipboard-set`。只有
+  `clipboard_write` 与 `files_write` 同时授予、且 `welcome.clipboard` 为真时才可选文件，
+  否则按钮置灰并写明原因（未授权上传 / 未授权写剪贴板 / 主机没有剪贴板后端）。
+  计数与判定在 `transfer/ClipboardBatch`（单测 `ClipboardBatchTest`）。
 - 已完成（切后台/旋转、会话恢复）：配置变更只重排画面，`TextureView` 与解码器都不重建
   （实测旋转与 Home 返回后 `decoded` 计数继续累加、无 `decoder started`、无重连）。
   系统回收进程后任务回来时，`rememberSaveable` 恢复会话并自动重连；会话页把上一帧

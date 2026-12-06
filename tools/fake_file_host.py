@@ -17,6 +17,7 @@ Then connect the phone to `10.0.2.2:40871`, open 文件传输, and tap the big f
 import argparse
 import asyncio
 import json
+import os
 import struct
 import time
 
@@ -63,12 +64,24 @@ def file_chunk(file_id: int, offset: int, data: bytes) -> bytes:
 
 
 class Host:
-    def __init__(self, size: int, delay: float) -> None:
+    def __init__(self, size: int, delay: float, upload_dir: str, clipboard: bool) -> None:
         self.size = size
         self.delay = delay
         self.cancelled = False
         self.sent_bytes = 0
         self.message_no = 0
+        # Uploads: one `offer` per picked file, bytes arrive as 0x12 packets,
+        # `complete` closes the row and `done` hands the phone the absolute
+        # path the host would have written. The clipboard pick then sends those
+        # paths back in one `clipboard-set`, which this harness answers like a
+        # host with a working file clipboard (--no-clipboard reproduces a core
+        # built without one).
+        self.upload_dir = upload_dir
+        self.clipboard = clipboard
+        self.uploads: dict[int, dict] = {}
+        self.next_upload_id = 100
+        self.clipboard_sets = 0
+        os.makedirs(self.upload_dir, exist_ok=True)
 
     def welcome(self, name: str) -> dict:
         return {
@@ -96,7 +109,17 @@ class Host:
             ],
             "display_index": 0,
             "video_push": False,
-            "clipboard": False,
+            "clipboard": self.clipboard,
+            "clipboard_pull": False,
+            "capabilities": {
+                "screen": True,
+                "input": True,
+                "clipboard_read": True,
+                "clipboard_write": self.clipboard,
+                "files_read": True,
+                "files_write": True,
+                "audio": False,
+            },
             "audio": False,
             "name": name,
         }
@@ -121,6 +144,19 @@ async def handler(conn, host: Host) -> None:
     try:
         async for message in conn:
             if not isinstance(message, str):
+                if len(message) >= 32 + 16 and message[5] == PACKET_TYPE_FILE_DATA:
+                    file_id, _flags, offset = struct.unpack_from("<IIQ", message, 32)
+                    data = message[48:]
+                    entry = host.uploads.get(file_id)
+                    if entry is not None and data:
+                        entry["buf"][offset:offset + len(data)] = data
+                        entry["received"] = max(entry["received"], offset + len(data))
+                        if entry["received"] >= entry["next_ack"]:
+                            entry["next_ack"] += 1024 * 1024
+                            await send(json.dumps({
+                                "type": "file", "action": "file-ack",
+                                "id": file_id, "received": entry["received"],
+                            }))
                 continue
             try:
                 doc = json.loads(message)
@@ -178,6 +214,63 @@ async def handler(conn, host: Host) -> None:
                           flush=True)
                     await send(json.dumps({"type": "file", "action": "cancelled",
                                            "id": TRANSFER_ID}))
+                elif action == "offer":
+                    name = str(doc.get("name") or "upload.bin")
+                    size = int(doc.get("size") or 0)
+                    file_id = host.next_upload_id
+                    host.next_upload_id += 1
+                    host.uploads[file_id] = {
+                        "name": name, "size": size, "received": 0,
+                        "next_ack": 1024 * 1024, "buf": bytearray(size),
+                    }
+                    print(f"offer id={file_id} name={name!r} size={size} dest={doc.get('dest')!r}",
+                          flush=True)
+                    await send(json.dumps({
+                        "type": "file", "action": "accept", "id": file_id,
+                        "chunk": 256 * 1024, "dir": host.upload_dir,
+                    }))
+                elif action == "complete":
+                    file_id = int(doc.get("id") or 0)
+                    entry = host.uploads.get(file_id)
+                    if entry is None:
+                        await send(json.dumps({"type": "file", "action": "done",
+                                               "id": file_id, "ok": False}))
+                        continue
+                    path = os.path.join(host.upload_dir, entry["name"])
+                    stem, ext = os.path.splitext(path)
+                    bump = 1
+                    while os.path.exists(path):
+                        path = f"{stem} ({bump}){ext}"
+                        bump += 1
+                    with open(path, "wb") as out:
+                        out.write(bytes(entry["buf"]))
+                    entry["path"] = path
+                    entry["done"] = True
+                    print(f"complete id={file_id} name={entry['name']!r} "
+                          f"received={entry['received']} path={path}", flush=True)
+                    await send(json.dumps({"type": "file", "action": "done",
+                                           "id": file_id, "ok": True, "path": path}))
+                elif action == "clipboard-set":
+                    host.clipboard_sets += 1
+                    paths = [str(p) for p in (doc.get("paths") or []) if isinstance(p, str)]
+                    present = [p for p in paths if os.path.isfile(p)]
+                    print(f"clipboard-set #{host.clipboard_sets} paths={paths} "
+                          f"present={len(present)}", flush=True)
+                    if not host.clipboard:
+                        await send(json.dumps({
+                            "type": "file", "action": "clipboard", "ok": False,
+                            "message": "the host clipboard does not support file lists",
+                        }))
+                    elif not present:
+                        await send(json.dumps({
+                            "type": "file", "action": "clipboard", "ok": False,
+                            "message": "no valid files to copy",
+                        }))
+                    else:
+                        await send(json.dumps({
+                            "type": "file", "action": "clipboard", "ok": True,
+                            "count": len(present),
+                        }))
     except websockets.exceptions.ConnectionClosed as exc:
         print(f"connection closed: {exc}", flush=True)
     finally:
@@ -190,9 +283,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=40871)
     parser.add_argument("--size-mb", type=int, default=50)
     parser.add_argument("--delay", type=float, default=0.05)
+    parser.add_argument("--upload-dir", default="/tmp/molink-fake-uploads")
+    parser.add_argument("--no-clipboard", action="store_true",
+                        help="answer clipboard-set like a core without a file clipboard")
     args = parser.parse_args()
 
-    host = Host(args.size_mb * 1024 * 1024, args.delay)
+    host = Host(args.size_mb * 1024 * 1024, args.delay, args.upload_dir,
+                not args.no_clipboard)
 
     def process_request(connection, request):
         if request.path.startswith("/api/device"):

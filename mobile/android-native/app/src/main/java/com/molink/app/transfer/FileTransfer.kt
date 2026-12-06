@@ -162,6 +162,12 @@ class FileTransfer(
     private val _notice = MutableStateFlow("")
     val notice: StateFlow<String> = _notice.asStateFlow()
 
+    /// Progress of a "send phone files to the host clipboard" pick. The upload
+    /// rows themselves live in the ordinary task list; this state only says how
+    /// far the pick got and how the host answered the final `clipboard-set`.
+    private val _clipboardSend = MutableStateFlow(ClipboardSendState())
+    val clipboardSend: StateFlow<ClipboardSendState> = _clipboardSend.asStateFlow()
+
     /// Set by the session: returns the reason the current link may not carry a
     /// transfer (仅 Wi-Fi 传文件 on cellular), or null when it may. Checked
     /// before a task is queued, so nothing is half-started and then dropped.
@@ -221,6 +227,10 @@ class FileTransfer(
     /// for (and possibly a stale one drained when a new pull starts).
     private val clipboardReplies = Channel<ClipboardReply>(Channel.UNLIMITED)
     private var clipboardJob: Job? = null
+    /// The pick currently uploading for the host's clipboard. Set when the
+    /// selection is queued and cleared when the last file settles (or the link
+    /// drops), so a second pick cannot fold its paths into the first one.
+    private var clipboardPick: ClipboardBatch? = null
     private val nextTaskId = AtomicLong(1)
 
     init {
@@ -430,12 +440,68 @@ class FileTransfer(
         }
     }
 
+    /// Queue one pick of phone files for the host's clipboard.
+    ///
+    /// The host can only put real files on its file clipboard, so each pick is
+    /// uploaded first (the ordinary queue, with progress, cancel and the 仅 Wi-Fi
+    /// guard), and the absolute paths it reports back are sent in one
+    /// `clipboard-set`. That is the same two-step the desktop web client uses:
+    /// upload, then point the host's clipboard at the result.
+    fun sendFilesToClipboard(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        transferGuard?.invoke()?.let { blocked ->
+            _notice.value = blocked
+            _clipboardSend.value = ClipboardSendState(message = blocked, failed = true)
+            return
+        }
+        if (synchronized(lock) { clipboardPick != null }) {
+            _clipboardSend.value = _clipboardSend.value.copy(
+                message = "上一批文件还没传到主机，等它结束后再试。",
+                failed = true,
+            )
+            return
+        }
+        scope.launch {
+            val works = mutableListOf<Work.Upload>()
+            var skipped = 0
+            for (uri in uris) {
+                val meta = readMeta(uri)
+                if (meta == null) {
+                    skipped++
+                    continue
+                }
+                works += Work.Upload(
+                    nextTaskId.getAndIncrement(), uri, meta.first, meta.second,
+                    resume = "android|${meta.first}|${meta.second}",
+                    dest = "",
+                )
+            }
+            if (works.isEmpty()) {
+                Log.i(TAG, "clipboard send picked=${uris.size} queued=0 skipped=$skipped")
+                _clipboardSend.value = ClipboardSendState(
+                    message = "选中的文件都读不出来，没能发送到主机剪贴板。",
+                    failed = true,
+                )
+                return@launch
+            }
+            synchronized(lock) { clipboardPick = ClipboardBatch(works.map { it.localId }) }
+            _clipboardSend.value = ClipboardSendState(
+                running = true,
+                total = works.size,
+                message = if (skipped > 0) "另有 $skipped 个文件读不出来，已跳过。" else "",
+            )
+            works.forEach { enqueue(it) }
+            Log.i(TAG, "clipboard send picked=${uris.size} queued=${works.size} skipped=$skipped")
+        }
+    }
+
     fun cancel(taskId: Long) {
         synchronized(lock) {
             val queued = queue.firstOrNull { it.localId == taskId }
             if (queued != null) {
                 queue.remove(queued)
                 finishTask(taskId, TransferStatus.CANCELLED, "已取消")
+                settleClipboard(taskId, null)
                 return
             }
             val work = active
@@ -448,6 +514,7 @@ class FileTransfer(
                 }
                 dropActive()
                 finishTask(taskId, TransferStatus.CANCELLED, "已取消")
+                settleClipboard(taskId, null)
                 pump()
             }
         }
@@ -464,6 +531,7 @@ class FileTransfer(
             while (queue.isNotEmpty()) {
                 val waiting = queue.removeFirst()
                 finishTask(waiting.localId, TransferStatus.CANCELLED, "已取消")
+                settleClipboard(waiting.localId, null)
                 count++
             }
             val work = active
@@ -476,6 +544,7 @@ class FileTransfer(
                 }
                 dropActive()
                 finishTask(work.localId, TransferStatus.CANCELLED, "已取消")
+                settleClipboard(work.localId, null)
                 count++
             }
             if (count > 0) {
@@ -565,6 +634,7 @@ class FileTransfer(
             "cancel" -> onHostCancel(message)
             "file-failed" -> onHostCancel(message)
             "mkdir" -> onMkdir(message)
+            "clipboard" -> onClipboardSet(message)
             "forbidden_path" -> {
                 _notice.value = "主机不允许写入该位置。"
                 failIfActive(message)
@@ -614,6 +684,13 @@ class FileTransfer(
     fun onDisconnected() {
         synchronized(lock) {
             pendingFolder = null
+            if (clipboardPick != null) {
+                clipboardPick = null
+                _clipboardSend.value = ClipboardSendState(
+                    message = "连接已断开，文件没能放进主机剪贴板。",
+                    failed = true,
+                )
+            }
             dropActive()
             while (queue.isNotEmpty()) {
                 val work = queue.removeFirst()
@@ -1001,7 +1078,11 @@ class FileTransfer(
             work.localId, TransferStatus.DONE,
             if (path.isNotBlank()) "已保存到主机：$path" else "已完成",
         )
-        _notice.value = if (path.isNotBlank()) "主机已保存：$path" else "上传完成"
+        val forClipboard = inClipboardPick(work.localId)
+        if (!forClipboard) {
+            _notice.value = if (path.isNotBlank()) "主机已保存：$path" else "上传完成"
+        }
+        settleClipboard(work.localId, path)
         val shown = _listing.value?.path
         synchronized(lock) {
             active = null
@@ -1016,6 +1097,77 @@ class FileTransfer(
                 browse(work.dest)
             }
         }
+    }
+
+    /// True while @p id belongs to the upload pick headed for the clipboard.
+    private fun inClipboardPick(id: Long): Boolean =
+        synchronized(lock) { clipboardPick?.owns(id) == true }
+
+    /// Records one upload of the clipboard pick. When the last file settles the
+    /// host paths go out as one `clipboard-set`: a partial set would paste an
+    /// incomplete copy and still look successful, so nothing is sent until every
+    /// file is accounted for (failed and cancelled files included).
+    private fun settleClipboard(id: Long, hostPath: String?) {
+        val settled = synchronized(lock) {
+            val current = clipboardPick ?: return
+            when (val outcome = current.settle(id, hostPath)) {
+                ClipboardBatch.Outcome.IGNORED -> return
+                ClipboardBatch.Outcome.WAITING -> {
+                    _clipboardSend.value = _clipboardSend.value.copy(
+                        settled = current.settled,
+                        total = current.total,
+                    )
+                    return
+                }
+                else -> {
+                    clipboardPick = null
+                    Triple(current, current.paths, outcome)
+                }
+            }
+        }
+        val batch = settled.first
+        val paths = settled.second
+        if (settled.third != ClipboardBatch.Outcome.READY || paths.isEmpty()) {
+            Log.i(TAG, "clipboard send ended without a host path total=${batch.total}")
+            _clipboardSend.value = ClipboardSendState(
+                total = batch.total,
+                settled = batch.total,
+                message = "文件没有传到主机，没能放进主机剪贴板。",
+                failed = true,
+            )
+            return
+        }
+        val array = JSONArray()
+        paths.forEach { array.put(it) }
+        val sent = sendJson(
+            JSONObject().put("type", "file")
+                .put("action", "clipboard-set").put("paths", array),
+        )
+        Log.i(TAG, "clipboard set files=${paths.size} sent=$sent")
+        _clipboardSend.value = ClipboardSendState(
+            running = sent,
+            total = batch.total,
+            settled = batch.total,
+            message = if (sent) "正在放入主机剪贴板…" else "连接已断开，文件没能放进主机剪贴板。",
+            failed = !sent,
+        )
+    }
+
+    /// The answer to `clipboard-set`: `ok` plus how many files the host put on
+    /// its clipboard, or a `message` when it has no file clipboard (a core
+    /// built without one, or a session with no desktop).
+    private fun onClipboardSet(message: JSONObject) {
+        if (!_clipboardSend.value.running) return
+        val ok = message.optBoolean("ok", false)
+        val count = message.optInt("count", 0)
+        val raw = message.optString("message")
+        Log.i(TAG, "clipboard set answer ok=$ok count=$count message=$raw")
+        _clipboardSend.value = _clipboardSend.value.copy(
+            running = false,
+            message = if (ok) "已把 $count 个文件放进主机剪贴板，可在远程桌面粘贴。" else ClipboardBatch.failureText(raw),
+            failed = !ok,
+        )
+        if (ok) _notice.value = "已放入主机剪贴板：$count 个文件"
     }
 
     private fun onHostCancel(message: JSONObject) {
@@ -1035,6 +1187,7 @@ class FileTransfer(
         synchronized(lock) {
             dropActive()
             finishTask(work.localId, TransferStatus.FAILED, reason)
+            settleClipboard(work.localId, null)
             pump()
         }
     }

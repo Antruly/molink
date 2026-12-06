@@ -3867,6 +3867,8 @@ private fun SessionScreen(
                 state = clipboard,
                 autoCopy = autoCopyClipboard,
                 canWrite = caps.clipboardWrite,
+                canUpload = caps.filesWrite,
+                hostClipboard = sessionScreen?.clipboardSupported == true,
                 onAutoCopy = { autoCopyClipboard = it },
                 onClose = { clipboardOpen = false },
             )
@@ -4532,6 +4534,14 @@ private fun ClipboardPanel(
     /// `welcome.capabilities.clipboard_write`: the host may grant reading its
     /// clipboard without letting this phone replace it.
     canWrite: Boolean,
+    /// `welcome.capabilities.files_write`: sending phone files needs both an
+    /// upload (a real host path) and the clipboard write above.
+    canUpload: Boolean,
+    /// `welcome.clipboard`: a core built without a clipboard backend accepts
+    /// uploads but cannot put anything on the host clipboard. The file picker
+    /// stays off there, so the user does not wait for an upload that can only
+    /// end in "cannot paste".
+    hostClipboard: Boolean,
     onAutoCopy: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -4540,10 +4550,19 @@ private fun ClipboardPanel(
     // The file list rows follow the transfer each 下载 started; the tasks live
     // in the session's transfer queue, next to the file panel's own rows.
     val tasks by connection.files.tasks.collectAsState()
+    val send by connection.files.clipboardSend.collectAsState()
     var draft by remember { mutableStateOf("") }
     // Panel-local feedback (the phone side of the clipboard); host failures
     // arrive through `state.notice`.
     var localNote by remember { mutableStateOf("") }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            connection.files.sendFilesToClipboard(uris)
+            localNote = ""
+        }
+    }
 
     // Opening the panel is also a refresh: the host's clipboard may have
     // changed since the last announcement this session received.
@@ -4752,6 +4771,56 @@ private fun ClipboardPanel(
                     color = Color(0xFFA8B5C7),
                     fontSize = 11.sp,
                     modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
+            Text(
+                "发送文件到主机",
+                color = Color(0xFF5EEAD4),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+            )
+            Text(
+                "选中的文件先上传到主机，再放进主机的文件剪贴板；在远程桌面里按 Ctrl+V 就能粘贴。",
+                color = Color(0xFF6B7A90),
+                fontSize = 11.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(50),
+                    enabled = canWrite && canUpload && hostClipboard && !send.running,
+                ) {
+                    Text("选择文件 · 可多选", fontSize = 13.sp)
+                }
+                if (!canWrite || !canUpload || !hostClipboard) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            !canUpload -> "主机未授予上传文件的权限。"
+                            !canWrite -> "主机未授予写入剪贴板的权限。"
+                            else -> "主机没有启用剪贴板，文件放不进去。"
+                        },
+                        color = Color(0xFFA8B5C7),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            if (send.running || send.message.isNotEmpty()) {
+                val uploading =
+                    if (send.running && send.settled < send.total) {
+                        "正在上传 ${send.settled}/${send.total}…"
+                    } else {
+                        ""
+                    }
+                Text(
+                    listOf(uploading, send.message).filter { it.isNotEmpty() }.joinToString(" "),
+                    color = if (send.failed) Color(0xFFFF8F87) else Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
             Row(
