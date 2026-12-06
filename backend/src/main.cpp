@@ -1055,6 +1055,17 @@ int main(int argc, char** argv) {
   deps.http3_available = http3_available;
   session_opts.quic_available = quic_available;
   session_opts.http3_available = http3_available;
+  // Remote terminal. Created before the listeners below: their handler
+  // lambdas copy `session_opts`, so a terminal attached afterwards never
+  // reached a QUIC/TCP/HTTP3 session. The browser path (/ws/session) is
+  // registered later and did get it, which is why the gap stayed invisible.
+  // The manager is host-global so a viewer disconnect only detaches: the PTY
+  // keeps running and its output keeps filling the ring for `term-attach`.
+  auto terminal = std::make_shared<terminal_service>();
+  session_opts.terminal = terminal;
+  session_opts.terminal_enabled = [auth] {
+    return auth->settings().terminal_enabled;
+  };
   // A QUIC client has no URL to put a token in: it opens a stream and sends
   // the same hello JSON as a browser, so the controller starts unauthenticated
   // and authenticates on that first text message.
@@ -1155,11 +1166,9 @@ int main(int argc, char** argv) {
 #endif
   };
 
-  // Remote terminal. The manager is host-global so a viewer disconnect only
-  // detaches: the PTY keeps running and its output keeps filling the ring for
-  // `term-attach`. The timer drains every session even with no viewer, which
-  // is also what prevents a full PTY from blocking the child.
-  auto terminal = std::make_shared<terminal_service>();
+  // The terminal manager itself was created before the listeners so every
+  // session flavour inherits it. This timer drains every session even with no
+  // viewer, which is also what prevents a full PTY from blocking the child.
   auto terminal_timer = std::make_unique<uvcpp::uvcpp_timer>(app.loop());
   if (terminal_timer->init() == 0) {
     terminal_timer->start(
@@ -1172,10 +1181,6 @@ int main(int argc, char** argv) {
   // re-attached from the other. The switch is read live: turning the terminal
   // off stops new opens and drops the channel from the next hello, without
   // touching a running process.
-  session_opts.terminal = terminal;
-  session_opts.terminal_enabled = [auth] {
-    return auth->settings().terminal_enabled;
-  };
 
   auto p2p = std::make_shared<p2p_manager>(
       app.loop(),

@@ -12,6 +12,13 @@ channel exactly as a viewer does:
     carrier that actually carried the session (QUIC for this run), and that a
     WebSocket session on the same host is logged as the fallback with a reason.
 
+`--terminal-lines N` adds the terminal channel on that same stream: the probe
+enables the host terminal, runs `seq 1 N` in a PTY, and checks every
+`terminal_data` (0x1a) packet — `seq` must equal the running byte count, the
+concatenated bytes must match the command's output, and no packet may exceed
+the 64 KiB chunk limit. With `--terminal-concurrent` the pass runs while video
+frames are flowing, so terminal integrity is judged behind a frame flood.
+
 The probe also proves the M1 reconnect budget: it reconnects with the resume
 token from the first welcome (no second code) and fails when the p95 time to
 the authenticated welcome exceeds 1.5 s.
@@ -61,6 +68,7 @@ HEADER = struct.Struct("<4sBBHIIQII")  # 32 bytes
 PACKET_CONTROL = 0x7F
 PACKET_FRAME = 0x02
 PACKET_FILE_DATA = 0x12
+PACKET_TERMINAL_DATA = 0x1A
 
 
 def molk_packet(ptype: int, payload: bytes = b"", seq: int = 0) -> bytes:
@@ -104,6 +112,23 @@ def file_data_of(payload: bytes):
     return transfer_id, offset, payload[16:]
 
 
+def terminal_body_of(payload: bytes):
+    """(terminal id, first byte seq, bytes) for a terminal_data packet body.
+
+    The body repeats the framing `/ws/terminal` uses: u8 kind (1 = output),
+    u64 terminal id, u64 seq, then the raw bytes. Only output frames carry a
+    sequence number; the probe is a viewer and never sends input frames.
+    """
+    if len(payload) < 17:
+        return None
+    kind = payload[0]
+    terminal_id = struct.unpack_from("<Q", payload, 1)[0]
+    if kind != 0x01 or terminal_id == 0:
+        return None
+    seq = struct.unpack_from("<Q", payload, 9)[0]
+    return terminal_id, seq, payload[17:]
+
+
 # --------------------------------------------------------------------------
 # Host process
 # --------------------------------------------------------------------------
@@ -117,6 +142,16 @@ def free_port() -> int:
 def http_json(port: int, path: str, timeout: float = 5.0):
     with urllib.request.urlopen(
             f"http://127.0.0.1:{port}{path}", timeout=timeout) as reply:
+        return json.loads(reply.read())
+
+
+def http_post_json(port: int, path: str, token: str = "",
+                   timeout: float = 5.0):
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=b"", method="POST")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
         return json.loads(reply.read())
 
 
@@ -374,6 +409,9 @@ class QuicSession:
         self.stream_id = stream_id
         self.parser = MolkParser()
         self.controls: asyncio.Queue = asyncio.Queue()
+        # Every JSON control message seen, kept for checks that run after the
+        # wait (term-exit arrives on the control queue, not the packet one).
+        self.messages: list[dict] = []
         self.file_packets: list[tuple[int, int, bytes]] = []
         self.frames = 0
         self.frame_bytes = 0
@@ -390,12 +428,23 @@ class QuicSession:
     def _on_stream(self, event) -> None:
         for ptype, payload in self.parser.feed(event.data):
             if ptype == PACKET_CONTROL:
-                self.controls.put_nowait(payload.decode("utf-8", "replace"))
+                item = payload.decode("utf-8", "replace")
+                self.controls.put_nowait(item)
+                try:
+                    message = json.loads(item)
+                except Exception:
+                    message = None
+                if isinstance(message, dict):
+                    self.messages.append(message)
             elif ptype == PACKET_FILE_DATA:
                 item = file_data_of(payload)
                 if item is not None:
                     self.file_packets.append(item)
                     self._pending.put_nowait(("file", item))
+            elif ptype == PACKET_TERMINAL_DATA:
+                item = terminal_body_of(payload)
+                if item is not None:
+                    self._pending.put_nowait(("terminal", item))
             elif ptype == PACKET_FRAME:
                 # A frame that crossed the wire is the "still watchable"
                 # signal; the gap between two frames is what a stall looks
@@ -444,6 +493,19 @@ class QuicSession:
 
     async def wait_file_packet(self, timeout: float = 10.0):
         return await asyncio.wait_for(self._pending.get(), timeout)
+
+    async def next_packet(self, timeout: float = 10.0):
+        """The next file or terminal packet, whichever the host sent."""
+        return await asyncio.wait_for(self._pending.get(), timeout)
+
+    def drain_packets(self) -> list:
+        """Everything already queued, without waiting."""
+        items = []
+        while True:
+            try:
+                items.append(self._pending.get_nowait())
+            except asyncio.QueueEmpty:
+                return items
 
     def reset_gap_window(self) -> None:
         """Start measuring the longest frame gap from now on."""
@@ -564,6 +626,93 @@ async def exercise_file_channel(session: QuicSession, upload_dir: str,
         pass
     print(f"ok: download reassembled {len(received)} bytes")
     return host_path, hashlib.sha256(bytes(received)).hexdigest()
+
+
+async def exercise_terminal(session: QuicSession, lines: int,
+                            timeout: float = 120.0) -> dict:
+    """Check a large terminal output arrives byte-exact on this session.
+
+    The host writes output as `terminal_data` (0x1a) packets whose header
+    carries the sequence number of the chunk's first byte. `seq N` prints a
+    deterministic, multi-megabyte stream, so this pass catches a chunk that
+    was dropped, duplicated or reordered while video traffic shares the same
+    QUIC stream: every chunk's `seq` must equal the running byte count, and
+    the concatenation must match the command's output. The PTY may turn LF
+    into CRLF, so comparison normalises that one difference (and nothing
+    else).
+    """
+    command = f"/bin/sh -c 'seq 1 {int(lines)}'"
+    frames_before = session.frames
+    started = time.perf_counter()
+    session.send_json({"type": "term-open", "cols": 200, "rows": 50,
+                       "shell": command})
+    opened = await session.recv_json("term-opened", timeout=15.0)
+    terminal_id = int(opened.get("id") or 0)
+    if terminal_id <= 0:
+        raise RuntimeError(f"term-open returned id {terminal_id}")
+
+    expected = "".join(f"{number}\n" for number in range(1, int(lines) + 1))
+    pieces: list[bytes] = []
+    seq_errors: list[str] = []
+    chunk_sizes: list[int] = []
+    total = 0
+    exit_code = None
+    deadline = time.time() + timeout
+
+    def take(item) -> None:
+        nonlocal total
+        terminal, seq, data = item
+        if terminal != terminal_id:
+            return
+        if seq != total:
+            seq_errors.append(f"chunk at offset {total} carried seq {seq}")
+        pieces.append(data)
+        chunk_sizes.append(len(data))
+        total += len(data)
+
+    while time.time() < deadline:
+        for message in session.messages:
+            if (message.get("type") == "term-exit"
+                    and message.get("id") == terminal_id):
+                exit_code = message.get("code")
+        if exit_code is not None:
+            # The exit message rides the same ordered stream, so every output
+            # packet is already queued; drain it instead of racing the loop.
+            for kind, item in session.drain_packets():
+                if kind == "terminal":
+                    take(item)
+            break
+        try:
+            kind, item = await session.next_packet(timeout=0.2)
+        except asyncio.TimeoutError:
+            continue
+        if kind == "terminal":
+            take(item)
+
+    received = b"".join(pieces)
+    normalized = received.replace(b"\r\n", b"\n")
+    elapsed = max(time.perf_counter() - started, 1e-6)
+    stats = {
+        "id": terminal_id,
+        "lines": int(lines),
+        "bytes": total,
+        "chunks": len(pieces),
+        "max_chunk": max(chunk_sizes) if chunk_sizes else 0,
+        "seconds": elapsed,
+        "mib_per_s": total / (1024 * 1024) / elapsed,
+        "frames": session.frames - frames_before,
+        "exit_code": exit_code,
+        "seq_errors": seq_errors,
+        "content_ok": normalized == expected.encode("utf-8"),
+        "crlf": received != normalized,
+    }
+    print(f"terminal: {total} bytes in {stats['chunks']} packets over "
+          f"{elapsed:.2f} s ({stats['mib_per_s']:.2f} MiB/s), exit "
+          f"{exit_code}, max packet {stats['max_chunk']} B, "
+          f"seq {'ok' if not seq_errors else f'{len(seq_errors)} error(s)'}, "
+          f"bytes {'ok' if stats['content_ok'] else 'MISMATCH'}, "
+          f"{stats['frames']} video frames meanwhile")
+    return stats
 
 
 async def wait_first_frame(session: QuicSession, timeout: float = 10.0,
@@ -879,10 +1028,36 @@ def check_concurrent(video: dict | None, args) -> list[str]:
     return failures
 
 
+def check_terminal(result: dict | None, args) -> list[str]:
+    """Terminal bytes behind a video flood: one stream, every byte in order."""
+    if args.terminal_lines <= 0:
+        return []
+    if not result:
+        return ["the terminal pass did not run"]
+    failures: list[str] = []
+    if args.terminal_concurrent and args.video_soak <= 0:
+        failures.append("--terminal-concurrent needs --video-soak so both run together")
+    if result["seq_errors"]:
+        failures.append("terminal sequence gaps: " +
+                        "; ".join(result["seq_errors"][:3]))
+    if not result["content_ok"]:
+        failures.append(
+            f"terminal output differs from `seq 1 {result['lines']}` "
+            f"({result['bytes']} bytes received)")
+    if result["exit_code"] != 0:
+        failures.append(f"terminal exited with {result['exit_code']}, not 0")
+    if result["max_chunk"] > 64 * 1024:
+        failures.append(f"one terminal packet carried {result['max_chunk']} "
+                        "bytes, the chunk limit is 65536")
+    if args.terminal_concurrent and args.video_soak > 0:
+        if result["frames"] < 1:
+            failures.append("no video frame arrived during the terminal pass")
+    return failures
+
+
 # --------------------------------------------------------------------------
 # Dependency bootstrap
 # --------------------------------------------------------------------------
-
 def ensure_dependencies(workdir: str, allow: bool) -> None:
     try:
         import aioquic  # noqa: F401
@@ -959,6 +1134,13 @@ def main() -> int:
                              "running instead of before it (needs --video-soak)")
     parser.add_argument("--concurrent-min-frames", type=int, default=0,
                         help="frames that must arrive during the file pass")
+    parser.add_argument("--terminal-lines", type=int, default=0,
+                        help="open a terminal that prints `seq 1 N` and "
+                             "verify every 0x1a packet's seq and bytes "
+                             "(0 disables the terminal pass)")
+    parser.add_argument("--terminal-concurrent", action="store_true",
+                        help="run the terminal pass while video frames are "
+                             "flowing on the same session (needs --video-soak)")
     args = parser.parse_args()
 
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
@@ -987,18 +1169,31 @@ def main() -> int:
         token = device["code"]["value"]
         print(f"ok: host ready on {host.port} "
               f"(quic {host.quic_port}, http3 {host.http3_port})")
+        if args.terminal_lines > 0:
+            # The remote terminal ships off by default; the probe is loopback,
+            # so the host accepts the switch and the welcome can advertise it.
+            settings = http_post_json(
+                host.port, "/api/settings?terminal_enabled=1",
+                token=device.get("token", ""))
+            if not settings.get("terminal_enabled"):
+                raise RuntimeError("the host refused terminal_enabled=1")
+            print("ok: host terminal enabled for this run")
 
         outcome = asyncio.run(run_checks(
             host, token, payload, source_digest, args))
         received_digest = outcome["digest"]
         resume_token = outcome["resume"]
         reconnects = outcome["reconnects"]
-        if received_digest != source_digest:
+        file_pass_ran = not (args.terminal_concurrent
+                             and args.concurrent_file_mib <= 0
+                             and args.video_soak > 0)
+        if file_pass_ran and received_digest != source_digest:
             failures.append(
                 f"download sha256 mismatch: {received_digest} != {source_digest}")
         failures.extend(check_relay(outcome["relay"], args))
         failures.extend(check_video(outcome["video"], args))
         failures.extend(check_concurrent(outcome["video"], args))
+        failures.extend(check_terminal(outcome["terminal"], args))
 
         # M1 budget: the resume token a viewer got in its welcome must bring it
         # back within 1.5 s, through QUIC, without spending another code.
@@ -1051,29 +1246,40 @@ def main() -> int:
 async def _run_quic(host: Host, token: str, payload: bytes,
                     source_digest: str, port: int | None = None,
                     video_soak: float = 0.0,
-                    video_codec: str = "", concurrent: bool = False):
-    result = {"digest": "", "session_token": "", "video": None}
+                    video_codec: str = "", concurrent: bool = False,
+                    terminal_lines: int = 0,
+                    terminal_under_video: bool = False):
+    result = {"digest": "", "session_token": "", "video": None,
+              "terminal": None}
 
     async def body(session: QuicSession, welcome: dict) -> None:
         result["session_token"] = welcome.get("session_token", "")
-        if concurrent and video_soak > 0:
-            # The file bytes and the video frames share this one stream, so
-            # the transfer starts only after the picture is actually flowing:
-            # a session that never delivered a frame proves nothing about
-            # whether file traffic can starve it.
+        if video_soak > 0 and (concurrent or terminal_under_video):
+            # The file and terminal bytes share this one stream with the
+            # frames, so each pass starts only after the picture is actually
+            # flowing: a session that never delivered a frame proves nothing
+            # about whether its other traffic can starve the video.
             async def during() -> dict:
                 await wait_first_frame(session)
-                host_path, digest, stats = await transfer_with_video(
-                    session, host.upload_dir, payload)
-                print("sha256 (host copy) "
-                      f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
-                print(f"sha256 (download)  {digest}")
-                result["digest"] = digest
+                stats: dict = {}
+                if concurrent:
+                    host_path, digest, stats = await transfer_with_video(
+                        session, host.upload_dir, payload)
+                    print("sha256 (host copy) "
+                          f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
+                    print(f"sha256 (download)  {digest}")
+                    result["digest"] = digest
+                if terminal_lines > 0:
+                    stats["terminal"] = await exercise_terminal(
+                        session, terminal_lines)
+                    result["terminal"] = stats["terminal"]
                 return stats
 
             result["video"] = await soak_video(session, video_soak,
                                                video_codec, during)
             return
+        if terminal_lines > 0:
+            result["terminal"] = await exercise_terminal(session, terminal_lines)
         host_path, digest = await exercise_file_channel(
             session, host.upload_dir, payload)
         print("sha256 (host copy) "
@@ -1084,6 +1290,9 @@ async def _run_quic(host: Host, token: str, payload: bytes,
             result["video"] = await soak_video(session, video_soak,
                                                video_codec)
 
+    channels = ["video", "files"]
+    if terminal_lines > 0:
+        channels.append("terminal")
     hello = {
         "type": "hello",
         "token": token,
@@ -1091,14 +1300,15 @@ async def _run_quic(host: Host, token: str, payload: bytes,
         "intent": "desktop",
         "video_push": True,
         "capabilities": {
-            "channels": ["video", "files"],
+            "channels": channels,
             "video": {"h264": True, "video_push": True,
                       "tile_deflate": True},
         },
     }
     await run_quic_session(port if port is not None else host.quic_port,
                            hello, body)
-    return result["digest"], result["session_token"], result["video"]
+    return result["digest"], result["session_token"], result["video"], \
+        result["terminal"]
 
 
 async def run_checks(host: Host, token: str, payload: bytes,
@@ -1118,12 +1328,14 @@ async def run_checks(host: Host, token: str, payload: bytes,
               f"reorder {args.reorder:.1%})")
     port = relay.port if relay is not None else host.quic_port
     outcome: dict = {"digest": "", "resume": "", "video": None,
-                     "reconnects": [], "relay": None}
+                     "terminal": None, "reconnects": [], "relay": None}
     try:
-        outcome["digest"], outcome["resume"], outcome["video"] = \
-            await _run_quic(host, token, payload, source_digest, port,
-                            args.video_soak, args.video_codec,
-                            args.concurrent_file_mib > 0)
+        (outcome["digest"], outcome["resume"], outcome["video"],
+         outcome["terminal"]) = await _run_quic(
+            host, token, payload, source_digest, port,
+            args.video_soak, args.video_codec,
+            args.concurrent_file_mib > 0, args.terminal_lines,
+            args.terminal_concurrent)
         if outcome["resume"] and args.reconnect_samples > 0:
             outcome["reconnects"] = await measure_reconnects(
                 host, outcome["resume"], args.reconnect_samples, port)

@@ -259,3 +259,50 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3conc \
 `--concurrent-file-mib` 必须与 `--video-soak` 同用；单独给文件大小会直接
 `FAIL: --concurrent-file-mib needs --video-soak so both run together`。
 
+## 11. 终端通道的字节完整性（M2 通道复用）
+
+终端输出走 `terminal_data`（0x1a）包，体格式为 `[0x01][u64 id][u64 seq][payload]`，
+`seq` 是本块首字节在该终端累计输出中的序号。它和视频、文件共用同一条 QUIC 流，所以
+在帧洪峰下最容易被挤掉或乱序——而终端是字节流，丢一个字节就是错行、吞命令，不能像
+视频那样丢旧保新。
+
+```bash
+python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3term \
+    --video-soak 15 --min-frames 20 --terminal-lines 300000 \
+    --terminal-concurrent
+```
+
+探针把宿主终端打开（`POST /api/settings?terminal_enabled=1`，仅 loopback），在 PTY 里
+跑 `seq 1 300000`（约 2.3 MB，含 30 万行），等到第一帧后开始，断言：
+
+1. 每个包解开后的 `seq` 等于已收字节数——缺块、重块、乱序都会让等式不成立；
+2. 拼接后的字节（把 PTY 的 LF→CRLF 归一化后）与 `seq 1 N` 的输出逐字节相等；
+3. 单包不超过 64 KiB（`kTerminalChunkBytes`）；
+4. `term-exit` 的退出码为 0；
+5. 传输期间至少收到一帧视频。
+
+0.12.89 本机结果（`--no-capture` 合成源 + `tile_deflate`，165 KiB/帧）：
+
+| 场景 | 终端字节 | 包数 | 耗时 | 期间帧 | 视频整段 |
+|---|---|---|---|---|---|
+| 仅终端 | 2 288 895 | 7 239 | 0.66 s | 13 | — |
+| 视频并发 | 2 288 895 | 6 371 | 0.86 s | 16 | 185 帧 / 12 s，最长 84 ms |
+| 3% 丢包 + 1% 乱序 | 2 288 895 | 6 988 | 1.23 s | 13 | 230 帧 / 15 s，最长 207 ms |
+| 文件 + 终端 + 视频 | 2 288 895 | 8 434 | 0.81 s | 13 | 230 帧 / 15 s，最长 109 ms |
+
+四组都是 `seq ok, bytes ok, exit 0`；三通道同时跑时文件 16 MiB / 1.38 s
+（11.6 MiB/s），文件传输窗口内 22 帧、最长 78 ms。3% 丢包下中继实测
+3.10%/2.92%，终端仍是逐字节一致——QUIC 的重传把它救回来了，最长帧间隔
+207 ms，说明终端流量没有把视频挤出预算。
+
+这项门本身也验证过：探针最初把输出头按 25 字节解析（实际是 17 字节），每个包
+少算 8 字节，立刻报 `terminal sequence gaps` 与 `bytes MISMATCH`（4 900+ 条），
+说明缺字节不会被静默放过。
+
+这一轮还修了一个真实缺陷：`session_opts` 在 `terminal` 赋值之前就被 QUIC / TCP /
+HTTP3 监听器的 lambda 按值捕获，导致这些会话的 `welcome.channels.terminal` 恒为
+`false`，`term-open` 被静默丢弃（`options_.terminal` 为空直接 return）。浏览器走的
+`/ws/session` 在赋值之后注册，所以只有非 WebSocket 会话受影响，长期没人发现。
+现在终端服务在监听器创建前构造，所有承载都能开终端——上表就是 QUIC 会话的结果。
+
+
