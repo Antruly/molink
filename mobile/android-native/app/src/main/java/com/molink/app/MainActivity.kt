@@ -149,6 +149,7 @@ import com.molink.app.net.PresetPlan
 import com.molink.app.net.QualityState
 import com.molink.app.net.QualityTier
 import com.molink.app.net.ScanTarget
+import com.molink.app.net.SessionCaps
 import com.molink.app.net.TotpCode
 import com.molink.app.net.latencyTier
 import com.molink.app.net.formatThroughput
@@ -2552,6 +2553,20 @@ private fun SessionScreen(
     // the welcome's screen size, so the SurfaceView exists before the first
     // frame and a tap maps to the right rectangle from the start.
     val sessionScreen = (connectionState as? ConnectionState.Connected)?.session
+    // What this session may do. The welcome grants it: a host set to 「仅查看」
+    // shows the picture and sound but refuses input, files and the clipboard,
+    // so those controls are hidden rather than left to answer `forbidden`.
+    val caps = sessionScreen?.caps ?: SessionCaps.all
+    // A host that narrows the session (or a reconnect to another policy) must
+    // not leave a panel open on a capability it no longer grants.
+    LaunchedEffect(caps.input, caps.clipboard, caps.files) {
+        if (!caps.input) {
+            releaseHeldModifiers()
+            keysOpen = false
+        }
+        if (!caps.clipboard) clipboardOpen = false
+        if (!caps.files) filesOpen = false
+    }
     // The live picture size comes from the decoder or the welcome. The cached
     // frame is only a stand-in while the session reconnects, so its pixel size
     // drives the placeholder rectangle (same aspect as the host screen) but
@@ -2935,7 +2950,7 @@ private fun SessionScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(connection, pictureWidth, pictureHeight) {
+                    .pointerInput(connection, pictureWidth, pictureHeight, caps.input) {
                         val stepPx = SCROLL_STEP_DP.dp.toPx()
                         val moveSlopPx = 6.dp.toPx()
                         val gestureSlopPx = GESTURE_SLOP_DP.dp.toPx()
@@ -2952,6 +2967,9 @@ private fun SessionScreen(
                             val downRect = shown.rect ?: return@awaitEachGesture
                             if (!downRect.contains(down.position.x, down.position.y)) {
                                 return@awaitEachGesture
+                            }
+                            if (!caps.input) {
+                                gestureHint = "仅查看会话：主机未授予输入权限"
                             }
                             down.consume()
                             // A tap on the picture is a click on the remote
@@ -3612,6 +3630,17 @@ private fun SessionScreen(
                                     .padding(horizontal = 3.dp),
                             )
                         }
+                        if (caps.viewOnly) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "仅查看",
+                                color = Color(0xFF5EEAD4),
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .background(Color(0x335EEAD4), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 3.dp),
+                            )
+                        }
                     }
                     Text(
                         statusText,
@@ -3626,51 +3655,60 @@ private fun SessionScreen(
                 }
                 // Seven icons need a smaller box than Material's 48 dp
                 // default, or the host name loses its column entirely.
-                IconButton(onClick = {
-                    if (imeVisibleNow) {
-                        keyboard?.hide()
-                        focusManager.clearFocus(force = true)
-                        gestureHint = ""
-                    } else {
-                        // A latched modifier would wrap the IME's text events
-                        // into shortcuts; the strip lets go before the keyboard
-                        // comes up.
-                        releaseHeldModifiers()
-                        keysOpen = false
-                        imeRequest += 1
+                // —— controls that need a capability the welcome did not grant
+                // are absent rather than dead. The host's 「仅查看」 policy hides
+                // the keyboard, the key strip, the clipboard and the file page.
+                if (caps.input) {
+                    IconButton(onClick = {
+                        if (imeVisibleNow) {
+                            keyboard?.hide()
+                            focusManager.clearFocus(force = true)
+                            gestureHint = ""
+                        } else {
+                            // A latched modifier would wrap the IME's text events
+                            // into shortcuts; the strip lets go before the keyboard
+                            // comes up.
+                            releaseHeldModifiers()
+                            keysOpen = false
+                            imeRequest += 1
+                        }
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Filled.Keyboard,
+                            contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
+                            tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
+                        )
                     }
-                }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.Keyboard,
-                        contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
-                        tint = if (imeVisibleNow) Color(0xFF5EEAD4) else Color.White,
-                    )
                 }
-                IconButton(
-                    onClick = {
-                        clipboardOpen = true
-                        // The strip's latched modifiers must not wrap the
-                        // panel's IME input into shortcuts.
-                        releaseHeldModifiers()
-                        keysOpen = false
-                    },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.ContentPaste,
-                        contentDescription = "剪贴板",
-                        tint = if (clipboardOpen) Color(0xFF5EEAD4) else Color.White,
-                    )
+                if (caps.clipboard) {
+                    IconButton(
+                        onClick = {
+                            clipboardOpen = true
+                            // The strip's latched modifiers must not wrap the
+                            // panel's IME input into shortcuts.
+                            releaseHeldModifiers()
+                            keysOpen = false
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.ContentPaste,
+                            contentDescription = "剪贴板",
+                            tint = if (clipboardOpen) Color(0xFF5EEAD4) else Color.White,
+                        )
+                    }
                 }
-                IconButton(onClick = {
-                    keysOpen = !keysOpen
-                    if (!keysOpen) releaseHeldModifiers()
-                }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.MoreHoriz,
-                        contentDescription = "组合键",
-                        tint = if (keysOpen) Color(0xFF5EEAD4) else Color.White,
-                    )
+                if (caps.input) {
+                    IconButton(onClick = {
+                        keysOpen = !keysOpen
+                        if (!keysOpen) releaseHeldModifiers()
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Filled.MoreHoriz,
+                            contentDescription = "组合键",
+                            tint = if (keysOpen) Color(0xFF5EEAD4) else Color.White,
+                        )
+                    }
                 }
                 IconButton(onClick = {
                     qualityOpen = true
@@ -3685,12 +3723,14 @@ private fun SessionScreen(
                         tint = if (qualityOpen) Color(0xFF5EEAD4) else Color.White,
                     )
                 }
-                IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        Icons.Filled.Folder,
-                        contentDescription = "文件传输",
-                        tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
-                    )
+                if (caps.files) {
+                    IconButton(onClick = { filesOpen = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Filled.Folder,
+                            contentDescription = "文件传输",
+                            tint = if (filesOpen) Color(0xFF5EEAD4) else Color.White,
+                        )
+                    }
                 }
                 // Back to the home page with the session still running; the
                 // home page then shows it as a live session the user can
@@ -3753,7 +3793,7 @@ private fun SessionScreen(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
-        if (keysOpen && !filesOpen && !qualityOpen) {
+        if (caps.input && keysOpen && !filesOpen && !qualityOpen) {
             KeyStrip(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -3786,7 +3826,11 @@ private fun SessionScreen(
             )
         }
         if (filesOpen) {
-            FilePanel(connection = connection, onClose = { filesOpen = false })
+            FilePanel(
+                connection = connection,
+                canWrite = caps.filesWrite,
+                onClose = { filesOpen = false },
+            )
         }
         if (qualityOpen) {
             QualityPanel(
@@ -3822,6 +3866,7 @@ private fun SessionScreen(
                 connection = connection,
                 state = clipboard,
                 autoCopy = autoCopyClipboard,
+                canWrite = caps.clipboardWrite,
                 onAutoCopy = { autoCopyClipboard = it },
                 onClose = { clipboardOpen = false },
             )
@@ -4484,6 +4529,9 @@ private fun ClipboardPanel(
     connection: MolinkConnection,
     state: ClipboardState,
     autoCopy: Boolean,
+    /// `welcome.capabilities.clipboard_write`: the host may grant reading its
+    /// clipboard without letting this phone replace it.
+    canWrite: Boolean,
     onAutoCopy: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -4637,6 +4685,13 @@ private fun ClipboardPanel(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
             )
+            if (!canWrite) {
+                Text(
+                    "主机未授予写入剪贴板的权限，本会话只能读取。",
+                    color = Color(0xFFA8B5C7),
+                    fontSize = 11.sp,
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4678,7 +4733,7 @@ private fun ClipboardPanel(
                 Button(
                     onClick = { connection.sendClipboard(draft) },
                     shape = RoundedCornerShape(50),
-                    enabled = draft.isNotEmpty(),
+                    enabled = canWrite && draft.isNotEmpty(),
                 ) {
                     Text("发送", fontSize = 13.sp)
                 }
@@ -4808,7 +4863,13 @@ private fun presetLabel(wire: String): String = when (wire) {
 /// not click the remote desktop.
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
+private fun FilePanel(
+    connection: MolinkConnection,
+    /// `welcome.capabilities.files_write`: a host may grant browsing and
+    /// downloads while refusing uploads and new folders for this session.
+    canWrite: Boolean,
+    onClose: () -> Unit,
+) {
     val listing by connection.files.listing.collectAsState()
     val tasks by connection.files.tasks.collectAsState()
     val notice by connection.files.notice.collectAsState()
@@ -4938,12 +4999,12 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                             folderDraft = ""
                             newFolderOpen = true
                         },
-                        enabled = folder.isNotEmpty(),
+                        enabled = canWrite && folder.isNotEmpty(),
                     ) {
                         Icon(
                             Icons.Filled.CreateNewFolder,
                             contentDescription = "新建文件夹",
-                            tint = if (folder.isNotEmpty()) {
+                            tint = if (canWrite && folder.isNotEmpty()) {
                                 Color(0xFFA8B5C7)
                             } else {
                                 Color(0xFF4B5A6E)
@@ -5240,6 +5301,7 @@ private fun FilePanel(connection: MolinkConnection, onClose: () -> Unit) {
                             picker.launch(arrayOf("*/*"))
                         },
                         shape = RoundedCornerShape(50),
+                        enabled = canWrite,
                         modifier = Modifier.weight(1f).height(42.dp),
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))

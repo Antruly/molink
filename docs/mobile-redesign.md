@@ -776,6 +776,15 @@
   `…-panel-resumed.png`、`…-panel-muted.png`。
   未验证：永久失去焦点与 duck 两档只有单测（模拟器上没有能稳定抢焦点的应用）；
   真机蓝牙路由、音量与音画同步。
+- 已完成（访问策略，0.12.117 / 12117）：主机的 `view_only` / `assist` 访问策略由 welcome 的
+  `capabilities`（`input`、`clipboard_read/write`、`files_read/write`、`screen`、`audio` 等）告诉
+  客户端，此前手机从不读，按钮照样显示、点击被主机逐条拒绝（旧版还把 `forbidden` 当链路错误重连）。
+  `net/SessionCaps` 把 `capabilities` 与旧版顶层 `input`/`files`/`clipboard`/`audio` 合并（缺字段
+  按允许，旧主机行为不变）：无输入时工具条隐藏键盘、组合键、剪贴板与文件页并在主机名旁标「仅查看」，
+  点画面只提示「仅查看会话：主机未授予输入权限」，所有输入发送在 `MolinkConnection` 短路（日志
+  `input blocked: host grants view only`）；无 files 隐藏文件页；只能读剪贴板时「发送」置灰。
+  `forbidden` 不进重连分支。实测见 `docs/autopilot.md` 0.12.117 段（三档策略各一张截图）。
+  未验证：真机；运行中收窄权限的宿主。
 - 手机安装：只发 arm64-v8a 包；模拟器和 x86 平板装不了发布包，用本地 universal/debug 包。
   只有签名相同才能覆盖安装，否则必须卸载。
 - 未验证：实体 arm64 手机上的安装与走查（`docs/test-matrix.md` 的真机项）。模拟器只能证明

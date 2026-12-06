@@ -1258,6 +1258,30 @@
 > 截图 `docs/screenshots/android-0.12.116-av1-panel.png`、`…-av1-session.png`、
 > `…-vp9-after-switch.png`。
 
+> 会话能力按 welcome 落地（0.12.117 / 12117）：主机的「偏好设置 → 安全」访问策略（full / view_only /
+> assist）此前只体现在 welcome 的 `input` / `files` / `clipboard` 布尔上，客户端从不读，于是「仅查看」
+> 主机上键盘、组合键、文件和剪贴板按钮照样在，点下去主机逐条回 `forbidden`——旧客户端还把它当链路错误
+> 重连。现在 `HostSession.caps`（`net/SessionCaps`，纯数据 + `of(map)` 合并旧版顶层布尔）在 welcome 后
+> 决定界面：input 为假时工具条隐藏键盘、组合键、剪贴板、文件四枚图标，主机名旁显示「仅查看」，点画面
+> 只给一行「仅查看会话：主机未授予输入权限」，所有 `input` 发送路径（move/press/release/wheel/text/key/
+> chord/物理键盘）在 `MolinkConnection.inputAllowed()` 处短路并只记一次
+> `input blocked: host grants view only`；files 为假隐藏文件页，clipboard_write 为假时剪贴板面板的「发送」
+> 置灰并说明只能读；重连或策略变化时已开的面板自动收起。`forbidden` 也不再进重连分支，只记
+> `host refused: …`（能力被拒不等于链路坏）。旧版主机没有 `capabilities` 对象时一切照旧（缺省全允许）。
+> 实测（molink3 5556 + 本机 0.12.89 合成 core，`--no-capture`）：
+> ① `access_policy=view_only`（40971）→ 工具条只剩 画面/返回/断开，主机名旁「仅查看」；tap + 滑动 +
+> 返回键后 logcat 仅 1 条 `input blocked: host grants view only`，0 条 `release button=`/`wheel`、
+> `host refused`、`reconnect`（截图 `android-0.12.117-view-only-toolbar.png`），点画面提示
+> 「仅查看会话：主机未授予输入权限」（`…-view-only-hint.png`）。
+> ② `access_policy=assist`（40973）→ 键盘/组合键/画面/返回/断开 五枚，无剪贴板与文件；点击后
+> `MolinkInput: release button=1 sent=true`（`…-assist-toolbar.png`）。
+> ③ `access_policy=full`（40972）→ 七枚图标回来、无「仅查看」，同一 tap 主机诊断
+> `input.drag phase=start/end x=0.50000 y=0.50000`（截图 `…-full-toolbar.png`）。
+> `testDebugUnitTest` 45 套件 280 例 0 失败（新增 `SessionCapsTest` 7），`logcat -b crash` 应用 0 行，
+> `adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：真机上的策略切换手感；`forbidden` 只在代码路径上拦截（新界面已不产生该错误），
+> 未构造出运行中收窄权限的宿主。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

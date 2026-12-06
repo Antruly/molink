@@ -74,6 +74,11 @@ data class HostSession(
     /// hear. `audioFormat` is the PCM shape it will send (48 kHz stereo here).
     val audio: Boolean = false,
     val audioFormat: AudioSpec? = null,
+    /// What this session may do, from `welcome.capabilities`. A host set to
+    /// 「仅查看」/`view_only` grants the picture and sound but no input, no
+    /// clipboard and no files; the session page hides the controls instead of
+    /// sending messages the host answers with `forbidden`.
+    val caps: SessionCaps = SessionCaps.all,
 )
 
 /// The host's current text clipboard, as announced on connect and whenever it
@@ -338,6 +343,9 @@ class MolinkConnection(
     }
 
     private var socket: WebSocket? = null
+    /// Logged once per socket: a tap on a 「仅查看」 picture would otherwise
+    /// print one line per finger move.
+    private var inputBlockedLogged = false
     private var pingJob: Job? = null
     private var welcomeJob: Job? = null
     private var pullJob: Job? = null
@@ -941,8 +949,27 @@ class MolinkConnection(
         _connectedAt.value = null
     }
 
+    /// True when the current welcome grants input. Before a welcome (no
+    /// session yet) the historical answer is "yes"; the socket is null then,
+    /// so the send is a no-op either way.
+    private fun inputAllowed(): Boolean {
+        val caps = (_state.value as? ConnectionState.Connected)?.session?.caps
+        if (caps != null && !caps.input) {
+            if (!inputBlockedLogged) {
+                inputBlockedLogged = true
+                Log.i(TAG, "input blocked: host grants view only")
+            }
+            return false
+        }
+        return true
+    }
+
     /// Pointer motion in picture coordinates, already normalized to [0, 1].
+    /// A 「仅查看」 session sends nothing: the host would answer every event
+    /// with `forbidden`, and the page already hides the controls that need
+    /// input.
     fun sendMove(nx: Double, ny: Double) {
+        if (!inputAllowed()) return
         val x = String.format(java.util.Locale.US, "%.5f", nx.coerceIn(0.0, 1.0))
         val y = String.format(java.util.Locale.US, "%.5f", ny.coerceIn(0.0, 1.0))
         socket?.send("""{"type":"input","k":"move","x":$x,"y":$y}""")
@@ -951,6 +978,7 @@ class MolinkConnection(
     /// A button press needs its position in the same message: the host keeps
     /// the last move, and a press for a stale position would land elsewhere.
     fun sendPress(nx: Double, ny: Double, button: Int) {
+        if (!inputAllowed()) return
         val x = String.format(java.util.Locale.US, "%.5f", nx.coerceIn(0.0, 1.0))
         val y = String.format(java.util.Locale.US, "%.5f", ny.coerceIn(0.0, 1.0))
         val events = JSONArray()
@@ -960,6 +988,7 @@ class MolinkConnection(
     }
 
     fun sendRelease(button: Int) {
+        if (!inputAllowed()) return
         val ok = socket?.send("""{"type":"input","k":"button","button":$button,"down":false}""")
         Log.i("MolinkInput", "release button=$button sent=$ok")
     }
@@ -970,6 +999,7 @@ class MolinkConnection(
     /// slow drag does not turn into a burst of full-speed wheel steps.
     fun sendWheel(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
+        if (!inputAllowed()) return
         val sent = socket?.send("""{"type":"input","k":"wheel","dx":$dx,"dy":$dy}""")
         Log.i("MolinkInput", "wheel dx=$dx dy=$dy sent=$sent")
     }
@@ -980,7 +1010,7 @@ class MolinkConnection(
     /// 4096 UTF-8 bytes; longer commits split on code-point boundaries, and
     /// every chunk stays under the 64-event per-message limit.
     fun sendText(text: String) {
-        if (text.isEmpty()) return
+        if (text.isEmpty() || !inputAllowed()) return
         for (chunk in utf8Chunks(text)) {
             val message = JSONObject().put("type", "input").put("k", "text").put("text", chunk)
             if (socket?.send(message.toString()) != true) {
@@ -995,6 +1025,7 @@ class MolinkConnection(
     /// `KeyboardEvent.code` (the host injects it as a physical key), so
     /// Backspace/Enter/Tab/arrows land the way they do on the desktop.
     fun sendKey(code: String, down: Boolean) {
+        if (!inputAllowed()) return
         val event = JSONObject().put("k", "key").put("code", code).put("down", down)
         val sent = socket?.send(event.put("type", "input").toString())
         Log.i("MolinkInput", "key $code down=$down sent=$sent")
@@ -1019,6 +1050,9 @@ class MolinkConnection(
         if (code == null) return false
         if (event.action == android.view.KeyEvent.ACTION_UP) return true
         if (event.action != android.view.KeyEvent.ACTION_DOWN) return false
+        // A view-only session has no keyboard target: swallow the press
+        // rather than let it fall through to Compose focus handling.
+        if (!inputAllowed()) return true
         val modifiers = HardwareKeys.modifiers(event.metaState)
         val sent = sendKeyBatch(modifiers, code)
         Log.i(
@@ -1031,6 +1065,7 @@ class MolinkConnection(
     }
 
     private fun sendKeyBatch(modifiers: List<String>, code: String): Boolean {
+        if (!inputAllowed()) return false
         val events = JSONArray()
         for ((chordCode, down) in chordEvents(modifiers, code)) {
             events.put(JSONObject().put("k", "key").put("code", chordCode).put("down", down))
@@ -1418,6 +1453,7 @@ class MolinkConnection(
                     "welcome" -> {
                         welcomeJob?.cancel()
                         welcomed = true
+                        inputBlockedLogged = false
                         val session = parseWelcome(message, hostName)
                         pushMode = session.pushSupported
                         // A multi-monitor host names its screens in the
@@ -1527,6 +1563,16 @@ class MolinkConnection(
                                     "主机不接受这个画质设置。"
                                 },
                             )
+                            return
+                        }
+                        // A capability refusal ("this session is not allowed
+                        // to use input") is a per-feature answer, not a dead
+                        // link: the picture is still fine and reconnecting
+                        // would grant nothing. The controls are hidden from
+                        // welcome.capabilities, so this is only reachable if
+                        // the host narrowed the session after it started.
+                        if (code == "forbidden") {
+                            Log.i(TAG, "host refused: ${message.optString("message")}")
                             return
                         }
                         val reason = friendlyError(code, message.optString("message"))
@@ -1993,6 +2039,7 @@ class MolinkConnection(
         message.optJSONArray("stream_codecs")?.let { array ->
             for (i in 0 until array.length()) codecs.add(array.optString(i))
         }
+        val caps = parseCaps(message)
         return HostSession(
             session = message.optString("session"),
             protocol = message.optInt("protocol", 1),
@@ -2012,7 +2059,32 @@ class MolinkConnection(
             clipboardPull = message.optBoolean("clipboard_pull", false),
             audio = message.optBoolean("audio", false),
             audioFormat = parseAudioFormat(message.optJSONObject("audio_format")),
+            caps = caps,
         )
+    }
+
+    /// Reads `welcome.capabilities` and folds in the older summary flags.
+    /// A core from before the object answered only `input` / `files` /
+    /// `clipboard` / `audio`; those same fields still ride along, so an
+    /// absent key falls back to them rather than to a made-up `true`.
+    private fun parseCaps(message: JSONObject): SessionCaps {
+        val values = mutableMapOf<String, Boolean>()
+        message.optJSONObject("capabilities")?.let { caps ->
+            val keys = caps.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                values[key] = caps.optBoolean(key, true)
+            }
+        }
+        val files = message.optBoolean("files", true)
+        val clipboard = message.optBoolean("clipboard", false)
+        values["input"] = values["input"] ?: message.optBoolean("input", true)
+        values["files_read"] = values["files_read"] ?: files
+        values["files_write"] = values["files_write"] ?: files
+        values["clipboard_read"] = values["clipboard_read"] ?: clipboard
+        values["clipboard_write"] = values["clipboard_write"] ?: clipboard
+        values["audio"] = values["audio"] ?: message.optBoolean("audio", false)
+        return SessionCaps.of(values)
     }
 
     /// `welcome.audio_format` names the rate twice (`sample_rate` and the older
