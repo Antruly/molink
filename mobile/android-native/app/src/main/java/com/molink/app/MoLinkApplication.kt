@@ -48,6 +48,25 @@ class MoLinkApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         SessionKeepAlive.ensureChannels(this)
+        cleanLeftovers()
+    }
+
+    /// A download whose process was killed mid-flight leaves a pending
+    /// MediaStore row and its `.pending-…` file, which no file manager lists and
+    /// no queue row owns. Remove them once per process, off the main thread: a
+    /// query plus a few deletes must not delay the first frame, and nothing can
+    /// be transferring yet.
+    private fun cleanLeftovers() {
+        val app = this
+        Thread({
+            val removed = com.molink.app.transfer.LeftoverDownloads.cleanNow(app.contentResolver)
+            if (removed.isNotEmpty()) {
+                android.util.Log.i(
+                    "MolinkFiles",
+                    "cold start: " + com.molink.app.transfer.LeftoverDownloads.report(removed),
+                )
+            }
+        }, "molink-cold-start").start()
     }
 
     fun requestOpen(address: String, files: Boolean = false) {

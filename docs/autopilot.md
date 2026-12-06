@@ -1696,9 +1696,25 @@
 > 仍为 2026-12-05 15:44:43。
 > 未验证：真机锁屏/锁屏通知的样式与节流；上传与批量（多文件）只有单测文案；后台被杀导致的
 > 半截下载（见下条观察）。
-> 观察（未修）：用 `adb install -r` 覆盖安装会在传输中途杀掉进程，MediaStore 里留下
-> `.pending-<id>-big.bin`（本轮 48 MB、02:12）且 `IS_PENDING=1` 的行不会被收尾；冷启动清理这类
-> 未完成下载可以作下一项。
+> 观察（已修，见下条）：用 `adb install -r` 覆盖安装会在传输中途杀掉进程，MediaStore 里留下
+> `.pending-<id>-big.bin`（本轮 48 MB、02:12）且 `IS_PENDING=1` 的行不会被收尾。
+> 冷启动清理未完成下载（0.12.135 / 12135）：被中断的下载此前无人收尾——进程被杀（覆盖安装、
+> 划掉任务、系统回收）后 MediaStore 里留着 `IS_PENDING=1` 的行和 `.pending-<id>-<名>` 文件，
+> 文件管理器不列、队列里也不存在，永远不会完成。现在 `MoLinkApplication.onCreate` 在后台线程
+> 调 `LeftoverDownloads.cleanNow`：只查 `Download/moLink`（`RELATIVE_PATH LIKE`）、只要 pending 行
+> （MediaStore 默认把 pending 从查询里过滤掉，API 30+ 需 `QUERY_ARG_MATCH_PENDING=MATCH_INCLUDE`），
+> 删行即删文件；文案与路径判定是纯函数（`LeftoverDownloadsTest` 4 例）。
+> 实测（molink 5554 + `tools/fake_file_host.py --port 40960 --size-mb 60 --delay 0.4`）：
+> ① 下载 big.bin 5 s 后 `ls -a` 见 `.pending-1797187939-big.bin`（786 432 字节），`am force-stop`
+> 后文件仍在；② 重装 0.12.135 启动 → logcat `MolinkFiles: pending scan rows=4 cleaned=1` 与
+> `cold start: 已清理 1 个未完成的下载（big.bin）`，目录里 pending 文件消失，
+> 同目录 3 个已完成文件（`file`、两个 deb）原样保留；③ 再次冷启动 `rows=3 cleaned=0`，
+> 说明已发布的行不会被误删。首版只用 `IS_PENDING=?` 作 selection，实测 `rows=0`（MediaStore
+> 把 pending 行过滤掉了），改为 query args 的 `MATCH_INCLUDE` 才可见。
+> `testDebugUnitTest` 53 套件 335 例 0 失败（新增 `LeftoverDownloadsTest` 4），`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、versionName 0.12.135 / versionCode 12135。
+> 未验证：API 29（`MATCH_INCLUDE` 在 30 才加入，29 依赖“属主可见”假设）与真机。
+> 下一步：0.12.133 遗留的 1.3× 字体下卡片传输行只剩省略号；真机走查仍是最大缺口。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
