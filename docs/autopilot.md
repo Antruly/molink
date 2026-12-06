@@ -1650,6 +1650,23 @@
 > 2026-12-05 15:44:43。
 > 未验证：真机各 ROM 的通知渠道设置与锁屏展示、批量多文件时通知合并的观感（单测覆盖文案，未跑 10 个
 > 文件的实批）、通知被用户关掉后是否还能在应用内看到结果（文件页任务行不受影响）。
+> 首页会话卡片的传输状态（0.12.133 / 12133）：任务队列只在文件页里可见，离开页面后进行中的
+> 下载/上传没有任何痕迹，失败也要等通知。现在卡片在会话状态行下多一行 `TransferQueue.cardLine`
+> 生成的摘要：单个运行行「下载中 · 45% · big.bin」，一批「传输中 2 个 · 46% · 等待 1 个」，
+> 只有排队时「传输排队中 N 个」，失败「N 个传输失败 · 点此查看」（红色）；完成/取消行不占位。
+> 百分比只按 RUNNING 行汇总（排队行 done=0 会把一批拉成 0%），名字放最后以便被省略号裁掉，
+> 点这一行经 `requestOpen(files=true)` 直接落到该会话的文件页，和传输通知的去向一致。
+> 实测（molink3 5556 + `tools/fake_file_host.py --port 40911 --size-mb 40 --delay 0.06`）：
+> ① 在文件页点 big.bin 下载后立刻两次返回 → 首页卡片 `下载中 · 9% · big.bin`，10 s 后同一行
+> 变 `37%`（`uiautomator` 文本，截图 `docs/screenshots/android-0.12.133-transfer-card-running.png`）；
+> ② 传完 38 s 后该行消失，通知栏出现 `下载完成 · big (10).bin`；
+> ③ 再传 small.bin，6 s 后停掉假宿主 → 卡片变红行 `1 个传输失败 · 点此查看`
+> （截图 `…-transfer-card-failed.png`），通知 `下载失败 · big.bin`；
+> ④ 点该行直接打开 40911 的文件页（标题「文件传输」、路径 `/fake`，`big.bin` 行「连接已断开」+「重试」）。
+> `testDebugUnitTest` 51 套件 324 例 0 失败（`TransferQueueTest` +7），`logcat -b crash` 应用 0 行，
+> `adb install -r` Success、versionName 0.12.133 / versionCode 12133、`firstInstallTime` 仍为
+> 2026-12-05 15:44:43。
+> 未验证：1.3× 字体下这一行只有省略号（百分比在前，名字会被裁）；真机窄屏上长文件名的观感。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。

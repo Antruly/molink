@@ -5,12 +5,19 @@ import org.junit.Test
 
 class TransferQueueTest {
 
-    private fun task(id: Long, status: TransferStatus) = TransferTask(
+    private fun task(
+        id: Long,
+        status: TransferStatus,
+        kind: TransferKind = TransferKind.UPLOAD,
+        name: String = "u$id.bin",
+        size: Long = 1024,
+        done: Long = 0,
+    ) = TransferTask(
         id = id,
-        kind = TransferKind.UPLOAD,
-        name = "u$id.bin",
-        size = 1024,
-        done = 0,
+        kind = kind,
+        name = name,
+        size = size,
+        done = done,
         status = status,
     )
 
@@ -61,6 +68,90 @@ class TransferQueueTest {
         )
         assertEquals(3, TransferQueue.activeCount(tasks))
         assertEquals(0, TransferQueue.activeCount(listOf(task(7, TransferStatus.DONE))))
+    }
+
+    @Test
+    fun cardLineNamesTheRunningDownloadAndItsProgress() {
+        val line = TransferQueue.cardLine(
+            listOf(
+                task(
+                    1,
+                    TransferStatus.RUNNING,
+                    kind = TransferKind.DOWNLOAD,
+                    name = "big.bin",
+                    size = 20_000,
+                    done = 9_000,
+                ),
+            ),
+        )
+        assertEquals("下载中 · 45% · big.bin", line?.text)
+        assertEquals(false, line?.failed)
+    }
+
+    @Test
+    fun cardLineCountsTheWaitingRowsBehindTheRunningOne() {
+        val line = TransferQueue.cardLine(
+            listOf(
+                task(1, TransferStatus.RUNNING, size = 4_000, done = 1_000),
+                task(2, TransferStatus.QUEUED, size = 4_000),
+                task(3, TransferStatus.QUEUED, size = 4_000),
+            ),
+        )
+        assertEquals("上传中 · 25% · u1.bin · 等待 2 个", line?.text)
+        assertEquals(false, line?.failed)
+    }
+
+    @Test
+    fun cardLineAveragesOnlyTheRunningRows() {
+        val line = TransferQueue.cardLine(
+            listOf(
+                task(1, TransferStatus.RUNNING, kind = TransferKind.DOWNLOAD, size = 10_000, done = 5_000),
+                task(2, TransferStatus.RUNNING, kind = TransferKind.DOWNLOAD, size = 10_000, done = 5_000),
+                task(3, TransferStatus.QUEUED, size = 10_000),
+            ),
+        )
+        assertEquals("传输中 2 个 · 50% · 等待 1 个", line?.text)
+    }
+
+    @Test
+    fun cardLineShowsAQueueBeforeItStarts() {
+        val line = TransferQueue.cardLine(
+            listOf(task(1, TransferStatus.QUEUED), task(2, TransferStatus.QUEUED)),
+        )
+        assertEquals("传输排队中 2 个", line?.text)
+        assertEquals(false, line?.failed)
+    }
+
+    @Test
+    fun cardLineKeepsAFailedRowReachable() {
+        val line = TransferQueue.cardLine(
+            listOf(
+                task(1, TransferStatus.FAILED),
+                task(2, TransferStatus.DONE),
+                task(3, TransferStatus.CANCELLED),
+            ),
+        )
+        assertEquals("1 个传输失败 · 点此查看", line?.text)
+        assertEquals(true, line?.failed)
+    }
+
+    @Test
+    fun cardLineIsSilentForFinishedRowsOnly() {
+        assertEquals(
+            null,
+            TransferQueue.cardLine(
+                listOf(task(1, TransferStatus.DONE), task(2, TransferStatus.CANCELLED)),
+            ),
+        )
+        assertEquals(null, TransferQueue.cardLine(emptyList()))
+    }
+
+    @Test
+    fun cardLineOmitsProgressWhenTheHostGaveNoSize() {
+        val line = TransferQueue.cardLine(
+            listOf(task(1, TransferStatus.RUNNING, kind = TransferKind.DOWNLOAD, size = 0, done = 0)),
+        )
+        assertEquals("下载中 · u1.bin", line?.text)
     }
 
     @Test

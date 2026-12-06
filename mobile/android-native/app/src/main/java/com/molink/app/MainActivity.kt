@@ -195,6 +195,7 @@ import com.molink.app.transfer.BrowseSelection
 import com.molink.app.transfer.BrowseSort
 import com.molink.app.transfer.NewFolder
 import com.molink.app.transfer.RemoteEntry
+import com.molink.app.transfer.TransferCardLine
 import com.molink.app.transfer.TransferKind
 import com.molink.app.transfer.TransferQueue
 import com.molink.app.transfer.TransferRate
@@ -989,6 +990,9 @@ private fun MoLinkApp() {
                 activeAddress = runtime.host.address
                 sessionOpen = true
             },
+            // Same route the transfer notification takes: the page opens with
+            // the file browser already showing this session's queue.
+            onOpenFiles = { runtime -> app.requestOpen(runtime.host.address, files = true) },
             onRetrySession = { runtime -> runtime.connection.connect() },
             // A rename is local: the card and the toolbar change at once, and
             // the name is written to the recent-host list so it is still there
@@ -1093,10 +1097,17 @@ private fun LiveSessionCard(
     /// The session's last picture, so a phone holding two hosts can tell the
     /// desktops apart at a glance instead of reading addresses.
     snapshot: SessionSnapshot,
+    /// What this session is doing with files right now, or null. The queue's
+    /// own rows live in the file browser, so a transfer that outlives the page
+    /// would otherwise be invisible here.
+    transfer: TransferCardLine?,
     onOpen: () -> Unit,
     onRetry: () -> Unit,
     onRename: () -> Unit,
     onStop: () -> Unit,
+    /// Opens the session on its file browser: the transfer line is the one
+    /// control that leads somewhere useful for a running or failed row.
+    onOpenFiles: () -> Unit,
 ) {
     val accent = Color(0xFF5EEAD4)
     val probeNote = recoveryNote(state, recovery)
@@ -1172,6 +1183,23 @@ private fun LiveSessionCard(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // A download or upload keeps running after the file page
+                    // is left; this line is where its progress (or failure) is
+                    // still visible, and tapping it goes back to the queue.
+                    if (transfer != null) {
+                        Text(
+                            transfer.text,
+                            fontSize = 11.sp,
+                            color = if (transfer.failed) Color(0xFFFF8F87) else accent.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onOpenFiles)
+                                .padding(vertical = 4.dp),
                         )
                     }
                 }
@@ -1393,6 +1421,9 @@ private fun HomeScreen(
     sessionFilter: SessionFilter,
     onSelectSessionFilter: (SessionFilter) -> Unit,
     onOpenSession: (SessionRuntime) -> Unit,
+    // Card's transfer line: the session page opens on its file browser, the
+    // same destination a finished-transfer notification leads to.
+    onOpenFiles: (SessionRuntime) -> Unit,
     onRetrySession: (SessionRuntime) -> Unit,
     onRenameSession: (SessionRuntime, String) -> Unit,
     onStopSession: (SessionRuntime) -> Unit,
@@ -1608,12 +1639,14 @@ private fun HomeScreen(
                     )
                 }
                 members.forEach { (runtime, state) ->
+                    val tasks by runtime.connection.files.tasks.collectAsState()
                     LiveSessionCard(
                         label = runtime.label,
                         address = runtime.host.address,
                         state = state,
                         recovery = sessionRecoveryOf(runtime),
                         snapshot = runtime.snapshot,
+                        transfer = TransferQueue.cardLine(tasks),
                         onOpen = { onOpenSession(runtime) },
                         onRetry = { onRetrySession(runtime) },
                         onRename = {
@@ -1621,6 +1654,7 @@ private fun HomeScreen(
                             renaming = runtime
                         },
                         onStop = { onStopSession(runtime) },
+                        onOpenFiles = { onOpenFiles(runtime) },
                     )
                     // The app dialled this host on its own at launch; say so until
                     // the picture is back, so the card does not look accidental.
