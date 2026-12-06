@@ -9,6 +9,10 @@ exactly as a user would see it.
     python3 tools/soak_test.py --host 192.168.2.20 --port 28418 \
         --code 123456 --cycles 20 --intent terminal
 
+    # Unattended run: keep cycling for 24 hours and watch the host's RSS.
+    python3 tools/soak_test.py --host 127.0.0.1 --port 28418 \
+        --code 123456 --duration 86400 --pid "$(pgrep -f molink-core)"
+
 The first cycle spends the one-time code; every later cycle reconnects with the
 resume token the host handed back, which is what a real client does after a
 network drop.
@@ -31,6 +35,43 @@ except ImportError:  # pragma: no cover - operator hint
 
 TERM_OUTPUT = 0x01
 TERM_INPUT = 0x02
+
+
+def host_rss_kb(pid: int) -> int | None:
+    """Resident set size of the host process, in KiB, or None.
+
+    Linux exposes it in /proc/<pid>/status. Other platforms have no portable
+    file to read, so the caller treats None as "not measurable" instead of
+    failing: RSS is an extra signal on top of the protocol checks, not the
+    reason the soak exists.
+    """
+    try:
+        with open(f"/proc/{pid}/status", "r", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except (FileNotFoundError, ProcessLookupError, ValueError):
+        return None
+    return None
+
+
+def rss_slope_mb_per_hour(samples: list[tuple[float, int]]) -> float:
+    """Least-squares slope of RSS over time, in MiB per hour.
+
+    Returns 0.0 with fewer than two samples. The slope is what separates a
+    long-lived process that is merely large from one that keeps growing; a
+    single max value cannot.
+    """
+    if len(samples) < 2:
+        return 0.0
+    n = float(len(samples))
+    mean_t = sum(t for t, _ in samples) / n
+    mean_r = sum(r for _, r in samples) / n
+    denominator = sum((t - mean_t) ** 2 for t, _ in samples)
+    if denominator <= 0:
+        return 0.0
+    slope_kb_per_s = sum((t - mean_t) * (r - mean_r) for t, r in samples) / denominator
+    return slope_kb_per_s * 3600.0 / 1024.0
 
 
 @dataclass
@@ -177,24 +218,80 @@ class Soak:
                     return
         result.error = "no video frame"
 
-    async def run(self, cycles: int, pause: float) -> int:
-        results = []
-        for index in range(1, cycles + 1):
+    async def run(
+        self,
+        cycles: int,
+        pause: float,
+        duration: float = 0.0,
+        pid: int = 0,
+        max_rss_mb: float = 0.0,
+    ) -> int:
+        """Cycles until @p cycles or @p duration is reached.
+
+        With @p duration > 0 the run is time-bounded instead of count-bounded,
+        which is what a 24 h soak needs; @p cycles then acts as a safety cap
+        only. @p pid enables RSS sampling: the host process disappearing, RSS
+        becoming unreadable after the first successful sample, or exceeding
+        @p max_rss_mb are all reported as failures.
+        """
+        started = time.monotonic()
+        deadline = started + duration if duration > 0 else 0.0
+        results: list[CycleResult] = []
+        rss_samples: list[tuple[float, int]] = []
+        rss_problem = ""
+        rss_violation = False
+        host_lost_at = 0
+
+        def sample_rss() -> int | None:
+            nonlocal rss_problem
+            if pid <= 0:
+                return None
+            kb = host_rss_kb(pid)
+            if kb is None:
+                rss_problem = rss_problem or f"host pid {pid} has no readable VmRSS"
+                return None
+            rss_samples.append((time.monotonic(), kb))
+            return kb
+
+        sample_rss()
+        index = 1
+        while index <= cycles:
+            if deadline and time.monotonic() >= deadline:
+                break
             result = await self.one_cycle(index)
             results.append(result)
+            if pid > 0:
+                kb = sample_rss()
+                # Only a process that was readable and then vanished counts as
+                # lost. A pid that never had a readable VmRSS (wrong pid,
+                # non-Linux host) is reported once in the summary instead of
+                # aborting the protocol run.
+                if kb is None and rss_samples:
+                    host_lost_at = index
+                rss_text = f" rss={(kb / 1024.0):6.1f}MB" if kb is not None else ""
+            else:
+                rss_text = ""
             status = "ok" if result.ok else f"FAIL ({result.error})"
             print(
-                f"[{index:>3}/{cycles}] {result.intent:<8} {status:<48}"
+                f"[{index:>3}] {result.intent:<8} {status:<48}"
                 f" connect={result.connect_ms:6.0f}ms welcome={result.welcome_ms:6.0f}ms"
-                f" work={result.work_ms:6.0f}ms",
+                f" work={result.work_ms:6.0f}ms{rss_text}",
                 flush=True,
             )
             for note in result.notes:
                 print(f"        note: {note}", flush=True)
+            if host_lost_at:
+                print(f"FAIL: host pid {pid} disappeared at cycle {index}; stopping", flush=True)
+                break
+            index += 1
             await asyncio.sleep(pause)
         failed = [r for r in results if not r.ok]
+        elapsed = time.monotonic() - started
         print()
-        print(f"cycles={len(results)} ok={len(results) - len(failed)} failed={len(failed)}")
+        print(
+            f"cycles={len(results)} ok={len(results) - len(failed)} failed={len(failed)}"
+            f" elapsed={elapsed:.1f}s"
+        )
         if failed:
             kinds: dict[str, int] = {}
             for item in failed:
@@ -206,7 +303,32 @@ class Soak:
             p50 = times[len(times) // 2]
             p95 = times[min(len(times) - 1, int(len(times) * 0.95))]
             print(f"welcome latency p50={p50:.0f}ms p95={p95:.0f}ms")
-        return 1 if failed else 0
+        if pid > 0:
+            if rss_samples:
+                values = [kb for _, kb in rss_samples]
+                first, peak, last = values[0], max(values), values[-1]
+                slope = rss_slope_mb_per_hour(rss_samples)
+                # A handful of seconds cannot tell a leak from startup
+                # allocation; say so instead of printing a huge number.
+                slope_text = (
+                    f" slope={slope:+.2f}MB/h"
+                    if elapsed >= 300 and len(values) >= 30
+                    else " slope=n/a (window too short)"
+                )
+                print(
+                    f"host rss start={first / 1024.0:.1f}MB peak={peak / 1024.0:.1f}MB"
+                    f" end={last / 1024.0:.1f}MB growth={(last - first) / 1024.0:+.1f}MB"
+                    f"{slope_text} samples={len(values)}"
+                )
+                if max_rss_mb > 0 and peak / 1024.0 > max_rss_mb:
+                    print(
+                        f"FAIL: peak RSS {peak / 1024.0:.1f}MB exceeds"
+                        f" --max-rss-mb {max_rss_mb:.1f}"
+                    )
+                    rss_violation = True
+            elif rss_problem:
+                print(f"rss: {rss_problem}")
+        return 1 if failed or host_lost_at or rss_violation else 0
 
 
 def main() -> int:
@@ -214,7 +336,30 @@ def main() -> int:
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=28418)
     parser.add_argument("--code", required=True, help="one-time code or resume token")
-    parser.add_argument("--cycles", type=int, default=10)
+    parser.add_argument(
+        "--cycles",
+        type=int,
+        default=None,
+        help="stop after N cycles (default 10; ignored as a cap when --duration is set)",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=0.0,
+        help="keep cycling for this many seconds (0 = use --cycles)",
+    )
+    parser.add_argument(
+        "--pid",
+        type=int,
+        default=0,
+        help="host pid to sample RSS from (Linux /proc; 0 = no sampling)",
+    )
+    parser.add_argument(
+        "--max-rss-mb",
+        type=float,
+        default=0.0,
+        help="fail when the host peak RSS exceeds this (0 = no ceiling)",
+    )
     parser.add_argument(
         "--intent",
         default="terminal",
@@ -222,8 +367,20 @@ def main() -> int:
     )
     parser.add_argument("--pause", type=float, default=0.5)
     args = parser.parse_args()
+    if args.cycles is None:
+        args.cycles = 1_000_000 if args.duration > 0 else 10
+    if args.cycles <= 0:
+        parser.error("--cycles must be positive")
+    if args.duration < 0:
+        parser.error("--duration must not be negative")
     soak = Soak(args.host, args.port, args.code, args.intent)
-    return asyncio.run(soak.run(args.cycles, args.pause))
+    try:
+        return asyncio.run(
+            soak.run(args.cycles, args.pause, args.duration, args.pid, args.max_rss_mb)
+        )
+    except KeyboardInterrupt:
+        print("\ninterrupted", flush=True)
+        return 130
 
 
 if __name__ == "__main__":
