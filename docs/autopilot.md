@@ -1235,6 +1235,29 @@
 > 真机可能把请求延后到编码器就绪——那时收益变小但不会有害）；真机。
 > 截图 `docs/screenshots/android-0.12.115-preset-back-stream.png`、`…-resume-from-home.png`。
 
+> AV1 视频流（0.12.116 / 12116）：客户端此前只声明 h264/vp9/vp8，主机即便装 AV1 编码器也只能退到
+> VP9。现在 `hello` 增加 `av1_stream`（`render/DecoderSupport` 先查 `MediaCodecList` 有没有
+> `video/av01` 解码器，且用户没关「视频解码」，两个条件缺一不发），codec 12 进流路径、
+> `MediaCodec` 用 `video/av01`，状态名 `av1`。真机与模拟器上的硬件/软件 AV1 解码器都能声明；
+> 没有解码器的机型仍只报三档。`tools/fake_stream_host.py` 加 `--codec av1`（libaom 生成 IVF、
+> 按 ffprobe 的真实关键帧打标），welcome/preset 如实报 av1。
+> 实测（molink3 5556 + 假宿主 40931，640×360 24 fps AV1）：`hello stream=true av1=true`、
+> 宿主 `hello … vp9=True av1=True` 与 `welcome: stream_codecs=['av1','tiles']`；
+> `MolinkVideo: decoder started video/av01 640x360` → `decoder output 640x360 av1` →
+> `first picture painted`，`decoded` 每分钟 +60（约 45 fps，假宿主按 hd 45 fps 推），
+> 两张相隔 2 s 的截图画面区不同、时间码 00:00:01.917 / 帧 46，与源片第 2 秒一致；
+> 画面面板「主机已应用：高清 · 45 fps · 当前解码 av1」，工具条 `640×360 · 43fps /
+> 102KB/s · 延迟4ms`（AV1 片段码率低，不是效率对比）。回归：同一端口换成 VP9 假宿主后客户端
+> 自动重连（reconnect #4）→ `hello … av1=true` → `preset applied hd: vp9` →
+> `decoder started video/x-vnd.on2.vp9`，`decoded` 继续增长、时间码 00:00:02.625，画面正常；
+> `testDebugUnitTest` 44 套件 273 例 0 失败（新增 `StreamCodecsTest` 3 例），
+> `logcat -b crash` 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留
+> （2026-12-05 15:44:43）。
+> 未验证：真实捕获宿主的 AV1 编码与多编码器并集（本机 core 只出瓦片）、真机硬件 AV1
+> 解码与耗电、会话内从 AV1 切到 VP9 的编码器重建（本轮是断线重连换宿主）。
+> 截图 `docs/screenshots/android-0.12.116-av1-panel.png`、`…-av1-session.png`、
+> `…-vp9-after-switch.png`。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

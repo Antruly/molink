@@ -259,6 +259,7 @@ class VideoDecoder {
 
     private fun create(kind: Int, target: Surface, frameWidth: Int, frameHeight: Int): MediaCodec? {
         val mime = when (kind) {
+            Molk.CODEC_AV1_STREAM -> MediaFormat.MIMETYPE_VIDEO_AV1
             Molk.CODEC_VP9_STREAM -> MediaFormat.MIMETYPE_VIDEO_VP9
             Molk.CODEC_VP8_STREAM -> MediaFormat.MIMETYPE_VIDEO_VP8
             Molk.CODEC_H264_STREAM -> MediaFormat.MIMETYPE_VIDEO_AVC
@@ -292,6 +293,7 @@ class VideoDecoder {
     }
 
     private fun codecName(kind: Int): String = when (kind) {
+        Molk.CODEC_AV1_STREAM -> "av1"
         Molk.CODEC_VP9_STREAM -> "vp9"
         Molk.CODEC_VP8_STREAM -> "vp8"
         Molk.CODEC_H264_STREAM -> "h264"

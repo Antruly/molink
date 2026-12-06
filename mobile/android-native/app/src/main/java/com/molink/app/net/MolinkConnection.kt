@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.Surface
 import com.molink.app.render.AudioFocusEvent
 import com.molink.app.render.AudioSpec
+import com.molink.app.render.DecoderSupport
 import com.molink.app.render.ScreenRenderer
 import com.molink.app.render.SessionAudio
 import com.molink.app.render.VideoDecoder
@@ -1874,6 +1875,10 @@ class MolinkConnection(
         // either way -- it is the host's frame clock, and it drives tile
         // frames too (the client pulls only when the host says push is off).
         val stream = settings.streamDecode()
+        // AV1 halves the bitrate on hosts that can produce it, but only a
+        // device with an AV1 decoder may claim it: the host picks the primary
+        // codec from what the viewers advertise.
+        val av1 = DecoderSupport.advertisesAv1(stream, DecoderSupport.av1)
         val hello = JSONObject()
             .put("type", "hello")
             .put("token", code.trim())
@@ -1881,6 +1886,7 @@ class MolinkConnection(
             .put("seq_clock", true)
             .put("tile_deflate", true)
             .put("video_push", true)
+            .put("av1_stream", av1)
             .put("h264_stream", stream)
             .put("vp9_stream", stream)
             .put("vp8_stream", stream)
@@ -1896,7 +1902,7 @@ class MolinkConnection(
         // verification code only once both factors pass, so a stale set of six
         // digits never burns the code budget.
         if (totp.isNotEmpty()) hello.put("totp", totp)
-        Log.i(TAG, "hello stream=$stream push=true totp=${totp.isNotEmpty()}")
+        Log.i(TAG, "hello stream=$stream av1=$av1 push=true totp=${totp.isNotEmpty()}")
         return hello.toString()
     }
 

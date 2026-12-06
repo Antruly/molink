@@ -78,9 +78,9 @@
 
 1. **原生 UI**：Compose 的会话页（无 WebView）。顶部极简状态条，画面占满，底部可收起的
    工具条（键盘、剪贴板、画质、断开）。竖屏时画面自适应宽度并允许双指缩放/平移。
-2. **原生解码**：Kotlin 侧实现 MOLK 视频包解析 + `MediaCodec` 硬解 VP9/H.264，
+2. **原生解码**：Kotlin 侧实现 MOLK 视频包解析 + `MediaCodec` 硬解 VP9/H.264/AV1，
    纹理渲染到 `SurfaceView`/`TextureView`；tile 路径保留给静态画面（省电）。
-   服务端已有 VP9/H.264 双路能力（见 `docs/multi-encoder.md`），客户端按硬解能力选一路。
+   服务端已有 VP9/H.264/AV1 多路能力（见 `docs/multi-encoder.md`），客户端按硬解能力选一路。
 3. **输入模型**：触屏默认“直接指针”（点哪打哪），双指=滚轮，长按=右键，
    双指缩放=画面缩放（不发给宿主）；提供“触控板模式”切换。拖动使用 Pointer Capture
    语义，按下后手指移出画面也不丢按钮。
@@ -90,7 +90,7 @@
    走已有 `clipboard` 协议，不经过 WebView 桥。
 6. **文件**：原生上传/下载队列，进度、断点、保存到 `Download/`，
    与 Web 端的 `download.progress` 事件对齐。
-7. **自适应**：按网络类型选择码率与编码（Wi-Fi 优先 H.264/VP9 硬解，移动网降分辨率），
+7. **自适应**：按网络类型选择码率与编码（Wi-Fi 优先 H.264/VP9/AV1 硬解，移动网降分辨率），
    横竖屏切换不重连。
 8. **保留 WebView 壳**：作为旧设备/快速验证入口，不再作为主客户端。
 
@@ -113,8 +113,9 @@
   等比例居中绘制（edge-to-edge，上下留黑边对称）；上报 `viewer` 统计；
   单指直点即主机鼠标（按下同批 `move`+`button`，拖出画面按边缘夹取，抬起释放）。
 - 已完成（视频路径，步骤 3）：`hello` 声明 `video_push`/`h264_stream`/`vp9_stream`/
-  `vp8_stream`，`welcome.video_push` 为真时改用主机推帧（不再 `request-frame` 轮询）；
-  单瓦片流帧（codec 14/15/16）把 tile 0 的字节整帧交给 `MediaCodec`，VP9/H.264
+  `vp8_stream`，并在设备有 `video/av01` 解码器时声明 `av1_stream`（`DecoderSupport`），
+  `welcome.video_push` 为真时改用主机推帧（不再 `request-frame` 轮询）；
+  单瓦片流帧（codec 12/14/15/16）把 tile 0 的字节整帧交给 `MediaCodec`，VP9/H.264/AV1
   硬解到 `TextureView`；关键帧重建解码链（`flush()`，首帧不 flush）、无关键帧前的
   增量帧丢弃、画面尺寸变化/表面重建后发 `request-keyframe`。tile 路径保留给静态画面
   与只发瓦片的主机，视频首帧解码后 Canvas 让位给纹理，二者共用同一个等比矩形，

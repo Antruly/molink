@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A fake host that serves a real VP9 stream, for the Android client's video path.
+"""A fake host that serves a real VP9 or AV1 stream, for the Android video path.
 
 The local lab has no host that produces a VP9 stream (the dev core's capture is
 a 640x360 synthetic tile source) and the Windows VMs are not always reachable,
@@ -56,7 +56,9 @@ FRAME_HEADER_BYTES = 16
 TILE_ENTRY_BYTES = 16
 
 CODEC_BGRA = 1
+CODEC_AV1_STREAM = 12
 CODEC_VP9_STREAM = 16
+STREAM_CODES = {"vp9": CODEC_VP9_STREAM, "av1": CODEC_AV1_STREAM}
 FRAME_FLAG_KEYFRAME = 1
 TILE_FLAG_CHANGED = 1
 TILE_FLAG_KEYFRAME = 2
@@ -65,19 +67,24 @@ WIDTH = 640
 HEIGHT = 360
 
 
-def default_clip() -> str:
+def default_clip(codec: str = "vp9") -> str:
     """A moving test pattern, encoded once and cached."""
     scratch = os.environ.get("BH_AGENT_WORKSPACE") or tempfile.gettempdir()
     os.makedirs(scratch, exist_ok=True)
-    path = os.path.join(scratch, "fake-stream-640x360-vp9.ivf")
+    path = os.path.join(scratch, f"fake-stream-640x360-{codec}.ivf")
     if os.path.exists(path) and os.path.getsize(path) > 1024:
         return path
+    if codec == "av1":
+        encoder = ["-c:v", "libaom-av1", "-g", "24", "-b:v", "500k",
+                   "-cpu-used", "8", "-row-mt", "1"]
+    else:
+        encoder = ["-c:v", "libvpx-vp9", "-g", "24", "-b:v", "600k"]
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"testsrc2=size={WIDTH}x{HEIGHT}:rate=24",
             "-t", "4",
-            "-c:v", "libvpx-vp9", "-g", "24", "-b:v", "600k", "-pix_fmt", "yuv420p",
+            *encoder, "-pix_fmt", "yuv420p",
             path,
         ],
         check=True,
@@ -141,13 +148,14 @@ def packet(seq: int, payload: bytes, keyframe: bool) -> bytes:
     return header + payload
 
 
-def stream_frame(seq: int, screen_w: int, screen_h: int, body: bytes, keyframe: bool) -> bytes:
+def stream_frame(seq: int, screen_w: int, screen_h: int, body: bytes, keyframe: bool,
+                 codec: int = CODEC_VP9_STREAM) -> bytes:
     """One full-screen stream tile: the access unit is the whole picture."""
     payload = struct.pack(
         "<IHBBHHHH",
         seq,
         1,                     # tile_count
-        CODEC_VP9_STREAM,
+        codec,
         FRAME_FLAG_KEYFRAME if keyframe else 0,
         screen_w,
         screen_h,
@@ -183,10 +191,11 @@ class Host:
     def __init__(self, width: int, height: int, frames: list[tuple[bytes, bool]],
                  keyframe_delay: float, prime_tile: bool, fps: float,
                  stall_after: int = 0, stall_for: float = 0.0,
-                 switch_delay: float = 0.9) -> None:
+                 switch_delay: float = 0.9, codec: str = "vp9") -> None:
         self.width = width
         self.height = height
         self.frames = frames
+        self.codec = codec
         self.keyframe_delay = keyframe_delay
         self.prime_tile = prime_tile
         self.interval = 1.0 / fps
@@ -215,8 +224,8 @@ class Host:
             "session": "fake-stream-session",
             "session_id": 1,
             "protocol": 1,
-            "service": "moLink fake stream host",
-            "version": "0.12.113-fake",
+            "service": f"moLink fake {self.codec} stream host",
+            "version": "0.12.116-fake",
             "transport": "websocket",
             "transport_path": "direct",
             "tiles": {
@@ -229,8 +238,8 @@ class Host:
                 "synthetic": True,
             },
             "video_mode": "stream",
-            "stream_codecs": ["vp9", "tiles"],
-            "codec_preference": "vp9",
+            "stream_codecs": [self.codec, "tiles"],
+            "codec_preference": self.codec,
             "video_push": True,
             "clipboard": False,
             "audio": False,
@@ -249,7 +258,8 @@ class Host:
     def next_frame(self) -> tuple[bytes, bool]:
         body, keyframe = self.frames[self.index]
         self.seq += 1
-        frame = stream_frame(self.seq, self.width, self.height, body, keyframe)
+        frame = stream_frame(self.seq, self.width, self.height, body, keyframe,
+                             STREAM_CODES[self.codec])
         self.index += 1
         if self.index >= len(self.frames):
             self.index = self.first_keyframe_index()
@@ -323,12 +333,15 @@ async def handler(conn, host: Host) -> None:
             if kind == "hello":
                 print(
                     f"hello from {doc.get('name')!r} session={doc.get('session')!r} "
-                    f"vp9={doc.get('vp9_stream')}",
+                    f"vp9={doc.get('vp9_stream')} av1={doc.get('av1_stream')}",
                     flush=True,
                 )
                 host.pushing = True
                 await send(json.dumps(host.welcome(doc.get("name") or "fake client")))
-                print("welcome: stream_codecs=['vp9', 'tiles'] video_push=True", flush=True)
+                print(
+                    f"welcome: stream_codecs=['{host.codec}', 'tiles'] video_push=True",
+                    flush=True,
+                )
                 if host.prime_tile:
                     # A real host paints one tile frame on the way to the
                     # stream; the client's tile counter then reads non-zero.
@@ -403,7 +416,7 @@ async def handler(conn, host: Host) -> None:
                             "quality": str(doc.get("quality") or 0),
                             "format": fmt,
                             "chroma": chroma,
-                            "codec": "vp9",
+                            "codec": host.codec,
                         },
                     }))
                     print(
@@ -443,15 +456,17 @@ def main() -> None:
     parser.add_argument("--preset-switch-delay", type=float, default=0.9,
                         help="seconds between a `session-preset` ack and the "
                              "restarted encoder's keyframe")
+    parser.add_argument("--codec", choices=("vp9", "av1"), default="vp9",
+                        help="stream codec the fake host serves (default vp9)")
     args = parser.parse_args()
 
-    clip = args.clip or default_clip()
+    clip = args.clip or default_clip(args.codec)
     width, height, frames = load_ivf(clip)
     host = Host(width, height, frames, args.keyframe_delay, args.prime_tile, args.fps,
                 stall_after=args.stall_after, stall_for=args.stall_for,
-                switch_delay=args.preset_switch_delay)
+                switch_delay=args.preset_switch_delay, codec=args.codec)
     print(
-        f"clip {clip}: {width}x{height} {len(frames)} frames "
+        f"clip {clip}: {args.codec} {width}x{height} {len(frames)} frames "
         f"({sum(1 for _, k in frames if k)} keyframes)",
         flush=True,
     )
@@ -460,8 +475,8 @@ def main() -> None:
         if request.path.startswith("/api/device"):
             body = json.dumps({
                 "token": "fake-stream-token",
-                "device_name": "Fake VP9 Desk",
-                "version": "0.12.113-fake",
+                "device_name": "Fake AV1 Desk" if args.codec == "av1" else "Fake VP9 Desk",
+                "version": "0.12.116-fake",
             })
             print(f"http {request.path} -> token", flush=True)
             return connection.respond(200, body + "\n")
