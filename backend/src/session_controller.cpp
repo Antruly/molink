@@ -32,6 +32,7 @@
 #include "download_root.h"
 #include "compression.h"
 #include "capture/replay_policy.h"
+#include "capture/stream_routing.h"
 #include "capture/video_push.h"
 #include "clipboard_pull.h"
 #include "input/input_event.h"
@@ -1080,6 +1081,20 @@ bool can_decode_stream(const std::shared_ptr<session_info>& session,
   }
 }
 
+/// True when the session can decode the frame's primary stream or one of its
+/// extra variants. The primary is checked first: a frame that carries a
+/// variant for another viewer's codec must still reach the viewer that can
+/// decode the primary, or that viewer falls back to tiles whenever a second
+/// viewer with a different codec joins.
+bool frame_decodable(const std::shared_ptr<session_info>& session,
+                     const captured_frame& frame) {
+  if (can_decode_stream(session, frame.av1_payload)) return true;
+  for (const auto& variant : frame.variants) {
+    if (can_decode_stream(session, variant.payload)) return true;
+  }
+  return false;
+}
+
 /// Audio and voice take the realtime channel when the session has one: the
 /// WebRTC audio channel is unreliable and unordered, so a packet never queues
 /// behind video, file bytes or retransmissions.
@@ -1134,18 +1149,36 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
                 {"bytes", std::to_string(bytes)}});
   };
   if (frame.av1_only) {
-    if (!can_decode_stream(session, frame.av1_payload)) return false;
+    // The primary stream bytes are `av1_payload` (the field predates VP9/H.264
+    // primaries); `variants` are the rungs below it. A viewer that can decode
+    // the primary must get it: preferring the first decodable variant sent
+    // H.264 to a viewer that had asked for, and decodes, VP9/AV1, so the
+    // primary encoder did double work and the better codec was never used.
+    const std::vector<uint8_t>* stream_bytes = nullptr;
+    bool stream_keyframe = frame.keyframe;
+    if (can_decode_stream(session, frame.av1_payload)) {
+      stream_bytes = &frame.av1_payload;
+    } else {
+      for (const auto& variant : frame.variants) {
+        if (can_decode_stream(session, variant.payload)) {
+          stream_bytes = &variant.payload;
+          stream_keyframe = variant.keyframe;
+          break;
+        }
+      }
+    }
+    if (stream_bytes == nullptr) return false;
 #if MOLINK_HAVE_WEBRTC
     // WebRTC path: the H.264 stream goes out as RTP on the video track, which
     // the browser decodes natively. The MOLK packet stays off the wire, so the
     // same picture is not paid for twice.
     if (session->rtc && session->rtc->video_open() &&
-        frame_payload_codec(frame.av1_payload) ==
+        frame_payload_codec(*stream_bytes) ==
             static_cast<uint8_t>(protocol::codec::h264_stream)) {
       protocol::parsed_frame parsed;
       std::string parse_error;
-      if (protocol::parse_frame_payload(frame.av1_payload.data(),
-                                        frame.av1_payload.size(), parsed,
+      if (protocol::parse_frame_payload(stream_bytes->data(),
+                                        stream_bytes->size(), parsed,
                                         parse_error) &&
           !parsed.tiles.empty()) {
         const protocol::tile_view& view = parsed.tiles.front();
@@ -1158,9 +1191,9 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
     }
 #endif
     const bool sent = send_frame_payload(
-        session, frame.keyframe ? protocol::kPacketFlagKeyframe : 0,
-        frame.ts_us, frame.av1_payload, opt);
-    if (sent) note_sent(frame.av1_payload.size() +
+        session, stream_keyframe ? protocol::kPacketFlagKeyframe : 0,
+        frame.ts_us, *stream_bytes, opt);
+    if (sent) note_sent(stream_bytes->size() +
                         protocol::kPacketHeaderSize);
     return sent;
   }
@@ -1642,7 +1675,7 @@ void send_capture_frame(session_transport* transport,
       send_empty_frame(transport, session, latest->width, latest->height, false);
       return;
     }
-    if (frame->av1_only && !can_decode_stream(session, frame->av1_payload)) {
+    if (frame->av1_only && !frame_decodable(session, *frame)) {
       // A viewer that cannot decode AV1 joined while the capture was already
       // building AV1-only frames. Drop back to "no picture" so the next poll
       // replays a tile keyframe; the supervisor turns AV1 off for the next
@@ -6545,6 +6578,8 @@ void session_supervisor::run() {
       bool all_h264_stream = true;
       bool all_vp9_stream = true;
       bool all_vp8_stream = true;
+      /// The decoders of every live viewer, for the union-with-coverage plan.
+      std::vector<viewer_stream_caps> viewer_caps;
       /// A live viewer asked for a preset that must not be chroma-subsampled
       /// (高清/真彩色). The low-delay 4:2:0 stream is then kept off so the BGRA
       /// tile path is what actually reaches that viewer.
@@ -6581,6 +6616,12 @@ void session_supervisor::run() {
         if (!peer.h264_stream) all_h264_stream = false;
         if (!peer.vp9_stream) all_vp9_stream = false;
         if (!peer.vp8_stream) all_vp8_stream = false;
+        viewer_stream_caps caps;
+        caps.av1 = peer.av1_stream;
+        caps.h264 = peer.h264_stream;
+        caps.vp9 = peer.vp9_stream;
+        caps.vp8 = peer.vp8_stream;
+        viewer_caps.push_back(caps);
       }
       // Video frames the transports discarded locally (the relay's egress
       // budget or a bounded TCP backlog). They are part of the same
@@ -6684,53 +6725,57 @@ void session_supervisor::run() {
       // permission now follows the low-delay stream capability. Without this
       // the pinned/laddered AV1 was always refused and silently fell back to
       // H.264.
-      const bool allow = enabled && live && all_stream && !no_subsampling_effective;
       // What this host can actually encode. The viewer set only says what is
       // decodable; a Windows build without libvpx still has NVENC H.264, and
-      // choosing VP9 merely because every viewer can decode it made the
-      // capture fail to create an encoder and stay on tiles forever. Keep the
-      // viewer and host capability sets intersected.
-      bool host_av1 = false;
-      bool host_h264 = false;
-      bool host_vp9 = false;
-      bool host_vp8 = false;
-      bool av1_hardware = false;
+      // choosing a codec this host cannot encode made the capture fail to
+      // create an encoder and stay on tiles forever.
+      host_stream_caps host_caps;
       for (const video_encoder_backend& backend : video_encoder_backends()) {
         if (!backend.available) continue;
-        host_av1 = host_av1 || backend.av1_stream;
-        host_h264 = host_h264 || backend.h264_stream;
-        host_vp9 = host_vp9 || backend.vp9_stream;
-        host_vp8 = host_vp8 || backend.vp8_stream;
-        if (backend.hardware && backend.av1_stream) av1_hardware = true;
+        host_caps.av1 = host_caps.av1 || backend.av1_stream;
+        host_caps.h264 = host_caps.h264 || backend.h264_stream;
+        host_caps.vp9 = host_caps.vp9 || backend.vp9_stream;
+        host_caps.vp8 = host_caps.vp8 || backend.vp8_stream;
+        if (backend.hardware && backend.av1_stream) host_caps.av1_hardware = true;
       }
-      // A pinned codec wins when every viewer can decode it; the automatic
-      // hardware-first order applies otherwise. An explicit pin is never
-      // replaced by another rung: if it is unavailable the picture stays on
-      // tiles and the viewer is told which encoder is missing.
+      // A pinned codec is strict: this host must encode it and every live
+      // viewer must decode it. It is never substituted by another rung, so a
+      // missing encoder is reported to the viewer instead of a silent switch.
       stream_choice pinned = stream_choice::none;
-      if (preference == "av1" && allow && all_stream && host_av1) {
+      if (preference == "av1" && enabled && host_caps.av1) {
         pinned = stream_choice::av1;
-      } else if (preference == "h264" && all_h264_stream && host_h264) {
+      } else if (preference == "h264" && host_caps.h264) {
         pinned = stream_choice::h264;
-      } else if (preference == "vp9" && all_vp9_stream && host_vp9) {
+      } else if (preference == "vp9" && host_caps.vp9) {
         pinned = stream_choice::vp9;
-      } else if (preference == "vp8" && all_vp8_stream && host_vp8) {
+      } else if (preference == "vp8" && host_caps.vp8) {
         pinned = stream_choice::vp8;
       }
       const bool codec_available =
           !explicit_codec || pinned != stream_choice::none;
-      // A stream round is only worth starting when at least one viewer can
-      // actually decode it. With a tiles-only viewer (or a host build without
-      // the encoders) the join window below used to hold the stream path for
-      // kJoinStreamMs and the first picture waited for it; tiles can start at
-      // once instead. An explicit codec uses the pinned result: a missing
-      // encoder is reported, not replaced by a different one.
-      const bool can_stream =
-          explicit_codec
-              ? (pinned != stream_choice::none)
-              : (!no_subsampling_effective &&
-                 ((allow && host_av1) || (all_h264_stream && host_h264) ||
-                  (all_vp9_stream && host_vp9) || (all_vp8_stream && host_vp8)));
+      // Auto mode keeps the union of what the viewers decode: the best rung
+      // any viewer decodes becomes the primary, and one more rung covers the
+      // viewers the primary cannot. CPU AV1 cannot hold a live desktop and a
+      // 4:4:4 request keeps every 4:2:0 stream off, so neither may seed a
+      // primary; an explicit pin overrides both.
+      stream_routing plan;
+      if (explicit_codec) {
+        if (pinned != stream_choice::none) {
+          plan = plan_stream_routing(viewer_caps, host_caps, false, pinned,
+                                     /*explicit_pin=*/true);
+        }
+      } else if (!no_subsampling_effective) {
+        const bool av1_auto =
+            enabled && host_caps.av1 && host_caps.av1_hardware;
+        plan = plan_stream_routing(viewer_caps, host_caps, av1_auto,
+                                   stream_choice::none, /*explicit_pin=*/false);
+      }
+      const bool allow = plan.usable && plan.primary == stream_choice::av1;
+      // A stream round is only worth starting when the plan covers every live
+      // viewer. A pair that leaves someone without a decodable stream keeps
+      // the picture on tiles instead of starting it and waiting for frames
+      // that viewer can never decode.
+      const bool can_stream = plan.usable;
       if (std::getenv("MOLINK_AV1_LOG") != nullptr && allow != av1_allowed_) {
         std::fprintf(stderr, "host: av1 allowed=%d\n", allow ? 1 : 0);
         av1_allowed_ = allow;
@@ -6794,21 +6839,41 @@ void session_supervisor::run() {
       // result is `none` (tiles) and the viewer shows the error, rather than
       // silently switching to another encoder.
       stream_choice stream = stream_choice::none;
-      if (live && viewers > 0 && stream_allowed && codec_available) {
-        if (explicit_codec) {
-          stream = pinned;
-        } else if (!no_subsampling_effective) {
-          stream = pinned != stream_choice::none
-                       ? pinned
-                       : choose_video_codec(
-                             allow && host_av1, all_stream,
-                             all_h264_stream && host_h264,
-                             all_vp9_stream && host_vp9,
-                             all_vp8_stream && host_vp8, av1_hardware);
+      if (live && viewers > 0 && stream_allowed && plan.usable) {
+        stream = plan.primary;
+      }
+      // Keep the primary plus the rung that covers the viewers the primary
+      // cannot decode. A tiles picture (no usable plan, or the host on tiles
+      // mode) keeps both off, so the capture's ladder closes its encoders.
+      bool keep_av1 = false;
+      bool keep_vp9 = false;
+      bool keep_vp8 = false;
+      bool keep_h264 = false;
+      if (stream != stream_choice::none) {
+        const stream_choice kept[2] = {plan.primary, plan.secondary};
+        for (const stream_choice codec : kept) {
+          switch (codec) {
+            case stream_choice::av1:
+              keep_av1 = true;
+              break;
+            case stream_choice::vp9:
+              keep_vp9 = true;
+              break;
+            case stream_choice::vp8:
+              keep_vp8 = true;
+              break;
+            case stream_choice::h264:
+              keep_h264 = true;
+              break;
+            case stream_choice::none:
+              break;
+          }
         }
       }
-      options_.capture->set_av1_stream_allowed(stream == stream_choice::av1);
-      options_.capture->set_h264_stream_allowed(stream == stream_choice::h264);
+      options_.capture->set_av1_stream_allowed(keep_av1);
+      options_.capture->set_vp9_stream_allowed(keep_vp9);
+      options_.capture->set_vp8_stream_allowed(keep_vp8);
+      options_.capture->set_h264_stream_allowed(keep_h264);
       // Tell viewers when an explicit codec cannot run here. The status is
       // sent on change only; `available` false keeps the picture on tiles but
       // the UI names the encoder instead of pretending it is running.
@@ -6843,12 +6908,18 @@ void session_supervisor::run() {
       }
       if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
         static int last_stream = -1;
-        if (static_cast<int>(stream) != last_stream) {
+        static int last_secondary = -2;
+        if (static_cast<int>(stream) != last_stream ||
+            static_cast<int>(plan.secondary) != last_secondary) {
           last_stream = static_cast<int>(stream);
+          last_secondary = static_cast<int>(plan.secondary);
           std::fprintf(stderr,
-                       "host: stream choice=%d (all av1=%d h264=%d vp9=%d "
-                       "vp8=%d secure=%d)\n",
-                       static_cast<int>(stream), all_stream ? 1 : 0,
+                       "host: stream choice=%d primary=%d secondary=%d "
+                       "usable=%d (all av1=%d h264=%d vp9=%d vp8=%d secure=%d)\n",
+                       static_cast<int>(stream),
+                       static_cast<int>(plan.primary),
+                       static_cast<int>(plan.secondary),
+                       plan.usable ? 1 : 0, all_stream ? 1 : 0,
                        all_h264_stream ? 1 : 0, all_vp9_stream ? 1 : 0,
                        all_vp8_stream ? 1 : 0, secure_desktop ? 1 : 0);
           for (const session_info& peer : registry_->snapshot()) {
@@ -6892,8 +6963,10 @@ void session_supervisor::run() {
                                : 0));
         }
       }
-      options_.capture->set_vp9_stream_allowed(stream == stream_choice::vp9);
-      options_.capture->set_vp8_stream_allowed(stream == stream_choice::vp8);
+      // The union plan above already applied every kept rung to the capture.
+      // Writing vp8/vp9 again from the single primary here would clear the
+      // secondary encoder's flag on every tick, so the viewer that needs the
+      // second rung would fall back to tiles even though the plan covers it.
       if (!live) options_.capture->set_active(false);
     }
 

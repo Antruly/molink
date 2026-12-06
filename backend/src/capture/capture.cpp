@@ -513,6 +513,16 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     rollback_stream("no decodable codec");
     return nullptr;
   }
+  // Rungs below the primary stay available for viewers that cannot decode it:
+  // the secondary encoder is built on demand and kept, so joining with another
+  // codec never rebuilds the primary.
+  ladder_ = ladder;
+  if (ladder.size() > 1) {
+    secondary_codec_ = ladder[1];
+    secondary_available_ = true;
+  } else {
+    secondary_available_ = false;
+  }
   const bool codec_changed = stream_encoder_ && video_codec_ != ladder.front();
   const bool budget_changed = applied_budget_kbps_ != budget_kbps;
   // Make before break: building a new encoder can take a second on the CPU
@@ -670,6 +680,53 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   keyframe = stream_keyframe_pending_.load();
   stream_keyframe_pending_.store(false);
   return stream_encoder_.get();
+}
+
+av1_stream_encoder* capture_base::secondary_stream_encoder(bool& keyframe) {
+  keyframe = false;
+  if (!secondary_available_ || video_codec_ == secondary_codec_) return nullptr;
+  if (stream_encoder_secondary_ == nullptr) {
+    av1_encoding_settings settings;
+    {
+      std::lock_guard<std::mutex> lock(av1_settings_mutex_);
+      settings = av1_settings_;
+    }
+    av1_encoder_config config;
+    config.device = settings.device;
+    config.speed = settings.speed;
+    config.threads = settings.threads;
+    const int kbps = applied_budget_kbps_ > 0 ? applied_budget_kbps_ : 4000;
+    config.max_bitrate_kbps = kbps;
+    config.rate_mode = effective_rate_mode(kbps);
+    // Walk every rung below the primary. A codec this build cannot encode
+    // (e.g. no H.264 backend) is skipped once and remembered, so the next
+    // rung still serves a viewer the primary cannot.
+    for (std::size_t i = 1; i < ladder_.size(); ++i) {
+      const video_codec codec = ladder_[i];
+      if (codec == video_codec_ || secondary_failed_.count(codec) != 0) {
+        continue;
+      }
+      std::string error;
+      if (auto encoder = make_stream_encoder(config, codec, &error)) {
+        stream_encoder_secondary_ = std::move(encoder);
+        secondary_codec_ = codec;
+        secondary_keyframe_pending_.store(true);
+        diag().log(diag_level::info, "video.encoder", "built secondary",
+                   {{"codec", video_codec_name(codec)},
+                    {"kbps", std::to_string(kbps)}});
+        break;
+      }
+      secondary_failed_.insert(codec);
+      std::fprintf(stderr, "molink: secondary encoder %s: %s\n",
+                   video_codec_name(codec), error.c_str());
+    }
+    if (!stream_encoder_secondary_) {
+      secondary_available_ = false;
+      return nullptr;
+    }
+  }
+  keyframe = secondary_keyframe_pending_.exchange(false);
+  return stream_encoder_secondary_.get();
 }
 
 bool capture_base::tile_seq(std::vector<uint8_t>& out) {

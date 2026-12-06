@@ -1698,6 +1698,15 @@ set_target_properties(molink-core-stream-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME stream_policy COMMAND molink-core-stream-policy-test)
 
+# Multi-encoder routing: the union of the viewers' decoders with coverage.
+add_executable(molink-core-stream-routing-test
+  tests/stream_routing_test.cpp
+)
+target_include_directories(molink-core-stream-routing-test PRIVATE src)
+set_target_properties(molink-core-stream-routing-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME stream_routing COMMAND molink-core-stream-routing-test)
+
 # Video path selection: auto / tiles / stream, and what the welcome offers.
 add_executable(molink-core-video-mode-test
   tests/video_mode_test.cpp
