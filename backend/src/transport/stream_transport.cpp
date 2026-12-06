@@ -2,7 +2,9 @@
 
 #include <cstring>
 #include <utility>
+#include <vector>
 
+#include "diag_log.h"
 #include "protocol/frame_packet.h"
 
 namespace molink {
@@ -55,6 +57,22 @@ bool stream_transport::send_text(const std::string& text) {
 
 bool stream_transport::accept_write(transport_channel channel,
                                     const uint8_t* data, std::size_t len) {
+  if (channel == transport_channel::control) {
+    // Reliable traffic waits for room instead of being refused. It also never
+    // overtakes a packet already held: writing straight through while the
+    // queue is non-empty would reorder the terminal stream.
+    if (!control_backlog_.empty() || !write_fits(channel, len)) {
+      return enqueue_control(data, len);
+    }
+  } else if (!control_backlog_.empty()) {
+    // Everything else yields to the queue so it cannot be starved by a viewer
+    // pulling files as fast as the window frees: files retry the same offset
+    // and video is dropped.
+    if (channel == transport_channel::video) {
+      dropped_video_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return false;
+  }
   if (!write_fits(channel, len)) {
     if (channel == transport_channel::video) {
       dropped_video_.fetch_add(1, std::memory_order_relaxed);
@@ -87,6 +105,93 @@ bool stream_transport::accept_write(transport_channel channel,
   return true;
 }
 
+bool stream_transport::enqueue_control(const uint8_t* data, std::size_t len) {
+  if (data == nullptr && len > 0) return false;
+  if (control_backlog_bytes_ + len > kControlBacklogBytes) {
+    // A bounded queue, so a peer that never drains cannot make the host grow
+    // without limit. Dropping the bytes would leave a hole in the terminal
+    // stream with no way to notice, so end the session with a reason instead.
+    const std::string reason = "control backlog overflowed the send window";
+    diag().log(diag_level::warn, "transport.backlog_overflow", reason,
+               {{"peer", peer_ip_},
+                {"queued", std::to_string(control_backlog_bytes_)},
+                {"packet", std::to_string(len)}});
+    control_backlog_.clear();
+    control_backlog_bytes_ = 0;
+    close(transport_close::policy, reason);
+    deliver_close(transport_close::policy, reason);
+    return false;
+  }
+  if (control_backlog_.empty()) {
+    control_backlog_reported_ = false;
+    control_backlog_peak_ = 0;
+  }
+  control_backlog_.emplace_back(data, data + len);
+  control_backlog_bytes_ += len;
+  if (control_backlog_bytes_ > control_backlog_peak_) {
+    control_backlog_peak_ = control_backlog_bytes_;
+  }
+  return true;
+}
+
+void stream_transport::flush_control_backlog() {
+  if (control_backlog_.empty()) return;
+  if (!is_open()) {
+    control_backlog_.clear();
+    control_backlog_bytes_ = 0;
+    return;
+  }
+  while (!control_backlog_.empty()) {
+    if (!write_fits(transport_channel::control,
+                    control_backlog_.front().size())) {
+      return;
+    }
+    // Take the packet out before the hand-off: a writer is allowed to report
+    // completion from inside the call, and the pending entry has to match the
+    // one that completion pops.
+    std::vector<uint8_t> packet = std::move(control_backlog_.front());
+    control_backlog_.pop_front();
+    control_backlog_bytes_ -= packet.size();
+    pending_writes_.push_back(packet.size());
+    inflight_.fetch_add(packet.size(), std::memory_order_relaxed);
+    const bool accepted =
+        channel_write_
+            ? channel_write_(transport_channel::control, packet.data(),
+                             packet.size())
+            : write_(packet.data(), packet.size());
+    if (!accepted) {
+      // Nothing may overtake this packet, so it goes back to the head and the
+      // next completion tries again.
+      pending_writes_.pop_back();
+      const std::size_t current = inflight_.load(std::memory_order_relaxed);
+      inflight_.store(current > packet.size() ? current - packet.size() : 0,
+                      std::memory_order_relaxed);
+      control_backlog_bytes_ += packet.size();
+      control_backlog_.push_front(std::move(packet));
+      if (inflight_.load(std::memory_order_relaxed) == 0) {
+        // Nothing is in flight, so no completion will ever free space and the
+        // carrier refused a write it had room for: the stream is dead. Say so
+        // instead of holding the bytes until the idle close.
+        const std::string reason = "control write refused by the carrier";
+        diag().log(diag_level::warn, "transport.backlog_stalled", reason,
+                   {{"peer", peer_ip_},
+                    {"queued", std::to_string(control_backlog_bytes_)}});
+        close(transport_close::policy, reason);
+        deliver_close(transport_close::policy, reason);
+      }
+      return;
+    }
+  }
+  // The queue is empty again: one line saying control traffic had to wait,
+  // with the high-water mark, so a slow link is visible in the log.
+  if (!control_backlog_reported_ && control_backlog_peak_ > 0) {
+    control_backlog_reported_ = true;
+    diag().log(diag_level::info, "transport.backlog", "control traffic waited",
+               {{"peer", peer_ip_},
+                {"peak_bytes", std::to_string(control_backlog_peak_)}});
+  }
+}
+
 bool stream_transport::send_binary(const uint8_t* data, std::size_t len) {
   // The untyped path still carries whole sessions: classify by packet header
   // so video keeps its channel through a bounded writer.
@@ -113,10 +218,13 @@ bool stream_transport::write_fits(transport_channel channel,
   const std::size_t inflight = inflight_.load(std::memory_order_relaxed);
   if (len > max_inflight_) {
     // One packet larger than the whole window is accepted only when nothing
-    // else is outstanding. A lossless keyframe can be tens of MiB; refusing
-    // it would leave the picture frozen for good, and queuing anything behind
-    // it would keep the window pinned at zero.
-    return channel == transport_channel::video && inflight == 0;
+    // else is outstanding. A lossless keyframe can be tens of MiB, and a
+    // clipboard image or a terminal burst can outgrow the window too;
+    // refusing either would leave a hole that never fills, and queuing
+    // anything behind it would keep the window pinned at zero.
+    return (channel == transport_channel::video ||
+            channel == transport_channel::control) &&
+           inflight == 0;
   }
   return inflight <= max_inflight_ - len;
 }
@@ -146,7 +254,11 @@ void stream_transport::note_write(int status) {
     }
     deliver_close(transport_close::policy,
                   "stream write failed before delivery");
+    return;
   }
+  // Space just freed: reliable control traffic held behind the window goes
+  // out now, in order.
+  flush_control_backlog();
 }
 
 uint64_t stream_transport::take_video_drops() {
@@ -158,6 +270,8 @@ void stream_transport::close(int code, const std::string& reason) {
   closed_ = true;
   pending_writes_.clear();
   inflight_.store(0, std::memory_order_relaxed);
+  control_backlog_.clear();
+  control_backlog_bytes_ = 0;
   if (close_) {
     close_fn fn = std::move(close_);
     close_ = nullptr;
@@ -222,6 +336,8 @@ void stream_transport::deliver_close(int code, const std::string& reason) {
   // the dead connection must not make it look busy.
   pending_writes_.clear();
   inflight_.store(0, std::memory_order_relaxed);
+  control_backlog_.clear();
+  control_backlog_bytes_ = 0;
   if (on_close_) {
     close_handler handler = std::move(on_close_);
     on_close_ = nullptr;

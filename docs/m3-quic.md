@@ -331,5 +331,56 @@ ok: the negotiated session keeps the declared channel ({'files': True, ...})
 先判版本、后验码；同一枚验证码紧接着能正常换到 `welcome`，就是「不白扣一次码」的
 直接证据。`functional.yml` 的 Linux 与 Windows 两个 job 都会跑这几条断言。
 
+## 13. 控制通道在写窗口满时不再丢字节（M2）
+
+§5 的 8 MiB 在途窗口只管「应用层别无限排队」，但对**控制通道**用错了一种处理：
+`stream_transport` 在窗口满时对任何通道都返回 `false`，而调用方（`send_terminal_json`、
+`send_terminal_output`、`send_json_string`）并不看返回值。于是终端输出、`term-opened` /
+`term-exit`、剪贴板同步这些「可靠字节流」在窗口被文件或视频占满时会**静默丢包**。
+终端协议只按 `seq` 拼接、没有 NACK，网页端 `applyOutputFrame` 遇到 `seq` 跳空也只是
+把后面的字节接上，因此丢掉的字节永远不会回来——表现是终端里少一段输出，或者
+`term-opened` 丢了导致标签页一直转圈，日志里什么都没有。
+
+现在控制通道走队列而不是被拒：
+
+* `stream_transport` 在写入不受窗口容纳时把整个控制包（已编码的 MOLK 包）放进
+  `control_backlog_`，`accept_write()` 仍返回 `true`（调用方当作已受理）。
+* 每次 `note_write(0)` 释放空间后按 FIFO 顺序把队列写出去，保持与已入队字节的相对
+  顺序；写入器在被调用时当场拒绝的分支会把包放回队头，不会跳过。
+* 队列非空时**文件与视频的写入一律拒绝**（文件保留同一 offset 重试、视频按帧丢弃），
+  否则一个高速拉取循环可以一直抢在控制包前面，让队列永远排不上。
+* 单包大于整个窗口的控制消息（大剪贴板图片、成块终端输出）在窗口为空时放行，与
+  无损关键帧同一条例外；排队时等窗口排空后再发。
+* 队列上限 `kControlBacklogBytes`（16 MiB，两个窗口）。跨过上限说明对端已经完全不读
+  了，此时按 `transport_close::policy` 关闭会话并写 `transport.backlog_overflow`
+  审计行——宁可明确断线，也不静默丢字节。队列真正排空后写一行
+  `transport.backlog`（带 `peak_bytes`），正常运行不产生这行。
+
+验证：
+
+```bash
+cmake --build build --target molink-core-stream-budget-test
+./build/molink-core-stream-budget-test        # 112 checks, 0 failures
+ctest --test-dir build --output-on-failure    # 90/90
+```
+
+`stream_transport_budget_test` 里新增的用例先于实现写成：修前 14 条断言失败（控制包
+被拒、顺序丢失、超窗控制包被拒、上限未生效），修后全部通过。用例覆盖「满窗排队 →
+一次完成释放后按序发出」「写入器当场拒绝后包留在队头，新包不插队」「超窗控制包在空窗
+放行、在忙窗排队」「跨过上限关闭并给出原因」。
+
+真机（本机 QUIC 入口，0.12.92）：
+
+```
+concurrent: 16.0 MiB file in 0.66 s (24.3 MiB/s) while 11 video frames arrived
+terminal: 2288895 bytes in 7458 packets over 0.73 s (3.00 MiB/s), exit 0, max packet 17793 B, seq ok, bytes ok
+video: 183 frames in 12.0 s (15.2 fps), max gap 90 ms, 165.0 KiB/frame
+reconnect latency p50=11.7ms p95=18.1ms (8 samples, budget 1500ms)
+```
+
+3% 丢包同样的三通道并发（8 MiB 文件 6.41 s、终端 2 288 895 字节逐包 `seq` 与字节
+一致、182 帧）也通过。这两次运行窗口没有被占满，日志里没有 `transport.backlog` 行；
+队列本身由上面的单测确定性覆盖。
+
 
 

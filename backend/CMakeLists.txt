@@ -2015,6 +2015,7 @@ if(MOLINK_HAVE_WEBTRANSPORT AND OpenSSL_FOUND)
     src/transport/stream_transport.cpp
     src/protocol/frame_packet.cpp
     src/tls_identity.cpp
+    src/diag_log.cpp
   )
   target_include_directories(molink-core-wt-loopback-test PRIVATE src)
   target_compile_definitions(molink-core-wt-loopback-test PRIVATE
@@ -2176,12 +2177,14 @@ endforeach()
 add_test(NAME dataplane COMMAND molink-core-dataplane-test)
 
 # The bounded write path of a QUIC stream: an in-flight window, FIFO release,
-# the oversize-video exception and the failed-completion close. Fake writer,
-# no sockets.
+# the reliable-control backlog that drains as completions arrive, the oversize
+# exception and the failed-completion close. Fake writer, no sockets; diag_log
+# has no dependencies beyond the standard library.
 add_executable(molink-core-stream-budget-test
   tests/stream_transport_budget_test.cpp
   src/transport/stream_transport.cpp
   src/protocol/frame_packet.cpp
+  src/diag_log.cpp
 )
 target_include_directories(molink-core-stream-budget-test PRIVATE src)
 set_target_properties(molink-core-stream-budget-test PROPERTIES
@@ -2421,6 +2424,7 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
     src/transport/quic_listener.cpp
     src/protocol/frame_packet.cpp
     src/tls_identity.cpp
+    src/diag_log.cpp
   )
   target_include_directories(molink-core-quic-loopback-test PRIVATE src)
   target_compile_definitions(molink-core-quic-loopback-test PRIVATE
