@@ -250,11 +250,12 @@ jobs:
 
   macos-core:
     if: vars.UVCPP_REPO != ''
-    # One binary and a version print is the compile/link gate. Building every
-    # test target on a 3-core runner ran ~90 minutes and ended with "the hosted
-    # runner lost communication with the server"; the test matrix runs on the
-    # Linux and Windows jobs. The timeout keeps a runaway build from occupying
-    # the runner until GitHub kills it.
+    # The core binary and a version print are the compile/link gate. Building
+    # every test target on a 3-core runner ran ~90 minutes and ended with "the
+    # hosted runner lost communication with the server", so only the
+    # platform-neutral tests (protocol, keymap, clipboard staging) run here;
+    # the rest of the matrix runs on the Linux and Windows jobs. The timeout
+    # keeps a runaway build from occupying the runner until GitHub kills it.
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -300,4 +301,30 @@ jobs:
           # this job past the hosted runner's limits.
           cmake --build backend/build --target molink-core --parallel
           ./backend/build/molink-core --version
+
+      # These targets sit outside the core block in backend/CMakeLists.txt and
+      # link no libuvcpp, display or codec library, so they build in seconds
+      # even on this runner. They cover the shared rules macOS used to get for
+      # free from the Linux matrix only: frame framing, hello protocol rules,
+      # channel vocabulary, terminal framing, the IP allowlist, every
+      # KeyboardEvent.code across all three host platforms, input validation
+      # and clipboard staging.
+      - name: Build platform-neutral tests
+        shell: bash
+        run: |
+          cmake --build backend/build --parallel --target \
+            molink-core-protocol-test \
+            molink-core-hello-version-test \
+            molink-core-channel-set-test \
+            molink-core-terminal-frame-test \
+            molink-core-ip-allowlist-test \
+            molink-core-keymap-test \
+            molink-core-input-event-test \
+            molink-core-clipboard-stage-test
+
+      - name: Run platform-neutral tests
+        shell: bash
+        run: |
+          ctest --test-dir backend/build --output-on-failure \
+            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage)$"
 
