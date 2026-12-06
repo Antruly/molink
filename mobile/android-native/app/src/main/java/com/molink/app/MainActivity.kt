@@ -4074,7 +4074,8 @@ private val KEY_CHORDS = listOf(
 /// The on-screen key strip: a row of latchable modifiers, a row of single
 /// keys and a row of one-tap chords, each scrolling on its own. It sits above
 /// the bottom handle (and above the IME when that is open) so a thumb can
-/// reach it and the picture keeps its top half visible.
+/// reach it and the picture keeps its top half visible. On a short screen the
+/// rows split into two columns instead of stacking four deep (see the body).
 @Composable
 private fun KeyStrip(
     modifier: Modifier = Modifier,
@@ -4120,41 +4121,76 @@ private fun KeyStrip(
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((code, label) in KEY_MODIFIERS) {
-                KeyChip(label, active = held.contains(code)) { onToggleModifier(code) }
+        // The strip is four rows tall. On a landscape phone (851 × 393 dp) that
+        // covers more than half the picture, so a short screen splits the body
+        // the same way the 画面 panel does: modifiers and single keys on the
+        // left, the chord row on the right. Portrait and tablets keep the
+        // single column, where every row already fits.
+        val config = LocalConfiguration.current
+        if (PanelLayout.twoColumns(config.screenWidthDp, config.screenHeightDp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ModifierChips(held, onToggleModifier)
+                    TapChips(onKey)
+                }
+                Column(Modifier.weight(1f)) {
+                    ChordChips(onChord)
+                }
             }
+        } else {
+            ModifierChips(held, onToggleModifier)
+            TapChips(onKey)
+            // Chords get their own row: the arrows alone already fill the width
+            // on a phone, and a shortcut buried behind nine arrow keys is a
+            // shortcut nobody finds.
+            ChordChips(onChord)
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((code, label) in KEY_TAPS) {
-                KeyChip(label) { onKey(code) }
-            }
+    }
+}
+
+/// One strip row: the chips scroll sideways when the row is wider than the
+/// strip, and each row owns its scroll so a touch on one never moves another.
+@Composable
+private fun KeyChipRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+private fun ModifierChips(held: List<String>, onToggle: (String) -> Unit) {
+    KeyChipRow {
+        for ((code, label) in KEY_MODIFIERS) {
+            KeyChip(label, active = held.contains(code)) { onToggle(code) }
         }
-        // Chords get their own row: the arrows alone already fill the width on
-        // a phone, and a shortcut buried behind nine arrow keys is a shortcut
-        // nobody finds.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((modifiers, code, label) in KEY_CHORDS) {
-                KeyChip(label) { onChord(modifiers, code) }
-            }
+    }
+}
+
+@Composable
+private fun TapChips(onKey: (String) -> Unit) {
+    KeyChipRow {
+        for ((code, label) in KEY_TAPS) {
+            KeyChip(label) { onKey(code) }
+        }
+    }
+}
+
+@Composable
+private fun ChordChips(onChord: (List<String>, String) -> Unit) {
+    KeyChipRow {
+        for ((modifiers, code, label) in KEY_CHORDS) {
+            KeyChip(label) { onChord(modifiers, code) }
         }
     }
 }

@@ -1435,6 +1435,25 @@
 > `firstInstallTime` 仍为 2026-12-05 15:44:43。
 > 未验证：真机各输入法高度差异（阈值只按这台模拟器的键盘高度定）、平板横屏、横屏下 1.3 倍字号时
 > 通知行被让位（按钮优先，告警文案此时不可见）。
+> 组合键条横屏改双栏（0.12.125 / 12125）：条带四行（标题、修饰键、单键、快捷键）在横屏 851×393 dp 下
+> 从 y≈420 铺到 914，遮住画面近一半，1.3 倍字号时更多。现在复用 `PanelLayout.twoColumns` 的同一判据：
+> 短屏且两栏各有 ≥320 dp 时，左栏叠修饰键与单键两行、右栏放快捷键行，每行仍各自左右滑动
+> （`KeyChipRow` / `ModifierChips` / `TapChips` / `ChordChips`，三行共用一份芯片实现）；竖屏与平板仍是
+> 单栏四行。实测（molink3 5556 + 本机 core 40701 瓦片 640×360，`cmd window user-rotation lock 1`）：
+> 1.0 倍字号下条带内容从 420–914（494 px）缩到 547–914（367 px）、画面下方黑边露出，左栏
+> Ctrl/Alt/Shift/Win 与 Esc…→ 九个键完整，右栏 Ctrl+C…Ctrl+F 可见（`docs/screenshots/
+> android-0.12.125-keys-landscape.png`，改前 `…-keys-landscape-before.png`）；右栏左滑后显示
+> Ctrl+W / Ctrl+Shift+Esc / Alt+Tab / Alt+Esc / Alt+F4，左栏不动（`…-keys-landscape-scrolled.png`）；
+> 点 Ctrl+C → 客户端 `chord ControlLeft+KeyC sent=true`、宿主 `host: input k=key` 4 条（按下修饰键、
+> 按键、松开两键）；1.3 倍字号横屏内容 347–914（567 px）→ 519–925（406 px），左栏九键仍完整
+> （`…-keys-landscape-font130.png`）；竖屏单栏三行不变（`…-keys-portrait.png`）。`testDebugUnitTest`
+> 48 套件 296 例 0 失败，`logcat -b crash` 0 行，`adb install -r` Success、versionName 0.12.125 /
+> versionCode 12125、`firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机横屏的导航栏高度与各输入法无关（条带底距只按本模拟器手势条定）、平板横屏（按判据仍是单栏）。
+> 旁证发现（本轮未改）：系统字号变更不在 `configChanges` 里，改字号会重建 Activity，会话页的缩放、
+> 打开的条带/面板与滚动位置随之复原；连画面本身不断（会话在应用级），但属于“不该被当成一次切换”的状态丢失。
+> 下一步：把 `fontScale` 加进 `configChanges`，用「会话页开着条带改字号」验证状态保留；再复查真机与平板。
+
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
