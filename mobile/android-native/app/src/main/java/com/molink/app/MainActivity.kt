@@ -21,6 +21,9 @@ import android.view.TextureView
 import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -2987,6 +2990,39 @@ private fun SessionScreen(
         activity?.hardwareKeySink = sink
         onDispose { if (activity?.hardwareKeySink === sink) activity?.hardwareKeySink = null }
     }
+    // The remote picture owns the whole screen: while this page is up the
+    // status and navigation bars step aside, so the toolbar starts at the very
+    // top edge and the gesture bar no longer floats over the picture. A swipe
+    // from an edge still shows them for the moment (system behaviour), and
+    // leaving for the home page or settings restores them.
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val previousBehavior = controller?.systemBarsBehavior
+        fun hideBars() {
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hideBars()
+        }
+        // The notification shade, another app or the lock screen can bring the
+        // bars back without this page leaving composition; re-hide on resume.
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: androidx.lifecycle.LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_RESUME) hideBars()
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            if (controller != null) {
+                if (previousBehavior != null) controller.systemBarsBehavior = previousBehavior
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
     // Bumped by the toolbar button; a LaunchedEffect then focuses and shows,
     // which is the order Android requires (show() before focus is ignored).
     var imeRequest by remember { mutableStateOf(0) }
@@ -3882,10 +3918,9 @@ private fun SessionScreen(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .background(Color(0xF21E2938))
-                    .statusBarsPadding()
-                    // In landscape the notch sits on a side edge, which the
-                    // status-bar inset does not cover; without this the host
-                    // name and status text slide under the cutout.
+                    // The session page hides the system bars (see the
+                    // DisposableEffect above), so there is no status bar to pad
+                    // for; the cutout is still a physical hole and stays.
                     .displayCutoutPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
@@ -4514,7 +4549,7 @@ private fun QualityPanel(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                // The session page hides the system bars; only the cutout is physical.
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -4951,7 +4986,7 @@ private fun SessionSwitchPanel(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                // The session page hides the system bars; only the cutout is physical.
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -5188,7 +5223,7 @@ private fun ClipboardPanel(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                // The session page hides the system bars; only the cutout is physical.
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .imePadding()
@@ -5651,7 +5686,7 @@ private fun FilePanel(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                // The session page hides the system bars; only the cutout is physical.
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),

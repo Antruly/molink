@@ -1608,6 +1608,26 @@
 > `firstInstallTime` 仍为 2026-12-05 15:44:43。
 > 未验证：真机各厂商（MIUI/EMUI/ColorOS 等）的自有省电开关——那些页面不认这个标准 intent，
 > 只能保证进得去系统电池优化列表；无该对话框 ROM 上的 fallback 分支未实测。
+> 会话页沉浸式全屏（0.12.131 / 12131）：远程画面页此前一直保留系统状态栏与手势条——时间/电量
+> 压在画面上，底部导航条与工具条手柄争位置，横屏还白占约 48 dp。现在进入会话页即
+> `hide(systemBars)`（`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`），回首页/设置时 `show` 恢复；
+> HOME、通知栏、锁屏回来在 `ON_RESUME` 重新隐藏；会话内的画面/切换/剪贴板/文件四个整页面板
+> 去掉状态栏内边距，只保留物理挖孔与手势区；工具条上移到屏幕顶端（仍按挖孔内边距避让）。
+> 实测（molink3 5556 + 本机 core 40701 彩条 640×360）：会话页 `dumpsys window` 的
+> statusBars/navigationBars 均 `visible=false`，截图无时间/电量图标与手势条
+> （`docs/screenshots/android-0.12.131-session-immersive.png`），工具条主机名 y=153（挖孔 136 px
+> + 6 dp，`…-session-toolbar.png`）；从顶部下滑状态栏临时显形（`…-transient-bars.png`），4 s 后
+> 自动消失（`visible=false`），连滑两次可展开通知栏与快捷设置（moLink 会话通知在 Silent 组）；
+> 按返回回首页两者恢复 `visible=true`（`…-home-bars-back.png`）；HOME 后再 `am start` 回会话页又
+> 都 `visible=false`；横屏 `cmd window user-rotation lock 1` 工具条首行 y=17、x=158（左侧挖孔
+> 136 px），画面 1920×1080 居中、左右黑边 210/210（`…-landscape-toolbar.png`，cropdetect），
+> 竖屏 1080×608、上下 866/866；tall 挖孔 overlay 下工具条仍整体落在挖孔下方（y=149）；打开输入法
+> 时只有 navigationBars 被键盘带出（`visible=true`），收起后回到 `visible=false`；画面面板标题
+> y=182、无状态栏空带（`…-panel-immersive.png`）。`testDebugUnitTest` 50 套件 310 例 0 失败
+> （纯窗口行为，无新增纯函数），`logcat -b crash` 应用 0 行，`adb install -r` Success、
+> versionName 0.12.131 / versionCode 12131、`firstInstallTime` 仍为 2026-12-05 15:44:43。
+> 未验证：真机（三键导航下隐藏导航条的手感、各家 ROM 的沉浸模式确认弹窗）、平板/折叠屏；
+> 通知栏要连滑两次才展开（immersive sticky 的系统行为）。
 > 下一步：真机走查仍是最大缺口；桌面端遗留（拖动断线、多编码器双客户端实测）可作下一项。
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
