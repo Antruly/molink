@@ -11,7 +11,11 @@ the way a phone or browser would. The probe then asserts what the host sent:
   is the exactly-once key);
 * a second requester gets its own message;
 * a `telegram.notify` diag line per delivery, and no full bot token in either
-  the core log or the diag log.
+  the core log or the diag log;
+* inbound `/approve` / `/deny`: a command from another chat is ignored, the
+  bound chat's command authenticates the waiting viewer and is confirmed back,
+  a stale id is answered as gone, and every command writes a `telegram.command`
+  diag line.
 
 Usage:
     telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
@@ -35,6 +39,7 @@ import websockets
 
 FAILURES = []
 BOT_TOKEN = "123456:AAE-probe-secret"
+BOT_NAME = "molink_probe_bot"
 CHAT_ID = "424242"
 
 
@@ -48,16 +53,26 @@ def check(condition: bool, message: str) -> bool:
 
 
 class FakeBot:
-    """Minimal Bot API: records every sendMessage and answers ok:true."""
+    """Minimal Bot API: records sendMessage calls and serves queued updates."""
 
     def __init__(self) -> None:
         self.requests = []
+        self.updates = []
+        self.next_update_id = 100
         self.lock = threading.Lock()
         self.changed = threading.Condition(self.lock)
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def _answer(self, payload: dict) -> None:
+                answer = json.dumps(payload, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
 
             def do_POST(self):  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))
@@ -69,19 +84,32 @@ class FakeBot:
                 with recorder.lock:
                     recorder.requests.append({"path": self.path, "body": body})
                     recorder.changed.notify_all()
-                answer = json.dumps(
+                self._answer(
                     {"ok": True, "result": {"message_id": len(recorder.requests)}}
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(answer)))
-                self.end_headers()
-                self.wfile.write(answer)
+                )
+
+            def do_GET(self):  # noqa: N802 - http.server API
+                # getUpdates?offset=N: everything at or after N, as the Bot API
+                # does. The probe queues one update at a time.
+                query = {}
+                if "?" in self.path:
+                    from urllib.parse import parse_qs
+
+                    query = parse_qs(self.path.split("?", 1)[1])
+                offset = int(query.get("offset", ["0"])[0])
+                with recorder.lock:
+                    pending = [
+                        item for item in recorder.updates
+                        if item["update_id"] >= offset
+                    ]
+                    recorder.get_updates += 1
+                self._answer({"ok": True, "result": pending})
 
             def log_message(self, format: str, *args: object) -> None:
                 # Quiet: the probe prints its own evidence.
                 del format, args
 
+        self.get_updates = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -102,6 +130,25 @@ class FakeBot:
                     return False
                 self.changed.wait(left)
         return True
+
+    def push_command(self, text: str, chat: str = CHAT_ID,
+                     when: float | None = None) -> int:
+        """Queues one text message, the way the user would type it."""
+        with self.lock:
+            update_id = self.next_update_id
+            self.next_update_id += 1
+            self.updates.append(
+                {
+                    "update_id": update_id,
+                    "message": {
+                        "message_id": update_id,
+                        "date": int(when if when is not None else time.time()),
+                        "chat": {"id": int(chat)},
+                        "text": text,
+                    },
+                }
+            )
+            return update_id
 
     def snapshot(self):
         with self.lock:
@@ -196,6 +243,22 @@ class Requester:
         await self._send_request()
         return self.id
 
+    async def wait_for_type(self, wanted: str, timeout: float) -> bool:
+        """Waits for one JSON message of @p wanted, skipping binary frames."""
+        deadline = time.time() + timeout
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                return False
+            try:
+                raw = await asyncio.wait_for(self.ws.recv(), timeout=left)
+            except asyncio.TimeoutError:
+                return False
+            if isinstance(raw, (bytes, bytearray)):
+                continue
+            if json.loads(raw).get("type") == wanted:
+                return True
+
     async def close(self) -> None:
         await self.ws.close()
 
@@ -255,8 +318,51 @@ async def scenario(port: int, bot: FakeBot, timeout: float,
     check(len(bot.snapshot()) == 2,
           "answering each request produced no extra message")
 
+    # Inbound approval: a command from another chat must change nothing, the
+    # bound chat's /approve must authenticate that viewer, and a stale id must
+    # be answered as gone.
+    third = await Requester.open(port, "第三台设备", "probe-c")
+    check(bot.wait_for(3, timeout), "the third requester is announced")
+    await asyncio.sleep(3.5)
+    check(len(bot.snapshot()) == 3,
+          "the third alert is not duplicated by getUpdates polling")
+
+    bot.push_command(f"/approve {third.id}", chat="999999")
+    await asyncio.sleep(4.5)
+    check(len(bot.snapshot()) == 3,
+          "a command from another chat changes nothing and gets no reply")
+    check(not await third.wait_for_type("welcome", 1.0),
+          "a command from another chat does not authenticate the viewer")
+
+    bot.push_command(f"/approve@{BOT_NAME} {third.id}")
+    check(bot.wait_for(4, timeout + 5),
+          "the bound chat's /approve is confirmed back to the chat")
+    confirmation = bot.snapshot()[3]["body"].get("text", "")
+    check("已允许" in confirmation and f"#{third.id}" in confirmation,
+          "the confirmation names the approved request")
+    print("confirmation: " + confirmation)
+    check(await third.wait_for_type("welcome", 5.0),
+          "the viewer receives welcome after the chat approval")
+
+    bot.push_command("/approve 9999")
+    check(bot.wait_for(5, timeout + 5),
+          "a stale request id is still answered")
+    stale = bot.snapshot()[4]["body"].get("text", "")
+    check("已不存在" in stale, "a stale id is reported as gone")
+
+    fourth = await Requester.open(port, "第四台设备", "probe-d")
+    check(bot.wait_for(6, timeout), "the fourth requester is announced")
+    bot.push_command(f"/deny {fourth.id}")
+    check(bot.wait_for(7, timeout + 5), "the deny command is confirmed")
+    denied = bot.snapshot()[6]["body"].get("text", "")
+    check("已拒绝" in denied and f"#{fourth.id}" in denied,
+          "the deny confirmation names the request")
+    print("deny confirmation: " + denied)
+
     await first.close()
     await second.close()
+    await third.close()
+    await fourth.close()
 
 
 def log_lines(directory: str):
@@ -344,7 +450,17 @@ def main() -> int:
         notify = [line for line in lines if "telegram.notify" in line]
         sent = [line for line in notify if "alert sent" in line]
         check(len(sent) >= 2, "each delivery wrote a telegram.notify line")
-        for line in notify:
+        commands = [line for line in lines if "telegram.command" in line]
+        check(any("approve" in line and "result=ok" in line
+                  for line in commands),
+              "the approved command is audited")
+        check(any("deny" in line and "result=ok" in line for line in commands),
+              "the denied command is audited")
+        check(any("result=missing" in line for line in commands),
+              "a stale id is audited as missing")
+        check(any("ignored messages" in line for line in lines),
+              "messages from other chats are counted")
+        for line in notify + commands:
             print("diag: " + line)
         diag_text = "\n".join(lines)
         check(BOT_TOKEN not in diag_text,

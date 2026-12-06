@@ -46,13 +46,54 @@ std::string mask_bot_token(const std::string& token);
 /// instead of a connection failure with no cause.
 std::string send_message_url(const telegram_config& config);
 
-/// Human text for one pending request: which machine, who asked, from where.
-/// Plain text only: names are user input and would need escaping in any markup
-/// mode, and this message does not need any.
+/// `https://api.telegram.org/bot<token>/<method>`. Empty for the same reasons
+/// as send_message_url(); `method` is a fixed literal chosen by the caller,
+/// never text from the wire.
+std::string bot_api_url(const telegram_config& config,
+                        const std::string& method);
+
+/// Human text for one pending request: which machine, who asked, from where,
+/// and the two commands that answer it. Plain text only: names are user input
+/// and would need escaping in any markup mode, and this message does not need
+/// any.
 std::string access_request_text(const std::string& device_name,
                                 const std::string& requester,
                                 const std::string& peer_ip,
-                                const std::string& client);
+                                const std::string& client, uint32_t id);
+
+/// One answer typed in the bound chat:
+///   `/approve 3` or `/deny 3`, optionally `/approve@botname 3`.
+/// Anything else (free text, a command with a non-numeric or out-of-range id)
+/// returns action::none, so a typo cannot approve the wrong request.
+struct telegram_command {
+  enum class action { none, approve, deny };
+  action act = action::none;
+  uint32_t id = 0;
+};
+
+telegram_command parse_command(const std::string& text);
+
+/// One incoming update after filtering. Only text messages from the bound
+/// chat become commands; everything else advances the offset and is counted.
+struct updates_result {
+  bool ok = false;
+  std::string error;
+  /// Value for the next getUpdates call (highest update_id + 1); 0 when the
+  /// answer carried no updates.
+  uint64_t next_offset = 0;
+  std::vector<telegram_command> commands;
+  /// Non-command messages from the bound chat, and all messages from other
+  /// chats. Reported once per batch, never answered.
+  uint32_t ignored = 0;
+};
+
+/// Parses a `getUpdates` answer. @p chat_id is the only chat whose messages
+/// are accepted; @p min_message_unix drops a backlog (messages older than the
+/// given epoch second) that was queued while the host was down, so a restart
+/// cannot replay an old approval.
+updates_result parse_updates(uint32_t status, const std::string& body,
+                             const std::string& chat_id,
+                             uint64_t min_message_unix);
 
 /// `sendMessage` JSON body. Escapes the text itself, so a machine or viewer
 /// name containing a quote or a newline cannot break the payload.
