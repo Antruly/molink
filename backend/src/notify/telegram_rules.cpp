@@ -179,6 +179,49 @@ telegram_command parse_command(const std::string& text) {
   return out;
 }
 
+std::string approval_callback_data(telegram_command::action action,
+                                   uint32_t id, const std::string& nonce) {
+  if (nonce.size() != 16 || id == 0) return std::string();
+  for (const unsigned char c : nonce) {
+    if (!std::isxdigit(c) || std::isupper(c)) return std::string();
+  }
+  const bool approve = action == telegram_command::action::approve;
+  if (!approve && action != telegram_command::action::deny) return std::string();
+  return std::string(approve ? "ap|" : "dn|") + std::to_string(id) + "|" +
+         nonce;
+}
+
+approval_callback parse_approval_callback(const std::string& data) {
+  approval_callback out;
+  // Shortest possible form is "ap|1|<16 hex>" (20 bytes); anything below that
+  // cannot be one of ours.
+  if (data.size() < 20) return out;
+  if (data.rfind("ap|", 0) == 0) {
+    out.act = telegram_command::action::approve;
+  } else if (data.rfind("dn|", 0) == 0) {
+    out.act = telegram_command::action::deny;
+  } else {
+    return out;
+  }
+  const std::size_t bar = data.find('|', 3);
+  if (bar == std::string::npos || bar == 3) return approval_callback{};
+  const std::string number = data.substr(3, bar - 3);
+  char* end = nullptr;
+  const unsigned long parsed = std::strtoul(number.c_str(), &end, 10);
+  if (end == nullptr || *end != '\0' || parsed == 0 ||
+      parsed > 0xffffffffUL) {
+    return approval_callback{};
+  }
+  const std::string nonce = data.substr(bar + 1);
+  if (nonce.size() != 16) return approval_callback{};
+  for (const unsigned char c : nonce) {
+    if (!std::isxdigit(c) || std::isupper(c)) return approval_callback{};
+  }
+  out.id = static_cast<uint32_t>(parsed);
+  out.nonce = nonce;
+  return out;
+}
+
 std::string access_request_text(const std::string& device_name,
                                 const std::string& requester,
                                 const std::string& peer_ip,
@@ -195,9 +238,9 @@ std::string access_request_text(const std::string& device_name,
   text += client.empty() ? "未知" : client;
   text += "\n编号：";
   text += std::to_string(id);
-  text += "\n回复 /approve ";
+  text += "\n点按下方按钮，或回复 /approve ";
   text += std::to_string(id);
-  text += " 允许，或 /deny ";
+  text += " 允许、/deny ";
   text += std::to_string(id);
   text += " 拒绝；也可在桌面端处理。";
   return text;
@@ -260,13 +303,53 @@ std::string session_event_text(const std::string& device_name,
   return text;
 }
 
+std::string approval_keyboard(const std::string& nonce, uint32_t id) {
+  const std::string allow = approval_callback_data(
+      telegram_command::action::approve, id, nonce);
+  const std::string deny =
+      approval_callback_data(telegram_command::action::deny, id, nonce);
+  if (allow.empty() || deny.empty()) return std::string();
+  return "{\"inline_keyboard\":[[{\"text\":\"允许\",\"callback_data\":" +
+         json_string(allow) + "},{\"text\":\"拒绝\",\"callback_data\":" +
+         json_string(deny) + "}]]}";
+}
+
 std::string send_message_payload(const std::string& chat_id,
-                                 const std::string& text) {
+                                 const std::string& text,
+                                 const std::string& reply_markup) {
   std::string body = "{\"chat_id\":";
   body += json_string(chat_id);
   body += ",\"text\":";
   body += json_string(text);
-  body += ",\"link_preview_options\":{\"is_disabled\":true}}";
+  body += ",\"link_preview_options\":{\"is_disabled\":true}";
+  if (!reply_markup.empty()) {
+    body += ",\"reply_markup\":";
+    body += reply_markup;
+  }
+  body += "}";
+  return body;
+}
+
+std::string answer_callback_payload(const std::string& query_id,
+                                    const std::string& text, bool alert) {
+  std::string body = "{\"callback_query_id\":";
+  body += json_string(query_id);
+  body += ",\"text\":";
+  body += json_string(text);
+  body += ",\"show_alert\":";
+  body += alert ? "true" : "false";
+  body += ",\"cache_time\":0}";
+  return body;
+}
+
+std::string clear_keyboard_payload(const std::string& chat_id,
+                                   int64_t message_id) {
+  if (message_id <= 0) return std::string();
+  std::string body = "{\"chat_id\":";
+  body += json_string(chat_id);
+  body += ",\"message_id\":";
+  body += std::to_string(message_id);
+  body += ",\"reply_markup\":{\"inline_keyboard\":[]}}";
   return body;
 }
 
@@ -299,6 +382,10 @@ send_outcome parse_send_outcome(uint32_t status, const std::string& body) {
         answer.value("description", std::string("sendMessage was rejected")));
     return out;
   }
+  const auto result = answer.find("result");
+  if (result != answer.end() && result->is_object()) {
+    out.message_id = result->value("message_id", int64_t(0));
+  }
   out.ok = true;
   return out;
 }
@@ -329,6 +416,17 @@ updates_result parse_updates(uint32_t status, const std::string& body,
     return out;
   }
 
+  // Bot API chat ids arrive as numbers for users and groups, but the config is
+  // text; normalise both sides to the same spelling.
+  const auto chat_id_of = [](const nlohmann::json& object) -> std::string {
+    const auto chat = object.find("chat");
+    if (chat == object.end() || !chat->is_object()) return std::string();
+    const auto id = chat->find("id");
+    if (id == chat->end() || id->is_null()) return std::string();
+    return id->is_string() ? id->get<std::string>()
+                           : std::to_string(id->get<int64_t>());
+  };
+
   for (const nlohmann::json& update : *result) {
     if (!update.is_object()) continue;
     const int64_t update_id = update.value("update_id", int64_t(0));
@@ -336,6 +434,42 @@ updates_result parse_updates(uint32_t status, const std::string& body,
       const uint64_t next = update_id + 1;
       if (next > out.next_offset) out.next_offset = next;
     }
+
+    // Button presses: the chat check below is the outer gate; the one-shot
+    // ticket in the notifier is the inner one. A press from another chat is
+    // counted and never answered, so a forwarded message cannot approve.
+    const auto callback = update.find("callback_query");
+    if (callback != update.end() && callback->is_object()) {
+      const auto inner = callback->find("message");
+      std::string from;
+      if (inner != callback->end() && inner->is_object()) {
+        from = chat_id_of(*inner);
+      } else {
+        const auto sender = callback->find("from");
+        if (sender != callback->end() && sender->is_object()) {
+          const auto id = sender->find("id");
+          if (id != sender->end() && !id->is_null()) {
+            from = id->is_string() ? id->get<std::string>()
+                                   : std::to_string(id->get<int64_t>());
+          }
+        }
+      }
+      approval_callback parsed =
+          parse_approval_callback(callback->value("data", std::string()));
+      const std::string query_id = callback->value("id", std::string());
+      if (from != chat_id || parsed.act == telegram_command::action::none ||
+          query_id.empty()) {
+        ++out.ignored;
+        continue;
+      }
+      parsed.query_id = query_id;
+      if (inner != callback->end() && inner->is_object()) {
+        parsed.message_id = inner->value("message_id", int64_t(0));
+      }
+      out.callbacks.push_back(std::move(parsed));
+      continue;
+    }
+
     const auto message = update.find("message");
     if (message == update.end() || !message->is_object()) {
       ++out.ignored;
@@ -343,15 +477,7 @@ updates_result parse_updates(uint32_t status, const std::string& body,
     }
     // Only a chat the operator bound may answer. A forwarded message, a bot
     // command in another chat, or a service message is counted, never run.
-    std::string from;
-    const auto chat = message->find("chat");
-    if (chat != message->end() && chat->is_object()) {
-      const auto id = chat->find("id");
-      if (id != chat->end() && !id->is_null()) {
-        from = id->is_string() ? id->get<std::string>()
-                               : std::to_string(id->get<int64_t>());
-      }
-    }
+    const std::string from = chat_id_of(*message);
     // A message the Bot API queues while the host is down carries its send
     // time; anything older than the cutoff is backlog, not a fresh answer.
     const int64_t date_signed = message->value("date", int64_t(0));
@@ -413,6 +539,45 @@ void alert_tracker::failed(uint32_t id, uint64_t now_ms) {
   // Linear backoff is enough at this rate: one message per pending request,
   // never a flood, so the retries only need to outlast a DNS or proxy hiccup.
   item.next_try_ms = now_ms + kRetryDelayMs * static_cast<uint64_t>(item.attempts);
+}
+
+void approval_tickets::issue(uint32_t id, std::string nonce,
+                             int64_t message_id, uint64_t now_ms) {
+  entry item;
+  item.nonce = std::move(nonce);
+  item.issued_ms = now_ms;
+  item.message_id = message_id;
+  entries_[id] = std::move(item);
+}
+
+approval_tickets::outcome approval_tickets::redeem(uint32_t id,
+                                                   const std::string& nonce,
+                                                   uint64_t now_ms,
+                                                   int64_t& message_id) {
+  const auto it = entries_.find(id);
+  if (it == entries_.end()) return outcome::unknown;
+  if (now_ms > it->second.issued_ms &&
+      now_ms - it->second.issued_ms > kLifetimeMs) {
+    entries_.erase(it);
+    return outcome::expired;
+  }
+  if (it->second.nonce.size() != nonce.size() ||
+      it->second.nonce != nonce) {
+    // A wrong token must not burn the real one: a stale message from an old
+    // request with a reused id would otherwise disable the live button.
+    return outcome::unknown;
+  }
+  message_id = it->second.message_id;
+  entries_.erase(it);
+  return outcome::accepted;
+}
+
+void approval_tickets::forget(const std::vector<uint32_t>& pending) {
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    const bool live = std::find(pending.begin(), pending.end(), it->first) !=
+                      pending.end();
+    it = live ? std::next(it) : entries_.erase(it);
+  }
 }
 
 }  // namespace molink::notify

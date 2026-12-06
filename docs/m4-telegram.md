@@ -43,8 +43,10 @@ molink: telegram alerts to chat 424242 via bot 123456:*** (events: access_reques
   来源：::ffff:127.0.0.1
   客户端：probe-client
   编号：3
-  回复 /approve 3 允许，或 /deny 3 拒绝；也可在桌面端处理。
+  点按下方按钮，或回复 /approve 3 允许、/deny 3 拒绝；也可在桌面端处理。
   ```
+
+  消息同时带一行内联按钮「允许 / 拒绝」，见 §2.2。
 
 - 诊断日志每次投递一行，字段只有 id / peer / chat / http status / 耗时：
 
@@ -68,9 +70,29 @@ molink: telegram alerts to chat 424242 via bot 123456:*** (events: access_reques
 - 重启后 Bot API 可能补发停机期间排队的消息；早于启动前 120 秒的消息按过期丢弃，
   避免用旧命令误批新会话。
 - 一次性凭据是「编号 + 绑定的 chat」：编号在请求被批准、拒绝或替换后立即失效，
-  别的 chat 拿到编号也批不动。真正的点击按钮与短时 nonce 留到后续切片。
+  别的 chat 拿到编号也批不动。按钮另有一次性 token，见 §2.2。
 
-### 2.2 会话事件
+### 2.2 按钮审批
+
+告警消息带一行内联键盘：`允许` / `拒绝`。按钮的 `callback_data` 是
+`ap|<编号>|<nonce>` 或 `dn|<编号>|<nonce>`，nonce 为 16 位小写十六进制（64 位随机），
+整串不超过 Telegram 的 64 字节限制。
+
+- nonce 只对**投递成功**的告警登记：发送失败重试会换新 nonce，旧消息不存在。
+- 登记项 10 分钟后过期；同一条告警只登记一份，重复投递不会叠加。
+- 按下即消费，二次点击、伪造的 token、过期的 token 都不会批准任何请求。
+- 请求被本地批准、拒绝或被同来源新请求替换后，登记项立即作废。
+- 只处理 `MOLINK_TELEGRAM_CHAT_ID` 那个 chat 的按下；转发的消息保留键盘，
+  但在别的 chat 按下只计数，不回复、不改状态。
+- 有效按下走与文本命令相同的 `app.post()` 审批路径，然后：
+
+  - `answerCallbackQuery` 回结果（`已允许连接请求 #3。` / `已拒绝…` / `已不存在或已被处理。`）；
+    已失效的按下用 `show_alert` 弹窗，免得用户以为没点上；
+  - `editMessageReplyMarkup` 把已决定消息的键盘清空，历史消息里的按钮不能再按。
+- 每次按下写一行 `telegram.command`，字段为 id / chat / result，动作后追加 `via=button`：
+  `result=ok` 表示已生效，`missing` 表示 token 已消费或已作废，`expired` 表示超过 10 分钟。
+
+### 2.3 会话事件
 
 订阅里加上 `session_event` 后，通知线程每分钟的同一轮 tick 里会先取会话事件队列
 （每 tick 最多 4 条），再轮询访问请求；队列由会话线程填充，发布只加锁入队，
@@ -108,12 +130,16 @@ python3 tools/telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
 会话事件部分：错误验证码产生一条「登录尝试失败」；三个已认证 viewer 断开各产生一条
 「会话已断开」（含来源与时长）；被拒绝的第四个 viewer 不产生断开消息；
 `telegram.event` 日志计数与事件类型对得上。
+按钮部分：告警消息带 `reply_markup.inline_keyboard`，两个按钮的 `callback_data`
+以 `ap|编号|` / `dn|编号|` 开头；别的 chat 按下不产生 `answerCallbackQuery`、
+也不放行 viewer；绑定 chat 按下后收到 `answerCallbackQuery`（文本「已允许」）、
+viewer 拿到 welcome、`editMessageReplyMarkup` 把同一消息的键盘清空；
+再按一次同一按钮仍收到回答，但文本是「已不存在」，`show_alert=true`；
+`telegram.command` 里能看到 `via=button` 的成功行与 `:: button` 的失效行。
 
 ## 4. 未包含（后续切片）
 
 - 绑定流程：设置页生成一次性绑定码，用户在 Telegram 里发给 bot 完成 chat 绑定，
   不再需要手填 chat id。
-- 消息里的「允许 / 拒绝」内联按钮与短时 nonce：当前入口是文本命令 + 绑定 chat，
-  点击按钮还需要 callback_query 处理与按钮失效逻辑。
 - 被踢（kick）与发布完成通知：`closed` 事件会把关闭原因原样带出，等 kick 功能落地
   后自然覆盖；发布完成属于 CI 侧事件。

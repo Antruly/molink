@@ -59,6 +59,8 @@ class telegram_notifier {
     uint64_t events_sent = 0;
     uint64_t events_failed = 0;
     uint64_t events_dropped = 0;
+    uint64_t callbacks = 0;
+    uint64_t callbacks_stale = 0;
   };
   counters snapshot() const;
 
@@ -69,12 +71,24 @@ class telegram_notifier {
   /// behind an approval round trip.
   void send_session_events();
   /// One `sendMessage`. Returns the parsed Bot API answer; a transport failure
-  /// arrives as `ok=false` with the reason in `error`.
-  send_outcome send_text(const std::string& text) const;
+  /// arrives as `ok=false` with the reason in `error`. @p reply_markup is the
+  /// inline keyboard (already JSON), empty for a plain message.
+  send_outcome send_text(const std::string& text,
+                         const std::string& reply_markup = {}) const;
 
   /// One `getUpdates` round trip, then every `/approve`/`/deny` it carried is
-  /// answered on the loop thread and confirmed back to the chat.
+  /// answered on the loop thread and confirmed back to the chat, and every
+  /// button press is redeemed and acknowledged.
   void poll_updates();
+  /// Answers one inline-keyboard press: consumes the ticket, applies the
+  /// decision through the loop, answers the callback query and strips the
+  /// keyboard from the decided message.
+  void handle_callback(const approval_callback& callback);
+  /// `answerCallbackQuery`; best effort, failures are logged once.
+  void answer_callback(const approval_callback& callback,
+                       const std::string& text, bool alert);
+  /// `editMessageReplyMarkup` with an empty keyboard.
+  void clear_keyboard(int64_t message_id);
   /// Applies one command through the loop and returns its result. False when
   /// the loop did not answer in time (shutdown, dropped post) or the request
   /// was already gone.
@@ -93,6 +107,7 @@ class telegram_notifier {
   std::condition_variable wake_;
   bool stop_ = false;
   alert_tracker tracker_;
+  approval_tickets tickets_;
   /// Offset for the next getUpdates. Only the notifier thread touches it.
   uint64_t update_offset_ = 0;
   uint64_t last_poll_ms_ = 0;
@@ -108,6 +123,8 @@ class telegram_notifier {
   std::atomic<uint64_t> events_sent_{0};
   std::atomic<uint64_t> events_failed_{0};
   std::atomic<uint64_t> events_dropped_{0};
+  std::atomic<uint64_t> callbacks_{0};
+  std::atomic<uint64_t> callbacks_stale_{0};
 };
 
 }  // namespace notify
