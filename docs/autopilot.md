@@ -1352,6 +1352,27 @@
 > `logcat -b crash` 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
 > 未验证：真机；缩略图最多 5 s 的时差；首页本身不采图（只在会话页采，离开会话时补最后一张）。
 
+> 会话内切换显示方式与触控方式（0.12.121 / 12121）：这两项此前只在首页 → 设置里，而它们正是
+> 看着远程画面时才会发现要改的——字太小想“铺满”，手指挡住要点的位置想换“触控板”，都得先回首页、
+> 进设置、再回会话。现在「画面」面板顶部新增「显示与触控」：显示方式（适应屏幕/铺满屏幕）与
+> 触控方式（直接指针/触控板）各一行双选药丸，提示文字写的是**当前选中项**的说明（“保持比例，
+> 裁掉多余边缘，不留黑边”／“滑动移动指针，轻点单击，长按右键，双指滚动”）。两个入口共用
+> `MoLinkApp` 里的一对写者（`applyDisplayMode`／`applyPointerMode`）与 `app_settings` 的同一个键，
+> 面板改完设置页立刻是同一值，反之亦然；两项都只作用于手机，任一项改动都不发 hello、不断连。
+> 实测（molink3 5556 + 本机 core 40701 瓦片 640×360）：面板出现「显示与触控」，默认「适应屏幕」
+> 「直接指针」选中（`docs/screenshots/android-0.12.121-panel-display.png`）；点「铺满屏幕」后
+> 药丸与提示同步切换（`…-panel-fill.png`），关闭面板画面无黑边——`cropdetect` 由适应档
+> `crop=1080:608:0:746`（上下黑边各 866 px）变成整幅 `crop=1080:2100:0:0`
+> （`…-picture-filled.png`），`app_settings.xml` 写入 `display_mode=fill`；点「触控板」后
+> `pointer_mode=trackpad`（`…-panel-trackpad.png`），画面中手指滑动只移动指针、出现青色圆环
+> （`…-trackpad-cursor.png`，圆环随 300→800 的滑动移到右侧窄列），不产生按下事件；改回「适应屏幕」
+> 后 `cropdetect` 回到 `1080:608:0:746`（`…-picture-fit.png`）。反向验证：在首页设置里点
+> 「铺满屏幕」「触控板」，再进会话开面板，两行直接是「铺满屏幕」「触控板」选中且提示文字同步，
+> 无重连（同一进程 `hello` 计数不变，宿主 `sessions=1`）；系统字号 1.3 倍下两行药丸文字居中不溢出、
+> 提示与画质行不重叠（`…-panel-font130.png`）。`testDebugUnitTest` 46 套件 286 例 0 失败，
+> `logcat -b crash` 0 行，`adb install -r` Success。
+> 未验证：真机手感（药丸在 48 dp 触摸目标上的观感）；横屏下与其它面板同屏排版。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

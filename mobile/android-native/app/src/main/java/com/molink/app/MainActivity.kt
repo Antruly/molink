@@ -719,6 +719,19 @@ private fun MoLinkApp() {
         sessionOpen = true
     }
 
+    // Picture placement and pointer style are reachable from two places: the
+    // settings page and, for a session already on screen, the 画面 panel. One
+    // pair of writers keeps the two surfaces from disagreeing: both the live
+    // page state and the stored preference move together.
+    fun applyDisplayMode(mode: DisplayMode) {
+        displayModeWire = mode.wire
+        settings.setDisplayMode(mode)
+    }
+    fun applyPointerMode(mode: PointerMode) {
+        pointerModeWire = mode.wire
+        settings.setPointerMode(mode)
+    }
+
     // A tap on a session's notification row asks for that host. The address
     // arrives through the Application because the activity is singleTop: the
     // request can land while the session page is already showing another host.
@@ -759,10 +772,7 @@ private fun MoLinkApp() {
             keepAwake = keepAwake,
             idServer = idServer,
             trustServerCert = trustServerCert,
-            onDisplayMode = { mode ->
-                displayModeWire = mode.wire
-                settings.setDisplayMode(mode)
-            },
+            onDisplayMode = ::applyDisplayMode,
             onStreamDecode = { enabled ->
                 streamDecode = enabled
                 settings.setStreamDecode(enabled)
@@ -771,10 +781,7 @@ private fun MoLinkApp() {
                 wifiOnlyTransfers = enabled
                 settings.setWifiOnlyTransfers(enabled)
             },
-            onPointerMode = { mode ->
-                pointerModeWire = mode.wire
-                settings.setPointerMode(mode)
-            },
+            onPointerMode = ::applyPointerMode,
             onKeepAwake = { enabled ->
                 keepAwake = enabled
                 settings.setKeepAwakeInSession(enabled)
@@ -804,6 +811,8 @@ private fun MoLinkApp() {
                 sessions = sessions,
                 displayMode = DisplayMode.fromWire(displayModeWire),
                 pointerMode = PointerMode.fromWire(pointerModeWire),
+                onDisplayMode = ::applyDisplayMode,
+                onPointerMode = ::applyPointerMode,
                 keepAwake = keepAwake,
                 onHide = { sessionOpen = false },
                 // A code typed on the session page is the session's credential from
@@ -2462,6 +2471,12 @@ private fun SessionScreen(
     sessions: List<SessionRuntime>,
     displayMode: DisplayMode,
     pointerMode: PointerMode,
+    /// Both are also offered inside the 画面 panel: a picture that turns out
+    /// too small (or a cursor that keeps hiding under the finger) is noticed
+    /// while looking at the remote screen, not on a settings page two pages
+    /// away.
+    onDisplayMode: (DisplayMode) -> Unit,
+    onPointerMode: (PointerMode) -> Unit,
     keepAwake: Boolean,
     onHide: () -> Unit,
     /// The user typed the code shown on the host's screen (idle lock, or a
@@ -3925,6 +3940,10 @@ private fun SessionScreen(
                 // The detail page lives here rather than behind an eighth
                 // toolbar icon: that row is already seven wide, and the host
                 // name beside it is the part users need to read.
+                displayMode = displayMode,
+                pointerMode = pointerMode,
+                onDisplayMode = onDisplayMode,
+                onPointerMode = onPointerMode,
                 infoSummary = "${host.address} · $infoStateLabel",
                 onOpenInfo = {
                     infoOpen = true
@@ -4172,6 +4191,12 @@ private fun QualityPanel(
     quality: QualityState,
     stats: FrameStats,
     displays: DisplayState,
+    /// Placement and pointer style, adjustable here as well as on the
+    /// settings page. Both are local to the phone: neither reaches the host.
+    displayMode: DisplayMode,
+    pointerMode: PointerMode,
+    onDisplayMode: (DisplayMode) -> Unit,
+    onPointerMode: (PointerMode) -> Unit,
     /// One line for the detail row under the acknowledgement.
     infoSummary: String,
     onOpenInfo: () -> Unit,
@@ -4280,6 +4305,30 @@ private fun QualityPanel(
                     .padding(top = 10.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                // Placement and pointer style first: they change what the
+                // picture in front of the user looks like, and both used to
+                // cost a trip back to the home page and its settings page.
+                Text(
+                    "显示与触控",
+                    color = Color(0xFFEEF3FA),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+                SegmentRow(
+                    title = "显示方式",
+                    options = DisplayMode.entries.map { it.wire to it.label },
+                    selected = displayMode.wire,
+                    hint = displayMode.hint,
+                    onPick = { wire -> onDisplayMode(DisplayMode.fromWire(wire)) },
+                )
+                SegmentRow(
+                    title = "触控方式",
+                    options = PointerMode.entries.map { it.wire to it.label },
+                    selected = pointerMode.wire,
+                    hint = pointerMode.hint,
+                    onPick = { wire -> onPointerMode(PointerMode.fromWire(wire)) },
+                )
+                Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).height(1.dp).background(Color(0xFF3A4C62)))
                 // Sound is a live control, so it sits at the top of the list
                 // rather than behind the detail page. Hidden entirely for a
                 // host without an audio source: a switch there would imply a
@@ -4444,6 +4493,58 @@ private fun QualityPanel(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
+    }
+}
+
+/// One labelled two-choice row (适应/铺满, 直接指针/触控板). A row rather than
+/// a switch because both choices have a name worth reading, and the hint under
+/// it explains the one currently chosen instead of the pair.
+@Composable
+private fun SegmentRow(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    hint: String,
+    onPick: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        Text(title, color = Color(0xFFA8B5C7), fontSize = 12.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (wire, label) ->
+                val on = wire == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(
+                            width = 1.dp,
+                            color = if (on) Color(0xFF5EEAD4) else Color(0xFF3A4C62),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .background(
+                            color = if (on) Color(0x1F5EEAD4) else Color(0x001E2938),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .clickable { onPick(wire) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (on) Color(0xFF5EEAD4) else Color(0xFFEEF3FA),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        Text(
+            hint,
+            color = Color(0xFF6B7A90),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 
