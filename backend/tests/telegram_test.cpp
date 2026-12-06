@@ -322,6 +322,157 @@ void test_parse_updates() {
          "an empty batch keeps the offset unchanged");
 }
 
+void test_approval_keyboard() {
+  using action = molink::notify::telegram_command::action;
+  const std::string nonce = "a1b2c3d4e5f60718";
+  const std::string allow =
+      molink::notify::approval_callback_data(action::approve, 12, nonce);
+  const std::string deny =
+      molink::notify::approval_callback_data(action::deny, 12, nonce);
+  expect(allow == "ap|12|" + nonce, "the allow token names its request");
+  expect(deny == "dn|12|" + nonce, "the deny token names its request");
+  expect(allow.size() <= 64, "callback_data stays under Telegram's 64 bytes");
+  expect(molink::notify::approval_callback_data(action::none, 12, nonce).empty(),
+         "an unknown action produces no token");
+  expect(molink::notify::approval_callback_data(action::approve, 0, nonce).empty(),
+         "request ids start at 1");
+  expect(molink::notify::approval_callback_data(action::approve, 12, "short").empty(),
+         "a malformed nonce is refused, not embedded");
+
+  const std::string markup = molink::notify::approval_keyboard(nonce, 12);
+  expect(contains(markup, "\"inline_keyboard\""),
+         "the keyboard is an inline keyboard");
+  expect(contains(markup, "\"text\":\"允许\"") &&
+             contains(markup, "\"text\":\"拒绝\""),
+         "both answers are offered");
+  expect(contains(markup, allow) && contains(markup, deny),
+         "the buttons carry the one-shot tokens");
+
+  const std::string with =
+      molink::notify::send_message_payload("424242", "hi", markup);
+  expect(contains(with, "\"reply_markup\":{\"inline_keyboard\""),
+         "a markup is attached to the message");
+  const std::string without = molink::notify::send_message_payload("424242", "hi");
+  expect(!contains(without, "reply_markup"),
+         "a plain message carries no keyboard");
+}
+
+void test_parse_approval_callback() {
+  using action = molink::notify::telegram_command::action;
+  auto cb = molink::notify::parse_approval_callback("dn|7|a1b2c3d4e5f60718");
+  expect(cb.act == action::deny && cb.id == 7 &&
+             cb.nonce == "a1b2c3d4e5f60718",
+         "a deny token round-trips");
+  cb = molink::notify::parse_approval_callback("ap|4294967295|a1b2c3d4e5f60718");
+  expect(cb.act == action::approve && cb.id == 4294967295u,
+         "the largest request id parses");
+  expect(molink::notify::parse_approval_callback("ap|0|a1b2c3d4e5f60718").act ==
+             action::none,
+         "id 0 is not a request");
+  expect(molink::notify::parse_approval_callback("ap|7|A1B2C3D4E5F60718").act ==
+             action::none,
+         "uppercase hex is not what the host minted");
+  expect(molink::notify::parse_approval_callback("ap|7|a1b2c3d4e5f6071").act ==
+             action::none,
+         "a truncated nonce is refused");
+  expect(molink::notify::parse_approval_callback("xx|7|a1b2c3d4e5f60718").act ==
+             action::none,
+         "an unknown verb is refused");
+  expect(molink::notify::parse_approval_callback("ap|7x|a1b2c3d4e5f60718").act ==
+             action::none,
+         "a trailing character in the id is refused");
+  expect(molink::notify::parse_approval_callback("/approve 7").act ==
+             action::none,
+         "typed text is not a button token");
+}
+
+void test_parse_callback_updates() {
+  const std::string body = R"({"ok":true,"result":[
+    {"update_id":20,"callback_query":{"id":"q1","data":"ap|3|a1b2c3d4e5f60718",
+      "message":{"message_id":55,"date":1700000000,"chat":{"id":424242}}}},
+    {"update_id":21,"callback_query":{"id":"q2","data":"ap|4|a1b2c3d4e5f60718",
+      "message":{"message_id":56,"date":1700000000,"chat":{"id":999}}}},
+    {"update_id":22,"callback_query":{"id":"q3","data":"ap|5|zzzz",
+      "message":{"message_id":57,"date":1700000000,"chat":{"id":424242}}}},
+    {"update_id":23,"callback_query":{"id":"q4","data":"dn|6|a1b2c3d4e5f60718",
+      "from":{"id":424242}}}
+  ]})";
+  const auto batch =
+      molink::notify::parse_updates(200, body, "424242", 1699990000);
+  expect(batch.ok, "a getUpdates answer with button presses parses");
+  expect(batch.callbacks.size() == 2,
+         "only presses from the bound chat with a host token are returned");
+  expect(batch.callbacks[0].act ==
+                 molink::notify::telegram_command::action::approve &&
+             batch.callbacks[0].id == 3 && batch.callbacks[0].query_id == "q1" &&
+             batch.callbacks[0].message_id == 55,
+         "the press carries its query, request and message ids");
+  expect(batch.callbacks[1].act ==
+                 molink::notify::telegram_command::action::deny &&
+             batch.callbacks[1].id == 6,
+         "the sender id is used when the update omits the message");
+  expect(batch.ignored == 2,
+         "another chat and a malformed token are counted, never run");
+  expect(batch.next_offset == 24, "button press updates advance the offset");
+
+  const auto allow = molink::notify::answer_callback_payload(
+      "q1", "已允许连接请求 #3。", false);
+  expect(contains(allow, "\"callback_query_id\":\"q1\"") &&
+             contains(allow, "已允许") &&
+             contains(allow, "\"show_alert\":false"),
+         "the callback answer identifies the press and its result");
+  const auto expired =
+      molink::notify::answer_callback_payload("q2", "已过期", true);
+  expect(contains(expired, "\"show_alert\":true"),
+         "a late answer is shown as a modal");
+  const auto clear = molink::notify::clear_keyboard_payload("424242", 55);
+  expect(contains(clear, "\"message_id\":55") &&
+             contains(clear, "\"inline_keyboard\":[]"),
+         "the decided message loses its keyboard");
+  expect(molink::notify::clear_keyboard_payload("424242", 0).empty(),
+         "a message without an id is not edited");
+}
+
+void test_approval_tickets() {
+  using outcome = molink::notify::approval_tickets::outcome;
+  molink::notify::approval_tickets tickets;
+  const std::string nonce = "0123456789abcdef";
+  int64_t message = 0;
+  expect(tickets.redeem(5, nonce, 1000, message) == outcome::unknown,
+         "a press without a delivered alert is unknown");
+  tickets.issue(5, nonce, 77, 1000);
+  expect(tickets.redeem(5, "fedcba9876543210", 1001, message) ==
+                 outcome::unknown &&
+             tickets.size() == 1,
+         "a wrong token does not burn the live one");
+  expect(tickets.redeem(5, nonce, 1001, message) == outcome::accepted &&
+             message == 77 && tickets.size() == 0,
+         "the matching token is consumed and names its message");
+  expect(tickets.redeem(5, nonce, 1002, message) == outcome::unknown,
+         "a second press of the same button is unknown");
+
+  tickets.issue(6, nonce, 88, 1000);
+  expect(tickets.redeem(6, nonce,
+                        1000 + molink::notify::approval_tickets::kLifetimeMs,
+                        message) == outcome::accepted,
+         "a ticket is still valid at the lifetime boundary");
+  tickets.issue(7, nonce, 99, 1000);
+  expect(tickets.redeem(7, nonce,
+                        1001 + molink::notify::approval_tickets::kLifetimeMs,
+                        message) == outcome::expired &&
+             tickets.size() == 0,
+         "an old ticket expires instead of approving a later request");
+
+  tickets.issue(8, nonce, 100, 1000);
+  tickets.issue(9, nonce, 101, 1000);
+  tickets.forget({9});
+  expect(tickets.size() == 1 &&
+             tickets.redeem(8, nonce, 1100, message) == outcome::unknown,
+         "an answered request's ticket is forgotten");
+  expect(tickets.redeem(9, nonce, 1100, message) == outcome::accepted,
+         "a still-pending request keeps its ticket");
+}
+
 void test_payload() {
   const std::string payload = molink::notify::send_message_payload(
       "424242", "quote \" backslash \\ newline \n tab \t");
@@ -342,6 +493,8 @@ void test_outcome() {
   auto out = molink::notify::parse_send_outcome(
       200, R"({"ok":true,"result":{"message_id":7}})");
   expect(out.ok && out.status == 200, "ok:true on 200 is success");
+  expect(out.message_id == 7,
+         "the sent message id is kept so its keyboard can be removed");
 
   out = molink::notify::parse_send_outcome(
       400, R"({"ok":false,"description":"Bad Request: chat not found"})");
@@ -426,6 +579,10 @@ int main() {
   test_text();
   test_parse_command();
   test_parse_updates();
+  test_approval_keyboard();
+  test_parse_approval_callback();
+  test_parse_callback_updates();
+  test_approval_tickets();
   test_payload();
   test_outcome();
   test_tracker_delivers_once();

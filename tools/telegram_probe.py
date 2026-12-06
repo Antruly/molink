@@ -16,6 +16,11 @@ the way a phone or browser would. The probe then asserts what the host sent:
   bound chat's command authenticates the waiting viewer and is confirmed back,
   a stale id is answered as gone, and every command writes a `telegram.command`
   diag line;
+* inline buttons: every alert carries 允许 / 拒绝 whose `callback_data` is a
+  one-shot token; a press from another chat does nothing, the bound chat's
+  press approves and admits the viewer, the keyboard is stripped from the
+  decided message, and replaying the same button is answered as already
+  handled;
 * `session_event` subscription: a wrong verification code produces one failed
   sign-in message, and each authenticated viewer that disconnects produces one
   close message with its peer and duration, while a denied (never
@@ -154,9 +159,49 @@ class FakeBot:
             )
             return update_id
 
+    def push_callback(self, query_id: str, data: str,
+                      chat: str = CHAT_ID,
+                      message_id: int = 900) -> int:
+        """Queues one inline-keyboard press from @p chat."""
+        with self.lock:
+            update_id = self.next_update_id
+            self.next_update_id += 1
+            self.updates.append(
+                {
+                    "update_id": update_id,
+                    "callback_query": {
+                        "id": query_id,
+                        "data": data,
+                        "message": {
+                            "message_id": message_id,
+                            "date": int(time.time()),
+                            "chat": {"id": int(chat)},
+                        },
+                    },
+                }
+            )
+            return update_id
+
     def snapshot(self):
         with self.lock:
             return list(self.requests)
+
+
+def wait_for_method(bot: FakeBot, method: str, count: int,
+                    timeout: float) -> bool:
+    """Waits until at least @p count calls to @p method were recorded."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if sum(1 for item in bot.snapshot()
+               if item["path"].endswith("/" + method)) >= count:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def methods(bot: FakeBot, method: str):
+    return [item for item in bot.snapshot()
+            if item["path"].endswith("/" + method)]
 
 
 def free_port() -> int:
@@ -433,6 +478,79 @@ async def scenario(port: int, bot: FakeBot, timeout: float,
     for text in closed:
         print("session close: " + text.replace("\n", " | "))
 
+    # Inline buttons: every alert carries an allow/deny keyboard whose data is
+    # a one-shot token. A press from another chat must be ignored, the bound
+    # chat's press must approve and admit the viewer, the keyboard must be
+    # stripped from the decided message, and a replay of the same button must
+    # be answered as already handled instead of approving again.
+    fifth = await Requester.open(port, "第五台设备", "probe-e")
+    check(wait_for_method(bot, "sendMessage", 12, timeout + 5),
+          "the fifth requester is announced with a keyboard")
+    alerts = methods(bot, "sendMessage")
+    check(len(alerts) == 12, "the fifth alert is the twelfth message")
+    keyboard = alerts[11]["body"].get("reply_markup", {}).get(
+        "inline_keyboard", [])
+    check(len(keyboard) == 1 and len(keyboard[0]) == 2,
+          "the alert offers one row with allow and deny")
+    if len(keyboard) == 1 and len(keyboard[0]) == 2:
+        allow_data = keyboard[0][0].get("callback_data", "")
+        deny_data = keyboard[0][1].get("callback_data", "")
+        check(keyboard[0][0].get("text") == "允许" and
+              keyboard[0][1].get("text") == "拒绝",
+              "the buttons are labelled 允许 / 拒绝")
+        check(allow_data.startswith(f"ap|{fifth.id}|") and
+              len(allow_data) <= 64,
+              "the allow button carries the request id and a token")
+        check(deny_data.startswith(f"dn|{fifth.id}|"),
+              "the deny button carries the request id and a token")
+        print("keyboard: " + json.dumps(keyboard, ensure_ascii=False))
+
+        bot.push_callback("cb-other", allow_data, chat="999999")
+        await asyncio.sleep(4.5)
+        check(not methods(bot, "answerCallbackQuery"),
+              "a press from another chat is never answered")
+        check(not await fifth.wait_for_type("welcome", 1.0),
+              "a press from another chat does not authenticate the viewer")
+
+        bot.push_callback("cb-allow", allow_data)
+        check(wait_for_method(bot, "answerCallbackQuery", 1, timeout + 5),
+              "the bound chat's press is answered")
+        answered = methods(bot, "answerCallbackQuery")[0]["body"]
+        check(answered.get("callback_query_id") == "cb-allow",
+              "the answer names the press it answers")
+        check("已允许" in answered.get("text", "") and
+              f"#{fifth.id}" in answered.get("text", ""),
+              "the press is acknowledged with its decision")
+        check(answered.get("show_alert") is False,
+              "an accepted press is a quiet answer")
+        print("callback answer: " + json.dumps(answered, ensure_ascii=False))
+        check(await fifth.wait_for_type("welcome", 5.0),
+              "the viewer is admitted after the button press")
+
+        check(wait_for_method(bot, "editMessageReplyMarkup", 1, timeout + 5),
+              "the decided alert loses its keyboard")
+        cleared = methods(bot, "editMessageReplyMarkup")[0]["body"]
+        check(cleared.get("reply_markup", {}).get("inline_keyboard") == [],
+              "the keyboard is cleared, not replaced")
+        check(cleared.get("message_id") == 12,
+              "the cleared message is the alert that carried the buttons")
+
+        bot.push_callback("cb-again", allow_data)
+        check(wait_for_method(bot, "answerCallbackQuery", 2, timeout + 5),
+              "a replayed press is still answered")
+        replay = methods(bot, "answerCallbackQuery")[1]["body"]
+        check("已不存在" in replay.get("text", ""),
+              "a replayed press is reported as already handled")
+        check(replay.get("show_alert") is True,
+              "a replayed press is shown as a modal")
+        print("replay answer: " + json.dumps(replay, ensure_ascii=False))
+    else:
+        print("FAIL: the fifth alert carried no keyboard", file=sys.stderr)
+        FAILURES.append("the fifth alert carried no keyboard")
+    await fifth.close()
+    # Give the notifier one tick to flush its last audit line.
+    await asyncio.sleep(1.5)
+
 
 def log_lines(directory: str):
     lines = []
@@ -532,6 +650,12 @@ def main() -> int:
               "the denied command is audited")
         check(any("result=missing" in line for line in commands),
               "a stale id is audited as missing")
+        check(any("via=button" in line and "result=ok" in line
+                  for line in commands),
+              "the button approval is audited")
+        check(any("result=missing" in line and ":: button" in line
+                  for line in commands),
+              "a replayed button is audited as missing")
         check(any("ignored messages" in line for line in lines),
               "messages from other chats are counted")
         events = [line for line in lines if "telegram.event" in line]

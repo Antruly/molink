@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <future>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -127,6 +128,18 @@ uint64_t steady_ms() {
           .count());
 }
 
+/// 64 random bits as 16 lowercase hex characters. The token is only ever seen
+/// by Telegram and by the person holding the phone, so 64 bits plus the chat
+/// binding is far more than a guess can cover.
+std::string make_nonce() {
+  static constexpr char kHex[] = "0123456789abcdef";
+  static std::mt19937_64 rng{std::random_device{}()};
+  const uint64_t bits = rng();
+  std::string out(16, '0');
+  for (int i = 0; i < 16; ++i) out[i] = kHex[(bits >> (i * 4)) & 0x0f];
+  return out;
+}
+
 struct http_answer {
   bool transport_ok = false;
   uint32_t status = 0;
@@ -245,6 +258,8 @@ telegram_notifier::counters telegram_notifier::snapshot() const {
   out.events_sent = events_sent_.load();
   out.events_failed = events_failed_.load();
   out.events_dropped = events_dropped_.load();
+  out.callbacks = callbacks_.load();
+  out.callbacks_stale = callbacks_stale_.load();
   return out;
 }
 
@@ -269,6 +284,8 @@ void telegram_notifier::run() {
     std::vector<uint32_t> ids;
     ids.reserve(pending.size());
     for (const access_request_info& request : pending) ids.push_back(request.id);
+    // Answered or replaced requests can no longer be approved from the chat.
+    tickets_.forget(ids);
 
     const uint64_t now = steady_ms();
     const alert_tracker::tick due = tracker_.poll(ids, now);
@@ -289,11 +306,16 @@ void telegram_notifier::run() {
       if (request == nullptr) continue;
       const std::string text = access_request_text(
           device_name_, request->name, request->peer_ip, request->client, id);
+      // A fresh token per attempt: a retry is a new message, and the previous
+      // attempt's keyboard (if it ever arrived) was never recorded as live.
+      const std::string nonce = make_nonce();
+      const std::string keyboard = approval_keyboard(nonce, id);
       const uint64_t started = steady_ms();
-      const send_outcome outcome = send_text(text);
+      const send_outcome outcome = send_text(text, keyboard);
       const uint64_t elapsed = steady_ms() - started;
       if (outcome.ok) {
         tracker_.delivered(id);
+        tickets_.issue(id, nonce, outcome.message_id, steady_ms());
         ++sent_;
         diag().log(diag_level::info, "telegram.notify", "alert sent",
                    {{"id", std::to_string(id)},
@@ -349,14 +371,16 @@ void telegram_notifier::send_session_events() {
   }
 }
 
-send_outcome telegram_notifier::send_text(const std::string& text) const {
+send_outcome telegram_notifier::send_text(const std::string& text,
+                                          const std::string& reply_markup) const {
   send_outcome out;
   const std::string url = send_message_url(config_);
   if (url.empty()) {
     out.error = "telegram api base or bot token is invalid";
     return out;
   }
-  const std::string body = send_message_payload(config_.chat_id, text);
+  const std::string body =
+      send_message_payload(config_.chat_id, text, reply_markup);
   const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
   if (!answer.transport_ok) {
     out.error = answer.error;
@@ -408,6 +432,97 @@ void telegram_notifier::poll_updates() {
                 {"chat", config_.chat_id},
                 {"result", applied ? "ok" : "missing"}});
     confirm_command(command.act, command.id, applied);
+  }
+  for (const approval_callback& callback : batch.callbacks) {
+    ++callbacks_;
+    handle_callback(callback);
+  }
+}
+
+void telegram_notifier::handle_callback(const approval_callback& callback) {
+  int64_t message_id = 0;
+  const approval_tickets::outcome ticket =
+      tickets_.redeem(callback.id, callback.nonce, steady_ms(), message_id);
+  const bool approve = callback.act == telegram_command::action::approve;
+  if (ticket != approval_tickets::outcome::accepted) {
+    ++callbacks_stale_;
+    const bool expired = ticket == approval_tickets::outcome::expired;
+    diag().log(diag_level::warn, "telegram.command", "button",
+               {{"id", std::to_string(callback.id)},
+                {"chat", config_.chat_id},
+                {"result", expired ? "expired" : "missing"}});
+    answer_callback(callback,
+                    "请求 #" + std::to_string(callback.id) +
+                        (expired ? " 的按钮已过期，请在桌面端处理。"
+                                 : " 已不存在或已被处理。"),
+                    /*alert=*/true);
+    return;
+  }
+
+  const bool applied = apply_command(callback.act, callback.id);
+  if (applied) {
+    if (approve) {
+      ++approved_;
+    } else {
+      ++denied_;
+    }
+  }
+  diag().log(applied ? diag_level::info : diag_level::warn, "telegram.command",
+             approve ? "approve" : "deny",
+             {{"id", std::to_string(callback.id)},
+              {"chat", config_.chat_id},
+              {"result", applied ? "ok" : "missing"},
+              {"via", "button"}});
+  std::string text;
+  if (!applied) {
+    text = "请求 #" + std::to_string(callback.id) + " 已不存在或已被处理。";
+  } else if (approve) {
+    text = "已允许连接请求 #" + std::to_string(callback.id) + "。";
+  } else {
+    text = "已拒绝连接请求 #" + std::to_string(callback.id) + "。";
+  }
+  answer_callback(callback, text, /*alert=*/!applied);
+
+  // Strip the keyboard from the decided message so it cannot be pressed again
+  // from chat history. When the send answer carried no message id, the update
+  // still names the message the button belongs to.
+  if (message_id <= 0) message_id = callback.message_id;
+  if (message_id > 0) clear_keyboard(message_id);
+}
+
+void telegram_notifier::answer_callback(const approval_callback& callback,
+                                        const std::string& text, bool alert) {
+  const std::string url = bot_api_url(config_, "answerCallbackQuery");
+  const std::string body =
+      answer_callback_payload(callback.query_id, text, alert);
+  if (url.empty() || body.empty()) return;
+  const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
+  const send_outcome outcome =
+      answer.transport_ok ? parse_send_outcome(answer.status, answer.body)
+                          : send_outcome{false, 0, 0, answer.error};
+  if (!outcome.ok) {
+    diag().log(diag_level::warn, "telegram.command", "button answer failed",
+               {{"id", std::to_string(callback.id)},
+                {"status", std::to_string(outcome.status)},
+                {"error", outcome.error}});
+  }
+}
+
+void telegram_notifier::clear_keyboard(int64_t message_id) {
+  const std::string url = bot_api_url(config_, "editMessageReplyMarkup");
+  const std::string body = clear_keyboard_payload(config_.chat_id, message_id);
+  if (url.empty() || body.empty()) return;
+  const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
+  const send_outcome outcome =
+      answer.transport_ok ? parse_send_outcome(answer.status, answer.body)
+                          : send_outcome{false, 0, 0, answer.error};
+  if (!outcome.ok) {
+    // The decision already happened; a leftover keyboard only means a second
+    // press will be answered as missing, so this stays a warning.
+    diag().log(diag_level::warn, "telegram.command", "button cleanup failed",
+               {{"message", std::to_string(message_id)},
+                {"status", std::to_string(outcome.status)},
+                {"error", outcome.error}});
   }
 }
 

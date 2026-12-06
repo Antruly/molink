@@ -111,8 +111,35 @@ struct telegram_command {
 
 telegram_command parse_command(const std::string& text);
 
-/// One incoming update after filtering. Only text messages from the bound
-/// chat become commands; everything else advances the offset and is counted.
+/// One inline-keyboard press: the answer to an alert message, carrying a
+/// one-shot token instead of a typed command.
+///
+/// The token is what makes a button press unforgeable and unreplayable: it is
+/// minted per alert, bound to the request id, and consumed by the first press.
+/// The chat id alone would not be enough, because a forwarded message keeps
+/// the original keyboard but not the authority to answer.
+struct approval_callback {
+  /// `callback_query.id`, echoed back to answer the client's spinner.
+  std::string query_id;
+  telegram_command::action act = telegram_command::action::none;
+  uint32_t id = 0;
+  std::string nonce;
+  /// Message the keyboard is attached to; 0 when the update omitted it.
+  int64_t message_id = 0;
+};
+
+/// `ap|<id>|<nonce>` or `dn|<id>|<nonce>`. Telegram caps callback_data at
+/// 64 bytes, and the nonce is fixed at 16 hex characters.
+std::string approval_callback_data(telegram_command::action action, uint32_t id,
+                                   const std::string& nonce);
+
+/// Parses callback_data produced by approval_callback_data(); anything else
+/// yields action::none, so a crafted button cannot name its own request.
+approval_callback parse_approval_callback(const std::string& data);
+
+/// One incoming update after filtering. Only text messages and button presses
+/// from the bound chat become commands; everything else advances the offset
+/// and is counted.
 struct updates_result {
   bool ok = false;
   std::string error;
@@ -120,6 +147,7 @@ struct updates_result {
   /// answer carried no updates.
   uint64_t next_offset = 0;
   std::vector<telegram_command> commands;
+  std::vector<approval_callback> callbacks;
   /// Non-command messages from the bound chat, and all messages from other
   /// chats. Reported once per batch, never answered.
   uint32_t ignored = 0;
@@ -133,14 +161,36 @@ updates_result parse_updates(uint32_t status, const std::string& body,
                              const std::string& chat_id,
                              uint64_t min_message_unix);
 
+/// `reply_markup` with the two approvals. The data strings are built here, so
+/// the caller never hand-writes JSON and the 64-byte callback_data limit is
+/// checked in one place.
+std::string approval_keyboard(const std::string& nonce, uint32_t id);
+
 /// `sendMessage` JSON body. Escapes the text itself, so a machine or viewer
-/// name containing a quote or a newline cannot break the payload.
+/// name containing a quote or a newline cannot break the payload. A non-empty
+/// @p reply_markup is embedded verbatim (it is produced by approval_keyboard,
+/// never by the wire).
 std::string send_message_payload(const std::string& chat_id,
-                                 const std::string& text);
+                                 const std::string& text,
+                                 const std::string& reply_markup = {});
+
+/// `answerCallbackQuery` JSON body: stops the client-side spinner and shows
+/// @p text. @p alert makes Telegram show it as a modal, for answers that came
+/// too late to matter.
+std::string answer_callback_payload(const std::string& query_id,
+                                    const std::string& text, bool alert);
+
+/// `editMessageReplyMarkup` JSON body that removes the keyboard from a
+/// decided alert, so the buttons cannot be pressed again from chat history.
+std::string clear_keyboard_payload(const std::string& chat_id,
+                                   int64_t message_id);
 
 struct send_outcome {
   bool ok = false;
   uint32_t status = 0;
+  /// `result.message_id` of the sent message, or 0 when the answer did not
+  /// carry one.
+  int64_t message_id = 0;
   /// Telegram's `description` (for `ok:false`) or a transport-level message.
   std::string error;
 };
@@ -184,6 +234,48 @@ class alert_tracker {
     uint64_t next_try_ms = 0;
     bool delivered = false;
     bool reported = false;
+  };
+  std::map<uint32_t, entry> entries_;
+};
+
+/// One-shot tokens behind the alert buttons.
+///
+/// A ticket exists only for an alert that was actually delivered, is bound to
+/// that request id, and dies when the request leaves the registry, when it is
+/// pressed, or after kLifetimeMs, whichever comes first. Keeping it here (not
+/// in the registry) means the approval path never has to know that Telegram
+/// exists.
+class approval_tickets {
+ public:
+  static constexpr uint64_t kLifetimeMs = 10 * 60 * 1000;
+
+  enum class outcome {
+    /// Token matched a live ticket and has been consumed.
+    accepted,
+    /// No ticket for this id (never delivered, already pressed, or forgotten).
+    unknown,
+    /// The ticket was issued too long ago; it has been dropped.
+    expired,
+  };
+
+  void issue(uint32_t id, std::string nonce, int64_t message_id,
+             uint64_t now_ms);
+
+  /// Consumes the ticket. On `accepted`, @p message_id receives the alert
+  /// message the keyboard belongs to (0 when Telegram did not report one).
+  outcome redeem(uint32_t id, const std::string& nonce, uint64_t now_ms,
+                 int64_t& message_id);
+
+  /// Drops tickets for requests that are no longer pending.
+  void forget(const std::vector<uint32_t>& pending);
+
+  std::size_t size() const { return entries_.size(); }
+
+ private:
+  struct entry {
+    std::string nonce;
+    uint64_t issued_ms = 0;
+    int64_t message_id = 0;
   };
   std::map<uint32_t, entry> entries_;
 };
