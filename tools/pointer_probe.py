@@ -123,14 +123,43 @@ class FrameLog:
 
 
 class Probe:
-    def __init__(self, ws, log: FrameLog) -> None:
+    def __init__(self, ws, log: FrameLog, dump_dir: str = "") -> None:
         self.ws = ws
         self.log = log
+        self.dump_dir = dump_dir
+        self.dumped: set[str] = set()
         self.file_events: asyncio.Queue = asyncio.Queue()
         self.session_id = 0
         self.last_upload_path = ""
         self._reader = asyncio.create_task(self._read())
         self.last: dict = {}
+
+    def _dump(self, codec: int, raw: bytes, payload_len: int) -> None:
+        """Save the first keyframe of each stream codec as a one-frame IVF.
+
+        The packet is 32-byte MOLK header + 16-byte frame header + one 16-byte
+        tile entry + the access unit, so the picture starts at byte 64.
+        """
+        import os
+        name = CODEC_NAMES.get(codec, "codec%d" % codec)
+        if name in self.dumped:
+            return
+        fourcc = {"vp9_stream": b"VP90", "vp8_stream": b"VP80",
+                  "h264_stream": b"H264", "av1_stream": b"AV01"}.get(name)
+        unit = raw[64:32 + payload_len]
+        if fourcc is None or len(unit) < 8:
+            return
+        os.makedirs(self.dump_dir, exist_ok=True)
+        width, height = 1280, 800
+        header = (b"DKIF" + struct.pack("<HH", 0, 32) + fourcc +
+                  struct.pack("<HH", width, height) + struct.pack("<II", 25, 1) +
+                  struct.pack("<I", 1) + struct.pack("<I", 0))
+        frame = struct.pack("<I", len(unit)) + struct.pack("<Q", 0) + unit
+        path = os.path.join(self.dump_dir, name + ".ivf")
+        with open(path, "wb") as handle:
+            handle.write(header + frame)
+        self.dumped.add(name)
+        print(f"dumped keyframe {name} {len(unit)}B -> {path}", flush=True)
 
     def _file_chunk(self, raw: bytes) -> None:
         """A 0x12 packet: id, reserved, offset, then the file bytes."""
@@ -154,9 +183,11 @@ class Probe:
                         if raw[5] == PACKET_FRAME and len(raw) > 38:
                             payload_len = struct.unpack_from("<I", raw, 24)[0]
                             flags = struct.unpack_from("<H", raw, 6)[0]
-                            self.log.note_stream(
-                                raw[38], bool(flags & PACKET_FLAG_KEYFRAME),
-                                payload_len)
+                            codec = raw[38]
+                            keyframe = bool(flags & PACKET_FLAG_KEYFRAME)
+                            self.log.note_stream(codec, keyframe, payload_len)
+                            if self.dump_dir and keyframe:
+                                self._dump(codec, raw, payload_len)
                             continue
                     continue
                 try:
@@ -315,7 +346,7 @@ async def run(args) -> int:
             f" display={width}x{height}",
             flush=True,
         )
-        probe = Probe(ws, log)
+        probe = Probe(ws, log, args.dump)
         try:
             probe.session_id = int(welcome.get("session") or 0)
         except (TypeError, ValueError):
@@ -715,6 +746,9 @@ def main() -> int:
     parser.add_argument("--decoders", default="av1,vp8,vp9,h264",
                         help="comma list of stream decoders to advertise in "
                              "hello (default: all)")
+    parser.add_argument("--dump", default="",
+                        help="directory for the first keyframe of each codec "
+                             "as a one-frame IVF file")
     args = parser.parse_args()
     args.decoders = {c.strip() for c in args.decoders.split(",") if c.strip()}
     if not args.code and not args.session:

@@ -1473,6 +1473,20 @@
 > 未验证：真机改字号时各家输入法高度变化（本模拟器 Gboard 弹出时字段与按钮仍完整）、平板/折叠屏、
 > 真机横屏手势条；本地缩放未单独用捏合复测（与条带/面板同为 `remember` 状态，机制相同）。
 > 下一步：真机走查仍是最大缺口；桌面端遗留（拖动断线、多编码器双客户端实测）可作下一项。
+> 多编码器并集真的跑起来（内核，0.12.126 分支）：并集选路此前只在计划层面成立，两处让它落空——
+> ① supervisor 每秒仍按单路 `stream` 重写 vp9/vp8 允许位，把并集刚设好的备路清除，第二路编码器
+> 永远建不起来（backtrace + addr2line 定位到 `set_vp8_stream_allowed(false)` 的调用点就在 supervisor）；② 帧里带备路码流时，
+> `frame_decodable` 只看备路、不看主路，能解主路的观众反被判为不可解而退回平铺。现在 supervisor 只写
+> 并集计划（`keep_av1/vp9/vp8/h264`），`frame_decodable` 先查主路再查备路；X11 采集也像 Wayland 一样
+> 编码第二路（`secondary_stream_encoder` + 同一帧的 tiles 备份）。`tools/pointer_probe.py` 新增
+> `--dump`，把每种编码的首个关键帧写成单帧 IVF。
+> 实测：Xvfb `:99`（1280×800）上起独立内核 40961（x11-shm 真实采集），两个只声明单一编码的客户端
+> 同时在线 12 s——宿主 `stream choice=3 primary=3 secondary=4 usable=1`（vp9 主 / vp8 备），
+> VP9 客户端 226 帧 vp9_stream（3 个关键帧）、VP8 客户端 226 帧 vp8_stream（3 个关键帧），
+> 两路都在 ~19 fps；各取一个关键帧用 ffmpeg 解码，均为 1280×800 完整画面（VP9 那帧为 #804020
+> 纯色，与 Xvfb 当时循环的底色一致），说明两路码流都是有效图像而不是空壳。
+> 未验证：Wayland portal 采集后端（本机无人值守拿不到 ScreenCast，X11 路径同构）、Windows 后端
+> 仍只编一路、两路编码同时运行的 CPU/码率上限、真实浏览器与手机同时在线时的观感。
 
 
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
