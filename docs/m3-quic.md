@@ -305,4 +305,31 @@ HTTP3 监听器的 lambda 按值捕获，导致这些会话的 `welcome.channels
 `/ws/session` 在赋值之后注册，所以只有非 WebSocket 会话受影响，长期没人发现。
 现在终端服务在监听器创建前构造，所有承载都能开终端——上表就是 QUIC 会话的结果。
 
+## 12. 协议窗口的端到端验收（M2）
+
+版本协商此前只有单元测试（`hello_version_test`、`protocol-window.test.mjs`）。功能套件
+现在按浏览器的真实顺序在一条连接上验证三件事：主机在被要凭据之前公布窗口；不兼容
+的 hello 在扣验证码之前被拒；有交集的窗口按最高共同版本建立会话。
+
+```bash
+python3 tools/functional_suite.py --core build/molink-core --workdir <临时目录>
+```
+
+0.12.91 本机输出（`--expect-synthetic` 不需要，默认即跑）：
+
+```
+ok: a fresh viewer is asked for a hello (hello_required, None)
+ok: hello_required states a usable protocol window ({'min': 1, 'max': 1})
+ok: the announced window ends at the host version (1 vs 1)
+ok: a viewer above the window is refused before a welcome (protocol_unsupported: host speaks protocol 1..1, viewer accepts protocol 2..3 (too new))
+ok: the refused hello did not spend the verification code (None)
+ok: an overlapping window is served at 1 (welcome viewer_protocol=1, None)
+ok: the negotiated session keeps the declared channel ({'files': True, ...})
+```
+
+被拒的那次握手里验证码放在 hello 的 `token` 字段（URL 不带 `?token=`），所以主机
+先判版本、后验码；同一枚验证码紧接着能正常换到 `welcome`，就是「不白扣一次码」的
+直接证据。`functional.yml` 的 Linux 与 Windows 两个 job 都会跑这几条断言。
+
+
 

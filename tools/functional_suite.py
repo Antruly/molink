@@ -545,6 +545,81 @@ async def channel_gate_session(port: int, token: str, channels: list,
     return result
 
 
+async def hello_required_window(port: int, timeout: float) -> dict:
+    """Read the window a host states before it asks for credentials.
+
+    No hello is sent and no token is presented: the page's first contact with a
+    host is this `hello_required` message, and it is the only place a viewer
+    learns the host's wire window before spending a verification code.
+    """
+    result: dict[str, Any] = {"window": None, "protocol": None,
+                              "error": None, "type": None}
+    url = f"ws://127.0.0.1:{port}/ws/session"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                incoming = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(incoming, (bytes, bytearray)):
+                continue
+            data = json.loads(incoming)
+            result["type"] = data.get("type")
+            if data.get("type") == "hello_required":
+                result["protocol"] = data.get("protocol")
+                result["window"] = {"min": data.get("protocol_min"),
+                                    "max": data.get("protocol_max")}
+                break
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+    return result
+
+
+async def protocol_window_session(port: int, token: str, claim, timeout: float) -> dict:
+    """One hello carrying @p claim (or none), and the host's first answer.
+
+    The credential travels in the hello, not in the URL: that is the order a
+    browser uses after `hello_required`, and it is what makes the version gate
+    run before the verification code is spent.
+    """
+    hello: dict[str, Any] = {
+        "type": "hello",
+        "token": token,
+        "name": "functional-window",
+        "intent": "files",
+        "capabilities": {"channels": ["files"]},
+    }
+    if claim:
+        hello.update(claim)
+    result: dict[str, Any] = {"welcome": False, "error": None,
+                              "viewer_protocol": None, "channels": None}
+    url = f"ws://127.0.0.1:{port}/ws/session"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps(hello))
+        deadline = time.time() + max(3.0, min(6.0, timeout / 4))
+        while time.time() < deadline:
+            try:
+                incoming = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(incoming, (bytes, bytearray)):
+                continue
+            data = json.loads(incoming)
+            if data.get("type") == "welcome":
+                result["welcome"] = True
+                result["viewer_protocol"] = data.get("viewer_protocol")
+                result["channels"] = data.get("channels")
+                break
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+    return result
+
+
 def find_reply(result: dict, action: str) -> dict:
     """The first answer with a given `action` (history arrives on its own)."""
     for reply in result["replies"]:
@@ -788,6 +863,58 @@ def main() -> int:
               and welcome.get("clipboard") is False
               and welcome.get("files") is False,
               f"welcome echoes the declared audio set ({welcome})")
+
+        # M2: the version window is stated before credentials are asked for,
+        # and the host judges the viewer's claim before it spends the code.
+        # Unit tests cover the arithmetic; this proves the order on the wire.
+        opening = asyncio.run(hello_required_window(port, args.timeout))
+        check(opening["error"] is None and opening["type"] == "hello_required",
+              f"a fresh viewer is asked for a hello ({opening['type']}, "
+              f"{opening['error']})")
+        window = opening["window"] or {}
+        host_min = window.get("min")
+        host_max = window.get("max")
+        check(isinstance(host_min, int) and isinstance(host_max, int) and
+              1 <= host_min <= host_max,
+              f"hello_required states a usable protocol window ({window})")
+        check(opening["protocol"] == host_max,
+              f"the announced window ends at the host version "
+              f"({opening['protocol']} vs {host_max})")
+        if isinstance(host_min, int) and isinstance(host_max, int) and \
+                1 <= host_min <= host_max:
+            # A viewer that speaks only newer versions must be refused.
+            token = http_json(port, "/api/device")["code"]["value"]
+            too_new = asyncio.run(protocol_window_session(
+                port, token,
+                {"protocol_min": host_max + 1, "protocol_max": host_max + 2},
+                args.timeout))
+            check(not too_new["welcome"] and too_new["error"] is not None and
+                  "protocol_unsupported" in too_new["error"],
+                  f"a viewer above the window is refused before a welcome "
+                  f"({too_new['error']})")
+            # The refused hello never reached the credential check, so the same
+            # code still authenticates: no verification code is burned on a
+            # version the host could never serve.
+            reused = asyncio.run(protocol_window_session(
+                port, token, None, args.timeout))
+            check(reused["welcome"],
+                  f"the refused hello did not spend the verification code "
+                  f"({reused['error']})")
+            # A viewer whose window overlaps the host's is carried at the
+            # highest shared version, and the welcome says which one that is.
+            token = http_json(port, "/api/device")["code"]["value"]
+            overlapping = asyncio.run(protocol_window_session(
+                port, token,
+                {"protocol_min": host_min, "protocol_max": host_max + 1},
+                args.timeout))
+            check(overlapping["welcome"] and
+                  overlapping["viewer_protocol"] == host_max,
+                  f"an overlapping window is served at {host_max} "
+                  f"(welcome viewer_protocol={overlapping['viewer_protocol']}, "
+                  f"{overlapping['error']})")
+            check((overlapping["channels"] or {}).get("files") is True,
+                  f"the negotiated session keeps the declared channel "
+                  f"({overlapping['channels']})")
 
         listing = http_json(port, f"/api/fs/list?path={urllib.parse.quote(workdir)}",
                             token=api_token)
