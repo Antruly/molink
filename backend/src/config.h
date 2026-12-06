@@ -50,6 +50,10 @@ struct core_config {
   int change_threshold = 4;
   /// Force the synthetic source even when a display is available.
   bool no_capture = false;
+  /// Monitors the synthetic source publishes (--synthetic-displays). Only
+  /// meaningful together with --no-capture; the functional display probe uses
+  /// it to stand in for a multi-monitor host.
+  int synthetic_displays = 1;
   /// Disable pointer/keyboard injection into the local display.
   bool no_input = false;
   /// Disable zlib tile compression.

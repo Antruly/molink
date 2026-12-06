@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -25,14 +27,16 @@ uint64_t epoch_us() {
 /// where frames came from.
 class synthetic_capture : public capture_base {
  public:
-  explicit synthetic_capture(const capture_options& options) : capture_base(options.fps), options_(options) {}
+  explicit synthetic_capture(const capture_options& options)
+      : capture_base(options.fps), options_(options) {
+    build_monitors();
+  }
   ~synthetic_capture() override { stop(); }
 
   bool start(std::string& err) override {
     if (running_.load()) return true;
 
-    pattern_.width = options_.synthetic_width;
-    pattern_.height = options_.synthetic_height;
+    apply_monitor(current_.load());
     pattern_.tile = 128;
 
     // Validate the geometry once so start() can report a real error.
@@ -55,23 +59,54 @@ class synthetic_capture : public capture_base {
   std::string backend() const override { return "synthetic"; }
   bool is_real() const override { return false; }
 
-  std::vector<display_info> displays() const override {
-    return {current_display_info()};
-  }
-  int current_display() const override { return 0; }
+  std::vector<display_info> displays() const override { return monitors_; }
+  int current_display() const override { return current_.load(); }
   display_info current_display_info() const override {
-    display_info info;
-    info.name = "Synthetic";
-    info.width = pattern_.width;
-    info.height = pattern_.height;
-    info.input_width = pattern_.width;
-    info.input_height = pattern_.height;
-    info.primary = true;
-    return info;
+    return monitors_[static_cast<std::size_t>(current_.load())];
   }
-  bool select_display(int index) override { return index == 0; }
+  bool select_display(int index) override {
+    if (index < 0 || index >= static_cast<int>(monitors_.size())) return false;
+    requested_display_.store(index);
+    return true;
+  }
 
  private:
+  /// Lay out the monitors this source publishes. Every extra monitor is
+  /// narrower and shorter than the one before it, which keeps a switch visible
+  /// in the frame size and in the welcome list without a display server.
+  void build_monitors() {
+    int count = options_.synthetic_displays;
+    if (count < 1) count = 1;
+    if (count > 8) count = 8;
+    int x = 0;
+    for (int i = 0; i < count; ++i) {
+      display_info info;
+      info.index = i;
+      info.name = "Synthetic " + std::to_string(i + 1);
+      info.width = static_cast<uint16_t>(
+          std::max<int>(160, static_cast<int>(options_.synthetic_width) - i * 80));
+      info.height = static_cast<uint16_t>(
+          std::max<int>(120, static_cast<int>(options_.synthetic_height) - i * 40));
+      info.x = x;
+      info.y = 0;
+      info.input_width = info.width;
+      info.input_height = info.height;
+      info.primary = (i == 0);
+      x += info.width;
+      monitors_.push_back(info);
+    }
+    int initial = options_.display_index;
+    if (initial < 0 || initial >= count) initial = 0;
+    current_.store(initial);
+  }
+
+  /// Point the pattern at one of the published monitors.
+  void apply_monitor(int index) {
+    const display_info& info = monitors_[static_cast<std::size_t>(index)];
+    pattern_.width = info.width;
+    pattern_.height = info.height;
+  }
+
   void run() {
     auto next = std::chrono::steady_clock::now();
     uint32_t seq = 0;
@@ -85,6 +120,17 @@ class synthetic_capture : public capture_base {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         next = std::chrono::steady_clock::now();
         continue;
+      }
+
+      // A viewer asked for another monitor. The size of the picture changes,
+      // so the next frame has to be a keyframe: a delta built for the previous
+      // monitor would be painted against the wrong canvas.
+      const int requested = requested_display_.exchange(-1);
+      if (requested >= 0 && requested != current_.load()) {
+        current_.store(requested);
+        apply_monitor(requested);
+        publish_one(seq++, /*force_keyframe=*/true);
+        next = std::chrono::steady_clock::now();
       }
 
       std::vector<uint8_t> payload;
@@ -122,12 +168,15 @@ class synthetic_capture : public capture_base {
     }
   }
 
-  void publish_one(uint32_t seq) {
+  void publish_one(uint32_t seq, bool force_keyframe = false) {
     std::vector<uint8_t> payload;
     bool keyframe = false;
     std::string err;
     const uint64_t capture_start_us = epoch_us();
-    if (!build_test_frame_payload(seq, pattern_, payload, keyframe, err)) return;
+    if (!build_test_frame_payload(seq, pattern_, payload, keyframe, err,
+                                  force_keyframe)) {
+      return;
+    }
     const uint64_t capture_done_us = epoch_us();
     auto frame = std::make_shared<captured_frame>();
     frame->seq = seq;
@@ -150,6 +199,11 @@ class synthetic_capture : public capture_base {
 
   capture_options options_;
   test_pattern_options pattern_;
+  /// Published monitors; fixed at construction, so the reader side needs no
+  /// lock. Only the pattern size and the current index move at runtime.
+  std::vector<display_info> monitors_;
+  std::atomic<int> current_{0};
+  std::atomic<int> requested_display_{-1};
   std::thread thread_;
 };
 

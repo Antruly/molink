@@ -212,6 +212,11 @@ struct capture_options {
   // reachable). The X11 source uses the real screen size instead.
   uint16_t synthetic_width = 640;
   uint16_t synthetic_height = 360;
+  /// Monitors the synthetic source publishes. More than one turns it into a
+  /// stand-in for a multi-monitor host: every extra monitor is smaller than the
+  /// previous one, so a switch is visible in the frame size alone and the
+  /// display-selection path can be exercised without a display server.
+  int synthetic_displays = 1;
   /// Per-channel delta that still counts as unchanged when diffing tiles.
   /// 0 = exact memcmp. A small value ignores anti-aliasing and encoder noise.
   int change_threshold = 4;

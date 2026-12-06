@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""End-to-end check of monitor enumeration and the `display` switch (M4).
+
+The host has a single capture target, and every viewer on that host shares it.
+That makes a manual switch a host-wide event: the viewer that asked must get an
+acknowledgement and a keyframe of the new monitor, and every other viewer must
+hear about the new index so its selector and canvas do not go stale.
+
+The probe drives exactly that, over the real session protocol:
+
+  * start a host that publishes several monitors,
+  * connect two desktop viewers and compare `welcome.displays` and
+    `welcome.display_index` on both,
+  * assert the first pushed frame matches the monitor being captured,
+  * send `{"type":"display","index":N}` from viewer A and require:
+      - an ack with the new index,
+      - a `display` broadcast with the same index on viewer B,
+      - a frame whose reported screen size is the new monitor's, and whose
+        first picture after the switch is a keyframe,
+  * switch back and require the same for the original monitor, so the test
+    cannot pass on a one-way implementation.
+
+Two sources are supported:
+
+  `--source synthetic` (default) starts the core with `--no-capture
+  --synthetic-displays N`; the synthetic source publishes N differently sized
+  monitors, so the whole path runs anywhere, including a headless runner.
+
+  `--source x11` uses the real X11 backend and splits the running X server's
+  framebuffer into N monitors with `xrandr --setmonitor`. The monitors it
+  creates are deleted on the way out, whether the run passed or not. This is
+  the acceptance run on a real machine.
+
+Usage:
+    python3 tools/display_probe.py --core build/molink-core --workdir /tmp/display
+    python3 tools/display_probe.py --core build/molink-core --workdir /tmp/display \
+        --source x11 --display :0
+
+Exit code is non-zero as soon as an assertion fails; every step prints one
+`ok:` line with the observed value.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import AsyncExitStack
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+import websockets
+
+FAILURES: list[str] = []
+
+# MOLK packet header (frame_packet.h): magic, version, type, flags, session,
+# seq, ts_us, payload_len, reserved.
+PACKET_HEADER_SIZE = 32
+PACKET_TYPE_FRAME = 0x02
+PACKET_FLAG_KEYFRAME = 1 << 0
+FRAME_FLAG_KEYFRAME = 1 << 0
+
+
+def check(condition: bool, message: str) -> bool:
+    if condition:
+        print(f"ok: {message}", flush=True)
+    else:
+        print(f"FAIL: {message}", file=sys.stderr, flush=True)
+        FAILURES.append(message)
+    return condition
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def http_json(port: int, path: str, timeout: float = 5.0, token: str = ""):
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        return json.loads(reply.read())
+
+
+def wait_for_host(port: int, deadline: float) -> bool:
+    while time.time() < deadline:
+        try:
+            http_json(port, "/healthz", timeout=1.0)
+            return True
+        except Exception:
+            time.sleep(0.2)
+    return False
+
+
+def parse_frame(packet: bytes) -> dict | None:
+    """Screen size and keyframe flag of one pushed frame packet."""
+    if len(packet) < PACKET_HEADER_SIZE + 16:
+        return None
+    if packet[:4] != b"MOLK" or packet[5] != PACKET_TYPE_FRAME:
+        return None
+    flags = struct.unpack_from("<H", packet, 6)[0]
+    payload_len = struct.unpack_from("<I", packet, 24)[0]
+    if payload_len < 16 or len(packet) < PACKET_HEADER_SIZE + payload_len:
+        return None
+    frame_flags = packet[PACKET_HEADER_SIZE + 7]
+    screen_w, screen_h = struct.unpack_from("<HH", packet, PACKET_HEADER_SIZE + 8)
+    return {
+        "width": screen_w,
+        "height": screen_h,
+        "keyframe": bool(flags & PACKET_FLAG_KEYFRAME)
+        or bool(frame_flags & FRAME_FLAG_KEYFRAME),
+    }
+
+
+class Viewer:
+    """One desktop viewer that records welcomes, display messages and frames."""
+
+    def __init__(self, port: int, code: str, name: str) -> None:
+        self.port = port
+        self.code = code
+        self.name = name
+        self.ws = None
+        self.welcome: dict = {}
+        self.displays: list[dict] = []
+        self.display_messages: list[dict] = []
+        self.frames: list[dict] = []
+        self.errors: list[str] = []
+        self._task = None
+        self._wake = asyncio.Event()
+
+    async def __aenter__(self) -> "Viewer":
+        url = f"ws://127.0.0.1:{self.port}/ws/session?token={self.code}"
+        self.ws = await websockets.connect(url, max_size=None, open_timeout=10)
+        await self.ws.send(json.dumps({
+            "type": "hello",
+            "name": self.name,
+            "intent": "desktop",
+            "video_push": True,
+            "channels": ["video"],
+        }))
+        self._task = asyncio.create_task(self._read())
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if self.ws:
+            await self.ws.close()
+
+    async def _read(self) -> None:
+        async for message in self.ws:
+            if isinstance(message, (bytes, bytearray)):
+                frame = parse_frame(bytes(message))
+                if frame:
+                    self.frames.append(frame)
+                    self._wake.set()
+                continue
+            try:
+                data = json.loads(message)
+            except Exception:
+                continue
+            kind = data.get("type")
+            if kind == "welcome":
+                self.welcome = data
+                self.displays = list(data.get("displays") or [])
+            elif kind == "display":
+                self.display_messages.append(data)
+            elif kind == "error":
+                self.errors.append(f"{data.get('code')}: {data.get('message')}")
+            self._wake.set()
+
+    async def send(self, message: dict) -> None:
+        await self.ws.send(json.dumps(message))
+
+    async def wait_welcome(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.welcome or self.errors:
+                return bool(self.welcome)
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+        return bool(self.welcome)
+
+    async def wait_frame(self, width: int, timeout: float) -> dict | None:
+        """First frame reported at @p width, or None before the deadline."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for frame in self.frames:
+                if frame["width"] == width:
+                    return frame
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+        return None
+
+    async def wait_display(self, index: int, timeout: float) -> dict | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for message in self.display_messages:
+                if message.get("index") == index:
+                    return message
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+        return None
+
+
+def start_core(core: str, workdir: str, port: int, extra: list[str],
+               env_overrides: dict) -> subprocess.Popen:
+    env = dict(os.environ)
+    env["MOLINK_CONFIG_DIR"] = workdir
+    env.update(env_overrides)
+    args = [
+        core,
+        "--port", str(port),
+        "--quic-port", str(port + 1),
+        "--tcp-data-port", str(port + 2),
+        "--udp-port", str(port + 3),
+        "--http3-port", str(port + 4),
+        "--no-input",
+        "--no-clipboard",
+        "--print-ready",
+    ] + extra
+    web_root = os.path.join(os.path.dirname(core), "web")
+    if os.path.isdir(web_root):
+        args += ["--web-root", web_root]
+    log = open(os.path.join(workdir, "core.log"), "wb")
+    return subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+class X11Monitors:
+    """Split the running X screen into N monitors, then take them away again."""
+
+    def __init__(self, display: str, count: int) -> None:
+        self.display = display
+        self.count = count
+        self.names: list[str] = []
+
+    def _run(self, *args: str) -> str:
+        env = dict(os.environ)
+        env["DISPLAY"] = self.display
+        result = subprocess.run(["xrandr", *args], env=env, text=True,
+                                capture_output=True, timeout=10)
+        if result.returncode != 0:
+            raise RuntimeError(f"xrandr {' '.join(args)}: {result.stderr.strip()}")
+        return result.stdout
+
+    def geometry(self) -> tuple[int, int]:
+        for line in self._run("--listmonitors").splitlines():
+            match = re.search(r"(\d+)/\d+x(\d+)/\d+\+\d+\+\d+", line)
+            if match:
+                return int(match.group(1)), int(match.group(2))
+        raise RuntimeError("xrandr reported no monitors")
+
+    def create(self) -> list[dict]:
+        """Publish N monitors of different widths; returns their geometry."""
+        width, height = self.geometry()
+        if width < self.count * 200:
+            raise RuntimeError(f"screen {width}x{height} is too small for "
+                               f"{self.count} monitors")
+        # The first strip keeps the server's output; the rest are bare monitor
+        # objects on the same framebuffer. The widths deliberately differ, so a
+        # switch is visible in the frame size alone.
+        widths = []
+        left = width
+        for index in range(self.count - 1):
+            share = (left // (self.count - index)) // 8 * 8
+            widths.append(share)
+            left -= share
+        widths.append(left)
+
+        output = ""
+        for line in self._run("--listmonitors").splitlines():
+            match = re.search(r"\+\S+\s+(\S+)$", line.strip())
+            if match:
+                output = match.group(1)
+                break
+
+        monitors = []
+        x = 0
+        for index, strip in enumerate(widths):
+            name = f"molink-probe-{index}"
+            self.names.append(name)
+            outputs = output if index == 0 and output else "none"
+            self._run("--setmonitor", name,
+                      f"{strip}/300x{height}/340+{x}+0", outputs)
+            monitors.append({"name": name, "x": x, "width": strip,
+                             "height": height})
+            x += strip
+        return monitors
+
+    def remove(self) -> None:
+        for name in self.names:
+            try:
+                self._run("--delmonitor", name)
+            except Exception:
+                pass
+        self.names.clear()
+
+
+async def run(args) -> int:
+    workdir = os.path.abspath(args.workdir)
+    if os.path.isdir(workdir) and not args.keep:
+        shutil.rmtree(workdir, ignore_errors=True)
+    os.makedirs(workdir, exist_ok=True)
+
+    port = free_port()
+    monitors: list[dict] = []
+    x11: X11Monitors | None = None
+    extra: list[str] = []
+    env_overrides: dict[str, str] = {}
+    if args.source == "x11":
+        display = args.display or os.environ.get("DISPLAY", ":0")
+        x11 = X11Monitors(display, args.monitors)
+        monitors = x11.create()
+        print(f"x11: split {display} into {len(monitors)} monitors: " +
+              ", ".join(f"{m['name']} {m['width']}x{m['height']}+{m['x']}+0"
+                        for m in monitors), flush=True)
+        env_overrides["DISPLAY"] = display
+        env_overrides["XDG_SESSION_TYPE"] = "x11"
+        env_overrides.pop("WAYLAND_DISPLAY", None)
+    else:
+        extra = ["--no-capture", "--synthetic-displays", str(args.monitors)]
+
+    core = None
+    try:
+        core = start_core(args.core, workdir, port, extra, env_overrides)
+        deadline = time.time() + args.timeout
+        if not wait_for_host(port, deadline):
+            print(f"FAIL: host did not answer /healthz (log: "
+                  f"{os.path.join(workdir, 'core.log')})", file=sys.stderr)
+            return 1
+        code = http_json(port, "/api/device")["code"]["value"]
+        # `--print-ready` writes one JSON line naming the backends; reading it
+        # avoids the authenticated /api/state on a host nobody has logged into.
+        backend = ""
+        with open(os.path.join(workdir, "core.log"), errors="replace") as log:
+            for line in log:
+                line = line.strip()
+                if line.startswith("{") and '"capture"' in line:
+                    try:
+                        backend = json.loads(line).get("capture", "") or ""
+                    except Exception:
+                        pass
+        print(f"host: capture backend {backend or 'unknown'}", flush=True)
+        if args.source == "x11":
+            check(backend.startswith("x11"), f"X11 capture backend in use ({backend})")
+
+        async with AsyncExitStack() as stack:
+            a = await stack.enter_async_context(Viewer(port, code, "display-a"))
+            # The verification code is single-use: the host rotates it after the
+            # first successful hello, so the second viewer needs the current one.
+            code_b = http_json(port, "/api/device")["code"]["value"]
+            b = await stack.enter_async_context(Viewer(port, code_b, "display-b"))
+            if not check(await a.wait_welcome(args.timeout),
+                         "viewer A authenticated") or \
+               not check(await b.wait_welcome(args.timeout),
+                         "viewer B authenticated"):
+                for viewer in (a, b):
+                    for error in viewer.errors:
+                        print(f"  {error}", file=sys.stderr)
+                return 1
+
+            displays_a = a.displays
+            displays_b = b.displays
+            check(len(displays_a) >= 2,
+                  f"welcome.displays lists {len(displays_a)} monitors")
+            check(len(displays_b) == len(displays_a),
+                  f"both viewers see the same monitor count ({len(displays_b)})")
+            check([d.get("name") for d in displays_a]
+                  == [d.get("name") for d in displays_b],
+                  "both viewers see the same monitor names")
+            widths = [int(d.get("width") or 0) for d in displays_a]
+            check(len(set(widths)) == len(widths),
+                  f"monitors have distinct widths {widths}")
+            check(a.welcome.get("display_index") == 0,
+                  f"viewer A starts on index {a.welcome.get('display_index')}")
+            check(b.welcome.get("display_index") == 0,
+                  f"viewer B starts on index {b.welcome.get('display_index')}")
+
+            first = displays_a[0]
+            second = displays_a[1]
+            frame = await a.wait_frame(int(first["width"]), args.timeout)
+            check(frame is not None,
+                  f"viewer A receives {first['width']}x{first['height']} frames")
+            check((frame or {}).get("keyframe", False),
+                  "the first frame of the session is a keyframe")
+
+            # Switch to the second monitor. The ack, the broadcast to the other
+            # viewer and the keyframe all have to agree.
+            started = time.monotonic()
+            await a.send({"type": "display", "index": 1})
+            ack = await a.wait_display(1, args.timeout)
+            check(ack is not None, "viewer A receives the display ack (index 1)")
+            broadcast = await b.wait_display(1, args.timeout)
+            check(broadcast is not None,
+                  "viewer B is told the host switched to index 1"
+                  + ("" if broadcast else
+                     f" (B saw {b.display_messages})"))
+            switched = await a.wait_frame(int(second["width"]), args.timeout)
+            elapsed = (time.monotonic() - started) * 1000
+            check(switched is not None,
+                  f"viewer A gets {second['width']}x{second['height']} after "
+                  f"the switch ({elapsed:.0f} ms)")
+            check((switched or {}).get("keyframe", False),
+                  "the first frame on the new monitor is a keyframe")
+            frame_b = await b.wait_frame(int(second["width"]), args.timeout)
+            check(frame_b is not None,
+                  "viewer B's picture also moves to the new monitor")
+
+            # Back to the first monitor: a one-way switch must not pass.
+            await a.send({"type": "display", "index": 0})
+            check(await b.wait_display(0, args.timeout) is not None,
+                  "viewer B is told the host switched back to index 0")
+            check(await a.wait_frame(int(first["width"]), args.timeout) is not None,
+                  f"viewer A gets {first['width']}x{first['height']} again")
+
+            # An out-of-range index must be rejected, not silently accepted.
+            await a.send({"type": "display", "index": 99})
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline and not a.errors:
+                await asyncio.sleep(0.05)
+            check(any("bad_display" in error for error in a.errors),
+                  "an unknown monitor index is rejected with bad_display")
+
+        print(f"core log: {os.path.join(workdir, 'core.log')}", flush=True)
+        return 1 if FAILURES else 0
+    finally:
+        if core is not None:
+            core.send_signal(signal.SIGTERM)
+            try:
+                core.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                core.kill()
+        if x11 is not None:
+            x11.remove()
+        if not args.keep and not FAILURES:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", required=True, help="path to molink-core")
+    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--source", choices=("synthetic", "x11"),
+                        default="synthetic")
+    parser.add_argument("--monitors", type=int, default=2,
+                        help="number of monitors to publish (default 2)")
+    parser.add_argument("--display", default="",
+                        help="X display for --source x11 (default $DISPLAY)")
+    parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--keep", action="store_true",
+                        help="keep the work directory and the core log")
+    args = parser.parse_args()
+    if args.monitors < 2:
+        parser.error("--monitors must be at least 2 for a switch to exist")
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

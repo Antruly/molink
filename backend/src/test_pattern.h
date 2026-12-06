@@ -20,9 +20,12 @@ struct test_pattern_options {
 
 /// Builds a FRAME payload for frame @p frame_seq. Every 60th frame is marked
 /// as a keyframe, so both the keyframe and delta paths get exercised.
+/// @p force_keyframe marks this frame as a keyframe regardless: a source that
+/// changes size (a monitor switch) has to restart the chain, exactly like a
+/// real backend does.
 bool build_test_frame_payload(uint32_t frame_seq,
                               const test_pattern_options& opts,
                               std::vector<uint8_t>& out, bool& keyframe,
-                              std::string& err);
+                              std::string& err, bool force_keyframe = false);
 
 }  // namespace molink
