@@ -164,6 +164,14 @@ begin
        SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM molink-core.exe', '',
        SW_HIDE, ewWaitUntilTerminated, Code);
+  // The session service holds its own image open. Without this it is still
+  // running when [Files] copies the new build into {commonappdata}\moLink\
+  // service, the copy is skipped with a sharing violation, and the stale
+  // binary keeps answering "error 1053" to every start request.
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop moLinkSession', '', SW_HIDE,
+       ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM molink-service.exe', '',
+       SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
