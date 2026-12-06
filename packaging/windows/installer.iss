@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.85"
+  #define AppVersion "0.12.95"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
@@ -111,6 +111,12 @@ Source: "{#PkgDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 ; running" even on a fresh install. Copy the current binaries over them.
 Source: "{#PkgDir}\molink-service.exe"; DestDir: "{commonappdata}\moLink\service"; Flags: ignoreversion
 Source: "{#PkgDir}\molink-helper.exe"; DestDir: "{commonappdata}\moLink\service"; Flags: ignoreversion
+; The service is a dynamic executable: without uvcpp.dll, msvcp140.dll and
+; friends next to it, the process dies before it reaches
+; StartServiceCtrlDispatcher, and the SCM only sees a timeout (error 1053,
+; "did not respond to the start request in time"). Copy the whole DLL set the
+; app directory carries, not just the two binaries.
+Source: "{#PkgDir}\*.dll"; DestDir: "{commonappdata}\moLink\service"; Flags: ignoreversion
 #endif
 
 [Icons]
