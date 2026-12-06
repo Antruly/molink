@@ -39,6 +39,10 @@ class uvcpp_timer;
 
 namespace molink {
 
+namespace notify {
+class session_event_queue;
+}
+
 class terminal_service;
 
 struct session_options {
@@ -58,6 +62,10 @@ struct session_options {
   std::shared_ptr<lazy_clipboard> lazy;
   std::shared_ptr<lock_state> lock;
   std::shared_ptr<access_request_registry> access_requests;
+  /// Optional outbox for Telegram session events (M4). Filled on the session
+  /// thread and drained by the notifier; publishing never blocks and is
+  /// bounded, so an outage on the Bot API side cannot touch the session path.
+  std::shared_ptr<notify::session_event_queue> events;
   std::shared_ptr<network_settings> network;
   std::shared_ptr<chat_hub> chat;
   std::shared_ptr<audio_hub> audio;

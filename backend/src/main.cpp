@@ -863,9 +863,15 @@ int main(int argc, char** argv) {
   }
   auto lock = std::make_shared<lock_state>(lock_timeout);
 
+  // Outbox for Telegram session events. Created before the notifier so the
+  // session options can carry it; when alerts are off nobody drains it and the
+  // bounded queue only discards, costing the session path a short lock.
+  auto telegram_events = std::make_shared<notify::session_event_queue>();
+
   session_options session_opts;
   session_opts.auth = auth;
   session_opts.access_requests = access_requests;
+  session_opts.events = telegram_events;
   session_opts.version = MOLINK_VERSION;
   session_opts.capture = capture;
 
@@ -1407,12 +1413,27 @@ int main(int argc, char** argv) {
     // that. `post` is the supported cross-thread hop.
     telegram = std::make_unique<notify::telegram_notifier>(
         telegram_config, auth->settings().device_name, access_requests,
+        telegram_events,
         [&app](std::function<void()> fn) { app.post(std::move(fn)); });
     telegram->start();
+    std::string events;
+    if (telegram_config.access_requests) events += "access_request";
+    if (telegram_config.session_events) {
+      if (!events.empty()) events += ",";
+      events += "session_event";
+    }
     std::fprintf(stderr,
-                 "molink: telegram access alerts to chat %s via bot %s\n",
+                 "molink: telegram alerts to chat %s via bot %s (events: %s)\n",
                  telegram_config.chat_id.c_str(),
-                 notify::mask_bot_token(telegram_config.token).c_str());
+                 notify::mask_bot_token(telegram_config.token).c_str(),
+                 events.c_str());
+  } else if (!telegram_config.token.empty() &&
+             !telegram_config.chat_id.empty()) {
+    // The destination is complete; nothing asked for a known event. Say which
+    // setting is wrong instead of looking configured.
+    std::fprintf(stderr,
+                 "molink: telegram alerts off: MOLINK_TELEGRAM_EVENTS lists no "
+                 "known event (access_request, session_event)\n");
   } else if (!telegram_config.token.empty() ||
              !telegram_config.chat_id.empty()) {
     std::fprintf(stderr,

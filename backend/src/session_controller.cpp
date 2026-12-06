@@ -36,6 +36,7 @@
 #include "clipboard_pull.h"
 #include "input/input_event.h"
 #include "net/ip_allowlist.h"
+#include "notify/session_events.h"
 #if MOLINK_HAVE_WEBRTC
 #include "webrtc/rtc_session.h"
 #endif
@@ -3829,6 +3830,14 @@ void session_controller::on_text(const std::string& text) {
                     {"method", "totp"},
                     {"ok", "0"},
                     {"locked", locked_for_peer ? "1" : "0"}});
+        if (options_.events) {
+          notify::session_event event;
+          event.type = notify::session_event::kind::auth_failed;
+          event.peer_ip = peer_ip;
+          event.client = session->client_name;
+          event.reason = "totp";
+          options_.events->publish(std::move(event));
+        }
         if (options_.lock) {
           // A wrong second factor has its own budget: it must not consume the
           // password/code budget and vice versa.
@@ -3859,6 +3868,16 @@ void session_controller::on_text(const std::string& text) {
                   {"method", resume.empty() ? "code" : "resume"},
                   {"ok", "0"},
                   {"locked", locked_for_peer ? "1" : "0"}});
+      // A locked host or a recognised (but non-unlocking) session token is not
+      // a wrong credential; only report what was actually rejected.
+      if (options_.events && !presented_session_token && !locked_for_peer) {
+        notify::session_event event;
+        event.type = notify::session_event::kind::auth_failed;
+        event.peer_ip = peer_ip;
+        event.client = session->client_name;
+        event.reason = resume.empty() ? "code" : "resume";
+        options_.events->publish(std::move(event));
+      }
       if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
         // Never the credential itself: only which one was presented, so a
         // replay that lost its code can be told from a wrong code.
@@ -6171,6 +6190,21 @@ void session_controller::finish_close(int code, const std::string& reason) {
     fields.push_back({"ms", std::to_string(duration)});
     fields.push_back({"auth", session->authenticated ? "1" : "0"});
     diag().log(diag_level::info, "session.close", std::string(), fields);
+    // Only an authenticated visit is worth a phone notification: a refused
+    // hello is reported by the auth_failed event, and an unauthenticated
+    // connection that simply went away was never a session.
+    if (options_.events && session->authenticated) {
+      notify::session_event event;
+      event.type = notify::session_event::kind::closed;
+      event.peer_ip = session->peer_ip;
+      event.client = session->client_name;
+      event.duration_ms = duration;
+      event.reason = reason.empty() ? "peer closed" : reason;
+      if (code != 0) {
+        event.reason += " (" + std::to_string(code) + ")";
+      }
+      options_.events->publish(std::move(event));
+    }
   }
   if (chat_subscription_ != 0 && options_.chat) {
     options_.chat->unsubscribe(chat_subscription_);
