@@ -245,6 +245,7 @@ set(MOLINK_CORE_SOURCES
   src/capture/capture_switch.cpp
   src/capture/frame_encode.cpp
   src/capture/pipeline_stats.cpp
+  src/stats/host_stats.cpp
   src/capture/dirty_rects.cpp
   src/capture/av1_encoder.cpp
   src/capture/vpx_stream_encoder.cpp
@@ -1414,6 +1415,19 @@ target_include_directories(molink-core-clipboard-stage-test PRIVATE src)
 set_target_properties(molink-core-clipboard-stage-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME clipboard_stage COMMAND molink-core-clipboard-stage-test)
+
+# The host stats view behind /api/stats: window rates, drop ratio and the
+# channel-set reduction. Pure arithmetic over the pipeline window, so it runs
+# wherever the core builds.
+add_executable(molink-core-host-stats-test
+  tests/host_stats_test.cpp
+  src/stats/host_stats.cpp
+  src/capture/pipeline_stats.cpp
+)
+target_include_directories(molink-core-host-stats-test PRIVATE src)
+set_target_properties(molink-core-host-stats-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME host_stats COMMAND molink-core-host-stats-test)
 
 # Host -> viewer clipboard file ranges: id/order validation, "the clipboard
 # changed" (status 2), chunk bounds and short-read handling. Platform-neutral;

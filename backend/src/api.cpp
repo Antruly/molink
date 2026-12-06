@@ -53,8 +53,10 @@
 #include "p2p/p2p_manager.h"
 #include "platform/platform.h"
 #include "portmap_api.h"
+#include "capture/pipeline_stats.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
+#include "stats/host_stats.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
@@ -4405,6 +4407,98 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             uvcpp_json j;
             j["sessions"] = std::move(list);
             j["count"] = deps.registry->size();
+            resp.set_header("Cache-Control", "no-store").json(j);
+            resp.end();
+          });
+
+  // One snapshot for the stats panel: the media window the host is currently
+  // accumulating (`video.pipeline` still owns the 2 s boundaries; this only
+  // peeks), the capture counters, and per-session channel state. Read-only, so
+  // polling it never disturbs the diagnostic window.
+  app.get("/api/stats",
+          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
+                 uvcpp_web_next) {
+            if (!remote_ok(req, deps)) {
+              resp.status(403).json_str(R"({"code":"loopback_only"})");
+              resp.end();
+              return;
+            }
+            const std::vector<session_info> sessions =
+                deps.registry->snapshot();
+            host_stats_input input;
+            input.uptime_ms = uptime_ms(deps.started_ms);
+            input.sessions = static_cast<uint32_t>(sessions.size());
+            for (const session_info& s : sessions) {
+              if (s.authenticated) ++input.authenticated_sessions;
+            }
+            input.pipeline = video_pipeline().peek();
+            const host_stats summary = summarise(input);
+
+            uvcpp_json j;
+            j["version"] = MOLINK_VERSION;
+            j["totals"]["uptime_ms"] = summary.uptime_ms;
+            j["totals"]["sessions"] = summary.sessions;
+            j["totals"]["authenticated_sessions"] =
+                summary.authenticated_sessions;
+            uvcpp_json pipeline;
+            pipeline["measured"] = summary.measured;
+            pipeline["window_us"] = summary.window_us;
+            pipeline["captured"] = summary.captured;
+            pipeline["encoded"] = summary.encoded;
+            pipeline["sent"] = summary.sent;
+            pipeline["dropped"] = summary.dropped;
+            pipeline["bytes"] = summary.bytes;
+            pipeline["queue_depth"] = summary.queue_depth;
+            pipeline["capture_fps"] = summary.capture_fps;
+            pipeline["encode_fps"] = summary.encode_fps;
+            pipeline["kbps"] = summary.kbps;
+            pipeline["drop_ratio"] = summary.drop_ratio;
+            pipeline["age_p95_us"] = summary.age_p95_us;
+            pipeline["encode_p95_us"] = summary.encode_p95_us;
+            j["pipeline"] = std::move(pipeline);
+            if (deps.capture) {
+              const capture_stats stats = deps.capture->stats();
+              j["capture"]["backend"] = deps.capture->backend();
+              j["capture"]["running"] = deps.capture->running();
+              j["capture"]["frames"] = stats.frames;
+              j["capture"]["keyframes"] = stats.keyframes;
+              j["capture"]["bytes"] = stats.bytes;
+            }
+
+            const uint64_t now = now_ms();
+            uvcpp_json list = uvcpp_json::array();
+            for (const session_info& s : sessions) {
+              uvcpp_json item;
+              item["id"] = s.id;
+              item["session"] = s.public_id;
+              item["authenticated"] = s.authenticated;
+              item["intent"] = s.intent;
+              item["channels_declared"] = s.channels_declared;
+              const channel_state channels =
+                  channel_state_from_mask(s.channels);
+              uvcpp_json channel_json;
+              channel_json["video"] = channels.video;
+              channel_json["audio"] = channels.audio;
+              channel_json["input"] = channels.input;
+              channel_json["clipboard"] = channels.clipboard;
+              channel_json["files"] = channels.files;
+              channel_json["chat"] = channels.chat;
+              channel_json["terminal"] = channels.terminal;
+              item["channels"] = std::move(channel_json);
+              item["frames_sent"] = s.frames_sent;
+              uvcpp_json viewer;
+              viewer["paint_fps"] = s.viewer_paint_fps;
+              viewer["dropped"] = s.viewer_dropped;
+              viewer["rx_rate"] = s.viewer_rx_rate;
+              viewer["rtt_ms"] = s.viewer_rtt_ms;
+              viewer["age_ms"] =
+                  s.viewer_stats_ms > 0 && now > s.viewer_stats_ms
+                      ? now - s.viewer_stats_ms
+                      : 0;
+              item["viewer"] = std::move(viewer);
+              list.push_back(std::move(item));
+            }
+            j["sessions"] = std::move(list);
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
           });
