@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   versions:
@@ -248,8 +249,14 @@ jobs:
         run: ctest --test-dir backend/build -C Release -R "^keymap$" --output-on-failure
 
   macos-core:
-    if: github.event_name != 'pull_request' && vars.UVCPP_REPO != ''
+    if: vars.UVCPP_REPO != ''
+    # One binary and a version print is the compile/link gate. Building every
+    # test target on a 3-core runner ran ~90 minutes and ended with "the hosted
+    # runner lost communication with the server"; the test matrix runs on the
+    # Linux and Windows jobs. The timeout keeps a runaway build from occupying
+    # the runner until GitHub kills it.
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -288,5 +295,9 @@ jobs:
           cmake -S backend -B backend/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/uvcpp"
-          cmake --build backend/build --parallel
+          # The gate is "the platform layer compiles and links on macOS", not
+          # "every test binary compiles": ~90 extra link steps is what pushed
+          # this job past the hosted runner's limits.
+          cmake --build backend/build --target molink-core --parallel
+          ./backend/build/molink-core --version
 
