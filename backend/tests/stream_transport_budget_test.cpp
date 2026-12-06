@@ -180,6 +180,179 @@ int main() {
     expect(link.inflight_bytes() == 0, "a closed transport holds nothing");
   }
 
+  // Control traffic is a reliable stream: terminal output, clipboard sync and
+  // open/exit notices ride it, and a viewer renders a hole where a dropped
+  // byte was. A full window must therefore hold a control packet and write it,
+  // in order, once completions free space; reporting "refused" to the caller
+  // loses those bytes for good.
+  {
+    std::vector<std::string> writes;
+    stream_transport link(
+        [&writes](const uint8_t* data, std::size_t len) {
+          writes.emplace_back(reinterpret_cast<const char*>(data), len);
+          return true;
+        },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+
+    const std::size_t chunk = 256u * 1024u;
+    const std::vector<uint8_t> filler = make_packet(
+        protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
+    std::size_t filled = 0;
+    while (filled + filler.size() <= kWindow) {
+      expect(link.send_binary(transport_channel::file, filler.data(),
+                              filler.size()),
+             "filler occupies the window");
+      filled += filler.size();
+    }
+    const std::size_t written_before = writes.size();
+    const std::string first(900, '1');
+    const std::string second(700, '2');
+    expect(link.send_text(first),
+           "a control message on a full window is held, not refused");
+    expect(link.send_text(second), "a second control message is held as well");
+    expect(writes.size() == written_before,
+           "no control bytes are written while the window is full");
+    expect(link.inflight_bytes() == filled,
+           "held control bytes do not charge the window");
+
+    link.note_write(0);
+    const std::size_t held = 2 * protocol::kPacketHeaderSize + first.size() +
+                             second.size();
+    expect(link.inflight_bytes() == filled - chunk + held,
+           "one completion frees a chunk and the held messages take it");
+    expect(writes.size() == written_before + 2,
+           "both held messages leave once there is room");
+    const auto payload = [](const std::string& packet) {
+      return packet.substr(protocol::kPacketHeaderSize);
+    };
+    expect(writes.size() >= written_before + 2 &&
+               payload(writes[writes.size() - 2]) == first &&
+               payload(writes.back()) == second,
+           "held control messages keep their order");
+  }
+
+  // The writer can also refuse the hand-off while the queue drains. The held
+  // packet must stay ahead of newer traffic instead of being reordered.
+  {
+    std::vector<std::string> writes;
+    bool accept = true;
+    stream_transport link(
+        [&writes, &accept](const uint8_t* data, std::size_t len) {
+          if (!accept) return false;
+          writes.emplace_back(reinterpret_cast<const char*>(data), len);
+          return true;
+        },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+
+    const std::size_t chunk = 256u * 1024u;
+    const std::vector<uint8_t> filler = make_packet(
+        protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
+    while (link.inflight_bytes() + filler.size() <= kWindow) {
+      expect(link.send_binary(transport_channel::file, filler.data(),
+                              filler.size()),
+             "filler occupies the window");
+    }
+    const std::string earlier(1200, 'a');
+    expect(link.send_text(earlier), "the first control message is held");
+
+    accept = false;
+    const std::size_t before = writes.size();
+    link.note_write(0);
+    expect(writes.size() == before,
+           "a writer refusal keeps the held packet queued");
+    accept = true;
+
+    const std::string later(600, 'b');
+    expect(link.send_text(later),
+           "traffic behind the queue is queued too, not jumped ahead");
+    link.note_write(0);
+    const auto payload = [](const std::string& packet) {
+      return packet.substr(protocol::kPacketHeaderSize);
+    };
+    expect(writes.size() == before + 2 &&
+               payload(writes[writes.size() - 2]) == earlier &&
+               payload(writes.back()) == later,
+           "the retried packet leaves before the newer one");
+  }
+
+  // A control packet larger than the whole window is a legal keyframe-sized
+  // clipboard payload: it goes out when nothing else is in flight, and a held
+  // one is written once the window drains completely.
+  {
+    std::vector<std::size_t> writes;
+    stream_transport link(
+        [&writes](const uint8_t* data, std::size_t len) {
+          writes.push_back(len);
+          return true;
+        },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+
+    const std::vector<uint8_t> big =
+        make_packet(protocol::packet_type::control, kWindow + 4096);
+    expect(link.send_binary(transport_channel::control, big.data(),
+                            big.size()),
+           "an oversize control message is accepted on an empty window");
+    expect(link.inflight_bytes() == big.size(),
+           "the oversize control message is counted");
+    link.note_write(0);
+    expect(link.inflight_bytes() == 0, "the oversize control message drains");
+
+    const std::size_t chunk = 256u * 1024u;
+    const std::vector<uint8_t> filler = make_packet(
+        protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
+    std::size_t outstanding = 0;
+    while (outstanding + filler.size() <= kWindow) {
+      expect(link.send_binary(transport_channel::file, filler.data(),
+                              filler.size()),
+             "filler occupies the window again");
+      outstanding += filler.size();
+    }
+    const std::size_t before = writes.size();
+    expect(link.send_binary(transport_channel::control, big.data(),
+                            big.size()),
+           "an oversize control message is held while the window is busy");
+    expect(writes.size() == before, "the held oversize message waits");
+    for (std::size_t i = 0; i < outstanding / chunk; ++i) link.note_write(0);
+    expect(link.inflight_bytes() == big.size(),
+           "the held oversize message leaves once the window is empty");
+    link.note_write(0);
+    expect(link.inflight_bytes() == 0, "and it drains like any other write");
+  }
+
+  // The queue is bounded: a peer that stops draining must not grow the host
+  // without limit. Crossing the cap closes the transport with an explicit
+  // reason instead of silently dropping the bytes.
+  {
+    bool closed = false;
+    std::string reason;
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [&closed, &reason](int, const std::string& why) {
+          closed = true;
+          reason = why;
+        },
+        "quic", "peer", 0, kWindow);
+
+    const std::size_t chunk = 256u * 1024u;
+    const std::vector<uint8_t> filler = make_packet(
+        protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
+    while (link.inflight_bytes() + filler.size() <= kWindow) {
+      link.send_binary(transport_channel::file, filler.data(), filler.size());
+    }
+    const std::vector<uint8_t> burst =
+        make_packet(protocol::packet_type::control, 3u * 1024u * 1024u);
+    int queued = 0;
+    while (queued < 8 && link.send_binary(transport_channel::control,
+                                          burst.data(), burst.size())) {
+      ++queued;
+    }
+    expect(queued > 0 && queued < 8, "the queue stops accepting at its cap");
+    expect(closed, "crossing the cap closes the transport");
+    expect(reason.find("control") != std::string::npos,
+           "the close reason names the control backlog");
+    expect(!link.is_open(), "a closed transport is not open");
+  }
+
   std::printf("stream_transport budget: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

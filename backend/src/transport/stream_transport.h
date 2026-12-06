@@ -25,6 +25,14 @@ namespace molink {
 /// once per completed write. Without the bound the underlying QUIC queue
 /// grows without limit: a viewer that pulls a file faster than the network
 /// drains it makes the host buffer the whole file in memory.
+///
+/// The control channel is different from video and files: terminal output,
+/// clipboard sync and open/exit notices are a reliable byte stream, and a
+/// viewer that never sees a byte renders a hole. When the window is full a
+/// control packet is therefore queued here and written as completions free
+/// space, in order, instead of being refused. Video is dropped (stale frames
+/// are worthless) and files are refused (the pull loop retries the same
+/// offset), so the queue cannot be starved by either.
 class stream_transport final : public session_transport {
  public:
   /// Writes bytes to the stream; false when the stream is gone.
@@ -39,6 +47,12 @@ class stream_transport final : public session_transport {
   /// No in-flight budget: the historical behaviour, kept for TCP and the
   /// in-process writers.
   static constexpr std::size_t kUnbounded = 0;
+
+  /// Most control bytes held for a full window before the session is ended.
+  /// Two windows' worth covers a stalled terminal or clipboard burst; past it
+  /// the peer has stopped reading altogether and losing the bytes silently
+  /// would be worse than closing with a reason.
+  static constexpr std::size_t kControlBacklogBytes = 16u * 1024u * 1024u;
 
   stream_transport(write_fn write, close_fn close,
                    const char* protocol = "quic",
@@ -86,6 +100,12 @@ class stream_transport final : public session_transport {
   void deliver_close(int code, const std::string& reason);
   /// True when a write of @p len on @p channel fits under the budget.
   bool write_fits(transport_channel channel, std::size_t len) const;
+  /// Hold one control packet for a later write. False (and the transport
+  /// closed) when the backlog cap would be crossed.
+  bool enqueue_control(const uint8_t* data, std::size_t len);
+  /// Write held control packets in order until one no longer fits or the
+  /// writer refuses, then stop.
+  void flush_control_backlog();
   /// Budget check, hand-off to the writer, and in-flight accounting. Both
   /// send_text and send_binary use it, because the QUIC connection reports
   /// every accepted write, whatever channel produced it.
@@ -108,6 +128,13 @@ class stream_transport final : public session_transport {
   std::deque<std::size_t> pending_writes_;
   /// Video frames a bounded writer refused locally (the direct TCP backlog).
   std::atomic<std::uint64_t> dropped_video_{0};
+  /// Control packets waiting for the window, oldest first, and their total.
+  std::deque<std::vector<uint8_t>> control_backlog_;
+  std::size_t control_backlog_bytes_ = 0;
+  /// Largest backlog held since the last drain, for the one-line report.
+  std::size_t control_backlog_peak_ = 0;
+  /// The "control traffic had to wait" line has been written.
+  bool control_backlog_reported_ = false;
   text_handler text_;
   binary_handler binary_;
   close_handler on_close_;
