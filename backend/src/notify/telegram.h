@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -24,8 +25,14 @@ namespace notify {
 /// announced, and a telegram.org outage cannot delay the desktop dialog.
 class telegram_notifier {
  public:
+  /// Runs a closure on the application loop. The approval callbacks in the
+  /// registry write to a session transport, so they must not run on the
+  /// notifier thread; an empty function degrades to "alerts only".
+  using loop_post = std::function<void(std::function<void()>)>;
+
   telegram_notifier(telegram_config config, std::string device_name,
-                    std::shared_ptr<access_request_registry> registry);
+                    std::shared_ptr<access_request_registry> registry,
+                    loop_post post_to_loop = {});
   ~telegram_notifier();
 
   telegram_notifier(const telegram_notifier&) = delete;
@@ -41,6 +48,10 @@ class telegram_notifier {
     uint64_t sent = 0;
     uint64_t failed = 0;
     uint64_t abandoned = 0;
+    uint64_t commands = 0;
+    uint64_t approved = 0;
+    uint64_t denied = 0;
+    uint64_t ignored = 0;
   };
   counters snapshot() const;
 
@@ -50,17 +61,37 @@ class telegram_notifier {
   /// arrives as `ok=false` with the reason in `error`.
   send_outcome send_text(const std::string& text) const;
 
+  /// One `getUpdates` round trip, then every `/approve`/`/deny` it carried is
+  /// answered on the loop thread and confirmed back to the chat.
+  void poll_updates();
+  /// Applies one command through the loop and returns its result. False when
+  /// the loop did not answer in time (shutdown, dropped post) or the request
+  /// was already gone.
+  bool apply_command(telegram_command::action action, uint32_t id);
+  void confirm_command(telegram_command::action action, uint32_t id,
+                       bool ok);
+
   telegram_config config_;
   std::string device_name_;
   std::shared_ptr<access_request_registry> registry_;
+  loop_post post_;
   std::thread thread_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stop_ = false;
   alert_tracker tracker_;
+  /// Offset for the next getUpdates. Only the notifier thread touches it.
+  uint64_t update_offset_ = 0;
+  uint64_t last_poll_ms_ = 0;
+  /// Messages older than this epoch second are backlog from before start().
+  uint64_t command_min_unix_ = 0;
   std::atomic<uint64_t> sent_{0};
   std::atomic<uint64_t> failed_{0};
   std::atomic<uint64_t> abandoned_{0};
+  std::atomic<uint64_t> commands_{0};
+  std::atomic<uint64_t> approved_{0};
+  std::atomic<uint64_t> denied_{0};
+  std::atomic<uint64_t> ignored_{0};
 };
 
 }  // namespace notify

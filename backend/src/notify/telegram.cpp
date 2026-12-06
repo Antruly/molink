@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <future>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +32,16 @@ constexpr int kRequestTimeoutMs = 10000;
 /// dialog for the user's attention, and short enough to reach a phone while the
 /// request is still pending.
 constexpr auto kPollInterval = std::chrono::seconds(1);
+/// Commands are polled less often than alerts: a human answers in minutes,
+/// while an access request should reach the phone within a second. Short
+/// polling (timeout=0) keeps the same thread free to send an alert in between.
+constexpr uint64_t kUpdatesIntervalMs = 3000;
+/// A message older than this was queued while the host was down; answering it
+/// after a restart would act on a request the user already decided.
+constexpr uint64_t kCommandBacklogSeconds = 120;
+/// The loop applies an approval synchronously; it needs one event-loop turn,
+/// not a network round trip, so two seconds only covers a wedged loop.
+constexpr auto kCommandWait = std::chrono::seconds(2);
 
 struct endpoint {
   bool tls = false;
@@ -112,14 +124,82 @@ uint64_t steady_ms() {
           .count());
 }
 
+struct http_answer {
+  bool transport_ok = false;
+  uint32_t status = 0;
+  std::string body;
+  std::string error;
+};
+
+/// One Bot API call on the notifier thread. @p payload null means GET.
+http_answer http_call(const std::string& url, const std::string* payload,
+                      int request_timeout_ms) {
+  http_answer out;
+  endpoint target;
+  if (!parse_endpoint(url, target, out.error)) return out;
+
+#if UVCPP_OPENSSL_ENABLE
+  uvcpp::uvcpp_ssl_context tls_context(uvcpp::tls_mode::CLIENT);
+  tls_context.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
+#endif
+  uvcpp::uvcpp_http_client client;
+#if UVCPP_OPENSSL_ENABLE
+  if (target.tls) client.set_ssl_context(&tls_context);
+#endif
+
+  const int connected =
+      client.connect_wait(target.host.c_str(), target.port, kConnectTimeoutMs);
+  if (connected != 0) {
+    out.error = "connect to " + target.host + " failed (uv " +
+                std::to_string(connected) + ")";
+    return out;
+  }
+
+  uvcpp::uvcpp_http_request request =
+      payload != nullptr
+          ? uvcpp::uvcpp_http_request::make_post(
+                target.target.c_str(), payload->data(), payload->size(),
+                "application/json")
+          : uvcpp::uvcpp_http_request::make_get(target.target.c_str());
+  request.set_header("Host", target.host_header);
+  request.set_header("User-Agent", "molink/" MOLINK_VERSION);
+  request.set_header("Connection", "close");
+
+  uvcpp::uvcpp_http_response response;
+  int rc = 0;
+#if UVCPP_OPENSSL_ENABLE
+  if (target.tls) {
+    rc = client.send_wait_ssl(request, response, request_timeout_ms);
+  } else {
+    rc = client.send_wait(request, response, request_timeout_ms);
+  }
+#else
+  if (target.tls) {
+    out.error = "this build has no TLS support";
+    return out;
+  }
+  rc = client.send_wait(request, response, request_timeout_ms);
+#endif
+  if (rc != 0) {
+    out.error = "request to " + target.host + " failed (uv " +
+                std::to_string(rc) + ")";
+    return out;
+  }
+  out.transport_ok = true;
+  out.status = static_cast<uint32_t>(response.status_code);
+  out.body = response.body.to_string();
+  return out;
+}
+
 }  // namespace
 
 telegram_notifier::telegram_notifier(
     telegram_config config, std::string device_name,
-    std::shared_ptr<access_request_registry> registry)
+    std::shared_ptr<access_request_registry> registry, loop_post post_to_loop)
     : config_(std::move(config)),
       device_name_(std::move(device_name)),
-      registry_(std::move(registry)) {}
+      registry_(std::move(registry)),
+      post_(std::move(post_to_loop)) {}
 
 telegram_notifier::~telegram_notifier() { stop(); }
 
@@ -130,6 +210,10 @@ void telegram_notifier::start() {
     std::lock_guard<std::mutex> lock(mutex_);
     stop_ = false;
   }
+  const uint64_t now_unix = static_cast<uint64_t>(std::time(nullptr));
+  command_min_unix_ =
+      now_unix > kCommandBacklogSeconds ? now_unix - kCommandBacklogSeconds : 0;
+  last_poll_ms_ = 0;
   thread_ = std::thread([this] { run(); });
 }
 
@@ -148,6 +232,10 @@ telegram_notifier::counters telegram_notifier::snapshot() const {
   out.sent = sent_.load();
   out.failed = failed_.load();
   out.abandoned = abandoned_.load();
+  out.commands = commands_.load();
+  out.approved = approved_.load();
+  out.denied = denied_.load();
+  out.ignored = ignored_.load();
   return out;
 }
 
@@ -158,6 +246,12 @@ void telegram_notifier::run() {
       if (wake_.wait_for(lock, kPollInterval, [this] { return stop_; })) break;
     }
     if (!registry_) break;
+
+    const uint64_t tick_now = steady_ms();
+    if (tick_now - last_poll_ms_ >= kUpdatesIntervalMs) {
+      last_poll_ms_ = tick_now;
+      poll_updates();
+    }
 
     const std::vector<access_request_info> pending = registry_->list();
     std::vector<uint32_t> ids;
@@ -181,9 +275,8 @@ void telegram_notifier::run() {
         }
       }
       if (request == nullptr) continue;
-      const std::string text =
-          access_request_text(device_name_, request->name, request->peer_ip,
-                              request->client);
+      const std::string text = access_request_text(
+          device_name_, request->name, request->peer_ip, request->client, id);
       const uint64_t started = steady_ms();
       const send_outcome outcome = send_text(text);
       const uint64_t elapsed = steady_ms() - started;
@@ -218,59 +311,93 @@ send_outcome telegram_notifier::send_text(const std::string& text) const {
     out.error = "telegram api base or bot token is invalid";
     return out;
   }
-  endpoint target;
-  std::string error;
-  if (!parse_endpoint(url, target, error)) {
-    out.error = error;
-    return out;
-  }
-
-#if UVCPP_OPENSSL_ENABLE
-  uvcpp::uvcpp_ssl_context tls_context(uvcpp::tls_mode::CLIENT);
-  tls_context.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
-#endif
-  uvcpp::uvcpp_http_client client;
-#if UVCPP_OPENSSL_ENABLE
-  if (target.tls) client.set_ssl_context(&tls_context);
-#endif
-
-  const int connected =
-      client.connect_wait(target.host.c_str(), target.port, kConnectTimeoutMs);
-  if (connected != 0) {
-    out.error = "connect to " + target.host + " failed (uv " +
-                std::to_string(connected) + ")";
-    return out;
-  }
-
   const std::string body = send_message_payload(config_.chat_id, text);
-  uvcpp::uvcpp_http_request request = uvcpp::uvcpp_http_request::make_post(
-      target.target.c_str(), body.data(), body.size(), "application/json");
-  request.set_header("Host", target.host_header);
-  request.set_header("User-Agent", "molink/" MOLINK_VERSION);
-  request.set_header("Connection", "close");
+  const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
+  if (!answer.transport_ok) {
+    out.error = answer.error;
+    return out;
+  }
+  return parse_send_outcome(answer.status, answer.body);
+}
 
-  uvcpp::uvcpp_http_response response;
-  int rc = 0;
-#if UVCPP_OPENSSL_ENABLE
-  if (target.tls) {
-    rc = client.send_wait_ssl(request, response, kRequestTimeoutMs);
+void telegram_notifier::poll_updates() {
+  const std::string url = bot_api_url(config_, "getUpdates") +
+                          "?timeout=0&limit=20&offset=" +
+                          std::to_string(update_offset_);
+  const http_answer answer = http_call(url, nullptr, kRequestTimeoutMs);
+  if (!answer.transport_ok) {
+    diag().log(diag_level::warn, "telegram.command", "getUpdates failed",
+               {{"error", answer.error}});
+    return;
+  }
+  const updates_result batch = parse_updates(
+      answer.status, answer.body, config_.chat_id, command_min_unix_);
+  if (!batch.ok) {
+    // 401/409 and a proxy page are operator problems; one line, then keep
+    // quiet until the next poll instead of spamming the diag log.
+    diag().log(diag_level::warn, "telegram.command", "getUpdates rejected",
+               {{"status", std::to_string(answer.status)},
+                {"error", batch.error}});
+    return;
+  }
+  if (batch.next_offset > 0) update_offset_ = batch.next_offset;
+  if (batch.ignored > 0) {
+    ignored_ += batch.ignored;
+    diag().log(diag_level::info, "telegram.command", "ignored messages",
+               {{"count", std::to_string(batch.ignored)}});
+  }
+  for (const telegram_command& command : batch.commands) {
+    ++commands_;
+    const bool approve = command.act == telegram_command::action::approve;
+    const bool applied = apply_command(command.act, command.id);
+    if (applied) {
+      if (approve) {
+        ++approved_;
+      } else {
+        ++denied_;
+      }
+    }
+    diag().log(applied ? diag_level::info : diag_level::warn, "telegram.command",
+               approve ? "approve" : "deny",
+               {{"id", std::to_string(command.id)},
+                {"chat", config_.chat_id},
+                {"result", applied ? "ok" : "missing"}});
+    confirm_command(command.act, command.id, applied);
+  }
+}
+
+bool telegram_notifier::apply_command(telegram_command::action action,
+                                      uint32_t id) {
+  if (!post_ || !registry_) return false;
+  auto promise = std::make_shared<std::promise<bool>>();
+  std::future<bool> result = promise->get_future();
+  std::shared_ptr<access_request_registry> registry = registry_;
+  const bool approve = action == telegram_command::action::approve;
+  post_([registry, id, approve, promise] {
+    const bool ok = approve ? registry->approve(id) : registry->deny(id);
+    promise->set_value(ok);
+  });
+  if (result.wait_for(kCommandWait) != std::future_status::ready) return false;
+  return result.get();
+}
+
+void telegram_notifier::confirm_command(telegram_command::action action,
+                                        uint32_t id, bool ok) {
+  std::string text;
+  if (!ok) {
+    text = "请求 #" + std::to_string(id) + " 已不存在或已被处理。";
+  } else if (action == telegram_command::action::approve) {
+    text = "已允许连接请求 #" + std::to_string(id) + "。";
   } else {
-    rc = client.send_wait(request, response, kRequestTimeoutMs);
+    text = "已拒绝连接请求 #" + std::to_string(id) + "。";
   }
-#else
-  if (target.tls) {
-    out.error = "this build has no TLS support";
-    return out;
+  const send_outcome outcome = send_text(text);
+  if (!outcome.ok) {
+    diag().log(diag_level::warn, "telegram.command", "confirmation failed",
+               {{"id", std::to_string(id)},
+                {"status", std::to_string(outcome.status)},
+                {"error", outcome.error}});
   }
-  rc = client.send_wait(request, response, kRequestTimeoutMs);
-#endif
-  if (rc != 0) {
-    out.error = "request to " + target.host + " failed (uv " +
-                std::to_string(rc) + ")";
-    return out;
-  }
-  return parse_send_outcome(static_cast<uint32_t>(response.status_code),
-                            response.body.to_string());
 }
 
 }  // namespace molink::notify

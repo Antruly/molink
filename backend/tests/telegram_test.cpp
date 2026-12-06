@@ -112,21 +112,100 @@ void test_url() {
   broken.api_base = "ftp://example";
   expect(molink::notify::send_message_url(broken).empty(),
          "a non-http base yields no URL instead of a bad request");
+  expect(molink::notify::bot_api_url(config, "getUpdates") ==
+             "http://127.0.0.1:9/bot123456:AAE/getUpdates",
+         "any Bot API method shares the base + bot<token> prefix");
+  expect(molink::notify::bot_api_url(config, "").empty(),
+         "an empty method yields no URL");
 }
 
 void test_text() {
   const std::string text = molink::notify::access_request_text(
-      "书房主机", "探针手机", "192.168.2.50", "probe-client");
+      "书房主机", "探针手机", "192.168.2.50", "probe-client", 3);
   expect(contains(text, "书房主机"), "the host name is in the text");
   expect(contains(text, "探针手机"), "the requesting name is in the text");
   expect(contains(text, "192.168.2.50"), "the peer address is in the text");
   expect(contains(text, "probe-client"), "the client name is in the text");
-  expect(contains(text, "批准"), "the text tells the user what to do");
+  expect(contains(text, "编号：3"), "the request id is in the text");
+  expect(contains(text, "/approve 3"), "the approve command is spelled out");
+  expect(contains(text, "/deny 3"), "the deny command is spelled out");
 
   const std::string fallback =
-      molink::notify::access_request_text("", "", "", "");
+      molink::notify::access_request_text("", "", "", "", 0);
   expect(contains(fallback, "这台电脑"), "an unnamed host has a fallback");
   expect(!contains(fallback, "：\n"), "no field is left visibly empty");
+}
+
+void test_parse_command() {
+  using action = molink::notify::telegram_command::action;
+  auto cmd = molink::notify::parse_command("/approve 3");
+  expect(cmd.act == action::approve && cmd.id == 3,
+         "a plain approve command names its request");
+  cmd = molink::notify::parse_command("  /deny 42\n");
+  expect(cmd.act == action::deny && cmd.id == 42,
+         "surrounding whitespace is ignored");
+  cmd = molink::notify::parse_command("/approve@molink_bot 7");
+  expect(cmd.act == action::approve && cmd.id == 7,
+         "the client's @botname suffix is stripped");
+  cmd = molink::notify::parse_command("/APPROVE 9");
+  expect(cmd.act == action::approve && cmd.id == 9,
+         "the verb is case-insensitive");
+  cmd = molink::notify::parse_command("/approve");
+  expect(cmd.act == action::none, "a command without an id does nothing");
+  cmd = molink::notify::parse_command("/approve 0");
+  expect(cmd.act == action::none, "request ids start at 1");
+  cmd = molink::notify::parse_command("/approve 3x");
+  expect(cmd.act == action::none, "a trailing character is not a number");
+  cmd = molink::notify::parse_command("/approve -1");
+  expect(cmd.act == action::none, "a negative id does nothing");
+  cmd = molink::notify::parse_command("please approve 3");
+  expect(cmd.act == action::none, "free text is not a command");
+  cmd = molink::notify::parse_command("/start");
+  expect(cmd.act == action::none, "an unrelated command is ignored");
+}
+
+void test_parse_updates() {
+  const std::string body = R"({"ok":true,"result":[
+    {"update_id":10,"message":{"message_id":1,"date":1700000000,
+      "chat":{"id":424242},"text":"/approve 3"}},
+    {"update_id":11,"message":{"message_id":2,"date":1700000000,
+      "chat":{"id":999},"text":"/approve 4"}},
+    {"update_id":12,"message":{"message_id":3,"date":1700000000,
+      "chat":{"id":424242},"text":"hello"}},
+    {"update_id":13,"message":{"message_id":4,"date":1600000000,
+      "chat":{"id":424242},"text":"/approve 5"}},
+    {"update_id":14,"edited_message":{"date":1700000000}},
+    {"update_id":15,"message":{"message_id":5,"date":1700000000,
+      "chat":{"id":"424242"},"text":"/deny 6"}}
+  ]})";
+  const auto batch = molink::notify::parse_updates(200, body, "424242",
+                                                   1699990000);
+  expect(batch.ok, "a well-formed getUpdates answer parses");
+  expect(batch.commands.size() == 2,
+         "only commands from the bound chat are returned");
+  expect(batch.commands[0].act ==
+             molink::notify::telegram_command::action::approve &&
+         batch.commands[0].id == 3,
+         "the approve command is carried through");
+  expect(batch.commands[1].act ==
+             molink::notify::telegram_command::action::deny &&
+         batch.commands[1].id == 6,
+         "a string chat id is compared as text");
+  expect(batch.next_offset == 16, "the next offset is the highest id + 1");
+  expect(batch.ignored == 4,
+         "other chats, free text, old backlog and non-message updates are counted");
+
+  const auto error = molink::notify::parse_updates(
+      401, R"({"ok":false,"error_code":401,"description":"Unauthorized"})",
+      "424242", 0);
+  expect(!error.ok && contains(error.error, "Unauthorized"),
+         "a refused getUpdates carries Telegram's reason");
+  expect(!molink::notify::parse_updates(200, "<html>", "424242", 0).ok,
+         "a non-JSON answer is not silent success");
+  const auto empty = molink::notify::parse_updates(
+      200, R"({"ok":true,"result":[]})", "424242", 0);
+  expect(empty.ok && empty.commands.empty() && empty.next_offset == 0,
+         "an empty batch keeps the offset unchanged");
 }
 
 void test_payload() {
@@ -227,6 +306,8 @@ int main() {
   test_mask();
   test_url();
   test_text();
+  test_parse_command();
+  test_parse_updates();
   test_payload();
   test_outcome();
   test_tracker_delivers_once();

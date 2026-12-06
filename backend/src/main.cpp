@@ -1402,8 +1402,12 @@ int main(int argc, char** argv) {
           [](const char* name) -> const char* { return std::getenv(name); });
   std::unique_ptr<notify::telegram_notifier> telegram;
   if (notify::telegram_usable(telegram_config)) {
+    // Approvals from the chat are applied on the loop: the registry callback
+    // writes to a session transport, and the notifier thread must never do
+    // that. `post` is the supported cross-thread hop.
     telegram = std::make_unique<notify::telegram_notifier>(
-        telegram_config, auth->settings().device_name, access_requests);
+        telegram_config, auth->settings().device_name, access_requests,
+        [&app](std::function<void()> fn) { app.post(std::move(fn)); });
     telegram->start();
     std::fprintf(stderr,
                  "molink: telegram access alerts to chat %s via bot %s\n",

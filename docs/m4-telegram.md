@@ -1,7 +1,8 @@
-# Telegram 访问请求通知（M4 第一切片）
+# Telegram 访问请求通知与审批（M4）
 
-把「有人请求连接这台电脑」推到手机上的 Telegram，是 M4 里通知通道的第一块。
-本切片只做**出站**通知：宿主收到无口令连接请求时发一条纯文本消息；批准/拒绝仍在桌面端完成。
+把「有人请求连接这台电脑」推到手机上的 Telegram，并允许在同一个 chat 里直接回复
+`/approve <编号>` 或 `/deny <编号>` 完成审批。桌面端弹窗仍然是并行的入口，两边
+先到的决定生效。
 
 ## 1. 配置
 
@@ -41,7 +42,8 @@ molink: telegram access alerts to chat 424242 via bot 123456:***
   名称：探针手机
   来源：::ffff:127.0.0.1
   客户端：probe-client
-  请在桌面端批准或拒绝。
+  编号：3
+  回复 /approve 3 允许，或 /deny 3 拒绝；也可在桌面端处理。
   ```
 
 - 诊断日志每次投递一行，字段只有 id / peer / chat / http status / 耗时：
@@ -49,6 +51,24 @@ molink: telegram access alerts to chat 424242 via bot 123456:***
   ```
   2026-12-06T21:19:57.037+08:00 INFO telegram.notify id=1 peer=::ffff:127.0.0.1 chat=424242 status=200 ms=4 :: alert sent
   ```
+
+### 2.1 在 Telegram 里审批
+
+通知线程每 3 秒用短轮询（`getUpdates?timeout=0`）取一次命令，和发通知共用一条线程，
+不会因为长轮询把告警压后：
+
+- 只接受 `MOLINK_TELEGRAM_CHAT_ID` 那个 chat 的文本命令；其他 chat、频道、转发和
+  普通聊天内容一律计数后丢弃，不回复。
+- 命令格式 `/approve <编号>`、`/deny <编号>`，兼容客户端自动补的
+  `/approve@botname`，大小写不敏感；编号必须是十进制正整数，解析不出来的命令忽略。
+- 批准/拒绝通过 `app.post()` **回到主事件循环**执行：会话注册表的回调要写
+  transport，不能在通知线程里改会话状态。循环两秒内没有回应（正在停机）则按失效处理。
+- 每条命令回一条确认：`已允许连接请求 #3。`、`已拒绝连接请求 #3。` 或
+  `请求 #3 已不存在或已被处理。`；日志写 `telegram.command`，字段为 id / chat / result。
+- 重启后 Bot API 可能补发停机期间排队的消息；早于启动前 120 秒的消息按过期丢弃，
+  避免用旧命令误批新会话。
+- 一次性凭据是「编号 + 绑定的 chat」：编号在请求被批准、拒绝或替换后立即失效，
+  别的 chat 拿到编号也批不动。真正的点击按钮与短时 nonce 留到后续切片。
 
 ## 3. 验证
 
@@ -67,12 +87,14 @@ python3 tools/telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
 
 探针覆盖：启动行掩码、`/bot<token>/sendMessage` 路径、chat id、请求者/来源/客户端字段、
 同一请求只发一次、第二个请求者单独一条、批准后不再补发、`telegram.notify` 日志，
-以及 core 日志与诊断日志里都不出现完整 token。
+以及 core 日志与诊断日志里都不出现完整 token。入站部分用假 `getUpdates` 验证：
+其他 chat 的命令不改状态；绑定 chat 的 `/approve <编号>` 让对应 viewer 收到 welcome，
+并回一条「已允许」；过期编号回「已不存在」；`telegram.command` 日志齐全。
 
 ## 4. 未包含（后续切片）
 
 - 绑定流程：设置页生成一次性绑定码，用户在 Telegram 里发给 bot 完成 chat 绑定，
   不再需要手填 chat id。
-- 消息里的「允许 / 拒绝」按钮与一次性 nonce：需要入站 `getUpdates` 轮询，
-  批准动作要走回主事件循环，避免在通知线程里直接改会话状态。
+- 消息里的「允许 / 拒绝」内联按钮与短时 nonce：当前入口是文本命令 + 绑定 chat，
+  点击按钮还需要 callback_query 处理与按钮失效逻辑。
 - 会话事件（断开、认证失败、被踢）与发布完成通知。
