@@ -34,7 +34,7 @@ jobs:
             cmake ninja-build build-essential pkg-config \
             libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev \
             libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev
-          python3 -m pip install --user websockets
+          python3 -m pip install --user websockets aioquic
 
       - name: Fetch prebuilt libuvcpp
         run: ./packaging/fetch-uvcpp.sh linux-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
@@ -54,6 +54,18 @@ jobs:
             --core backend/build/molink-core \
             --workdir "$RUNNER_TEMP/func" \
             --expect-desktop
+
+      # M2/M3 acceptance every PR: control and file bytes over the direct QUIC
+      # listener, reconnects with the resume token, and video that keeps
+      # arriving through a 3% loss / 1% reorder relay.
+      - name: QUIC data plane acceptance (3% loss)
+        run: |
+          python3 tools/quic_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/quic" \
+            --no-bootstrap \
+            --loss 0.03 --reorder 0.01 \
+            --video-soak 8 --min-frames 20
 
       - name: Upload the core log
         if: failure()

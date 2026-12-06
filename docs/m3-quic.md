@@ -1,6 +1,6 @@
 # M3-1：QUIC 数据面（控制 + 文件）
 
-> 状态：已实现，待人工验收
+> 状态：已实现，CI 每 PR 自动验收（§14）
 > 分支：`feat/m3-quic-dataplane`
 > 基线：`v0.12.82`（`a1e8b44a`）
 
@@ -381,6 +381,28 @@ reconnect latency p50=11.7ms p95=18.1ms (8 samples, budget 1500ms)
 3% 丢包同样的三通道并发（8 MiB 文件 6.41 s、终端 2 288 895 字节逐包 `seq` 与字节
 一致、182 帧）也通过。这两次运行窗口没有被占满，日志里没有 `transport.backlog` 行；
 队列本身由上面的单测确定性覆盖。
+
+## 14. 每次 PR 自动验收
+
+`functional.yml` 的 Linux job 在功能套件之后跑 `tools/quic_probe.py`，把 §2–§5 的
+QUIC 数据面变成回归门禁：直连 QUIC 会话里浏览、上传/下载 1 MiB（两端 SHA-256 一致）、
+5 次 resume token 重连（p95 不得超过 1.5 s），并在 3% 丢包 / 1% 乱序的 UDP 中继后面
+开 8 s 视频，最低 20 帧。
+
+本机（Ubuntu 26.10，0.12.102）跑同一命令的原始输出：
+
+```
+ok: host ready on 56090 (quic 43128, http3 42525)
+ok: lossy relay 127.0.0.1:49888 -> quic 43128 (loss 3.0%, reorder 1.0%)
+ok: upload stored probe.bin (1048576 bytes)
+ok: download reassembled 1048576 bytes
+sha256 (source)   b9a5e26e…21
+sha256 (host copy) b9a5e26e…21
+video: 162 frames in 10.0 s (16.2 fps), max gap 184 ms, 165.0 KiB/frame
+relay to_client: 21789 datagrams (30474257 bytes), dropped 2.96%, reordered 0.88%
+reconnect latency p50=13.9ms p95=17.2ms (5 samples, budget 1500ms)
+quic probe: PASS
+```
 
 
 
