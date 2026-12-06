@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.96"
+  #define AppVersion "0.12.97"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
@@ -130,9 +130,13 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""m
 ; The service holds its own image open; stop it and kill the helper before the
 ; new binaries land, otherwise the copy is skipped (sharing violation) and the
 ; stale build keeps running.
-Filename: "{sys}\sc.exe"; Parameters: "stop moLinkSession"; Flags: runhidden; Tasks: service
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM molink-service.exe"; Flags: runhidden; Tasks: service
-Filename: "{app}\molink-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated; Tasks: service
+Filename: "{sys}\sc.exe"; Parameters: "stop moLinkSession"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM molink-service.exe"; Flags: runhidden
+; No "Tasks: service" here: that task carries Flags: checkedonce, so on an
+; upgrade it is unchecked and the --install step is skipped entirely - the
+; service never comes back after a manual uninstall or a fresh image. The
+; service has to be registered whenever the component is built.
+Filename: "{app}\molink-service.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
