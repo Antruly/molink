@@ -55,6 +55,7 @@
 #include "portmap_api.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
+#include "stats_snapshot.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
@@ -4405,6 +4406,77 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             uvcpp_json j;
             j["sessions"] = std::move(list);
             j["count"] = deps.registry->size();
+            resp.set_header("Cache-Control", "no-store").json(j);
+            resp.end();
+          });
+
+  // Host statistics for the panel: the current capture window (rates, drop
+  // percentage, queue depth, latencies) plus one row per viewer with the
+  // channels it actually negotiated. Rates are derived and rounded by
+  // stats_snapshot so this route and the `video.pipeline` diagnostic agree,
+  // and a viewer that stopped reporting is zeroed instead of shown stale.
+  app.get("/api/stats",
+          [deps](uvcpp_web_request&, uvcpp_web_response& resp,
+                 uvcpp_web_next) {
+            const app_settings current_settings =
+                deps.auth ? deps.auth->settings() : app_settings{};
+            std::vector<session_stats_input> inputs;
+            for (const session_info& s : deps.registry->snapshot()) {
+              session_stats_input input;
+              input.id = s.id;
+              input.intent = s.intent;
+              input.client = s.client_name;
+              input.authenticated = s.authenticated;
+              input.channels = s.channels;
+              input.frames_sent = s.frames_sent;
+              input.viewer_fps = s.viewer_paint_fps;
+              input.rtt_ms = s.viewer_rtt_ms;
+              input.viewer_stats_ms = s.viewer_stats_ms;
+              inputs.push_back(std::move(input));
+            }
+            const uint64_t now = now_ms();
+            const host_stats_snapshot stats = summarize(
+                video_pipeline().peek(), inputs,
+                current_settings.terminal_enabled,
+                deps.capture ? deps.capture->target_fps() : 0, now);
+
+            uvcpp_json video;
+            video["captured"] = stats.frames_captured;
+            video["encoded"] = stats.frames_encoded;
+            video["sent"] = stats.frames_sent;
+            video["dropped"] = stats.frames_dropped;
+            video["queue_depth"] = stats.queue_depth;
+            video["capture_fps"] = stats.capture_fps;
+            video["send_fps"] = stats.send_fps;
+            video["kbps"] = stats.kbps;
+            video["drop_percent"] = stats.drop_percent;
+            video["age_p95_ms"] = stats.age_p95_ms;
+            video["encode_p95_us"] = stats.encode_p95_us;
+
+            uvcpp_json sessions = uvcpp_json::array();
+            for (const session_stats_row& row : stats.sessions) {
+              uvcpp_json item;
+              item["id"] = row.id;
+              item["intent"] = row.intent;
+              item["client"] = row.client;
+              item["authenticated"] = row.authenticated;
+              item["channels"] = row.channel_names;
+              item["channel_mask"] = row.channels;
+              item["frames_sent"] = row.frames_sent;
+              item["viewer_fps"] = row.viewer_fps;
+              item["rtt_ms"] = row.rtt_ms;
+              item["viewer_fresh"] = row.viewer_fresh;
+              sessions.push_back(std::move(item));
+            }
+
+            uvcpp_json j;
+            j["now_ms"] = now;
+            j["window_ms"] = stats.window_ms;
+            j["target_fps"] = stats.target_fps;
+            j["host_channels"] = stats.host_channel_names;
+            j["host_channel_mask"] = stats.host_channels;
+            j["video"] = std::move(video);
+            j["sessions"] = std::move(sessions);
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
           });

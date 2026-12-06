@@ -320,11 +320,12 @@ jobs:
             molink-core-ip-allowlist-test \
             molink-core-keymap-test \
             molink-core-input-event-test \
-            molink-core-clipboard-stage-test
+            molink-core-clipboard-stage-test \
+            molink-core-stats-snapshot-test
 
       - name: Run platform-neutral tests
         shell: bash
         run: |
           ctest --test-dir backend/build --output-on-failure \
-            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage)$"
+            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage|stats_snapshot)$"
 

@@ -298,6 +298,7 @@ set(MOLINK_CORE_SOURCES
   src/net/directory_http.cpp
   src/net/id_register_diagnostics.cpp
   src/session_registry.cpp
+  src/stats_snapshot.cpp
   src/session_preset.cpp
   src/service_control.cpp
   src/test_pattern.cpp
@@ -1363,6 +1364,18 @@ target_include_directories(molink-core-pipeline-stats-test PRIVATE src)
 set_target_properties(molink-core-pipeline-stats-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME pipeline_stats COMMAND molink-core-pipeline-stats-test)
+
+# The statistics panel snapshot: the rates, drop percentage, freshness and
+# channel vocabulary the /api/stats route reports. Header-only dependencies, so
+# the macOS job can run it too.
+add_executable(molink-core-stats-snapshot-test
+  tests/stats_snapshot_test.cpp
+  src/stats_snapshot.cpp
+)
+target_include_directories(molink-core-stats-snapshot-test PRIVATE src)
+set_target_properties(molink-core-stats-snapshot-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME stats_snapshot COMMAND molink-core-stats-snapshot-test)
 
 # Input event validation and the legacy key aliases. Pure platform-neutral
 # code: a fake injector checks every rejected path still carries a message.

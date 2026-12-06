@@ -758,6 +758,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | POST | `/api/auth/long-term?value=` | 是 + 仅回环 | 设置/生成长期授权码 |
 | GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数 |
 | GET | `/api/sessions` | 是 | 当前会话快照 |
+| GET | `/api/stats` | 是 | 宿主统计：采集/发送帧率、码率、丢帧率、队列与 p95 延迟；每会话一行含协商通道与观看端上报 |
 | POST | `/api/activity` | 是 | 记录一次用户活动 |
 | POST | `/api/ui-state?client=&sessions=` | 是 | 上报某窗口打开的会话数 |
 | POST | `/api/lock-timeout?seconds=` | 是 | 修改并持久化空闲锁定时间（0 = 从不） |
@@ -835,6 +836,40 @@ CORS 只对本地开发来源 `http://localhost:1420`、`http://127.0.0.1:1420` 
 - 证书固定：`GET /api/transports` 带 `tls_fingerprint`/`tls_cert`，`POST /v1/connect/relay` 也带 `tls_cert`；客户端把证书写入临时 CA 文件并校验指纹后，用 `PEER` 校验 QUIC/TCP/HTTP3 数据通道。TCP 数据端口是 TLS-only。
 - 浏览器 WebSocket API 基于 HTTP/1.1，h2/h3 不会替代它；h2c 只对桌面/命令行客户端有意义，HTTP/3 需要 TLS 证书与独立 QUIC 前端。
 - 中继目前用 WebSocket 到目录服务；通路（`relay`）与协议（`websocket`/`quic`）是两回事，目录端支持 QUIC 中转后只需把 `protocol` 换成 `quic`，会话层不变。
+
+### 5.3 宿主统计（`/api/stats`）
+
+供宿主侧统计面板读取，需要会话 token。`video` 是当前采集窗口（最近约 2 s，关闭后重新开窗）的汇总，
+`capture_fps` / `send_fps` 由窗口内帧数换算并保留一位小数，`drop_percent` = 丢弃帧 /（采集帧 + 丢弃帧）；
+`window_ms` 是这个窗口已覆盖的毫秒数，刚开窗时会小于 2000。`host_channels` 是本机当前可承载的通道
+（`terminal` 在远端终端设置关闭时不出现在列表里），`sessions` 每行的 `channels` 是该会话协商后的结果。
+
+观看端上报的 `viewer_fps` / `rtt_ms` 超过 5 s 未刷新时 `viewer_fresh` 为 `false` 且数值归零，面板不应把旧值继续显示。
+没有观看者时采集暂停，窗口内计数为 0，这是正常状态。
+
+```json
+{
+  "now_ms": 95773233,
+  "window_ms": 1533,
+  "target_fps": 30,
+  "host_channels": "video,audio,input,clipboard,files,chat",
+  "host_channel_mask": 63,
+  "video": {
+    "captured": 47, "encoded": 47, "sent": 47, "dropped": 0,
+    "queue_depth": 2, "capture_fps": 30.6, "send_fps": 30.6,
+    "kbps": 226046.5, "drop_percent": 0.0,
+    "age_p95_ms": 73, "encode_p95_us": 2205
+  },
+  "sessions": [
+    {
+      "id": 1, "intent": "desktop", "client": "stats-probe",
+      "authenticated": true, "channels": "video,input",
+      "channel_mask": 5, "frames_sent": 62,
+      "viewer_fps": 0.0, "rtt_ms": 0.0, "viewer_fresh": false
+    }
+  ]
+}
+```
 
 ---
 
