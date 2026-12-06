@@ -743,6 +743,50 @@ bool file_exists(const std::wstring& path) {
          (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+/// Copy the runtime DLLs that ship next to the service binary into the
+/// directory the SCM will start it from.
+///
+/// molink-service.exe imports uvcpp.dll and the MSVC runtime dynamically. When
+/// only the two executables were copied, the service process died before it
+/// reached StartServiceCtrlDispatcher and the SCM reported a start timeout
+/// (error 1053) even though every file the installer listed was present.
+/// Copying the whole DLL set keeps install paths that never run the installer
+/// (in-app repair, host-only package) working as well.
+/// @p copied receives the number of files copied; returns false when a file
+/// exists but cannot be copied, so the caller can abort instead of registering
+/// a service that cannot start.
+bool copy_runtime_dlls(const std::wstring& source_dir,
+                       const std::wstring& install_dir, int* copied) {
+  *copied = 0;
+  WIN32_FIND_DATAW entry{};
+  const std::wstring pattern = source_dir + L"*.dll";
+  HANDLE find = FindFirstFileW(pattern.c_str(), &entry);
+  if (find == INVALID_HANDLE_VALUE) {
+    // A static build has no DLLs to copy; that is not an error, but say so in
+    // install.log so a later 1053 can be told apart from a copy failure.
+    std::ofstream log((install_dir + L"\\install.log").c_str(),
+                      std::ios::app);
+    if (log) log << "no runtime dlls in " << wide_to_utf8(source_dir.c_str())
+                 << "\n";
+    return true;
+  }
+  bool ok = true;
+  do {
+    if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+    const std::wstring from = source_dir + entry.cFileName;
+    const std::wstring to = install_dir + L"\\" + entry.cFileName;
+    if (_wcsicmp(from.c_str(), to.c_str()) == 0) continue;
+    if (!CopyFileW(from.c_str(), to.c_str(), FALSE)) {
+      install_error(entry.cFileName, GetLastError());
+      ok = false;
+      continue;
+    }
+    ++*copied;
+  } while (FindNextFileW(find, &entry));
+  FindClose(find);
+  return ok;
+}
+
 void stop_service_handle(SC_HANDLE service) {
   SERVICE_STATUS_PROCESS status{};
   DWORD bytes = 0;
@@ -833,10 +877,17 @@ bool install_service() {
       return false;
     }
     if (slash != std::wstring::npos) {
-      const std::wstring helper_src = source.substr(0, slash + 1) +
-                                      L"molink-helper.exe";
+      const std::wstring source_dir = source.substr(0, slash + 1);
+      const std::wstring helper_src = source_dir + L"molink-helper.exe";
       const std::wstring helper_dst = install_dir + L"\\molink-helper.exe";
       CopyFileW(helper_src.c_str(), helper_dst.c_str(), FALSE);
+      int dlls = 0;
+      if (!copy_runtime_dlls(source_dir, install_dir, &dlls)) {
+        return false;
+      }
+      std::ofstream log((install_dir + L"\\install.log").c_str(),
+                        std::ios::app);
+      if (log) log << "copied " << dlls << " runtime dlls\n";
     }
   }
   // The helper runs from the service's data directory (%ProgramData%\moLink\
