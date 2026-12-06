@@ -27,6 +27,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -123,6 +124,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -980,6 +982,9 @@ private fun LiveSessionCard(
     address: String,
     state: ConnectionState?,
     recovery: RecoveryStatus,
+    /// The session's last picture, so a phone holding two hosts can tell the
+    /// desktops apart at a glance instead of reading addresses.
+    snapshot: SessionSnapshot,
     onOpen: () -> Unit,
     onRetry: () -> Unit,
     onRename: () -> Unit,
@@ -987,6 +992,15 @@ private fun LiveSessionCard(
 ) {
     val accent = Color(0xFF5EEAD4)
     val probeNote = recoveryNote(state, recovery)
+    // Published by the snapshot's writer thread when the session page saves
+    // its last frame (and once from disk on the first home-page look), so the
+    // card fills in without the UI thread ever decoding a full-screen JPEG.
+    val preview by snapshot.preview.collectAsState()
+    LaunchedEffect(address) {
+        if (snapshot.preview.value == null) {
+            withContext(Dispatchers.IO) { snapshot.ensurePreview() }
+        }
+    }
     val (summary, tint) = when (state) {
         is ConnectionState.Connected ->
             "已连接 · ${state.session.screenWidth}×${state.session.screenHeight}" to accent
@@ -1004,15 +1018,19 @@ private fun LiveSessionCard(
             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(tint, RoundedCornerShape(50)),
-                )
-                Spacer(Modifier.width(10.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                SessionPreview(preview?.asImageBitmap(), live = state is ConnectionState.Connected)
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(label, color = MaterialTheme.colorScheme.onSurface)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(tint, RoundedCornerShape(50)),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(label, color = MaterialTheme.colorScheme.onSurface)
+                    }
                     Text(
                         summary,
                         fontSize = 12.sp,
@@ -1073,6 +1091,50 @@ private fun LiveSessionCard(
                 }
                 TextButton(onClick = onOpen) { Text("返回会话", fontSize = 12.sp) }
             }
+        }
+    }
+}
+
+@Composable
+private fun SessionPreview(preview: ImageBitmap?, live: Boolean) {
+    // 16:9 at 92×52 dp: big enough to recognise a desktop, small enough that a
+    // card with four lines of failure copy still fits on a portrait phone.
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .width(92.dp)
+            .height(52.dp)
+            .clip(shape)
+            .background(Color(0xFF131B28))
+            .border(1.dp, Color(0xFF3A4C62), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (preview != null) {
+            Image(
+                bitmap = preview,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // A session that is not showing a live picture keeps its last one
+            // dimmed, so the status line is still what reads first.
+            if (!live) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF151D2B).copy(alpha = 0.45f)),
+                )
+            }
+        } else {
+            // No picture yet (tile-only host, or a session that failed before
+            // its first frame): the same box with a monitor glyph, so cards
+            // keep one height instead of jumping as pictures arrive.
+            Icon(
+                Icons.Filled.Computer,
+                contentDescription = null,
+                tint = Color(0xFFA8B5C7).copy(alpha = 0.3f),
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -1429,6 +1491,7 @@ private fun HomeScreen(
                         address = runtime.host.address,
                         state = state,
                         recovery = sessionRecoveryOf(runtime),
+                        snapshot = runtime.snapshot,
                         onOpen = { onOpenSession(runtime) },
                         onRetry = { onRetrySession(runtime) },
                         onRename = {
@@ -5661,9 +5724,18 @@ private fun RemoteVideoSurface(
     /// Keep the picture the phone is showing, so the next launch of this host
     /// can paint it while the decoder starts. A texture that never decoded a
     /// stream frame reads back black, which would replace a good snapshot.
-    fun captureSnapshot() {
-        if (connection.stats.value.streamPainted <= 0L) return
-        val picture = runCatching { videoView.bitmap }.getOrNull() ?: return
+    fun captureSnapshot(reason: String) {
+        val painted = connection.stats.value.streamPainted
+        if (painted <= 0L) {
+            android.util.Log.i("MolinkSession", "snapshot skip ($reason): no stream frame yet")
+            return
+        }
+        val picture = runCatching { videoView.bitmap }.getOrNull()
+        if (picture == null) {
+            android.util.Log.i("MolinkSession", "snapshot skip ($reason): texture gave no bitmap")
+            return
+        }
+        android.util.Log.i("MolinkSession", "snapshot capture ($reason) ${picture.width}x${picture.height}")
         snapshot.save(picture)
     }
 
@@ -5673,12 +5745,28 @@ private fun RemoteVideoSurface(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, videoView) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) captureSnapshot()
+            if (event == Lifecycle.Event.ON_PAUSE) captureSnapshot("paused")
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            captureSnapshot()
+            // Leaving the session page tears the texture down before Compose
+            // disposes this panel, so this read usually finds no bitmap. The
+            // periodic sample below is what keeps the home card current.
+            captureSnapshot("left page")
+        }
+    }
+    // Sample while the picture is alive: navigating to the home page (the
+    // toolbar arrow or system back) disposes the AndroidView without ever
+    // pausing the activity, and a TextureView read after that returns null.
+    // Five seconds old is what the card shows at worst, and the readback plus
+    // a JPEG on the writer thread cost next to nothing at this cadence.
+    LaunchedEffect(videoView) {
+        while (true) {
+            delay(5_000)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                captureSnapshot("periodic")
+            }
         }
     }
 

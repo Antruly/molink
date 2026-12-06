@@ -1311,6 +1311,30 @@
 > `testDebugUnitTest` 46 套件 286 例 0 失败，`logcat -b crash` 应用 0 行，`adb install -r`
 > Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
 
+> 首页会话卡片显示上次画面（0.12.119 / 12119）：多路会话时卡片只有地址和状态，两台主机
+> 在同一页上分不清哪张卡是哪块屏，只能逐个点进去看。现在每张卡片左侧有一张 92×52 dp 的
+> 16:9 缩略图：`SessionSnapshot` 新增 360 px 宽的 `preview` StateFlow，会话页保存快照时在
+> 写 JPEG 的工作线程上顺手缩放并发布；首页第一次组合时若内存里没有，就按 `inSampleSize`
+> 从缓存的 JPEG 解一次（`ensurePreview`），主线程从不解码整屏图。没有画面的会话（只出瓦片
+> 的主机、连第一帧前就失败的）显示同尺寸的显示器占位图标，卡片高度不跳；状态不是「已连接」
+> 时缩略图压一层 45% 的画布色，状态文字仍是第一眼读到的东西。
+> 坑：只在会话页销毁时抓图抓不到——回到首页时 Compose 先拆 `AndroidView`，`onDispose` 里
+> `videoView.bitmap` 已经为 null（logcat `snapshot skip (left page): texture gave no bitmap`，
+> 缓存目录没有新 JPEG）。改为在页面 RESUMED 期间每 5 s 采一次（`snapshot capture (periodic)
+> 1080x608`），离开页面时最后一张最多 5 s 旧；`ON_PAUSE` 仍是后台/锁屏那一档的即时抓图。
+> 实测（molink3 5556 + 两个 `tools/fake_stream_host.py`：40991 默认彩条、40992 `hue=h=90`
+> 绿彩条，各 24 fps VP9）：连两路后回首页，两张卡片左侧分别是两套不同画面，裁出的缩略图
+> 区域 md5 `49bbae79…` / `71137dda…` 不同（截图
+> `docs/screenshots/android-0.12.119-home-previews.png`）；`am force-stop` 后冷启动只剩
+> 恢复的一路，卡片直接显示缓存 JPEG 的缩略图（`…-coldstart-preview.png`）；系统字号 1.3 倍时
+> 两卡文字与缩略图不重叠、无截断（`…-previews-font130.png`）；横屏两栏右列卡片同样带头像，
+> 第二张在折叠线下、右列单独滚动（`…-previews-landscape.png`）。
+> `testDebugUnitTest` 46 套件 286 例 0 失败（纯 UI 改动，无新增纯函数），`logcat -b crash`
+> 应用 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：只出 BGRA 瓦片的主机（本机 core 40701 的合成瓦片）仍显示占位图标——瓦片画在
+> Canvas 的 Bitmap 上，不经过 `TextureView`，这条路径没有抓图；真机；缩略图在 5 s 内的
+> 时差是否被用户察觉。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

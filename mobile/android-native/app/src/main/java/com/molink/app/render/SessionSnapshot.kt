@@ -8,6 +8,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /// The last picture this phone saw on a host, kept as a JPEG in the app cache.
 ///
@@ -28,6 +33,13 @@ class SessionSnapshot(private val context: Context, host: String) {
         Thread(task, "molink-snapshot").apply { isDaemon = true }
     }
 
+    /// The stored picture at card size, for the home page's session cards.
+    /// Published from the writer thread (and from the one-time disk load), so
+    /// a card updates as soon as the session saves its last frame and no UI
+    /// thread ever touches a full-screen bitmap.
+    private val _preview = MutableStateFlow<Bitmap?>(null)
+    val preview: StateFlow<Bitmap?> = _preview.asStateFlow()
+
     /// Decode the stored picture, if any. Call off the main thread: decoding a
     /// full-screen JPEG is a few milliseconds of disk and CPU work.
     fun load(): Bitmap? {
@@ -46,6 +58,8 @@ class SessionSnapshot(private val context: Context, host: String) {
             return
         }
         writer.execute {
+            runCatching { _preview.value = previewOf(bitmap) }
+                .onFailure { Log.w(TAG, "preview scale failed: ${it.message}") }
             runCatching {
                 dir.mkdirs()
                 val tmp = File(dir, file.name + ".tmp")
@@ -78,7 +92,38 @@ class SessionSnapshot(private val context: Context, host: String) {
         return false
     }
 
+    /// The home page's first look at this host has no live frame to scale, so
+    /// it reads the stored JPEG once at card size and keeps it. Call off the
+    /// main thread; a second caller gets the cached copy.
+    fun ensurePreview(): Bitmap? {
+        _preview.value?.let { return it }
+        val stored = loadPreview() ?: return null
+        _preview.compareAndSet(null, stored)
+        return _preview.value
+    }
+
+    /// Card size is what an 88 dp thumbnail needs on a 3x screen. `inSampleSize`
+    /// keeps the full-screen JPEG from being decoded into memory first.
+    private fun loadPreview(): Bitmap? {
+        if (!file.isFile) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= PREVIEW_WIDTH) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+        }.getOrNull()
+    }
+
+    private fun previewOf(bitmap: Bitmap): Bitmap {
+        val height = max(1, (bitmap.height * (PREVIEW_WIDTH.toFloat() / bitmap.width)).roundToInt())
+        return Bitmap.createScaledBitmap(bitmap, PREVIEW_WIDTH, height, true)
+    }
+
     fun clear() {
+        _preview.value = null
         writer.execute { runCatching { file.delete() } }
     }
 
@@ -88,6 +133,8 @@ class SessionSnapshot(private val context: Context, host: String) {
     }
 
     private companion object {
+        /// Width of a home-card thumbnail (the card draws it at 88 dp).
+        const val PREVIEW_WIDTH = 360
         const val TAG = "MolinkVideo"
     }
 }

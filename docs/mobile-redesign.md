@@ -786,6 +786,14 @@
   `…-panel-resumed.png`、`…-panel-muted.png`。
   未验证：永久失去焦点与 duck 两档只有单测（模拟器上没有能稳定抢焦点的应用）；
   真机蓝牙路由、音量与音画同步。
+- 已完成（首页会话缩略图，0.12.119 / 12119）：会话卡片左侧显示上次画面的 16:9 缩略图，
+  多路主机一眼可分。`SessionSnapshot` 发布 360 px 宽的 `preview`（保存 JPEG 时在同一工作线程
+  缩放，首页首次组合按 `inSampleSize` 从缓存解一次），卡片画 92×52 dp、非「已连接」时压暗，
+  无画面时显示同尺寸显示器占位，卡片高度不跳。会话页在 RESUMED 期间每 5 s 采一张，因为离开
+  页面时 `AndroidView` 先于 `onDispose` 拆掉，`TextureView.bitmap` 已为 null；`ON_PAUSE`
+  仍是后台/锁屏那一档的即时抓图。实测见 `docs/autopilot.md` 0.12.119 段（两路假 VP9 宿主、
+  冷启动、1.3 倍字号、横屏两栏各一张截图）。未验证：只出瓦片的主机仍显示占位图标（瓦片
+  不经过 TextureView）、真机。
 - 已完成（访问策略，0.12.117 / 12117）：主机的 `view_only` / `assist` 访问策略由 welcome 的
   `capabilities`（`input`、`clipboard_read/write`、`files_read/write`、`screen`、`audio` 等）告诉
   客户端，此前手机从不读，按钮照样显示、点击被主机逐条拒绝（旧版还把 `forbidden` 当链路错误重连）。
