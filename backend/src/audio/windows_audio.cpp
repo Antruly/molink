@@ -278,7 +278,10 @@ std::unique_ptr<audio_source> make_audio_source(std::string& err) {
 
 }  // namespace molink
 
-#else
+#elif defined(__APPLE__)
+
+// macOS has no loopback capture yet (a CoreAudio tap is scheduled for the M3
+// platform slice). Linux is implemented in pulse_audio.cpp.
 
 namespace molink {
 std::unique_ptr<audio_source> make_audio_source(std::string& err) {
