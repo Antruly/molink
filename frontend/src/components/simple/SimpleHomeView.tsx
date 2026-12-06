@@ -8,6 +8,7 @@ import { addSessionToWindow } from '../../lib/windows'
 import { useAppStore, type SessionIntent } from '../../store/app'
 import { ServiceNotice } from '../ServiceNotice'
 import { WaylandNotice } from '../WaylandNotice'
+import { HostStatsCard } from '../HostStatsCard'
 import { ConnectCard } from './ConnectCard'
 import { DeviceList, type DeviceItem } from './DeviceList'
 import { NoticePanel } from './NoticePanel'
@@ -238,8 +239,9 @@ export function SimpleHomeView() {
 
       <div className="grid gap-3 lg:grid-cols-12">
         {localMode ? (
-          <div className="lg:col-span-4">
+          <div className="flex flex-col gap-3 lg:col-span-4">
             <SelfCard />
+            <HostStatsCard />
           </div>
         ) : null}
         <div className={localMode ? 'lg:col-span-8' : 'lg:col-span-12'}>

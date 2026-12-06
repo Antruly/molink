@@ -1,0 +1,184 @@
+import { Activity, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
+import { useAppStore } from '../store/app'
+
+function duration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${minutes}m`
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`
+  return `${seconds}s`
+}
+
+function bitrate(kbps: number): string {
+  if (!Number.isFinite(kbps) || kbps <= 0) return '—'
+  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`
+  return `${Math.round(kbps)} kbps`
+}
+
+function percent(ratio: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) return '0%'
+  return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[10px] uppercase tracking-[0.12em] text-muted">
+        {label}
+      </div>
+      <div className="mt-0.5 truncate text-[13px] font-medium tabular-nums text-ink">
+        {value}
+      </div>
+    </div>
+  )
+}
+
+/// A loopback-only overview of what the host is actually doing: capture and
+/// encode rates, wire bitrate, dropped frames, and one line per session with
+/// the viewer's own reported numbers. Older cores without `/api/stats` make
+/// the card disappear instead of showing an error.
+export function HostStatsCard() {
+  const { t } = useTranslation()
+  const localMode = useAppStore((state) => state.localMode)
+  const token = useAppStore((state) => state.token)
+  const [stats, setStats] = useState<HostStats | null>(null)
+  const [missing, setMissing] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!token) return
+    try {
+      setStats(await fetchHostStats(token))
+      setMissing(false)
+    } catch {
+      // A core that predates the endpoint answers 404; treat it as absent.
+      setMissing(true)
+    }
+  }, [token])
+
+  useEffect(() => {
+    if (!localMode) return
+    const initial = window.setTimeout(() => void load(), 0)
+    const poll = window.setInterval(() => void load(), 2000)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(poll)
+    }
+  }, [localMode, load])
+
+  if (!localMode || missing || !stats) return null
+
+  const channelNames = (session: HostStatsSession): string => {
+    const channels = session.channels
+    const labels = (
+      ['video', 'audio', 'input', 'clipboard', 'files', 'chat', 'terminal'] as const
+    )
+      .filter((name) => channels[name])
+      .map((name) => t(`stats.channels.${name}`))
+    return labels.length > 0 ? labels.join(' · ') : t('stats.noChannels')
+  }
+
+  const { pipeline, totals, capture } = stats
+  return (
+    <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Activity size={18} className="shrink-0 text-accent" />
+        <span className="text-[13px] font-medium text-ink">
+          {t('stats.title')}
+        </span>
+        <span className={pipeline.measured ? 'chip chip-on' : 'chip'}>
+          {pipeline.measured ? t('stats.live') : t('stats.idle')}
+        </span>
+        <span className="text-[10px] text-muted/80">
+          {t('stats.uptime', { value: duration(totals.uptime_ms) })}
+        </span>
+        <button
+          type="button"
+          className="btn btn-quiet ml-auto h-8 w-8 !px-0"
+          onClick={() => void load()}
+          title={t('service.refresh')}
+          aria-label={t('service.refresh')}
+        >
+          <RefreshCw size={12} />
+        </button>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+        <Metric
+          label={t('stats.capture')}
+          value={pipeline.measured ? `${pipeline.capture_fps.toFixed(1)} fps` : '—'}
+        />
+        <Metric
+          label={t('stats.encode')}
+          value={pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : '—'}
+        />
+        <Metric label={t('stats.bitrate')} value={bitrate(pipeline.kbps)} />
+        <Metric
+          label={t('stats.dropped')}
+          value={`${percent(pipeline.drop_ratio)} (${pipeline.dropped})`}
+        />
+        <Metric
+          label={t('stats.sessions')}
+          value={`${totals.authenticated_sessions}/${totals.sessions}`}
+        />
+        <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
+        {capture ? (
+          <Metric
+            label={t('stats.backend')}
+            value={`${capture.backend}${capture.running ? '' : ` (${t('stats.stopped')})`}`}
+          />
+        ) : null}
+        {stats.pipeline.measured ? (
+          <Metric
+            label={t('stats.encodeP95')}
+            value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
+          />
+        ) : null}
+      </div>
+
+      {stats.sessions.length > 0 ? (
+        <div className="mt-3 space-y-1 border-t border-line/70 pt-2">
+          {stats.sessions.map((session) => {
+            const stale = session.viewer.age_ms > 6000
+            return (
+              <div
+                key={session.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted"
+              >
+                <span className="font-medium tabular-nums text-ink">
+                  #{session.id}
+                </span>
+                <span className="truncate">
+                  {session.intent || '—'}
+                  {session.authenticated ? '' : ` · ${t('stats.pending')}`}
+                </span>
+                <span className="truncate text-muted/80">
+                  {channelNames(session)}
+                </span>
+                <span className="ml-auto tabular-nums">
+                  {session.viewer.paint_fps > 0
+                    ? `${session.viewer.paint_fps.toFixed(0)} fps`
+                    : '—'}
+                  {' · '}
+                  {session.viewer.age_ms > 0
+                    ? t('stats.rtt', { value: session.viewer.rtt_ms })
+                    : t('stats.noViewer')}
+                  {stale ? ` · ${t('stats.stale')}` : ''}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="mt-2 text-[11px] text-muted/80">
+          {t('stats.noSessions')}
+        </div>
+      )}
+    </div>
+  )
+}

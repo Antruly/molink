@@ -611,6 +611,36 @@
     "clear": "清除备注",
     "edit": "编辑备注"
   },
+  "stats": {
+    "title": "运行统计",
+    "live": "采集中",
+    "idle": "空闲",
+    "uptime": "已运行 {{value}}",
+    "capture": "采集帧率",
+    "encode": "编码帧率",
+    "bitrate": "码率",
+    "dropped": "丢帧",
+    "sessions": "会话（认证/全部）",
+    "queue": "队列深度",
+    "backend": "采集后端",
+    "stopped": "未运行",
+    "encodeP95": "编码耗时 P95",
+    "pending": "未认证",
+    "rtt": "RTT {{value}} ms",
+    "noViewer": "暂无客户端上报",
+    "stale": "数据过期",
+    "noSessions": "当前没有连接。",
+    "noChannels": "未协商通道",
+    "channels": {
+      "video": "画面",
+      "audio": "音频",
+      "input": "输入",
+      "clipboard": "剪贴板",
+      "files": "文件",
+      "chat": "聊天",
+      "terminal": "终端"
+    }
+  },
   "service": {
     "promptTitle": "安装后台服务？",
     "promptBody": "可选服务用于支持锁屏/登录页远程，以及 Windows 会话切换。",
