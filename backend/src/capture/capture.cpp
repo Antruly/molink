@@ -524,7 +524,8 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     secondary_available_ = false;
   }
   const bool codec_changed = stream_encoder_ && video_codec_ != ladder.front();
-  const bool budget_changed = applied_budget_kbps_ != budget_kbps;  // Make before break: building a new encoder can take a second on the CPU
+  const bool budget_changed = applied_budget_kbps_ != budget_kbps;
+  // Make before break: building a new encoder can take a second on the CPU
   // VP9/VP8 path. Keep the old one producing frames meanwhile, so the viewer's
   // picture never stops updating; the swap happens next frame.
   const auto build_next_encoder = [&](const char* reason) {
