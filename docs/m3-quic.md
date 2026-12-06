@@ -216,3 +216,46 @@ budget`（exit 1），说明门是活的。
 上面的帧是 deflate 压缩的平铺帧，不是编码流；有编码器的构建加
 `--video-codec h264` 可测编码路径。逐 PR CI 的 Ubuntu 24.04 缺 QUIC OpenSSL
 API，这项仍只在本机与发布构建环境跑。
+
+## 10. 视频与文件并发（M2 通道级背压）
+
+同一条 QUIC 流同时跑视频与文件：文件是拉取驱动的可靠通道，视频是新帧优先、
+旧帧丢弃。两者争同一个 `stream_transport` 写窗口（直连 QUIC 为 8 MiB）和同一条
+QUIC 流，所以必须证明一个不会把另一个饿死。
+
+```bash
+python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3conc \
+    --video-soak 15 --concurrent-file-mib 48 --concurrent-min-frames 20
+```
+
+探针先等到第一帧，再在视频持续到达的同时上传并下载 48 MiB（192 × 256 KiB 分块），
+断言：
+
+1. 三份 SHA-256 一致（源文件、宿主副本、下载副本）；分块乱序会直接抛
+   `file data out of order`，不会静默通过；
+2. 传输窗口内至少 `--concurrent-min-frames` 帧到达；
+3. 传输窗口内最长帧间隔不超过 `--max-frame-gap-ms`。窗口从文件传输开始计时，
+   开始前的空闲不计入，否则一段安静期会把真实停顿盖住。
+
+0.12.88 本机结果（`--no-capture` 合成源 + `tile_deflate`，165 KiB/帧）：
+
+| 指标 | 无损伤 | 3% 丢包 + 1% 乱序 |
+|---|---|---|
+| 文件 | 48 MiB，1.97 s（24.4 MiB/s） | 24 MiB，28.5 s（0.8 MiB/s） |
+| 窗口内帧数 | 30（15.2 fps） | 431（15.1 fps） |
+| 窗口内最长帧间隔 | 85 ms | 242 ms |
+| 整段 soak | 229 帧 / 15 s，最长 117 ms | 432 帧 / 28.6 s，最长 242 ms |
+| 三份 SHA-256 | 一致 | 一致 |
+
+无损伤时窗口内的帧率与整段 soak 相同，最长间隔也没有变大，说明文件分块没有挤掉
+视频。3% 丢包时文件通道的吞吐降到 0.8 MiB/s（QUIC 重传按 256 KiB 分块进行），
+但视频仍是 15.1 fps、最长间隔 242 ms，两个通道没有互相饿死。
+
+把预算压到 50 ms 时同一命令给出
+`FAIL: longest frame gap during the file pass 98 ms exceeds 50 ms`（exit 1），
+说明这项门是活的。文件侧仍是逐块拉取，QUIC 的流控与拥塞控制是主背压，这一层
+只是保证应用层不会无限排队或互相饿死。
+
+`--concurrent-file-mib` 必须与 `--video-soak` 同用；单独给文件大小会直接
+`FAIL: --concurrent-file-mib needs --video-soak so both run together`。
+
