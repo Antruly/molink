@@ -1335,6 +1335,23 @@
 > Canvas 的 Bitmap 上，不经过 `TextureView`，这条路径没有抓图；真机；缩略图在 5 s 内的
 > 时差是否被用户察觉。
 
+> 瓦片主机的会话卡片也有缩略图（0.12.120 / 12120）：上一轮只给流路径留了缩略图，只发 BGRA
+> 瓦片的主机（本机常驻核心就是这样）卡片仍是显示器占位图标——瓦片画在 `ScreenRenderer`
+> 的 Bitmap 上，不经过 `TextureView`，纹理读回看不到它。现在 `ScreenRenderer.preview(width)`
+> 在画帧用的同一把锁里把当前瓦片画面缩到 360 px，会话页按流路径同样的 5 s 节奏取一张交给
+> `SessionSnapshot.savePreview`（页面暂停/离开时各补一张，`streamPainted>0` 时让位给流画面），
+> 缩略图另存 `*.preview.jpg`，冷启动首页不用等主机再发一帧就能显示。两个文件都存在时按
+> `lastModified` 取新的——主机在瓦片与流之间切换后会各留一份。
+> 实测（molink3 5556 + 本机 core 40701 合成瓦片 640×360、`tools/fake_stream_host.py` 40993
+> 20 fps VP9）：连 40701 后 logcat `tile preview (periodic) 360x203`，回首页卡片左侧是合成
+> 彩条缩略图（裁图 md5 `03a7f78e…`），与 40993 的流缩略图（`85a31b2b…`）不同
+> （`docs/screenshots/android-0.12.120-tile-card.png`）；`force-stop` 后冷启动只剩恢复的一路
+> 40701，首页卡片直接显示瓦片缩略图，当前进程 pid 0 条 `tile preview`——图来自磁盘
+> `*.preview.jpg`（`…-tile-cold-start.png`）。流路径回归：40993 会话期间 `tile preview` 0 条、
+> `snapshot capture (periodic) 1080x608` 照常。`testDebugUnitTest` 46 套件 286 例 0 失败，
+> `logcat -b crash` 0 行，`adb install -r` Success、`firstInstallTime` 保留（2026-12-05 15:44:43）。
+> 未验证：真机；缩略图最多 5 s 的时差；首页本身不采图（只在会话页采，离开会话时补最后一张）。
+
 1. WebSocket 连接宿主：握手字段照 `frontend/src/lib/client.ts` 的 `hello` / `welcome`，
    URL `/ws/session?token=...`，token 从 `/api/device` 取；会话页显示“连接中/已连接/错误”状态。
 2. 接收 tile 帧并按 MOLK 帧头解包，渲染到 Compose Canvas（先支持 BGRA，后 deflate）；

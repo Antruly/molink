@@ -2545,6 +2545,25 @@ private fun SessionScreen(
     // socket, its last picture and its place in the list, but stops costing
     // the host a capture/encode per tick.
     val lifecycleOwner = LocalLifecycleOwner.current
+    // A host that only sends tiles paints into `renderer`'s bitmap and never
+    // touches the video surface, so the texture readback below cannot see it
+    // and the home card stayed on the placeholder icon. Scale the tile picture
+    // instead: same five-second cadence, plus one last copy when the page
+    // pauses or leaves. A live stream picture always wins the card.
+    fun captureTilePreview(reason: String) {
+        if (stats.streamPainted > 0L) return
+        val picture = connection.renderer.preview(SessionSnapshot.PREVIEW_WIDTH) ?: return
+        android.util.Log.i("MolinkSession", "tile preview ($reason) ${picture.width}x${picture.height}")
+        snapshot.savePreview(picture)
+    }
+    LaunchedEffect(lifecycleOwner, connection) {
+        while (true) {
+            delay(5_000)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                captureTilePreview("periodic")
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner, connection) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -2558,6 +2577,7 @@ private fun SessionScreen(
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     connection.setWatching(false)
                     connection.setListening(false)
+                    captureTilePreview("paused")
                 }
                 else -> Unit
             }
@@ -2570,6 +2590,7 @@ private fun SessionScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             connection.setWatching(false)
             connection.setListening(false)
+            captureTilePreview("left page")
         }
     }
     // Watching a remote desktop is not something the phone's screen timeout

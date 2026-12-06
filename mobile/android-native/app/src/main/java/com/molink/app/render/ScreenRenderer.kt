@@ -11,6 +11,8 @@ import com.molink.app.net.TileData
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.max
+import kotlin.math.roundToInt
 import java.util.zip.Inflater
 
 /// The remote picture: one `Bitmap` the decoder threads paint into and the
@@ -106,6 +108,22 @@ class ScreenRenderer {
     }
 
     fun hasPicture(): Boolean = synchronized(lock) { bitmap != null }
+
+    /// A small copy of the current tile picture for the home page's session
+    /// card. A host that only sends tiles never paints a TextureView, so the
+    /// texture readback in the session page cannot see its picture; scaling
+    /// the persistent bitmap is the only way to show what the card holds.
+    /// Runs under the same lock as `apply`, so the copy is never half a frame.
+    fun preview(maxWidth: Int): Bitmap? {
+        synchronized(lock) {
+            val bmp = bitmap ?: return null
+            if (maxWidth <= 0 || bmp.width <= maxWidth) {
+                return bmp.copy(bmp.config ?: Bitmap.Config.ARGB_8888, false)
+            }
+            val height = max(1, (bmp.height * (maxWidth.toFloat() / bmp.width)).roundToInt())
+            return Bitmap.createScaledBitmap(bmp, maxWidth, height, true)
+        }
+    }
 
     fun reset() {
         synchronized(lock) {

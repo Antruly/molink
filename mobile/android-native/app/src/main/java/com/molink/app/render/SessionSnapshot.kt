@@ -29,6 +29,12 @@ import kotlinx.coroutines.flow.asStateFlow
 class SessionSnapshot(private val context: Context, host: String) {
     private val dir = File(context.cacheDir, "last-frame")
     private val file = File(dir, keyOf(host) + ".jpg")
+    /// Tile hosts never hand this class a full-screen picture (there is no
+    /// texture to read back), so their card thumbnail comes from the tile
+    /// renderer already scaled down. Keeping it in its own file means a cold
+    /// start still has a card image without pretending it is a full-screen
+    /// snapshot the session page could paint.
+    private val previewFile = File(dir, keyOf(host) + ".preview.jpg")
     private val writer = Executors.newSingleThreadExecutor { task ->
         Thread(task, "molink-snapshot").apply { isDaemon = true }
     }
@@ -92,6 +98,31 @@ class SessionSnapshot(private val context: Context, host: String) {
         return false
     }
 
+    /// A card thumbnail handed over already scaled (the tile path). Published
+    /// immediately so the home card follows the session even while the page
+    /// is open, and written to its own JPEG so a later cold start can show it
+    /// without the host sending a picture again.
+    fun savePreview(preview: Bitmap) {
+        if (!hasContent(preview)) {
+            Log.i(TAG, "preview skipped: blank picture")
+            return
+        }
+        _preview.value = preview
+        writer.execute {
+            runCatching {
+                dir.mkdirs()
+                val tmp = File(dir, previewFile.name + ".tmp")
+                FileOutputStream(tmp).use { out ->
+                    preview.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                }
+                if (!tmp.renameTo(previewFile)) {
+                    tmp.copyTo(previewFile, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure { Log.w(TAG, "preview save failed: ${it.message}") }
+        }
+    }
+
     /// The home page's first look at this host has no live frame to scale, so
     /// it reads the stored JPEG once at card size and keeps it. Call off the
     /// main thread; a second caller gets the cached copy.
@@ -103,17 +134,26 @@ class SessionSnapshot(private val context: Context, host: String) {
     }
 
     /// Card size is what an 88 dp thumbnail needs on a 3x screen. `inSampleSize`
-    /// keeps the full-screen JPEG from being decoded into memory first.
+    /// keeps the full-screen JPEG from being decoded into memory first. Whichever
+    /// of the two files is newer wins: a host that switched between tiles and a
+    /// stream leaves one of each, and the older one would show a stale picture
+    /// (a stream JPEG is full-screen, a tile preview is already card-sized).
     private fun loadPreview(): Bitmap? {
-        if (!file.isFile) return null
+        val source = when {
+            previewFile.isFile && file.isFile ->
+                if (previewFile.lastModified() >= file.lastModified()) previewFile else file
+            previewFile.isFile -> previewFile
+            file.isFile -> file
+            else -> return null
+        }
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            BitmapFactory.decodeFile(source.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= PREVIEW_WIDTH) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(file.absolutePath, options)
+            BitmapFactory.decodeFile(source.absolutePath, options)
         }.getOrNull()
     }
 
@@ -125,6 +165,7 @@ class SessionSnapshot(private val context: Context, host: String) {
     fun clear() {
         _preview.value = null
         writer.execute { runCatching { file.delete() } }
+        writer.execute { runCatching { previewFile.delete() } }
     }
 
     private fun keyOf(host: String): String {
@@ -132,7 +173,7 @@ class SessionSnapshot(private val context: Context, host: String) {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    private companion object {
+    companion object {
         /// Width of a home-card thumbnail (the card draws it at 88 dp).
         const val PREVIEW_WIDTH = 360
         const val TAG = "MolinkVideo"
