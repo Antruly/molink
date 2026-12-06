@@ -307,8 +307,8 @@ jobs:
       # even on this runner. They cover the shared rules macOS used to get for
       # free from the Linux matrix only: frame framing, hello protocol rules,
       # channel vocabulary, terminal framing, the IP allowlist, every
-      # KeyboardEvent.code across all three host platforms, input validation
-      # and clipboard staging.
+      # KeyboardEvent.code across all three host platforms, input validation,
+      # clipboard staging and the stats view arithmetic.
       - name: Build platform-neutral tests
         shell: bash
         run: |
@@ -320,11 +320,12 @@ jobs:
             molink-core-ip-allowlist-test \
             molink-core-keymap-test \
             molink-core-input-event-test \
-            molink-core-clipboard-stage-test
+            molink-core-clipboard-stage-test \
+            molink-core-host-stats-test
 
       - name: Run platform-neutral tests
         shell: bash
         run: |
           ctest --test-dir backend/build --output-on-failure \
-            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage)$"
+            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage|host_stats)$"
 
