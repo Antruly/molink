@@ -45,6 +45,7 @@
 #include "tls_identity.h"
 #include "lock_state.h"
 #include "network_settings.h"
+#include "notify/telegram.h"
 #include "input/input.h"
 #include "platform/platform.h"
 #if defined(_WIN32)
@@ -1392,6 +1393,29 @@ int main(int argc, char** argv) {
   session_supervisor supervisor(app, registry, session_opts);
   supervisor.start();
 
+  // Access-request alerts for a bound Telegram chat. Off unless both the bot
+  // token and the chat id are in the environment: the settings file is served
+  // to the local page, so a bot token must never be stored there. The token is
+  // masked in every line this module writes.
+  const notify::telegram_config telegram_config =
+      notify::parse_telegram_config(
+          [](const char* name) -> const char* { return std::getenv(name); });
+  std::unique_ptr<notify::telegram_notifier> telegram;
+  if (notify::telegram_usable(telegram_config)) {
+    telegram = std::make_unique<notify::telegram_notifier>(
+        telegram_config, auth->settings().device_name, access_requests);
+    telegram->start();
+    std::fprintf(stderr,
+                 "molink: telegram access alerts to chat %s via bot %s\n",
+                 telegram_config.chat_id.c_str(),
+                 notify::mask_bot_token(telegram_config.token).c_str());
+  } else if (!telegram_config.token.empty() ||
+             !telegram_config.chat_id.empty()) {
+    std::fprintf(stderr,
+                 "molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN and "
+                 "MOLINK_TELEGRAM_CHAT_ID must both be set\n");
+  }
+
   std::atomic<bool> parent_gone{false};
   std::thread parent_watch;
   if (cfg.parent_pid > 0) {
@@ -1493,6 +1517,10 @@ int main(int argc, char** argv) {
   }
 
   if (parent_watch.joinable()) parent_watch.join();
+  // Stop before the sessions go away: one tick at most plus an in-flight
+  // send. The access-request registry outlives both, so this order is only
+  // about not announcing anything during teardown.
+  if (telegram) telegram->stop();
   supervisor.stop();
   // Close the QUIC endpoint on the loop thread before the loop goes away.
   {
