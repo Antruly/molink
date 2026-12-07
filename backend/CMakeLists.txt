@@ -993,6 +993,7 @@ add_executable(molink-core-settings-test
   src/config.cpp
   src/download_root.cpp
   src/platform/platform_executable.cpp
+  src/platform/file_info.cpp
   src/identity.cpp
   src/totp.cpp
   src/util.cpp
@@ -1048,6 +1049,7 @@ add_executable(molink-core-download-root-test
   tests/download_root_test.cpp
   src/download_root.cpp
   src/platform/platform_executable.cpp
+  src/platform/file_info.cpp
 )
 target_include_directories(molink-core-download-root-test PRIVATE src)
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
@@ -2797,6 +2799,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/config.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/file_info.cpp
     src/platform/net_addresses.cpp
     src/identity.cpp
     src/totp.cpp

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace molink::platform {
 
@@ -108,6 +109,57 @@ inline std::string clipboard_virtual_directory(os_family os,
   return cache_root(os, env) + (os == os_family::windows ? "\\clip" : "/clip");
 }
 
+/// Default storage root for files received from a remote device:
+/// `%USERPROFILE%\moLink` (`%HOMEDRIVE%%HOMEPATH%` when the profile is unset)
+/// on Windows, `$HOME/moLink` elsewhere. Empty only when the environment names
+/// no home at all (a stripped service account); callers then ask for a
+/// location instead of guessing one. Pure, so both spellings are asserted on
+/// every host.
+inline std::string download_root_directory(os_family os,
+                                           const env_lookup& env) {
+  if (os == os_family::windows) {
+    std::string home = env("USERPROFILE");
+    if (home.empty()) {
+      const std::string drive = env("HOMEDRIVE");
+      const std::string share = env("HOMEPATH");
+      if (!drive.empty() && !share.empty()) home = drive + share;
+    }
+    return home.empty() ? std::string() : home + "\\moLink";
+  }
+  const std::string home = env("HOME");
+  return home.empty() ? std::string() : home + "/moLink";
+}
+
+/// Directories that may never hold received files. Windows asks the
+/// environment first (%SystemRoot%, %ProgramFiles%, %ProgramFiles(x86)%,
+/// %ProgramData%) and keeps the usual literals for a service whose environment
+/// was stripped; POSIX returns the fixed system prefixes, including the macOS
+/// ones. Pure, so the Windows list is asserted from a Linux build too.
+inline std::vector<std::string> system_roots(os_family os,
+                                             const env_lookup& env) {
+  std::vector<std::string> roots;
+  if (os == os_family::windows) {
+    for (const char* name :
+         {"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"}) {
+      const std::string value = env(name);
+      if (!value.empty()) roots.push_back(value);
+    }
+    for (const char* literal : {"C:\\Windows", "C:\\Program Files",
+                                "C:\\Program Files (x86)",
+                                "C:\\ProgramData"}) {
+      roots.push_back(literal);
+    }
+    return roots;
+  }
+  for (const char* path : {"/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32",
+                           "/lib64", "/libx32", "/boot", "/sys", "/proc",
+                           "/dev", "/var", "/System", "/Library",
+                           "/Applications", "/private", "/cores"}) {
+    roots.push_back(path);
+  }
+  return roots;
+}
+
 /// Directory that contains @p path: the text before the last separator, with
 /// trailing separators ignored. A filename with no separator returns empty,
 /// and a filesystem root ("/" or "C:\\") is its own parent. Kept pure so the
@@ -161,6 +213,12 @@ inline std::string clipboard_virtual_directory() {
 }
 inline std::string echo_path_key(std::string path) {
   return echo_path_key(host_os(), std::move(path));
+}
+inline std::string download_root_directory() {
+  return download_root_directory(host_os(), process_env());
+}
+inline std::vector<std::string> system_roots() {
+  return system_roots(host_os(), process_env());
 }
 
 }  // namespace molink::platform
