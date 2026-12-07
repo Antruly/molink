@@ -53,9 +53,7 @@
 #include "platform/platform.h"
 #include "platform/process.h"
 #include "platform/secure_desktop_watch.h"
-#if defined(_WIN32)
-#include "input/windows_secure_input.h"
-#endif
+#include "platform/session_helper.h"
 #include "server_client.h"
 #include "p2p/p2p_manager.h"
 #include "transport/connect_proxy.h"
@@ -322,13 +320,6 @@ void print_ready(const molink::core_config& cfg, int port,
                 client_token;
   std::cout << uvcpp::uvcpp_json_dump(j) << std::endl;
 }
-
-#if defined(_WIN32)
-// The anonymous namespace is outside `molink`, so bring the injector type in
-// by name before deriving the adapter (Linux does not compile this block).
-using molink::input_injector;
-
-#endif
 
 int update_exit_code(molink::update_result result) {
   switch (result) {
@@ -639,18 +630,21 @@ int main(int argc, char** argv) {
   capture_opts.synthetic_displays = cfg.synthetic_displays;
   capture_opts.compress = !cfg.no_compress;
   capture_opts.show_remote_cursor = auth->settings().show_remote_cursor;
-#if defined(_WIN32)
-  // Start the optional session service first: it launches the secure-desktop
-  // helper, which start_capture() may prefer over DXGI. On Linux the service
-  // is a systemd login autostart for the desktop shell; the core must not
-  // start it from inside the app or it would spawn a second instance.
+  // Bring the optional privilege helper in line with the setting before
+  // capture starts: on Windows it launches the secure-desktop helper that
+  // start_capture() may prefer over DXGI, and every other platform owns no
+  // helper, so the call does nothing there.
   std::string service_error;
-  if (auth->settings().service_desired_running) {
-    start_session_service(service_error);
-  } else {
-    stop_session_service(service_error);
+  platform::sync_session_helper(auth->settings().service_desired_running,
+                                &service_error);
+  if (!service_error.empty()) {
+    std::vector<diag_field> fields;
+    fields.push_back({"desired",
+                      auth->settings().service_desired_running ? "running"
+                                                               : "stopped"});
+    fields.push_back({"reason", service_error});
+    diag().log(diag_level::warn, "service.sync", std::string(), fields);
   }
-#endif
   std::string capture_note;
   std::shared_ptr<capture_source> capture =
       start_capture(capture_opts, !cfg.no_capture, capture_note);
@@ -1436,12 +1430,16 @@ int main(int argc, char** argv) {
   discovery->set_enabled(false);
   capture->stop();
   clipboard.reset();
-#if defined(_WIN32)
-  // Stop the helper only on a real exit. It is started above when the user
-  // asked for it, and the app's own lifetime defines when it is no longer
-  // needed. The Linux systemd unit is managed by the user manager instead.
-  stop_session_service(service_error);
-#endif
+  // A helper this process started must not outlive it. Non-Windows platforms
+  // own no helper: their systemd user unit belongs to the user manager, so
+  // this call reports nothing.
+  std::string helper_error;
+  platform::release_session_helper(&helper_error);
+  if (!helper_error.empty()) {
+    std::vector<diag_field> fields;
+    fields.push_back({"reason", helper_error});
+    diag().log(diag_level::warn, "service.release", std::string(), fields);
+  }
   p2p->stop();
   server_client_state->stop();
   // Stop the HTTP/3 listeners while their loop is still alive: the listener's

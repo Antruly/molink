@@ -291,6 +291,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_process.cpp
   src/platform/host_process.cpp
   src/platform/child_process.cpp
+  src/platform/session_helper.cpp
   src/platform/secure_desktop_watch.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
@@ -2089,6 +2090,31 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_display_session
   COMMAND molink-core-platform-display-session-test)
+
+# Who owns the optional privilege helper: Windows starts and stops its
+# LocalSystem service from the core, Linux leaves the systemd user unit to the
+# user manager. The rule is pure, so the no-op half is asserted on every host;
+# the Windows half compiles the real service calls in and links advapi32.
+add_executable(molink-core-platform-session-helper-test
+  tests/platform_session_helper_test.cpp
+  src/platform/session_helper.cpp
+  src/service_control.cpp
+)
+target_include_directories(molink-core-platform-session-helper-test
+  PRIVATE src)
+if(WIN32)
+  target_link_libraries(molink-core-platform-session-helper-test PRIVATE
+    advapi32 shell32 wtsapi32)
+endif()
+set_target_properties(molink-core-platform-session-helper-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-session-helper-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_session_helper
+  COMMAND molink-core-platform-session-helper-test)
 
 # Private file writes (settings, 2FA key, sessions, identity, UI prefs): the
 # bytes must land exactly, an existing file must be replaced in one step, and
