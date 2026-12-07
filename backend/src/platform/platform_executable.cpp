@@ -53,11 +53,12 @@ std::string executable_path() {
     buffer.assign(size, '\0');
     if (_NSGetExecutablePath(buffer.data(), &size) != 0) return std::string();
   }
-  buffer.resize(std::char_traits<char>::length(buffer.c_str()));
+  const std::size_t length = std::char_traits<char>::length(buffer.data());
+  buffer.resize(length);
   std::error_code ec;
-  const std::filesystem::path resolved =
-      std::filesystem::weakly_canonical(std::filesystem::path(buffer), ec);
-  return ec ? std::string(buffer.begin(), buffer.end()) : resolved.string();
+  const std::filesystem::path resolved = std::filesystem::weakly_canonical(
+      std::filesystem::path(std::string(buffer.data(), length)), ec);
+  return ec ? std::string(buffer.data(), length) : resolved.string();
 #elif defined(__linux__)
   std::error_code ec;
   const std::filesystem::path target =
