@@ -30,6 +30,7 @@
 #include "diag_log.h"
 #include "download_root.h"
 #include "directory_listing.h"
+#include "platform/paths.h"
 #include "sha256.h"
 #include "util.h"
 
@@ -66,25 +67,10 @@ std::string random_hex_tag(std::size_t digits) {
   return out;
 }
 
-std::string home_directory() {
-#if defined(_WIN32)
-  // The environment block is Unicode; reading it as narrow text would use the
-  // ANSI code page and mangle a Chinese user name on a zh-CN host.
-  const wchar_t* profile = _wgetenv(L"USERPROFILE");
-  if (profile != nullptr && *profile != L'\0') {
-    return path_to_utf8(fs::path(std::wstring(profile)));
-  }
-  const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
-  const wchar_t* path = _wgetenv(L"HOMEPATH");
-  if (drive != nullptr && path != nullptr) {
-    return path_to_utf8(fs::path(std::wstring(drive) + path));
-  }
-  return "C:\\";
-#else
-  const char* home = std::getenv("HOME");
-  return home != nullptr && *home != '\0' ? home : "/";
-#endif
-}
+/// The user's home directory. The rule (and the Windows wide-environment
+/// lookup that keeps a non-ASCII profile name intact) lives in the platform
+/// layer, so the file channel and the HTTP API cannot disagree about it.
+using platform::home_directory;
 
 /// Reserves `path` exclusively (`O_EXCL`). The returned handle is only used as
 /// a collision test: the actual writes go through `item.out`.

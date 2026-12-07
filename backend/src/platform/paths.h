@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -54,6 +56,52 @@ inline std::string to_native_separators(std::string path, os_family os) {
 /// no real variable has to be set or cleared.
 using env_lookup = std::function<std::string(const char*)>;
 
+/// UTF-8 text of a UTF-16 string.
+///
+/// Windows keeps the environment block and every profile path in UTF-16. Read
+/// through the narrow `getenv`, a profile such as `C:\Users\张伟` comes back in
+/// the ANSI code page and is mangled before it reaches JSON or a filesystem
+/// call, which is why the Windows home lookup below reads the wide block.
+/// Lone surrogates become U+FFFD so a damaged value yields a usable path
+/// instead of an invalid UTF-8 string on the wire.
+inline std::string utf16_to_utf8(const std::u16string& text) {
+  std::string out;
+  out.reserve(text.size() * 3);
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    uint32_t code = text[i];
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const uint32_t low = i + 1 < text.size() ? text[i + 1] : 0;
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        ++i;
+      } else {
+        code = 0xfffd;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      code = 0xfffd;
+    }
+    if (code < 0x80) {
+      out.push_back(static_cast<char>(code));
+    } else if (code < 0x800) {
+      out.push_back(static_cast<char>(0xc0 | (code >> 6)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    } else if (code < 0x10000) {
+      out.push_back(static_cast<char>(0xe0 | (code >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    } else {
+      out.push_back(static_cast<char>(0xf0 | (code >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3f)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    }
+  }
+  return out;
+}
+
+/// UTF-16 environment lookup, the shape the Windows block really has.
+using env_lookup_utf16 = std::function<std::u16string(const char16_t*)>;
+
 inline env_lookup process_env() {
   return [](const char* name) {
     const char* value = std::getenv(name);
@@ -74,6 +122,25 @@ inline std::string home_directory(os_family os, const env_lookup& env) {
     return "C:\\";
   }
   const std::string home = env("HOME");
+  return home.empty() ? "/" : home;
+}
+
+/// The same rule against a UTF-16 environment block.
+///
+/// Windows answers this one: the narrow `env_lookup` cannot name a profile
+/// whose user name is outside the ANSI code page. POSIX has no wide block, so
+/// it is only used by the tests to assert the conversion on every host.
+inline std::string home_directory_utf16(os_family os,
+                                        const env_lookup_utf16& env) {
+  if (os == os_family::windows) {
+    const std::string profile = utf16_to_utf8(env(u"USERPROFILE"));
+    if (!profile.empty()) return profile;
+    const std::string drive = utf16_to_utf8(env(u"HOMEDRIVE"));
+    const std::string share = utf16_to_utf8(env(u"HOMEPATH"));
+    if (!drive.empty() && !share.empty()) return drive + share;
+    return "C:\\";
+  }
+  const std::string home = utf16_to_utf8(env(u"HOME"));
   return home.empty() ? "/" : home;
 }
 
@@ -267,8 +334,24 @@ inline std::string echo_path_key(os_family os, std::string path) {
 }
 
 /// Host conveniences: the caller's own OS driven by the real environment.
+///
+/// Windows reads the wide block here (`_wgetenv`) because the narrow one
+/// answers in the ANSI code page; every other family uses `process_env()`.
 inline std::string home_directory() {
+#if defined(_WIN32)
+  return home_directory_utf16(
+      os_family::windows, [](const char16_t* name) -> std::u16string {
+        // wchar_t is 16 bits on Windows, so the two spellings are the same
+        // bytes the system returned.
+        const wchar_t* value =
+            _wgetenv(reinterpret_cast<const wchar_t*>(name));
+        return value == nullptr
+                   ? std::u16string()
+                   : std::u16string(reinterpret_cast<const char16_t*>(value));
+      });
+#else
   return home_directory(host_os(), process_env());
+#endif
 }
 inline std::string clipboard_cache_directory() {
   return clipboard_cache_directory(host_os(), process_env());
