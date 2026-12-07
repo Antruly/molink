@@ -8,13 +8,20 @@ dual-stack listener, or against a global address (with --allow-remote and an
 out-of-band code) to prove the LAN path.
 
 A non-loopback bind authenticates /api/*, and /api/device refuses any peer
-that is not loopback, so the remote case takes the verification code from the
-host operator via --code instead of asking for one.
+that is not loopback, so the remote case cannot read the single-use code the
+way the loopback case does. Pass --long-term-code instead: the probe writes
+that code into the settings file it owns before the core starts, then presents
+it as the session token. Without a value it seeds a random one, so a global
+address can be exercised unattended. --code stays for an operator who already
+knows the host's code.
 
 Usage:
     ipv6_probe.py --core build/molink-core --workdir /tmp/v6 --host ::1
     ipv6_probe.py --core build/molink-core --workdir /tmp/v6 \
-        --host fd00::12 --allow-remote --api-token SECRET --code 123456
+        --bind :: --host 127.0.0.1 --allow-remote --long-term-code
+    ipv6_probe.py --core build/molink-core --workdir /tmp/v6 \
+        --host 240e:370:502:43c1:da43:aeff:fe51:21fc --allow-remote \
+        --api-token SECRET --long-term-code
 
 Exit code is non-zero as soon as one assertion fails.
 """
@@ -22,6 +29,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -145,8 +153,23 @@ def main() -> int:
     parser.add_argument("--code", default="",
                         help="verification code, for a non-loopback bind where "
                              "/api/device refuses")
+    parser.add_argument("--long-term-code", nargs="?", const="", default=None,
+                        metavar="CODE",
+                        help="seed the settings file with this long-term code "
+                             "and present it as the session token; without a "
+                             "value a random one is generated. A non-loopback "
+                             "bind needs this because /api/device refuses.")
     parser.add_argument("--timeout", type=float, default=25.0)
     args = parser.parse_args()
+
+    long_term = args.long_term_code
+    if long_term == "":
+        long_term = "ipv6-" + secrets.token_urlsafe(12)
+    if long_term is not None:
+        if not 8 <= len(long_term) <= 128 or any(
+                ch.isspace() or ord(ch) < 0x20 for ch in long_term):
+            parser.error("--long-term-code must be 8..128 characters "
+                         "without spaces or control characters")
 
     shutil.rmtree(args.workdir, ignore_errors=True)
     os.makedirs(args.workdir, exist_ok=True)
@@ -154,6 +177,8 @@ def main() -> int:
               encoding="ascii") as settings:
         settings.write("allow_remote_access=1\nallow_web_client=1\n"
                        "terminal_enabled=1\n")
+        if long_term is not None:
+            settings.write(f"long_term_code={long_term}\n")
 
     port = free_port_base()
     argv = [args.core, "--host", args.bind or args.host, "--port", str(port),
@@ -190,11 +215,17 @@ def main() -> int:
             if args.code:
                 code = args.code
                 print("note: using the out-of-band verification code")
+            elif long_term is not None:
+                code = long_term
+                print("note: using the seeded long-term code "
+                      f"({len(code)} characters)")
             else:
                 device = http_json(args.host, port, "/api/device",
                                    token=args.api_token)
                 code = (device.get("code") or {}).get("value", "")
                 check(bool(code), "host handed out a verification code")
+            if not check(bool(code), "the probe has a code to present"):
+                return 1
             session = asyncio.run(desktop_session(
                 args.host, port, code, args.timeout, args.api_token))
             check(session["error"] is None,
