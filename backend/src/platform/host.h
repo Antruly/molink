@@ -1,19 +1,27 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 // Facts about the host process that every OS answers differently. Each used to
 // be a `#ifdef` inside the caller: the pid macro lived in both main.cpp and
-// api.cpp, the named-pipe conversation with the LocalSystem session helper sat
-// in api.cpp next to the HTTP routes, and the virtual-file clipboard rule only
-// existed as an `#if defined(_WIN32)` around two lambdas. Callers now ask
-// platform:: and stay platform-neutral.
+// api.cpp, the session id inside util.cpp, the named-pipe conversation with the
+// LocalSystem session helper sat in api.cpp next to the HTTP routes, and the
+// virtual-file clipboard rule only existed as an `#if defined(_WIN32)` around
+// two lambdas. Callers now ask platform:: and stay platform-neutral.
 
 namespace molink::platform {
 
 /// Process id as the OS reports it (GetCurrentProcessId on the Windows side is
 /// the thread-safe variant; _getpid and getpid are equivalent here).
 long process_id();
+
+/// The OS session this process runs in. A core started by a service lives in
+/// session 0 and cannot capture an interactive desktop, so a shell must not
+/// adopt it: the session id is compared before an existing core is reused.
+/// Platforms without Windows-style sessions answer 0, meaning "not
+/// applicable", and their shells never compare it.
+std::uint32_t process_session_id();
 
 /// Send one command to the LocalSystem session helper and return its JSON
 /// answer. Only Windows installs that helper, so every other platform answers

@@ -53,6 +53,7 @@
 #include "util.h"
 #include "version.h"
 #include "platform/host.h"
+#include "platform/net_addresses.h"
 
 namespace molink {
 namespace {
@@ -823,7 +824,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     j["protocol_min"] = protocol::kProtocolMin;
     j["protocol_max"] = protocol::kProtocolMax;
     j["pid"] = current_pid();
-    j["session_id"] = current_session_id();
+    j["session_id"] = platform::process_session_id();
     j["uptime_ms"] = uptime_ms(deps.started_ms);
     j["sessions"] = deps.registry->size();
     resp.set_header("Cache-Control", "no-store").json(j);
@@ -2577,7 +2578,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["protocol_min"] = protocol::kProtocolMin;
             j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
-    j["session_id"] = current_session_id();
+    j["session_id"] = platform::process_session_id();
             j["tls"] = deps.tls_enabled;
             // Device credentials are loopback-only: `deps.auth->local_session_token()`
             // authenticates every request on this core, so handing it (or
@@ -2599,11 +2600,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                 deps.auth ? deps.auth->settings().avatar : std::string();
             j["platform"] = device_platform();
             j["addresses"] = uvcpp_json::array();
-            for (const std::string& address : local_ipv4_addresses()) {
+            for (const std::string& address : platform::local_ipv4_addresses()) {
               j["addresses"].push_back(address);
             }
             // IPv6 literal: the client brackets it when a port is appended.
-            for (const std::string& address : local_ipv6_addresses()) {
+            for (const std::string& address : platform::local_ipv6_addresses()) {
               j["addresses"].push_back(address);
             }
             j["code"]["mode"] = code.mode;
@@ -4207,7 +4208,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["protocol_min"] = protocol::kProtocolMin;
             j["protocol_max"] = protocol::kProtocolMax;
             j["pid"] = current_pid();
-    j["session_id"] = current_session_id();
+    j["session_id"] = platform::process_session_id();
             j["uptime_ms"] = uptime_ms(deps.started_ms);
             j["bind"]["host"] = deps.config.host;
             j["bind"]["port"] = effective_port(deps);
