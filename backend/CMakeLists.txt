@@ -228,6 +228,7 @@ set(MOLINK_CORE_SOURCES
   src/call_hub.cpp
   src/server_client.cpp
   src/net/device_address.cpp
+  src/net/endpoint.cpp
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
@@ -875,6 +876,7 @@ add_test(NAME terminal_frame COMMAND molink-core-terminal-frame-test)
 add_executable(molink-core-ip-allowlist-test
   tests/ip_allowlist_test.cpp
   src/net/ip_allowlist.cpp
+  src/net/endpoint.cpp
 )
 target_include_directories(molink-core-ip-allowlist-test PRIVATE src)
 if(WIN32)
@@ -890,6 +892,27 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME ip_allowlist COMMAND molink-core-ip-allowlist-test)
 
+# Endpoint text: host:port / [v6]:port / bare v6, plus loopback and private
+# classification. Pure inet_pton and string work, so it needs no libuvcpp and
+# runs on every CI host.
+add_executable(molink-core-endpoint-test
+  tests/endpoint_test.cpp
+  src/net/endpoint.cpp
+)
+target_include_directories(molink-core-endpoint-test PRIVATE src)
+if(WIN32)
+  # inet_pton lives in Winsock.
+  target_link_libraries(molink-core-endpoint-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-endpoint-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-endpoint-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME endpoint COMMAND molink-core-endpoint-test)
+
 # Directory responses: the optional LAN `address` is parsed next to the public
 # `host`, private-address classification is exact at every boundary, and the
 # connect plan only adds a LAN hop when it can actually fall back. Needs
@@ -898,6 +921,7 @@ if(MOLINK_BUILD_CORE)
 add_executable(molink-core-device-address-test
   tests/device_address_test.cpp
   src/net/device_address.cpp
+  src/net/endpoint.cpp
 )
 target_include_directories(molink-core-device-address-test PRIVATE src)
 if(UVP_UVCPP_PREFIX)
@@ -2668,6 +2692,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/net/directory_http.cpp
     src/net/id_register_diagnostics.cpp
     src/net/device_address.cpp
+    src/net/endpoint.cpp
     src/server_status_json.cpp
     src/server_client.cpp
     src/auth_state.cpp

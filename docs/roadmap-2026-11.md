@@ -320,7 +320,7 @@
 | 打包 | 安装包/服务命令行的 `--host` 说明更新；防火墙规则加 v6（`netsh advfirewall` 的 `dir=in` 规则默认双栈，需确认） | 真机 `netsh` 规则含 v6 |
 
 ### 10.3 任务拆分
-- [ ] **V1 地址层**：`parse_endpoint()` + loopback/private v6 判定 + 单测（纯函数，Linux 可测）
+- [x] **V1 地址层**：`net/endpoint.{h,cpp}` 的 `parse_endpoint()` 一套文法（`host:port`、`[v6]:port`、裸 v6、裸 v6 + 套接字风格的 `host:port`），返回 host/port/地址族；`is_loopback_address()` 认 127/8、`::1`、`::ffff:127.x`；`is_private_address()` 认 RFC1918、169.254/16、`fc00::/7`、`fe80::/10`。验收：`molink-core-endpoint-test` 90 项（含 `::1`、`[::1]:28418`、`fe80::1%eth0`、`2001:db8::1` 不把最后一组当端口）；`p2p_manager::parse_endpoint`、`allowlist_is_loopback`、`is_lan_address` 三处改为调用它，原有 `ip_allowlist`（173 项）与 `device_address`（64 项）用例不改即通过。`util.cpp::is_loopback_peer` 暂留（它只处理栈给出的规范 peer 串，归并需要给 10 个测试目标补 Winsock，单独一片）。
 - [x] **V2 监听双栈**：core 默认绑定 `::`，v4 仍可连。验收：`ss -ltnH 'sport = :<port>'` → `*:<port>`；`http://[::1]:<port>/healthz` 与 `http://127.0.0.1:<port>/healthz` 都回 200；`functional_suite.py` 增加 IPv6 回环检查（无 v6 的 runner 打 note 跳过）；前端不再把 `::`/`0.0.0.0` 当可拨地址（`isAnyAddressHost`，单测 `frontend/src/lib/net.test.mjs`）。端口映射的监听仍只做 v4。
 - [ ] **V3 发现**：v6 组播/mDNS，保留 v4 回退
 - [ ] **V4 ICE v6 直连**：候选与快速路径，日志 `p2p.path=direct_v6|stun|relay`
