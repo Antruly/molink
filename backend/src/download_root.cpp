@@ -1,20 +1,14 @@
 #include "download_root.h"
 
-#include <cctype>
-#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
 #include "platform/executable.h"
+#include "platform/file_info.h"
+#include "platform/paths.h"
 #include "util.h"
 
 namespace molink {
@@ -25,11 +19,6 @@ namespace fs = std::filesystem;
 /// Device ids arrive as 64-character client identities; longer names are
 /// truncated on a UTF-8 boundary so the directory stays portable.
 constexpr std::size_t kMaxComponentBytes = 64;
-
-std::string env_value(const char* name) {
-  const char* value = std::getenv(name);
-  return value != nullptr ? std::string(value) : std::string();
-}
 
 std::string trim_copy(const std::string& value) {
   std::size_t begin = 0;
@@ -76,12 +65,9 @@ std::string comparable_path(const fs::path& path) {
     if (ch == '\\') ch = '/';
   }
   while (text.size() > 1 && text.back() == '/') text.pop_back();
-#if defined(_WIN32)
-  for (char& ch : text) {
-    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-  }
-#endif
-  return text;
+  // Windows compares case-insensitively; the shared key also owns the
+  // separator rule, so both the echo match and this containment test agree.
+  return platform::echo_path_key(platform::host_os(), std::move(text));
 }
 
 /// True when @p candidate is @p parent or lives underneath it. Both paths must
@@ -97,40 +83,14 @@ bool is_within(const fs::path& candidate, const fs::path& parent) {
 }
 
 bool is_directory_writable(const fs::path& path) {
-#if defined(_WIN32)
-  return _waccess(path.c_str(), 2) == 0;
-#else
-  return ::access(path.c_str(), W_OK) == 0;
-#endif
+  return platform::directory_writable(path_to_utf8(path));
 }
 
 std::vector<fs::path> system_directories() {
   std::vector<fs::path> roots;
-#if defined(_WIN32)
-  const std::string windows = env_value("SystemRoot");
-  if (!windows.empty()) roots.push_back(path_from_utf8(windows));
-  const std::string program_files = env_value("ProgramFiles");
-  if (!program_files.empty()) roots.push_back(path_from_utf8(program_files));
-  const std::string program_files_x86 = env_value("ProgramFiles(x86)");
-  if (!program_files_x86.empty()) {
-    roots.push_back(path_from_utf8(program_files_x86));
+  for (const std::string& root : platform::system_roots()) {
+    roots.push_back(path_from_utf8(root));
   }
-  const std::string program_data = env_value("ProgramData");
-  if (!program_data.empty()) roots.push_back(path_from_utf8(program_data));
-  // The environment can be stripped (a service account); keep the usual
-  // locations as literals as well.
-  roots.push_back(path_from_utf8("C:\\Windows"));
-  roots.push_back(path_from_utf8("C:\\Program Files"));
-  roots.push_back(path_from_utf8("C:\\Program Files (x86)"));
-  roots.push_back(path_from_utf8("C:\\ProgramData"));
-#else
-  for (const char* path : {"/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32",
-                           "/lib64", "/libx32", "/boot", "/sys", "/proc",
-                           "/dev", "/var", "/System", "/Library",
-                           "/Applications", "/private", "/cores"}) {
-    roots.push_back(fs::path(path));
-  }
-#endif
   return roots;
 }
 
@@ -150,19 +110,7 @@ download_root_check failure(download_root_error error, std::string message) {
 }  // namespace
 
 std::string default_download_root() {
-  std::string home;
-#if defined(_WIN32)
-  home = env_value("USERPROFILE");
-  if (home.empty()) {
-    const std::string drive = env_value("HOMEDRIVE");
-    const std::string path = env_value("HOMEPATH");
-    if (!drive.empty() && !path.empty()) home = drive + path;
-  }
-#else
-  home = env_value("HOME");
-#endif
-  if (home.empty()) return std::string();
-  return path_to_utf8(path_from_utf8(home) / "moLink");
+  return platform::download_root_directory();
 }
 
 std::string resolve_download_root(const std::string& configured) {

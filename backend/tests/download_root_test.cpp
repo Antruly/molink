@@ -14,6 +14,8 @@
 #include <string>
 
 #include "download_root.h"
+#include "platform/file_info.h"
+#include "platform/paths.h"
 #include "util.h"
 
 #if !defined(_WIN32)
@@ -128,10 +130,18 @@ void test_default_download_root() {
 #endif
   expect_eq(molink::default_download_root(), joined(home / "moLink"),
             "the default root is the platform home plus moLink");
+  expect_eq(molink::default_download_root(),
+            molink::platform::download_root_directory(),
+            "the default root comes from the shared path policy");
 }
 
 void test_validation(const fs::path& dir) {
   using molink::download_root_error;
+
+  expect(molink::platform::directory_writable(joined(dir)),
+         "an existing directory reports writable");
+  expect(!molink::platform::directory_writable(joined(dir / "missing")),
+         "a missing directory does not report writable");
 
   expect(molink::validate_download_root("relative/moLink").error ==
              download_root_error::relative,

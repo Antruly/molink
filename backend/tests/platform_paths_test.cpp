@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "platform/executable.h"
 #include "platform/paths.h"
@@ -133,6 +134,66 @@ void test_echo_path_key() {
             "windows: an already-forward-slash path folds the same way");
 }
 
+void test_download_root_and_system_roots() {
+  // Default storage root: the OS home plus moLink, with the Windows
+  // HOMEDRIVE+HOMEPATH fallback and an empty answer when no home is named.
+  expect_eq(platform::download_root_directory(
+                os_family::windows, env_from({{"USERPROFILE", "C:\\Users\\Z"}})),
+            "C:\\Users\\Z\\moLink", "windows: download root under the profile");
+  expect_eq(platform::download_root_directory(
+                os_family::windows,
+                env_from({{"HOMEDRIVE", "D:"}, {"HOMEPATH", "\\Users\\Z"}})),
+            "D:\\Users\\Z\\moLink",
+            "windows: HOMEDRIVE+HOMEPATH stands in for the profile");
+  expect_eq(platform::download_root_directory(os_family::windows, env_from({})),
+            std::string(), "windows: no home means no default root");
+  expect_eq(platform::download_root_directory(
+                os_family::linux_, env_from({{"HOME", "/home/z"}})),
+            "/home/z/moLink", "linux: download root under $HOME");
+  expect_eq(platform::download_root_directory(
+                os_family::macos, env_from({{"HOME", "/Users/z"}})),
+            "/Users/z/moLink", "macos: download root under $HOME");
+  expect_eq(platform::download_root_directory(os_family::linux_, env_from({})),
+            std::string(), "linux: an empty environment has no default root");
+
+  // System roots: Windows trusts the environment first and keeps the literal
+  // spellings for a service account whose environment was stripped.
+  const std::vector<std::string> windows_roots = platform::system_roots(
+      os_family::windows,
+      env_from({{"SystemRoot", "D:\\Win"},
+                {"ProgramFiles", "D:\\PF"},
+                {"ProgramFiles(x86)", "D:\\PF86"},
+                {"ProgramData", "D:\\PD"}}));
+  expect(windows_roots.size() == 8, "windows: four env roots and four literals");
+  expect(windows_roots[0] == "D:\\Win" &&
+             windows_roots[1] == "D:\\PF" &&
+             windows_roots[2] == "D:\\PF86" &&
+             windows_roots[3] == "D:\\PD",
+         "windows: the environment names the roots first");
+  expect(windows_roots[4] == "C:\\Windows" &&
+             windows_roots[5] == "C:\\Program Files" &&
+             windows_roots[6] == "C:\\Program Files (x86)" &&
+             windows_roots[7] == "C:\\ProgramData",
+         "windows: the literal roots survive an empty environment");
+  expect(platform::system_roots(os_family::windows, env_from({})).size() == 4,
+         "windows: without the environment only the literals remain");
+
+  const std::vector<std::string> posix_roots =
+      platform::system_roots(os_family::linux_, env_from({}));
+  expect(posix_roots.size() == 18, "linux: the fixed system prefix list");
+  expect(posix_roots[0] == "/usr" && posix_roots[1] == "/etc",
+         "linux: /usr and /etc come first");
+  bool has_macos_roots = false;
+  for (const std::string& root : posix_roots) {
+    if (root == "/System" || root == "/Library" || root == "/Applications") {
+      has_macos_roots = true;
+    }
+  }
+  expect(has_macos_roots, "the POSIX list also covers macOS system folders");
+  expect(platform::system_roots(os_family::macos, env_from({})) == posix_roots,
+         "macos and linux share the POSIX list");
+}
+
 void test_parent_directory() {
   // Windows keeps the drive root intact and accepts either separator; the
   // other families only know '/'.
@@ -213,6 +274,7 @@ int main() {
   test_macos();
   test_linux();
   test_echo_path_key();
+  test_download_root_and_system_roots();
   test_parent_directory();
   test_executable_path();
   test_host_identity();

@@ -60,4 +60,11 @@ struct volume {
 /// it has one root ("/") rather than a drive table.
 std::vector<volume> logical_volumes();
 
+/// True when this process may create files in the existing directory @p
+/// utf8_path. POSIX answers through `access(W_OK)`, which honours ACLs and a
+/// read-only mount; on Windows `_waccess` is the same check for the wide path,
+/// because file attributes alone cannot tell read-only from writable. A path
+/// that does not exist answers false.
+bool directory_writable(const std::string& utf8_path);
+
 }  // namespace molink::platform

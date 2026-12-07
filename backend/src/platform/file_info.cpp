@@ -10,6 +10,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "util.h"
@@ -71,6 +74,15 @@ file_flags merge_file_flags(const std::string& name, bool symlink,
     out.link = out.link || attributes.reparse;
   }
   return out;
+}
+
+bool directory_writable(const std::string& utf8_path) {
+  const fs::path path = path_from_utf8(utf8_path);
+#if defined(_WIN32)
+  return _waccess(path.c_str(), 2) == 0;
+#else
+  return ::access(path.c_str(), W_OK) == 0;
+#endif
 }
 
 }  // namespace molink::platform
