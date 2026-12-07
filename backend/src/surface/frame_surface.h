@@ -6,6 +6,8 @@
 #include <mutex>
 #include <string>
 
+#include "platform/shared_mapping.h"
+
 namespace molink {
 
 /// Publishes decoded pictures to the desktop shell so it can render them
@@ -56,9 +58,9 @@ class frame_surface {
   bool map(int max_width, int max_height);
   void unmap();
 
-  int fd_ = -1;
-  void* mapping_ = nullptr;
-  std::size_t bytes_ = 0;
+  /// The backing file's location and mapping call are the platform layer's
+  /// business (/dev/shm where available, the temp directory otherwise).
+  platform::shared_mapping mapping_;
   std::size_t slot_bytes_ = 0;
   int max_width_ = 0;
   int max_height_ = 0;
