@@ -283,6 +283,75 @@ void test_executable_path() {
          "executable_directory is a prefix of the executable path");
 }
 
+void test_log_directory_windows() {
+  using platform::log_directory;
+  const auto installed = [](const std::string& path) {
+    return path == "C:\\ProgramData\\moLink";
+  };
+  const auto absent = [](const std::string&) { return false; };
+  const env_lookup service_env =
+      env_from({{"ProgramData", "C:\\ProgramData"},
+                {"LOCALAPPDATA", "C:\\Users\\Z\\AppData\\Local"},
+                {"APPDATA", "C:\\Users\\Z\\AppData\\Roaming"}});
+
+  // The installer's directory exists: the service and the desktop user share
+  // one log location.
+  expect_eq(log_directory(os_family::windows, service_env, installed),
+            "C:\\ProgramData\\moLink\\logs",
+            "windows: ProgramData logs when the installer made the directory");
+  // A portable run cannot write there: per-user data directory instead.
+  expect_eq(log_directory(os_family::windows, service_env, absent),
+            "C:\\Users\\Z\\AppData\\Local\\moLink\\logs",
+            "windows: LOCALAPPDATA fallback for a portable run");
+  // A service account with a stripped environment keeps only %APPDATA%.
+  expect_eq(log_directory(os_family::windows,
+                          env_from({{"APPDATA", "C:\\Users\\Z\\AppData\\Roaming"}}),
+                          absent),
+            "C:\\Users\\Z\\AppData\\Roaming\\moLink\\logs",
+            "windows: APPDATA is the last per-user fallback");
+  // Nothing set at all: still a usable absolute path, never empty.
+  expect_eq(log_directory(os_family::windows, env_from({}), absent),
+            "C:\\ProgramData\\moLink\\logs",
+            "windows: ProgramData spelling survives an empty environment");
+  // A redirected ProgramData is honoured for the probe and the fallback.
+  expect_eq(log_directory(os_family::windows,
+                          env_from({{"ProgramData", "D:\\Corp\\Data"}}),
+                          installed),
+            "D:\\Corp\\Data\\moLink\\logs",
+            "windows: redirected ProgramData is used verbatim");
+}
+
+void test_log_directory_posix() {
+  using platform::log_directory;
+  const auto absent = [](const std::string&) { return false; };
+  expect_eq(log_directory(os_family::macos,
+                          env_from({{"HOME", "/Users/z"}}), absent),
+            "/Users/z/Library/Logs/moLink", "macos: logs live in Library/Logs");
+  expect_eq(log_directory(os_family::macos, env_from({}), absent), "",
+            "macos: no HOME means no log directory");
+  expect_eq(log_directory(os_family::linux_,
+                          env_from({{"XDG_DATA_HOME", "/data/z"},
+                                    {"HOME", "/home/z"}}),
+                          absent),
+            "/data/z/molink/logs", "linux: XDG_DATA_HOME wins");
+  expect_eq(log_directory(os_family::linux_, env_from({{"HOME", "/home/z"}}),
+                          absent),
+            "/home/z/.local/share/molink/logs",
+            "linux: XDG_DATA_HOME unset falls back to ~/.local/share");
+  expect_eq(log_directory(os_family::linux_, env_from({}), absent), "",
+            "linux: no HOME means no log directory");
+}
+
+void test_host_log_directory() {
+  // The host wrapper probes the real filesystem; on Linux and macOS the probe
+  // is never consulted, so the answer must equal the pure rule.
+  expect_eq(platform::log_directory(),
+            platform::log_directory(
+                platform::host_os(), platform::process_env(),
+                [](const std::string&) { return false; }),
+            "the host log directory follows the pure rule");
+}
+
 void test_host_identity() {
   // The convenience wrappers must agree with the explicit-family calls for
   // this build's own OS, so a caller cannot drift from the tested policy.
@@ -316,6 +385,9 @@ int main() {
   test_config_directory();
   test_parent_directory();
   test_executable_path();
+  test_log_directory_windows();
+  test_log_directory_posix();
+  test_host_log_directory();
   test_host_identity();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

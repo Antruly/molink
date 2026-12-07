@@ -2048,6 +2048,24 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_paths COMMAND molink-core-platform-paths-test)
 
+# UTC reading of broken-down time, shared by the diagnostic log and the
+# directory client's `Retry-After` parser. Header-inline, so the target adds no
+# source file; the assertions cover the epoch, a negative instant and the
+# irrelevance of the DST flag.
+add_executable(molink-core-platform-time-convert-test
+  tests/platform_time_convert_test.cpp
+)
+target_include_directories(molink-core-platform-time-convert-test PRIVATE src)
+set_target_properties(molink-core-platform-time-convert-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-time-convert-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_time_convert
+  COMMAND molink-core-platform-time-convert-test)
+
 # Private file writes (settings, 2FA key, sessions, identity, UI prefs): the
 # bytes must land exactly, an existing file must be replaced in one step, and
 # the file must be owner-only afterwards. Runs on the host filesystem so each

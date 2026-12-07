@@ -18,6 +18,9 @@
 #include <utility>
 #include <vector>
 
+#include "platform/paths.h"
+#include "platform/time_convert.h"
+
 namespace molink {
 namespace {
 
@@ -78,15 +81,6 @@ struct local_time {
   int offset_minutes = 0;
 };
 
-/// Portable timegm: interpret the broken-down fields as UTC.
-std::time_t utc_from_tm(std::tm* tm_value) {
-#if defined(_WIN32)
-  return _mkgmtime(tm_value);
-#else
-  return timegm(tm_value);
-#endif
-}
-
 /// `localtime`/`gmtime` reuse one static buffer. The logger is called from
 /// the app loop, the capture thread and the retention thread, so convert under
 /// one lock rather than depending on the platform's `_s`/`_r` flavour (MSVC
@@ -116,7 +110,8 @@ local_time to_local(int64_t epoch_ms) {
   out.second = local_tm.tm_sec;
   // Offset of the local wall clock from UTC at this instant, DST included.
   std::tm copy = local_tm;
-  const int64_t local_as_utc = static_cast<int64_t>(utc_from_tm(&copy));
+  const int64_t local_as_utc =
+      static_cast<int64_t>(platform::utc_time(&copy));
   out.offset_minutes =
       static_cast<int>((local_as_utc - seconds) / 60);
   return out;
@@ -949,32 +944,9 @@ std::size_t diag_log::cleanup_old_files() {
 std::string default_diag_directory() {
   const std::string override_dir = env_value("MOLINK_DIAG_LOG_DIR");
   if (!override_dir.empty()) return override_dir;
-#if defined(_WIN32)
-  std::string base = env_value("PROGRAMDATA");
-  if (base.empty()) base = "C:\\ProgramData";
-  const std::string product = base + "\\moLink";
-  std::error_code ec;
-  // The installer creates %ProgramData%\moLink with permissions for the
-  // service and the desktop user. A portable run by a normal user cannot
-  // create it, so use the per-user data directory instead of failing every
-  // write. (No probe file is written here: logging may be switched off.)
-  if (fs::is_directory(product, ec)) return product + "\\logs";
-  const std::string local = env_value("LOCALAPPDATA");
-  if (!local.empty()) return local + "\\moLink\\logs";
-  const std::string appdata = env_value("APPDATA");
-  if (!appdata.empty()) return appdata + "\\moLink\\logs";
-  return product + "\\logs";
-#elif defined(__APPLE__)
-  const std::string home = env_value("HOME");
-  return home.empty() ? std::string()
-                      : home + "/Library/Logs/moLink";
-#else
-  const std::string xdg = env_value("XDG_DATA_HOME");
-  if (!xdg.empty()) return xdg + "/molink/logs";
-  const std::string home = env_value("HOME");
-  return home.empty() ? std::string()
-                      : home + "/.local/share/molink/logs";
-#endif
+  // No probe file is written while deciding: logging may be switched off, and
+  // the ProgramData check only asks whether the installer's directory exists.
+  return platform::log_directory();
 }
 
 diag_log& diag() {
