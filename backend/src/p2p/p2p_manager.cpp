@@ -1,5 +1,7 @@
 #include "p2p/p2p_manager.h"
 
+#include "net/endpoint.h"
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1108,26 +1110,12 @@ void p2p_manager::finish_incoming(const std::string& connect_id,
 
 std::pair<std::string, unsigned int> p2p_manager::parse_endpoint(
     const std::string& endpoint) {
-  if (endpoint.empty()) return {"p2p", 0};
-  std::string host;
-  std::string port;
-  if (endpoint.front() == '[') {
-    const std::size_t close = endpoint.find(']');
-    if (close == std::string::npos) return {endpoint, 0};
-    host = endpoint.substr(1, close - 1);
-    if (close + 2 <= endpoint.size() && endpoint[close + 1] == ':') {
-      port = endpoint.substr(close + 2);
-    }
-  } else {
-    const std::size_t colon = endpoint.rfind(':');
-    if (colon == std::string::npos) return {endpoint, 0};
-    host = endpoint.substr(0, colon);
-    port = endpoint.substr(colon + 1);
-  }
-  const long parsed = std::strtol(port.c_str(), nullptr, 10);
-  const unsigned int value =
-      parsed > 0 && parsed <= 65535 ? static_cast<unsigned int>(parsed) : 0;
-  return {host, value};
+  // libjuice prints the selected pair as "host:port" with no brackets, so the
+  // grammar in net/endpoint.cpp is what decides where the address ends and a
+  // bare IPv6 address does not lose its last group to the port.
+  net::endpoint parsed;
+  if (!net::parse_endpoint(endpoint, parsed)) return {"p2p", 0};
+  return {parsed.host, parsed.port};
 }
 
 }  // namespace molink

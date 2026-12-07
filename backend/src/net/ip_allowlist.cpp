@@ -3,6 +3,8 @@
 #include <cstring>
 #include <utility>
 
+#include "net/endpoint.h"
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -98,19 +100,9 @@ bool fail(allowlist_error* error, std::size_t entry,
 }  // namespace
 
 bool allowlist_is_loopback(const std::string& peer_ip) {
-  if (peer_ip == "localhost") return true;
-
-  parsed_address address;
-  if (!parse_address(peer_ip, address)) return false;
-  if (address.kind == allowlist_entry::family::v4) {
-    return address.bytes[0] == 127;
-  }
-  // ::1
-  static const std::uint8_t kLoopbackV6[16] = {0, 0, 0, 0, 0, 0, 0, 0,
-                                               0, 0, 0, 0, 0, 0, 0, 1};
-  if (std::memcmp(address.bytes, kLoopbackV6, 16) == 0) return true;
-  // ::ffff:127.0.0.0/104
-  return is_v4_mapped(address.bytes) && address.bytes[12] == 127;
+  // One rule for the whole tree: net/endpoint.cpp owns 127/8, ::1 and the
+  // IPv4-mapped spelling of both.
+  return net::is_loopback_address(peer_ip);
 }
 
 bool allowlist_parse(const std::string& text, allowlist& out,
