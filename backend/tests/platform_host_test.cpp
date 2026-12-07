@@ -3,6 +3,7 @@
 // clipboard ownership rule. Each CI host checks its own answer, so the Windows-only
 // paths are exercised by windows-core rather than assumed.
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "platform/host.h"
@@ -102,6 +103,46 @@ int main() {
   expect(!platform::clipboard_virtual_files_owned_by_backend(),
          "non-Windows clipboard backend leaves virtual files to the caller");
 #endif
+
+  // Device name: the default label the settings file and the directory listing
+  // show. Non-empty everywhere, stable across calls, and equal to what the OS
+  // reports on this host.
+  const std::string device = platform::device_name();
+  expect(!device.empty(), "device_name is never empty");
+  expect(device.find('\0') == std::string::npos, "device_name carries no NUL");
+  expect(device.find_first_not_of(" \t\r\n") != std::string::npos,
+         "device_name is not whitespace only");
+  expect(device == platform::device_name(), "device_name is stable across calls");
+#if defined(_WIN32)
+  {
+    const char* computer = std::getenv("COMPUTERNAME");
+    if (computer != nullptr && computer[0] != '\0') {
+      expect(device == computer, "device_name matches COMPUTERNAME");
+    }
+  }
+#else
+  {
+    char host[256] = {};
+    if (::gethostname(host, sizeof(host) - 1) == 0 && host[0] != '\0') {
+      expect(device == host, "device_name matches gethostname");
+    }
+  }
+#endif
+
+  // Pure fallback chain, asserted identically on every host so the Windows
+  // branch cannot rot into compile-only code.
+  expect_eq_string(platform::device_name_from(nullptr, std::string()),
+                   "moLink", "no name at all falls back to moLink");
+  expect_eq_string(platform::device_name_from("", "studio"),
+                   "studio", "empty COMPUTERNAME falls through to host name");
+  expect_eq_string(platform::device_name_from("  \t ", "studio"), "studio",
+                   "whitespace-only COMPUTERNAME counts as missing");
+  expect_eq_string(platform::device_name_from(nullptr, "  studio  "), "studio",
+                   "host name is trimmed");
+  expect_eq_string(platform::device_name_from("  zhuweiye-pc ", "studio"),
+                   "zhuweiye-pc", "COMPUTERNAME wins and is trimmed");
+  expect_eq_string(platform::device_name_from(nullptr, "   "), "moLink",
+                   "whitespace-only host name falls back to moLink");
 
   std::printf("platform_host: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

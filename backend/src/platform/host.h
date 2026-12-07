@@ -36,4 +36,17 @@ std::string session_command(const std::string& command);
 /// to mount or clear.
 bool clipboard_virtual_files_owned_by_backend();
 
+/// Machine name shown as the default device label. Windows answers
+/// COMPUTERNAME, POSIX calls gethostname(); "moLink" when neither yields
+/// anything usable. The caller persists and displays it as UTF-8.
+std::string device_name();
+
+/// Pure half of device_name(), so the fallback chain is assertable on every
+/// host: @p computer_name is the raw COMPUTERNAME (nullptr where the variable
+/// does not exist) and @p host_name the gethostname() answer (empty when the
+/// call failed). Surrounding whitespace is trimmed, a whitespace-only value
+/// counts as missing, and the result is never empty.
+std::string device_name_from(const char* computer_name,
+                             const std::string& host_name);
+
 }  // namespace molink::platform
