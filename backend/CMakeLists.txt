@@ -306,6 +306,7 @@ set(MOLINK_CORE_SOURCES
   src/config.cpp
   src/identity.cpp
   src/update_logic.cpp
+  src/platform/update_environment.cpp
   src/update_service.cpp
   src/update_http.cpp
   src/tls_identity.cpp
@@ -1114,6 +1115,7 @@ if(MOLINK_BUILD_CORE)
     src/update_service.cpp
     src/update_http.cpp
     src/update_logic.cpp
+    src/platform/update_environment.cpp
     src/platform/platform_executable.cpp
     src/platform/platform_host.cpp
     src/platform/child_process.cpp
@@ -1154,6 +1156,26 @@ if(MOLINK_BUILD_CORE)
   add_test(NAME update_service COMMAND molink-core-update-service-test)
   set_tests_properties(update_service PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# Install-shape detection moved out of update_service.cpp: the OS is a parameter
+# and every OS call is a probe, so the Windows and macOS rules are asserted on
+# a Linux host instead of only compiled there.
+add_executable(molink-core-platform-update-environment-test
+  tests/update_environment_test.cpp
+  src/platform/update_environment.cpp
+  src/platform/child_process.cpp
+)
+target_include_directories(molink-core-platform-update-environment-test
+  PRIVATE src)
+set_target_properties(molink-core-platform-update-environment-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-update-environment-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_update_environment
+  COMMAND molink-core-platform-update-environment-test)
 
 # Live network test for the updater's HTTPS path: the GitHub release API, the
 # asset redirect and the asset host itself. It needs the public internet, so it

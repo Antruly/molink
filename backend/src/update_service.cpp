@@ -1,12 +1,8 @@
 #include "update_service.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -16,11 +12,11 @@
 #include "platform/child_process.h"
 #include "platform/executable.h"
 #include "platform/host.h"
+#include "platform/update_environment.h"
 #include "update_http.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
-#include <sys/wait.h>
 #endif
 
 namespace molink {
@@ -35,59 +31,15 @@ constexpr int kRequestTimeoutMs = 120000;
 
 std::string g_release_api = kReleaseApi;
 
-[[maybe_unused]] std::string lower_ascii(std::string value) {
-  for (char& c : value) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return value;
-}
-
-[[maybe_unused]] bool path_prefix(const std::string& path,
-                                  const std::string& prefix) {
-  if (prefix.empty() || path.size() < prefix.size()) return false;
-  return lower_ascii(path.substr(0, prefix.size())) == lower_ascii(prefix);
-}
-
 std::string executable_path() {
   return platform::executable_path();
 }
 
+/// The release API override is the only environment value this file still
+/// reads itself; install-shape probes live in platform/update_environment.
 std::string env_value(const char* name) {
   const char* value = std::getenv(name);
   return value == nullptr ? std::string() : std::string(value);
-}
-
-#if !defined(_WIN32)
-bool command_matches(const std::string& command) {
-  FILE* pipe = ::popen(command.c_str(), "r");
-  if (pipe == nullptr) return false;
-  char buffer[256];
-  bool saw_output = false;
-  while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-    saw_output = true;
-  }
-  const int status = ::pclose(pipe);
-  return saw_output && status != -1 && WIFEXITED(status) &&
-         WEXITSTATUS(status) == 0;
-}
-#endif
-
-[[maybe_unused]] bool directory_writable(const fs::path& dir) {
-  std::error_code ec;
-  if (dir.empty() || !fs::is_directory(dir, ec)) return false;
-  const fs::path probe =
-      dir / (".molink-write-" + std::to_string(
-                                   static_cast<long long>(
-                                       std::chrono::steady_clock::now()
-                                           .time_since_epoch()
-                                           .count())));
-  {
-    std::ofstream out(probe, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << "x";
-  }
-  fs::remove(probe, ec);
-  return true;
 }
 
 std::string sha256_file(const fs::path& path, std::string& error) {
@@ -158,82 +110,9 @@ void update_service::set_release_api_url_for_tests(const std::string& url) {
 
 update::runtime_environment update_service::detect_environment(
     long parent_pid, std::string* core_path) {
-  update::runtime_environment env;
   const std::string core = executable_path();
   if (core_path != nullptr) *core_path = core;
-
-#if defined(_WIN32)
-  env.platform = update::platform_kind::windows_os;
-#if defined(_M_ARM64)
-  env.arch = "arm64";
-#elif defined(_M_IX86)
-  env.arch = "x86";
-#else
-  env.arch = "x64";
-#endif
-  const std::string variant = lower_ascii(env_value("MOLINK_SHELL_VARIANT"));
-  const std::string parent =
-      lower_ascii(platform::parent_process_name(parent_pid));
-  env.windows_native_shell =
-      variant == "native" || parent.find("native") != std::string::npos;
-  const fs::path dir = fs::path(core).parent_path();
-  std::error_code ec;
-  const bool marker = fs::exists(dir / "portable", ec);
-  std::string program_files = env_value("ProgramFiles");
-  const std::string program_files_x86 = env_value("ProgramFiles(x86)");
-  const std::string dir_text = dir.string();
-  const bool under_program_files =
-      path_prefix(dir_text, program_files) ||
-      path_prefix(dir_text, program_files_x86);
-  env.windows_portable =
-      marker || (!under_program_files && directory_writable(dir));
-#elif defined(__APPLE__)
-  env.platform = update::platform_kind::macos_os;
-  (void)parent_pid;
-#if defined(__aarch64__) || defined(__arm64__)
-  env.arch = "arm64";
-#else
-  env.arch = "x64";
-#endif
-  env.macos = true;
-#elif defined(__ANDROID__)
-  env.platform = update::platform_kind::android_os;
-  env.android = true;
-  env.arch = "arm64";
-#else
-  env.platform = update::platform_kind::linux_os;
-  (void)parent_pid;
-#if defined(__x86_64__)
-  env.arch = "x64";
-#elif defined(__i386__)
-  env.arch = "x86";
-#elif defined(__aarch64__)
-  env.arch = "arm64";
-#endif
-  env.appimage = !env_value("APPIMAGE").empty();
-  if (!core.empty()) {
-    // dpkg -S / rpm -qf are the authoritative checks: an unpacked dev build
-    // under /tmp is neither, even on Debian. The distro marker is only a
-    // fallback for a core started from a path the package database does not
-    // know (for example a copied binary).
-    const bool opt_layout = core.rfind("/opt/molink/", 0) == 0;
-    const bool usr_layout = core.rfind("/usr/", 0) == 0;
-    if (opt_layout || usr_layout) {
-      env.deb = command_matches("dpkg -S '" + core + "' 2>/dev/null");
-      if (!env.deb) env.rpm = command_matches("rpm -qf '" + core + "' 2>/dev/null");
-      if (!env.deb && !env.rpm) {
-        std::error_code ec;
-        if (fs::exists("/etc/debian_version", ec)) {
-          env.deb = true;
-        } else if (fs::exists("/etc/redhat-release", ec) ||
-                   fs::exists("/etc/fedora-release", ec)) {
-          env.rpm = true;
-        }
-      }
-    }
-  }
-#endif
-  return env;
+  return platform::detect_update_environment(parent_pid, core);
 }
 
 update_service::update_service(update_settings settings)
