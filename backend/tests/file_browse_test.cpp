@@ -14,6 +14,8 @@
 
 #include "directory_listing.h"
 #include "file_transfer.h"
+#include "platform/file_info.h"
+#include "platform/paths.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -166,6 +168,42 @@ void test_roots_from_drives() {
   const auto none =
       molink::fslist::roots_from_drives(0, [](int) { return 0; }, "");
   expect(none.empty(), "no drive bits and no home means no roots");
+
+  // system_roots now asks the platform layer for an enumerated volume list;
+  // that list feeds the same mapping, so a Windows host and this test share
+  // one code path.
+  const std::vector<molink::platform::volume> volumes = {
+      {'C', 3}, {'D', 5}};
+  const auto from_volumes = molink::fslist::roots_from_volumes(
+      volumes, "C:\\Users\\me");
+  expect(from_volumes.size() == 3, "two volumes plus the home shortcut");
+  if (from_volumes.size() == 3) {
+    expect(from_volumes[0].name == "C:" && from_volumes[0].path == "C:\\" &&
+               from_volumes[0].kind == molink::fslist::root_kind::fixed,
+           "an enumerated fixed volume becomes the C: root");
+    expect(from_volumes[1].name == "D:" &&
+               from_volumes[1].kind == molink::fslist::root_kind::cdrom,
+           "an enumerated cdrom volume keeps its kind");
+    expect(from_volumes[2].kind == molink::fslist::root_kind::home,
+           "the home shortcut follows the volumes");
+  }
+  const auto no_volumes =
+      molink::fslist::roots_from_volumes({}, std::string());
+  expect(no_volumes.empty(),
+         "a host without volumes and without a home lists no roots");
+
+  // What this build's platform layer reports, through the same production
+  // call the file panel makes.
+  const auto host_roots = molink::fslist::system_roots("/home/zwy");
+  expect(!host_roots.empty(), "system_roots always reports at least one root");
+  if (molink::platform::host_os() == molink::platform::os_family::windows) {
+    expect(host_roots.back().kind == molink::fslist::root_kind::home,
+           "Windows lists the home shortcut last");
+  } else {
+    expect(host_roots.front().path == "/" &&
+               host_roots.front().kind == molink::fslist::root_kind::fixed,
+           "POSIX reports / as the only fixed root");
+  }
   const auto posix = molink::fslist::system_roots("/home/me");
 #if defined(_WIN32)
   expect(!posix.empty(), "Windows enumerates at least one drive");
@@ -349,6 +387,94 @@ void test_browse_anywhere() {
   fs::remove_all(base, ec);
 }
 
+// The hidden/system/junction markers used to be an `#if defined(_WIN32)` block
+// inside the enumeration. The rules are pure now, so the Windows attribute bits
+// are asserted here on every host, and only the "does this OS report
+// attributes at all" part depends on where the test runs.
+void test_platform_file_flags() {
+  using molink::platform::file_attributes;
+  using molink::platform::file_flags;
+  using molink::platform::merge_file_flags;
+
+  const file_attributes none;  // valid = false: no per-OS metadata
+  const file_flags dot = merge_file_flags(".bashrc", false, none);
+  expect(dot.hidden && !dot.system && !dot.link,
+         "a leading dot hides the entry on every platform");
+
+  const file_flags plain = merge_file_flags("readme.txt", false, none);
+  expect(!plain.hidden && !plain.system && !plain.link,
+         "an ordinary name carries no markers");
+
+  file_attributes windows_bits;
+  windows_bits.valid = true;
+  windows_bits.hidden = true;
+  windows_bits.system = true;
+  const file_flags marked = merge_file_flags("boot.ini", false, windows_bits);
+  expect(marked.hidden && marked.system && !marked.link,
+         "the Win32 hidden and system bits reach the listing row");
+
+  file_attributes junction;
+  junction.valid = true;
+  junction.reparse = true;
+  const file_flags linked = merge_file_flags("junction", false, junction);
+  expect(linked.link && !linked.hidden,
+         "a reparse point is reported as a link, not as hidden");
+
+  const file_flags symlink = merge_file_flags("link-alpha", true, none);
+  expect(symlink.link, "a symlink is reported as a link");
+
+  // A file whose attributes cannot be read must keep the row it would have
+  // without metadata: the entry is listed, not dropped and not mislabelled.
+  file_attributes unreadable;
+  const file_flags kept = merge_file_flags("note.txt", false, unreadable);
+  expect(!kept.hidden && !kept.system && !kept.link,
+         "unreadable attributes leave the name-based markers");
+
+  // Real attributes through the platform call: Windows reports a valid set,
+  // POSIX deliberately answers "none" (a dot file is the whole convention).
+  const fs::path base =
+      fs::temp_directory_path() / "molink-platform-file-info-test";
+  std::error_code ec;
+  fs::remove_all(base, ec);
+  fs::create_directories(base, ec);
+  {
+    std::ofstream file(base / "note.txt", std::ios::binary);
+    file << "hello";
+  }
+  const file_attributes real =
+      molink::platform::read_file_attributes(native(base / "note.txt"));
+  if (molink::platform::host_os() == molink::platform::os_family::windows) {
+    expect(real.valid, "Windows reads attributes for a real file");
+  } else {
+    expect(!real.valid, "POSIX reports no extra attributes");
+  }
+  const file_attributes missing =
+      molink::platform::read_file_attributes(native(base / "gone.txt"));
+  expect(!missing.valid && !missing.hidden && !missing.system &&
+             !missing.reparse,
+         "a missing path yields no attributes instead of a failure");
+  fs::remove_all(base, ec);
+
+  // Separator rewriting is part of the same contract: the panel and Explorer
+  // show backslashes on Windows and never see a rewritten POSIX path.
+  expect(molink::platform::to_native_separators("C:/Users/zwy/note.txt",
+                                                molink::platform::os_family::windows) ==
+             "C:\\Users\\zwy\\note.txt",
+         "Windows paths get native separators");
+  expect(molink::platform::to_native_separators("/var/log/syslog",
+                                                molink::platform::os_family::linux_) ==
+             "/var/log/syslog",
+         "POSIX paths are left untouched");
+  const std::string host_rewritten = molink::platform::to_native_separators(
+      "C:/a/b", molink::platform::host_os());
+  const std::string expected =
+      molink::platform::host_os() == molink::platform::os_family::windows
+          ? "C:\\a\\b"
+          : "C:/a/b";
+  expect(host_rewritten == expected,
+         "host_os() picks the separator rule this build runs on");
+}
+
 }  // namespace
 
 int main() {
@@ -356,6 +482,7 @@ int main() {
   test_windows_normalization();
   test_roots_from_drives();
   test_list_and_walk();
+  test_platform_file_flags();
   test_browse_anywhere();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

@@ -1,6 +1,6 @@
 // The host-process facts the API and startup summary now share: the pid, the
-// LocalSystem session helper conversation, and the virtual-file clipboard
-// ownership rule. Each CI host checks its own answer, so the Windows-only
+// OS session, the LocalSystem session helper conversation, and the virtual-file
+// clipboard ownership rule. Each CI host checks its own answer, so the Windows-only
 // paths are exercised by windows-core rather than assumed.
 #include <cstdio>
 #include <string>
@@ -8,7 +8,11 @@
 #include "platform/host.h"
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -49,6 +53,22 @@ int main() {
   expect(pid == static_cast<long>(::getpid()), "process_id matches getpid");
 #endif
   expect(platform::process_id() == pid, "process_id is stable across calls");
+
+  // Session id: the value a shell compares before adopting a running core. Off
+  // Windows there is no Windows-style session and the answer is 0; on Windows
+  // it is whatever the OS reports for this process, read through the same API.
+  const std::uint32_t session = platform::process_session_id();
+#if defined(_WIN32)
+  DWORD reported = 0;
+  expect(ProcessIdToSessionId(GetCurrentProcessId(), &reported) != 0,
+         "the OS reports a session for this process");
+  expect(session == static_cast<std::uint32_t>(reported),
+         "process_session_id matches ProcessIdToSessionId");
+#else
+  expect(session == 0, "process_session_id is 0 off Windows");
+#endif
+  expect(platform::process_session_id() == session,
+         "process_session_id is stable across calls");
 
   // Session helper: every platform answers with one JSON object. Off Windows
   // the answer is the exact marker the /api session routes have always

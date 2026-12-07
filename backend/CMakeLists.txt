@@ -228,6 +228,7 @@ set(MOLINK_CORE_SOURCES
   src/call_hub.cpp
   src/server_client.cpp
   src/net/device_address.cpp
+  src/net/endpoint.cpp
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
@@ -284,6 +285,8 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_capture.cpp
   src/platform/platform_executable.cpp
   src/platform/platform_host.cpp
+  src/platform/file_info.cpp
+  src/platform/net_addresses.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
@@ -874,6 +877,7 @@ add_test(NAME terminal_frame COMMAND molink-core-terminal-frame-test)
 add_executable(molink-core-ip-allowlist-test
   tests/ip_allowlist_test.cpp
   src/net/ip_allowlist.cpp
+  src/net/endpoint.cpp
 )
 target_include_directories(molink-core-ip-allowlist-test PRIVATE src)
 if(WIN32)
@@ -889,6 +893,27 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME ip_allowlist COMMAND molink-core-ip-allowlist-test)
 
+# Endpoint text: host:port / [v6]:port / bare v6, plus loopback and private
+# classification. Pure inet_pton and string work, so it needs no libuvcpp and
+# runs on every CI host.
+add_executable(molink-core-endpoint-test
+  tests/endpoint_test.cpp
+  src/net/endpoint.cpp
+)
+target_include_directories(molink-core-endpoint-test PRIVATE src)
+if(WIN32)
+  # inet_pton lives in Winsock.
+  target_link_libraries(molink-core-endpoint-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-endpoint-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-endpoint-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME endpoint COMMAND molink-core-endpoint-test)
+
 # Directory responses: the optional LAN `address` is parsed next to the public
 # `host`, private-address classification is exact at every boundary, and the
 # connect plan only adds a LAN hop when it can actually fall back. Needs
@@ -897,6 +922,7 @@ if(MOLINK_BUILD_CORE)
 add_executable(molink-core-device-address-test
   tests/device_address_test.cpp
   src/net/device_address.cpp
+  src/net/endpoint.cpp
 )
 target_include_directories(molink-core-device-address-test PRIVATE src)
 if(UVP_UVCPP_PREFIX)
@@ -957,10 +983,8 @@ add_executable(molink-core-settings-test
 )
 target_include_directories(molink-core-settings-test PRIVATE src)
 if(WIN32)
-  # identity.cpp resolves the config directory through the shell API;
-  # util.cpp enumerates interfaces through Winsock/IP Helper.
-  target_link_libraries(molink-core-settings-test PRIVATE
-    shell32 ole32 ws2_32 iphlpapi)
+  # identity.cpp resolves the config directory through the shell API.
+  target_link_libraries(molink-core-settings-test PRIVATE shell32 ole32)
 endif()
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
@@ -1271,9 +1295,6 @@ add_executable(molink-core-session-auth-test
   src/config.cpp
 )
 target_include_directories(molink-core-session-auth-test PRIVATE src)
-if(WIN32)
-  target_link_libraries(molink-core-session-auth-test PRIVATE ws2_32 iphlpapi)
-endif()
 set_target_properties(molink-core-session-auth-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME session_auth COMMAND molink-core-session-auth-test)
@@ -1695,17 +1716,13 @@ add_test(NAME viewer_capabilities COMMAND molink-core-viewer-capabilities-test)
 endif()
 
 # Connection budgets and per-session capability overrides. The fake transport
-# keeps this independent of libuvcpp; util.cpp supplies the session id.
+# keeps this independent of libuvcpp and of the socket libraries.
 add_executable(molink-core-session-registry-test
   tests/session_registry_test.cpp
   src/session_registry.cpp
   src/util.cpp
 )
 target_include_directories(molink-core-session-registry-test PRIVATE src)
-if(WIN32)
-  target_link_libraries(molink-core-session-registry-test PRIVATE
-    ws2_32 iphlpapi)
-endif()
 set_target_properties(molink-core-session-registry-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME session_registry COMMAND molink-core-session-registry-test)
@@ -1846,10 +1863,6 @@ add_executable(molink-core-clipboard-route-test
   src/util.cpp
 )
 target_include_directories(molink-core-clipboard-route-test PRIVATE src)
-if(WIN32)
-  # util.cpp reaches Winsock/iphlpapi for local_ipv4_addresses.
-  target_link_libraries(molink-core-clipboard-route-test PRIVATE ws2_32 iphlpapi)
-endif()
 set_target_properties(molink-core-clipboard-route-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
@@ -2017,6 +2030,29 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME platform_host COMMAND molink-core-platform-host-test)
+
+# Which local addresses are worth advertising and in what order. The rules are
+# pure, so the Windows and POSIX answers are asserted on every CI host; the
+# enumeration half only needs to satisfy the invariants on a real machine.
+add_executable(molink-core-platform-net-addresses-test
+  tests/platform_net_addresses_test.cpp
+  src/platform/net_addresses.cpp
+)
+target_include_directories(molink-core-platform-net-addresses-test PRIVATE src)
+if(WIN32)
+  # GetAdaptersAddresses lives in IP Helper, inet_pton/inet_ntop in Winsock.
+  target_link_libraries(molink-core-platform-net-addresses-test PRIVATE
+    ws2_32 iphlpapi)
+endif()
+set_target_properties(molink-core-platform-net-addresses-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-net-addresses-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_net_addresses
+  COMMAND molink-core-platform-net-addresses-test)
 
 # Linux desktop session classification. Pure environment parsing: a Wayland
 # host can state that only XWayland applications are reachable instead of
@@ -2329,18 +2365,13 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/diag_log.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/file_info.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-transfer-backpressure-test PRIVATE
     src ${UVP_UVCPP_PREFIX}/include)
   # The test needs libuvcpp's JSON header, not its symbols: linking the
   # library would drag in libuv (and fail on macOS runners without it).
-  if(WIN32)
-    # util.cpp enumerates the local addresses with GetAdaptersAddresses
-    # (iphlpapi) and formats them with inet_ntop (ws2_32).
-    target_link_libraries(molink-core-file-transfer-backpressure-test PRIVATE
-      ws2_32 iphlpapi)
-  endif()
   set_target_properties(molink-core-file-transfer-backpressure-test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_test(NAME file_transfer_backpressure
@@ -2355,14 +2386,11 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/diag_log.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/file_info.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-browse-test PRIVATE
     src ${UVP_UVCPP_PREFIX}/include)
-  if(WIN32)
-    target_link_libraries(molink-core-file-browse-test PRIVATE
-      ws2_32 iphlpapi)
-  endif()
   set_target_properties(molink-core-file-browse-test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_test(NAME file_browse COMMAND molink-core-file-browse-test)
@@ -2667,6 +2695,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/net/directory_http.cpp
     src/net/id_register_diagnostics.cpp
     src/net/device_address.cpp
+    src/net/endpoint.cpp
     src/server_status_json.cpp
     src/server_client.cpp
     src/auth_state.cpp
@@ -2674,6 +2703,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/config.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/net_addresses.cpp
     src/identity.cpp
     src/totp.cpp
     src/util.cpp

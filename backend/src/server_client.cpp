@@ -34,6 +34,7 @@
 #include "settings.h"
 #include "transport/tls_pin.h"
 #include "util.h"
+#include "platform/net_addresses.h"
 
 namespace molink {
 namespace {
@@ -994,7 +995,7 @@ std::string directory_address(const std::string& url) {
   freeaddrinfo(resolved);
 
   if (!result.empty() && !is_loopback_peer(result)) return result;
-  for (const std::string& address : local_ipv4_addresses()) {
+  for (const std::string& address : platform::local_ipv4_addresses()) {
     if (!is_loopback_peer(address)) return address;
   }
   return std::string();
