@@ -46,6 +46,7 @@
 #include "network_settings.h"
 #include "notify/telegram.h"
 #include "input/input.h"
+#include "platform/display_session.h"
 #include "platform/executable.h"
 #include "platform/host.h"
 #include "platform/host_process.h"
@@ -495,36 +496,20 @@ int main(int argc, char** argv) {
   // silently; the UI reads the same value from /api/state.
   molink::display::session_type session_type =
       molink::display::session_type::unknown;
-#if defined(__linux__)
-  {
-    const auto env_value = [](const char* name) {
-      const char* value = std::getenv(name);
-      return value != nullptr ? std::string(value) : std::string();
-    };
-    session_type = molink::display::detect_session_type(
-        env_value("XDG_SESSION_TYPE"), env_value("WAYLAND_DISPLAY"),
-        env_value("DISPLAY"));
-    const bool wayland_session =
-        session_type == molink::display::session_type::wayland;
-    const char* backend =
-        wayland_session ? "portal"
-                        : (session_type == molink::display::session_type::x11
-                               ? "x11"
-                               : "unknown");
+  // Which desktop session this is only matters on Linux, where it picks the
+  // capture/input backend pair; the platform layer answers nullopt elsewhere
+  // and nothing is logged there.
+  if (const auto display_session = platform::current_display_session()) {
+    session_type = display_session->type;
     diag().log(diag_level::info, "display.session", std::string(),
                {{"type", molink::display::session_type_name(session_type)},
-                {"capture", backend},
-                {"input", backend}});
-    if (wayland_session) {
-      const std::string message =
-          "Wayland session: capture and input use xdg-desktop-portal. The "
-          "first start asks for screen sharing and remote control; if the "
-          "dialog is denied, moLink falls back to XWayland applications.";
-      diag().log(diag_level::info, "display.wayland", message);
-      std::fprintf(stderr, "molink display: %s\n", message.c_str());
+                {"capture", display_session->capture_backend},
+                {"input", display_session->input_backend}});
+    if (const char* note = platform::display_session_note(session_type)) {
+      diag().log(diag_level::info, "display.wayland", note);
+      std::fprintf(stderr, "molink display: %s\n", note);
     }
   }
-#endif
 #if defined(_WIN32)
   // Console logoff/shutdown still leaves one app.exit line before the process
   // disappears.

@@ -287,6 +287,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_host.cpp
   src/platform/shared_mapping.cpp
   src/platform/platform_display_awake.cpp
+  src/platform/display_session.cpp
   src/platform/platform_process.cpp
   src/platform/host_process.cpp
   src/platform/secure_desktop_watch.cpp
@@ -2065,6 +2066,26 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_time_convert
   COMMAND molink-core-platform-time-convert-test)
+
+# Startup session report: the pure X11/Wayland classification from the
+# environment, the capture/input backend pair it implies, and the one-line
+# warning the host shows for a Wayland session. Source-free on the host, so it
+# runs on every CI platform.
+add_executable(molink-core-platform-display-session-test
+  tests/platform_display_session_test.cpp
+  src/platform/display_session.cpp
+)
+target_include_directories(molink-core-platform-display-session-test
+  PRIVATE src)
+set_target_properties(molink-core-platform-display-session-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-display-session-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_display_session
+  COMMAND molink-core-platform-display-session-test)
 
 # Private file writes (settings, 2FA key, sessions, identity, UI prefs): the
 # bytes must land exactly, an existing file must be replaced in one step, and
