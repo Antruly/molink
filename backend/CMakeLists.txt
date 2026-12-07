@@ -290,6 +290,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/display_session.cpp
   src/platform/platform_process.cpp
   src/platform/host_process.cpp
+  src/platform/child_process.cpp
   src/platform/secure_desktop_watch.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
@@ -1113,6 +1114,8 @@ if(MOLINK_BUILD_CORE)
     src/update_http.cpp
     src/update_logic.cpp
     src/platform/platform_executable.cpp
+    src/platform/platform_host.cpp
+    src/platform/child_process.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
   if(UVP_UVCPP_PREFIX)
@@ -2197,6 +2200,25 @@ if(WIN32)
   target_link_libraries(molink-core-host-process-test PRIVATE shell32)
 endif()
 add_test(NAME host_process COMMAND molink-core-host-process-test)
+
+# Child processes the updater starts: exit codes from installers, a detached
+# helper that must outlive the host, and the launch failure that used to look
+# like success. Real processes on every host, so fork/exec and
+# CreateProcessW are both exercised.
+add_executable(molink-core-platform-child-process-test
+  tests/platform_child_process_test.cpp
+  src/platform/child_process.cpp
+)
+target_include_directories(molink-core-platform-child-process-test PRIVATE src)
+set_target_properties(molink-core-platform-child-process-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-child-process-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_child_process
+  COMMAND molink-core-platform-child-process-test)
 
 # Which local addresses are worth advertising and in what order. The rules are
 # pure, so the Windows and POSIX answers are asserted on every CI host; the

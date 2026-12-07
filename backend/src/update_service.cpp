@@ -13,21 +13,14 @@
 #include <utility>
 
 #include "sha256.h"
+#include "platform/child_process.h"
 #include "platform/executable.h"
+#include "platform/host.h"
 #include "update_http.h"
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
+#if !defined(_WIN32)
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <sys/wait.h>
-#include <unistd.h>
-extern char** environ;
 #endif
 
 namespace molink {
@@ -97,45 +90,6 @@ bool command_matches(const std::string& command) {
   return true;
 }
 
-#if defined(_WIN32)
-std::wstring widen(const std::string& value) {
-  if (value.empty()) return std::wstring();
-  const int needed =
-      MultiByteToWideChar(CP_UTF8, 0, value.c_str(),
-                          static_cast<int>(value.size()), nullptr, 0);
-  if (needed <= 0) return std::wstring();
-  std::wstring out(static_cast<std::size_t>(needed), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, value.c_str(),
-                      static_cast<int>(value.size()), out.data(), needed);
-  return out;
-}
-
-std::string parent_process_name(long pid) {
-  if (pid <= 0) return std::string();
-  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                               static_cast<DWORD>(pid));
-  if (process == nullptr) return std::string();
-  wchar_t buffer[32768] = {};
-  DWORD length = static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]));
-  std::string out;
-  if (QueryFullProcessImageNameW(process, 0, buffer, &length)) {
-    const std::wstring full(buffer, length);
-    const std::size_t slash = full.find_last_of(L"/\\");
-    const std::wstring base =
-        slash == std::wstring::npos ? full : full.substr(slash + 1);
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, base.c_str(), -1,
-                                           nullptr, 0, nullptr, nullptr);
-    if (needed > 1) {
-      out.resize(static_cast<std::size_t>(needed - 1));
-      WideCharToMultiByte(CP_UTF8, 0, base.c_str(), -1, out.data(), needed,
-                          nullptr, nullptr);
-    }
-  }
-  CloseHandle(process);
-  return out;
-}
-#endif
-
 std::string sha256_file(const fs::path& path, std::string& error) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
@@ -154,117 +108,6 @@ std::string sha256_file(const fs::path& path, std::string& error) {
     return std::string();
   }
   return hasher.hex_digest();
-}
-
-int run_command(const std::vector<std::string>& argv, std::string& error) {
-#if defined(_WIN32)
-  std::string quoted;
-  for (const std::string& arg : argv) {
-    if (!quoted.empty()) quoted += " ";
-    quoted += "\"" + arg + "\"";
-  }
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  std::wstring command = widen(quoted);
-  if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
-                      nullptr, nullptr, &startup, &process)) {
-    error = "could not start the installer (error " +
-            std::to_string(GetLastError()) + ")";
-    return -1;
-  }
-  WaitForSingleObject(process.hProcess, INFINITE);
-  DWORD code = 0;
-  GetExitCodeProcess(process.hProcess, &code);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return static_cast<int>(code);
-#else
-  std::vector<char*> raw;
-  raw.reserve(argv.size() + 1);
-  for (const std::string& arg : argv) {
-    raw.push_back(const_cast<char*>(arg.c_str()));
-  }
-  raw.push_back(nullptr);
-  const pid_t pid = ::fork();
-  if (pid < 0) {
-    error = "could not fork the installer";
-    return -1;
-  }
-  if (pid == 0) {
-    ::execvp(raw[0], raw.data());
-    ::_exit(127);
-  }
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) {
-      error = "could not wait for the installer";
-      return -1;
-    }
-  }
-  if (!WIFEXITED(status)) {
-    error = "the installer did not exit normally";
-    return -1;
-  }
-  return WEXITSTATUS(status);
-#endif
-}
-
-bool launch_detached(const std::string& executable,
-                     const std::vector<std::string>& args,
-                     std::string& error) {
-#if defined(_WIN32)
-  std::string command = "\"" + executable + "\"";
-  for (const std::string& arg : args) command += " \"" + arg + "\"";
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  std::wstring wide_command = widen(command);
-  fs::path dir(executable);
-  const std::wstring working = widen(dir.parent_path().string());
-  if (!CreateProcessW(nullptr, wide_command.data(), nullptr, nullptr, FALSE,
-                      DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
-                      working.empty() ? nullptr : working.c_str(), &startup,
-                      &process)) {
-    error = "could not launch " + executable + " (error " +
-            std::to_string(GetLastError()) + ")";
-    return false;
-  }
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return true;
-#else
-  const pid_t pid = ::fork();
-  if (pid < 0) {
-    error = "could not fork the new process";
-    return false;
-  }
-  if (pid == 0) {
-    ::setsid();
-    std::vector<char*> raw;
-    raw.reserve(args.size() + 2);
-    raw.push_back(const_cast<char*>(executable.c_str()));
-    for (const std::string& arg : args) {
-      raw.push_back(const_cast<char*>(arg.c_str()));
-    }
-    raw.push_back(nullptr);
-    ::execv(executable.c_str(), raw.data());
-    ::_exit(127);
-  }
-  return true;
-#endif
-}
-
-/// Replaces this process with the AppImage. Only returns on failure.
-bool exec_appimage(const std::string& path) {
-#if defined(_WIN32)
-  (void)path;
-  return false;
-#else
-  char* argv[] = {const_cast<char*>(path.c_str()), nullptr};
-  ::execv(path.c_str(), argv);
-  return false;
-#endif
 }
 
 std::string phase_to_form(update::install_form form) {
@@ -329,7 +172,8 @@ update::runtime_environment update_service::detect_environment(
   env.arch = "x64";
 #endif
   const std::string variant = lower_ascii(env_value("MOLINK_SHELL_VARIANT"));
-  const std::string parent = lower_ascii(parent_process_name(parent_pid));
+  const std::string parent =
+      lower_ascii(platform::parent_process_name(parent_pid));
   env.windows_native_shell =
       variant == "native" || parent.find("native") != std::string::npos;
   const fs::path dir = fs::path(core).parent_path();
@@ -747,13 +591,13 @@ update_result update_service::install(const update::asset& asset,
       return update_result::ok;
     }
     // execv replaces this process with the newly installed image; only
-    // returns when that failed.
-    if (exec_appimage(settings_.appimage_path)) {
+    // returns when that failed, and the detached copy is the fallback.
+    std::string error;
+    if (platform::replace_process(settings_.appimage_path)) {
       set_phase(update_phase::done);
       return update_result::ok;
     }
-    std::string error;
-    if (launch_detached(settings_.appimage_path, {}, error)) {
+    if (platform::launch_detached(settings_.appimage_path, {}, &error)) {
       if (settings_.request_exit) settings_.request_exit();
       set_phase(update_phase::done);
       return update_result::ok;
@@ -771,12 +615,7 @@ update_result update_service::install(const update::asset& asset,
       return update_result::failed;
     }
     const std::string batch = update::portable_batch(
-#if defined(_WIN32)
-        static_cast<long>(GetCurrentProcessId()),
-#else
-        static_cast<long>(::getpid()),
-#endif
-        downloaded, target_dir,
+        static_cast<long>(platform::process_id()), downloaded, target_dir,
         update::shell_exe_name(true, settings_.env.windows_native_shell),
         settings_.parent_pid);
     const fs::path batch_path = fs::path(temp_directory_) / "apply-update.bat";
@@ -791,28 +630,14 @@ update_result update_service::install(const update::asset& asset,
     }
     std::string error;
 #if defined(_WIN32)
-    std::wstring command =
-        L"cmd.exe /c \"" + widen(batch_path.string()) + L"\"";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    const BOOL started = CreateProcessW(
-        nullptr, command.data(), nullptr, nullptr, FALSE,
-        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr,
-        &startup, &process);
-    if (started) {
-      CloseHandle(process.hThread);
-      CloseHandle(process.hProcess);
-    } else {
-      error = "could not start the update helper (error " +
-              std::to_string(GetLastError()) + ")";
-    }
-    if (!started) {
+    const bool started = platform::launch_detached(
+        "cmd.exe", {"/c", batch_path.string()}, &error);
 #else
-    if (!launch_detached("/bin/sh",
-                         {"-c", "exec cmd.exe /c '" + batch_path.string() +
-                                     "'"}, error)) {
+    const bool started = platform::launch_detached(
+        "/bin/sh",
+        {"-c", "exec cmd.exe /c '" + batch_path.string() + "'"}, &error);
 #endif
+    if (!started) {
       set_phase(update_phase::error, "install", error);
       return update_result::failed;
     }
@@ -831,7 +656,7 @@ update_result update_service::install(const update::asset& asset,
     const std::vector<std::string> command =
         update::installer_command(form, downloaded);
     std::string error;
-    const int exit_code = run_command(command, error);
+    const int exit_code = platform::run_and_wait(command, &error);
     if (exit_code != 0) {
       {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -852,7 +677,7 @@ update_result update_service::install(const update::asset& asset,
     const std::vector<std::string> command =
         update::installer_command(form, downloaded);
     std::string error;
-    const int exit_code = run_command(command, error);
+    const int exit_code = platform::run_and_wait(command, &error);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       state_.exit_code = exit_code;
@@ -887,7 +712,7 @@ update_result update_service::install(const update::asset& asset,
                              settings_.env.windows_native_shell);
   if (!target.empty()) {
     std::string error;
-    if (!launch_detached(target, {}, error)) {
+    if (!platform::launch_detached(target, {}, &error)) {
       set_phase(update_phase::needs_restart, {},
                 "installed, but the restart failed: " + error);
       return update_result::ok;
