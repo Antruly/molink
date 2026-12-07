@@ -1,16 +1,5 @@
 #include "capture/capture.h"
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-// set_display_awake() keeps the monitor on while a viewer is connected.
-#include <windows.h>
-#endif
-
 #include <algorithm>
 #include <cstdlib>
 #include <thread>
@@ -42,22 +31,6 @@ double env_double(const char* name, double fallback) {
 }
 
 }  // namespace
-
-void set_display_awake(bool awake) {
-#if defined(_WIN32)
-  if (awake) {
-    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
-                            ES_SYSTEM_REQUIRED);
-    // ES_DISPLAY_REQUIRED only prevents a sleep; the monitor may already be
-    // off. A monitor-power -1 broadcast turns it back on.
-    SendNotifyMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1);
-  } else {
-    SetThreadExecutionState(ES_CONTINUOUS);
-  }
-#else
-  (void)awake;
-#endif
-}
 
 quality_mode capture_base::auto_ladder_mode(int level) {
   static const quality_mode kLadder[kAutoLevels] = {
@@ -928,13 +901,5 @@ std::shared_ptr<capture_source> start_capture(const capture_options& options,
   // capture-side entry point so callers and tests keep one name.
   return platform::make_capture(options, allow_display, note);
 }
-
-#if !MOLINK_HAVE_WAYLAND
-std::unique_ptr<capture_source> make_wayland_capture(
-    const capture_options& options) {
-  (void)options;
-  return nullptr;
-}
-#endif
 
 }  // namespace molink
