@@ -1,0 +1,208 @@
+// The platform socket layer, exercised on a real loopback connection: the
+// handle type, error classification and option setters must behave the same
+// on Winsock and POSIX, because the discovery, port-forward and peer-probe
+// paths all rely on them.
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "platform/socket.h"
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#endif
+
+namespace {
+
+using namespace molink;
+
+int checks = 0;
+int failures = 0;
+
+void expect(bool value, const char* description) {
+  ++checks;
+  if (value) return;
+  ++failures;
+  std::fprintf(stderr, "FAIL: %s\n", description);
+}
+
+void expect_eq(long long actual, long long wanted, const char* description) {
+  ++checks;
+  if (actual == wanted) return;
+  ++failures;
+  std::fprintf(stderr, "FAIL: %s (got %lld, wanted %lld)\n", description,
+               actual, wanted);
+}
+
+struct socket_pair {
+  platform::socket_handle listener = platform::invalid_socket;
+  platform::socket_handle client = platform::invalid_socket;
+  platform::socket_handle server = platform::invalid_socket;
+
+  ~socket_pair() {
+    platform::close_socket(client);
+    platform::close_socket(server);
+    platform::close_socket(listener);
+  }
+};
+
+/// Listener + connected client/server over 127.0.0.1 on an OS-chosen port.
+bool connect_loopback(socket_pair& pair) {
+  pair.listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (pair.listener == platform::invalid_socket) return false;
+  platform::set_reuse_address(pair.listener);
+
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = 0;
+  address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+  if (::bind(pair.listener, reinterpret_cast<sockaddr*>(&address),
+             sizeof(address)) != 0) {
+    return false;
+  }
+  if (::listen(pair.listener, 1) != 0) return false;
+
+  platform::socket_length length = sizeof(address);
+  if (::getsockname(pair.listener, reinterpret_cast<sockaddr*>(&address),
+                    &length) != 0) {
+    return false;
+  }
+
+  pair.client = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (pair.client == platform::invalid_socket) return false;
+  if (::connect(pair.client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)) != 0) {
+    return false;
+  }
+  pair.server = ::accept(pair.listener, nullptr, nullptr);
+  return pair.server != platform::invalid_socket;
+}
+
+void test_option_settings() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "loopback listener and connection come up");
+    return;
+  }
+  expect(true, "loopback listener and connection come up");
+
+  platform::set_nodelay(pair.client);
+  int nodelay = 0;
+  platform::socket_length nodelay_length = sizeof(nodelay);
+  const int nodelay_status =
+      ::getsockopt(pair.client, IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<char*>(&nodelay), &nodelay_length);
+  expect(nodelay_status == 0, "TCP_NODELAY can be read back");
+  expect_eq(nodelay, 1, "set_nodelay enables TCP_NODELAY");
+
+  platform::set_reuse_address(pair.listener);
+  int reuse = 0;
+  platform::socket_length reuse_length = sizeof(reuse);
+  const int reuse_status =
+      ::getsockopt(pair.listener, SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<char*>(&reuse), &reuse_length);
+  expect(reuse_status == 0, "SO_REUSEADDR can be read back");
+  expect_eq(reuse, 1, "set_reuse_address enables SO_REUSEADDR");
+}
+
+void test_nonblocking_round_trip() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "non-blocking round trip has a connection");
+    return;
+  }
+
+  expect(platform::set_nonblocking(pair.client, true),
+         "set_nonblocking accepts enable");
+  char buffer[8] = {};
+  const int empty_read =
+      static_cast<int>(::recv(pair.client, buffer, sizeof(buffer), 0));
+  expect(empty_read == -1, "an idle non-blocking recv reports no data");
+  expect(platform::error_would_block(platform::socket_error()),
+         "an idle non-blocking recv maps to would-block");
+
+  expect(platform::set_nonblocking(pair.client, false),
+         "set_nonblocking accepts disable");
+  const char payload = 'x';
+  const int sent = static_cast<int>(::send(pair.server, &payload, 1, 0));
+  expect_eq(sent, 1, "the peer accepts one byte");
+  const int received = static_cast<int>(::recv(pair.client, buffer, 1, 0));
+  expect_eq(received, 1, "a blocking recv returns the byte");
+  expect_eq(buffer[0], 'x', "the byte survives the round trip");
+}
+
+void test_timeout_and_shutdown() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "timeout test has a connection");
+    return;
+  }
+
+  platform::set_receive_timeout(pair.client, 120);
+  char buffer[8] = {};
+  const int timed_out =
+      static_cast<int>(::recv(pair.client, buffer, sizeof(buffer), 0));
+  expect_eq(timed_out, -1, "a receive timeout returns -1");
+  const int error = platform::socket_error();
+  // Winsock reports WSAETIMEDOUT; POSIX reports EAGAIN. Both mean "no data
+  // within the deadline", which is what the callers key on.
+#if defined(_WIN32)
+  const bool timeout_reported = error == WSAETIMEDOUT ||
+                                platform::error_would_block(error);
+#else
+  const bool timeout_reported = platform::error_would_block(error);
+#endif
+  expect(timeout_reported, "the timeout maps to would-block or timed-out");
+  expect(!platform::error_interrupted(error),
+         "a timeout is not an interrupted call");
+
+  platform::shutdown_socket(pair.client);
+  const int after_shutdown =
+      static_cast<int>(::recv(pair.server, buffer, sizeof(buffer), 0));
+  expect_eq(after_shutdown, 0, "shutdown delivers end-of-stream");
+}
+
+void test_error_mapping() {
+  expect(platform::error_would_block(0) == false,
+         "success is not treated as would-block");
+  expect(platform::error_in_progress(0) == false,
+         "success is not treated as in-progress");
+  expect(platform::error_interrupted(0) == false,
+         "success is not treated as interrupted");
+
+#if defined(_WIN32)
+  expect(platform::error_would_block(WSAEWOULDBLOCK),
+         "WSAEWOULDBLOCK is would-block");
+  expect(platform::error_in_progress(WSAEINPROGRESS),
+         "WSAEINPROGRESS is in-progress");
+  expect(platform::error_interrupted(WSAEINTR), "WSAEINTR is interrupted");
+#else
+  expect(platform::error_would_block(EAGAIN), "EAGAIN is would-block");
+  expect(platform::error_in_progress(EINPROGRESS),
+         "EINPROGRESS is in-progress");
+  expect(platform::error_interrupted(EINTR), "EINTR is interrupted");
+#endif
+
+  expect(!platform::error_would_block(-1), "an unknown error is not would-block");
+}
+
+void test_invalid_handle_is_harmless() {
+  platform::close_socket(platform::invalid_socket);
+  platform::shutdown_socket(platform::invalid_socket);
+  expect(true, "closing and shutting the invalid handle is a no-op");
+  expect(platform::socket_system_ready(), "the socket subsystem is ready");
+}
+
+}  // namespace
+
+int main() {
+  test_error_mapping();
+  test_invalid_handle_is_harmless();
+  test_option_settings();
+  test_nonblocking_round_trip();
+  test_timeout_and_shutdown();
+  std::printf("%d checks, %d failures\n", checks, failures);
+  return failures == 0 ? 0 : 1;
+}

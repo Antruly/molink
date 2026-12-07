@@ -8,58 +8,36 @@
 #include <string>
 
 #include "net/socket_wait.h"
+#include "platform/socket.h"
 
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
+#if !defined(_WIN32)
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <netdb.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 #endif
 
 namespace molink {
 namespace {
 
-#if defined(_WIN32)
-using socket_handle = SOCKET;
-using socket_length = int;
-constexpr socket_handle kInvalidSocket = INVALID_SOCKET;
-void close_socket(socket_handle handle) { ::closesocket(handle); }
-int last_socket_error() { return WSAGetLastError(); }
-#else
-using socket_handle = int;
-using socket_length = socklen_t;
-constexpr socket_handle kInvalidSocket = -1;
-void close_socket(socket_handle handle) { ::close(handle); }
-int last_socket_error() { return errno; }
-#endif
+using platform::close_socket;
+using platform::invalid_socket;
+using platform::socket_handle;
+using socket_length = platform::socket_length;
 
 /// One non-blocking connect with a deadline. Returns a connected socket or
-/// kInvalidSocket.
+/// platform::invalid_socket.
 socket_handle connect_with_timeout(const addrinfo* addresses, int timeout_ms) {
   for (const addrinfo* entry = addresses; entry != nullptr;
        entry = entry->ai_next) {
     socket_handle handle =
         ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-    if (handle == kInvalidSocket) continue;
+    if (handle == invalid_socket) continue;
 
-#if defined(_WIN32)
-    u_long nonblocking = 1;
-    ::ioctlsocket(handle, FIONBIO, &nonblocking);
-    const int would_block = WSAEWOULDBLOCK;
-#else
-    const int flags = ::fcntl(handle, F_GETFL, 0);
-    if (flags >= 0) ::fcntl(handle, F_SETFL, flags | O_NONBLOCK);
-    const int would_block = EINPROGRESS;
-#endif
+    platform::set_nonblocking(handle, true);
 
     bool connected = ::connect(handle, entry->ai_addr,
                                static_cast<int>(entry->ai_addrlen)) == 0;
-    if (!connected && last_socket_error() == would_block) {
+    if (!connected && platform::error_in_progress(platform::socket_error())) {
       connected = wait_writable(handle, timeout_ms);
       if (connected) {
         int socket_error = 0;
@@ -77,28 +55,12 @@ socket_handle connect_with_timeout(const addrinfo* addresses, int timeout_ms) {
 
     // Back to blocking with a receive/send deadline; the request is small and
     // the peer answers in one or two segments.
-#if defined(_WIN32)
-    DWORD deadline_ms = static_cast<DWORD>(timeout_ms);
-    ::setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO,
-                 reinterpret_cast<const char*>(&deadline_ms),
-                 sizeof(deadline_ms));
-    ::setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO,
-                 reinterpret_cast<const char*>(&deadline_ms),
-                 sizeof(deadline_ms));
-    u_long blocking = 0;
-    ::ioctlsocket(handle, FIONBIO, &blocking);
-#else
-    const int flags_now = ::fcntl(handle, F_GETFL, 0);
-    if (flags_now >= 0) ::fcntl(handle, F_SETFL, flags_now & ~O_NONBLOCK);
-    timeval deadline{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-    ::setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, &deadline,
-                 sizeof(deadline));
-    ::setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO, &deadline,
-                 sizeof(deadline));
-#endif
+    platform::set_nonblocking(handle, false);
+    platform::set_receive_timeout(handle, timeout_ms);
+    platform::set_send_timeout(handle, timeout_ms);
     return handle;
   }
-  return kInvalidSocket;
+  return invalid_socket;
 }
 
 bool send_all(socket_handle handle, const std::string& data) {
@@ -122,13 +84,10 @@ peer_transports probe_peer_transports(const std::string& host, int port,
     return result;
   }
 
-#if defined(_WIN32)
-  WSADATA winsock{};
-  if (::WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
-    result.error = "Winsock is unavailable";
+  if (!platform::socket_system_ready()) {
+    result.error = "the socket subsystem is unavailable";
     return result;
   }
-#endif
 
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
@@ -143,7 +102,7 @@ peer_transports probe_peer_transports(const std::string& host, int port,
 
   socket_handle handle = connect_with_timeout(addresses, timeout_ms);
   ::freeaddrinfo(addresses);
-  if (handle == kInvalidSocket) {
+  if (handle == invalid_socket) {
     result.error = "could not connect to the peer";
     return result;
   }

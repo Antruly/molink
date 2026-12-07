@@ -22,6 +22,7 @@
 
 #include "diag_log.h"
 #include "net/socket_wait.h"
+#include "platform/socket.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -527,94 +528,21 @@ class settings_port_forward_store final : public port_forward_store {
 // Sockets
 // ---------------------------------------------------------------------------
 
-#if defined(_WIN32)
-using socket_t = SOCKET;
-constexpr socket_t kInvalidSocket = INVALID_SOCKET;
-#else
-using socket_t = int;
-constexpr socket_t kInvalidSocket = -1;
-#endif
-
-bool socket_system_ready() {
-#if defined(_WIN32)
-  static std::once_flag once;
-  static bool ready = false;
-  std::call_once(once, [] {
-    WSADATA data{};
-    ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
-  });
-  return ready;
-#else
-  return true;
-#endif
-}
-
-int socket_error() {
-#if defined(_WIN32)
-  return WSAGetLastError();
-#else
-  return errno;
-#endif
-}
-
-bool error_would_block(int error) {
-#if defined(_WIN32)
-  return error == WSAEWOULDBLOCK;
-#else
-  return error == EAGAIN || error == EWOULDBLOCK ||
-         error == EINPROGRESS;
-#endif
-}
-
-bool error_in_progress(int error) {
-#if defined(_WIN32)
-  return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
-#else
-  return error == EINPROGRESS;
-#endif
-}
-
-bool error_interrupted(int error) {
-#if defined(_WIN32)
-  return error == WSAEINTR;
-#else
-  return error == EINTR;
-#endif
-}
-
-void close_socket(socket_t fd) {
-#if defined(_WIN32)
-  if (fd != kInvalidSocket) ::closesocket(fd);
-#else
-  if (fd >= 0) ::close(fd);
-#endif
-}
-
-void shutdown_socket(socket_t fd) {
-#if defined(_WIN32)
-  if (fd != kInvalidSocket) ::shutdown(fd, SD_BOTH);
-#else
-  if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
-#endif
-}
-
-bool set_nonblocking(socket_t fd, bool enabled) {
-#if defined(_WIN32)
-  u_long value = enabled ? 1 : 0;
-  return ::ioctlsocket(fd, FIONBIO, &value) == 0;
-#else
-  const int flags = ::fcntl(fd, F_GETFL, 0);
-  if (flags < 0) return false;
-  const int next = enabled ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
-  return ::fcntl(fd, F_SETFL, next) == 0;
-#endif
-}
-
-void set_nodelay(socket_t fd) {
-  const int one = 1;
-  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-               reinterpret_cast<const char*>(&one), sizeof(one));
-}
+// Handle type, Winsock startup, error classification and the option setters
+// all come from platform/socket.h, the single definition shared with the
+// discovery and peer-probe paths.
+using platform::close_socket;
+using platform::error_in_progress;
+using platform::error_interrupted;
+using platform::error_would_block;
+using platform::set_nodelay;
+using platform::set_nonblocking;
+using platform::set_reuse_address;
+using platform::shutdown_socket;
+using platform::socket_error;
+using platform::socket_system_ready;
+using socket_t = platform::socket_handle;
+constexpr socket_t kInvalidSocket = platform::invalid_socket;
 
 std::uint16_t sockaddr_port(const sockaddr_storage& address) {
   if (address.ss_family == AF_INET) {
@@ -671,9 +599,7 @@ bool bind_listen(const std::string& host, uint16_t port, socket_t& out,
     // Allow a removed mapping's port to be bound again immediately. On Windows
     // this also lets a listener come back while old accepted sockets sit in
     // TIME_WAIT, which is what "remove then re-add" needs.
-    const int one = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-                 reinterpret_cast<const char*>(&one), sizeof(one));
+    set_reuse_address(fd);
     if (::bind(fd, address->ai_addr,
                static_cast<socklen_t>(address->ai_addrlen)) != 0) {
       close_socket(fd);

@@ -1980,6 +1980,25 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_paths COMMAND molink-core-platform-paths-test)
 
+# The socket primitives shared by discovery, port forwarding and the peer
+# probe, exercised on a real loopback connection so each CI host checks its own
+# Winsock/POSIX mapping rather than a compile-time table.
+add_executable(molink-core-platform-socket-test
+  tests/platform_socket_test.cpp
+)
+target_include_directories(molink-core-platform-socket-test PRIVATE src)
+if(WIN32)
+  target_link_libraries(molink-core-platform-socket-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-platform-socket-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-socket-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_socket COMMAND molink-core-platform-socket-test)
+
 # Linux desktop session classification. Pure environment parsing: a Wayland
 # host can state that only XWayland applications are reachable instead of
 # silently degrading, and every variable combination is covered here.
