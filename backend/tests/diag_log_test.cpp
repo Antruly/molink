@@ -224,6 +224,13 @@ void test_redaction() {
   const std::string input = log.tail(20);
   expect(contains(input, "unknown key code: MetaLeft"),
          "a rejected key keeps the key name that makes it actionable");
+  // A sentence about a desktop session is not a session token: the startup
+  // note has to keep the portal name it exists to report.
+  log.log(molink::diag_level::info, "display.wayland",
+          "Wayland session uses xdg-desktop-portal for capture and input.");
+  const std::string session_note = log.tail(20);
+  expect(contains(session_note, "xdg-desktop-portal"),
+         "a session sentence keeps its portal name");
   // app.exit's numeric process code is not a verification code: the exit
   // trace is useless if it is redacted to code=***.
   log.log(molink::diag_level::info, "app.exit", std::string(),
