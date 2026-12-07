@@ -198,7 +198,22 @@ python3 tools/check-inno-script.py packaging/windows/host-only.iss
 - 卸载说明包含保留 `%ProgramData%\moLinkHost`，且脚本里没有删除该目录的动作；
 - `host-only.iss` 按 `HostX86` 切换架构，x86 分支允许 `x86compatible`；
 - `build-host-only.ps1` 的 x86 分支使用 Win7 GCC 构建目录、GCC 运行库和
-  libuvcpp，且不会误用 vcpkg 的 x64 运行时。
+  libuvcpp，且不会误用 vcpkg 的 x64 运行时；
+- 三个 `.iss` 的 `[Run]` 里加的每条防火墙规则，`[UninstallRun]` 都按同名删除；
+- 三个 `.iss` 的 `[UninstallRun]` 每条都有 `RunOnceId` 且互不重复。Inno 对
+  缺省 `RunOnceId` 的条目每次安装都会再记一笔，卸载时按历史安装次数重放；而
+  共用同一个 `RunOnceId` 的条目只有最后一条会执行，之前的清理步骤会被静默跳过
+  （弃规则、残留服务注册就是这样活下来的）。
+
+检查器本身有反例测试，证明每条规则真的会拦：
+
+```bash
+python3 tools/test-check-inno-script.py
+```
+
+它拿真实脚本各改坏一处（漏删规则、重复 `RunOnceId`、`--install` 被任务挡住、
+去掉 `waituntilterminated`、不再清理服务目录……），要求对应规则报错；规则失灵
+会以「mutation not detected」失败，而不是继续打印通过。
 
 ## 安装行为
 

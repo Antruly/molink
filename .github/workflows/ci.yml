@@ -161,6 +161,12 @@ jobs:
         # uninstall order without compiling the .iss.
         run: python3 tools/check-inno-script.py packaging/windows/host-only.iss
 
+      - name: Check the installer checks themselves
+        # One run against the good scripts cannot tell a working rule from a
+        # regex that stopped matching. Each case breaks one invariant in a copy
+        # of a real script and expects the matching rule to fail.
+        run: python3 tools/test-check-inno-script.py
+
       - name: Install GTK and WebKitGTK development packages
         run: |
           sudo apt-get update

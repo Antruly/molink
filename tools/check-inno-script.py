@@ -9,6 +9,8 @@ silently:
   * uninstall stops the service before uninstalling it;
   * every firewall rule an installer adds is deleted again on uninstall, in
     all three Inno scripts;
+  * every [UninstallRun] entry carries a unique RunOnceId (Inno drops all but
+    the last entry sharing an id);
   * the product uses a different AppId (and service/data names) than the full
     installer, so both can be installed side by side;
   * the service is started automatically (delayed-auto), not on demand;
@@ -263,7 +265,12 @@ def check_full_installer(iss: str) -> None:
                     "Setup deletes {app} immediately afterwards"
                 )
         deletes = section(iss, "UninstallDelete")
-        if "{commonappdata}\\moLink\\service" not in deletes:
+        # Match the Name value exactly: a substring test would also accept
+        # "...\\service-old", which leaves the real directory in place.
+        service_dir = re.compile(
+            r'Name:\s*"' + re.escape("{commonappdata}\\moLink\\service") + r'"'
+        )
+        if not service_dir.search(deletes):
             raise Failure(
                 "[UninstallDelete] must remove {commonappdata}\\moLink\\service; "
                 "the service DLLs, logs and pid/hint files are residue otherwise"
@@ -302,6 +309,66 @@ def check_firewall_cleanup(iss: str, label: str) -> None:
             f"{label}: [UninstallRun] leaves firewall rule(s) {missing} behind; "
             "the [Run] lines add them, so uninstall must delete the same names"
         )
+
+
+RUN_ONCE_RE = re.compile(r'RunOnceId:\s*"([^"]*)"')
+
+
+def run_entries(body: str) -> list[str]:
+    """Return the real entry lines of a [Run]-style section.
+
+    Preprocessor directives and comments are dropped; a trailing backslash
+    continues the previous entry, which is how long Filename/Parameters still
+    fit in a line.
+    """
+    entries: list[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#"):
+            continue
+        if entries and entries[-1].endswith("\\"):
+            entries[-1] += " " + line
+            continue
+        entries.append(line)
+    return entries
+
+
+def check_run_once_ids(iss: str, label: str) -> None:
+    """Every [UninstallRun] entry needs its own, unique RunOnceId.
+
+    Two documented Inno Setup behaviours make this a reliability rule rather
+    than a style preference:
+
+      * an entry without RunOnceId is appended to the uninstall log on every
+        install, so uninstall replays it once per past version;
+      * when two entries share a RunOnceId, only the LAST one is executed and
+        the rest are silently dropped -- exactly how a leftover firewall rule
+        or a service registration survives an uninstall.
+
+    Inno Setup compiles only on Windows, so neither shows up on the Linux CI
+    runner until the release job fails.
+    """
+    seen: dict[str, str] = {}
+    for entry in run_entries(section(iss, "UninstallRun")):
+        ids = RUN_ONCE_RE.findall(entry)
+        if not ids:
+            raise Failure(
+                f"{label}: [UninstallRun] entry has no RunOnceId: {entry[:70]}; "
+                "uninstall replays it once per past install"
+            )
+        if len(ids) > 1:
+            raise Failure(
+                f"{label}: [UninstallRun] entry carries {len(ids)} RunOnceId "
+                f"values: {entry[:70]}"
+            )
+        ident = ids[0]
+        if ident in seen:
+            raise Failure(
+                f"{label}: RunOnceId {ident!r} appears twice in [UninstallRun]; "
+                "Inno Setup executes only the last entry with an id and drops "
+                "the rest, so one of the two steps silently never runs"
+            )
+        seen[ident] = entry
 
 
 def check_x86(ps1: str, iss: str) -> None:
@@ -373,7 +440,9 @@ def main() -> int:
         for index, full_script in enumerate(full_iss):
             check_full_installer(full_script)
             check_firewall_cleanup(full_script, FULL_ISS[index].name)
+            check_run_once_ids(full_script, FULL_ISS[index].name)
         check_firewall_cleanup(iss, "host-only.iss")
+        check_run_once_ids(iss, "host-only.iss")
     except Failure as exc:
         print(f"installer check failed: {exc}", file=sys.stderr)
         return 1
