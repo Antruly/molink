@@ -7,6 +7,8 @@ silently:
 
   * the staged payload list agrees with build-host-only.ps1;
   * uninstall stops the service before uninstalling it;
+  * every firewall rule an installer adds is deleted again on uninstall, in
+    all three Inno scripts;
   * the product uses a different AppId (and service/data names) than the full
     installer, so both can be installed side by side;
   * the service is started automatically (delayed-auto), not on demand;
@@ -279,6 +281,29 @@ def check_full_installer(iss: str) -> None:
         raise Failure("[UninstallRun] does not delete the moLinkSession service")
 
 
+def check_firewall_cleanup(iss: str, label: str) -> None:
+    """Every firewall rule configured in [Run] must be deleted on uninstall.
+
+    A rule left behind keeps pointing at an {app} that no longer exists; the
+    Windows firewall then silently drops the port and the next install looks
+    like a fresh machine with no allowance. Inno Setup only runs on Windows,
+    so this regression is invisible to the Linux compile checks.
+    """
+    added = set(re.findall(
+        r'advfirewall firewall add rule name=""([^"]+)""', section(iss, "Run")
+    ))
+    removed = set(re.findall(
+        r'advfirewall firewall delete rule name=""([^"]+)""',
+        section(iss, "UninstallRun"),
+    ))
+    missing = sorted(added - removed)
+    if missing:
+        raise Failure(
+            f"{label}: [UninstallRun] leaves firewall rule(s) {missing} behind; "
+            "the [Run] lines add them, so uninstall must delete the same names"
+        )
+
+
 def check_x86(ps1: str, iss: str) -> None:
     if "ValidateSet('x64', 'x86')" not in ps1 and 'ValidateSet("x64", "x86")' not in ps1:
         raise Failure("build-host-only.ps1 must accept an -Arch parameter")
@@ -345,8 +370,10 @@ def main() -> int:
         check_uninstall(iss)
         check_x86(ps1, iss)
         check_stage_payload(stage)
-        for full_script in full_iss:
+        for index, full_script in enumerate(full_iss):
             check_full_installer(full_script)
+            check_firewall_cleanup(full_script, FULL_ISS[index].name)
+        check_firewall_cleanup(iss, "host-only.iss")
     except Failure as exc:
         print(f"installer check failed: {exc}", file=sys.stderr)
         return 1
