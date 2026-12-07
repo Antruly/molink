@@ -1,6 +1,5 @@
 #include "settings.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -8,12 +7,9 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
-
 #include "download_root.h"
 #include "identity.h"
+#include "platform/host.h"
 #include "platform/private_file.h"
 #include "util.h"
 #include "version.h"
@@ -152,18 +148,7 @@ std::string effective_server_ca(const app_settings& settings) {
   return bundled_directory_ca();
 }
 
-std::string default_device_name() {
-#if defined(_WIN32)
-  const char* name = std::getenv("COMPUTERNAME");
-  if (name != nullptr && name[0] != '\0') return name;
-#else
-  char host[256] = {};
-  if (::gethostname(host, sizeof(host) - 1) == 0 && host[0] != '\0') {
-    return host;
-  }
-#endif
-  return "moLink";
-}
+std::string default_device_name() { return platform::device_name(); }
 
 app_settings load_settings() {
   app_settings settings;

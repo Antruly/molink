@@ -993,6 +993,7 @@ add_executable(molink-core-settings-test
   src/config.cpp
   src/download_root.cpp
   src/platform/platform_executable.cpp
+  src/platform/platform_host.cpp
   src/platform/file_info.cpp
   src/identity.cpp
   src/totp.cpp
@@ -2799,6 +2800,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/config.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/platform_host.cpp
     src/platform/file_info.cpp
     src/platform/net_addresses.cpp
     src/identity.cpp
