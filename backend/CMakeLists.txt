@@ -285,6 +285,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_capture.cpp
   src/platform/platform_executable.cpp
   src/platform/platform_host.cpp
+  src/platform/shared_mapping.cpp
   src/platform/platform_display_awake.cpp
   src/platform/platform_process.cpp
   src/platform/host_process.cpp
@@ -2083,6 +2084,25 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_socket COMMAND molink-core-platform-socket-test)
 
+# The host/shell shared picture surface: create/unmap/delete the backing file
+# and publish the frame sequence across a real process boundary. The writer and
+# reader halves run in two processes on POSIX so the release-store rule is
+# checked against a live second view, not against itself.
+add_executable(molink-core-platform-shared-mapping-test
+  tests/platform_shared_mapping_test.cpp
+  src/platform/shared_mapping.cpp
+)
+target_include_directories(molink-core-platform-shared-mapping-test PRIVATE src)
+set_target_properties(molink-core-platform-shared-mapping-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-shared-mapping-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_shared_mapping
+         COMMAND molink-core-platform-shared-mapping-test)
+
 # Host-process facts shared by the API and the startup summary: the pid, the
 # LocalSystem session helper answer and the virtual-file clipboard ownership
 # rule. Each host asserts its own side, so the Windows-only branches are built
@@ -2232,6 +2252,8 @@ add_executable(molink-core-surface-test
   tests/surface_compositor_test.cpp
   src/surface/frame_surface.cpp
   src/surface/surface_compositor.cpp
+  src/platform/shared_mapping.cpp
+  src/platform/platform_host.cpp
   src/capture/av1_frame.cpp
   src/protocol/frame_packet.cpp
 )
