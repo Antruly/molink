@@ -10,7 +10,12 @@ silently:
   * the product uses a different AppId (and service/data names) than the full
     installer, so both can be installed side by side;
   * the service is started automatically (delayed-auto), not on demand;
-  * uninstall tells the user that %ProgramData%\\moLinkHost is preserved.
+  * uninstall tells the user that %ProgramData%\\moLinkHost is preserved;
+  * the full installer runs --install/--uninstall synchronously, because the
+    SCM can otherwise start the service before its runtime DLLs are copied
+    (error 1053) or delete {app} while uninstall is still running;
+  * packaging/windows/stage.sh still ships the service, its helper and the
+    runtime DLLs the service copies next to itself.
 
 Usage (from the repository root):
     python3 tools/check-inno-script.py packaging/windows/host-only.iss
@@ -26,8 +31,11 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ISS = ROOT / "packaging/windows/host-only.iss"
 BUILD_PS1 = ROOT / "packaging/windows/build-host-only.ps1"
+STAGE_SH = ROOT / "packaging/windows/stage.sh"
+
 FULL_ISS = [ROOT / "packaging/windows/installer.iss",
             ROOT / "packaging/windows/win7-x86-installer.iss"]
+
 
 GUID_RE = re.compile(r"^\{\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                      r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$")
@@ -223,10 +231,35 @@ def check_full_installer(iss: str) -> None:
                     "unchecked remembered task leaves the service unregistered "
                     "(error 1060)"
                 )
+            if "--install" in line:
+                # Install runs the service binary that copies the runtime DLLs
+                # into %ProgramData%\moLink\service. Setup must wait for it:
+                # with the default async run, Setup can finish, the user can
+                # start the app, and the SCM starts the service before the
+                # DLLs next to it exist (error 1053).
+                for flag in ("waituntilterminated", "runhidden"):
+                    if flag not in line:
+                        raise Failure(
+                            "the --install entry must use " + flag +
+                            "; the service is started by the SCM and must not "
+                            "pop a console or race Setup"
+                        )
         if "--uninstall" not in uninstall:
             raise Failure(
                 "[UninstallRun] does not run molink-service.exe --uninstall"
             )
+        for line in uninstall.splitlines():
+            if "--uninstall" not in line:
+                continue
+            if "waituntilterminated" not in line:
+                # Setup deletes {app} right after [UninstallRun]; without the
+                # wait, molink-service.exe is still deleting its own copy of
+                # the DLLs while Setup removes the directory, and the service
+                # directory survives as residue.
+                raise Failure(
+                    "the --uninstall entry must use waituntilterminated; "
+                    "Setup deletes {app} immediately afterwards"
+                )
         deletes = section(iss, "UninstallDelete")
         if "{commonappdata}\\moLink\\service" not in deletes:
             raise Failure(
@@ -269,6 +302,26 @@ def check_x86(ps1: str, iss: str) -> None:
         raise Failure("build-host-only.ps1 must not reject the x86 build")
 
 
+def check_stage_payload(stage: str) -> None:
+    """The staged package must carry the service, its helper and their DLLs.
+
+    molink-service.exe copies every DLL next to itself into
+    %ProgramData%\\moLink\\service before the SCM starts it. If staging drops
+    the DLLs (or the helper), the service registers fine and then dies at
+    startup, which the SCM reports as 1053. The service and helper are staged
+    from their own build trees by one loop, so a rename in either tree can
+    silently drop a file; this pins both names and the DLL collection.
+    """
+    for marker in ("service:molink-service", "helper:molink-helper"):
+        if marker not in stage:
+            raise Failure(f"stage.sh no longer stages {marker.split(':')[1]}")
+    if "-name '*.dll'" not in stage and '-name "*.dll"' not in stage:
+        raise Failure(
+            "stage.sh does not copy runtime DLLs into the package; the "
+            "service then starts without them (error 1053)"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -284,19 +337,21 @@ def main() -> int:
     try:
         iss = read(iss_path)
         ps1 = read(BUILD_PS1)
+        stage = read(STAGE_SH)
         full_iss = [read(path) for path in FULL_ISS]
         check_payload(iss, ps1)
         check_identity(iss, full_iss)
         check_install(iss)
         check_uninstall(iss)
         check_x86(ps1, iss)
+        check_stage_payload(stage)
         for full_script in full_iss:
             check_full_installer(full_script)
     except Failure as exc:
-        print(f"host-only installer check failed: {exc}", file=sys.stderr)
+        print(f"installer check failed: {exc}", file=sys.stderr)
         return 1
 
-    print("host-only installer check passed")
+    print("installer checks passed")
     return 0
 
 
