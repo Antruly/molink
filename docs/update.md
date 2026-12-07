@@ -30,6 +30,20 @@ moLink --silent-update               # 桌面壳透传给 core
 
 `form` 是当前运行形态（`appimage` / `deb` / `rpm` / `installer` / `portable` / `android` / `unknown`），它决定安装时选哪个资产。
 
+### 形态怎么判定
+
+判定只做两类事：问系统（环境变量、父进程名、包数据库、目录可写）和按规则归类。规则与平台无关，所以 Linux 上的单测能把 Windows / macOS 的分支一起跑一遍。
+
+| 形态 | 判定 |
+|---|---|
+| `appimage` | 存在 `APPIMAGE` 环境变量 |
+| `deb` / `rpm` | 可执行文件在 `/opt/molink/` 或 `/usr/` 下时，先问 `dpkg -S`，不中再问 `rpm -qf`；两者都不中才看 `/etc/debian_version`、`/etc/redhat-release`、`/etc/fedora-release` |
+| `installer` / `portable`（Windows） | 目录在 `ProgramFiles` / `ProgramFiles(x86)` 下为安装版；否则有 `portable` 标记或目录可写为便携版 |
+| `android` | 编译期平台为 Android |
+| `unknown` | 以上都不匹配（例如从源码目录直接运行） |
+
+`MOLINK_SHELL_VARIANT=native` 或父进程名含 `native` 时按原生壳处理。`/tmp` 下解开的包既不是 deb 也不是 rpm——包数据库只对 `/opt/molink/`、`/usr/` 下的路径提问。
+
 ## 各平台怎么装
 
 | 形态 | 做法 | 需要授权 |
