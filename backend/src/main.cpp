@@ -48,6 +48,7 @@
 #include "notify/telegram.h"
 #include "input/input.h"
 #include "platform/executable.h"
+#include "platform/host.h"
 #include "platform/platform.h"
 #if defined(_WIN32)
 #include "input/windows_secure_input.h"
@@ -71,16 +72,13 @@
 #include "transport/ws_transport.h"
 
 #ifdef _WIN32
-#include <process.h>
 #include <shellapi.h>
 #include <windows.h>
-#define MOLINK_GETPID _getpid
 #else
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <unistd.h>
-#define MOLINK_GETPID getpid
 #endif
 
 namespace {
@@ -293,7 +291,7 @@ void print_ready(const molink::core_config& cfg, int port,
   j["version"] = MOLINK_VERSION;
   j["protocol"] = 1;
   j["platform"] = molink::platform::name();
-  j["pid"] = static_cast<long long>(MOLINK_GETPID());
+  j["pid"] = static_cast<long long>(molink::platform::process_id());
   j["host"] = cfg.host;
   j["port"] = port;
   j["token"] = token;

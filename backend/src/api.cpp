@@ -3,15 +3,6 @@
 #include "diag_log.h"
 #include "service_control.h"
 
-#ifdef _WIN32
-// libuv includes winsock2.h. Keep windows.h from pulling the old winsock.h.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <windows.h>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -61,13 +52,7 @@
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
-#ifdef _WIN32
-#include <process.h>
-#define MOLINK_GETPID _getpid
-#else
-#include <unistd.h>
-#define MOLINK_GETPID getpid
-#endif
+#include "platform/host.h"
 
 namespace molink {
 namespace {
@@ -249,34 +234,6 @@ void refresh_clipboard_files(
   });
 }
 
-/// Ask the experimental LocalSystem session service. Returns a JSON string
-/// produced by the service, or an unavailable marker on other platforms.
-std::string windows_session_command(const std::string& command) {
-#ifdef _WIN32
-  HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\molink-session",
-                            GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                            OPEN_EXISTING, 0, nullptr);
-  if (pipe == INVALID_HANDLE_VALUE) {
-    return R"({"ok":false,"available":false,"error":"service_unavailable"})";
-  }
-  DWORD mode = PIPE_READMODE_MESSAGE;
-  SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
-  DWORD written = 0;
-  WriteFile(pipe, command.data(), static_cast<DWORD>(command.size()), &written,
-            nullptr);
-  char buffer[64 * 1024] = {};
-  DWORD read = 0;
-  ReadFile(pipe, buffer, sizeof(buffer) - 1, &read, nullptr);
-  CloseHandle(pipe);
-  return read > 0 ? std::string(buffer, read)
-                  : R"({"ok":false,"error":"no_response"})";
-#else
-  (void)command;
-  return R"({"ok":false,"available":false,"error":"windows_only"})";
-#endif
-}
-
-
 using uvcpp::uvcpp_json;
 using uvcpp::uvcpp_web_next;
 using uvcpp::uvcpp_web_request;
@@ -326,7 +283,7 @@ void log_remote_setting_change(const uvcpp_web_request& req,
              fields);
 }
 
-long current_pid() { return static_cast<long>(MOLINK_GETPID()); }
+long current_pid() { return platform::process_id(); }
 
 int effective_port(const api_deps& deps) {
   if (deps.bound_port) {
@@ -610,14 +567,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   std::function<void()> virtual_clear = [clipboard = deps.clipboard] {
     if (clipboard && clipboard->available()) clipboard->set_text({});
   };
-#if defined(_WIN32)
-  // The Windows publisher installs an OLE virtual-file data object itself
-  // (see windows_virtual_clipboard.cpp). There are no real paths to hand to
-  // CF_HDROP, and releasing the object is the mount's job, so applying and
-  // clearing the path list must stay side-effect free.
-  virtual_apply = [](const std::vector<std::string>&) { return true; };
-  virtual_clear = [] {};
-#endif
+  if (platform::clipboard_virtual_files_owned_by_backend()) {
+    // The Windows publisher installs an OLE virtual-file data object itself
+    // (see windows_virtual_clipboard.cpp). There are no real paths to hand to
+    // CF_HDROP, and releasing the object is the mount's job, so applying and
+    // clearing the path list must stay side-effect free.
+    virtual_apply = [](const std::vector<std::string>&) { return true; };
+    virtual_clear = [] {};
+  }
   const auto virtual_clipboard_service = std::make_shared<virtual_clipboard>(
       virtual_directory,
       deps.clipboard != nullptr && deps.clipboard->available()
@@ -2763,7 +2720,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               return;
             }
             resp.set_header("Cache-Control", "no-store")
-                .json_str(windows_session_command("sessions"));
+                .json_str(platform::session_command("sessions"));
             resp.end();
           });
 
@@ -2786,7 +2743,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       log_remote_setting_change(req, std::string("windows.session.") + action);
     }
     resp.set_header("Cache-Control", "no-store")
-        .json_str(windows_session_command(std::string(action) + " " + id));
+        .json_str(platform::session_command(std::string(action) + " " + id));
     resp.end();
   };
   app.post("/api/windows/session/switch",

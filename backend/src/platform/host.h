@@ -1,0 +1,31 @@
+#pragma once
+
+#include <string>
+
+// Facts about the host process that every OS answers differently. Each used to
+// be a `#ifdef` inside the caller: the pid macro lived in both main.cpp and
+// api.cpp, the named-pipe conversation with the LocalSystem session helper sat
+// in api.cpp next to the HTTP routes, and the virtual-file clipboard rule only
+// existed as an `#if defined(_WIN32)` around two lambdas. Callers now ask
+// platform:: and stay platform-neutral.
+
+namespace molink::platform {
+
+/// Process id as the OS reports it (GetCurrentProcessId on the Windows side is
+/// the thread-safe variant; _getpid and getpid are equivalent here).
+long process_id();
+
+/// Send one command to the LocalSystem session helper and return its JSON
+/// answer. Only Windows installs that helper, so every other platform answers
+/// `{"ok":false,"available":false,"error":"windows_only"}` without side
+/// effects; that is what the /api session routes already report.
+std::string session_command(const std::string& command);
+
+/// True when the clipboard backend publishes remote file lists as its own OS
+/// object (an OLE data object on Windows) instead of handing real paths to the
+/// shell. The API layer must then keep its apply/clear hooks side-effect free:
+/// the backend owns the lifetime of the object, and there are no local paths
+/// to mount or clear.
+bool clipboard_virtual_files_owned_by_backend();
+
+}  // namespace molink::platform

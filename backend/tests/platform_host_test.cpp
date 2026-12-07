@@ -1,0 +1,88 @@
+// The host-process facts the API and startup summary now share: the pid, the
+// LocalSystem session helper conversation, and the virtual-file clipboard
+// ownership rule. Each CI host checks its own answer, so the Windows-only
+// paths are exercised by windows-core rather than assumed.
+#include <cstdio>
+#include <string>
+
+#include "platform/host.h"
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+using namespace molink;
+
+int checks = 0;
+int failures = 0;
+
+void expect(bool value, const char* description) {
+  ++checks;
+  if (value) return;
+  ++failures;
+  std::fprintf(stderr, "FAIL: %s\n", description);
+}
+
+void expect_eq_string(const std::string& actual, const std::string& wanted,
+                      const char* description) {
+  ++checks;
+  if (actual == wanted) return;
+  ++failures;
+  std::fprintf(stderr, "FAIL: %s (got \"%s\", wanted \"%s\")\n", description,
+               actual.c_str(), wanted.c_str());
+}
+
+}  // namespace
+
+int main() {
+  // pid: positive, equal to the OS answer, and stable across calls (a helper
+  // that re-read it per call must not drift).
+  const long pid = platform::process_id();
+  expect(pid > 1, "process_id is a real pid");
+#if defined(_WIN32)
+  expect(pid == static_cast<long>(_getpid()), "process_id matches _getpid");
+#else
+  expect(pid == static_cast<long>(::getpid()), "process_id matches getpid");
+#endif
+  expect(platform::process_id() == pid, "process_id is stable across calls");
+
+  // Session helper: every platform answers with one JSON object. Off Windows
+  // the answer is the exact marker the /api session routes have always
+  // returned, because the feature does not exist there.
+  const std::string answer = platform::session_command("sessions");
+  expect(!answer.empty() && answer.front() == '{' && answer.back() == '}',
+         "session_command returns a JSON object");
+  expect(answer.find("\"ok\"") != std::string::npos,
+         "session_command answer carries an ok field");
+#if defined(_WIN32)
+  // No assumption about the helper being installed: either the real answer or
+  // the unavailable marker is acceptable, but it must be one of ours.
+  expect(answer.find("\"error\"") != std::string::npos ||
+             answer.find("\"sessions\"") != std::string::npos ||
+             answer.find("\"ok\":true") != std::string::npos,
+         "session_command answer is well formed on Windows");
+#else
+  expect_eq_string(answer,
+                   R"({"ok":false,"available":false,"error":"windows_only"})",
+                   "session_command reports windows_only off Windows");
+  expect_eq_string(platform::session_command("attach 1"), answer,
+                   "every command answers windows_only off Windows");
+#endif
+
+  // Virtual-file clipboard ownership: only the Windows backend installs its
+  // own OLE object; every other backend hands real paths to the shell.
+#if defined(_WIN32)
+  expect(platform::clipboard_virtual_files_owned_by_backend(),
+         "Windows clipboard backend owns virtual files");
+#else
+  expect(!platform::clipboard_virtual_files_owned_by_backend(),
+         "non-Windows clipboard backend leaves virtual files to the caller");
+#endif
+
+  std::printf("platform_host: %d checks, %d failures\n", checks, failures);
+  return failures == 0 ? 0 : 1;
+}
