@@ -120,7 +120,9 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
 `tools/quic_probe.py` 会：
 
 1. 用 `--no-capture --no-input` 起一个本地宿主（随机空闲端口）；
-2. 通过**原生 QUIC 入口**（ALPN `molink`）建立会话，说话的就是 MOLK 协议；
+2. 通过**原生 QUIC 入口**（ALPN `molink`）建立会话，说话的就是 MOLK 协议；连的是
+   `/api/transports` 里通告的那个端点（校验端口、地址族、不是通配地址、不带方括号），
+   不是探针自己知道的口令式 `--quic-port`，所以通告错了会当场失败；
 3. 列目录（`browse`）、上传 1 MiB 随机文件（4 × 256 KiB `file_data` +
    `complete`）、再下载回来（逐块 `pull`）；
 4. 比较源文件、宿主副本和下载副本的 SHA-256；
@@ -172,6 +174,10 @@ python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
   `relay_info::endpoints` 相同（`protocol`/`host`/`port`/`secure`）。只有 QUIC
   监听确实起来时才出现 `quic` 条目；端口为 0 时数组为空，对端不会去试一个死端口。
   `host` 取调用方请求的 `Host` 头（去掉端口），没有时退回配置的绑定地址。
+  这个字段是给对端**直接解析并拨号**用的，所以 `advertised_quic_endpoints()` 会再规范一次：
+  IPv6 的方括号（`[::1]`）去掉，`0.0.0.0` / `::` 这类「所有本地地址」不对外通告。
+  方括号留在 `host` 里会让对端的 `getaddrinfo` 直接 `EAI_NONAME`——网页拿得到端点、
+  手机却连不上，而且只有走 IPv6 时才出现。
 * `p2p_manager::make_relay()` 在按目录顺序建 ladder 之前先调用
   `order_relay_endpoints()`：用 `std::stable_sort` 把所有 `quic` 端点移到最前，
   其余端点（以及多条 QUIC 之间）保持目录给的相对顺序。QUIC 建连失败后

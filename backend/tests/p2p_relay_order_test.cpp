@@ -79,6 +79,22 @@ int main() {
     check(advertised[0].host == "203.0.113.7", "advertised host matches");
   }
 
+  // An IPv6 `Host` header reaches the advertiser bracketed, but the `host`
+  // field is what a peer resolves: brackets there fail getaddrinfo.
+  const auto v6 = molink::advertised_quic_endpoints(4433, "[::1]");
+  check(v6.size() == 1, "a bracketed IPv6 host still advertises");
+  if (v6.size() == 1) {
+    check(v6[0].host == "::1", "brackets are stripped from the advertised host");
+  }
+
+  // A wildcard bind address is not a door a peer can dial.
+  check(molink::advertised_quic_endpoints(4433, "0.0.0.0").empty(),
+        "0.0.0.0 advertises nothing");
+  check(molink::advertised_quic_endpoints(4433, "::").empty(),
+        ":: advertises nothing");
+  check(molink::advertised_quic_endpoints(4433, "").empty(),
+        "an empty host advertises nothing");
+
   if (failures == 0) {
     std::printf("p2p relay order: all checks passed\n");
     return 0;

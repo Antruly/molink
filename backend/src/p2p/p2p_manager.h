@@ -56,6 +56,22 @@ inline void order_relay_endpoints(
                    });
 }
 
+/// A `Host` header arrives either bare (`203.0.113.7`, `::1`) or bracketed
+/// (`[::1]`, `[::1]:443`). Peers resolve the bare literal; brackets in a
+/// `host` field make `getaddrinfo` fail, so they are removed once here instead
+/// of at every consumer of the advertised endpoint.
+inline std::string dialable_host(std::string host) {
+  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+    host = host.substr(1, host.size() - 2);
+  }
+  return host;
+}
+
+/// `0.0.0.0` and `::` mean "every local address", not a door a peer can dial.
+inline bool is_unspecified_host(const std::string& host) {
+  return host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]";
+}
+
 /// The host's own QUIC endpoint as advertised to a directory or local relay
 /// service. `quic_port <= 0` means the listener never came up, so nothing is
 /// advertised: a peer must not waste a handshake on a dead port.
@@ -63,9 +79,11 @@ inline std::vector<server_client::relay_endpoint> advertised_quic_endpoints(
     int quic_port, const std::string& host) {
   std::vector<server_client::relay_endpoint> out;
   if (quic_port <= 0 || quic_port > 65535) return out;
+  const std::string dial_host = dialable_host(host);
+  if (is_unspecified_host(dial_host)) return out;
   server_client::relay_endpoint endpoint;
   endpoint.protocol = "quic";
-  endpoint.host = host;
+  endpoint.host = dial_host;
   endpoint.port = quic_port;
   endpoint.secure = true;
   out.push_back(std::move(endpoint));

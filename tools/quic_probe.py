@@ -33,10 +33,17 @@ The QUIC client uses `aioquic`. If it is not importable, the probe creates a
 private virtualenv in the system temp directory and re-executes itself there;
 pass `--no-bootstrap` to make a missing dependency an error instead.
 
+`--ipv6` binds the host dual-stack (`--host ::`) and drives every client
+connection over `::1`. It is the only variant that notices a QUIC listener
+which came up IPv4-only while the web port answered on both families: the
+default run cannot tell the two apart.
+
 Usage:
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3loss \
         --loss 0.03 --reorder 0.01 --video-soak 8 --min-frames 20
+    python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3v6 \
+        --ipv6 --loss 0.03 --video-soak 4 --min-frames 10
 """
 
 from __future__ import annotations
@@ -133,22 +140,79 @@ def terminal_body_of(payload: bytes):
 # Host process
 # --------------------------------------------------------------------------
 
+# Where the probe's own clients connect and what the host binds. `--ipv6`
+# moves both to the v6 side; keeping them as one pair means a URL, a UDP
+# socket and the core's `--host` can never disagree about the family.
+CLIENT_HOST = "127.0.0.1"
+BIND_HOST = "127.0.0.1"
+
+
+def url_host(host: str | None = None) -> str:
+    """`host` as it belongs in a URL — an IPv6 literal needs brackets."""
+    host = CLIENT_HOST if host is None else host
+    return f"[{host}]" if ":" in host else host
+
+
+def socket_family(host: str | None = None) -> int:
+    host = CLIENT_HOST if host is None else host
+    return socket.AF_INET6 if ":" in host else socket.AF_INET
+
+
+UNSPECIFIED_HOSTS = {"", "0.0.0.0", "::"}
+
+
+def advertised_quic_endpoint(info: dict, expected_port: int) -> tuple[str, int]:
+    """Return the QUIC door the host advertises, and prove it is this listener.
+
+    A client does not know `--quic-port`: it reads `/api/transports` and dials
+    what is listed there. If the list names another port, an unspecified
+    address or the other address family, the probe would still pass by dialling
+    the port it was started with, while real clients fall back to WebSocket.
+    """
+    endpoints = [endpoint for endpoint in (info.get("endpoints") or [])
+                 if endpoint.get("protocol") == "quic"]
+    if not endpoints:
+        raise RuntimeError("/api/transports lists no quic endpoint")
+    endpoint = endpoints[0]
+    port = int(endpoint.get("port") or 0)
+    if port != expected_port:
+        raise RuntimeError(
+            f"the advertised quic endpoint uses port {port}, not the "
+            f"listening port {expected_port}")
+    host = str(endpoint.get("host") or "")
+    if host.startswith("[") or host.endswith("]"):
+        # Brackets belong to a URL, not to a `host` field: a peer that feeds
+        # this into getaddrinfo gets EAI_NONAME, so the door is unreachable.
+        raise RuntimeError(
+            f"the advertised quic endpoint keeps URL brackets in its host "
+            f"{host!r}; a peer cannot resolve it")
+    if host in UNSPECIFIED_HOSTS:
+        raise RuntimeError(
+            "the advertised quic endpoint names an unspecified address "
+            f"{host!r}, which a peer cannot dial")
+    if (":" in host) != (":" in CLIENT_HOST):
+        raise RuntimeError(
+            f"the advertised quic endpoint {host!r} is in another address "
+            f"family than the client ({CLIENT_HOST})")
+    return host, port
+
+
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind(("127.0.0.1", 0))
+    with socket.socket(socket_family(), socket.SOCK_DGRAM) as probe:
+        probe.bind((CLIENT_HOST, 0))
         return probe.getsockname()[1]
 
 
 def http_json(port: int, path: str, timeout: float = 5.0):
     with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}{path}", timeout=timeout) as reply:
+            f"http://{url_host()}:{port}{path}", timeout=timeout) as reply:
         return json.loads(reply.read())
 
 
 def http_post_json(port: int, path: str, token: str = "",
                    timeout: float = 5.0):
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}", data=b"", method="POST")
+        f"http://{url_host()}:{port}{path}", data=b"", method="POST")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=timeout) as reply:
@@ -202,8 +266,10 @@ class LossyRelay:
     CLIENT_WINDOW = 5.0
 
     def __init__(self, upstream_port: int, loss: float, reorder: float,
-                 seed: int, reorder_delay_ms: float = 8.0) -> None:
+                 seed: int, reorder_delay_ms: float = 8.0,
+                 upstream_host: str | None = None) -> None:
         self.upstream_port = upstream_port
+        self.upstream_host = CLIENT_HOST if upstream_host is None else upstream_host
         self.loss = max(0.0, min(1.0, loss))
         self.reorder = max(0.0, min(1.0, reorder))
         self.random = random.Random(seed)
@@ -231,17 +297,17 @@ class LossyRelay:
         # The client-facing socket is what the probe connects to.
         self.front, _ = await self.loop.create_datagram_endpoint(
             lambda: _RelayProtocol(self, "to_host"),
-            local_addr=("127.0.0.1", 0))
+            local_addr=(CLIENT_HOST, 0))
         # The host-facing socket is where every upstream reply lands.
         self.back, _ = await self.loop.create_datagram_endpoint(
             lambda: _RelayProtocol(self, "to_client"),
-            local_addr=("127.0.0.1", 0))
+            local_addr=(CLIENT_HOST, 0))
         self._flusher = asyncio.create_task(self._flush_held())
         return self
 
     def _destination(self, direction: str, addr) -> list[tuple[str, int]]:
         if direction == "to_host":
-            return [("127.0.0.1", self.upstream_port)]
+            return [(self.upstream_host, self.upstream_port)]
         now = self.loop.time()
         recent = [client for client, seen in self.clients.items()
                   if now - seen <= self.CLIENT_WINDOW]
@@ -325,20 +391,34 @@ class Host:
         self.http3_port = free_port()
         self.log_path = os.path.join(self.workdir, "core.log")
         self.upload_dir = os.path.join(self.workdir, "received")
+        # The address the host advertises for QUIC; every client connection
+        # dials this instead of the `--quic-port` the probe passed in.
+        self.quic_host = CLIENT_HOST
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
         os.makedirs(self.workdir, exist_ok=True)
         os.makedirs(self.upload_dir, exist_ok=True)
         env = dict(os.environ)
-        env["MOLINK_CONFIG_DIR"] = os.path.join(self.workdir, "config")
+        config_dir = os.path.join(self.workdir, "config")
+        env["MOLINK_CONFIG_DIR"] = config_dir
         env["MOLINK_DIAG_LOG_DIR"] = os.path.join(self.workdir, "logs")
         env["HOME"] = self.workdir
         # No STUN traffic in a loopback probe.
         env["MOLINK_STUN_HOST"] = "none"
+        if ":" in BIND_HOST:
+            # A dual-stack bind only reaches the network when remote access is
+            # on; without this the QUIC listeners quietly fall back to
+            # 127.0.0.1 and the ::1 client has nothing to talk to. The probe
+            # still only connects from loopback (::1), so /api/device keeps
+            # answering.
+            os.makedirs(config_dir, exist_ok=True)
+            with open(os.path.join(config_dir, "settings"), "w",
+                      encoding="ascii") as settings:
+                settings.write("allow_remote_access=1\n")
         args = [
             self.core,
-            "--host", "127.0.0.1",
+            "--host", BIND_HOST,
             "--port", str(self.port),
             "--quic-port", str(self.quic_port),
             "--tcp-data-port", str(self.tcp_port),
@@ -346,6 +426,8 @@ class Host:
             "--http3-port", str(self.http3_port),
             "--no-capture", "--no-input", "--no-clipboard",
         ]
+        if ":" in BIND_HOST:
+            args.append("--allow-remote")
         log = open(self.log_path, "wb")
         self.process = subprocess.Popen(
             args, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -355,14 +437,21 @@ class Host:
         device = wait_until(lambda: http_json(self.port, "/api/device"), deadline)
         if not device:
             raise RuntimeError("the host never answered /api/device")
+        advertised: dict = {}
+
         def transports():
             info = http_json(self.port, "/api/transports")
             names = {t["name"]: t for t in info.get("transports", [])}
             if names.get("quic", {}).get("available"):
+                advertised["info"] = info
                 return info
             return None
         if not wait_until(transports, deadline):
             raise RuntimeError("the host never advertised an available QUIC listener")
+        self.quic_host, port = advertised_quic_endpoint(
+            advertised["info"], self.quic_port)
+        print(f"ok: /api/transports advertises quic on "
+              f"{url_host(self.quic_host)}:{port}")
         return device
 
     def stop(self) -> None:
@@ -528,12 +617,14 @@ def quic_protocol_class():
     return ProbeProtocol
 
 
-async def run_quic_session(port: int, hello: dict, body=None):
+async def run_quic_session(port: int, hello: dict, body=None,
+                           remote_host: str | None = None):
     """Open one QUIC connection, send `hello`, and run `body(session, welcome)`.
 
     Returns `(welcome, ready_ms)`; `ready_ms` is measured from opening the
     connection to the welcome, which is what a reconnect is judged on before
-    the session can move bytes again.
+    the session can move bytes again. `remote_host` is the address the host
+    advertised; only its absence falls back to the probe's own loopback value.
     """
     from aioquic.asyncio.client import connect
     from aioquic.quic.configuration import QuicConfiguration
@@ -546,7 +637,7 @@ async def run_quic_session(port: int, hello: dict, body=None):
     protocol_class = quic_protocol_class()
 
     started = time.perf_counter()
-    async with connect("127.0.0.1", port, configuration=config,
+    async with connect(remote_host or CLIENT_HOST, port, configuration=config,
                        create_protocol=protocol_class) as protocol:
         stream_id = protocol._quic.get_next_available_stream_id()
         session = QuicSession(protocol, stream_id)
@@ -860,7 +951,8 @@ async def reconnect_once(host: "Host", resume: str, index: int,
     started = time.perf_counter()
     seen["started"] = started
     _welcome, ready_ms = await run_quic_session(
-        port if port is not None else host.quic_port, hello, body)
+        port if port is not None else host.quic_port, hello, body,
+        host.quic_host)
     seen.setdefault("listing_ms", (time.perf_counter() - started) * 1000)
     print(f"reconnect {index}: welcome {ready_ms:.1f} ms, "
           f"file round trip {seen['listing_ms']:.1f} ms")
@@ -885,7 +977,8 @@ async def measure_reconnects(host: "Host", resume: str,
 def websocket_probe(port: int, token: str) -> None:
     from websockets.sync.client import connect
 
-    with connect(f"ws://127.0.0.1:{port}/ws/session", open_timeout=10) as ws:
+    with connect(f"ws://{url_host()}:{port}/ws/session",
+                 open_timeout=10) as ws:
         ws.send(json.dumps({
             "type": "hello",
             "token": token,
@@ -1102,6 +1195,9 @@ def main() -> int:
     parser.add_argument("--workdir", required=True,
                         help="scratch and log directory")
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--ipv6", action="store_true",
+                        help="bind the host to :: and run every client over "
+                             "::1, so an IPv4-only QUIC listener fails")
     parser.add_argument("--no-bootstrap", action="store_true",
                         help="fail instead of creating a private virtualenv")
     parser.add_argument("--keep", action="store_true",
@@ -1142,6 +1238,11 @@ def main() -> int:
                         help="run the terminal pass while video frames are "
                              "flowing on the same session (needs --video-soak)")
     args = parser.parse_args()
+
+    global CLIENT_HOST, BIND_HOST
+    if args.ipv6:
+        CLIENT_HOST = "::1"
+        BIND_HOST = "::"
 
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
         ensure_dependencies(args.workdir, allow=not args.no_bootstrap)
@@ -1306,7 +1407,7 @@ async def _run_quic(host: Host, token: str, payload: bytes,
         },
     }
     await run_quic_session(port if port is not None else host.quic_port,
-                           hello, body)
+                           hello, body, host.quic_host)
     return result["digest"], result["session_token"], result["video"], \
         result["terminal"]
 
@@ -1322,10 +1423,11 @@ async def run_checks(host: Host, token: str, payload: bytes,
     relay = None
     if args.loss > 0 or args.reorder > 0:
         relay = await LossyRelay(host.quic_port, args.loss, args.reorder,
-                                 args.loss_seed).start()
-        print(f"ok: lossy relay 127.0.0.1:{relay.port} -> quic "
-              f"{host.quic_port} (loss {args.loss:.1%}, "
-              f"reorder {args.reorder:.1%})")
+                                 args.loss_seed,
+                                 upstream_host=host.quic_host).start()
+        print(f"ok: lossy relay {url_host()}:{relay.port} -> quic "
+              f"{url_host(host.quic_host)}:{host.quic_port} "
+              f"(loss {args.loss:.1%}, reorder {args.reorder:.1%})")
     port = relay.port if relay is not None else host.quic_port
     outcome: dict = {"digest": "", "resume": "", "video": None,
                      "terminal": None, "reconnects": [], "relay": None}
