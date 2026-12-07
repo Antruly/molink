@@ -2031,6 +2031,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_paths COMMAND molink-core-platform-paths-test)
 
+# Private file writes (settings, 2FA key, sessions, identity, UI prefs): the
+# bytes must land exactly, an existing file must be replaced in one step, and
+# the file must be owner-only afterwards. Runs on the host filesystem so each
+# CI host checks its own rename/chmod behaviour.
+add_executable(molink-core-private-file-test
+  tests/private_file_test.cpp
+)
+target_include_directories(molink-core-private-file-test PRIVATE src)
+set_target_properties(molink-core-private-file-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-private-file-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME private_file COMMAND molink-core-private-file-test)
+
 # The socket primitives shared by discovery, port forwarding and the peer
 # probe, exercised on a real loopback connection so each CI host checks its own
 # Winsock/POSIX mapping rather than a compile-time table.

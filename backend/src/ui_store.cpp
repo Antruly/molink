@@ -3,11 +3,8 @@
 #include <filesystem>
 #include <fstream>
 
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
-
 #include "identity.h"
+#include "platform/private_file.h"
 
 namespace molink {
 namespace {
@@ -65,28 +62,7 @@ bool ui_store::save(const nlohmann::json& document, std::string& err) {
     return false;
   }
   const std::filesystem::path target(path_);
-  const std::filesystem::path temporary = target.string() + ".tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      err = "cannot write " + temporary.string();
-      return false;
-    }
-    out << text;
-    if (!out) {
-      err = "cannot write " + temporary.string();
-      return false;
-    }
-  }
-#if !defined(_WIN32)
-  ::chmod(temporary.c_str(), 0600);
-#endif
-  std::error_code ec;
-  std::filesystem::rename(temporary, target, ec);
-  if (ec) {
-    err = "cannot replace " + target.string() + ": " + ec.message();
-    return false;
-  }
+  if (!platform::write_private_file(target.string(), text, err)) return false;
   document_ = document;
   return true;
 }
