@@ -12,6 +12,7 @@
 #include <system_error>
 #include <utility>
 
+#include "platform/file_names.h"
 #include "util.h"
 
 namespace molink {
@@ -32,24 +33,6 @@ std::string random_stage_id() {
     id.push_back(kHex[byte & 0x0fu]);
   }
   return id;
-}
-
-/// Windows compares file names case-insensitively, so two staged names that
-/// differ only by case must still get distinct final paths.
-bool same_name(const std::string& a, const std::string& b) {
-#if defined(_WIN32)
-  if (a.size() != b.size()) return false;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    unsigned char ca = static_cast<unsigned char>(a[i]);
-    unsigned char cb = static_cast<unsigned char>(b[i]);
-    if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
-    if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
-    if (ca != cb) return false;
-  }
-  return true;
-#else
-  return a == b;
-#endif
 }
 
 std::string trim_edges(std::string text) {
@@ -192,7 +175,7 @@ std::string clipboard_stage::unique_final_path_locked(
       // Names only collide inside one directory; `a.txt` in another batch's
       // folder is a different file.
       if (existing.parent_path() == candidate.parent_path() &&
-          same_name(path_to_utf8(existing.filename()), text)) {
+          platform::file_names_equal(path_to_utf8(existing.filename()), text)) {
         return true;
       }
     }
