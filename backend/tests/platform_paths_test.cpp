@@ -194,6 +194,44 @@ void test_download_root_and_system_roots() {
          "macos and linux share the POSIX list");
 }
 
+void test_config_directory() {
+  // Windows prefers the shell-resolved roaming folder, falls back to %APPDATA%
+  // (a service account whose environment was stripped) and never invents a
+  // base; macOS and Linux follow their documented per-user locations.
+  expect_eq(platform::config_directory(os_family::windows,
+                                       "D:\\Profiles\\Z\\AppData\\Roaming",
+                                       env_from({})),
+            "D:\\Profiles\\Z\\AppData\\Roaming\\moLink",
+            "windows: the resolved roaming folder wins");
+  expect_eq(platform::config_directory(
+                os_family::windows, std::string(),
+                env_from({{"APPDATA", "C:\\Users\\Z\\AppData\\Roaming"}})),
+            "C:\\Users\\Z\\AppData\\Roaming\\moLink",
+            "windows: no roaming answer falls back to APPDATA");
+  expect_eq(platform::config_directory(os_family::windows, std::string(),
+                                       env_from({})),
+            std::string(), "windows: no roaming folder means no directory");
+
+  expect_eq(platform::config_directory(os_family::macos, std::string(),
+                                       env_from({{"HOME", "/Users/z"}})),
+            "/Users/z/Library/Application Support/moLink",
+            "macos: config lives under Application Support");
+  expect_eq(platform::config_directory(os_family::macos, std::string(),
+                                       env_from({})),
+            std::string(), "macos: no HOME means no directory");
+
+  expect_eq(platform::config_directory(
+                os_family::linux_, std::string(),
+                env_from({{"HOME", "/home/z"}, {"XDG_CONFIG_HOME", "/cfg/z"}})),
+            "/cfg/z/molink", "linux: XDG_CONFIG_HOME wins over ~/.config");
+  expect_eq(platform::config_directory(os_family::linux_, std::string(),
+                                       env_from({{"HOME", "/home/z"}})),
+            "/home/z/.config/molink", "linux: fallback under ~/.config");
+  expect_eq(platform::config_directory(os_family::linux_, std::string(),
+                                       env_from({})),
+            std::string(), "linux: no environment means no directory");
+}
+
 void test_parent_directory() {
   // Windows keeps the drive root intact and accepts either separator; the
   // other families only know '/'.
@@ -275,6 +313,7 @@ int main() {
   test_linux();
   test_echo_path_key();
   test_download_root_and_system_roots();
+  test_config_directory();
   test_parent_directory();
   test_executable_path();
   test_host_identity();

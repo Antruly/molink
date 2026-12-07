@@ -6,18 +6,8 @@
 #include <random>
 #include <string>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shlobj.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 #include "config.h"
+#include "platform/config_dir.h"
 #include "platform/paths.h"
 #include "platform/private_file.h"
 #include "util.h"
@@ -142,36 +132,11 @@ std::string device_platform() {
 }
 
 std::string config_directory() {
+  // Tests and portable installs pin their own directory; everything else uses
+  // the platform rule so one build never guesses another OS's layout.
   const std::string override_dir = env("MOLINK_CONFIG_DIR");
   if (!override_dir.empty()) return override_dir;
-
-#if defined(_WIN32)
-  PWSTR appdata = nullptr;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr,
-                                     &appdata))) {
-    std::string path;
-    const int needed =
-        WideCharToMultiByte(CP_UTF8, 0, appdata, -1, nullptr, 0, nullptr, nullptr);
-    if (needed > 1) {
-      path.resize(static_cast<std::size_t>(needed - 1));
-      WideCharToMultiByte(CP_UTF8, 0, appdata, -1, path.data(), needed, nullptr,
-                          nullptr);
-    }
-    CoTaskMemFree(appdata);
-    if (!path.empty()) return path + "\\moLink";
-  }
-  const std::string appdata_env = env("APPDATA");
-  return appdata_env.empty() ? std::string() : appdata_env + "\\moLink";
-#elif defined(__APPLE__)
-  const std::string home = env("HOME");
-  return home.empty() ? std::string()
-                      : home + "/Library/Application Support/moLink";
-#else
-  const std::string xdg = env("XDG_CONFIG_HOME");
-  if (!xdg.empty()) return xdg + "/molink";
-  const std::string home = env("HOME");
-  return home.empty() ? std::string() : home + "/.config/molink";
-#endif
+  return platform::config_directory();
 }
 
 device_identity load_identity(const core_config& config, std::string& err) {
