@@ -412,3 +412,42 @@ quic probe: PASS
 
 
 
+
+## 15. 中继路径的 QUIC 验收（M3-4）
+
+`tools/quic_probe.py` 的默认跑法只覆盖 `path=direct`：探针直接拨宿主的 QUIC
+监听端口。中继是另一条链路——两个核心只靠目录/中继服务配对，宿主经由
+`quic_relay_transport` 建连。`--relay` 把这条链路也做成一次字节级验收：
+
+```bash
+python3 tools/quic_probe.py --core build/molink-core \
+    --workdir /tmp/m3relay --relay \
+    --relay-server /path/to/molink-server
+```
+
+探针在私有目录里起三个进程：`molink-server`（只开 `--relay-quic-port`，
+TCP/HTTP3/UDP 中继端口给 0，阶梯因此只有 QUIC 一条流式端点）、host core、
+viewer core。两个 core 各自注册到同一个目录，探针以 `relay=1` 连 viewer 的
+`/ws/connect?target=<目录 id>`，再按页面的方式发 hello、上传/下载 1 MiB 文件。
+
+判据（任一不满足即 FAIL）：
+
+* `sha256 (source)` / `(host copy)` / `(download)` 三段一致；
+* 宿主日志有 `relay endpoint quic <地址>`，说明阶梯第一个工厂是 QUIC 而不是
+  WebSocket；
+* 宿主日志有 `session transport=quic-relay path=relay protocol=quic`；
+* 本次运行没有出现 `path=direct` 的会话（`relay=1` 不应被直连绕过）。
+
+实测输出：
+
+```text
+sha256 (source)   86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+sha256 (host copy) 86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+sha256 (download)  86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+ok: the ladder's first relay endpoint is QUIC (127.0.0.1:49681)
+session transport=quic-relay path=relay protocol=quic
+relay probe: PASS
+```
+
+目录服务注册有退避重试，两个 core 的注册等待上限是 90 秒。`--relay-server`
+也可以走环境变量 `MOLINK_SERVER_BINARY`。

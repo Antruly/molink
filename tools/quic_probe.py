@@ -381,9 +381,11 @@ class LossyRelay:
 
 
 class Host:
-    def __init__(self, core: str, workdir: str) -> None:
+    def __init__(self, core: str, workdir: str,
+                 extra_settings: dict[str, str] | None = None) -> None:
         self.core = os.path.abspath(core)
         self.workdir = os.path.abspath(workdir)
+        self.extra_settings = dict(extra_settings or {})
         self.port = free_port()
         self.quic_port = free_port()
         self.tcp_port = free_port()
@@ -406,16 +408,23 @@ class Host:
         env["HOME"] = self.workdir
         # No STUN traffic in a loopback probe.
         env["MOLINK_STUN_HOST"] = "none"
+        settings_lines: list[str] = []
         if ":" in BIND_HOST:
             # A dual-stack bind only reaches the network when remote access is
             # on; without this the QUIC listeners quietly fall back to
             # 127.0.0.1 and the ::1 client has nothing to talk to. The probe
             # still only connects from loopback (::1), so /api/device keeps
             # answering.
+            settings_lines.append("allow_remote_access=1")
+        for key, value in self.extra_settings.items():
+            settings_lines.append(f"{key}={value}")
+        if settings_lines and "allow_remote_access=1" not in settings_lines:
+            settings_lines.insert(0, "allow_remote_access=1")
+        if settings_lines:
             os.makedirs(config_dir, exist_ok=True)
             with open(os.path.join(config_dir, "settings"), "w",
                       encoding="ascii") as settings:
-                settings.write("allow_remote_access=1\n")
+                settings.write("\n".join(settings_lines) + "\n")
         args = [
             self.core,
             "--host", BIND_HOST,
@@ -650,7 +659,8 @@ async def run_quic_session(port: int, hello: dict, body=None,
     return welcome, ready_ms
 
 
-async def exercise_file_channel(session: QuicSession, upload_dir: str,
+async def exercise_file_channel(session: "QuicSession | WsSession",
+                                upload_dir: str,
                                 payload: bytes) -> tuple[str, str]:
     """Browse, upload and download one file; return (host path, received sha)."""
     # 1. List the host's home folder.
@@ -1151,6 +1161,281 @@ def check_terminal(result: dict | None, args) -> list[str]:
 # --------------------------------------------------------------------------
 # Dependency bootstrap
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Relay-path probe (path=relay protocol=quic)
+# --------------------------------------------------------------------------
+
+
+def wait_log_line(path: str, pattern: str, timeout: float) -> re.Match:
+    """Wait for `pattern` to appear in a growing log file."""
+    regex = re.compile(pattern)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except FileNotFoundError:
+            text = ""
+        match = regex.search(text)
+        if match:
+            return match
+        time.sleep(0.1)
+    raise TimeoutError(f"{pattern!r} never appeared in {path}")
+
+
+class RelayServer:
+    """A directory/relay server with only the QUIC relay endpoint enabled.
+
+    TCP/HTTP3/UDP relay ports are 0, so the ladder has exactly one stream
+    endpoint to prefer: a pass cannot be a silent fallback to something else.
+    """
+
+    def __init__(self, binary: str, workdir: str) -> None:
+        self.binary = os.path.abspath(binary)
+        self.dir = os.path.join(workdir, "server")
+        self.log_path = os.path.join(self.dir, "server.log")
+        os.makedirs(self.dir, exist_ok=True)
+        self.port = free_port()
+        self.quic_port = free_port()
+        self.process: subprocess.Popen | None = None
+
+    @property
+    def url(self) -> str:
+        return f"https://{url_host()}:{self.port}"
+
+    @property
+    def cert_path(self) -> str:
+        return os.path.join(self.dir, "cer", "server.crt")
+
+    def start(self) -> None:
+        log = open(self.log_path, "wb")
+        self.process = subprocess.Popen(
+            [self.binary,
+             "--data-dir", os.path.join(self.dir, "data"),
+             "--port", str(self.port),
+             "--admin-port", "0",
+             "--relay-quic-port", str(self.quic_port),
+             "--relay-tcp-port", "0",
+             "--relay-udp-port", "0",
+             "--relay-http3-port", "0",
+             "--log-level", "info",
+             "--print-ready"],
+            cwd=self.dir, stdout=log, stderr=subprocess.STDOUT)
+        wait_log_line(self.log_path, r"relay QUIC listening", 25.0)
+        ready = wait_log_line(self.log_path, r'"event":"ready".*', 10.0).group(0)
+        if '"listening":true}' not in ready:
+            raise RuntimeError(f"the relay server has no QUIC relay: {ready}")
+        deadline = time.time() + 10
+        while not os.path.exists(self.cert_path) and time.time() < deadline:
+            time.sleep(0.1)
+        if not os.path.exists(self.cert_path):
+            raise RuntimeError(
+                f"the relay server never wrote {self.cert_path}")
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.process = None
+
+
+class WsSession:
+    """The same session surface as `QuicSession`, over one WebSocket.
+
+    `/ws/connect?relay=1` gives the probe a viewer core that dials the host
+    through the directory's relay; control messages are text frames and MOLK
+    packets are binary frames, exactly like the page.
+    """
+
+    def __init__(self, websocket) -> None:
+        self.ws = websocket
+        self.parser = MolkParser()
+        self.controls: asyncio.Queue = asyncio.Queue()
+        self._pending: asyncio.Queue = asyncio.Queue()
+        # One writer drains the outbox so control frames and file chunks keep
+        # the order `exercise_file_channel` issued them in.
+        self._outbox: asyncio.Queue = asyncio.Queue()
+        self.reader = asyncio.create_task(self._read())
+        self.writer = asyncio.create_task(self._write())
+
+    async def _write(self) -> None:
+        try:
+            while True:
+                payload = await self._outbox.get()
+                await self.ws.send(payload)
+        except Exception:
+            pass
+
+    async def _read(self) -> None:
+        try:
+            async for message in self.ws:
+                if isinstance(message, str):
+                    await self.controls.put(message)
+                    continue
+                for ptype, payload in self.parser.feed(message):
+                    if ptype == PACKET_CONTROL:
+                        await self.controls.put(
+                            payload.decode("utf-8", "replace"))
+                    elif ptype == PACKET_FILE_DATA:
+                        item = file_data_of(payload)
+                        if item is not None:
+                            await self._pending.put(("file", item))
+        except Exception:
+            pass
+
+    def send_bytes(self, data: bytes) -> None:
+        self._outbox.put_nowait(data)
+
+    def send_json(self, message: dict) -> None:
+        self._outbox.put_nowait(json.dumps(message))
+
+    async def recv_json(self, kind: str, timeout: float = 10.0,
+                        where=None) -> dict:
+        deadline = time.time() + timeout
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError(f"timed out waiting for {kind!r}")
+            item = await asyncio.wait_for(self.controls.get(), remaining)
+            try:
+                message = json.loads(item)
+            except Exception:
+                continue
+            if message.get("type") == kind and (where is None or where(message)):
+                return message
+            if message.get("type") == "error":
+                raise RuntimeError(
+                    f"host error while waiting for {kind}: "
+                    f"{message.get('code')}: {message.get('message')}")
+
+    async def wait_file_packet(self, timeout: float = 10.0):
+        return await asyncio.wait_for(self._pending.get(), timeout)
+
+
+async def run_relay_session(viewer_port: int, target: str, token: str,
+                            upload_dir: str, payload: bytes) -> tuple[str, str]:
+    """Drive one relayed session through the viewer core's `/ws/connect`."""
+    import websockets
+
+    url = (f"ws://{url_host()}:{viewer_port}/ws/connect"
+           f"?target={target}&relay=1")
+    async with websockets.connect(url, open_timeout=15,
+                                  max_size=16 * 1024 * 1024) as ws:
+        session = WsSession(ws)
+        session.send_json({
+            "type": "hello",
+            "token": token,
+            "name": "relay-probe",
+            "intent": "files",
+            "capabilities": {"channels": ["files"]},
+        })
+        welcome = await session.recv_json("welcome", timeout=30.0)
+        print(f"ok: welcome through the relay (session "
+              f"{str(welcome.get('session', ''))[:8]}...)")
+        return await exercise_file_channel(session, upload_dir, payload)
+
+
+def run_relay(args, core: str) -> int:
+    """Host and viewer cores paired only by the directory's QUIC relay."""
+    if not os.path.isfile(args.relay_server):
+        print(f"FAIL: relay server not found: {args.relay_server}",
+              file=sys.stderr)
+        return 2
+    server = RelayServer(args.relay_server, args.workdir)
+    settings = {
+        "server_enabled": "1",
+        "server_url": server.url,
+        "server_ca": server.cert_path,
+        "allow_remote_access": "1",
+        "discovery_enabled": "0",
+        "terminal_enabled": "0",
+    }
+    host = Host(core, os.path.join(args.workdir, "host"),
+                extra_settings=settings)
+    viewer = Host(core, os.path.join(args.workdir, "viewer"),
+                  extra_settings=settings)
+    failures: list[str] = []
+    payload = random.Random(20261208).randbytes(1024 * 1024)
+    source_digest = hashlib.sha256(payload).hexdigest()
+    print(f"sha256 (source)   {source_digest}")
+    try:
+        server.start()
+        print(f"ok: relay server ready, QUIC relay on "
+              f"{url_host()}:{server.quic_port}, directory {server.url}")
+        host.start()
+        host_match = wait_log_line(
+            host.log_path, r"molink-server: registered as (\S+)", 90.0)
+        host_id = host_match.group(1)
+        print(f"ok: host registered as {host_id}")
+        viewer.start()
+        wait_log_line(viewer.log_path, r"molink-server: registered as (\S+)",
+                      90.0)
+        print("ok: viewer registered")
+
+        device = wait_until(lambda: http_json(host.port, "/api/device"),
+                            time.time() + args.timeout)
+        if not device:
+            raise RuntimeError("the host never answered /api/device")
+        token = device.get("code", {}).get("value", "")
+        if not token:
+            raise RuntimeError("the host exposes no access code")
+
+        host_path, received_digest = asyncio.run(run_relay_session(
+            viewer.port, host_id, token, host.upload_dir, payload))
+        with open(host_path, "rb") as handle:
+            host_digest = hashlib.sha256(handle.read()).hexdigest()
+        print(f"sha256 (host copy) {host_digest}")
+        print(f"sha256 (download)  {received_digest}")
+        if host_digest != source_digest or received_digest != source_digest:
+            failures.append("the relayed file round trip is not byte-exact")
+
+        time.sleep(0.5)
+        text = host.log_text()
+        lines = TRANSPORT_LINE.findall(text)
+        print("--- session transport lines ---")
+        for label, path, protocol in lines:
+            print(f"session transport={label} path={path} protocol={protocol}")
+        if not lines:
+            print("<none>")
+        ordered_quic = re.search(r"relay endpoint quic (\S+)", text)
+        if ordered_quic:
+            print(f"ok: the ladder's first relay endpoint is QUIC "
+                  f"({ordered_quic.group(1)})")
+        else:
+            failures.append("the ladder never ordered a QUIC relay endpoint")
+        relay_lines = [line for line in lines if line[1] == "relay"]
+        if not relay_lines:
+            failures.append("no `session transport=… path=relay` line")
+        elif not any(protocol == "quic" for _label, _path, protocol
+                     in relay_lines):
+            failures.append(
+                f"the relay session is not QUIC (lines: {relay_lines})")
+        if any(path == "direct" for _label, path, _protocol in lines):
+            failures.append("a direct session appeared in a relay-only run")
+    except Exception as error:
+        failures.append(f"{type(error).__name__}: {error}")
+        if os.environ.get("MOLINK_PROBE_TRACE"):
+            import traceback
+            traceback.print_exc()
+    finally:
+        viewer.stop()
+        host.stop()
+        server.stop()
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        print(f"relay probe: FAIL ({len(failures)} failure(s))",
+              file=sys.stderr)
+        return 1
+    print("relay probe: PASS")
+    return 0
+
+
 def ensure_dependencies(workdir: str, allow: bool) -> None:
     try:
         import aioquic  # noqa: F401
@@ -1202,6 +1487,14 @@ def main() -> int:
                         help="fail instead of creating a private virtualenv")
     parser.add_argument("--keep", action="store_true",
                         help="keep the work directory and the host running")
+    parser.add_argument("--relay", action="store_true",
+                        help="run the relay-path probe instead: a directory "
+                             "server plus a host and a viewer core, paired "
+                             "only by the QUIC relay endpoint")
+    parser.add_argument("--relay-server",
+                        default=os.environ.get("MOLINK_SERVER_BINARY", ""),
+                        help="path to the molink-server binary (needed with "
+                             "--relay); MOLINK_SERVER_BINARY also works")
     parser.add_argument("--reconnect-samples", type=int, default=5,
                         help="reconnects with the resume token to time "
                              "(0 disables the reconnect budget check)")
@@ -1254,6 +1547,9 @@ def main() -> int:
     if not os.path.isfile(core):
         print(f"FAIL: core not found: {core}", file=sys.stderr)
         return 2
+
+    if args.relay:
+        return run_relay(args, core)
 
     host = Host(core, args.workdir)
     host.start()
