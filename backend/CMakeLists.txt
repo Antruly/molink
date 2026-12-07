@@ -283,6 +283,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_clipboard.cpp
   src/platform/platform_capture.cpp
   src/platform/platform_executable.cpp
+  src/platform/platform_host.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
@@ -1998,6 +1999,24 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME platform_socket COMMAND molink-core-platform-socket-test)
+
+# Host-process facts shared by the API and the startup summary: the pid, the
+# LocalSystem session helper answer and the virtual-file clipboard ownership
+# rule. Each host asserts its own side, so the Windows-only branches are built
+# and run by windows-core instead of only compiled on Linux.
+add_executable(molink-core-platform-host-test
+  tests/platform_host_test.cpp
+  src/platform/platform_host.cpp
+)
+target_include_directories(molink-core-platform-host-test PRIVATE src)
+set_target_properties(molink-core-platform-host-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-host-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_host COMMAND molink-core-platform-host-test)
 
 # Linux desktop session classification. Pure environment parsing: a Wayland
 # host can state that only XWayland applications are reachable instead of
