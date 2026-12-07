@@ -1,6 +1,6 @@
 # 版本号与发布规则
 
-这份文档是仓库的唯一口径。CI（`versions` job）会校验下文列出的 17 处版本号副本，
+这份文档是仓库的唯一口径。CI（`versions` job）会校验下文列出的 16 处版本号副本，
 任何一处不一致都会让 PR 变红。
 
 ## 1. 版本号怎么加
@@ -48,7 +48,6 @@ frontend/package.json
 mobile/android/app/build.gradle.kts   # molinkVersion 默认值
 shell/windows/ui_kit_demo.cpp
 shell/windows/host_only/host_state.h
-backend/src/update_logic.h
 packaging/windows/installer.iss
 packaging/windows/win7-x86-installer.iss
 packaging/windows/host-only.iss
@@ -61,6 +60,8 @@ packaging/linux/build-appimage.sh
 packaging/macos/build-dmg.sh
 .github/workflows/release-desktop.yml   # PKG_VERSION 默认值
 ```
+
+`backend/src/update_logic.h` 里只有注释示例（`v0.12.74`），不是副本，不用改。
 
 ## 5. 热修
 
