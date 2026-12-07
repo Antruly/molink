@@ -47,6 +47,7 @@
 #include "network_settings.h"
 #include "notify/telegram.h"
 #include "input/input.h"
+#include "platform/executable.h"
 #include "platform/platform.h"
 #if defined(_WIN32)
 #include "input/windows_secure_input.h"
@@ -202,16 +203,8 @@ std::string resolve_web_root(const molink::core_config& cfg) {
   candidates.push_back("frontend/dist");
   candidates.push_back("../frontend/dist");
   std::error_code ec;
-#if defined(_WIN32)
-  wchar_t module_path[32768] = {};
-  const DWORD length =
-      GetModuleFileNameW(nullptr, module_path,
-                         static_cast<DWORD>(std::size(module_path)));
-  const fs::path exe =
-      length > 0 ? fs::path(module_path) : fs::path();
-#else
-  const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-#endif
+  const std::string self = molink::platform::executable_path();
+  const fs::path exe = self.empty() ? fs::path() : fs::path(self);
   if (!exe.empty()) {
     const fs::path dir = exe.parent_path();
     candidates.push_back(dir / "web");

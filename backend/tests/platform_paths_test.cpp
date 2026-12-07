@@ -1,9 +1,11 @@
 // Per-OS home/cache/clipboard path policy, without touching the real
 // environment: every rule takes an explicit family and an env lookup.
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <string>
 
+#include "platform/executable.h"
 #include "platform/paths.h"
 
 namespace {
@@ -131,6 +133,57 @@ void test_echo_path_key() {
             "windows: an already-forward-slash path folds the same way");
 }
 
+void test_parent_directory() {
+  // Windows keeps the drive root intact and accepts either separator; the
+  // other families only know '/'.
+  expect_eq(platform::parent_directory(
+                os_family::windows,
+                "C:\\Program Files\\moLink\\molink-core.exe"),
+            "C:\\Program Files\\moLink",
+            "windows: the file name is dropped");
+  expect_eq(platform::parent_directory(os_family::windows,
+                                       "C:\\Program Files\\moLink\\"),
+            "C:\\Program Files",
+            "windows: a trailing separator names the directory itself");
+  expect_eq(platform::parent_directory(os_family::windows, "C:\\Users\\Z\\a/b"),
+            "C:\\Users\\Z\\a", "windows: forward slashes separate too");
+  expect_eq(platform::parent_directory(os_family::windows, "C:\\"), "C:\\",
+            "windows: the drive root is its own parent");
+  expect_eq(platform::parent_directory(os_family::windows, "molink-core.exe"),
+            std::string(), "windows: a bare file name has no directory");
+
+  expect_eq(platform::parent_directory(
+                os_family::macos,
+                "/Applications/moLink.app/Contents/MacOS/molink-core"),
+            "/Applications/moLink.app/Contents/MacOS",
+            "macos: the bundle executable directory");
+  expect_eq(platform::parent_directory(os_family::linux_, "/opt/molink/bin"),
+            "/opt/molink", "linux: the parent of a directory path");
+  expect_eq(platform::parent_directory(os_family::linux_, "/opt/"), "/",
+            "linux: a top-level directory sits under the root");
+  expect_eq(platform::parent_directory(os_family::linux_, "/"), "/",
+            "linux: the root is its own parent");
+  expect_eq(platform::parent_directory(os_family::linux_, "molink-core"),
+            std::string(), "linux: a bare file name has no directory");
+  expect_eq(platform::parent_directory(os_family::linux_, ""), std::string(),
+            "an empty path has no parent");
+}
+
+void test_executable_path() {
+  const std::string exe = platform::executable_path();
+  expect(!exe.empty(), "executable_path finds the running binary");
+  expect(std::filesystem::path(exe).is_absolute(),
+         "executable_path is absolute");
+  expect(std::filesystem::exists(exe),
+         "executable_path names a file that exists");
+  expect(exe.find("platform-paths-test") != std::string::npos,
+         "executable_path names this test binary");
+  const std::string dir = platform::executable_directory();
+  expect(!dir.empty(), "executable_directory is derived from the path");
+  expect(exe.compare(0, dir.size(), dir) == 0,
+         "executable_directory is a prefix of the executable path");
+}
+
 void test_host_identity() {
   // The convenience wrappers must agree with the explicit-family calls for
   // this build's own OS, so a caller cannot drift from the tested policy.
@@ -160,6 +213,8 @@ int main() {
   test_macos();
   test_linux();
   test_echo_path_key();
+  test_parent_directory();
+  test_executable_path();
   test_host_identity();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

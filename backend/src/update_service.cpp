@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "sha256.h"
+#include "platform/executable.h"
 #include "update_http.h"
 
 #if defined(_WIN32)
@@ -55,25 +56,7 @@ std::string g_release_api = kReleaseApi;
 }
 
 std::string executable_path() {
-#if defined(_WIN32)
-  wchar_t buffer[32768] = {};
-  const DWORD length =
-      GetModuleFileNameW(nullptr, buffer,
-                         static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])));
-  if (length == 0) return std::string();
-  const int needed = WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0,
-                                         nullptr, nullptr);
-  if (needed <= 1) return std::string();
-  std::string out(static_cast<std::size_t>(needed - 1), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, buffer, -1, out.data(), needed, nullptr,
-                      nullptr);
-  return out;
-#else
-  std::error_code ec;
-  const fs::path path = fs::read_symlink("/proc/self/exe", ec);
-  if (ec) return std::string();
-  return path.string();
-#endif
+  return platform::executable_path();
 }
 
 std::string env_value(const char* name) {

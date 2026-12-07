@@ -2,28 +2,19 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <io.h>
 #else
 #include <unistd.h>
 #endif
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#endif
-
+#include "platform/executable.h"
 #include "util.h"
 
 namespace molink {
@@ -356,31 +347,7 @@ std::string unique_path(const std::string& directory,
 }
 
 std::string program_directory() {
-#if defined(_WIN32)
-  std::vector<wchar_t> buffer(32768, L'\0');
-  const DWORD length = GetModuleFileNameW(
-      nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-  if (length == 0 || length >= buffer.size()) return std::string();
-  const fs::path exe(std::wstring(buffer.data(), length));
-  return path_to_utf8(exe.parent_path());
-#elif defined(__APPLE__)
-  char buffer[4096] = {};
-  uint32_t size = sizeof(buffer);
-  if (_NSGetExecutablePath(buffer, &size) != 0) return std::string();
-  std::error_code ec;
-  const fs::path exe = fs::weakly_canonical(fs::path(buffer), ec);
-  if (ec) return std::string();
-  return path_to_utf8(exe.parent_path());
-#elif defined(__linux__)
-  char buffer[4096] = {};
-  const ssize_t length = ::readlink("/proc/self/exe", buffer,
-                                    sizeof(buffer) - 1);
-  if (length <= 0) return std::string();
-  const fs::path exe(std::string(buffer, static_cast<std::size_t>(length)));
-  return path_to_utf8(exe.parent_path());
-#else
-  return std::string();
-#endif
+  return molink::platform::executable_directory();
 }
 
 }  // namespace molink
