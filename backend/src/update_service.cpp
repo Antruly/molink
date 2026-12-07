@@ -11,13 +11,10 @@
 #include "sha256.h"
 #include "platform/child_process.h"
 #include "platform/executable.h"
+#include "platform/file_mode.h"
 #include "platform/host.h"
 #include "platform/update_environment.h"
 #include "update_http.h"
-
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
 
 namespace molink {
 namespace {
@@ -449,14 +446,14 @@ update_result update_service::install(const update::asset& asset,
                 "cannot write " + staged.string() + ": " + ec.message());
       return update_result::failed;
     }
-#if !defined(_WIN32)
-    if (::chmod(staged.c_str(), 0755) != 0) {
+    std::string mode_error;
+    if (!platform::make_executable(staged.string(), &mode_error)) {
       fs::remove(staged, ec);
       set_phase(update_phase::error, "install",
-                "cannot make the new AppImage executable");
+                mode_error.empty() ? "cannot make the new AppImage executable"
+                                   : mode_error);
       return update_result::failed;
     }
-#endif
     fs::rename(staged, target, ec);
     if (ec) {
       fs::remove(staged, ec);
@@ -508,14 +505,8 @@ update_result update_service::install(const update::asset& asset,
       out << "@chcp 65001 >nul\r\n" << batch;
     }
     std::string error;
-#if defined(_WIN32)
-    const bool started = platform::launch_detached(
-        "cmd.exe", {"/c", batch_path.string()}, &error);
-#else
-    const bool started = platform::launch_detached(
-        "/bin/sh",
-        {"-c", "exec cmd.exe /c '" + batch_path.string() + "'"}, &error);
-#endif
+    const bool started =
+        platform::launch_update_helper(batch_path.string(), &error);
     if (!started) {
       set_phase(update_phase::error, "install", error);
       return update_result::failed;

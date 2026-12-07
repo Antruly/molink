@@ -32,6 +32,15 @@ bool launch_detached(const std::string& executable,
                      const std::vector<std::string>& args,
                      std::string* error);
 
+/// Starts the portable-update helper @p script without waiting for it.
+///
+/// The helper is a Windows batch file applied after the host exits, so Windows
+/// runs it through `cmd.exe /c`. Every other host reports that portable builds
+/// do not exist there instead of starting a `cmd.exe` that was never installed;
+/// the caller surfaces that reason verbatim. Returns false and fills @p error
+/// when the helper could not be started.
+bool launch_update_helper(const std::string& script, std::string* error);
+
 /// Replaces the current process image with @p executable (POSIX execv).
 /// Only returns when the replacement failed, in which case the answer is
 /// false and the caller keeps running into its own error path.
