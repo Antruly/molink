@@ -288,6 +288,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_display_awake.cpp
   src/platform/platform_process.cpp
   src/platform/host_process.cpp
+  src/platform/secure_desktop_watch.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
@@ -1357,6 +1358,18 @@ endif()
 set_target_properties(molink-core-display-awake-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME display_awake COMMAND molink-core-display-awake-test)
+
+# The secure-desktop debounce is the rule that decides when the capture source
+# is rebuilt for a lock or a UAC prompt; it is pure, so the test drives it
+# sample by sample without a display server.
+add_executable(molink-core-secure-desktop-watch-test
+  tests/secure_desktop_watch_test.cpp
+  src/platform/secure_desktop_watch.cpp
+)
+target_include_directories(molink-core-secure-desktop-watch-test PRIVATE src)
+set_target_properties(molink-core-secure-desktop-watch-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME secure_desktop_watch COMMAND molink-core-secure-desktop-watch-test)
 
 add_executable(molink-core-replay-policy-test
   tests/replay_policy_test.cpp
