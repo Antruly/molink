@@ -94,6 +94,31 @@ inline std::string cache_root(os_family os, const env_lookup& env) {
   return base + "/molink";
 }
 
+/// Per-user configuration directory: `%APPDATA%\moLink`,
+/// `~/Library/Application Support/moLink`, or `$XDG_CONFIG_HOME/molink`
+/// (`~/.config/molink` when the variable is unset). Empty when the environment
+/// names no base at all, so callers ask instead of guessing. @p roaming is the
+/// Windows roaming-appdata path the platform layer resolved through the shell
+/// API (a redirected profile does not always match %APPDATA%); empty lets the
+/// rule fall back to the variable. Pure, so all three spellings are asserted
+/// on every host.
+inline std::string config_directory(os_family os, const std::string& roaming,
+                                    const env_lookup& env) {
+  if (os == os_family::windows) {
+    const std::string base = !roaming.empty() ? roaming : env("APPDATA");
+    return base.empty() ? std::string() : base + "\\moLink";
+  }
+  if (os == os_family::macos) {
+    const std::string home = env("HOME");
+    return home.empty() ? std::string()
+                        : home + "/Library/Application Support/moLink";
+  }
+  const std::string xdg = env("XDG_CONFIG_HOME");
+  if (!xdg.empty()) return xdg + "/molink";
+  const std::string home = env("HOME");
+  return home.empty() ? std::string() : home + "/.config/molink";
+}
+
 /// Where files copied from a remote clipboard are materialised. They are cache
 /// data (the OS clipboard references them), not configuration.
 inline std::string clipboard_cache_directory(os_family os,
