@@ -352,6 +352,70 @@ void test_host_log_directory() {
             "the host log directory follows the pure rule");
 }
 
+void test_utf16_home() {
+  // A zh-CN profile name is the case the narrow environment cannot express:
+  // read through the ANSI code page it would arrive as question marks or
+  // replacement bytes, and every path built from it would be wrong.
+  const std::string zhangwei = "张伟";
+  const platform::env_lookup_utf16 profile =
+      [](const char16_t* name) -> std::u16string {
+    const std::u16string key(name);
+    if (key == u"USERPROFILE") return u"C:\\Users\\张伟";
+    return std::u16string();
+  };
+  expect_eq(platform::home_directory_utf16(os_family::windows, profile),
+            "C:\\Users\\" + zhangwei,
+            "windows: USERPROFILE survives as UTF-8");
+
+  // The documented fallback keeps the same encoding.
+  const platform::env_lookup_utf16 drive_share =
+      [](const char16_t* name) -> std::u16string {
+    const std::u16string key(name);
+    if (key == u"HOMEDRIVE") return u"D:";
+    if (key == u"HOMEPATH") return u"\\用户\\张伟";
+    return std::u16string();
+  };
+  expect_eq(platform::home_directory_utf16(os_family::windows, drive_share),
+            "D:\\用户\\" + zhangwei,
+            "windows: HOMEDRIVE+HOMEPATH fallback keeps UTF-8");
+
+  // Nothing set still answers a usable root rather than an empty string.
+  const platform::env_lookup_utf16 empty =
+      [](const char16_t*) -> std::u16string { return std::u16string(); };
+  expect_eq(platform::home_directory_utf16(os_family::windows, empty), "C:\\",
+            "windows: no profile falls back to C:\\");
+  expect_eq(platform::home_directory_utf16(os_family::macos, empty), "/",
+            "macos: no HOME falls back to /");
+
+  // Non-BMP characters travel as a surrogate pair and must come out as one
+  // four-byte sequence, not two replacement characters.
+  const platform::env_lookup_utf16 emoji =
+      [](const char16_t* name) -> std::u16string {
+    return std::u16string(name) == u"USERPROFILE" ? u"C:\\Users\\\U0001F600"
+                                                  : std::u16string();
+  };
+  expect_eq(platform::home_directory_utf16(os_family::windows, emoji),
+            "C:\\Users\\\xF0\x9F\x98\x80",
+            "windows: a surrogate pair becomes one UTF-8 sequence");
+
+  // A damaged environment value becomes U+FFFD instead of invalid UTF-8.
+  expect_eq(platform::utf16_to_utf8(std::u16string(1, u'\xD83D')),
+            "\xEF\xBF\xBD", "a lone high surrogate becomes U+FFFD");
+  expect_eq(platform::utf16_to_utf8(std::u16string(1, u'\xDC00')),
+            "\xEF\xBF\xBD", "a lone low surrogate becomes U+FFFD");
+  expect_eq(platform::utf16_to_utf8(std::u16string()), std::string(),
+            "empty UTF-16 stays empty");
+
+  // The same rule answers POSIX from a wide block too (macOS/Linux tests
+  // inject one so the conversion is asserted instead of assumed).
+  const platform::env_lookup_utf16 posix =
+      [](const char16_t* name) -> std::u16string {
+    return std::u16string(name) == u"HOME" ? u"/home/张伟" : std::u16string();
+  };
+  expect_eq(platform::home_directory_utf16(os_family::linux_, posix),
+            "/home/" + zhangwei, "linux: wide HOME becomes UTF-8");
+}
+
 void test_host_identity() {
   // The convenience wrappers must agree with the explicit-family calls for
   // this build's own OS, so a caller cannot drift from the tested policy.
@@ -388,6 +452,7 @@ int main() {
   test_log_directory_windows();
   test_log_directory_posix();
   test_host_log_directory();
+  test_utf16_home();
   test_host_identity();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
