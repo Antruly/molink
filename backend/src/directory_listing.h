@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "platform/file_info.h"
+
 namespace molink {
 namespace fslist {
 
@@ -58,6 +60,12 @@ std::vector<root> system_roots(const std::string& home);
 std::vector<root> roots_from_drives(uint32_t mask,
                                     const std::function<int(int)>& drive_type,
                                     const std::string& home);
+
+/// The same mapping from an already-enumerated volume list. `system_roots`
+/// feeds it what the platform layer found, and the pure Windows cases above
+/// stay assertable on every host.
+std::vector<root> roots_from_volumes(
+    const std::vector<platform::volume>& volumes, const std::string& home);
 
 /// Lexically normalise an absolute path, keeping a drive or UNC prefix.
 /// Empty input is not a path; the caller decides whether that means the

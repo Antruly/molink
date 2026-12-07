@@ -8,17 +8,9 @@
 #include <system_error>
 #include <utility>
 
+#include "platform/file_info.h"
+#include "platform/paths.h"
 #include "util.h"
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace molink {
 namespace fslist {
@@ -121,44 +113,22 @@ uint64_t file_mtime_ms(const fs::path& path) {
           .count());
 }
 
-#if defined(_WIN32)
-struct win_attributes {
-  bool hidden = false;
-  bool system = false;
-  bool reparse = false;
-  bool valid = false;
-};
-
-win_attributes read_win_attributes(const fs::path& path) {
-  win_attributes out;
-  const DWORD attributes = GetFileAttributesW(path.c_str());
-  if (attributes == INVALID_FILE_ATTRIBUTES) return out;
-  out.valid = true;
-  out.hidden = (attributes & FILE_ATTRIBUTE_HIDDEN) != 0;
-  out.system = (attributes & FILE_ATTRIBUTE_SYSTEM) != 0;
-  out.reparse = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-  return out;
-}
-#endif
-
 entry read_entry(const fs::directory_entry& item) {
   entry out;
   out.name = path_to_utf8(item.path().filename());
   if (out.name.empty() && item.path().has_root_path()) {
     out.name = native_path(item.path());
   }
-  out.hidden = !out.name.empty() && out.name.front() == '.';
   std::error_code link_ec;
   const bool symlink = item.is_symlink(link_ec);
-  out.link = symlink && !link_ec;
-#if defined(_WIN32)
-  const win_attributes attributes = read_win_attributes(item.path());
-  if (attributes.valid) {
-    out.hidden = out.hidden || attributes.hidden;
-    out.system = attributes.system;
-    out.link = out.link || attributes.reparse;
-  }
-#endif
+  // Dotfile, hidden/system bits and junction detection are one rule set; it
+  // lives in the platform layer so this enumeration has no OS branches left.
+  const platform::file_flags flags = platform::merge_file_flags(
+      out.name, symlink && !link_ec,
+      platform::read_file_attributes(path_to_utf8(item.path())));
+  out.hidden = flags.hidden;
+  out.system = flags.system;
+  out.link = flags.link;
   std::error_code status_ec;
   const fs::file_status status = item.status(status_ec);
   if (status_ec) {
@@ -202,18 +172,14 @@ const char* root_kind_name(root_kind kind) {
   return "unknown";
 }
 
-std::vector<root> roots_from_drives(
-    uint32_t mask, const std::function<int(int)>& drive_type,
-    const std::string& home) {
+std::vector<root> roots_from_volumes(
+    const std::vector<platform::volume>& volumes, const std::string& home) {
   std::vector<root> out;
-  for (int index = 0; index < 26; ++index) {
-    if ((mask & (1u << index)) == 0) continue;
-    const int type = drive_type != nullptr ? drive_type(index) : 0;
+  for (const platform::volume& volume : volumes) {
     root item;
-    const char letter = static_cast<char>('A' + index);
-    item.name = std::string(1, letter) + ":";
+    item.name = std::string(1, volume.letter) + ":";
     item.path = item.name + "\\";
-    switch (type) {
+    switch (volume.kind) {
       case 2:  // DRIVE_REMOVABLE
         item.kind = root_kind::removable;
         break;
@@ -245,25 +211,31 @@ std::vector<root> roots_from_drives(
   return out;
 }
 
+std::vector<root> roots_from_drives(
+    uint32_t mask, const std::function<int(int)>& drive_type,
+    const std::string& home) {
+  std::vector<platform::volume> volumes;
+  for (int index = 0; index < 26; ++index) {
+    if ((mask & (1u << index)) == 0) continue;
+    volumes.push_back(
+        {static_cast<char>('A' + index),
+         drive_type != nullptr ? drive_type(index) : 0});
+  }
+  return roots_from_volumes(volumes, home);
+}
+
 std::vector<root> system_roots(const std::string& home) {
-#if defined(_WIN32)
-  const DWORD mask = GetLogicalDrives();
-  return roots_from_drives(
-      static_cast<uint32_t>(mask),
-      [](int index) {
-        wchar_t drive[4] = {static_cast<wchar_t>(L'A' + index), L':', L'\\',
-                            0};
-        return static_cast<int>(GetDriveTypeW(drive));
-      },
-      home);
-#else
+  // A drive table is a Windows concept; POSIX has one root plus the home
+  // shortcut. Ask the platform layer instead of branching on the compiler.
+  if (platform::host_os() == platform::os_family::windows) {
+    return roots_from_volumes(platform::logical_volumes(), home);
+  }
   std::vector<root> out;
   out.push_back({"/", "/", root_kind::fixed});
   if (!home.empty() && home != "/") {
     out.push_back({"Home", home, root_kind::home});
   }
   return out;
-#endif
 }
 
 std::optional<std::string> normalize_posix_path(const std::string& raw_in,
@@ -383,19 +355,19 @@ std::optional<std::string> normalize_windows_path(const std::string& raw_in,
 
 std::optional<std::string> normalize_browse_path(const std::string& raw,
                                                  const std::string& home) {
-#if defined(_WIN32)
-  return normalize_windows_path(raw, home);
-#else
+  // The rule set is chosen by the platform layer, not by the preprocessor, so
+  // both normalisers stay compiled (and tested) everywhere.
+  if (platform::host_os() == platform::os_family::windows) {
+    return normalize_windows_path(raw, home);
+  }
   return normalize_posix_path(raw, home);
-#endif
 }
 
 std::string native_path(const fs::path& path) {
-  std::string out = path_to_utf8(path);
-#if defined(_WIN32)
-  std::replace(out.begin(), out.end(), '/', '\\');
-#endif
-  return out;
+  // Separators are a platform convention; the rule (and the Windows cases the
+  // Linux job can assert) lives in platform::paths.
+  return platform::to_native_separators(path_to_utf8(path),
+                                        platform::host_os());
 }
 
 std::optional<listing> list_directory(const std::string& directory,

@@ -285,6 +285,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_capture.cpp
   src/platform/platform_executable.cpp
   src/platform/platform_host.cpp
+  src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
@@ -2364,6 +2365,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/diag_log.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/file_info.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-transfer-backpressure-test PRIVATE
@@ -2384,6 +2386,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/diag_log.cpp
     src/download_root.cpp
     src/platform/platform_executable.cpp
+    src/platform/file_info.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-browse-test PRIVATE

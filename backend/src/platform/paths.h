@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <string>
@@ -33,6 +34,17 @@ inline os_family host_os() {
 #else
   return os_family::linux_;
 #endif
+}
+
+/// Rewrite a path in the separators the OS uses. Windows accepts `/` in every
+/// API but shows `\` back to the user (the file panel, Explorer, cmd), so a
+/// path that came from std::filesystem or from a URL is normalised before it
+/// goes on the wire; POSIX keeps the string byte for byte. Pure, so both
+/// families can be asserted on any host.
+inline std::string to_native_separators(std::string path, os_family os) {
+  if (os != os_family::windows) return path;
+  std::replace(path.begin(), path.end(), '/', '\\');
+  return path;
 }
 
 /// Environment lookup. Production passes `process_env()`; tests pass a map so
