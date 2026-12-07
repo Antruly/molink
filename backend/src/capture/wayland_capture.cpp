@@ -575,4 +575,19 @@ std::unique_ptr<capture_source> make_wayland_capture(
 
 }  // namespace molink
 
+#else  // !MOLINK_HAVE_WAYLAND
+
+namespace molink {
+
+// Built without PipeWire and the portal: the factory stays declared (and
+// defined here, not in capture.cpp) so the platform layer's fallback chain
+// compiles unchanged and reports that this build has no Wayland source.
+std::unique_ptr<capture_source> make_wayland_capture(
+    const capture_options& options) {
+  (void)options;
+  return nullptr;
+}
+
+}  // namespace molink
+
 #endif  // MOLINK_HAVE_WAYLAND

@@ -285,6 +285,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_capture.cpp
   src/platform/platform_executable.cpp
   src/platform/platform_host.cpp
+  src/platform/platform_display_awake.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
@@ -676,8 +677,11 @@ if(MOLINK_BUILD_CORE)
     target_link_libraries(molink-core PRIVATE stdc++fs)
   endif()
   if(APPLE)
+    # IOKit carries the power assertion that keeps the display awake while a
+    # viewer is connected (platform/platform_display_awake.cpp).
     target_link_libraries(molink-core PRIVATE
-      "-framework ApplicationServices" "-framework AppKit" "-framework Foundation")
+      "-framework ApplicationServices" "-framework AppKit" "-framework Foundation"
+      "-framework IOKit")
   endif()
 
   if(MOLINK_HAVE_X11)
@@ -1324,6 +1328,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME dirty_rects COMMAND molink-core-dirty-rects-test)
+
+# The display-awake request is pure bookkeeping that ends in an OS call; the
+# test pins the state contract the capture loop depends on.
+add_executable(molink-core-display-awake-test
+  tests/display_awake_test.cpp
+  src/platform/platform_display_awake.cpp
+)
+target_include_directories(molink-core-display-awake-test PRIVATE src)
+if(APPLE)
+  target_link_libraries(molink-core-display-awake-test PRIVATE
+    "-framework IOKit" "-framework CoreFoundation")
+endif()
+set_target_properties(molink-core-display-awake-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME display_awake COMMAND molink-core-display-awake-test)
 
 add_executable(molink-core-replay-policy-test
   tests/replay_policy_test.cpp

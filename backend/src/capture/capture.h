@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "capture/av1_encoder.h"
+#include "platform/display_awake.h"
 #include "platform/display_layout.h"
 #include "capture/frame_budget.h"
 #include "capture/pipeline_stats.h"
@@ -505,10 +506,6 @@ class capture_source {
 
 /// Shared bookkeeping for concrete sources: latest-frame slot, keyframe
 /// request flag, running flag.
-/// Keep the local display awake while a remote viewer is connected, and wake a
-/// monitor that already powered off. No-op on platforms without an equivalent.
-void set_display_awake(bool awake);
-
 class capture_base : public capture_source {
  public:
   explicit capture_base(int fps = 15) : target_fps_(clamp_fps(fps)) {}
@@ -523,7 +520,7 @@ class capture_base : public capture_source {
   }
   void set_active(bool active) override {
     active_.store(active);
-    set_display_awake(active);
+    platform::keep_display_awake(active);
   }
   void set_target_fps(int fps) override { target_fps_.store(clamp_fps(fps)); }
   int target_fps() const override { return target_fps_.load(); }
