@@ -282,6 +282,14 @@ packet_stream packet_stream_of(const uint8_t* data, std::size_t len);
 /// the packet flag and the frame header, because producers set one or both.
 bool packet_is_keyframe(const uint8_t* data, std::size_t len);
 
+/// True when a FRAME *payload* (without the MOLK packet header) marks itself a
+/// keyframe in its own frame header. The receiver decodes this bit; the
+/// packet-level flag is a scheduler hint and, for the tile path, is computed
+/// from whether every tile is present. A sender that decides whether a viewer
+/// can decode a payload must use this header bit, not a separately tracked
+/// tile keyframe.
+bool frame_payload_is_keyframe(const uint8_t* data, std::size_t len);
+
 struct frame_header {
   uint32_t frame_seq = 0;
   uint16_t tile_count = 0;

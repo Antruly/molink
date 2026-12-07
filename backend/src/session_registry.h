@@ -176,6 +176,12 @@ struct session_info {
   /// enough to recover and stops it from turning each tick into a full-screen
   /// encode that also advances every cell of the tile clock.
   uint64_t last_keyframe_request_ms = 0;
+  /// True once this session's own `request-keyframe` reached the capture. The
+  /// viewer's first request must not be swallowed by the rate limit above: an
+  /// internal recovery path may have set it moments before (a session start,
+  /// a replayed delta, a refused frame), and dropping that first explicit
+  /// request left a viewer rejecting every delta for a full second.
+  bool keyframe_request_seen = false;
   /// Rate limit for the recovery actions taken when the video queue drops a
   /// frame (one keyframe request and one `stream-gap` notice per interval).
   video_drop_throttle video_drop;
