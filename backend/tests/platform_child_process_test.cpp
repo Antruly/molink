@@ -144,6 +144,40 @@ int main() {
            "launching an empty program fails");
   }
 
+  // The portable update helper is a batch script. Windows hands it to
+  // cmd.exe; every other host has no portable build and must say so rather
+  // than report a launch of a cmd.exe that is not installed.
+  {
+    const fs::path marker =
+        fs::temp_directory_path() / "molink-update-helper-marker.txt";
+    std::error_code ec;
+    fs::remove(marker, ec);
+#if defined(_WIN32)
+    const fs::path script =
+        fs::temp_directory_path() / "molink-test-apply-update.bat";
+    {
+      std::ofstream out(script, std::ios::binary | std::ios::trunc);
+      out << "@echo off\r\necho started> \"" << marker.string() << "\"\r\n";
+    }
+    std::string error;
+    expect(platform::launch_update_helper(script.string(), &error),
+           "the update helper starts on Windows");
+    expect(wait_for_file(marker, 10000),
+           "the batch helper actually ran");
+    fs::remove(marker, ec);
+    fs::remove(script, ec);
+#else
+    std::string error;
+    expect(!platform::launch_update_helper("/tmp/molink-apply-update.bat",
+                                          &error),
+           "the update helper is refused off Windows");
+    expect(error.find("Windows") != std::string::npos,
+           "the refusal names the platform");
+    expect(!fs::exists(marker),
+           "no helper process was started off Windows");
+#endif
+  }
+
   // Replacing the process image can only succeed by not returning; the
   // failure answer keeps the updater's fallback path reachable.
   {

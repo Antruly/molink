@@ -197,6 +197,19 @@ bool launch_detached(const std::string& executable,
 #endif
 }
 
+bool launch_update_helper(const std::string& script, std::string* error) {
+#if defined(_WIN32)
+  return launch_detached("cmd.exe", {"/c", script}, error);
+#else
+  // A portable build is a Windows-only shape, so this call is a caller bug on
+  // every other host. Say that instead of exec'ing a cmd.exe that is not
+  // installed and turning the reason into an opaque "could not launch".
+  (void)script;
+  if (error != nullptr) *error = "portable updates are Windows-only";
+  return false;
+#endif
+}
+
 bool replace_process(const std::string& executable) {
 #if defined(_WIN32)
   // Windows has no exec; the caller falls back to launching a detached copy.
