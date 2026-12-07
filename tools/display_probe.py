@@ -78,6 +78,28 @@ def check(condition: bool, message: str) -> bool:
     return condition
 
 
+def core_state(core: subprocess.Popen) -> str:
+    """Whether the host process is still alive, for a failure line."""
+    code = core.poll()
+    return "still running" if code is None else f"exited with code {code}"
+
+
+def print_core_tail(workdir: str, lines: int = 20) -> None:
+    """Copy the end of the host log into the failure output.
+
+    The CI log is the only thing a later read sees: the work directory lives on
+    the runner, so a timeout with no host context leaves the cause unknown.
+    """
+    try:
+        with open(os.path.join(workdir, "core.log"), "r", encoding="utf-8",
+                  errors="replace") as log:
+            tail = log.readlines()[-lines:]
+    except OSError:
+        return
+    for line in tail:
+        print(f"  | {line.rstrip()}", flush=True)
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -198,11 +220,17 @@ class Viewer:
             self._wake.clear()
         return bool(self.welcome)
 
-    async def wait_frame(self, width: int, timeout: float) -> dict | None:
-        """First frame reported at @p width, or None before the deadline."""
+    async def wait_frame(self, width: int, timeout: float,
+                         start: int = 0) -> dict | None:
+        """First frame at @p width seen after index @p start.
+
+        The list is append-only, so @p start is a snapshot taken before the
+        action under test: matching an older frame would let a switch that
+        never happened pass on a leftover picture from the same monitor.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            for frame in self.frames:
+            for frame in self.frames[start:]:
                 if frame["width"] == width:
                     return frame
             try:
@@ -212,10 +240,12 @@ class Viewer:
             self._wake.clear()
         return None
 
-    async def wait_display(self, index: int, timeout: float) -> dict | None:
+    async def wait_display(self, index: int, timeout: float,
+                           start: int = 0) -> dict | None:
+        """First display message at @p index seen after index @p start."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            for message in self.display_messages:
+            for message in self.display_messages[start:]:
                 if message.get("index") == index:
                     return message
             try:
@@ -408,32 +438,43 @@ async def run(args) -> int:
                   "the first frame of the session is a keyframe")
 
             # Switch to the second monitor. The ack, the broadcast to the other
-            # viewer and the keyframe all have to agree.
+            # viewer and the keyframe all have to agree, and all of them are
+            # matched only against records that arrive after the request: a
+            # leftover frame from the first monitor would otherwise make a
+            # switch that never happened look successful.
             started = time.monotonic()
+            a_frames, a_msg = len(a.frames), len(a.display_messages)
+            b_frames, b_msg = len(b.frames), len(b.display_messages)
             await a.send({"type": "display", "index": 1})
-            ack = await a.wait_display(1, args.timeout)
+            ack = await a.wait_display(1, args.timeout, a_msg)
             check(ack is not None, "viewer A receives the display ack (index 1)")
-            broadcast = await b.wait_display(1, args.timeout)
+            broadcast = await b.wait_display(1, args.timeout, b_msg)
             check(broadcast is not None,
                   "viewer B is told the host switched to index 1"
                   + ("" if broadcast else
                      f" (B saw {b.display_messages})"))
-            switched = await a.wait_frame(int(second["width"]), args.timeout)
+            switched = await a.wait_frame(int(second["width"]), args.timeout,
+                                          a_frames)
             elapsed = (time.monotonic() - started) * 1000
             check(switched is not None,
                   f"viewer A gets {second['width']}x{second['height']} after "
                   f"the switch ({elapsed:.0f} ms)")
             check((switched or {}).get("keyframe", False),
                   "the first frame on the new monitor is a keyframe")
-            frame_b = await b.wait_frame(int(second["width"]), args.timeout)
+            frame_b = await b.wait_frame(int(second["width"]), args.timeout,
+                                         b_frames)
             check(frame_b is not None,
                   "viewer B's picture also moves to the new monitor")
 
             # Back to the first monitor: a one-way switch must not pass.
+            a_frames, b_msg = len(a.frames), len(b.display_messages)
             await a.send({"type": "display", "index": 0})
-            check(await b.wait_display(0, args.timeout) is not None,
-                  "viewer B is told the host switched back to index 0")
-            check(await a.wait_frame(int(first["width"]), args.timeout) is not None,
+            back = await b.wait_display(0, args.timeout, b_msg)
+            check(back is not None,
+                  "viewer B is told the host switched back to index 0"
+                  + ("" if back else f" (B saw {b.display_messages})"))
+            check(await a.wait_frame(int(first["width"]), args.timeout,
+                                     a_frames) is not None,
                   f"viewer A gets {first['width']}x{first['height']} again")
 
             # An out-of-range index must be rejected, not silently accepted.
@@ -447,6 +488,13 @@ async def run(args) -> int:
         print(f"core log: {os.path.join(workdir, 'core.log')}", flush=True)
         return 1 if FAILURES else 0
     finally:
+        if FAILURES and core is not None:
+            # "the viewer never saw the message" has two very different causes:
+            # a host that stopped talking and a host that stopped running. Say
+            # which one, and copy the log tail so the CI output alone is enough
+            # to tell them apart.
+            print(f"core: {core_state(core)}", flush=True)
+            print_core_tail(workdir)
         if core is not None:
             core.send_signal(signal.SIGTERM)
             try:

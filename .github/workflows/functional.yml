@@ -102,6 +102,17 @@ jobs:
           path: ${{ runner.temp }}/func/core.log
           if-no-files-found: ignore
 
+      # The display acceptance has its own host process, so its log is a
+      # separate artifact: a failed switch needs the host's own view, not the
+      # one from the functional suite.
+      - name: Upload the display core log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-log-display-linux
+          path: ${{ runner.temp }}/display/core.log
+          if-no-files-found: ignore
+
   drag:
     runs-on: ubuntu-latest
     steps:
