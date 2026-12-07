@@ -4,16 +4,18 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #if !defined(_WIN32)
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #include "download_root.h"
 #include "identity.h"
+#include "platform/private_file.h"
+#include "util.h"
 #include "version.h"
 #include "video_mode.h"
 
@@ -343,7 +345,6 @@ void save_settings(const app_settings& settings) {
   std::error_code ec;
   fs::create_directories(dir, ec);
   const fs::path path = fs::path(dir) / "settings";
-  const fs::path tmp = fs::path(dir) / "settings.tmp";
 
   // The port-forward manager persists its rows as `port_mapping=` lines in
   // this same file. They are not part of app_settings, so carry them across a
@@ -362,8 +363,7 @@ void save_settings(const app_settings& settings) {
     }
   }
 
-  std::ofstream stream(tmp, std::ios::binary | std::ios::trunc);
-  if (!stream) return;
+  std::ostringstream stream;
   stream << "# moLink settings. Contains secrets; keep this file private.\n";
   stream << "allow_remote_access=" << (settings.allow_remote_access ? 1 : 0)
          << "\n";
@@ -433,20 +433,8 @@ void save_settings(const app_settings& settings) {
   for (const std::string& line : port_mapping_lines) {
     stream << line << "\n";
   }
-  stream.close();
-
-#if !defined(_WIN32)
-  ::chmod(tmp.c_str(), 0600);
-#endif
-  fs::rename(tmp, path, ec);
-  if (ec) {
-    // Windows fs::rename does not replace an existing file.
-    fs::remove(path, ec);
-    fs::rename(tmp, path, ec);
-  }
-#if !defined(_WIN32)
-  ::chmod(path.c_str(), 0600);
-#endif
+  std::string write_error;
+  platform::write_private_file(path_to_utf8(path), stream.str(), write_error);
   // Ownership of the host_only default: only a host-only build records this,
   // and nothing removes it. The full product keeps ignoring the file.
   if (default_host_only()) {
