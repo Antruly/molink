@@ -7,6 +7,8 @@
 #include <cstring>
 #include <random>
 
+#include "net/endpoint.h"
+
 namespace molink {
 
 bool is_loopback_host(const std::string& host) {
@@ -20,8 +22,12 @@ std::string format_url_host(const std::string& host) {
 }
 
 bool is_loopback_peer(const std::string& peer) {
-  return peer == "127.0.0.1" || peer == "::1" ||
-         peer == "::ffff:127.0.0.1" || peer == "localhost";
+  // One classifier for the whole tree: the endpoint text rules already cover
+  // all of 127.0.0.0/8, ::1, the ::ffff:127.0.0.0/104 spelling libuv reports
+  // on a dual-stack socket, brackets and `localhost`. Keeping a second
+  // hand-written list here made `127.0.0.2` look like a LAN peer, so a local
+  // tool bound to another loopback alias was refused by the LAN-access gate.
+  return net::is_loopback_address(peer);
 }
 
 std::string make_session_public_id() {

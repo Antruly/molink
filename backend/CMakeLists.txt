@@ -809,6 +809,16 @@ if(MOLINK_BUILD_CORE)
   endif()
 endif()
 
+# util.cpp classifies peer addresses through net::endpoint (one grammar for
+# loopback and the LAN), so every test target that compiles util.cpp also has
+# to compile net/endpoint.cpp and, on Windows, link Winsock for inet_pton.
+function(molink_link_endpoint_text target)
+  target_sources(${target} PRIVATE src/net/endpoint.cpp)
+  if(WIN32)
+    target_link_libraries(${target} PRIVATE ws2_32)
+  endif()
+endfunction()
+
 # The protocol codec has no libuvcpp dependency, so its tests build and run
 # even on a machine without a compatible libuvcpp.
 add_executable(molink-core-protocol-test
@@ -981,6 +991,7 @@ add_executable(molink-core-settings-test
   src/totp.cpp
   src/util.cpp
 )
+molink_link_endpoint_text(molink-core-settings-test)
 target_include_directories(molink-core-settings-test PRIVATE src)
 if(WIN32)
   # identity.cpp resolves the config directory through the shell API.
@@ -1294,6 +1305,7 @@ add_executable(molink-core-session-auth-test
   src/identity.cpp
   src/config.cpp
 )
+molink_link_endpoint_text(molink-core-session-auth-test)
 target_include_directories(molink-core-session-auth-test PRIVATE src)
 set_target_properties(molink-core-session-auth-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -1561,6 +1573,7 @@ if(MOLINK_HAVE_X11)
     src/diag_log.cpp
     src/util.cpp
   )
+  molink_link_endpoint_text(molink-core-x11-clipboard-files-test)
   target_include_directories(molink-core-x11-clipboard-files-test PRIVATE src)
   target_compile_definitions(molink-core-x11-clipboard-files-test
     PRIVATE MOLINK_HAVE_X11=1)
@@ -1588,6 +1601,7 @@ if(WIN32)
     src/util.cpp
     src/clipboard_lazy.cpp
   )
+  molink_link_endpoint_text(molink-core-windows-clipboard-stream-test)
   target_include_directories(molink-core-windows-clipboard-stream-test
     PRIVATE src)
   target_link_libraries(molink-core-windows-clipboard-stream-test
@@ -1722,6 +1736,7 @@ add_executable(molink-core-session-registry-test
   src/session_registry.cpp
   src/util.cpp
 )
+molink_link_endpoint_text(molink-core-session-registry-test)
 target_include_directories(molink-core-session-registry-test PRIVATE src)
 set_target_properties(molink-core-session-registry-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -1862,6 +1877,7 @@ add_executable(molink-core-clipboard-route-test
   src/clipboard/clipboard_route.cpp
   src/util.cpp
 )
+molink_link_endpoint_text(molink-core-clipboard-route-test)
 target_include_directories(molink-core-clipboard-route-test PRIVATE src)
 set_target_properties(molink-core-clipboard-route-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -2368,6 +2384,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/platform/file_info.cpp
     src/util.cpp
   )
+  molink_link_endpoint_text(molink-core-file-transfer-backpressure-test)
   target_include_directories(molink-core-file-transfer-backpressure-test PRIVATE
     src ${UVP_UVCPP_PREFIX}/include)
   # The test needs libuvcpp's JSON header, not its symbols: linking the
@@ -2389,6 +2406,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/platform/file_info.cpp
     src/util.cpp
   )
+  molink_link_endpoint_text(molink-core-file-browse-test)
   target_include_directories(molink-core-file-browse-test PRIVATE
     src ${UVP_UVCPP_PREFIX}/include)
   set_target_properties(molink-core-file-browse-test PROPERTIES
