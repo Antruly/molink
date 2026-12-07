@@ -282,6 +282,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_input.cpp
   src/platform/platform_clipboard.cpp
   src/platform/platform_capture.cpp
+  src/platform/platform_executable.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
@@ -948,6 +949,7 @@ add_executable(molink-core-settings-test
   src/auth_state.cpp
   src/config.cpp
   src/download_root.cpp
+  src/platform/platform_executable.cpp
   src/identity.cpp
   src/totp.cpp
   src/util.cpp
@@ -1003,6 +1005,7 @@ set_tests_properties(crash_dump PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(molink-core-download-root-test
   tests/download_root_test.cpp
   src/download_root.cpp
+  src/platform/platform_executable.cpp
 )
 target_include_directories(molink-core-download-root-test PRIVATE src)
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
@@ -1061,6 +1064,7 @@ if(MOLINK_BUILD_CORE)
     src/update_service.cpp
     src/update_http.cpp
     src/update_logic.cpp
+    src/platform/platform_executable.cpp
   )
   target_include_directories(molink-core-update-service-test PRIVATE src)
   if(UVP_UVCPP_PREFIX)
@@ -1964,6 +1968,7 @@ add_test(NAME display_layout COMMAND molink-core-display-layout-test)
 # environment, so the Windows and macOS layouts are asserted on every CI host.
 add_executable(molink-core-platform-paths-test
   tests/platform_paths_test.cpp
+  src/platform/platform_executable.cpp
 )
 target_include_directories(molink-core-platform-paths-test PRIVATE src)
 set_target_properties(molink-core-platform-paths-test PROPERTIES
@@ -2285,6 +2290,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/directory_listing.cpp
     src/diag_log.cpp
     src/download_root.cpp
+    src/platform/platform_executable.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-transfer-backpressure-test PRIVATE
@@ -2310,6 +2316,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/directory_listing.cpp
     src/diag_log.cpp
     src/download_root.cpp
+    src/platform/platform_executable.cpp
     src/util.cpp
   )
   target_include_directories(molink-core-file-browse-test PRIVATE
@@ -2628,6 +2635,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/settings.cpp
     src/config.cpp
     src/download_root.cpp
+    src/platform/platform_executable.cpp
     src/identity.cpp
     src/totp.cpp
     src/util.cpp

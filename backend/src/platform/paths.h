@@ -96,6 +96,32 @@ inline std::string clipboard_virtual_directory(os_family os,
   return cache_root(os, env) + (os == os_family::windows ? "\\clip" : "/clip");
 }
 
+/// Directory that contains @p path: the text before the last separator, with
+/// trailing separators ignored. A filename with no separator returns empty,
+/// and a filesystem root ("/" or "C:\\") is its own parent. Kept pure so the
+/// Windows and macOS spellings can be asserted from a Linux build.
+inline std::string parent_directory(os_family os, std::string path) {
+  if (path.empty()) return std::string();
+  const bool windows = os == os_family::windows;
+  const std::size_t root_length = windows ? 3 : 1;  // "C:\\" or "/"
+  const auto is_separator = [windows](char c) {
+    return c == '/' || (windows && c == '\\');
+  };
+  while (path.size() > root_length && is_separator(path.back())) {
+    path.pop_back();
+  }
+  const std::size_t cut =
+      windows ? path.find_last_of("\\/") : path.find_last_of('/');
+  if (cut == std::string::npos) return std::string();
+  if (cut == 0) return windows ? std::string() : std::string("/");
+  std::string parent = path.substr(0, cut);
+  if (windows && parent.size() == 2 && parent[1] == ':') parent += '\\';
+  while (parent.size() > root_length && is_separator(parent.back())) {
+    parent.pop_back();
+  }
+  return parent;
+}
+
 /// Comparison key for a local path. Windows paths are case-insensitive, so
 /// they are folded to lower case first; every platform then maps separators to
 /// '/' so a path echoed back from a remote host matches the local spelling.
