@@ -1960,6 +1960,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME display_layout COMMAND molink-core-display-layout-test)
 
+# Per-OS home/cache/clipboard path policy: pure functions over an injected
+# environment, so the Windows and macOS layouts are asserted on every CI host.
+add_executable(molink-core-platform-paths-test
+  tests/platform_paths_test.cpp
+)
+target_include_directories(molink-core-platform-paths-test PRIVATE src)
+set_target_properties(molink-core-platform-paths-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-paths-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_paths COMMAND molink-core-platform-paths-test)
+
 # Linux desktop session classification. Pure environment parsing: a Wayland
 # host can state that only XWayland applications are reachable instead of
 # silently degrading, and every variable combination is covered here.
