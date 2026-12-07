@@ -8,6 +8,7 @@
 
 #include "clipboard/clipboard.h"
 #include "clipboard_stage.h"
+#include "platform/file_names.h"
 
 namespace {
 
@@ -186,6 +187,54 @@ void test_same_name_numbering() {
   expect(first_path != second_path, "same names get distinct final paths");
   expect(second_path.find("(1)") != std::string::npos,
          "the duplicate is numbered");
+
+  fs::remove_all(dir, ec);
+}
+
+void test_platform_file_name_rules() {
+  using molink::platform::file_names_case_insensitive;
+  using molink::platform::file_names_equal;
+
+  expect(file_names_equal("a.txt", "a.txt"), "the same name compares equal");
+  expect(!file_names_equal("a.txt", "b.txt"), "different names differ");
+  expect(!file_names_equal("a.txt", "a.txt.bak"), "a longer name differs");
+  expect(!file_names_equal("A.txt", "a.txt", false),
+         "the case-sensitive rule keeps ASCII case apart");
+  expect(file_names_equal("A.txt", "a.txt", true),
+         "the case-insensitive rule folds ASCII case");
+  expect(file_names_equal("Readme.MD", "readme.md", true),
+         "both sides fold under the case-insensitive rule");
+  expect(!file_names_equal("\xc3\x84.txt", "\xc3\xa4.txt", true),
+         "non-ASCII bytes are never folded");
+  expect(file_names_equal("", ""), "two empty names compare equal");
+  expect(file_names_equal("A.txt", "a.txt") == file_names_case_insensitive(),
+         "the default rule follows the host filesystem");
+}
+
+void test_case_only_duplicate_numbering() {
+  const fs::path dir = fs::temp_directory_path() / "molink-clipboard-stage-f";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+
+  clipboard_stage stage(dir.string(), [](const std::vector<std::string>&) {
+    return true;
+  });
+  std::string upper_id;
+  std::string upper_path;
+  std::string lower_id;
+  std::string lower_path;
+  expect(stage.begin("Case.txt", 0, upper_id, upper_path) == stage_error::none,
+         "the mixed-case name is accepted");
+  expect(stage.begin("case.txt", 0, lower_id, lower_path) == stage_error::none,
+         "the lower-case name is accepted");
+  if (molink::platform::file_names_case_insensitive()) {
+    expect(lower_path.find("(1)") != std::string::npos,
+           "a case-only duplicate is numbered on a case-folding host");
+  } else {
+    expect(lower_path.find("(1)") == std::string::npos,
+           "a case-only name keeps its own path on a case-sensitive host");
+  }
 
   fs::remove_all(dir, ec);
 }
@@ -372,6 +421,8 @@ int main() {
   test_append_and_apply();
   test_offset_gap_and_incomplete_apply();
   test_same_name_numbering();
+  test_platform_file_name_rules();
+  test_case_only_duplicate_numbering();
   test_limits_and_bad_names();
   test_expiry_is_lazy();
   test_apply_failure_can_retry();
