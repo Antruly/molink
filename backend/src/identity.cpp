@@ -18,6 +18,9 @@
 #endif
 
 #include "config.h"
+#include "platform/paths.h"
+#include "platform/private_file.h"
+#include "util.h"
 
 namespace molink {
 namespace {
@@ -57,13 +60,8 @@ bool read_file(const fs::path& path, std::string& out) {
 void write_file(const fs::path& path, const std::string& value) {
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
-  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-  if (!stream) return;
-  stream << value << "\n";
-  stream.close();
-#if !defined(_WIN32)
-  ::chmod(path.c_str(), 0600);
-#endif
+  std::string ignored;
+  platform::write_private_file(path_to_utf8(path), value + "\n", ignored);
 }
 
 }  // namespace
@@ -138,15 +136,9 @@ void save_banned_ips(const std::vector<std::string>& ips) {
 }
 
 std::string device_platform() {
-#if defined(_WIN32)
-  return "windows";
-#elif defined(__APPLE__)
-  return "macos";
-#elif defined(__linux__)
-  return "linux";
-#else
-  return "unknown";
-#endif
+  // One spelling for the wire, the diagnostics and the startup summary; the
+  // path policy already knows which OS family this build targets.
+  return platform::os_name(platform::host_os());
 }
 
 std::string config_directory() {

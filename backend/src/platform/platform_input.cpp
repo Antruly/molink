@@ -6,6 +6,7 @@
 #include <string>
 
 #include "input/input.h"
+#include "platform/paths.h"
 
 #if defined(_WIN32)
 #include "input/windows_secure_input.h"
@@ -99,15 +100,7 @@ class adaptive_input final : public input_injector {
 
 }  // namespace
 
-const char* name() {
-#if defined(_WIN32)
-  return "windows";
-#elif defined(__APPLE__)
-  return "macos";
-#else
-  return "linux";
-#endif
-}
+const char* name() { return os_name(host_os()); }
 
 std::unique_ptr<input_injector> make_input(
     const std::function<bool()>& secure_desktop, bool wayland_capture,

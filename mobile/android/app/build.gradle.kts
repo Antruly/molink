@@ -15,7 +15,7 @@ android {
         // 本地直接 assemble 时退回下面这个常量（CI 的 versions 任务会比对它）。
         // 不要在别处再写死版本号。
         val appVersionName =
-            (project.findProperty("molinkVersion") as String?) ?: "0.12.121"
+            (project.findProperty("molinkVersion") as String?) ?: "0.12.123"
         // versionCode 由三段版本号算出来，必须单调递增：major*10000 + minor*100 + patch
         val appVersionCode = appVersionName.split(".").let { parts ->
             parts[0].toInt() * 10000 + parts[1].toInt() * 100 + parts[2].toInt()

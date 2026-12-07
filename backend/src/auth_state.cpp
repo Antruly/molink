@@ -5,17 +5,17 @@
 #include <cctype>
 #include <ctime>
 #include <filesystem>
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <sstream>
 #include <string>
 
 #include "config.h"
 #include "identity.h"
+#include "platform/private_file.h"
 #include "totp.h"
+#include "util.h"
 #include "video_mode.h"
 
 namespace molink {
@@ -130,13 +130,8 @@ std::string load_or_create_totp_key() {
     }
   }
   std::string key = totp::random_bytes(32);
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  if (!out) return key;
-  out.write(key.data(), static_cast<std::streamsize>(key.size()));
-  out.close();
-#ifndef _WIN32
-  ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
-#endif
+  std::string ignored;
+  platform::write_private_file(path_to_utf8(path), key, ignored);
   return key;
 }
 
@@ -349,26 +344,16 @@ void auth_state::save_totp_locked() const {
   const std::string dir = config_directory();
   if (dir.empty()) return;
   const std::filesystem::path path = std::filesystem::path(dir) / "2fa";
-  const std::filesystem::path temp = std::filesystem::path(dir) / "2fa.tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  if (!out) return;
-  out << "enabled=" << (totp_enabled_ ? 1 : 0) << '\n';
+  std::ostringstream body;
+  body << "enabled=" << (totp_enabled_ ? 1 : 0) << '\n';
   if (!totp_secret_.empty()) {
-    out << "secret=" << totp::seal(totp_secret_, totp_key_) << '\n';
+    body << "secret=" << totp::seal(totp_secret_, totp_key_) << '\n';
   }
   if (!totp_pending_.empty()) {
-    out << "pending=" << totp::seal(totp_pending_, totp_key_) << '\n';
+    body << "pending=" << totp::seal(totp_pending_, totp_key_) << '\n';
   }
-  out.close();
-  std::error_code ec;
-  std::filesystem::rename(temp, path, ec);
-  if (ec) {
-    std::filesystem::remove(path, ec);
-    std::filesystem::rename(temp, path, ec);
-  }
-#ifndef _WIN32
-  ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
-#endif
+  std::string ignored;
+  platform::write_private_file(path_to_utf8(path), body.str(), ignored);
 }
 
 bool auth_state::valid_session(const std::string& token) const {
@@ -437,24 +422,13 @@ void auth_state::save_sessions_locked() const {
   if (dir.empty()) return;
   const std::filesystem::path path =
       std::filesystem::path(dir) / "sessions";
-  const std::filesystem::path temp =
-      std::filesystem::path(dir) / "sessions.tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  if (!out) return;
+  std::ostringstream body;
   for (const auto& session : remote_sessions_) {
-    out << session.first << ' ' << session.second << '\n';
+    body << session.first << ' ' << session.second << '\n';
   }
-  out.close();
-  std::error_code ec;
-  std::filesystem::rename(temp, path, ec);
-  if (ec) {
-    std::filesystem::remove(temp, ec);
-    return;
-  }
-#ifndef _WIN32
-  // Session tokens are credentials: keep them owner-only like the settings.
-  ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
-#endif
+  std::string ignored;
+  // Session tokens are credentials: kept owner-only like the settings.
+  platform::write_private_file(path_to_utf8(path), body.str(), ignored);
 }
 
 std::string auth_state::create_session() {

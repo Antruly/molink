@@ -1,0 +1,100 @@
+#pragma once
+
+// Private file writes for everything the host keeps next to the user:
+// settings, the 2FA key, remote sessions, device identity and UI preferences.
+// They all carry secrets or per-user state, so the rule is the same on every
+// platform: write a temporary next to the target, make it owner-only before
+// it is visible under the final name, and replace the target in one step so a
+// crash or a full disk never leaves a half-written config behind.
+//
+// The rules are inline because every caller (and every test that links one of
+// them) must get the identical behaviour without adding a source file, which
+// keeps the small test targets free of new link dependencies.
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
+namespace molink::platform {
+
+/// Best-effort owner-only permissions for a file that already exists.
+///
+/// POSIX chmods 0600, which is what the settings, key and session files need
+/// after an in-place rewrite. Windows leaves the file alone: the per-user
+/// configuration directory grants only that user and the SYSTEM service, and
+/// changing an ACL there would break the service account reading it.
+inline void restrict_to_owner(const std::string& path) {
+#if !defined(_WIN32)
+  ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
+#else
+  (void)path;
+#endif
+}
+
+/// Replace @p path with @p content, readable only by the current user.
+///
+/// The bytes are written to `<path>.tmp` first; on POSIX that temporary is
+/// chmod 0600 *before* the rename so the file is never world-readable, not
+/// even for the instant between creation and replacement. On Windows there is
+/// nothing to chmod: the file inherits the ACL of the per-user configuration
+/// directory (%APPDATA%\moLink), which already excludes other users.
+///
+/// A missing parent directory is created. @p err receives a human-readable
+/// reason when the write or the replace fails, and is cleared on success.
+inline bool write_private_file(const std::string& path,
+                               const std::string& content, std::string& err) {
+  err.clear();
+  const std::filesystem::path target(path);
+  std::filesystem::path temporary = target;
+  temporary += ".tmp";
+  std::error_code ec;
+  if (target.has_parent_path()) {
+    std::filesystem::create_directories(target.parent_path(), ec);
+    ec.clear();
+  }
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      err = "cannot write " + temporary.string();
+      return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
+    if (!out) {
+      err = "cannot write " + temporary.string();
+      std::error_code ignored;
+      std::filesystem::remove(temporary, ignored);
+      return false;
+    }
+  }
+#if !defined(_WIN32)
+  ::chmod(temporary.c_str(), S_IRUSR | S_IWUSR);
+#endif
+  std::filesystem::rename(temporary, target, ec);
+  if (ec) {
+#if defined(_WIN32)
+    // The Windows rename refuses to replace a file another process still has
+    // open (an editor, an indexer). Removing the destination first keeps the
+    // "last writer wins" behaviour every POSIX caller already relies on.
+    std::error_code remove_error;
+    std::filesystem::remove(target, remove_error);
+    ec.clear();
+    std::filesystem::rename(temporary, target, ec);
+#endif
+    if (ec) {
+      err = "cannot replace " + target.string() + ": " + ec.message();
+      std::error_code ignored;
+      std::filesystem::remove(temporary, ignored);
+      return false;
+    }
+  }
+  restrict_to_owner(target.string());
+  return true;
+}
+
+}  // namespace molink::platform
