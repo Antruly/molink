@@ -51,6 +51,7 @@
 #include "identity.h"
 #include "net/ip_allowlist.h"
 #include "p2p/p2p_manager.h"
+#include "platform/paths.h"
 #include "platform/platform.h"
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
@@ -168,19 +169,6 @@ struct clipboard_echo_marks {
 constexpr uint64_t kClipboardEchoTtlMs = 2ull * 60 * 1000;
 constexpr std::size_t kClipboardEchoMax = 64;
 
-std::string echo_path_key(std::string path) {
-#if defined(_WIN32)
-  std::transform(path.begin(), path.end(), path.begin(),
-                 [](unsigned char c) {
-                   return static_cast<char>(std::tolower(c));
-                 });
-#endif
-  for (char& c : path) {
-    if (c == '\\') c = '/';
-  }
-  return path;
-}
-
 std::shared_ptr<clipboard_echo_marks> clipboard_echoes() {
   static auto marks = std::make_shared<clipboard_echo_marks>();
   return marks;
@@ -188,72 +176,13 @@ std::shared_ptr<clipboard_echo_marks> clipboard_echoes() {
 
 namespace fs = std::filesystem;
 
-std::string local_home_directory() {
-#if defined(_WIN32)
-  const char* profile = std::getenv("USERPROFILE");
-  if (profile != nullptr && *profile != '\0') return profile;
-  const char* drive = std::getenv("HOMEDRIVE");
-  const char* path = std::getenv("HOMEPATH");
-  if (drive != nullptr && path != nullptr) return std::string(drive) + path;
-  return "C:\\";
-#else
-  const char* home = std::getenv("HOME");
-  return home != nullptr && *home != '\0' ? home : "/";
-#endif
-}
-
-/// Where files copied from a remote clipboard are materialised. They are cache
-/// data (the OS clipboard references them), not configuration, so they live
-/// under the platform cache directory: `~/.cache/molink/clipboard/<sha1>/` on
-/// Linux, `%LOCALAPPDATA%\moLink\cache\clipboard\<sha1>\` on Windows and
-/// `~/Library/Caches/moLink/clipboard/<sha1>/` on macOS.
-std::string clipboard_cache_directory() {
-#if defined(_WIN32)
-  const char* local = std::getenv("LOCALAPPDATA");
-  const std::string base =
-      local != nullptr && *local != '\0'
-          ? std::string(local) + "\\moLink\\cache"
-          : local_home_directory() + "\\AppData\\Local\\moLink\\cache";
-  return base + "\\clipboard";
-#elif defined(__APPLE__)
-  return local_home_directory() + "/Library/Caches/moLink/clipboard";
-#else
-  const char* xdg = std::getenv("XDG_CACHE_HOME");
-  const std::string base =
-      xdg != nullptr && *xdg != '\0' ? std::string(xdg)
-                                     : local_home_directory() + "/.cache";
-  return base + "/molink/clipboard";
-#endif
-}
-
-/// Where the viewer mounts remote clipboard files for on-demand reads:
-/// `~/.cache/molink/clip/<generation>/` on Linux. Only the FUSE path uses it;
-/// other platforms fall back to the staging directories above.
-std::string clipboard_virtual_directory() {
-#if defined(_WIN32)
-  const char* local = std::getenv("LOCALAPPDATA");
-  const std::string base =
-      local != nullptr && *local != '\0'
-          ? std::string(local) + "\\moLink\\cache"
-          : local_home_directory() + "\\AppData\\Local\\moLink\\cache";
-  return base + "\\clip";
-#elif defined(__APPLE__)
-  return local_home_directory() + "/Library/Caches/moLink/clip";
-#else
-  const char* xdg = std::getenv("XDG_CACHE_HOME");
-  const std::string base =
-      xdg != nullptr && *xdg != '\0' ? std::string(xdg)
-                                     : local_home_directory() + "/.cache";
-  return base + "/molink/clip";
-#endif
-}
 
 void remember_clipboard_echoes(const std::vector<std::string>& paths) {
   const auto marks = clipboard_echoes();
   const uint64_t now = now_ms();
   std::lock_guard<std::mutex> lock(marks->mutex);
   for (const std::string& path : paths) {
-    marks->applied[echo_path_key(path)] = now;
+    marks->applied[platform::echo_path_key(path)] = now;
   }
   for (auto it = marks->applied.begin(); it != marks->applied.end();) {
     if (now > it->second && now - it->second >= kClipboardEchoTtlMs) {
@@ -275,7 +204,7 @@ bool clipboard_echo_path(const std::string& path) {
   // A virtual clipboard mount outlives the two-minute echo window (a user may
   // paste much later), so every path under it is permanently ours. Without
   // this the local->remote poll would upload the mount back to the host.
-  const std::string virtual_root = clipboard_virtual_directory();
+  const std::string virtual_root = platform::clipboard_virtual_directory();
   if (!virtual_root.empty()) {
     const std::string prefix = virtual_root + "/";
     if (path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0) {
@@ -285,7 +214,7 @@ bool clipboard_echo_path(const std::string& path) {
   const auto marks = clipboard_echoes();
   const uint64_t now = now_ms();
   std::lock_guard<std::mutex> lock(marks->mutex);
-  const auto it = marks->applied.find(echo_path_key(path));
+  const auto it = marks->applied.find(platform::echo_path_key(path));
   if (it == marks->applied.end()) return false;
   return now >= it->second && now - it->second < kClipboardEchoTtlMs;
 }
@@ -530,7 +459,7 @@ uvcpp_json fs_roots_json(const std::vector<fslist::root>& roots) {
 /// check is what keeps a remote page away from these routes.
 std::optional<std::filesystem::path> local_absolute_path(
     const std::string& raw) {
-  const std::string home = local_home_directory();
+  const std::string home = platform::home_directory();
   if (raw.empty()) return path_from_utf8(home);
   const std::optional<std::string> normalized =
       fslist::normalize_browse_path(raw, home);
@@ -634,7 +563,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   // only after the whole selection arrived does it become the OS clipboard
   // (CF_HDROP / text/uri-list). The files stay behind because the clipboard
   // references them, not because staging needs them.
-  std::string stage_directory = clipboard_cache_directory();
+  std::string stage_directory = platform::clipboard_cache_directory();
   if (stage_directory.empty()) {
     // No cache location (unusual, but a stripped-down service account may
     // have neither XDG_CACHE_HOME nor HOME): fall back to the config folder.
@@ -661,7 +590,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   // mount instead of a downloaded copy. The page's loopback bridge relays each
   // range read to the host over its existing session. Without libfuse (or when
   // the mount fails) the page falls back to the download path.
-  std::string virtual_directory = clipboard_virtual_directory();
+  std::string virtual_directory = platform::clipboard_virtual_directory();
   if (virtual_directory.empty()) {
     virtual_directory =
         stage_directory.empty()
@@ -1450,7 +1379,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               resp.end();
               return;
             }
-            const std::string home = local_home_directory();
+            const std::string home = platform::home_directory();
             const std::vector<fslist::root> roots =
                 fslist::system_roots(home);
             uvcpp_json roots_json = fs_roots_json(roots);
