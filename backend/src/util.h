@@ -17,11 +17,6 @@ bool is_loopback_host(const std::string& host);
 /// IPv4-mapped IPv6 form libuv reports on dual-stack sockets.
 bool is_loopback_peer(const std::string& peer);
 
-/// The OS session this process runs in. A core started by a service lives in
-/// session 0 and cannot capture an interactive desktop, so a shell must not
-/// reuse it: the session id is compared before an existing core is adopted.
-uint32_t current_session_id();
-
 /// Host part for a URL: IPv6 literals need brackets.
 std::string format_url_host(const std::string& host);
 
@@ -41,12 +36,6 @@ std::string base64_encode(const uint8_t* data, std::size_t len);
 
 /// Percent-encode a value for a query string (`unreserved` characters stay).
 std::string url_encode(const std::string& value);
-
-/// Non-loopback IPv4 addresses of this machine, in interface order.
-std::vector<std::string> local_ipv4_addresses();
-/// Global IPv6 addresses of this host, loopback and link-local excluded (a
-/// link-local address is useless to a peer without its scope id).
-std::vector<std::string> local_ipv6_addresses();
 
 /// Convert a UTF-8 string from the wire or JSON into a filesystem path.
 ///

@@ -30,6 +30,18 @@ long process_id() {
 #endif
 }
 
+std::uint32_t process_session_id() {
+#if defined(_WIN32)
+  DWORD id = 0;
+  if (ProcessIdToSessionId(GetCurrentProcessId(), &id) == 0) return 0;
+  return static_cast<std::uint32_t>(id);
+#else
+  // POSIX has no Windows-style session; 0 means "not applicable", and the
+  // shells only compare this on Windows.
+  return 0;
+#endif
+}
+
 std::string session_command(const std::string& command) {
 #if defined(_WIN32)
   HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\molink-session",
