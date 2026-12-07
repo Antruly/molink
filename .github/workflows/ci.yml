@@ -248,10 +248,11 @@ jobs:
       # re-checks every KeyboardEvent.code against the real MSVC VK constants
       # (keymap.cpp has matching static_asserts); the platform tests assert the
       # Windows answers for the console code page, per-monitor DPI awareness,
-      # the OS session and the session helper, which Linux cannot see.
+      # the OS session, the session helper and the pid probe, which Linux
+      # cannot see.
       - name: Platform tests
         shell: bash
-        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare)$" --output-on-failure
+        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process)$" --output-on-failure
 
   macos-core:
     if: vars.UVCPP_REPO != ''
