@@ -78,6 +78,24 @@ jobs:
             --workdir "$RUNNER_TEMP/display" \
             --timeout 20
 
+      # The probe keeps its work directory when a check fails, but the runner
+      # is torn down afterwards, so the host log used to be lost. That log is
+      # the only record of whether the host saw the second switch at all
+      # (`display.select`), whether a session was closed, or whether the host
+      # stopped answering control messages while the picture kept flowing.
+      # Printing it into the step log makes the next failure diagnosable from
+      # the run page alone; the step never changes the job's verdict.
+      - name: Show the display host log when the switch probe fails
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/display/core.log"
+          if [ -f "$log" ]; then
+            echo "----- $log (last 200 lines) -----"
+            tail -n 200 "$log"
+          else
+            echo "no $log: the probe never started the host"
+          fi
+
       # IPv6 V2: the default bind is `::`, so the same listener has to answer
       # an IPv6 client. A runner without IPv6 loopback says so and moves on.
       # Xvfb matters here too: the probe asserts the session carries no host
