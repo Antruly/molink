@@ -286,6 +286,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_executable.cpp
   src/platform/platform_host.cpp
   src/platform/platform_display_awake.cpp
+  src/platform/platform_process.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
@@ -2065,6 +2066,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME platform_host COMMAND molink-core-platform-host-test)
+
+# Process preparation (console UTF-8, per-monitor DPI awareness). The shell and
+# the core both start through it; the Windows half is asserted on a real host
+# so it cannot rot into compile-only code.
+add_executable(molink-core-process-prepare-test
+  tests/process_prepare_test.cpp
+  src/platform/platform_process.cpp
+)
+target_include_directories(molink-core-process-prepare-test PRIVATE src)
+set_target_properties(molink-core-process-prepare-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-process-prepare-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME process_prepare COMMAND molink-core-process-prepare-test)
 
 # Which local addresses are worth advertising and in what order. The rules are
 # pure, so the Windows and POSIX answers are asserted on every CI host; the
