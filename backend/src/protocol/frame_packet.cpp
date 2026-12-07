@@ -253,5 +253,12 @@ bool packet_is_keyframe(const uint8_t* data, std::size_t len) {
   return (data[frame_header_offset] & kFrameFlagKeyframe) != 0;
 }
 
+bool frame_payload_is_keyframe(const uint8_t* data, std::size_t len) {
+  // The frame header layout puts `flags` at byte 7, so a payload shorter than
+  // kFrameHeaderSize cannot describe a picture at all.
+  if (data == nullptr || len < kFrameHeaderSize) return false;
+  return (data[7] & kFrameFlagKeyframe) != 0;
+}
+
 }  // namespace protocol
 }  // namespace molink

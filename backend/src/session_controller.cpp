@@ -1096,6 +1096,32 @@ bool frame_decodable(const std::shared_ptr<session_info>& session,
   return false;
 }
 
+/// The stream payload this session should decode: the primary when it can,
+/// otherwise the first decodable variant. Null for a tile frame or when the
+/// session can decode neither.
+const std::vector<uint8_t>* stream_payload_for(
+    const std::shared_ptr<session_info>& session, const captured_frame& frame) {
+  if (!frame.av1_only) return nullptr;
+  if (can_decode_stream(session, frame.av1_payload)) return &frame.av1_payload;
+  for (const auto& variant : frame.variants) {
+    if (can_decode_stream(session, variant.payload)) return &variant.payload;
+  }
+  return nullptr;
+}
+
+/// Whether this frame starts a decodable chain *for this session*. The capture
+/// marks `frame.keyframe` from the tile path (every tile present); a stream
+/// frame's real key bit lives in its payload header and can be set while the
+/// tile bookkeeping says delta (and the reverse). Replay start and the
+/// session's "has a picture" state must follow what the viewer decodes.
+bool frame_is_keyframe_for(const std::shared_ptr<session_info>& session,
+                           const captured_frame& frame) {
+  if (!frame.av1_only) return frame.keyframe;
+  const std::vector<uint8_t>* payload = stream_payload_for(session, frame);
+  return payload != nullptr &&
+         protocol::frame_payload_is_keyframe(payload->data(), payload->size());
+}
+
 /// Audio and voice take the realtime channel when the session has one: the
 /// WebRTC audio channel is unreliable and unordered, so a packet never queues
 /// behind video, file bytes or retransmissions.
@@ -1129,9 +1155,15 @@ bool send_realtime_file(const std::weak_ptr<session_info>& weak_session,
   return false;
 }
 
-bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
-                         const captured_frame& frame,
-                         const session_options* opt = nullptr) {
+enum class frame_send_outcome {
+  sent,               ///< the frame (or its RTC picture) reached the viewer
+  bootstrap_keyframe, ///< not sent: the viewer has no picture, ask for a key
+  refused,            ///< the transport refused the packet
+};
+
+frame_send_outcome send_frame_with_av1(
+    const std::shared_ptr<session_info>& session, const captured_frame& frame,
+    const session_options* opt = nullptr) {
   // The pipeline diagnostic measures from capture completion (when the pixels
   // were in hand), not from publish time. Older sources leave it zero; fall
   // back to the wire timestamp so the line still has an age.
@@ -1155,20 +1187,15 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
     // the primary must get it: preferring the first decodable variant sent
     // H.264 to a viewer that had asked for, and decodes, VP9/AV1, so the
     // primary encoder did double work and the better codec was never used.
-    const std::vector<uint8_t>* stream_bytes = nullptr;
-    bool stream_keyframe = frame.keyframe;
-    if (can_decode_stream(session, frame.av1_payload)) {
-      stream_bytes = &frame.av1_payload;
-    } else {
-      for (const auto& variant : frame.variants) {
-        if (can_decode_stream(session, variant.payload)) {
-          stream_bytes = &variant.payload;
-          stream_keyframe = variant.keyframe;
-          break;
-        }
-      }
-    }
-    if (stream_bytes == nullptr) return false;
+    const std::vector<uint8_t>* stream_bytes = stream_payload_for(session, frame);
+    if (stream_bytes == nullptr) return frame_send_outcome::refused;
+    // The packet's key bit and the decision to send a delta at all follow the
+    // payload's own frame header. `frame.keyframe` describes the tile path and
+    // was false on stream keyframes, so it both mislabelled the packet and let
+    // a delta go to a viewer with no reference picture.
+    const frame_send_plan plan =
+        plan_frame_send(session->has_image, *stream_bytes);
+    if (!plan.send) return frame_send_outcome::bootstrap_keyframe;
 #if MOLINK_HAVE_WEBRTC
     // WebRTC path: the H.264 stream goes out as RTP on the video track, which
     // the browser decodes natively. The MOLK packet stays off the wire, so the
@@ -1186,22 +1213,22 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
         if (session->rtc->send_video(view.data, view.size, frame.ts_us)) {
           ++session->frames_sent;
           note_sent(view.size);
-          return true;
+          return frame_send_outcome::sent;
         }
       }
     }
 #endif
-    const bool sent = send_frame_payload(
-        session, stream_keyframe ? protocol::kPacketFlagKeyframe : 0,
-        frame.ts_us, *stream_bytes, opt);
+    const bool sent = send_frame_payload(session, plan.packet_flags,
+                                         frame.ts_us, *stream_bytes, opt);
     if (sent) note_sent(stream_bytes->size() +
                         protocol::kPacketHeaderSize);
-    return sent;
+    return sent ? frame_send_outcome::sent : frame_send_outcome::refused;
   }
-  if (!send_frame_payload(session,
-                          frame.keyframe ? protocol::kPacketFlagKeyframe : 0,
-                          frame.ts_us, frame.payload, opt)) {
-    return false;
+  const frame_send_plan plan = plan_frame_send(session->has_image, frame.payload);
+  if (!plan.send) return frame_send_outcome::bootstrap_keyframe;
+  if (!send_frame_payload(session, plan.packet_flags, frame.ts_us,
+                          frame.payload, opt)) {
+    return frame_send_outcome::refused;
   }
   note_sent(frame.payload.size() + protocol::kPacketHeaderSize);
   if (session->av1 && !frame.av1_payload.empty()) {
@@ -1211,7 +1238,7 @@ bool send_frame_with_av1(const std::shared_ptr<session_info>& session,
                                        protocol::kPacketHeaderSize);
     }
   }
-  return true;
+  return frame_send_outcome::sent;
 }
 
 /// A frame with no tiles. It still advances the wire sequence, which tells the
@@ -1438,12 +1465,14 @@ void send_capture_frame(session_transport* transport,
     // capture history for the keyframe instead of waiting for a fresh one;
     // otherwise a client that misses the exact keyframe moment keeps getting
     // empty frames.
-    start_seq = latest->keyframe ? static_cast<int64_t>(latest->seq) : -1;
+    start_seq = frame_is_keyframe_for(session, *latest)
+                    ? static_cast<int64_t>(latest->seq)
+                    : -1;
     if (start_seq < 0) {
       for (uint32_t back = 0;
            back < kReplayMaxFrames && latest->seq >= back; ++back) {
         const auto candidate = opt.capture->find(latest->seq - back);
-        if (candidate && candidate->keyframe) {
+        if (candidate && frame_is_keyframe_for(session, *candidate)) {
           start_seq = candidate->seq;
           break;
         }
@@ -1720,7 +1749,25 @@ void send_capture_frame(session_transport* transport,
       epoch_msg["mode"] = frame->av1_only ? "video" : "tiles";
       send_json(transport, epoch_msg);
     }
-    if (!send_frame_with_av1(session, *frame, &opt)) {
+    const frame_send_outcome outcome =
+        send_frame_with_av1(session, *frame, &opt);
+    if (outcome == frame_send_outcome::bootstrap_keyframe) {
+      // The viewer has no picture and this frame is a delta it could only
+      // drop. Do not spend the link on it: ask for a keyframe and let the
+      // pending pull complete. This is the sender-side half of the "first
+      // frame is key=0" loop -- the capture is forced to start a new chain at
+      // a new session and after every encoder rebuild, and if a delta still
+      // slips through here it is never silently discarded.
+      session->has_image = false;
+      session->last_capture_seq = -1;
+      ask_keyframe();
+      if (!push) {
+        send_empty_frame(transport, session, frame->width, frame->height,
+                         false);
+      }
+      return;
+    }
+    if (outcome == frame_send_outcome::refused) {
       // The transport refused the frame: its channel is full, or the session
       // is gone. Advancing anyway would tell the next tick that the viewer is
       // up to date when it is now one delta behind, and every later frame
@@ -1737,7 +1784,8 @@ void send_capture_frame(session_transport* transport,
                        "key=%d size=%zu seq=%u\n",
                        session->id, refused,
                        static_cast<unsigned>(frame->codec),
-                       frame->keyframe ? 1 : 0, frame->av1_payload.size(), seq);
+                       frame_is_keyframe_for(session, *frame) ? 1 : 0,
+                       frame->av1_payload.size(), seq);
           last_log_ms = now;
           refused = 0;
         }
@@ -1749,7 +1797,7 @@ void send_capture_frame(session_transport* transport,
       return;
     }
     session->last_capture_seq = seq;
-    if (frame->keyframe) session->has_image = true;
+    if (frame_is_keyframe_for(session, *frame)) session->has_image = true;
   }
 }
 
@@ -4973,8 +5021,16 @@ void session_controller::on_text(const std::string& text) {
     // every viewer, so one struggling decoder must not turn the whole host
     // into a keyframe pump. The client already throttles to 300 ms; this is
     // the same one-per-second budget the replay path uses.
+    //
+    // The first request of a session is exempt. An internal recovery path
+    // (the session start, a refused frame, a replayed delta) can set the same
+    // timestamp moments before, and swallowing the viewer's first explicit
+    // request then leaves it rejecting every delta for a full second -- the
+    // field "stream reject no-keyframe key=0" loop.
     const uint64_t now = now_ms();
-    if (session->last_keyframe_request_ms != 0 &&
+    const bool first_request = !session->keyframe_request_seen;
+    session->keyframe_request_seen = true;
+    if (!first_request && session->last_keyframe_request_ms != 0 &&
         now - session->last_keyframe_request_ms < 1000) {
       return;
     }

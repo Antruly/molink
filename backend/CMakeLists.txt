@@ -2480,6 +2480,19 @@ set_target_properties(molink-core-video-send-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME video_send COMMAND molink-core-video-send-test)
 
+# The sender-side half of "stream reject no-keyframe key=0": a delta with no
+# reference picture for this session becomes one keyframe request, never a
+# silently dropped frame, and the packet key bit comes from the frame header.
+add_executable(molink-core-keyframe-bootstrap-test
+  tests/keyframe_bootstrap_test.cpp
+  src/transport/video_send.cpp
+  src/protocol/frame_packet.cpp
+)
+target_include_directories(molink-core-keyframe-bootstrap-test PRIVATE src)
+set_target_properties(molink-core-keyframe-bootstrap-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME keyframe_bootstrap COMMAND molink-core-keyframe-bootstrap-test)
+
 # Send-thread tile deflate: capability gate, raw fallback and the exact
 # per-tile round trip. Exits 77 when the build has no zlib.
 find_package(ZLIB MODULE QUIET)

@@ -6,6 +6,31 @@
 
 namespace molink {
 
+frame_send_plan plan_frame_send(bool session_has_image,
+                                const std::vector<uint8_t>& payload,
+                                uint16_t extra_flags) {
+  frame_send_plan plan;
+  plan.packet_flags = extra_flags;
+  // An empty payload answers a pull and says "nothing changed"; it carries no
+  // picture and is always safe. The same holds for a tile frame with no tiles
+  // (an encoder that still holds the picture): its codec byte is a tile codec,
+  // so the stream rule below leaves it alone.
+  if (payload.empty()) return plan;
+  const uint8_t codec = payload.size() > 6 ? payload[6] : 0;
+  if (protocol::frame_payload_is_keyframe(payload.data(), payload.size())) {
+    plan.packet_flags |= protocol::kPacketFlagKeyframe;
+    return plan;
+  }
+  if (!session_has_image && protocol::codec_is_stream(codec)) {
+    // A stateful-stream delta with no reference: the viewer drops it and asks
+    // for a keyframe. Ask from this side and wait instead of spending the link
+    // on a frame the receiver cannot use.
+    plan.send = false;
+    plan.request_keyframe = true;
+  }
+  return plan;
+}
+
 video_packet_result send_frame_packet(
     const std::shared_ptr<session_info>& session, uint16_t flags,
     uint64_t ts_us, const std::vector<uint8_t>& payload) {
