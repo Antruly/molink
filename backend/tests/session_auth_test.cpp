@@ -40,6 +40,16 @@ int main() {
          "locked host asks a remote peer for the code");
   expect(!hello_needs_unlock(&lock, "127.0.0.1"),
          "the machine sitting at the host is never locked out");
+  // The whole 127/8 block is this machine, and a dual-stack socket spells the
+  // same peer as ::ffff:127.x. A hand-written list of exact strings made the
+  // aliases look like LAN peers, so a local tool on 127.0.0.2 was asked for a
+  // code the person at the host never typed.
+  expect(!hello_needs_unlock(&lock, "127.0.0.2"),
+         "another loopback alias is still the local machine");
+  expect(!hello_needs_unlock(&lock, "::ffff:127.9.8.7"),
+         "the v4-mapped spelling of a loopback peer is local too");
+  expect(hello_needs_unlock(&lock, "::ffff:192.168.2.112"),
+         "a v4-mapped LAN peer still needs the code");
   expect(!hello_needs_unlock(nullptr, "203.0.113.7"),
          "no lock state means no lock gate");
 
