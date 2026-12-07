@@ -80,10 +80,13 @@ jobs:
 
       # IPv6 V2: the default bind is `::`, so the same listener has to answer
       # an IPv6 client. A runner without IPv6 loopback says so and moves on.
+      # Xvfb matters here too: the probe asserts the session carries no host
+      # error, and a host with no display legitimately reports the input
+      # injector unavailable, which is not an IPv6 problem.
       - name: Dual-stack listener acceptance (IPv6 loopback)
         run: |
           if ip -6 addr show dev lo | grep -q 'inet6 ::1'; then
-            python3 tools/ipv6_probe.py \
+            xvfb-run -a python3 tools/ipv6_probe.py \
               --core backend/build/molink-core \
               --workdir "$RUNNER_TEMP/ipv6" \
               --host ::1
