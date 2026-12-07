@@ -12,7 +12,7 @@
 ; and helper, the web UI, and the runtime DLLs.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.128"
+  #define AppVersion "0.12.130"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged Win7 x86 package directory
@@ -92,7 +92,8 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM moLink-native.exe"; Flags
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM molink-core.exe"; Flags: runhidden; RunOnceId: "KillCore"
 Filename: "{sys}\sc.exe"; Parameters: "stop moLinkSession"; Flags: runhidden; RunOnceId: "StopService"
 Filename: "{sys}\sc.exe"; Parameters: "delete moLinkSession"; Flags: runhidden; RunOnceId: "DeleteService"
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink Core 28418"""; Flags: runhidden; RunOnceId: "DeleteFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink Core"""; Flags: runhidden; RunOnceId: "DeleteFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink Core 28418"""; Flags: runhidden; RunOnceId: "DeleteFirewallLegacy"
 
 [Code]
 // Warn when the native WebView2 shell cannot find a runtime. The browser-UI
