@@ -627,8 +627,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       [&app](std::function<void()> fn) { app.post(std::move(fn)); });
 
   // ---- Remote access gate ---------------------------------------------
-  // The listener is always on 0.0.0.0 for hot toggling; a connection accepted
-  // before the switch was turned off is still rejected on every request.
+  // The listener is always on the wildcard (`::`, dual-stack) for hot
+  // toggling; a connection accepted before the switch was turned off is still
+  // rejected on every request.
   app.use([deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                  uvcpp_web_next next) {
     if (is_loopback_peer(req.peer_ip())) {
@@ -3314,7 +3315,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["stun_server"] = settings.stun_server;
             j["long_term_code"] = settings.long_term_code;
             j["audio_quality"] = settings.audio_quality;
-            // The listener is always on 0.0.0.0; access toggles apply at once.
+            // The listener is always on the wildcard (`::`, dual-stack);
+            // access toggles apply at once.
             j["restart_required"] = false;
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();

@@ -72,6 +72,23 @@ def wait_for_host(port: int, deadline: float) -> bool:
     return False
 
 
+def ipv6_loopback_available() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+def http_ok(url: str, timeout: float = 3.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as reply:
+            return 200 <= reply.status < 300
+    except Exception:
+        return False
+
+
 def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
     env = dict(os.environ)
     env["MOLINK_CONFIG_DIR"] = workdir
@@ -658,6 +675,17 @@ def main() -> int:
     try:
         if not check(wait_for_host(port, time.time() + 20), "core answers /healthz"):
             return 1
+
+        # The core's default bind is `::` with dual-stack on, so the same
+        # listener must answer an IPv6 client while IPv4 keeps working. A
+        # runner without IPv6 loopback reports the gap instead of failing.
+        if ipv6_loopback_available():
+            check(http_ok(f"http://[::1]:{port}/healthz"),
+                  "core also answers healthz over IPv6 loopback "
+                  "(dual-stack listener)")
+        else:
+            print("note: no IPv6 loopback on this runner; "
+                  "dual-stack listener not exercised")
 
         device = http_json(port, "/api/device")
         api_token = device.get("token", "")

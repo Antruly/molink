@@ -25,6 +25,7 @@ import { ApiError, lookupDevice } from '../lib/api'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
 import { formatDisplayId } from '../lib/format'
+import { isLoopbackHost, normalizeHost } from '../lib/net'
 import { useAppStore, type RecentConnection } from '../store/app'
 import { DeviceNoteDialog } from './DeviceNoteDialog'
 import { ServiceCard } from './ServiceCard'
@@ -263,11 +264,10 @@ export function HomeView() {
     if (localMode) {
       const lower = targetHost.toLowerCase()
       const servingPort = server?.port || Number(window.location.port)
-      const servingHost = window.location.hostname.toLowerCase()
-      const loopback = ['127.0.0.1', 'localhost', '::1', '0.0.0.0'].includes(
-        lower,
-      )
-      if (targetPort === servingPort && (loopback || lower === servingHost)) {
+      const servingHost = normalizeHost(window.location.hostname)
+      const loopback = isLoopbackHost(lower)
+      const sameHost = normalizeHost(lower) === servingHost
+      if (targetPort === servingPort && (loopback || sameHost)) {
         setError('self_connect')
         return
       }

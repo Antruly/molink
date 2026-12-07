@@ -7,8 +7,9 @@
 
 namespace molink {
 
-/// Bind addresses that only accept local connections. The core listens on all
-/// interfaces by default (0.0.0.0); pass a loopback host to keep it local.
+/// Bind addresses that only accept local connections. The core listens on the
+/// wildcard (`::`, dual-stack) by default; pass a loopback host to keep it
+/// local.
 /// Exposed here so the ready line and the HTTP handlers describe the same thing.
 bool is_loopback_host(const std::string& host);
 
