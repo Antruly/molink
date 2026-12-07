@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace molink::platform {
@@ -117,6 +119,44 @@ inline std::string config_directory(os_family os, const std::string& roaming,
   if (!xdg.empty()) return xdg + "/molink";
   const std::string home = env("HOME");
   return home.empty() ? std::string() : home + "/.config/molink";
+}
+
+/// Directory the host writes its diagnostic log files to.
+///
+/// Windows prefers `%ProgramData%\\moLink\\logs`, the directory the installer
+/// creates for the service and the desktop user alike. A portable run by a
+/// normal user cannot write there, so when that directory is missing the rule
+/// falls back to `%LOCALAPPDATA%\\moLink\\logs` and then
+/// `%APPDATA%\\moLink\\logs`; with neither variable set it still answers with
+/// the ProgramData spelling instead of an empty string. macOS uses
+/// `~/Library/Logs/moLink`, Linux `$XDG_DATA_HOME/molink/logs`
+/// (`~/.local/share/molink/logs` when the variable is unset), and both return
+/// empty when the environment names no home at all.
+///
+/// @p directory_exists probes the filesystem and is injected, so the Windows
+/// decision tree is asserted on every host instead of only where it runs.
+inline std::string log_directory(
+    os_family os, const env_lookup& env,
+    const std::function<bool(const std::string&)>& directory_exists) {
+  if (os == os_family::windows) {
+    std::string base = env("ProgramData");
+    if (base.empty()) base = "C:\\ProgramData";
+    const std::string product = base + "\\moLink";
+    if (directory_exists(product)) return product + "\\logs";
+    const std::string local = env("LOCALAPPDATA");
+    if (!local.empty()) return local + "\\moLink\\logs";
+    const std::string appdata = env("APPDATA");
+    if (!appdata.empty()) return appdata + "\\moLink\\logs";
+    return product + "\\logs";
+  }
+  if (os == os_family::macos) {
+    const std::string home = env("HOME");
+    return home.empty() ? std::string() : home + "/Library/Logs/moLink";
+  }
+  const std::string xdg = env("XDG_DATA_HOME");
+  if (!xdg.empty()) return xdg + "/molink/logs";
+  const std::string home = env("HOME");
+  return home.empty() ? std::string() : home + "/.local/share/molink/logs";
 }
 
 /// Where files copied from a remote clipboard are materialised. They are cache
@@ -241,6 +281,12 @@ inline std::string echo_path_key(std::string path) {
 }
 inline std::string download_root_directory() {
   return download_root_directory(host_os(), process_env());
+}
+inline std::string log_directory() {
+  return log_directory(host_os(), process_env(), [](const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec);
+  });
 }
 inline std::vector<std::string> system_roots() {
   return system_roots(host_os(), process_env());

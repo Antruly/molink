@@ -20,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "platform/time_convert.h"
+
 #include <nlohmann/json.hpp>
 
 #include <web/uvcpp_http_client.h>
@@ -625,11 +627,7 @@ int parse_retry_after(const std::string& raw) {
   std::istringstream stream(value);
   stream >> std::get_time(&parsed, "%a, %d %b %Y %H:%M:%S GMT");
   if (stream.fail()) return 0;
-#if defined(_WIN32)
-  const std::time_t when = _mkgmtime(&parsed);
-#else
-  const std::time_t when = timegm(&parsed);
-#endif
+  const std::time_t when = platform::utc_time(&parsed);
   if (when == static_cast<std::time_t>(-1)) return 0;
   const std::time_t now = std::time(nullptr);
   if (when <= now) return 0;
