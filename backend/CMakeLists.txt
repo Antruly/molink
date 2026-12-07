@@ -318,6 +318,9 @@ set(MOLINK_CORE_SOURCES
   src/session_registry.cpp
   src/session_preset.cpp
   src/service_control.cpp
+  src/platform/service_windows.cpp
+  src/platform/service_linux.cpp
+  src/platform/service_other.cpp
   src/test_pattern.cpp
   src/transport/ws_transport.cpp
   src/transport/video_send.cpp
@@ -2121,6 +2124,9 @@ add_executable(molink-core-platform-session-helper-test
   tests/platform_session_helper_test.cpp
   src/platform/session_helper.cpp
   src/service_control.cpp
+  src/platform/service_windows.cpp
+  src/platform/service_linux.cpp
+  src/platform/service_other.cpp
 )
 target_include_directories(molink-core-platform-session-helper-test
   PRIVATE src)
@@ -2323,6 +2329,9 @@ add_test(NAME trackpad_mouse COMMAND molink-core-trackpad-mouse-test)
 add_executable(molink-core-service-control-test
   tests/service_control_test.cpp
   src/service_control.cpp
+  src/platform/service_windows.cpp
+  src/platform/service_linux.cpp
+  src/platform/service_other.cpp
 )
 target_include_directories(molink-core-service-control-test PRIVATE src)
 if(WIN32)
