@@ -8,8 +8,11 @@ Linux 采集与输入有两条后端：
   `xdg-desktop-portal` 抓整个合成桌面、注入指针和键盘，原生 Wayland 应用
   也在画面里、也能操作。
 
-core 启动时按 `XDG_SESSION_TYPE` 等环境变量判断会话类型（`display/session_type.h`）。
-Wayland 会话先尝试 Portal；用户拒绝、Portal 不存在或超时后回落到 XWayland。
+core 启动时由 platform 层的 `current_display_session()`（`platform/display_session.h`）读
+`XDG_SESSION_TYPE`、`WAYLAND_DISPLAY`、`DISPLAY`，分类规则是 `display/session_type.h`
+里的纯函数；结果写一行 `display.session type=… capture=… input=…` 进诊断日志，Wayland
+会话再补一条 `display.wayland` 说明。Wayland 会话先尝试 Portal；用户拒绝、Portal
+不存在或超时后回落到 XWayland。
 `/api/state` 的 `capture.backend` 会是 `wayland-portal` 或 `x11-shm`，
 `welcome.tiles.embedded_cursor` 为 true 时画面里已经包含主机光标。
 
