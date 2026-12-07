@@ -48,6 +48,7 @@
 #include "input/input.h"
 #include "platform/executable.h"
 #include "platform/host.h"
+#include "platform/host_process.h"
 #include "platform/platform.h"
 #include "platform/process.h"
 #if defined(_WIN32)
@@ -72,7 +73,6 @@
 #include "transport/ws_transport.h"
 
 #ifdef _WIN32
-#include <shellapi.h>
 #include <windows.h>
 #else
 #include <cerrno>
@@ -173,23 +173,6 @@ BOOL WINAPI on_console_ctrl(DWORD type) {
 
 #endif
 
-bool process_alive(long pid) {
-#ifdef _WIN32
-  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                         static_cast<DWORD>(pid));
-  if (h == nullptr) return false;
-  DWORD code = 0;
-  const bool ok = GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE;
-  CloseHandle(h);
-  return ok;
-#else
-  if (pid <= 0) return false;
-  // Signal 0 performs the permission and existence checks without delivering
-  // anything. EPERM still means the process exists.
-  return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
-#endif
-}
-
 /// Find the built frontend. Explicit configuration wins, then the environment,
 /// then the layouts used by the development tree and installed bundles.
 std::string resolve_web_root(const molink::core_config& cfg) {
@@ -223,17 +206,7 @@ std::string resolve_web_root(const molink::core_config& cfg) {
 /// Opens the local web UI in the user's default browser (`--open-ui`).
 void open_in_browser(const std::string& url) {
   std::cerr << "molink: opening the web UI at " << url << "\n";
-#if defined(_WIN32)
-  // ShellExecuteA on a local http URL is the default-browser launch; it does
-  // not block the core.
-  ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__APPLE__)
-  const std::string command = "open '" + url + "' >/dev/null 2>&1 &";
-  std::system(command.c_str());
-#else
-  const std::string command = "xdg-open '" + url + "' >/dev/null 2>&1 &";
-  std::system(command.c_str());
-#endif
+  molink::platform::open_url(url);
 }
 
 void print_usage() {
@@ -1399,7 +1372,7 @@ int main(int argc, char** argv) {
   if (cfg.parent_pid > 0) {
     parent_watch = std::thread([pid = cfg.parent_pid, &parent_gone] {
       while (!g_stop && !parent_gone.load()) {
-        if (!process_alive(pid)) {
+        if (!molink::platform::process_alive(pid)) {
           parent_gone.store(true);
           note_exit_reason(exit_reason::parent_gone);
           g_stop = 1;

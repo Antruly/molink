@@ -287,6 +287,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_host.cpp
   src/platform/platform_display_awake.cpp
   src/platform/platform_process.cpp
+  src/platform/host_process.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
@@ -2083,6 +2084,27 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME process_prepare COMMAND molink-core-process-prepare-test)
+
+# Host-process probes main() used to answer itself: "is that pid alive" and
+# "hand this URL to the browser". The pid half is asserted against real
+# children on every host, so neither branch can rot into compile-only code.
+add_executable(molink-core-host-process-test
+  tests/host_process_test.cpp
+  src/platform/host_process.cpp
+)
+target_include_directories(molink-core-host-process-test PRIVATE src)
+set_target_properties(molink-core-host-process-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-host-process-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+if(WIN32)
+  # ShellExecuteA lives in shell32.
+  target_link_libraries(molink-core-host-process-test PRIVATE shell32)
+endif()
+add_test(NAME host_process COMMAND molink-core-host-process-test)
 
 # Which local addresses are worth advertising and in what order. The rules are
 # pure, so the Windows and POSIX answers are asserted on every CI host; the
