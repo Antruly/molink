@@ -28,6 +28,7 @@ import {
   type TerminalControl,
 } from './terminal'
 import { isInputErrorCode, redactDiagnosticText } from './input-errors'
+import { shouldForceMissingStreamRequest } from './stream-recovery'
 import { H264StreamDecoder, h264StreamSupported } from './h264-stream'
 import { inflateTile, tileDeflateCapable } from './tile-deflate'
 import {
@@ -748,6 +749,11 @@ export class MolinkClient {
   /// Bumped whenever a keyframe re-anchors the stream or the chain is given
   /// up. A decode callback from an older chain must not paint or reset state.
   private streamChain = 0
+  /// The chain for which a missing-keyframe report already made its
+  /// unthrottled request. The first report of each chain bypasses the 300 ms
+  /// throttle: a join, a codec switch or a lost keyframe must not have its
+  /// repair swallowed by a request sent moments earlier.
+  private streamBootKeyframeChain = -1
   /// Capture timestamp of the newest accepted stream picture. A late keyframe
   /// (older timestamp) must not rewind an already newer picture, while a
   /// keyframe after a capture-source swap carries a fresh timestamp even when
@@ -2914,14 +2920,21 @@ export class MolinkClient {
         }
         if (!this.hasImage) {
           this.rejectStream('no-image', frame, packet.tsUs)
-          this.requestKeyframeThrottled()
+          this.requestKeyframeForMissingStream()
           this.noteMissingStreamKeyframe()
           return
         }
+        const keyframe = (frame.flags & FrameFlag.keyframe) !== 0
         if (this.frameAgeMs(packet.tsUs) > 1000) {
-          this.rejectStream('stale', frame, packet.tsUs)
-          this.handlers.onFrameDropped?.()
-          return
+          // An old delta is useless, but an old *keyframe* is still the only
+          // frame that can bootstrap a chain. Dropping it for age (it rides
+          // the slower reliable relay) left a fresh viewer with nothing to
+          // decode, and the replacement keyframe met the same fate.
+          if (!keyframe || this.streamHasImage) {
+            this.rejectStream('stale', frame, packet.tsUs)
+            this.handlers.onFrameDropped?.()
+            return
+          }
         }
         this.handlers.onWireFrame?.()
         if (!this.streamCodecNotified) {
@@ -2936,7 +2949,6 @@ export class MolinkClient {
                   : 'vp8',
           )
         }
-        const keyframe = (frame.flags & FrameFlag.keyframe) !== 0
         // A copy: WebCodecs keeps the buffer until the chunk is consumed, and
         // the packet's view belongs to the caller.
         const accessUnit = new Uint8Array(frame.tiles[0]!.data)
@@ -2982,7 +2994,7 @@ export class MolinkClient {
           // Nothing painted for this codec yet: a delta has no reference it
           // can use. Wait for the keyframe the switch starts with.
           this.rejectStream('no-keyframe', frame, packet.tsUs)
-          this.requestKeyframeThrottled()
+          this.requestKeyframeForMissingStream()
           this.noteMissingStreamKeyframe()
           return
         }
@@ -3889,6 +3901,26 @@ export class MolinkClient {
     if (now - this.lastKeyframeRequest < 300) return
     this.lastKeyframeRequest = now
     this.requestKeyframe()
+  }
+
+  /// Ask for a keyframe because a stream chain has no picture. The first
+  /// report of a chain always asks, even inside the throttle window: a viewer
+  /// that just joined, switched codecs or lost the keyframe gets exactly one
+  /// immediate repair request per chain, then the normal throttle keeps a
+  /// burst of rejected deltas from becoming a keyframe storm.
+  private requestKeyframeForMissingStream(): void {
+    if (
+      shouldForceMissingStreamRequest(
+        this.streamChain,
+        this.streamBootKeyframeChain,
+      )
+    ) {
+      this.streamBootKeyframeChain = this.streamChain
+      this.lastKeyframeRequest = performance.now()
+      this.requestKeyframe()
+      return
+    }
+    this.requestKeyframeThrottled()
   }
 
   private stopPing(): void {

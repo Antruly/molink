@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-terminal-frame-test.dir/link.d "CMakeFiles/molink-core-terminal-frame-test.dir/tests/terminal_frame_test.cpp.o" -o molink-core-terminal-frame-test

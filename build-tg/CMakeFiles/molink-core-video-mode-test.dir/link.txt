@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-video-mode-test.dir/link.d "CMakeFiles/molink-core-video-mode-test.dir/tests/video_mode_test.cpp.o" -o molink-core-video-mode-test

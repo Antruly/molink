@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-session-type-test.dir/link.d "CMakeFiles/molink-core-session-type-test.dir/tests/session_type_test.cpp.o" -o molink-core-session-type-test

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-ui-strings-test.dir/link.d "CMakeFiles/molink-core-ui-strings-test.dir/tests/ui_strings_test.cpp.o" "CMakeFiles/molink-core-ui-strings-test.dir/home/zwy/dev/molink-cc-window/shell/windows/ui_strings.cpp.o" -o molink-core-ui-strings-test

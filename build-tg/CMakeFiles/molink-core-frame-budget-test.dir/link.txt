@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-frame-budget-test.dir/link.d "CMakeFiles/molink-core-frame-budget-test.dir/tests/frame_budget_test.cpp.o" -o molink-core-frame-budget-test

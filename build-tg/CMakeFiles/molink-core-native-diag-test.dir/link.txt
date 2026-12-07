@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-native-diag-test.dir/link.d "CMakeFiles/molink-core-native-diag-test.dir/tests/native_diag_test.cpp.o" "CMakeFiles/molink-core-native-diag-test.dir/home/zwy/dev/molink-cc-window/shell/windows/native_diag.cpp.o" -o molink-core-native-diag-test

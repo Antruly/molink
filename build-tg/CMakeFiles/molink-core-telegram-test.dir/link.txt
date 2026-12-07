@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-telegram-test.dir/link.d "CMakeFiles/molink-core-telegram-test.dir/tests/telegram_test.cpp.o" "CMakeFiles/molink-core-telegram-test.dir/src/notify/telegram_rules.cpp.o" "CMakeFiles/molink-core-telegram-test.dir/src/notify/session_events.cpp.o" -o molink-core-telegram-test

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-display-selector-test.dir/link.d "CMakeFiles/molink-core-display-selector-test.dir/tests/display_selector_test.cpp.o" "CMakeFiles/molink-core-display-selector-test.dir/home/zwy/dev/molink-cc-window/shell/windows/display_selector.cpp.o" -o molink-core-display-selector-test

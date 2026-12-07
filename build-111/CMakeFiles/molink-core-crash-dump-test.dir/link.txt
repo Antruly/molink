@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-crash-dump-test.dir/link.d "CMakeFiles/molink-core-crash-dump-test.dir/tests/crash_dump_test.cpp.o" "CMakeFiles/molink-core-crash-dump-test.dir/src/crash_dump.cpp.o" -o molink-core-crash-dump-test

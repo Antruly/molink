@@ -1,0 +1,1 @@
+/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-service-paths-test.dir/link.d "CMakeFiles/molink-core-service-paths-test.dir/tests/service_paths_test.cpp.o" "CMakeFiles/molink-core-service-paths-test.dir/home/zwy/dev/molink-cc-window/shell/windows/service/service_paths.cpp.o" -o molink-core-service-paths-test
