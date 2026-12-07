@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "auth_state.h"
+#include "platform/socket.h"
 
 namespace molink {
 
@@ -56,11 +57,7 @@ class discovery_service {
   std::mutex lifecycle_mutex_;
   std::atomic<bool> running_{false};
   std::thread thread_;
-#if defined(_WIN32)
-  unsigned long long socket_ = ~0ull;
-#else
-  int socket_ = -1;
-#endif
+  platform::socket_handle socket_ = platform::invalid_socket;
 };
 
 }  // namespace molink

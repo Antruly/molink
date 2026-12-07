@@ -1,0 +1,167 @@
+#ifndef MOLINK_PLATFORM_SOCKET_H
+#define MOLINK_PLATFORM_SOCKET_H
+
+// One definition of the socket primitives the host uses outside the transport
+// stack: the handle type, Winsock startup, error classification and the few
+// options the discovery, port-forward and peer-probe paths share. Before this
+// header each of those three files carried its own `socket_t` typedef, its own
+// WSAStartup and its own would-block/EINTR mapping, so a fix in one did not
+// reach the others.
+//
+// Only this header may name Winsock or POSIX socket symbols; callers use
+// platform:: names and stay free of #ifdef.
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+
+#include <cstddef>
+
+namespace molink::platform {
+
+#if defined(_WIN32)
+using socket_handle = SOCKET;
+using socket_length = int;
+inline constexpr socket_handle invalid_socket = INVALID_SOCKET;
+#else
+using socket_handle = int;
+using socket_length = socklen_t;
+inline constexpr socket_handle invalid_socket = -1;
+#endif
+
+/// Start the socket subsystem, exactly once per process.
+///
+/// POSIX has nothing to start and always answers true. Winsock's WSAStartup is
+/// reference counted and must precede the first socket call, so every entry
+/// point that creates a socket calls this instead of trusting an earlier
+/// initialiser to have run.
+inline bool socket_system_ready() {
+#if defined(_WIN32)
+  static const bool ready = [] {
+    WSADATA data{};
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  }();
+  return ready;
+#else
+  return true;
+#endif
+}
+
+/// Error code of the last failed socket call on this thread.
+inline int socket_error() {
+#if defined(_WIN32)
+  return WSAGetLastError();
+#else
+  return errno;
+#endif
+}
+
+/// The call would have blocked and should be retried when the socket is ready.
+inline bool error_would_block(int error) {
+#if defined(_WIN32)
+  return error == WSAEWOULDBLOCK;
+#else
+  return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
+/// A non-blocking connect is still under way (not yet failed).
+inline bool error_in_progress(int error) {
+#if defined(_WIN32)
+  return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
+#else
+  return error == EINPROGRESS;
+#endif
+}
+
+/// The call was interrupted by a signal; retrying is the right response.
+inline bool error_interrupted(int error) {
+#if defined(_WIN32)
+  return error == WSAEINTR;
+#else
+  return error == EINTR;
+#endif
+}
+
+inline void close_socket(socket_handle fd) {
+#if defined(_WIN32)
+  if (fd != invalid_socket) ::closesocket(fd);
+#else
+  if (fd >= 0) ::close(fd);
+#endif
+}
+
+/// Stop both directions without closing the descriptor, so a pending reader
+/// wakes up before the handle is released.
+inline void shutdown_socket(socket_handle fd) {
+#if defined(_WIN32)
+  if (fd != invalid_socket) ::shutdown(fd, SD_BOTH);
+#else
+  if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
+#endif
+}
+
+inline bool set_nonblocking(socket_handle fd, bool enabled) {
+#if defined(_WIN32)
+  u_long value = enabled ? 1 : 0;
+  return ::ioctlsocket(fd, FIONBIO, &value) == 0;
+#else
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags < 0) return false;
+  const int next = enabled ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+  return ::fcntl(fd, F_SETFL, next) == 0;
+#endif
+}
+
+/// Disable Nagle on a stream socket. Best effort: forwarded ports carry
+/// interactive traffic where the extra 40 ms delay is felt.
+inline void set_nodelay(socket_handle fd) {
+  const int one = 1;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+               reinterpret_cast<const char*>(&one), sizeof(one));
+}
+
+/// Allow a listener to bind while a previous connection is in TIME_WAIT.
+inline void set_reuse_address(socket_handle fd) {
+  const int one = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&one), sizeof(one));
+}
+
+/// Deadline for a blocking receive. On Windows the value is a DWORD count of
+/// milliseconds; POSIX expects a timeval, which is why the two are built here.
+inline void set_receive_timeout(socket_handle fd, int milliseconds) {
+#if defined(_WIN32)
+  DWORD value = static_cast<DWORD>(milliseconds);
+#else
+  timeval value{milliseconds / 1000, (milliseconds % 1000) * 1000};
+#endif
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+inline void set_send_timeout(socket_handle fd, int milliseconds) {
+#if defined(_WIN32)
+  DWORD value = static_cast<DWORD>(milliseconds);
+#else
+  timeval value{milliseconds / 1000, (milliseconds % 1000) * 1000};
+#endif
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
+               reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+}  // namespace molink::platform
+
+#endif  // MOLINK_PLATFORM_SOCKET_H

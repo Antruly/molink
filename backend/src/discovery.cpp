@@ -11,34 +11,27 @@
 
 #include "util.h"
 
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
+#include "platform/socket.h"
+
+#if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-#include <cerrno>
 #endif
 
 namespace molink {
 namespace {
 
-#if defined(_WIN32)
-using socket_handle = SOCKET;
-constexpr socket_handle kInvalidSocket = INVALID_SOCKET;
-using sock_len = int;
-#else
-using socket_handle = int;
-constexpr socket_handle kInvalidSocket = -1;
-using sock_len = socklen_t;
-#endif
+using platform::invalid_socket;
+using platform::socket_handle;
+using sock_len = platform::socket_length;
 
 constexpr uint64_t kBeaconIntervalMs = 2000;
 constexpr uint64_t kPeerExpiryMs = 6000;
 
+/// A receive timeout is the normal idle case here: the beacon thread wakes up
+/// every 500 ms just to notice shutdown, so only a real error is fatal.
 bool recv_timed_out() {
 #if defined(_WIN32)
   const int error = WSAGetLastError();
@@ -48,18 +41,6 @@ bool recv_timed_out() {
 #endif
 }
 
-#if defined(_WIN32)
-void init_winsock() {
-  static std::once_flag once;
-  std::call_once(once, [] {
-    WSADATA data{};
-    WSAStartup(MAKEWORD(2, 2), &data);
-  });
-}
-#else
-void init_winsock() {}
-#endif
-
 }  // namespace
 
 discovery_service::discovery_service(std::shared_ptr<auth_state> auth,
@@ -67,7 +48,7 @@ discovery_service::discovery_service(std::shared_ptr<auth_state> auth,
     : auth_(std::move(auth)),
       device_id_(std::move(device_id)),
       web_port_(web_port) {
-  init_winsock();
+  platform::socket_system_ready();
 }
 
 discovery_service::~discovery_service() { set_enabled(false); }
@@ -88,22 +69,16 @@ void discovery_service::set_enabled(bool enabled) {
   if (!settings.allow_remote_access || !settings.discovery_enabled) return;
 
   const socket_handle fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd == kInvalidSocket) return;
+  if (fd == invalid_socket) return;
 
-  const int reuse = 1;
-  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+  platform::set_reuse_address(fd);
 
   sockaddr_in local{};
   local.sin_family = AF_INET;
   local.sin_port = htons(static_cast<uint16_t>(kPort));
   local.sin_addr.s_addr = htonl(INADDR_ANY);
   if (::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0) {
-#if defined(_WIN32)
-    ::closesocket(fd);
-#else
-    ::close(fd);
-#endif
+    platform::close_socket(fd);
     return;
   }
 
@@ -121,17 +96,7 @@ void discovery_service::set_enabled(bool enabled) {
   ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP,
                reinterpret_cast<const char*>(&loop), sizeof(loop));
 
-#if defined(_WIN32)
-  DWORD timeout_ms = 500;
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
-               reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
-#else
-  timeval timeout{};
-  timeout.tv_sec = 0;
-  timeout.tv_usec = 500 * 1000;
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
-               reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-#endif
+  platform::set_receive_timeout(fd, 500);
 
   socket_ = fd;
   running_.store(true);
@@ -139,13 +104,9 @@ void discovery_service::set_enabled(bool enabled) {
 }
 
 void discovery_service::close_socket() {
-  if (socket_ == kInvalidSocket) return;
-#if defined(_WIN32)
-  ::closesocket(socket_);
-#else
-  ::close(socket_);
-#endif
-  socket_ = kInvalidSocket;
+  if (socket_ == invalid_socket) return;
+  platform::close_socket(socket_);
+  socket_ = invalid_socket;
 }
 
 void discovery_service::run() {
@@ -172,7 +133,7 @@ void discovery_service::run() {
       beacon["port"] = web_port_.load();
       beacon["protocol"] = 1;
       const std::string body = beacon.dump();
-      if (socket_ != kInvalidSocket) {
+      if (socket_ != invalid_socket) {
         ::sendto(socket_, body.data(), static_cast<int>(body.size()), 0,
                  reinterpret_cast<sockaddr*>(&group), sizeof(group));
       }
@@ -181,7 +142,7 @@ void discovery_service::run() {
     sockaddr_in from{};
     sock_len from_len = sizeof(from);
     const int received =
-        socket_ == kInvalidSocket
+        socket_ == invalid_socket
             ? -1
             : static_cast<int>(::recvfrom(
                   socket_, buffer, static_cast<int>(sizeof(buffer)), 0,
