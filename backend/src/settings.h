@@ -27,7 +27,7 @@ constexpr bool default_host_only() {
 /// (0600) until the SQLite/OS-keychain migration; it is never served to a
 /// remote authenticated peer.
 struct app_settings {
-  /// Bind 0.0.0.0 and accept non-loopback peers. Off by default.
+  /// Bind the wildcard address and accept non-loopback peers. Off by default.
   bool allow_remote_access = false;
   /// This machine may only be controlled. Outbound sessions this core opens
   /// on behalf of a local page or shell are refused unless they target

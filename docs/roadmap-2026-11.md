@@ -298,11 +298,12 @@
 **目标**：两端都有全局 IPv6 时**不需要打洞**，直接用 v6 地址点对点；没有 v6 的环境行为不变。
 
 ### 10.1 现状（代码证据）
-- `backend/src/config.cpp:200` 绑定地址默认 `0.0.0.0`，只有 IPv4
-- `backend/src/util.cpp:50` 的 `is_loopback_peer` 只认 `127.0.0.1` / `::1` / `::ffff:127.0.0.1`，没有完整的 v6 判定
-- `backend/src/discovery.cpp:90` 局域网发现是 **IPv4 UDP 广播/组播**（`AF_INET` + `inet_addr`），v6 完全没覆盖
+- `backend/src/config.h` 绑定地址默认 `::`，`uvcpp` 在 Linux/Windows/macOS 上都不设 `IPV6_V6ONLY`，实际是双栈：`ss -ltn` 看到 `*:28418`，`[::1]` 与 `127.0.0.1` 都能连（`v4` 客户端的对端地址是 `::ffff:127.0.0.1`）
+- `backend/src/util.cpp:50` 的 `is_loopback_peer` 只认 `127.0.0.1` / `::1` / `::ffff:127.0.0.1`，`127.0.0.2` 之类的回环段和完整的 v6 判定还没做
+- `backend/src/discovery.cpp` 局域网发现是 **IPv4 UDP 广播**（`AF_INET`），v6 完全没覆盖
 - `backend/src/p2p/ice_agent.cpp` 用 libjuice 收集候选，但没显式区分 v4/v6，也没有「v6 全局地址直接连」的快速路径
-- UI / 输入框 / 命令行一律按 `host:port` 解析，`[2001:db8::1]:28418` 这种带方括号的写法目前不认
+- 连接框（`frontend/src/lib/target.ts`）已接受 `[2001:db8::1]:28418` 和裸 v6；但 `/api/state` 的 `host` 是通配 `::`，前端曾把它当成可拨地址写进设备卡片
+
 
 ### 10.2 要做的事
 
@@ -320,7 +321,7 @@
 
 ### 10.3 任务拆分
 - [ ] **V1 地址层**：`parse_endpoint()` + loopback/private v6 判定 + 单测（纯函数，Linux 可测）
-- [ ] **V2 监听双栈**：core 与端口映射的监听改 `::`（可配置），验证 v4 仍可连
+- [x] **V2 监听双栈**：core 默认绑定 `::`，v4 仍可连。验收：`ss -ltnH 'sport = :<port>'` → `*:<port>`；`http://[::1]:<port>/healthz` 与 `http://127.0.0.1:<port>/healthz` 都回 200；`functional_suite.py` 增加 IPv6 回环检查（无 v6 的 runner 打 note 跳过）；前端不再把 `::`/`0.0.0.0` 当可拨地址（`isAnyAddressHost`，单测 `frontend/src/lib/net.test.mjs`）。端口映射的监听仍只做 v4。
 - [ ] **V3 发现**：v6 组播/mDNS，保留 v4 回退
 - [ ] **V4 ICE v6 直连**：候选与快速路径，日志 `p2p.path=direct_v6|stun|relay`
 - [ ] **V5 UI/白名单/防火墙**

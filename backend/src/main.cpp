@@ -242,8 +242,9 @@ void print_usage() {
   std::cout
       << "molink-core " MOLINK_VERSION "\n\n"
       << "Usage: molink-core [options]\n\n"
-      << "  --host <addr>        bind address (default 0.0.0.0; use 127.0.0.1/::1\n"
-      << "                       for local-only access)\n"
+      << "  --host <addr>        bind address (default ::, a dual-stack listener\n"
+      << "                       that also accepts IPv4; 127.0.0.1/::1 for\n"
+      << "                       local-only access)\n"
       << "  --port <n>           web/API/WS port (default 28418; 0 = ephemeral)\n"
       << "  --http3-port <n>     HTTP/3 QUIC web port (default 28419; reserved)\n"
       << "  --quic-port <n>      direct QUIC data port (default 28420; reserved)\n"
@@ -680,9 +681,10 @@ int main(int argc, char** argv) {
       out.close();
     }
   }
-  // The listener stays on 0.0.0.0 so the Security toggle can take effect
-  // immediately; `allow_remote_access` is enforced by the connection hook
-  // below. An explicit --host 127.0.0.1 still binds local-only.
+  // The listener stays on the default wildcard (`::`, dual-stack) so the
+  // Security toggle can take effect immediately; `allow_remote_access` is
+  // enforced by the connection hook below. An explicit --host 127.0.0.1 still
+  // binds local-only.
 
   auto registry = std::make_shared<session_registry>();
   auto access_requests = std::make_shared<access_request_registry>();

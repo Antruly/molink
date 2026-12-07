@@ -121,6 +121,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      # Pure-logic unit tests (host/address handling, framing, diag redaction).
+      # They need no browser and finish in about a second.
+      - run: pnpm test
       - run: pnpm build
 
   protocol:

@@ -38,6 +38,7 @@ import type {
   Welcome,
 } from '../lib/client'
 import { cleanDeviceNote, deviceNoteKey } from '../lib/device-note'
+import { isAnyAddressHost } from '../lib/net'
 import type { SessionIntent } from '../lib/session-modes'
 import {
   normalizeComboForwardAsked,
@@ -1579,10 +1580,12 @@ export const useAppStore = create<AppState>((set, get) => {
           // capabilities are cosmetic; login already succeeded
         }
         const state = get().server
-        const host =
-          state?.host && state.host !== '0.0.0.0'
-            ? state.host
-            : window.location.hostname
+        // The core reports the address it bound, which is the wildcard (`::`)
+        // by default; that address is not a dialable target, so the page's own
+        // origin is the host a viewer should remember.
+        const host = state?.host && !isAnyAddressHost(state.host)
+          ? state.host
+          : window.location.hostname
         const port = state?.port || Number(window.location.port) || 28418
         set({
           token: result.session_token,
