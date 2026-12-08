@@ -19,7 +19,7 @@
 ; keeps them in sync with packaging/windows/build-host-only.ps1 without Inno
 ; Setup (it cannot run on the Linux CI runner).
 #ifndef AppVersion
-  #define AppVersion "0.12.152"
+  #define AppVersion "0.12.153"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged host-only package directory

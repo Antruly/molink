@@ -360,7 +360,8 @@ set(MOLINK_CORE_SOURCES
   src/util.cpp
   src/session_controller.cpp
   src/viewer_capabilities.cpp
-  src/terminal/pty.cpp
+  src/platform/pty_posix.cpp
+  src/platform/pty_windows.cpp
   src/terminal/terminal_service.cpp
   src/terminal/terminal_ws.cpp
   src/protocol/frame_packet.cpp
@@ -1294,12 +1295,15 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME diag_log COMMAND molink-core-diag-log-test)
 
-# Host PTY, the 1 MiB output ring and the session bookkeeping. The PTY calls
-# are POSIX-only; the Windows stub compiles but the test is not registered
-# there (ConPTY is a later batch).
+# Host PTY, the 1 MiB output ring and the session bookkeeping. The backend is
+# two translation units — platform/pty_posix.cpp and platform/pty_windows.cpp —
+# each guarded so the other platform compiles it empty. Both are listed here so
+# the Windows job builds the ConPTY half; the test itself needs a POSIX PTY and
+# is only registered there.
 add_executable(molink-core-terminal-test
   tests/terminal_test.cpp
-  src/terminal/pty.cpp
+  src/platform/pty_posix.cpp
+  src/platform/pty_windows.cpp
   src/terminal/terminal_service.cpp
   src/diag_log.cpp
 )
