@@ -48,6 +48,10 @@ audio_format audio_hub::format() const {
   return output_format(last_source_format_, quality_);
 }
 
+std::string audio_hub::backend() const {
+  return source_->backend();
+}
+
 bool audio_hub::set_quality(const std::string& quality) {
   if (quality != "high" && quality != "balanced" && quality != "low") {
     return false;

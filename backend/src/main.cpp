@@ -228,6 +228,7 @@ void print_ready(const molink::core_config& cfg, int port,
                  const std::string& capture_backend,
                  const std::string& input_backend,
                  const std::string& clipboard_backend,
+                 const std::string& audio_backend, const std::string& audio_note,
                  const std::string& device_id, bool http2_available,
                  bool quic_available, bool tcp_available,
                  bool http3_available, int tile_size, int change_threshold,
@@ -267,6 +268,11 @@ void print_ready(const molink::core_config& cfg, int port,
   // Which clipboard backend this process built, so a shell or a support log
   // can tell "clipboard off" from "clipboard started but nothing is copied".
   j["clipboard"] = clipboard_backend;
+  // Which audio backend this process built, plus the reason when there is
+  // none: a headless host and a host with audio switched off used to look
+  // identical from the shell's side.
+  j["audio"] = audio_backend;
+  if (!audio_note.empty()) j["audio_note"] = audio_note;
   j["synthetic_frames"] = capture_backend == "synthetic";
   // The native picture surface, when MOLINK_SURFACE enabled it: the shell
   // opens a window on this path and draws the picture without the WebView.
@@ -570,6 +576,11 @@ int main(int argc, char** argv) {
   auto chat = std::make_shared<chat_hub>();
   std::string audio_error;
   std::unique_ptr<audio_source> audio_source = platform::make_audio(audio_error);
+  // Backend name and one-line description for the startup summary. Both are
+  // filled in once here and reused by the ready line, so the console and a
+  // shell reading the ready JSON never disagree about whether audio is on.
+  std::string audio_backend = "none";
+  std::string audio_note;
   std::shared_ptr<audio_hub> audio;
   if (audio_source) {
     audio_hub_options audio_options;
@@ -581,13 +592,23 @@ int main(int argc, char** argv) {
                  {{"state", state},
                   {"silent_ms", std::to_string(silent_ms)}});
     };
+    // The device format is what the loopback really records; the hub's own
+    // format() is the downmix the viewers receive, which quality already
+    // explains. Reporting the device here keeps "why is audio mono?" honest.
+    const audio_format device_format = audio_source->format();
     audio =
         std::make_shared<audio_hub>(std::move(audio_source), audio_options);
-    const audio_format format = audio->format();
-    std::fprintf(stderr,
-                 "molink: audio loopback %d Hz, %d channel(s), quality %s\n",
-                 format.sample_rate, format.channels,
-                 audio->quality().c_str());
+    audio_backend = audio->backend();
+    audio_note = std::to_string(device_format.sample_rate) + " Hz, " +
+                 std::to_string(device_format.channels) + " ch, quality " +
+                 audio->quality();
+    std::fprintf(stderr, "molink: audio %s loopback %s\n",
+                 audio_backend.c_str(), audio_note.c_str());
+  } else {
+    // Audio is optional, but silently advertising none leaves a support log
+    // unable to tell a missing sound server from a settings mistake.
+    audio_note = audio_error.empty() ? "no capture backend" : audio_error;
+    std::fprintf(stderr, "molink: audio off (%s)\n", audio_note.c_str());
   }
   auto call = std::make_shared<call_hub>();
   std::string voice_error;
@@ -1302,7 +1323,8 @@ int main(int argc, char** argv) {
                 capture->backend(), input ? input->backend() : "none",
                 clipboard ? clipboard->backend()
                           : (cfg.no_clipboard ? "disabled" : "none"),
-                identity.device_id, deps.http2_available,
+                audio_backend, audio_note, identity.device_id,
+                deps.http2_available,
                 quic_available->load(), tcp_available->load(),
                 http3_available->load(), capture_opts.tile_size,
                 capture_opts.change_threshold, tls_enabled,
@@ -1338,6 +1360,7 @@ int main(int argc, char** argv) {
               << (clipboard ? clipboard->backend()
                             : (cfg.no_clipboard ? "disabled" : "none"))
               << "\n"
+              << "  audio:   " << audio_backend << " (" << audio_note << ")\n"
               << "  web:     "
               << (web_root.empty() ? "(none)" : web_root) << "\n"
               << "  code:    " << display_code.value << " ("
