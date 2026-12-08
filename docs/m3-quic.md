@@ -577,16 +577,51 @@ relay reconnect latency p50=249.0ms p95=609.2ms (5 samples, budget 1500ms)
 relay probe: PASS
 ```
 
-改前同一条探针的 5 次重连是 1004–1016 ms（见上一节）。第 1 次多出的 ~600 ms
-不是轮询：那是首连之后中继阶梯重建的固定开销，后续样本才是轮询节拍。
+改前同一条探针的 5 次重连是 1004–1016 ms（见上一节）。
 
-宿主侧 `MOLINK_P2P_LOG` 按出现顺序给出因果：
+## 首次重连多出的 600 ms：丢失的唤醒（0.12.166）
+
+上一节把第 1 次多出的 ~600 ms 归给「中继阶梯重建」，实测后这个结论不成立。
+
+**中继本身**：`p2p_manager` 现在为每条入场中继打一行
+
+```text
+relay timing <connect_id>: create=4 ms pair=7 ms total=11 ms
+```
+
+`create` 是目录 `relay_create` 的往返，`pair` 是从启动中继传输到 `relay-ready`
+（QUIC 握手 + 中继配对），`total` 从收到会话通知算起。同一条中继探针的 6 条
+会话里三者都在 **2–9 / 3–11 / 5–18 ms**，并行预建中继最多省下十几毫秒，不值得做。
+
+**宿主轮询**：`pending sessions: N (after 1018 ms of a 250 ms cycle)` 暴露了真因。
+会话结束时 `finish_close` 会 `notify_all` worker，但这次通知落在 worker 已经醒着
+的窗口里（两次轮询之间），条件变量的通知没有接收者就丢了；worker 仍按空闲
+1000 ms 的节拍各睡 500 ms，两拍后才再次查询，重连正好撞在这段余量里。
+
+修法是给 worker 加一个唤醒闩：`poll_now_` 置位后由 `wait_for` 的谓词看到，
+即使通知来晚也不会丢；醒来后重读 `pace_->interval_ms(now)` 再决定是否立刻轮询，
+不再沿用睡眠前算好的间隔。
+
+同一探针（1 次首连 + 5 次重连，本机 Ubuntu 26.10，0.12.166）连跑三次：
+
+```text
+relay reconnect latency p50=261.0ms p95=265.0ms (5 samples, budget 1500ms)
+relay reconnect latency p50=263.8ms p95=266.5ms (5 samples, budget 1500ms)
+relay reconnect latency p50=269.5ms p95=278.5ms (5 samples, budget 1500ms)
+relay probe: PASS
+```
+
+第 1 次重连不再单独变慢（609–693 ms → 265–279 ms），其余样本仍在 250 ms
+节拍上。宿主侧 `MOLINK_P2P_LOG` 的因果变成：
 
 ```text
 session ended: fast pending poll window open
-pending poll: fast window, 250 ms
-relay start incoming 2eb722373a66d024ab1c2174d73faa25
+pending sessions: 1 (after 9 ms of a 250 ms cycle)
+relay timing <id>: create=3 ms pair=3 ms total=6 ms
 ```
+
+`after 9 ms` 就是唤醒闩生效的证据：关闭后立即查了一次 pending。
+
 
 窗口只在进入和退出时各打一行（`pending poll: fast window, 250 ms` /
 `pending poll: idle, 1000 ms`），不按拍刷日志。单测
