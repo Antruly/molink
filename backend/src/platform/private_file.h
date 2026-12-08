@@ -36,6 +36,39 @@ inline void restrict_to_owner(const std::string& path) {
 #endif
 }
 
+/// Move @p temporary onto @p target, replacing whatever is there.
+///
+/// POSIX rename is atomic and replaces the destination, so the target is never
+/// missing and never half-written. Windows rename refuses to replace a file
+/// another process still holds open (an editor, an indexer), so there the
+/// destination is removed and the rename retried once; that keeps the
+/// last-writer-wins behaviour every POSIX caller already relies on.
+///
+/// A failed replace leaves a reason in @p err and removes @p temporary so a
+/// retry does not start from a stale file.
+inline bool replace_private_file(const std::string& temporary,
+                                 const std::string& target,
+                                 std::string& err) {
+  err.clear();
+  std::error_code ec;
+  std::filesystem::rename(temporary, target, ec);
+#if defined(_WIN32)
+  if (ec) {
+    std::error_code remove_error;
+    std::filesystem::remove(target, remove_error);
+    ec.clear();
+    std::filesystem::rename(temporary, target, ec);
+  }
+#endif
+  if (ec) {
+    err = "cannot replace " + target + ": " + ec.message();
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    return false;
+  }
+  return true;
+}
+
 /// Replace @p path with @p content, readable only by the current user.
 ///
 /// The bytes are written to `<path>.tmp` first; on POSIX that temporary is
@@ -75,23 +108,8 @@ inline bool write_private_file(const std::string& path,
 #if !defined(_WIN32)
   ::chmod(temporary.c_str(), S_IRUSR | S_IWUSR);
 #endif
-  std::filesystem::rename(temporary, target, ec);
-  if (ec) {
-#if defined(_WIN32)
-    // The Windows rename refuses to replace a file another process still has
-    // open (an editor, an indexer). Removing the destination first keeps the
-    // "last writer wins" behaviour every POSIX caller already relies on.
-    std::error_code remove_error;
-    std::filesystem::remove(target, remove_error);
-    ec.clear();
-    std::filesystem::rename(temporary, target, ec);
-#endif
-    if (ec) {
-      err = "cannot replace " + target.string() + ": " + ec.message();
-      std::error_code ignored;
-      std::filesystem::remove(temporary, ignored);
-      return false;
-    }
+  if (!replace_private_file(temporary.string(), target.string(), err)) {
+    return false;
   }
   restrict_to_owner(target.string());
   return true;

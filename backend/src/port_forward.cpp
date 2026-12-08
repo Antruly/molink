@@ -16,30 +16,10 @@
 #include <thread>
 #include <utility>
 
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
-
 #include "diag_log.h"
 #include "net/socket_wait.h"
+#include "platform/private_file.h"
 #include "platform/socket.h"
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
-#endif
 
 namespace molink {
 namespace {
@@ -501,22 +481,11 @@ class settings_port_forward_store final : public port_forward_store {
       error = "cannot write settings file";
       return false;
     }
-#if !defined(_WIN32)
-    ::chmod(tmp.c_str(), 0600);
-#endif
-    fs::rename(tmp, path, ec);
-    if (ec) {
-      // Windows rename does not replace an existing file.
-      fs::remove(path, ec);
-      fs::rename(tmp, path, ec);
-    }
-    if (ec) {
-      error = "cannot replace settings file";
+    platform::restrict_to_owner(tmp.string());
+    if (!platform::replace_private_file(tmp.string(), path.string(), error)) {
       return false;
     }
-#if !defined(_WIN32)
-    ::chmod(path_.c_str(), 0600);
-#endif
+    platform::restrict_to_owner(path_);
     return true;
   }
 
@@ -535,11 +504,13 @@ using platform::close_socket;
 using platform::error_in_progress;
 using platform::error_interrupted;
 using platform::error_would_block;
+using platform::pending_socket_error;
 using platform::set_nodelay;
 using platform::set_nonblocking;
 using platform::set_reuse_address;
 using platform::shutdown_socket;
 using platform::socket_error;
+using platform::socket_length;
 using platform::socket_system_ready;
 using socket_t = platform::socket_handle;
 constexpr socket_t kInvalidSocket = platform::invalid_socket;
@@ -601,7 +572,7 @@ bool bind_listen(const std::string& host, uint16_t port, socket_t& out,
     // TIME_WAIT, which is what "remove then re-add" needs.
     set_reuse_address(fd);
     if (::bind(fd, address->ai_addr,
-               static_cast<socklen_t>(address->ai_addrlen)) != 0) {
+               static_cast<socket_length>(address->ai_addrlen)) != 0) {
       close_socket(fd);
       continue;
     }
@@ -614,7 +585,7 @@ bool bind_listen(const std::string& host, uint16_t port, socket_t& out,
       continue;
     }
     sockaddr_storage local{};
-    socklen_t local_len = sizeof(local);
+    socket_length local_len = sizeof(local);
     if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_len) ==
         0) {
       bound_port = sockaddr_port(local);
@@ -652,7 +623,7 @@ socket_t connect_target(const std::string& host, uint16_t port,
     set_nonblocking(fd, true);
     const int status =
         ::connect(fd, address->ai_addr,
-                  static_cast<socklen_t>(address->ai_addrlen));
+                  static_cast<socket_length>(address->ai_addrlen));
     if (status != 0 && !error_in_progress(socket_error())) {
       close_socket(fd);
       continue;
@@ -670,15 +641,7 @@ socket_t connect_target(const std::string& host, uint16_t port,
         return kInvalidSocket;
       }
       if (!wait_writable(fd, 100)) continue;
-      int socket_err = 0;
-#if defined(_WIN32)
-      int length = sizeof(socket_err);
-      ::getsockopt(fd, SOL_SOCKET, SO_ERROR,
-                   reinterpret_cast<char*>(&socket_err), &length);
-#else
-      socklen_t length = sizeof(socket_err);
-      ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_err, &length);
-#endif
+      const int socket_err = pending_socket_error(fd);
       if (socket_err != 0) {
         close_socket(fd);
         error = "connect_failed";
@@ -932,7 +895,7 @@ struct port_forward_manager::impl {
     void run() {
       while (!stopping.load()) {
         sockaddr_storage address{};
-        socklen_t length = sizeof(address);
+        socket_length length = sizeof(address);
         const socket_t client =
             ::accept(fd, reinterpret_cast<sockaddr*>(&address), &length);
         if (client == kInvalidSocket) {
