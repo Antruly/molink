@@ -1299,6 +1299,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME diag_log COMMAND molink-core-diag-log-test)
 
+# Reconnect pacing for the directory pending poll. Header-only, no backend
+# dependency, no clock: the test passes explicit timestamps.
+add_executable(molink-core-pending-pace-test
+  tests/pending_pace_test.cpp
+)
+target_include_directories(molink-core-pending-pace-test PRIVATE src)
+set_target_properties(molink-core-pending-pace-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-pending-pace-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME pending_pace COMMAND molink-core-pending-pace-test)
+
 # Host PTY, the 1 MiB output ring and the session bookkeeping. The backend is
 # two translation units — platform/pty_posix.cpp and platform/pty_windows.cpp —
 # each guarded so the other platform compiles it empty. Both are listed here so

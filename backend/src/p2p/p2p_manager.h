@@ -17,6 +17,7 @@
 #include <handle/uvcpp_loop.h>
 
 #include "p2p/ice_agent.h"
+#include "p2p/pending_pace.h"
 #include "net/device_address.h"
 #include "server_client.h"
 #include "session_controller.h"
@@ -225,6 +226,9 @@ class p2p_manager {
   std::mutex task_mutex_;
   std::condition_variable task_cv_;
   std::deque<std::function<void()>> tasks_;
+  /// Pending-poll interval: idle by default, fast for a short window after a
+  /// session ends. Shared with every session controller through options_.
+  std::shared_ptr<pending_pace> pace_;
 
   // Loop-thread state.
   std::map<uint64_t, outgoing> outgoing_;

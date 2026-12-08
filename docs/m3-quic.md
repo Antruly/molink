@@ -550,3 +550,45 @@ session.close peer=relay session_id=6R8-A54-UZ8 close_code=1000 reason="relay pe
 改前同一探针的宿主日志里 `session.close` 计数为 0（会话一直挂到空闲超时）。
 单测 `molink-core-stream-budget-test` 增加 4 组：拆开的通知、通知紧跟在一个包
 之后、拆开的 magic 不误判、包边界上的短垃圾立刻关闭（124 checks / 0 failures）。
+
+## 会话结束后的快轮询窗口（0.12.164）
+
+再往上一节的定因走一步：宿主现在在会话结束时就知道「对方可能马上回来」，
+不再在空闲的 1 s 节拍里等比。
+
+- `session_controller::finish_close` 在把会话移出 registry 之后调用
+  `session_options::poll_pace`（`p2p/pending_pace.h`），打开一个 60 s 的快窗口；
+- `p2p_manager` 的 worker 在窗口内按 250 ms 一拍查 pending，并被一次
+  `condition_variable` 立刻唤醒开始下一拍；
+- 窗口之外仍是 1000 ms：每次 pending 查询都是一条新的 TLS 连接，目录按设备
+  限 8 次/秒，空闲时没有必要按 4 次/秒烧；
+- 同一 `pending_pace` 通过 `session_options` 传给每个会话，所以中继入口
+  （`p2p_manager` 自己建的 controller）和 WebSocket 入口都能开窗。
+
+同一中继探针（1 次首连 + 5 次重连，0.12.164，本机 Ubuntu 26.10）：
+
+```text
+relay reconnect 1: welcome 609.2 ms, file round trip 609.8 ms
+relay reconnect 2: welcome 248.4 ms, file round trip 248.9 ms
+relay reconnect 3: welcome 249.3 ms, file round trip 249.6 ms
+relay reconnect 4: welcome 249.0 ms, file round trip 250.3 ms
+relay reconnect 5: welcome 248.7 ms, file round trip 249.4 ms
+relay reconnect latency p50=249.0ms p95=609.2ms (5 samples, budget 1500ms)
+relay probe: PASS
+```
+
+改前同一条探针的 5 次重连是 1004–1016 ms（见上一节）。第 1 次多出的 ~600 ms
+不是轮询：那是首连之后中继阶梯重建的固定开销，后续样本才是轮询节拍。
+
+宿主侧 `MOLINK_P2P_LOG` 按出现顺序给出因果：
+
+```text
+session ended: fast pending poll window open
+pending poll: fast window, 250 ms
+relay start incoming 2eb722373a66d024ab1c2174d73faa25
+```
+
+窗口只在进入和退出时各打一行（`pending poll: fast window, 250 ms` /
+`pending poll: idle, 1000 ms`），不按拍刷日志。单测
+`molink-core-pending-pace-test` 覆盖窗口边界（第 64999/65000 ms）、第二次会话
+结束续窗和唤醒回调（13 checks / 0 failures）。

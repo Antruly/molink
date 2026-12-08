@@ -1049,6 +1049,12 @@ int main(int argc, char** argv) {
   // off stops new opens and drops the channel from the next hello, without
   // touching a running process.
 
+  // A session ending is exactly when a viewer reconnects, so share the poll
+  // pacing with every session and with p2p_manager: the host then asks the
+  // directory for pending connects every 250 ms for a minute after each close.
+  // Must be set before any listener captures session_opts by value.
+  session_opts.poll_pace = std::make_shared<pending_pace>();
+
   auto p2p = std::make_shared<p2p_manager>(
       app.loop(),
       [&app](std::function<void()> fn) { app.post(std::move(fn)); },

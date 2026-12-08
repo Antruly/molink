@@ -6339,6 +6339,10 @@ void session_controller::finish_close(int code, const std::string& reason) {
   }
   registry_->remove(session->id);
   g_clipboard_echoes.forget_session(session->id);
+  // This is the moment a viewer is most likely to reconnect. Open the fast
+  // pending-poll window so the host notices the returning connect_id in a
+  // quarter of the idle interval instead of waiting out the current second.
+  if (options_.poll_pace) options_.poll_pace->note_session_closed(now_ms());
   // Stop grabbing the screen once nobody is watching.
   if (options_.capture && !registry_->has_authenticated()) {
     options_.capture->set_active(false);

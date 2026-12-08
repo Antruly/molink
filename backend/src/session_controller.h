@@ -27,6 +27,7 @@
 #include "input/input_event.h"
 #include "lock_state.h"
 #include "network_settings.h"
+#include "p2p/pending_pace.h"
 #include "port_forward.h"
 #include "session_registry.h"
 #include "transport/session_transport.h"
@@ -107,6 +108,11 @@ struct session_options {
   /// Hop a callback onto the app loop (used for clipboard results, which are
   /// produced on the clipboard thread).
   std::function<void(std::function<void()>)> post;
+  /// Shared with p2p_manager: a session ending opens a short window during
+  /// which the host polls the directory for pending connects at a quarter of
+  /// the idle interval, because that is when a viewer reconnects. Null in
+  /// builds without signalling; the poller then keeps the idle pace.
+  std::shared_ptr<pending_pace> poll_pace;
   /// Live `port_forward_enabled` switch. The target side reads it for every
   /// `forward-open`; empty means disabled.
   std::function<bool()> port_forward_enabled;
