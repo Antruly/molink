@@ -3,6 +3,7 @@
 // once an active transport is gone.
 #include <cstdio>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -100,6 +101,27 @@ class fake_transport final : public molink::relay_session {
 std::shared_ptr<molink::relay_session> as_session(
     const std::shared_ptr<fake_transport>& transport) {
   return transport;
+}
+
+/// `relay attempt protocol=... result=... reason=...` lines, in order.
+std::vector<std::string> lines_of(const std::string& text) {
+  std::vector<std::string> out;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) out.push_back(line);
+  return out;
+}
+
+std::vector<std::string> attempt_lines(const std::vector<std::string>& log) {
+  std::vector<std::string> out;
+  for (const std::string& line : log) {
+    if (line.rfind("relay attempt ", 0) == 0) out.push_back(line);
+  }
+  return out;
+}
+
+bool starts_with(const std::string& text, const std::string& prefix) {
+  return text.rfind(prefix, 0) == 0;
 }
 
 }  // namespace
@@ -210,6 +232,71 @@ int main() {
                         [&](int, const std::string&) { ++closes; });
     ladder.start();
     expect(closes == 1, "an empty ladder closes once");
+  }
+
+  // 5. The ladder prints one structured line per attempt, so a probe can
+  //    assert which protocol actually carried the relay path. Fail then ok:
+  //    two attempt lines, the second one a success on the working protocol.
+  {
+    std::ostringstream log;
+    auto failing = std::make_shared<fake_transport>("quic", true);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    std::vector<molink::relay_ladder::factory> factories = {
+        [failing] { return as_session(failing); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(
+        nullptr, std::move(factories), 6000,
+        [&log](const std::string& line) { log << line << "\n"; });
+    ladder.set_ready_handler([] {});
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+
+    const std::vector<std::string> lines = attempt_lines(lines_of(log.str()));
+    expect(lines.size() == 2, "one attempt line per factory try");
+    if (lines.size() == 2) {
+      expect(starts_with(lines[0], "relay attempt protocol=quic result=fail "),
+             "the first attempt names quic and fails");
+      expect(starts_with(lines[1], "relay attempt protocol=tcp result=ok "),
+             "the second attempt names tcp and succeeds");
+      expect(lines[1].find("reason=ready") != std::string::npos,
+             "the successful attempt reports a reason");
+    }
+    // The exhausted line belongs to a ladder with nowhere left to fall.
+    expect(log.str().find("relay ladder exhausted") == std::string::npos,
+           "a paired ladder never reports exhaustion");
+  }
+
+  // 6. Every rung fails: one attempt line per factory plus the exhaustion
+  //    line carrying the try count.
+  {
+    std::ostringstream log;
+    auto first = std::make_shared<fake_transport>("quic", true);
+    auto second = std::make_shared<fake_transport>("h3", true);
+    std::vector<molink::relay_ladder::factory> factories = {
+        [first] { return as_session(first); },
+        [second] { return as_session(second); },
+    };
+    molink::relay_ladder ladder(
+        nullptr, std::move(factories), 6000,
+        [&log](const std::string& line) { log << line << "\n"; });
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    const std::string text = log.str();
+    const std::vector<std::string> lines = attempt_lines(lines_of(text));
+    expect(lines.size() == 2, "two failed attempts are both reported");
+    if (lines.size() == 2) {
+      expect(starts_with(lines[0], "relay attempt protocol=quic result=fail "),
+             "quic failed");
+      expect(starts_with(lines[1], "relay attempt protocol=h3 result=fail "),
+             "the fallback rung failed too");
+    }
+    expect(text.find("relay ladder exhausted tries=2\n") != std::string::npos,
+           "exhaustion reports the number of tries");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");

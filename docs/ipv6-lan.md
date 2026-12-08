@@ -1,0 +1,26 @@
+# IPv6 局域网直连
+
+拓扑：viewer（另一台机器）──IPv6──► host 的 core 监听 `::`（双栈，同一端口也服务 `127.0.0.1`）。
+
+core 默认 `--host ::`，一个 socket 同时接受 IPv6 与 IPv4，无需额外 `--allow-remote` 才能监听。
+本机自检：`python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6`
+（期望 `ipv6 ok`、`ipv4 ok` 两行）。
+
+## 另一台机器直连
+
+1. host 取全局 IPv6（不是 `fe80::`）：`ip -6 addr show scope global`。
+2. host 打开远程访问：设置 `allow_remote_access`，或命令行 `--allow-remote`。
+3. URL 用方括号包裹字面量，并带 host 上显示的验证码：
+   `ws://[240e:…:21fc]:40971/ws/session?token=<验证码>`，页面入口 `http://[240e:…:21fc]:40971/`。
+4. `/api/device` 与 `client_token` 只对 loopback 有效；验证码才是远程可用的凭据，
+   拿 `client_token` 连 `/ws/session` 会得到 `host_locked`。
+
+## 常见失败
+
+- **连不上 / `No route to host`**：防火墙未放行 40971。`nft list ruleset`、`ufw status`；
+  IPv6 需单独规则，IPv4 的放行不覆盖它。
+- **能 ping6 但 TCP 不通**：`fe80::` 链路本地地址必须带 `%eth0` 且不可跨网段；用全局地址，
+  或检查邻居发现（NDP）。
+- **握手偶发卡住**：RA 的 MTU 偏小或路径 MTU 黑洞。`ping6 -s 1400 <addr>` 验证；RA MTU
+  保持 ≥1280，并确保路由返回 ICMPv6 Packet Too Big。
+- **`address family not supported`**：host 内核关了 IPv6，`net.ipv6.conf.all.disable_ipv6` 应为 0。
