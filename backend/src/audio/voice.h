@@ -22,7 +22,7 @@ class voice_engine {
   virtual void stop() = 0;
 };
 
-/// Windows only; returns nullptr elsewhere.
-std::unique_ptr<voice_engine> make_voice_engine(std::string& err);
+/// Per-OS voice backend. platform::make_voice is the only selector.
+std::unique_ptr<voice_engine> make_wasapi_voice_engine(std::string& err);
 
 }  // namespace molink

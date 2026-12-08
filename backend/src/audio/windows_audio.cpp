@@ -268,7 +268,7 @@ class wasapi_loopback final : public audio_source {
 
 }  // namespace
 
-std::unique_ptr<audio_source> make_audio_source(std::string& err) {
+std::unique_ptr<audio_source> make_wasapi_audio_source(std::string& err) {
   auto source = std::make_unique<wasapi_loopback>();
   // Probe once at startup so the welcome can advertise the capability and the
   // exact sample rate before anyone asks for audio.
@@ -278,16 +278,4 @@ std::unique_ptr<audio_source> make_audio_source(std::string& err) {
 
 }  // namespace molink
 
-#elif defined(__APPLE__)
-
-// macOS has no loopback capture yet (a CoreAudio tap is scheduled for the M3
-// platform slice). Linux is implemented in pulse_audio.cpp.
-
-namespace molink {
-std::unique_ptr<audio_source> make_audio_source(std::string& err) {
-  err = "audio capture is not implemented on this platform";
-  return nullptr;
-}
-}  // namespace molink
-
-#endif
+#endif  // defined(_WIN32)

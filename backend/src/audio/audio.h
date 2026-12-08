@@ -35,7 +35,11 @@ class audio_source {
   virtual void stop() = 0;
 };
 
-std::unique_ptr<audio_source> make_audio_source(std::string& err);
+/// Per-OS capture backends. platform::make_audio is the only selector; each of
+/// these is compiled only for its own OS, so a caller must not branch on the
+/// platform itself.
+std::unique_ptr<audio_source> make_wasapi_audio_source(std::string& err);
+std::unique_ptr<audio_source> make_pulse_audio_source(std::string& err);
 
 /// Tunables for the hub. The defaults are the shipping behaviour; the clock
 /// and the log sink are injectable so the gate can be tested without sleeping
