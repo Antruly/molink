@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "platform/socket.h"
 #include "platform/time_convert.h"
 
 #include <nlohmann/json.hpp>
@@ -32,15 +33,9 @@
 #include <ssl/uvcpp_ssl_context.h>
 #endif
 
-// getaddrinfo / getnameinfo / freeaddrinfo. Kept local so the macOS and
-// Windows builds get the declarations from the same place libuvcpp does.
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <netdb.h>
-#include <sys/socket.h>
-#endif
+// getaddrinfo / getnameinfo / freeaddrinfo come from platform/socket.h: the
+// resolver declarations differ per platform (netdb.h vs ws2tcpip.h) and this
+// file must not know which one it got.
 
 namespace molink {
 namespace {

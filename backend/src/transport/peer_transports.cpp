@@ -7,13 +7,9 @@
 #include <cstring>
 #include <string>
 
+// platform/socket.h already pulls the resolver and address headers this file
+// needs on both platforms (netdb.h + arpa/inet.h here, ws2tcpip.h on Windows).
 #include "platform/socket.h"
-
-#if !defined(_WIN32)
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <unistd.h>
-#endif
 
 namespace molink {
 namespace {

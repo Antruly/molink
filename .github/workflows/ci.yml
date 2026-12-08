@@ -100,6 +100,11 @@ jobs:
       - name: A platform may not have its own release tag
         run: python3 .github/scripts/check-tag-rules.py
 
+      - name: Only platform/ names the OS socket headers
+        # docs/refactor-plan.md: platform/ is the one place an OS API may be
+        # named. Socket headers had leaked into net/ and transport/ again.
+        run: python3 tools/check-platform-includes.py
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
