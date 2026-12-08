@@ -2,6 +2,7 @@
 
 #include "net/endpoint.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -35,11 +36,6 @@ namespace {
 
 constexpr uint64_t kConnectTimeoutMs = 20000;
 constexpr int kPollIntervalMs = 500;
-// Pending signalling is polled while the core is registered. The directory
-// allows 8 requests/second per device. Each poll opens a new TLS connection,
-// so 1/s halves the idle CPU cost while an incoming connect still shows up
-// within a second.
-constexpr uint64_t kPendingIntervalMs = 1000;
 
 void plog(const std::string& message) {
   std::fprintf(stderr, "p2p: %s\n", message.c_str());
@@ -95,7 +91,9 @@ p2p_manager::p2p_manager(uvcpp::uvcpp_loop* loop, post_fn post,
       post_(std::move(post)),
       server_(std::move(server)),
       registry_(std::move(registry)),
-      options_(std::move(options)) {
+      options_(std::move(options)),
+      pace_(options_.poll_pace ? options_.poll_pace
+                               : std::make_shared<pending_pace>()) {
   // Cross-NAT connections need a server-reflexive candidate; a client that
   // only gathers host candidates cannot be reached through two NATs. Default
   // to a public STUN server so remote installs work out of the box;
@@ -125,6 +123,13 @@ p2p_manager::~p2p_manager() {
 
 void p2p_manager::start() {
   if (running_.exchange(true)) return;
+  // A session ending opens the fast poll window from whichever thread tears
+  // the session down; wake the worker so the next pending poll starts now
+  // rather than at the housekeeping tick.
+  pace_->set_wake([this] {
+    plog("session ended: fast pending poll window open");
+    task_cv_.notify_all();
+  });
   plog("signaling worker starting");
   worker_ = std::thread([this] { worker_loop(); });
 }
@@ -162,9 +167,21 @@ void p2p_manager::worker_loop() {
   plog("signaling worker entered");
   std::string last_pending_error;
   uint64_t last_pending_ms = 0;
+  bool fast_logged = false;
   while (running_.load()) {
+    const uint64_t tick_ms = now_ms();
+    const uint64_t pending_interval = pace_->interval_ms(tick_ms);
+    // A fast window asks for polls every 250 ms, but the worker still wakes
+    // for housekeeping every 500 ms. Sleep only as long as the next pending
+    // poll, so a reconnect is noticed in a quarter of the idle delay.
+    uint64_t wait_ms = kPollIntervalMs;
+    if (last_pending_ms != 0 && tick_ms >= last_pending_ms &&
+        tick_ms - last_pending_ms < pending_interval) {
+      wait_ms = std::min<uint64_t>(wait_ms,
+                                   pending_interval - (tick_ms - last_pending_ms));
+    }
     std::unique_lock<std::mutex> lock(task_mutex_);
-    task_cv_.wait_for(lock, std::chrono::milliseconds(kPollIntervalMs), [this] {
+    task_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [this] {
       return !tasks_.empty() || !running_.load();
     });
     while (!tasks_.empty()) {
@@ -181,8 +198,15 @@ void p2p_manager::worker_loop() {
     std::vector<signal_session_info> pending;
     std::string error;
     const bool poll_pending =
-        last_pending_ms == 0 || now - last_pending_ms >= kPendingIntervalMs;
+        last_pending_ms == 0 || now - last_pending_ms >= pending_interval;
     if (poll_pending) last_pending_ms = now;
+    const bool fast_window =
+        pending_interval == pending_pace::kFastIntervalMs;
+    if (fast_window != fast_logged) {
+      fast_logged = fast_window;
+      plog(fast_window ? "pending poll: fast window, 250 ms"
+                       : "pending poll: idle, 1000 ms");
+    }
     if (poll_pending && server_->signal_pending(pending, error)) {
       if (!pending.empty()) {
         plog("pending sessions: " + std::to_string(pending.size()));
