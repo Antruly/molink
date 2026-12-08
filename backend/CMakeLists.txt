@@ -295,6 +295,8 @@ set(MOLINK_CORE_SOURCES
   src/platform/file_descriptor.cpp
   src/platform/session_helper.cpp
   src/platform/secure_desktop_watch.cpp
+  src/platform/console_exit_windows.cpp
+  src/platform/console_exit_posix.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
   src/input/x11_input.cpp
@@ -2311,6 +2313,27 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_file_mode
   COMMAND molink-core-platform-file-mode-test)
+
+# The console hang-up guard: what happens to the diagnostic line when the
+# console that owns the core disappears. POSIX raises a real SIGHUP and checks
+# the event the callback receives; the Windows half compiles here and is
+# installed by main() for real, so the test skips there (CTest 77).
+add_executable(molink-core-platform-console-exit-test
+  tests/platform_console_exit_test.cpp
+  src/platform/console_exit_windows.cpp
+  src/platform/console_exit_posix.cpp
+)
+target_include_directories(molink-core-platform-console-exit-test PRIVATE src)
+set_target_properties(molink-core-platform-console-exit-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-console-exit-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_console_exit
+  COMMAND molink-core-platform-console-exit-test)
+set_tests_properties(platform_console_exit PROPERTIES SKIP_RETURN_CODE 77)
 
 # The exclusive reservation of a staging file. The interesting branch is the
 # one CI cannot run here (the wide Windows path), so the POSIX half asserts the
