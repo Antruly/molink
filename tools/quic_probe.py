@@ -35,6 +35,12 @@ relayed session. Terminal packets share the relay's control queue with
 clipboard and chat, so this pass is what catches a long terminal burst being
 truncated by that queue's byte budget.
 
+`--relay` also runs the M1 reconnect budget on the relayed path: the probe
+reconnects with the first welcome's resume token through the viewer core's
+`/ws/connect?relay=1`, times each welcome against `--reconnect-budget-ms`,
+and requires every returned session to come back as `path=relay protocol=quic`
+and to authenticate as `method=resume` instead of spending another code.
+
 The QUIC client uses `aioquic`. If it is not importable, the probe creates a
 private virtualenv in the system temp directory and re-executes itself there;
 pass `--no-bootstrap` to make a missing dependency an error instead.
@@ -1354,11 +1360,89 @@ class WsSession:
             except asyncio.QueueEmpty:
                 return items
 
+    async def close(self) -> None:
+        """Stop the reader/writer tasks so they do not outlive this session.
+
+        Without this a closed WebSocket leaves `_write` parked on the outbox
+        and the loop reports the task as destroyed at shutdown, which reads
+        like a probe failure in the log.
+        """
+        for task in (self.reader, self.writer):
+            task.cancel()
+        for task in (self.reader, self.writer):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+
+async def relay_reconnect_once(viewer_port: int, target: str, resume: str,
+                               index: int) -> tuple[float, float]:
+    """Reconnect through the relay with the session token; time to welcome.
+
+    A viewer that dropped off a relayed session comes back the same way the
+    direct probe does: it opens `/ws/connect?relay=1` again and presents the
+    `session` token from its first welcome instead of another one-time code.
+    The viewer core dials the relay afresh, so this also proves the relay
+    ladder is not one-shot. Once the welcome arrives the session must still
+    serve a file listing; a welcome that authenticates but leaves the channel
+    dead fails the pass.
+    """
+    import websockets
+
+    url = (f"ws://{url_host()}:{viewer_port}/ws/connect"
+           f"?target={target}&relay=1")
+    started = time.perf_counter()
+    async with websockets.connect(url, open_timeout=15,
+                                  max_size=16 * 1024 * 1024) as ws:
+        session = WsSession(ws)
+        session.send_json({
+            "type": "hello",
+            "session": resume,
+            "name": f"relay-reconnect-{index}",
+            "intent": "files",
+            "capabilities": {"channels": ["files"]},
+        })
+        welcome = await session.recv_json("welcome", timeout=10.0)
+        welcome_ms = (time.perf_counter() - started) * 1000
+        if welcome.get("session_token") != resume:
+            raise RuntimeError(
+                "the relayed reconnect welcome did not echo the presented "
+                "session token")
+        if not (welcome.get("channels") or {}).get("files"):
+            raise RuntimeError(
+                "the relayed reconnect dropped the files channel: "
+                f"{welcome.get('channels')}")
+        session.send_json({"type": "file", "action": "browse", "path": ""})
+        listing = await session.recv_json(
+            "file", timeout=10.0,
+            where=lambda m: m.get("action") == "listing")
+        if not listing.get("ok"):
+            raise RuntimeError(f"browse after relayed reconnect failed: {listing}")
+        usable_ms = (time.perf_counter() - started) * 1000
+        await session.close()
+    print(f"relay reconnect {index}: welcome {welcome_ms:.1f} ms, "
+          f"file round trip {usable_ms:.1f} ms")
+    return welcome_ms, usable_ms
+
+
+async def measure_relay_reconnects(viewer_port: int, target: str, resume: str,
+                                   samples: int) -> list[float]:
+    latencies = []
+    for index in range(1, samples + 1):
+        welcome_ms, _usable = await relay_reconnect_once(
+            viewer_port, target, resume, index)
+        latencies.append(welcome_ms)
+    return latencies
+
 
 async def run_relay_session(viewer_port: int, target: str, token: str,
                             upload_dir: str, payload: bytes,
-                            terminal_lines: int = 0
-                            ) -> tuple[str, str, dict | None]:
+                            terminal_lines: int = 0,
+                            reconnect_samples: int = 0
+                            ) -> tuple[str, str, dict | None, str, list[float]]:
     """Drive one relayed session through the viewer core's `/ws/connect`."""
     import websockets
 
@@ -1386,7 +1470,13 @@ async def run_relay_session(viewer_port: int, target: str, token: str,
             # clipboard and chat, so this pass is what proves a long `seq`
             # burst is not truncated by that budget.
             terminal = await exercise_terminal(session, terminal_lines)
-        return host_path, digest, terminal
+        resume = str(welcome.get("session_token") or "")
+        await session.close()
+    reconnects: list[float] = []
+    if resume and reconnect_samples > 0:
+        reconnects = await measure_relay_reconnects(
+            viewer_port, target, resume, reconnect_samples)
+    return host_path, digest, terminal, resume, reconnects
 
 
 def run_relay(args, core: str) -> int:
@@ -1410,6 +1500,7 @@ def run_relay(args, core: str) -> int:
                   extra_settings=settings)
     failures: list[str] = []
     terminal_stats: dict | None = None
+    reconnects: list[float] = []
     payload = random.Random(20261208).randbytes(1024 * 1024)
     source_digest = hashlib.sha256(payload).hexdigest()
     print(f"sha256 (source)   {source_digest}")
@@ -1445,9 +1536,10 @@ def run_relay(args, core: str) -> int:
         if not token:
             raise RuntimeError("the host exposes no access code")
 
-        host_path, received_digest, terminal_stats = asyncio.run(
-            run_relay_session(viewer.port, host_id, token, host.upload_dir,
-                              payload, args.terminal_lines))
+        host_path, received_digest, terminal_stats, resume, reconnects = \
+            asyncio.run(run_relay_session(
+                viewer.port, host_id, token, host.upload_dir, payload,
+                args.terminal_lines, args.reconnect_samples))
         with open(host_path, "rb") as handle:
             host_digest = hashlib.sha256(handle.read()).hexdigest()
         print(f"sha256 (host copy) {host_digest}")
@@ -1455,6 +1547,23 @@ def run_relay(args, core: str) -> int:
         if host_digest != source_digest or received_digest != source_digest:
             failures.append("the relayed file round trip is not byte-exact")
         failures.extend(check_terminal(terminal_stats, args))
+
+        if not resume:
+            failures.append("the relayed welcome carried no resume token")
+        elif args.reconnect_samples > 0:
+            p50 = percentile(reconnects, 0.5)
+            p95 = percentile(reconnects, 0.95)
+            print(f"relay reconnect latency p50={p50:.1f}ms "
+                  f"p95={p95:.1f}ms ({len(reconnects)} samples, budget "
+                  f"{args.reconnect_budget_ms:.0f}ms)")
+            if p95 > args.reconnect_budget_ms:
+                failures.append(
+                    f"relayed reconnect p95 {p95:.1f} ms exceeds the "
+                    f"{args.reconnect_budget_ms:.0f} ms budget")
+            if len(reconnects) < args.reconnect_samples:
+                failures.append(
+                    f"only {len(reconnects)} of {args.reconnect_samples} "
+                    "relayed reconnects completed")
 
         time.sleep(0.5)
         text = host.log_text()
@@ -1473,12 +1582,27 @@ def run_relay(args, core: str) -> int:
         relay_lines = [line for line in lines if line[1] == "relay"]
         if not relay_lines:
             failures.append("no `session transport=… path=relay` line")
-        elif not any(protocol == "quic" for _label, _path, protocol
-                     in relay_lines):
-            failures.append(
-                f"the relay session is not QUIC (lines: {relay_lines})")
+        else:
+            not_quic = [line for line in relay_lines if line[2] != "quic"]
+            if not_quic:
+                failures.append(
+                    f"a relayed session did not use QUIC (lines: {not_quic})")
+            expected_sessions = 1 + len(reconnects)
+            if len(relay_lines) < expected_sessions:
+                failures.append(
+                    f"only {len(relay_lines)} relayed session(s) for "
+                    f"{expected_sessions} attempt(s); a reconnect bypassed "
+                    "the relay protocol")
         if any(path == "direct" for _label, path, _protocol in lines):
             failures.append("a direct session appeared in a relay-only run")
+        resume_auths = re.findall(
+            r"session\.auth [^\n]*method=resume [^\n]*ok=1", host.diag_text())
+        print(f"relay resume-token authentications: {len(resume_auths)}")
+        if reconnects and len(resume_auths) < len(reconnects):
+            failures.append(
+                f"only {len(resume_auths)} resume-token authentications for "
+                f"{len(reconnects)} relayed reconnects; the reconnect may "
+                "have spent a code")
     except Exception as error:
         failures.append(f"{type(error).__name__}: {error}")
         if os.environ.get("MOLINK_PROBE_TRACE"):
