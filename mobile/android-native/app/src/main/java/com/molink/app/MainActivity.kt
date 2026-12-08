@@ -4391,6 +4391,7 @@ private fun SessionScreen(
             FilePanel(
                 connection = connection,
                 canWrite = caps.filesWrite,
+                onShowPicture = { filesOpen = false },
                 onClose = { filesOpen = false },
             )
         }
@@ -5784,6 +5785,10 @@ private fun FilePanel(
     /// `welcome.capabilities.files_write`: a host may grant browsing and
     /// downloads while refusing uploads and new folders for this session.
     canWrite: Boolean,
+    /// The 画面 tab beside 文件 on the panel's first row: it leaves the file
+    /// page for the picture instead of just closing the overlay, so the
+    /// session reads as two tabs rather than a modal that appears from nowhere.
+    onShowPicture: () -> Unit,
     onClose: () -> Unit,
 ) {
     val listing by connection.files.listing.collectAsState()
@@ -5830,9 +5835,10 @@ private fun FilePanel(
     }
 
     LaunchedEffect(Unit) {
-        // Reopen where this host's panel was last left; a first visit (or a
-        // folder the host no longer has) still lands on the volume list.
-        if (connection.files.listing.value == null) connection.files.browseRemembered()
+        // The 文件 tab starts at the host's roots. A remembered folder was the
+        // old panel's convenience; the tab is expected to show what the host
+        // offers, and 磁盘与文件夹 stays one tap away once inside a folder.
+        if (connection.files.listing.value == null) connection.files.browseRoots()
     }
 
     // Full-screen rather than a bottom sheet with a scrim: a scrim's tap
@@ -5871,12 +5877,31 @@ private fun FilePanel(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Two tabs of one session: the picture and this file
+                        // page. 画面 returns to the remote screen with the
+                        // socket untouched; 文件 is where this panel already
+                        // is, so it is drawn selected and not clickable.
                         Text(
-                            "文件传输",
-                            color = Color(0xFFEEF3FA),
-                            fontSize = 16.sp,
-                            modifier = Modifier.weight(1f),
+                            "画面",
+                            color = Color(0xFFA8B5C7),
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onShowPicture() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "文件",
+                            color = Color(0xFF5EEAD4),
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x335EEAD4))
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
                         IconButton(onClick = onClose) {
                             Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color(0xFFA8B5C7))
                         }

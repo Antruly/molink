@@ -15,6 +15,7 @@ import com.molink.app.store.AppSettings
 import com.molink.app.store.NetworkRetry
 import com.molink.app.store.RecoveryProbe
 import com.molink.app.store.RecoveryStatus
+import com.molink.app.transfer.FileErrors
 import com.molink.app.transfer.FileTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1531,9 +1532,18 @@ class MolinkConnection(
                     "session-preset" -> applyPresetReply(message)
                     "error" -> {
                         val code = message.optString("code")
-                        // A clipboard refusal is a panel message, not a dead
-                        // link: retrying the socket would not grant the
-                        // capability, and the picture is still fine.
+                    // A refusal aimed at the file channel (`channel_off` when
+                    // this session never negotiated `files`, a coded packet
+                    // error) belongs in the file panel: reconnecting would
+                    // answer it the same way, and the picture is still fine.
+                    if (FileErrors.isFileCode(code) || files.isTransferring()) {
+                        Log.i(TAG, "file channel error code=$code")
+                        files.onSessionError(code, message.optString("message"))
+                        return
+                    }
+                    // A clipboard refusal is a panel message, not a dead
+                    // link: retrying the socket would not grant the
+                    // capability, and the picture is still fine.
                         if (code in CLIPBOARD_ERROR_CODES ||
                             (code == "forbidden" &&
                                 SystemClock.elapsedRealtime() - lastClipboardOpAt < CLIPBOARD_REPLY_WINDOW_MS)

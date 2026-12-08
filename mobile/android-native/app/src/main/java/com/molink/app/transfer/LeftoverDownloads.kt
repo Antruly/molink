@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
+import java.io.File
 
 /// Downloads that never finished because their writer died.
 ///
@@ -47,6 +48,28 @@ object LeftoverDownloads {
         } else {
             "已清理 ${names.size} 个未完成的下载（$shown）"
         }
+    }
+
+    /// Files the current downloader writes and never wants back. A download
+    /// streams into `<name>.part` and is renamed only after the last byte, so
+    /// a `.part` can only be the remains of a process that died mid-transfer.
+    /// (MediaStore rows from older builds are still handled by [cleanNow].)
+    fun isPartFile(name: String): Boolean =
+        name.endsWith(".part") && name.length > ".part".length
+
+    /// Removes every `*.part` in the app's own `Download/moLink` folder and
+    /// returns the names it removed. Run at cold start only: nothing can be
+    /// transferring before a session exists.
+    fun sweepAppFolder(dir: File): List<String> {
+        val removed = mutableListOf<String>()
+        val parts = dir.listFiles { file -> file.isFile && isPartFile(file.name) }
+            ?: return removed
+        for (file in parts) {
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                removed += file.name.removeSuffix(".part")
+            }
+        }
+        return removed
     }
 
     /// Removes every pending download this app left behind and returns the

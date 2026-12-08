@@ -59,7 +59,16 @@ class MoLinkApplication : Application() {
     private fun cleanLeftovers() {
         val app = this
         Thread({
-            val removed = com.molink.app.transfer.LeftoverDownloads.cleanNow(app.contentResolver)
+            val rows = com.molink.app.transfer.LeftoverDownloads.cleanNow(app.contentResolver)
+            // Downloads stream into `<name>.part` under the app's own external
+            // Download folder and are renamed only when complete; a process
+            // killed mid-transfer leaves the part behind.
+            val folder = java.io.File(
+                app.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS),
+                "moLink",
+            )
+            val parts = com.molink.app.transfer.LeftoverDownloads.sweepAppFolder(folder)
+            val removed = rows + parts
             if (removed.isNotEmpty()) {
                 android.util.Log.i(
                     "MolinkFiles",

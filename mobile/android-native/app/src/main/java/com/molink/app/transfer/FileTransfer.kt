@@ -2,14 +2,11 @@ package com.molink.app.transfer
 
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -623,6 +620,15 @@ class FileTransfer(
 
     fun onJson(message: JSONObject) {
         if (message.optString("type") != "file") return
+        // A refusal can carry a code (`channel_off`, `forbidden_path`, ...).
+        // Showing it is the difference between "the host said no" and knowing
+        // what to change, so a coded refusal is routed before the action
+        // dispatch, which mostly only knows the old `action`-only shape.
+        val refusal = if (!message.optBoolean("ok", true)) FileErrors.from(message) else null
+        if (refusal != null && message.optString("action") != "listing") {
+            onRefused(message.optString("action"), refusal.first, refusal.second)
+            return
+        }
         when (message.optString("action")) {
             "listing" -> onListing(message)
             "sending" -> onSending(message)
@@ -642,6 +648,41 @@ class FileTransfer(
             else -> Unit
         }
     }
+
+    /// One refusal from the host. The panel shows the code under the list for
+    /// a browse; a refusal aimed at the running transfer fails its row with
+    /// the same sentence, so the code is visible where the download was
+    /// started.
+    private fun onRefused(action: String, code: String, message: String) {
+        val text = FileErrors.describe(code, message)
+        Log.w(TAG, "file refused action=$action code=$code")
+        when (action) {
+            "listing" -> _notice.value = "无法打开该文件夹：$text"
+            "mkdir" -> {
+                synchronized(lock) { pendingFolder = null }
+                _notice.value = "无法创建文件夹：$text"
+            }
+            "forbidden_path" ->
+                if (active != null) failActive(text) else _notice.value = text
+            "sending", "request", "pull", "eof", "complete", "offer", "cancel" ->
+                if (active != null) failActive(text) else _notice.value = text
+            else -> _notice.value = text
+        }
+    }
+
+    /// A socket-level `error` whose code is about files (a session that never
+    /// declared the `files` channel gets `channel_off` this way for packets
+    /// without a `file` envelope). Kept inside the panel rather than letting
+    /// the connection treat it as a dead link.
+    fun onSessionError(code: String, message: String) {
+        val text = FileErrors.describe(code, message)
+        Log.w(TAG, "file session error code=$code")
+        if (active != null) failActive(text) else _notice.value = text
+    }
+
+    /// True while a transfer is waiting or running. The connection uses it to
+    /// attribute a coded file error to the panel.
+    fun isTransferring(): Boolean = synchronized(lock) { active != null || queue.isNotEmpty() }
 
     fun onChunk(id: Int, offset: Long, data: ByteArray) {
         if (id != activeHostId) return
@@ -716,7 +757,12 @@ class FileTransfer(
         val work = active as? Work.Download ?: return
         val hostId = message.optInt("id")
         if (hostId <= 0) {
-            failActive("主机拒绝了这次下载")
+            failActive(
+                FileErrors.describe(
+                    message.optString("code"),
+                    message.optString("message", "主机拒绝了这次下载"),
+                ),
+            )
             return
         }
         activeHostId = hostId
@@ -776,6 +822,15 @@ class FileTransfer(
         val id = message.optInt("id")
         val sink = downloadSink ?: return
         if (id != activeHostId) return
+        if (!message.optBoolean("ok", true)) {
+            failActive(
+                FileErrors.describe(
+                    message.optString("code"),
+                    message.optString("message", "主机在发送文件时出错"),
+                ),
+            )
+            return
+        }
         sink.eofSeen = true
         if (sink.received >= sink.size) {
             completeDownload(sink)
@@ -875,27 +930,33 @@ class FileTransfer(
         synchronized(lock) {
             if (downloadSink !== sink) return
             downloadSink = null
-            runCatching {
+            var renamed = false
+            try {
                 sink.stream.flush()
                 sink.stream.close()
+                // The bytes were written next to the final name, never into
+                // it: a failed transfer leaves only a `.part`, and a reader
+                // opening the folder can never see a half file under the name
+                // it expects.
+                renamed = sink.part?.let { part ->
+                    sink.file != null && (!sink.file.exists() || sink.file.delete()) &&
+                        part.renameTo(sink.file)
+                } ?: true
+            } catch (e: Exception) {
+                Log.w(TAG, "closing download failed: ${e.message}")
             }
-            if (Build.VERSION.SDK_INT >= 29 && sink.uri != null) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.IS_PENDING, 0)
-                }
-                runCatching { resolver.update(sink.uri, values, null, null) }
+            if (!renamed) {
+                runCatching { sink.part?.delete() }
+                finishTask(sink.localId, TransferStatus.FAILED, "无法保存到应用目录")
+                active = null
+                activeHostId = 0
+                pump()
+                return
             }
-            // MediaStore renames a colliding DISPLAY_NAME ("big.bin" →
-            // "big (1).bin") while the row is written, so the final name is
-            // read back here: the row and the notice must name the file the
-            // user will actually find in Download/moLink, not the one asked for.
-            val savedName = sink.uri?.let { mediaStoreName(it, sink.name) } ?: sink.name
-            val displayPath =
-                if (sink.uri != null) "Download/moLink/$savedName" else sink.displayPath
-            // The row can hand the file to a viewer right away: a MediaStore
-            // URI on 10+, a FileProvider URI on 8/9 where the file lives in
-            // the app's own Download folder.
-            val openUri = sink.uri?.toString() ?: sink.file?.let { file ->
+            val displayPath = sink.displayPath
+            // The file lives in `getExternalFilesDir()`, which no viewer may
+            // read by path: hand it over as a granted FileProvider URI.
+            val openUri = sink.file?.let { file ->
                 runCatching {
                     FileProvider.getUriForFile(
                         appContext, "${appContext.packageName}.files", file,
@@ -906,9 +967,6 @@ class FileTransfer(
                 sink.localId, TransferStatus.DONE,
                 "已保存到 $displayPath", openUri,
             )
-            if (savedName != sink.name) {
-                updateTask(sink.localId) { it.copy(name = savedName) }
-            }
             _notice.value = "已保存到 $displayPath"
             active = null
             activeHostId = 0
@@ -1174,7 +1232,10 @@ class FileTransfer(
         val work = active ?: return
         val id = message.optInt("id")
         if (id != 0 && id != activeHostId) return
-        val why = message.optString("message").ifBlank { "主机取消了传输" }
+        val why = FileErrors.describe(
+            message.optString("code"),
+            message.optString("message").ifBlank { "主机取消了传输" },
+        )
         failActive(why)
     }
 
@@ -1203,7 +1264,9 @@ class FileTransfer(
         downloadSink = null
         if (sink != null) {
             runCatching { sink.stream.close() }
-            if (sink.uri != null) runCatching { resolver.delete(sink.uri, null, null) }
+            // A cancelled or failed download leaves nothing behind: the final
+            // name never existed (the stream wrote `<name>.part`).
+            runCatching { sink.part?.delete() }
         }
         active = null
         activeHostId = 0
@@ -1313,7 +1376,11 @@ class FileTransfer(
                 requestBrowse("")
                 return
             }
-            _notice.value = "无法打开该文件夹：${message.optString("message", "主机拒绝了请求")}"
+            val text = FileErrors.describe(
+                message.optString("code"),
+                message.optString("message", "主机拒绝了请求"),
+            )
+            _notice.value = "无法打开该文件夹：$text"
             return
         }
         val path = message.optString("path")
@@ -1349,12 +1416,12 @@ class FileTransfer(
         val name: String,
         val size: Long,
         val stream: OutputStream,
-        /// Non-null on API 29+, where the row must be published when done.
-        val uri: Uri?,
         val displayPath: String,
-        /// Set only on the pre-Android-10 path, where the file is addressed
-        /// through a FileProvider URI instead of a MediaStore row.
-        val file: File? = null,
+        /// The file the finished download is renamed to.
+        val file: File?,
+        /// The in-progress file the stream writes into (`<name>.part` next to
+        /// [file]); it is renamed on completion and deleted on failure.
+        val part: File?,
     ) {
         var received = 0L
         var eofSeen = false
@@ -1369,57 +1436,32 @@ class FileTransfer(
         val data: ByteArray,
     )
 
-    /// Creates the destination row. API 29+ writes through MediaStore into the
-    /// public Download folder (no permission, and the file survives an
-    /// uninstall); older releases fall back to the app's own Download folder,
-    /// where writing needs no runtime grant.
+    /// Creates the destination file under `getExternalFilesDir()/Download/moLink`.
+    ///
+    /// The file lives in the app's own external directory: writing needs no
+    /// runtime permission on any supported release, and the panel can address
+    /// it by path (`external-files-path` in `file_paths.xml`) for 打开. The
+    /// stream writes into `<name>.part`; only a completed transfer is renamed
+    /// to `<name>`, so a killed process leaves a `.part` that
+    /// [LeftoverDownloads.sweepAppFolder] removes at the next cold start.
     private fun openSink(localId: Long, rawName: String, size: Long): DownloadSink? {
         val name = safeFileName(rawName)
-        val mime = mimeTypeOf(name)
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(
-                        MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/moLink",
-                    )
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
-                ) ?: return null
-                val out = resolver.openOutputStream(uri) ?: run {
-                    resolver.delete(uri, null, null)
-                    return null
-                }
-                DownloadSink(localId, name, size, out, uri, "Download/moLink/$name")
-            } else {
-                val dir = File(
-                    appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                    "moLink",
-                ).apply { mkdirs() }
-                val file = uniqueFile(dir, name)
-                DownloadSink(
-                    localId, name, size, FileOutputStream(file), null,
-                    file.absolutePath, file,
-                )
-            }
+            val base = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: return null
+            val dir = File(base, "moLink").apply { mkdirs() }
+            val file = uniqueFile(dir, name)
+            val part = File(dir, "${file.name}.part")
+            DownloadSink(
+                localId, name, size, FileOutputStream(part), file.absolutePath,
+                file, part,
+            )
         } catch (e: Exception) {
             Log.w(TAG, "open sink failed: ${e.message}")
             null
         }
     }
 
-    /// The name MediaStore actually gave the row. It renames on collision
-    /// ("big.bin" → "big (1).bin") rather than refusing the insert, so the
-    /// name the panel prints has to come from the row, not from the request.
-    private fun mediaStoreName(uri: Uri, fallback: String): String = runCatching {
-        resolver.query(
-            uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
-        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
 
     private fun uniqueFile(dir: File, name: String): File {
         var candidate = File(dir, name)
