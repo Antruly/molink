@@ -255,6 +255,7 @@ set(MOLINK_CORE_SOURCES
   src/capture/dirty_rects.cpp
   src/capture/av1_encoder.cpp
   src/capture/vpx_stream_encoder.cpp
+  src/capture/h264_encoder_probe.cpp
   src/capture/av1_frame.cpp
   src/surface/frame_surface.cpp
   src/surface/surface_compositor.cpp
@@ -2638,6 +2639,18 @@ set_target_properties(molink-core-video-encoder-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME video_encoder COMMAND molink-core-video-encoder-test)
 
+# The H.264 encoder preference is pure ordering over what the platform probe
+# found, so it runs on a build host with no GPU and no VAAPI headers.
+add_executable(molink-core-capture-h264-probe-test
+  tests/h264_encoder_probe_test.cpp
+  src/capture/h264_encoder_probe.cpp
+)
+target_include_directories(molink-core-capture-h264-probe-test PRIVATE src)
+set_target_properties(molink-core-capture-h264-probe-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME capture_h264_probe
+  COMMAND molink-core-capture-h264-probe-test)
+
 # The GPU-to-CPU hand-over is pure policy over two encoders, so it builds and
 # runs without a GPU (or even an encoder library) present.
 add_executable(molink-core-av1-stream-fallback-test
@@ -3324,6 +3337,10 @@ else()
   endif()
   if(TARGET molink-core-frame-encode-av1-test)
     target_compile_options(molink-core-frame-encode-av1-test PRIVATE
+      -Wall -Wextra -Wpedantic)
+  endif()
+  if(TARGET molink-core-capture-h264-probe-test)
+    target_compile_options(molink-core-capture-h264-probe-test PRIVATE
       -Wall -Wextra -Wpedantic)
   endif()
 endif()
