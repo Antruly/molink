@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -14,18 +15,6 @@
 #include "net/device_address.h"
 #include "net/directory_http.h"
 
-// directory_address() opens a probe socket; keep the platform headers local to
-// this file so the macOS build gets close()/getaddrinfo() declarations too.
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 // The HTTP transport (including its TLS context) lives in
 // net/directory_http.cpp; this file only decides *what* to request.
 
@@ -34,7 +23,9 @@
 #include "settings.h"
 #include "transport/tls_pin.h"
 #include "util.h"
+#include "platform/host_address.h"
 #include "platform/net_addresses.h"
+#include "platform/private_file.h"
 
 namespace molink {
 namespace {
@@ -248,23 +239,10 @@ void server_client::save_credentials(const std::string& url) {
     document["domain_valid"] = status_.domain_valid;
     document["token"] = token_;
   }
-  const std::string temporary = path + ".tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    out << document.dump(2) << '\n';
-    if (!out) return;
-  }
-  std::error_code ec;
-  std::filesystem::rename(temporary, path, ec);
-  if (ec) return;
-#if !defined(_WIN32)
-  std::filesystem::permissions(
-      path,
-      std::filesystem::perms::owner_read |
-          std::filesystem::perms::owner_write,
-      std::filesystem::perm_options::replace, ec);
-#endif
+  // Owner-only, atomic replace: the token is a secret and a half-written
+  // credentials file would silently log the host out of the directory.
+  std::string write_error;
+  platform::write_private_file(path, document.dump(2) + "\n", write_error);
 }
 
 void server_client::clear_credentials() {
@@ -705,32 +683,10 @@ bool server_client::directory_lookup(const std::string& query,
 
 namespace {
 
-/// Resolve the directory host to a numeric address for the TCP/QUIC relay
-/// endpoints (uvcpp_tcp_client takes an address literal, not a hostname).
+// The numeric literal the TCP/QUIC relay endpoints need; uvcpp's clients take
+// an address, not a name.
 bool resolve_relay_host(const std::string& host, std::string& out) {
-  addrinfo hints{};
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  addrinfo* resolved = nullptr;
-  if (getaddrinfo(host.c_str(), nullptr, &hints, &resolved) != 0 ||
-      resolved == nullptr) {
-    return false;
-  }
-  char text[INET6_ADDRSTRLEN] = {};
-  bool ok = false;
-  if (resolved->ai_family == AF_INET) {
-    ok = inet_ntop(AF_INET,
-                   &reinterpret_cast<sockaddr_in*>(resolved->ai_addr)->sin_addr,
-                   text, sizeof(text)) != nullptr;
-  } else if (resolved->ai_family == AF_INET6) {
-    ok = inet_ntop(
-             AF_INET6,
-             &reinterpret_cast<sockaddr_in6*>(resolved->ai_addr)->sin6_addr,
-             text, sizeof(text)) != nullptr;
-  }
-  freeaddrinfo(resolved);
-  if (ok) out = text;
-  return ok;
+  return platform::resolve_numeric_host(host, out);
 }
 
 }  // namespace
@@ -927,72 +883,11 @@ std::string directory_address(const std::string& url) {
   }
 
   // The directory may be dual-stack or IPv6-only; ask for whatever the name
-  // resolves to and let the socket family follow the answer.
-  addrinfo hints{};
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_DGRAM;
-  addrinfo* resolved = nullptr;
-  if (getaddrinfo(host.c_str(), port.c_str(), &hints, &resolved) != 0) {
-    return std::string();
-  }
-
-  std::string result;
-#if defined(_WIN32)
-  SOCKET socket_handle =
-      ::socket(resolved->ai_family, SOCK_DGRAM, resolved->ai_protocol);
-  if (socket_handle != INVALID_SOCKET) {
-    if (::connect(socket_handle,
-                  static_cast<const sockaddr*>(resolved->ai_addr),
-                  static_cast<int>(resolved->ai_addrlen)) == 0) {
-      sockaddr_storage local{};
-      int length = sizeof(local);
-      if (::getsockname(socket_handle, reinterpret_cast<sockaddr*>(&local),
-                        &length) == 0) {
-        char text[INET6_ADDRSTRLEN] = {};
-        if (local.ss_family == AF_INET) {
-          const auto* v4 = reinterpret_cast<const sockaddr_in*>(&local);
-          if (inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) {
-            result = text;
-          }
-        } else if (local.ss_family == AF_INET6) {
-          const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&local);
-          if (inet_ntop(AF_INET6, &v6->sin6_addr, text, sizeof(text)) !=
-              nullptr) {
-            result = text;
-          }
-        }
-      }
-    }
-    ::closesocket(socket_handle);
-  }
-#else
-  const int socket_handle =
-      ::socket(resolved->ai_family, SOCK_DGRAM, resolved->ai_protocol);
-  if (socket_handle >= 0) {
-    if (::connect(socket_handle, resolved->ai_addr, resolved->ai_addrlen) == 0) {
-      sockaddr_storage local{};
-      socklen_t length = sizeof(local);
-      if (::getsockname(socket_handle, reinterpret_cast<sockaddr*>(&local),
-                        &length) == 0) {
-        char text[INET6_ADDRSTRLEN] = {};
-        if (local.ss_family == AF_INET) {
-          const auto* v4 = reinterpret_cast<const sockaddr_in*>(&local);
-          if (inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) {
-            result = text;
-          }
-        } else if (local.ss_family == AF_INET6) {
-          const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&local);
-          if (inet_ntop(AF_INET6, &v6->sin6_addr, text, sizeof(text)) !=
-              nullptr) {
-            result = text;
-          }
-        }
-      }
-    }
-    ::close(socket_handle);
-  }
-#endif
-  freeaddrinfo(resolved);
+  // resolves to and let the route pick the source address.
+  const unsigned long parsed = std::strtoul(port.c_str(), nullptr, 10);
+  if (port.empty() || parsed == 0 || parsed > 65535) return std::string();
+  const std::string result =
+      platform::route_local_address(host, static_cast<uint16_t>(parsed));
 
   if (!result.empty() && !is_loopback_peer(result)) return result;
   for (const std::string& address : platform::local_ipv4_addresses()) {
