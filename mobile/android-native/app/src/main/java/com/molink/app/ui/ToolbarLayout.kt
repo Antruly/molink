@@ -28,4 +28,12 @@ object ToolbarLayout {
     /// In the two-row shape the label column keeps the same ~92 dp, so the
     /// port moves under the address instead of ellipsizing the address.
     fun stackLabelPort(twoRows: Boolean, hasPort: Boolean): Boolean = twoRows && hasPort
+
+    /// The toolbar gained an eighth icon (「只看不控」). On a portrait phone the
+    /// old seven 36 dp buttons already left the host name ~92 dp; a 36 dp
+    /// eighth box would take that to ~56 dp, where `10.0.2.2:40701` no longer
+    /// fits. The narrower box keeps the address readable, at the same kind of
+    /// below-48 dp target the other toolbar buttons already have. Wide screens
+    /// (landscape, tablets) keep the larger visual size.
+    fun compactButtons(widthDp: Float): Boolean = widthDp < TWO_ROW_BELOW_DP
 }

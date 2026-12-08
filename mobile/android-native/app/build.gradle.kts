@@ -18,8 +18,11 @@ android {
         targetSdk = 34
         // Every build gets a larger versionCode so an install-over succeeds
         // without uninstalling first (see versionCodeFile below).
-        versionCode = 12135
-        versionName = "0.12.135"
+        versionCode = 12136
+        versionName = "0.12.136"
+        // The one instrumentation test is a Compose click check on the
+        // session toolbar; it needs the standard AndroidJUnitRunner.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -101,4 +104,11 @@ dependencies {
     // The directory reply is parsed with org.json on the device; the JVM test
     // implementation is stubbed in android.jar and throws "Method not mocked".
     testImplementation("org.json:json:20240303")
+    // One device test: tapping a toolbar button calls its callback. Kept to
+    // the Compose test rule; no emulator-only helper library is pulled in.
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

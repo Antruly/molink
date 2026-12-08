@@ -42,4 +42,18 @@ class ToolbarLayoutTest {
         assertFalse(ToolbarLayout.stackLabelPort(twoRows = true, hasPort = false))
         assertFalse(ToolbarLayout.stackLabelPort(twoRows = false, hasPort = true))
     }
+
+    @Test
+    fun portraitPhoneGetsCompactButtonsAtEveryFontScale() {
+        // The eighth toolbar icon eats 36 dp of the host-name column; at 1.0x
+        // that is the difference between `10.0.2.2:40701` and `10.0.2....`.
+        assertTrue(ToolbarLayout.compactButtons(393f))
+    }
+
+    @Test
+    fun landscapeAndTabletsKeepTheLargerButtons() {
+        assertFalse(ToolbarLayout.compactButtons(851f))
+        assertFalse(ToolbarLayout.compactButtons(1280f))
+        assertFalse(ToolbarLayout.compactButtons(ToolbarLayout.TWO_ROW_BELOW_DP))
+    }
 }

@@ -294,6 +294,20 @@ class MolinkConnection(
     private val _latency = MutableStateFlow<Int?>(null)
     val latency: StateFlow<Int?> = _latency.asStateFlow()
 
+    /// The user pressed 「只看不控」 on this session. The host may still grant
+    /// input (its welcome was sent before the tap), but this phone stops
+    /// sending any: the picture and the sound keep coming, the host's mouse
+    /// and keyboard stay untouched, and no `forbidden` error is provoked.
+    /// The switch lives with the connection, not the page, so leaving for the
+    /// home page and coming back does not silently re-arm input.
+    private val _viewOnly = MutableStateFlow(false)
+    val viewOnly: StateFlow<Boolean> = _viewOnly.asStateFlow()
+
+    fun setViewOnly(on: Boolean) {
+        _viewOnly.value = on
+        Log.i(TAG, "local view-only ${if (on) "on" else "off"}")
+    }
+
     /// The host's text clipboard and the last clipboard notice. The remote
     /// text is what the screen mirrors into the phone clipboard; `revision`
     /// distinguishes "the host clipboard changed" from a recomposition.
@@ -346,6 +360,10 @@ class MolinkConnection(
     /// Logged once per socket: a tap on a 「仅查看」 picture would otherwise
     /// print one line per finger move.
     private var inputBlockedLogged = false
+
+    /// Same one-line courtesy for the local 「只看不控」 switch: a finger on
+    /// the picture would otherwise log every suppressed event.
+    private var viewOnlyLogged = false
     private var pingJob: Job? = null
     private var welcomeJob: Job? = null
     private var pullJob: Job? = null
@@ -949,10 +967,21 @@ class MolinkConnection(
         _connectedAt.value = null
     }
 
-    /// True when the current welcome grants input. Before a welcome (no
-    /// session yet) the historical answer is "yes"; the socket is null then,
-    /// so the send is a no-op either way.
+    /// True when the current welcome grants input and the user has not put
+    /// this session in 「只看不控」. Before a welcome (no session yet) the
+    /// historical answer is "yes"; the socket is null then, so the send is a
+    /// no-op either way.
     private fun inputAllowed(): Boolean {
+        // Local first: a view-only phone must not even reach the host, so the
+        // host never sees a stray click after the toggle.
+        if (_viewOnly.value) {
+            if (!viewOnlyLogged) {
+                viewOnlyLogged = true
+                Log.i(TAG, "input suppressed: local view-only")
+            }
+            return false
+        }
+        viewOnlyLogged = false
         val caps = (_state.value as? ConnectionState.Connected)?.session?.caps
         if (caps != null && !caps.input) {
             if (!inputBlockedLogged) {

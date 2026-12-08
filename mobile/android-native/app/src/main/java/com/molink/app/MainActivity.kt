@@ -160,7 +160,6 @@ import com.molink.app.net.ScanTarget
 import com.molink.app.net.SessionCaps
 import com.molink.app.net.TotpCode
 import com.molink.app.net.latencyTier
-import com.molink.app.net.formatThroughput
 import com.molink.app.net.planFor
 import com.molink.app.render.AudioFocusPolicy
 import com.molink.app.store.AppSettings
@@ -182,6 +181,8 @@ import com.molink.app.ui.HomeLayout
 import com.molink.app.ui.FileChrome
 import com.molink.app.ui.PanelLayout
 import com.molink.app.ui.ToolbarLayout
+import com.molink.app.ui.ToolbarStats
+import com.molink.app.ui.ViewOnlyButton
 import com.molink.app.ui.QrScannerScreen
 import com.molink.app.ui.SessionBackTarget
 import com.molink.app.ui.sessionBackTarget
@@ -2869,6 +2870,10 @@ private fun SessionScreen(
     val recovery by connection.recovery.collectAsState()
     val audio by connection.audio.collectAsState()
     val connectedAt by connection.connectedAt.collectAsState()
+    // 「只看不控」: a local switch on top of the host's capabilities. Turning it
+    // on stops every outbound input event without dropping the socket, so the
+    // user can hand the phone around while the host keeps showing its screen.
+    val viewOnly by connection.viewOnly.collectAsState()
     // The tile picture is painted on the socket thread, so its frame counter
     // arrives as a flow and is mirrored into Compose state on this thread; the
     // canvas reads that inside the draw scope, which invalidates the draw
@@ -3025,13 +3030,16 @@ private fun SessionScreen(
         // connected"; the real state is the reconnect message.
         connectionState is ConnectionState.Reconnecting -> status
         connectionState is ConnectionState.Failed -> status
-        stats.hasPicture -> {
-            // Two short lines fit the narrow column beside the seven buttons.
-            // The codec name is the longest field and the one that changes
-            // least; the quality panel already shows the live decoder, so the
-            // toolbar keeps the numbers a user acts on.
-            "${stats.width}×${stats.height} · ${stats.fps}fps\n" +
-                formatThroughput(stats.kbps)
+        // The picture numbers stay in the toolbar for as long as the socket is
+        // up; before the first frame (or before the host names a size) they
+        // read `--` instead of vanishing, so the field never looks forgotten.
+        connectionState is ConnectionState.Connected -> {
+            ToolbarStats.line(
+                width = liveWidth,
+                height = liveHeight,
+                kbps = stats.kbps,
+                fps = stats.fps,
+            )
         }
         else -> status
     }
@@ -3144,6 +3152,7 @@ private fun SessionScreen(
     val activity = LocalContext.current as? MainActivity
     val hardwareInputAllowed by rememberUpdatedState(
         connectionState is ConnectionState.Connected &&
+            !viewOnly &&
             !infoOpen && !sessionsOpen && !filesOpen && !qualityOpen &&
             !clipboardOpen && !codePrompt && !totpPrompt && !imeVisible,
     )
@@ -3224,6 +3233,11 @@ private fun SessionScreen(
     // moves it relatively, so the finger never covers the point it aims at;
     // a tap clicks where the cursor stands and a long press is a right click.
     val trackpadNow by rememberUpdatedState(pointerMode == PointerMode.TRACKPAD)
+    // Same treatment for 「只看不控」: the gesture handler is not restarted when
+    // the switch flips (that would cancel a pinch in progress), it reads the
+    // current value and only changes the hint -- the socket itself drops the
+    // events either way.
+    val viewOnlyNow by rememberUpdatedState(viewOnly)
     var cursor by remember(host.address) { mutableStateOf(Offset(0.5f, 0.5f)) }
 
     LaunchedEffect(imeRequest) {
@@ -3435,6 +3449,8 @@ private fun SessionScreen(
                             }
                             if (!caps.input) {
                                 gestureHint = "仅查看会话：主机未授予输入权限"
+                            } else if (viewOnlyNow) {
+                                gestureHint = "只看不控：不会向主机发送输入"
                             }
                             down.consume()
                             // A tap on the picture is a click on the remote
@@ -4100,6 +4116,15 @@ private fun SessionScreen(
                     fontScale = LocalDensity.current.fontScale,
                 )
                 val stackPort = ToolbarLayout.stackLabelPort(twoRows, labelParts.port != null)
+                // An eighth button (「只看不控」) would leave the host name about
+                // 56 dp at 36 dp each on a portrait phone; the 32 dp box buys
+                // the label back the column the address needs. Wide screens
+                // (landscape, tablets) keep the larger box.
+                val buttonSize = if (ToolbarLayout.compactButtons(maxWidth.value)) {
+                    32.dp
+                } else {
+                    36.dp
+                }
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(
@@ -4185,6 +4210,25 @@ private fun SessionScreen(
                                             .padding(horizontal = 3.dp),
                                     )
                                 }
+                                // The local switch is not the host's policy: the
+                                // host still grants input, this phone just stops
+                                // sending it. It gets its own word rather than a
+                                // second 「仅查看」 badge, which would misreport
+                                // what the host said.
+                                if (viewOnly) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "只看不控",
+                                        color = Color(0xFFFFC66D),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .background(
+                                                Color(0x33FFC66D),
+                                                RoundedCornerShape(5.dp),
+                                            )
+                                            .padding(horizontal = 3.dp),
+                                    )
+                                }
                             }
                             if (!twoRows) {
                                 Text(
@@ -4205,7 +4249,12 @@ private fun SessionScreen(
                         // —— controls that need a capability the welcome did not grant
                         // are absent rather than dead. The host's 「仅查看」 policy hides
                         // the keyboard, the key strip, the clipboard and the file page.
-                        if (caps.input) {
+                        // The local 「只看不控」 switch narrows the same set: it is
+                        // only an option while the host still grants input, and
+                        // while it is on the input controls disappear rather
+                        // than silently do nothing.
+                        val inputControls = caps.input && !viewOnly
+                        if (inputControls) {
                             IconButton(onClick = {
                                 if (imeVisibleNow) {
                                     keyboard?.hide()
@@ -4219,7 +4268,7 @@ private fun SessionScreen(
                                     keysOpen = false
                                     imeRequest += 1
                                 }
-                            }, modifier = Modifier.size(36.dp)) {
+                            }, modifier = Modifier.size(buttonSize)) {
                                 Icon(
                                     Icons.Filled.Keyboard,
                                     contentDescription = if (imeVisibleNow) "收起键盘" else "键盘",
@@ -4236,7 +4285,7 @@ private fun SessionScreen(
                                     releaseHeldModifiers()
                                     keysOpen = false
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(buttonSize),
                             ) {
                                 Icon(
                                     Icons.Filled.ContentPaste,
@@ -4245,11 +4294,11 @@ private fun SessionScreen(
                                 )
                             }
                         }
-                        if (caps.input) {
+                        if (inputControls) {
                             IconButton(onClick = {
                                 keysOpen = !keysOpen
                                 if (!keysOpen) releaseHeldModifiers()
-                            }, modifier = Modifier.size(36.dp)) {
+                            }, modifier = Modifier.size(buttonSize)) {
                                 Icon(
                                     Icons.Filled.MoreHoriz,
                                     contentDescription = "组合键",
@@ -4260,7 +4309,7 @@ private fun SessionScreen(
                         IconButton(onClick = {
                             qualityOpen = true
                             toolbarVisible = true
-                        }, modifier = Modifier.size(36.dp)) {
+                        }, modifier = Modifier.size(buttonSize)) {
                             Icon(
                                 Icons.Filled.Tune,
                                 // The panel holds both the monitor picker and the
@@ -4273,7 +4322,7 @@ private fun SessionScreen(
                         if (caps.files) {
                             IconButton(
                                 onClick = { filesOpen = true },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(buttonSize),
                             ) {
                                 Icon(
                                     Icons.Filled.Folder,
@@ -4282,17 +4331,45 @@ private fun SessionScreen(
                                 )
                             }
                         }
+                        // 「只看不控」 keeps the socket and the picture but stops
+                        // every outbound input event (see MolinkConnection.
+                        // inputAllowed). The strip's latched modifiers and the
+                        // IME are released first: a Ctrl left down on the host
+                        // would turn the next person's keystroke into a
+                        // shortcut, and an open keyboard would swallow taps
+                        // meant to be local.
+                        if (caps.input) {
+                            ViewOnlyButton(
+                                viewOnly = viewOnly,
+                                onClick = {
+                                    if (!viewOnly) {
+                                        releaseHeldModifiers()
+                                        keysOpen = false
+                                        if (imeVisibleNow) {
+                                            keyboard?.hide()
+                                            focusManager.clearFocus(force = true)
+                                        }
+                                        gestureHint = "只看不控：已停止发送鼠标与键盘"
+                                    } else {
+                                        gestureHint = "已恢复控制"
+                                    }
+                                    connection.setViewOnly(!viewOnly)
+                                    toolbarVisible = true
+                                },
+                                modifier = Modifier.size(buttonSize),
+                            )
+                        }
                         // Back to the home page with the session still running; the
                         // home page then shows it as a live session the user can
                         // return to or end. The X is the only way to hang up.
-                        IconButton(onClick = { hideSession() }, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = { hideSession() }, modifier = Modifier.size(buttonSize)) {
                             Icon(
                                 Icons.Filled.ArrowBack,
                                 contentDescription = "返回首页，保持连接",
                                 tint = Color.White,
                             )
                         }
-                        IconButton(onClick = onDisconnect, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onDisconnect, modifier = Modifier.size(buttonSize)) {
                             Icon(Icons.Filled.Close, contentDescription = "断开", tint = Color.White)
                         }
                     }
@@ -4355,7 +4432,7 @@ private fun SessionScreen(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
-        if (caps.input && keysOpen && !filesOpen && !qualityOpen) {
+        if (caps.input && !viewOnly && keysOpen && !filesOpen && !qualityOpen) {
             KeyStrip(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
