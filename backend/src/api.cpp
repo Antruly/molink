@@ -47,6 +47,7 @@
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
 #include "protocol/hello_version.h"
+#include "security_settings.h"
 #include "server_status_json.h"
 #include "stats/host_stats.h"
 #include "ui_store.h"
@@ -781,7 +782,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     const std::string& path = req.path();
     const bool is_api = path.compare(0, 5, "/api/") == 0;
     // /api/device is loopback-only and self-checks the peer address.
+    // /api/settings/security validates its own credential: scripting the
+    // idle-lock acceptance run needs the shell's client token, which is not a
+    // session token, and the route must still refuse a bare request.
     if (!is_api || path == "/api/health" || path == "/api/device" ||
+        path == "/api/settings/security" ||
         path == "/api/state" || path == "/api/login" ||
         path == "/api/transports" || path == "/api/ui-preferences") {
       next();
@@ -2505,9 +2510,16 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              resp.end();
            });
 
+  // The idle timeout the persisted file holds. Read once at startup and
+  // updated by every successful write, so the security routes can report where
+  // the live value came from without a synchronous file read per request.
+  auto lock_file_seconds = std::make_shared<std::atomic<int>>(
+      load_lock_timeout_setting(-1));
+
   app.post("/api/lock-timeout",
-           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
-                  uvcpp_web_next) {
+           [deps, lock_file_seconds](uvcpp_web_request& req,
+                                     uvcpp_web_response& resp,
+                                     uvcpp_web_next) {
              if (!deps.lock) {
                resp.status(503).json_str(R"({"error":"locking unavailable"})");
                resp.end();
@@ -2530,11 +2542,117 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              }
              deps.lock->set_timeout_seconds(value);
              save_lock_timeout_setting(value);
+             lock_file_seconds->store(value);
              uvcpp_json j;
              j["lock_timeout"] = value;
              resp.json(j);
              resp.end();
            });
+
+  // ---- Scriptable idle lock -------------------------------------------
+  // W3 (the 60 s idle lock) used to be checkable only by waiting on the UI.
+  // This pair is the machine-readable form: GET answers what the lock will do
+  // and why, PUT changes it. Reads are open to an authenticated session (the
+  // same rule as /api/settings); writes need a session token or, on loopback,
+  // the shell's client token, so an acceptance script can use either.
+  auto security_source = [deps, lock_file_seconds](int live_seconds) {
+    return security_settings_source(deps.config.lock_timeout_explicit,
+                                    lock_file_seconds->load(), live_seconds);
+  };
+
+  app.get("/api/settings/security",
+          [deps, security_source](uvcpp_web_request& req,
+                                  uvcpp_web_response& resp,
+                                  uvcpp_web_next) {
+            if (!remote_ok(req, deps)) {
+              resp.status(403).json_str(R"({"code":"loopback_only"})");
+              resp.end();
+              return;
+            }
+            // The live value is what the lock actually enforces; falling back
+            // to the configured one keeps the route useful without a lock.
+            const int seconds =
+                deps.lock ? deps.lock->timeout_seconds()
+                          : deps.config.lock_timeout_seconds;
+            const security_settings_view view =
+                read_security_settings(seconds, security_source(seconds));
+            resp.set_header("Cache-Control", "no-store")
+                .json(security_settings_json(view));
+            resp.end();
+          });
+
+  app.put("/api/settings/security",
+          [deps, security_source, lock_file_seconds](uvcpp_web_request& req,
+                                  uvcpp_web_response& resp,
+                                  uvcpp_web_next) {
+            const bool loopback = is_loopback_peer(req.peer_ip());
+            const std::string* query_client = req.query("client");
+            const bool client_ok =
+                !deps.client_token.empty() &&
+                (constant_time_equals(req.header("X-MoLink-Client"),
+                                      deps.client_token) ||
+                 (query_client != nullptr &&
+                  constant_time_equals(*query_client, deps.client_token)));
+            const bool session_ok =
+                deps.auth && deps.auth->valid_session(bearer_token(req));
+            if (check_security_write(loopback, client_ok, session_ok) !=
+                security_write_gate::allowed) {
+              uvcpp_json body;
+              body["type"] = "error";
+              body["code"] = "unauthorized";
+              body["message"] =
+                  "writing the security settings needs a session or the "
+                  "shell's client token";
+              resp.status(security_write_http_status(
+                              security_write_gate::unauthorized))
+                  .set_header("WWW-Authenticate", "Bearer")
+                  .json(body);
+              resp.end();
+              return;
+            }
+            if (!deps.lock) {
+              resp.status(503).json_str(R"({"code":"locking_unavailable"})");
+              resp.end();
+              return;
+            }
+            security_settings_update_result update =
+                parse_security_settings_update(req.body_str());
+            if (update.status != security_update_status::ok) {
+              uvcpp_json body;
+              body["type"] = "error";
+              body["code"] = security_update_status_code(update.status);
+              body["message"] = update.message;
+              resp.status(400).json(body);
+              resp.end();
+              return;
+            }
+            int seconds = deps.lock->timeout_seconds();
+            std::string error;
+            if (!apply_security_settings_update(update.update, seconds,
+                                                seconds, error)) {
+              uvcpp_json body;
+              body["type"] = "error";
+              body["code"] =
+                  security_update_status_code(security_update_status::conflict);
+              body["message"] = error;
+              resp.status(400).json(body);
+              resp.end();
+              return;
+            }
+            deps.lock->set_timeout_seconds(seconds);
+            save_lock_timeout_setting(seconds);
+            lock_file_seconds->store(seconds);
+            log_remote_setting_change(req, "security.idle_lock");
+            uvcpp_json j =
+                security_settings_json(read_security_settings(
+                    deps.lock->timeout_seconds(),
+                    security_source(deps.lock->timeout_seconds())));
+            // --lock-timeout pins the value for this launch; the file is still
+            // written so the next launch without the flag uses it.
+            j["restart_required"] = false;
+            resp.set_header("Cache-Control", "no-store").json(j);
+            resp.end();
+          });
 
   app.get("/api/device",
           [deps, virtual_clipboard_service](uvcpp_web_request& req,

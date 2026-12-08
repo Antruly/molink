@@ -279,6 +279,7 @@ set(MOLINK_CORE_SOURCES
   src/diag_log.cpp
   src/discovery.cpp
   src/download_root.cpp
+  src/security_settings.cpp
   src/settings.cpp
   src/totp.cpp
   src/ui_store.cpp
@@ -1037,6 +1038,43 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME settings COMMAND molink-core-settings-test)
+
+# The W3 idle-lock contract behind GET/PUT /api/settings/security: the default
+# document, a write that survives save/load, the token requirement and the
+# field validation. Guarded because the document is built with uvcpp_json.
+if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})
+  add_executable(molink-core-security-settings-test
+    tests/security_settings_test.cpp
+    src/security_settings.cpp
+    src/lock_state.cpp
+    src/identity.cpp
+    src/config.cpp
+    src/util.cpp
+    src/platform/platform_executable.cpp
+    src/platform/platform_host.cpp
+    src/platform/file_info.cpp
+  )
+  molink_link_endpoint_text(molink-core-security-settings-test)
+  target_include_directories(molink-core-security-settings-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-security-settings-test BEFORE PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-security-settings-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib" "${UVP_UVCPP_PREFIX}/bin")
+  endif()
+  target_link_libraries(molink-core-security-settings-test PRIVATE
+    ${UVP_UVCPP_TARGET})
+  if(WIN32)
+    # identity.cpp and file_info.cpp use the Win32 shell/session APIs, and
+    # lock_state.cpp stores bans as a private file.
+    target_link_libraries(molink-core-security-settings-test PRIVATE
+      shell32 ole32 bcrypt)
+  endif()
+  set_target_properties(molink-core-security-settings-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME security_settings
+    COMMAND molink-core-security-settings-test)
+endif()
 
 # In-process crash dump: a forked child raises SIGSEGV and the installed
 # handler must leave a non-empty report with the signal name and raw frame

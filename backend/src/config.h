@@ -6,6 +6,13 @@
 
 namespace molink {
 
+/// Idle seconds before the remote UI locks, used when neither the command line
+/// nor the persisted UI setting chooses a value. Zero disables the lock.
+inline constexpr int kDefaultIdleLockSeconds = 60;
+/// Largest accepted idle timeout. Values are whole seconds; a day is far more
+/// than the UI offers and still keeps the stored file parseable.
+inline constexpr int kMaxIdleLockSeconds = 86400;
+
 struct core_config {
   /// The listener binds all interfaces by default so the Security toggle can
   /// take effect without a restart. Non-loopback TCP connections are closed
@@ -62,8 +69,8 @@ struct core_config {
   bool no_clipboard = false;
   /// Directory served at "/" (the built frontend). Empty = auto-detect.
   std::string web_root;
-  /// Idle seconds before the UI locks; 0 disables. Default 60.
-  int lock_timeout_seconds = 60;
+  /// Idle seconds before the UI locks; 0 disables.
+  int lock_timeout_seconds = kDefaultIdleLockSeconds;
   /// True when --lock-timeout was given, so a persisted UI setting is ignored.
   bool lock_timeout_explicit = false;
   /// Headless self-update: check (and install) the latest release, then exit.

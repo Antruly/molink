@@ -63,7 +63,7 @@ int load_lock_timeout_setting(int fallback) {
   if (!read_file(fs::path(dir) / "lock_timeout", value)) return fallback;
   try {
     const int seconds = std::stoi(value);
-    if (seconds < 0 || seconds > 86400) return fallback;
+    if (seconds < 0 || seconds > kMaxIdleLockSeconds) return fallback;
     return seconds;
   } catch (...) {
     return fallback;

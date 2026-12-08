@@ -754,6 +754,8 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | GET | `/api/discovery` | 是 + 仅回环 | 局域网发现的设备列表 |
 | GET | `/api/settings` | 是 + 仅回环 | 安全设置与长期授权码 |
 | POST | `/api/settings?allow_remote=&allow_web=&discovery=&name=&ip_allowlist=` | 是 + 仅回环 | 修改安全设置 |
+| GET | `/api/settings/security` | 是 | 空闲锁定的实际值：`idle_lock_seconds`、`lock_on_idle`、`source`（`default`/`user`/`command_line`） |
+| PUT | `/api/settings/security` | 是；回环可用 `X-MoLink-Client` | 修改空闲锁定；body `{"idle_lock_seconds":N}` 或 `{"lock_on_idle":true/false}`，0 = 从不 |
 | POST | `/api/auth/code?mode=&uses=&value=` | 是 + 仅回环 | 切换/刷新单次或多次临时码 |
 | POST | `/api/auth/long-term?value=` | 是 + 仅回环 | 设置/生成长期授权码 |
 | GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数 |
@@ -763,6 +765,40 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | POST | `/api/lock-timeout?seconds=` | 是 | 修改并持久化空闲锁定时间（0 = 从不） |
 | POST | `/api/network?tcp=&udp=` | 是 | 修改并持久化 TCP/UDP 端口；重启后生效 |
 | GET | `/` | 否 | 配置了 `--web-root` 时返回前端 `index.html`，否则返回服务自述 JSON |
+
+### 空闲锁定（W3）的脚本化验收
+
+`GET/PUT /api/settings/security` 是同一份运行时值的可读可写形式，供无人值守的
+验收脚本使用，不必再看 UI：
+
+```bash
+# 读取：60 秒默认值、开锁、来源为默认
+curl -s http://127.0.0.1:28418/api/settings/security
+# {"idle_lock_seconds":60,"lock_on_idle":true,"source":"default"}
+
+# 写回环（壳层的 client token 即可）：改成 120 秒
+CT=$(grep -o '"client_token":"[0-9a-f]*"' <就绪行文件> | cut -d'"' -f4)
+curl -s -X PUT -H "X-MoLink-Client: $CT" -H 'Content-Type: application/json' \
+     -d '{"idle_lock_seconds":120}' http://127.0.0.1:28418/api/settings/security
+# {"idle_lock_seconds":120,"lock_on_idle":true,"restart_required":false,"source":"user"}
+
+# 读回：同一个值，来源变成 user；重启后仍是 120
+curl -s http://127.0.0.1:28418/api/settings/security
+```
+
+- `idle_lock_seconds`：0 = 从不锁定；写入范围 0..86400。
+- `lock_on_idle`：`false` 等价于 0 秒；`true` 且不带秒数时，若当前为 0 则回到
+  编译默认 60。
+- `source`：`default`（命令行与文件都没指定）、`user`（持久化文件生效）、
+  `command_line`（`--lock-timeout` 覆盖了文件里的不同值）。PUT 之后该值写入
+  文件，来源随之变为 `user`（即使本次启动带了 `--lock-timeout`，下次不带即生效）。
+- 写入门槛与 `/api/settings` 不同：回环除了会话 token，还接受壳层的
+  `X-MoLink-Client`/`?client=`（验收脚本通常只有这个）；非回环必须是会话
+  token。无凭证返回 401 `{"code":"unauthorized"}`。
+- 字段校验：未知字段、非整数秒数、非布尔 `lock_on_idle`、以及
+  `idle_lock_seconds` 非 0 却 `lock_on_idle=false` 的冲突，都返回 400 并带
+  `code`（`unknown_field` / `invalid_idle_lock_seconds` /
+  `invalid_lock_on_idle` / `conflicting_fields`）。
 
 鉴权头（二者其一）使用 `/api/login` 返回的会话 token（不是授权码）：
 
