@@ -198,15 +198,10 @@ void test_timeout_and_shutdown() {
       static_cast<int>(::recv(pair.client, buffer, sizeof(buffer), 0));
   expect_eq(timed_out, -1, "a receive timeout returns -1");
   const int error = platform::socket_error();
-  // Winsock reports WSAETIMEDOUT; POSIX reports EAGAIN. Both mean "no data
-  // within the deadline", which is what the callers key on.
-#if defined(_WIN32)
-  const bool timeout_reported = error == WSAETIMEDOUT ||
-                                platform::error_would_block(error);
-#else
-  const bool timeout_reported = platform::error_would_block(error);
-#endif
-  expect(timeout_reported, "the timeout maps to would-block or timed-out");
+  // Winsock reports WSAETIMEDOUT, POSIX reports EAGAIN: both are the idle case
+  // the beacon loop keeps running through.
+  expect(platform::error_read_idle(error),
+         "the timeout maps to the idle read predicate");
   expect(!platform::error_interrupted(error),
          "a timeout is not an interrupted call");
 
@@ -223,6 +218,10 @@ void test_error_mapping() {
          "success is not treated as in-progress");
   expect(platform::error_interrupted(0) == false,
          "success is not treated as interrupted");
+  expect(platform::error_timed_out(0) == false,
+         "success is not treated as a timeout");
+  expect(platform::error_read_idle(0) == false,
+         "success is not an idle read");
 
 #if defined(_WIN32)
   expect(platform::error_would_block(WSAEWOULDBLOCK),
@@ -230,11 +229,22 @@ void test_error_mapping() {
   expect(platform::error_in_progress(WSAEINPROGRESS),
          "WSAEINPROGRESS is in-progress");
   expect(platform::error_interrupted(WSAEINTR), "WSAEINTR is interrupted");
+  expect(platform::error_timed_out(WSAETIMEDOUT),
+         "WSAETIMEDOUT is a timeout");
+  expect(platform::error_read_idle(WSAETIMEDOUT),
+         "WSAETIMEDOUT is an idle read");
+  expect(!platform::error_read_idle(WSAECONNRESET),
+         "WSAECONNRESET is a real error, not an idle read");
 #else
   expect(platform::error_would_block(EAGAIN), "EAGAIN is would-block");
   expect(platform::error_in_progress(EINPROGRESS),
          "EINPROGRESS is in-progress");
   expect(platform::error_interrupted(EINTR), "EINTR is interrupted");
+  expect(platform::error_timed_out(ETIMEDOUT), "ETIMEDOUT is a timeout");
+  expect(platform::error_read_idle(EAGAIN) && platform::error_read_idle(EINTR),
+         "would-block and interrupted both count as an idle read");
+  expect(!platform::error_read_idle(ECONNRESET),
+         "ECONNRESET is a real error, not an idle read");
 #endif
 
   expect(!platform::error_would_block(-1), "an unknown error is not would-block");

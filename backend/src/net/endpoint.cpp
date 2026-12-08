@@ -3,19 +3,10 @@
 #include <cstring>
 #include <vector>
 
-#if defined(_WIN32)
-// winsock2.h must come first, or windows.h brings the old winsock.h and
-// sockaddr ends up defined twice.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#endif
+// winsock2.h must come before windows.h, which is the ordering rule the
+// platform socket header already encodes; the address literals parsed here use
+// the same inet_pton / AF_INET spellings on both sides.
+#include "platform/socket.h"
 
 namespace molink::net {
 namespace {

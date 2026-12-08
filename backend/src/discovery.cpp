@@ -13,13 +13,6 @@
 
 #include "platform/socket.h"
 
-#if !defined(_WIN32)
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
-
 namespace molink {
 namespace {
 
@@ -29,17 +22,6 @@ using sock_len = platform::socket_length;
 
 constexpr uint64_t kBeaconIntervalMs = 2000;
 constexpr uint64_t kPeerExpiryMs = 6000;
-
-/// A receive timeout is the normal idle case here: the beacon thread wakes up
-/// every 500 ms just to notice shutdown, so only a real error is fatal.
-bool recv_timed_out() {
-#if defined(_WIN32)
-  const int error = WSAGetLastError();
-  return error == WSAETIMEDOUT || error == WSAEWOULDBLOCK;
-#else
-  return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-#endif
-}
 
 }  // namespace
 
@@ -168,8 +150,11 @@ void discovery_service::run() {
           peers_[peer.device_id] = std::move(peer);
         }
       }
-    } else if (received < 0 && !recv_timed_out()) {
-      // Keep running; a transient error should not kill discovery.
+    } else if (received < 0) {
+      // The receive deadline is the normal idle case: the beacon thread wakes
+      // up every 500 ms just to notice shutdown. Anything else is a real
+      // error, which ends the loop instead of spinning on it.
+      if (!platform::error_read_idle(platform::socket_error())) break;
     }
 
     const uint64_t now_ms_value = now_ms();
