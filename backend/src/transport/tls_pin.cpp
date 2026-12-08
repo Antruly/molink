@@ -8,6 +8,8 @@
 #include <string>
 #include <system_error>
 
+#include "platform/private_file.h"
+
 #ifndef MOLINK_HAVE_OPENSSL
 #define MOLINK_HAVE_OPENSSL 0
 #endif
@@ -43,25 +45,29 @@ std::string digest_of(X509* cert) {
 }
 #endif
 
+/// The cache directory. Every process that pins a certificate lands here, so
+/// it is forced owner-only before the first PEM is written: the temp parent is
+/// world-writable and the default umask would leave the directory listable and
+/// (on a shared group) writable by other local accounts.
 fs::path pin_directory() {
   std::error_code ignored;
   const fs::path dir = fs::temp_directory_path(ignored) / "molink-pins";
   fs::create_directories(dir, ignored);
+  platform::restrict_directory_to_owner(dir.string());
   return dir;
 }
 
-bool write_private(const fs::path& path, const std::string& content) {
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  if (!out) return false;
-  out.write(content.data(), static_cast<std::streamsize>(content.size()));
-  if (!out.good()) return false;
-  out.close();
-#if !defined(_WIN32)
-  std::error_code ignored;
-  fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write,
-                  fs::perm_options::replace, ignored);
-#endif
-  return true;
+/// Store @p content under @p path through the shared private-file writer.
+///
+/// The pinned certificate is handed to the TLS stack as a CA file while this
+/// code may still be refreshing it, so the write has to be atomic: the shared
+/// writer fills `<path>.tmp` owner-only and renames it over the target in one
+/// step, and a reader therefore sees either the old PEM or the new one, never
+/// a half-written file. A plain truncating open would also follow a symlink
+/// planted at the predictable cache name and write through it.
+bool store_private(const fs::path& path, const std::string& content,
+                   std::string& err) {
+  return platform::write_private_file(path.string(), content, err);
 }
 
 }  // namespace
@@ -129,8 +135,9 @@ pinned_certificate pin_certificate(const std::string& pem,
   const fs::path path = pin_directory() / (name + ".pem");
   std::error_code ignored;
   if (!fs::exists(path, ignored)) {
-    if (!write_private(path, pem)) {
-      result.error = "could not cache the certificate";
+    std::string write_error;
+    if (!store_private(path, pem, write_error)) {
+      result.error = "could not cache the certificate: " + write_error;
       return result;
     }
   } else {
@@ -138,8 +145,9 @@ pinned_certificate pin_certificate(const std::string& pem,
     std::ifstream in(path, std::ios::binary);
     std::string existing((std::istreambuf_iterator<char>(in)),
                          std::istreambuf_iterator<char>());
-    if (existing != pem && !write_private(path, pem)) {
-      result.error = "could not refresh the certificate cache";
+    std::string write_error;
+    if (existing != pem && !store_private(path, pem, write_error)) {
+      result.error = "could not refresh the certificate cache: " + write_error;
       return result;
     }
   }

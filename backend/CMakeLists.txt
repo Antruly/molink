@@ -2079,6 +2079,31 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME display_layout COMMAND molink-core-display-layout-test)
 
+# The pinned-certificate cache: content-addressed name, reuse, refresh after a
+# damaged entry, and the write itself. The last part is the point of the test:
+# every store goes through the shared private-file writer, so the PEM lands
+# owner-only, atomically, and never through a symlink planted at the
+# predictable cache name.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-tls-pin-cache-test
+    tests/tls_pin_cache_test.cpp
+    src/transport/tls_pin.cpp
+  )
+  target_include_directories(molink-core-tls-pin-cache-test PRIVATE src)
+  target_compile_definitions(molink-core-tls-pin-cache-test PRIVATE
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-tls-pin-cache-test PRIVATE
+    OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-tls-pin-cache-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER ${uvp_config} uvp_config_upper)
+    set_target_properties(molink-core-tls-pin-cache-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  add_test(NAME tls_pin_cache COMMAND molink-core-tls-pin-cache-test)
+endif()
+
 # Per-OS home/cache/clipboard path policy: pure functions over an injected
 # environment, so the Windows and macOS layouts are asserted on every CI host.
 add_executable(molink-core-platform-paths-test
