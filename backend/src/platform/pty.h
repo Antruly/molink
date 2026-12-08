@@ -7,8 +7,8 @@
 namespace molink {
 
 /// Platform-private backend state (the ConPTY handles on Windows). Defined in
-/// pty.cpp so <windows.h> — and its min()/max() macros — never reaches this
-/// header's other includers.
+/// pty_windows.cpp so <windows.h> — and its min()/max() macros — never reaches
+/// this header's other includers.
 struct pty_impl;
 
 /// A spawned pseudo-terminal. `fd` is the master side; `pid` is the child

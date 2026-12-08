@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "terminal/pty.h"
+#include "platform/pty.h"
 
 namespace molink {
 

@@ -45,7 +45,7 @@
 #include "protocol/frame_packet.h"
 #include "protocol/hello_version.h"
 #include "protocol/terminal_frame.h"
-#include "terminal/pty.h"
+#include "platform/pty.h"
 #include "terminal/terminal_service.h"
 #include "service_control.h"
 #include "session_auth.h"

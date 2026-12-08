@@ -29,7 +29,7 @@
 
 #include "core_supervisor.h"
 #include "service_paths.h"
-#include "terminal/helper_protocol.h"
+#include "platform/helper_protocol.h"
 
 namespace {
 

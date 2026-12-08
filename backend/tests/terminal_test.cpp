@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "diag_log.h"
-#include "terminal/pty.h"
+#include "platform/pty.h"
 #include "terminal/terminal_service.h"
 
 namespace {
