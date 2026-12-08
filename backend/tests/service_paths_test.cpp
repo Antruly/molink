@@ -14,6 +14,12 @@ using molink::service_paths::global_object_name;
 using molink::service_paths::is_core_path_in_dir;
 using molink::service_paths::is_service_dir_artifact;
 using molink::service_paths::is_legacy_service;
+using molink::service_paths::is_service_pending_delete;
+using molink::service_paths::kErrorServiceDoesNotExist;
+using molink::service_paths::kErrorServiceExists;
+using molink::service_paths::kErrorServiceMarkedForDelete;
+using molink::service_paths::kServiceDeleteRetryAttempts;
+using molink::service_paths::kServiceDeleteRetryDelayMs;
 using molink::service_paths::paths;
 using molink::service_paths::resolve;
 
@@ -240,6 +246,28 @@ int main() {
          "a subdirectory entry is not a file artifact");
   expect(!is_service_dir_artifact(L""),
          "an empty name matches nothing");
+
+  // 9. The SCM delete window. DeleteService only marks a service; the name
+  //    stays reserved while the old image exits, and CreateService answers
+  //    1072 until it is gone. An upgrade installs seconds after uninstalling,
+  //    so this is the retry condition, not a fatal error. It is pinned here
+  //    because main.cpp cannot be built or run on this host.
+  expect(is_service_pending_delete(kErrorServiceMarkedForDelete),
+         "1072 means the name is still reserved and the install must wait");
+  expect(!is_service_pending_delete(kErrorServiceExists),
+         "an existing service is configured, not retried");
+  expect(!is_service_pending_delete(kErrorServiceDoesNotExist),
+         "1060 means the name is free, which is not a reason to wait");
+  expect(!is_service_pending_delete(0),
+         "success is not a pending delete");
+  expect(kErrorServiceDoesNotExist == 1060 &&
+             kErrorServiceExists == 1071 &&
+             kErrorServiceMarkedForDelete == 1072,
+         "the codes match the Win32 SCM constants");
+  expect(kServiceDeleteRetryAttempts * kServiceDeleteRetryDelayMs >= 4000,
+         "the delete wait covers the usual SCM bookkeeping delay");
+  expect(kServiceDeleteRetryAttempts <= 40,
+         "the wait stays short enough not to hang a silent install");
 
   std::printf("service_paths: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

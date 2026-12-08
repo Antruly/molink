@@ -98,6 +98,10 @@ bool is_service_dir_artifact(std::wstring_view file_name) {
   return false;
 }
 
+bool is_service_pending_delete(unsigned long error) {
+  return error == kErrorServiceMarkedForDelete;
+}
+
 bool is_core_path_in_dir(std::wstring_view core_path,
                          std::wstring_view directory) {
   if (core_path.empty() || directory.empty()) return false;

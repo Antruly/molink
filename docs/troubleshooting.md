@@ -64,6 +64,24 @@ cdb -z core-50948-1795871038.dmp -c ".ecxr; kb"
 - **WS 发帧**（已修）：会话断开后仍向已释放连接发视频帧，崩在 zlib。0.12.32 起用 libuvcpp 1.12.0 的 `retired` 守卫 + 会话侧先停推送。
 - **ID 服务器心跳**（未结案）：服务器连不上时，心跳线程里 `uvcpp_http_client::connect_wait` 的 `uv_run` 偶发 SIGSEGV（issue #163）。0.12.52 起会留下 `crash-*.txt`，下次出现请按上面三样一起提。
 
+## Windows 升级后服务不在了（`sc query moLinkSession` 报 1060）
+
+覆盖安装会先跑旧版本的卸载（`molink-service.exe --uninstall`），紧接着跑新版本的
+`--install`。`DeleteService` 只是标记删除：旧的服务进程退出、句柄关闭之前，服务名
+仍被 SCM 占着，此时 `CreateService` 返回 1072（服务已被标记删除）。早期版本把它当
+成失败，于是文件装好了、服务却没注册——`sc query` 报 1060，锁屏/登录页远程用不了。
+
+0.12.164 起两条路径都不再踩这个窗口：
+
+- `--uninstall` 在删除后等 SCM 真正释放服务名（最多约 5 秒），并把
+  `service name still reserved after uninstall` 写进 `install.log`；
+- `--install` 遇到 1072 每 250 ms 重试，最多 20 次，先写一行
+  `waiting for the previous service to finish deleting`。
+
+仍出现 1060 时先看 `%ProgramData%\moLink\service\install.log` 里的阶段名（
+`CreateService` / `StartService`）与错误码，再手动 `molink-service.exe --install`
+（管理员）补注册；这一步是幂等的。
+
 ## 服务模式没有桌面会话时
 
 终端会明确报 `terminal_unavailable`，不会静默用服务账户起 shell —— 这是设计行为，不是故障（见 `docs/protocol.md` 的终端一节）。

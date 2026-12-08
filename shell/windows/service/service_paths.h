@@ -90,6 +90,28 @@ int default_port_for(std::wstring_view service_name);
 /// writes and uninstall removes stays pinned by a host-independent unit test.
 bool is_service_dir_artifact(std::wstring_view file_name);
 
+/// Windows SCM error codes the install and uninstall paths have to name
+/// without including <windows.h> (this header is unit-tested on Linux).
+/// The values are the Win32 constants: ERROR_SERVICE_DOES_NOT_EXIST,
+/// ERROR_SERVICE_EXISTS and ERROR_SERVICE_MARKED_FOR_DELETE.
+inline constexpr unsigned long kErrorServiceDoesNotExist = 1060;
+inline constexpr unsigned long kErrorServiceExists = 1071;
+inline constexpr unsigned long kErrorServiceMarkedForDelete = 1072;
+
+/// How long the service binary waits for the SCM to finish deleting the
+/// previous instance before it gives up (about five seconds at 250 ms).
+inline constexpr int kServiceDeleteRetryAttempts = 20;
+inline constexpr int kServiceDeleteRetryDelayMs = 250;
+
+/// True when the SCM still reserves the service name because a previous
+/// uninstall (or the old version's service image) has not finished deleting
+/// it. DeleteService only marks the service; the name is released once the
+/// service process exits and every handle is closed. An upgrade installs
+/// seconds after uninstalling, so CreateService can hit this even though the
+/// delete is proceeding normally. Treating it as fatal leaves the upgrade
+/// with files copied and no registered service (sc query answers 1060).
+bool is_service_pending_delete(unsigned long error);
+
 /// True when `core_path` is exactly `<directory>\molink-core.exe`.
 ///
 /// This is a pure string comparison (case-insensitive, either slash accepted)

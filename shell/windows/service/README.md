@@ -17,6 +17,12 @@ Install as an administrator:
 sc start moLinkSession
 ```
 
+`--uninstall` deletes the service and then waits (up to ~5 s) until the SCM
+actually releases the name; `--install` retries `CreateService` on
+`ERROR_SERVICE_MARKED_FOR_DELETE` (1072) for the same window. Without that, an
+upgrade installs seconds after the old uninstall, hit 1072, gave up, and left
+the product with files but no service (`sc query` answers 1060).
+
 It listens on `\\.\pipe\molink-session` with an ACL for SYSTEM and
 Administrators only. One line per request, JSON response:
 
