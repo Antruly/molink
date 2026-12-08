@@ -1369,6 +1369,43 @@ set_target_properties(molink-core-session-auth-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME session_auth COMMAND molink-core-session-auth-test)
 
+# The verification-code refusal reasons (`wrong` / `used` / `expired` /
+# `rate_limited`) are the vocabulary of the `auth.code reject` log line and the
+# session error's `reason` field. The classifier is a pure header; the second
+# half runs auth_state so both agree.
+add_executable(molink-core-auth-reason-test
+  tests/auth_reason_test.cpp
+  src/settings.cpp
+  src/auth_state.cpp
+  src/config.cpp
+  src/download_root.cpp
+  src/platform/platform_executable.cpp
+  src/platform/platform_host.cpp
+  src/platform/file_info.cpp
+  src/identity.cpp
+  src/totp.cpp
+  src/util.cpp
+)
+molink_link_endpoint_text(molink-core-auth-reason-test)
+target_include_directories(molink-core-auth-reason-test PRIVATE src)
+if(WIN32)
+  # identity.cpp resolves the config directory through the shell API;
+  # auth_state.cpp reads the 2FA key's entropy through BCryptGenRandom.
+  target_link_libraries(molink-core-auth-reason-test PRIVATE shell32 ole32 bcrypt)
+endif()
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+  target_link_libraries(molink-core-auth-reason-test PRIVATE stdc++fs)
+endif()
+set_target_properties(molink-core-auth-reason-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-auth-reason-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME auth_reason COMMAND molink-core-auth-reason-test)
+
 # The disconnected overlay's countdown must use the Web's retry schedule.
 add_executable(molink-core-reconnect-policy-test
   tests/reconnect_policy_test.cpp

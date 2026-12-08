@@ -421,12 +421,13 @@ void send_json(session_transport* transport, const uvcpp_json& j) {
 }
 
 void send_error(session_transport* transport, const char* code,
-                const std::string& message) {
+                const std::string& message, const char* reason = nullptr) {
   // Every error handed to a viewer is also a host-side diagnostic. `err_code`
   // rather than `code` keeps the redactor from mistaking a machine error name
   // for a verification code.
   std::vector<diag_field> fields;
   fields.push_back({"err_code", code});
+  if (reason != nullptr) fields.push_back({"err_reason", reason});
   if (transport != nullptr) {
     fields.push_back({"peer", transport->peer_ip()});
     fields.push_back({"proto", transport->name()});
@@ -435,8 +436,43 @@ void send_error(session_transport* transport, const char* code,
   uvcpp_json j;
   j["type"] = "error";
   j["code"] = code;
+  // Machine-readable companion to `code` for errors whose cause is not the
+  // error name itself: `host_locked` and `invalid_token` can both carry
+  // `expired`/`used`/`wrong`, and a throttled refusal says `rate_limited`.
+  // Omitted when there is nothing more specific to say.
+  if (reason != nullptr) j["reason"] = reason;
   j["message"] = message;
   send_json(transport, j);
+}
+
+/// One line naming why a verification code was refused.
+///
+/// The structured form goes to the diagnostic log as `auth.code` with fields
+/// `reason` / `remaining` / `peer`; the plain line `auth.code reject
+/// reason=<r> remaining=<n>` on stderr is the console/probe contract, the same
+/// way `session transport=` is. `remaining` is the uses left on the temporary
+/// code for `expired`/`used`/`wrong`, and the seconds still to wait for
+/// `rate_limited` (-1 when the address is banned). Accepted credentials and
+/// refusals that are not about the code (a locked host, an already-recognised
+/// session token) log nothing here.
+void log_code_reject(session_transport* transport,
+                     const login_result& result) {
+  if (result.reason == auth_code_reason::none) return;
+  const char* reason = auth_code_reason_name(result.reason);
+  diag().log(diag_level::warn, "auth.code", "reject",
+             {{"reason", reason},
+              {"remaining", std::to_string(result.remaining)},
+              {"peer", transport != nullptr ? transport->peer_ip()
+                                            : std::string()}});
+  std::fprintf(stderr, "auth.code reject reason=%s remaining=%d\n", reason,
+               result.remaining);
+}
+
+/// The `reason` field for a refused credential, or null when the refusal was
+/// not caused by the code (a locked host accepts the code, it just needs it).
+const char* code_reject_field(const login_result& result) {
+  if (result.reason == auth_code_reason::none) return nullptr;
+  return auth_code_reason_name(result.reason);
 }
 
 constexpr capability kAllCapabilities[] = {
@@ -2533,9 +2569,17 @@ bool session_controller::start(const std::string* initial_token) {
     const int delay = options_.lock->attempt_delay(peer_ip);
     if (delay != 0) {
       const bool banned = delay < 0;
+      // The peer is blocked before its credential is read: this is not a wrong
+      // code, and no code is looked up for the line (the throttle itself is the
+      // reason). `remaining` is the seconds still to wait; -1 for a ban.
+      login_result throttled;
+      throttled.reason = auth_code_reason::rate_limited;
+      throttled.remaining = delay;
+      log_code_reject(transport.get(), throttled);
       send_error(transport.get(), banned ? "ip_banned" : "too_many_attempts",
                  banned ? "this address is blocked"
-                        : "too many failed attempts; wait before trying again");
+                        : "too many failed attempts; wait before trying again",
+                 "rate_limited");
       close_transport(transport_close::policy,
                        banned ? "ip banned" : "too many attempts");
       return false;
@@ -2665,6 +2709,8 @@ bool session_controller::start(const std::string* initial_token) {
     bool token_ok = false;
     bool session_token = false;
     bool totp_pending = false;
+    /// Why the query-string credential was refused, for the log/reply below.
+    login_result refused;
     if (options_.auth) {
       // With two-factor on, a bare code in the query string cannot carry the
       // second factor. Verify the first one without consuming it and let the
@@ -2672,6 +2718,10 @@ bool session_controller::start(const std::string* initial_token) {
       const bool totp_on = options_.auth->totp_required();
       const login_result result = options_.auth->login(
           *initial_token, std::string(), /*consume=*/!totp_on);
+      if (!result.ok && !result.totp_required) {
+        // Kept for the refusal reply below, which is outside this block.
+        refused = result;
+      }
       if (result.ok) {
         session_token = result.session_token;
         // A verification code unlocks an idle-locked host; a session token
@@ -2722,8 +2772,15 @@ bool session_controller::start(const std::string* initial_token) {
       // the per-address budget would let a page reconnect itself into a ban
       // while the host sits locked.
       if (!(locked && session_token)) {
+        // The credential in the query string was refused. Name why before the
+        // lock/limit handling below, so a wrong code and a spent code are
+        // distinguishable even when the attempt then trips the throttle.
+        log_code_reject(transport.get(), refused);
         diag().log(diag_level::warn, "session.auth", "token rejected",
-                   {{"peer", peer_ip}, {"method", "token"}, {"ok", "0"}});
+                   {{"peer", peer_ip},
+                    {"method", "token"},
+                    {"ok", "0"},
+                    {"reason", auth_code_reason_name(refused.reason)}});
         if (options_.lock) {
           const int delay = options_.lock->record_failure(peer_ip);
           if (delay != 0) {
@@ -2731,7 +2788,8 @@ bool session_controller::start(const std::string* initial_token) {
             send_error(transport.get(),
                        banned ? "ip_banned" : "too_many_attempts",
                        banned ? "this address is blocked"
-                              : "too many failed attempts; wait before trying again");
+                              : "too many failed attempts; wait before trying again",
+                       "rate_limited");
             close_transport(transport_close::policy,
                              banned ? "ip banned" : "too many attempts");
             return false;
@@ -2739,7 +2797,8 @@ bool session_controller::start(const std::string* initial_token) {
         }
       }
       send_error(transport.get(), "host_locked",
-                 "the host is locked; enter the verification code to unlock it");
+                 "the host is locked; enter the verification code to unlock it",
+                 code_reject_field(refused));
       close_transport(transport_close::policy, "host locked");
       return false;
     }
@@ -3871,6 +3930,9 @@ void session_controller::on_text(const std::string& text) {
     // a page that reconnects while the host is locked would otherwise lock
     // itself out after five tries.
     bool presented_session_token = false;
+    /// Why the hello's credential was refused; `none` when it was accepted or
+    /// when only the second factor is still missing.
+    login_result refused;
     if (locked_for_peer && !resume.empty() && options_.auth &&
         options_.auth->valid_session(resume)) {
       presented_session_token = true;
@@ -3888,6 +3950,9 @@ void session_controller::on_text(const std::string& text) {
       const login_result result = options_.auth->login(
           string_field(j, "token"), string_field(j, "totp"),
           /*consume=*/true);
+      if (!result.ok && !result.totp_required && !result.totp_invalid) {
+        refused = result;
+      }
       if (result.ok && hello_credential_may_unlock(locked_for_peer,
                                                    result.session_token)) {
         authenticated = true;
@@ -3930,7 +3995,8 @@ void session_controller::on_text(const std::string& text) {
                        banned ? "ip_banned" : "too_many_attempts",
                        banned
                            ? "this address is blocked"
-                           : "too many failed attempts; wait before trying again");
+                           : "too many failed attempts; wait before trying again",
+                       "rate_limited");
             close_transport(transport_close::policy,
                              banned ? "ip banned" : "too many attempts");
             return;
@@ -3944,11 +4010,15 @@ void session_controller::on_text(const std::string& text) {
       }
     }
     if (!authenticated) {
+      // Name why the code was refused, once, before the throttle reply below
+      // can replace it: `auth.code reject` is the line a host operator greps.
+      if (!presented_session_token) log_code_reject(transport.get(), refused);
       diag().log(diag_level::warn, "session.auth", "hello rejected",
                  {{"peer", peer_ip},
                   {"method", resume.empty() ? "code" : "resume"},
                   {"ok", "0"},
-                  {"locked", locked_for_peer ? "1" : "0"}});
+                  {"locked", locked_for_peer ? "1" : "0"},
+                  {"reason", auth_code_reason_name(refused.reason)}});
       // A locked host or a recognised (but non-unlocking) session token is not
       // a wrong credential; only report what was actually rejected.
       if (options_.events && !presented_session_token && !locked_for_peer) {
@@ -3979,7 +4049,8 @@ void session_controller::on_text(const std::string& text) {
           send_error(transport.get(),
                      banned ? "ip_banned" : "too_many_attempts",
                      banned ? "this address is blocked"
-                            : "too many failed attempts; wait before trying again");
+                            : "too many failed attempts; wait before trying again",
+                     "rate_limited");
           close_transport(transport_close::policy,
                            banned ? "ip banned" : "too many attempts");
           return;
@@ -3991,12 +4062,14 @@ void session_controller::on_text(const std::string& text) {
       // replayed by the page (see the frontend's host_locked handling).
       if (locked_for_peer) {
         const hello_rejection rejection = hello_rejection_for(true);
-        send_error(transport.get(), rejection.code, rejection.message);
+        send_error(transport.get(), rejection.code, rejection.message,
+                   code_reject_field(refused));
         close_transport(transport_close::policy, rejection.close_reason);
         return;
       }
       const hello_rejection rejection = hello_rejection_for(false);
-      send_error(transport.get(), rejection.code, rejection.message);
+      send_error(transport.get(), rejection.code, rejection.message,
+                 code_reject_field(refused));
       close_transport(transport_close::policy, rejection.close_reason);
       return;
     }

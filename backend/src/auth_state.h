@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 
+#include "auth_reason.h"
 #include "settings.h"
 
 namespace molink {
@@ -40,6 +41,12 @@ struct login_result {
   bool totp_invalid = false;
   /// The supplied value was an existing session token, not a code.
   bool session_token = false;
+  /// Why the first factor was refused; `none` when it passed (or when only
+  /// the second factor failed, which has its own flag).
+  auth_code_reason reason = auth_code_reason::none;
+  /// `rate_limited`: the seconds to wait (-1 = banned). Otherwise the uses
+  /// left on the temporary code when the attempt was refused.
+  int remaining = 0;
 };
 
 /// Owns the verification codes and the short-lived session tokens issued after
@@ -186,6 +193,16 @@ class auth_state {
  private:
   bool valid_session_locked(const std::string& token) const;
   bool verify_code_locked(const std::string& supplied, bool consume);
+  /// Snapshot of the current codes for classify_auth_code(); the caller holds
+  /// the mutex.
+  auth_code_attempt code_attempt_locked(const std::string& supplied) const;
+  /// Classifies a refused code so `login()` can report the reason it lost.
+  void fill_reject_reason_locked(const std::string& supplied,
+                                 login_result& result) const;
+  /// Remembers the code about to be replaced, so a viewer that presents it
+  /// afterwards hears `used` / `expired` instead of a blanket `wrong`.
+  /// Memory-only: after a restart a retired code is simply unknown.
+  void retire_temp_code_locked(bool used);
   void rotate_temp_locked();
   void maybe_rotate_daily_locked();
   bool temp_code_enabled_locked() const;
@@ -211,6 +228,9 @@ class auth_state {
   std::string local_session_;
   /// Session tokens and when they were issued (monotonic ms).
   std::deque<std::pair<std::string, uint64_t>> remote_sessions_;
+  /// Last temporary code consumed, and last one rotation replaced.
+  std::string used_temp_code_;
+  std::string expired_temp_code_;
 
   /// Raw 20-byte TOTP secret, kept in memory only; at rest it is sealed in
   /// the `2fa` file. `totp_pending_` is the enrollment candidate.
