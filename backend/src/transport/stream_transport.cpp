@@ -286,16 +286,56 @@ void stream_transport::set_handlers(text_handler on_text, binary_handler on_bina
   on_close_ = std::move(on_close);
 }
 
+/// A byte-stream relay carries two kinds of bytes: MOLK packets, and the
+/// carrier's own newline-terminated JSON notices (`relay-ready`,
+/// `relay-closed`). A notice is shorter than a packet header, so it used to
+/// sit at the head of the buffer until the idle close: the peer had left, but
+/// the host kept the session, the capture and the session slot alive for
+/// `idle_close_ms`. At a packet boundary the first byte is always either the
+/// MOLK magic or the start of a notice, so a leading `{` is never payload.
+constexpr std::size_t kMaxNoticeBytes = 256;
+
 void stream_transport::feed(const uint8_t* data, std::size_t len) {
   if (closed_ || data == nullptr || len == 0) return;
   buffer_.insert(buffer_.end(), data, data + len);
   std::size_t consumed = 0;
-  while (buffer_.size() - consumed >= protocol::kPacketHeaderSize) {
+  while (true) {
+    const std::size_t available = buffer_.size() - consumed;
+    if (available == 0) break;
     const uint8_t* packet = buffer_.data() + consumed;
-    if (std::memcmp(packet, protocol::kMagic, sizeof(protocol::kMagic)) != 0) {
-      deliver_close(transport_close::policy, "bad packet magic on the QUIC stream");
+    const std::size_t prefix = available < sizeof(protocol::kMagic)
+                                   ? available
+                                   : sizeof(protocol::kMagic);
+    if (std::memcmp(packet, protocol::kMagic, prefix) != 0) {
+      if (packet[0] == '{') {
+        const void* newline = std::memchr(packet, '\n', available);
+        if (newline == nullptr) {
+          if (available > kMaxNoticeBytes) {
+            deliver_close(transport_close::policy,
+                          "relay notice without a newline");
+            return;
+          }
+          break;  // the rest of the line has not arrived yet
+        }
+        const std::size_t line_len =
+            static_cast<std::size_t>(static_cast<const uint8_t*>(newline) -
+                                     packet);
+        const std::string line(reinterpret_cast<const char*>(packet), line_len);
+        consumed += line_len + 1;
+        if (line.find("\"relay-closed\"") != std::string::npos) {
+          if (consumed > 0) {
+            buffer_.erase(buffer_.begin(), buffer_.begin() + consumed);
+          }
+          deliver_close(transport_close::normal, "relay peer left");
+          return;
+        }
+        continue;  // an unrelated notice; it is not session data
+      }
+      deliver_close(transport_close::policy,
+                    "bad packet magic on the byte stream");
       return;
     }
+    if (available < protocol::kPacketHeaderSize) break;
     const uint32_t payload_len =
         static_cast<uint32_t>(packet[24]) |
         (static_cast<uint32_t>(packet[25]) << 8) |

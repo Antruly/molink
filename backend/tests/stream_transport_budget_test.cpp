@@ -353,6 +353,104 @@ int main() {
     expect(!link.is_open(), "a closed transport is not open");
   }
 
+  // A byte-stream relay carries the carrier's own newline-terminated notices
+  // on the same bytes as MOLK packets. `relay-closed` is 23 bytes, shorter
+  // than a packet header, so it used to sit in the buffer until the idle
+  // close: the peer had left but the session stayed alive. At a packet
+  // boundary a leading '{' is never payload, so it ends the session at once,
+  // even when the notice arrives split across two reads.
+  {
+    bool closed = false;
+    std::string reason;
+    std::vector<std::string> texts;
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [&closed, &reason](int, const std::string& why) {
+          closed = true;
+          reason = why;
+        },
+        "quic", "peer", 0, kWindow);
+    link.set_handlers([&texts](const std::string& text) { texts.push_back(text); },
+                      nullptr,
+                      [&closed, &reason](int, const std::string& why) {
+                        closed = true;
+                        reason = why;
+                      });
+    const std::string notice = "{\"type\":\"relay-closed\"}\n";
+    link.feed(reinterpret_cast<const uint8_t*>(notice.data()), 11);
+    expect(!closed, "a truncated notice waits for the rest of the line");
+    link.feed(reinterpret_cast<const uint8_t*>(notice.data()) + 11,
+              notice.size() - 11);
+    expect(closed, "relay-closed ends a byte-stream session");
+    expect(reason == "relay peer left", "the close reason names the peer");
+    expect(texts.empty(), "the notice is not delivered as session text");
+    expect(!link.is_open(), "the transport is closed after the notice");
+  }
+
+  // The notice follows the last packet of a session; the packet must still be
+  // delivered before the close, and a packet split across reads stays intact.
+  {
+    std::vector<std::string> texts;
+    bool closed = false;
+    std::string reason;
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+    link.set_handlers(
+        [&texts](const std::string& text) { texts.push_back(text); }, nullptr,
+        [&closed, &reason](int, const std::string& why) {
+          closed = true;
+          reason = why;
+        });
+    const std::vector<uint8_t> packet =
+        make_packet(protocol::packet_type::control, 5);
+    const std::string notice = "{\"type\":\"relay-closed\"}\n";
+    std::vector<uint8_t> tail = packet;
+    tail.insert(tail.end(), notice.begin(), notice.end());
+    link.feed(tail.data(), packet.size() - 2);
+    expect(texts.empty() && !closed, "a partial packet waits");
+    link.feed(tail.data() + packet.size() - 2, tail.size() - packet.size() + 2);
+    expect(texts.size() == 1, "the packet before the notice is delivered");
+    expect(closed && reason == "relay peer left",
+           "the notice still closes after a packet");
+  }
+
+  // A partial magic prefix is not a notice and must not close: the next read
+  // completes it.
+  {
+    bool closed = false;
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+    link.set_handlers(nullptr, nullptr,
+                      [&closed](int, const std::string&) { closed = true; });
+    const std::vector<uint8_t> packet =
+        make_packet(protocol::packet_type::control, 1);
+    link.feed(packet.data(), 3);
+    expect(!closed, "a partial MOLK magic waits");
+    link.feed(packet.data() + 3, packet.size() - 3);
+    expect(!closed, "a completed packet keeps the session open");
+  }
+
+  // Anything else at a packet boundary is a broken carrier and closes now
+  // instead of buffering forever.
+  {
+    bool closed = false;
+    std::string reason;
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [](int, const std::string&) {}, "quic", "peer", 0, kWindow);
+    link.set_handlers(nullptr, nullptr,
+                      [&closed, &reason](int, const std::string& why) {
+                        closed = true;
+                        reason = why;
+                      });
+    link.feed(reinterpret_cast<const uint8_t*>("XY"), 2);
+    expect(closed, "short garbage at a boundary closes the transport");
+    expect(reason.find("magic") != std::string::npos,
+           "the reason names the missing magic");
+  }
+
   std::printf("stream_transport budget: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

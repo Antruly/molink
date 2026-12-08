@@ -503,5 +503,50 @@ relay probe: PASS
 ```
 
 同机直连路径的重连 welcome 是 2.5–3.9 ms，中继首次重连 196 ms，之后每次都
-稳定在 ~1.0 s。这个固定量级与目录配对后首包重传的时序一致，和会话本身
-无关；仍在预算内，但要压到直连量级需要单独查目录侧配对和 QUIC 首包重传。
+稳定在 ~1.0 s。
+
+定因（0.12.162）：这 ~1 s 不是 QUIC 重传，而是**宿主发现新会话的轮询周期**。
+`p2p_manager` 的 pending 轮询是 `kPendingIntervalMs = 1000`：观看端发起
+`signal_create` 后立刻拨中继，而宿主只有在下一拍轮询才拿到这个 connect_id，
+才去建自己那半条中继链路。两侧 `MOLINK_P2P_LOG` 时间戳直接对上：
+
+```text
+viewer 343.463 relay-only connect id <id>
+viewer 343.470 relay start outgoing <target>
+host   344.448 relay start incoming <id>      # 0.978 s 后才轮到宿主
+```
+
+所以首次重连是「当前这一拍的余量」（196–743 ms），之后每个样本几乎正好
+1004 ms（上一拍刚过，又要等满一拍）。要把中继重连压到直连量级，得让宿主
+在会话结束时就知道对方可能回来，而不是靠 1 s 一拍去撞——这是下一步，
+和 QUIC 本身无关。文档保留旧结论仅作纠正记录。
+
+## 字节流中继的 `relay-closed` 通知（0.12.162）
+
+中继服务端在一条链路断开时，会给同一条字节流上的另一侧写一行
+`{"type":"relay-closed"}\n`。WebSocket 中继把它当文本帧单独处理（`relay_transport`
+里直接匹配），但 QUIC 的 `quic_relay_transport` 过了握手就只把字节喂给内层
+MOLK 解析器。这行通知只有 23 字节，比 32 字节的包开销还短，于是它在
+`stream_transport::feed` 的缓冲区里一直等不到「够一个包头」的条件——宿主看到
+对方已经走了，却要等 `idle_close_ms`（5 分钟）才收尸。表现是：中继会话的
+`session.close` 一条都不出现，宿主同时留着采集、会话名额和统计。
+
+现在 `feed` 在**包边界**上看首字节：`M`（MOLK magic）走包解析，`{` 按整行读取
+中继通知。`relay-closed` 直接以 `reason="relay peer left"`、`code=1000` 结束
+传输；其它非 magic 字节才是「坏包」。跨读拆开的一行会继续等，超过 256 字节
+没有换行才报错，所以半包、半行都不会误判。
+
+本机（Ubuntu 26.10，0.12.162）同一中继探针（1 次首连 + 5 次重连）实测：
+
+```text
+session.close peer=relay session_id=6UQ-FDU-9MQ close_code=1000 reason="relay peer left" ms=257 auth=1
+session.close peer=relay session_id=H53-9ZP-6UM close_code=1000 reason="relay peer left" ms=2 auth=1
+session.close peer=relay session_id=T4C-FUJ-ZN4 close_code=1000 reason="relay peer left" ms=1 auth=1
+session.close peer=relay session_id=HX2-VB2-BXD close_code=1000 reason="relay peer left" ms=3 auth=1
+session.close peer=relay session_id=MKH-HJP-FH2 close_code=1000 reason="relay peer left" ms=1 auth=1
+session.close peer=relay session_id=6R8-A54-UZ8 close_code=1000 reason="relay peer left" ms=1 auth=1
+```
+
+改前同一探针的宿主日志里 `session.close` 计数为 0（会话一直挂到空闲超时）。
+单测 `molink-core-stream-budget-test` 增加 4 组：拆开的通知、通知紧跟在一个包
+之后、拆开的 magic 不误判、包边界上的短垃圾立刻关闭（124 checks / 0 failures）。
