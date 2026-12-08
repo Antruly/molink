@@ -55,6 +55,7 @@ import {
   encodeRemoteDragPayload,
   isOutsideWindow,
   REMOTE_DRAG_MIME,
+  shouldStartDrag,
   type RemoteDragItem,
 } from '../lib/remote-drag'
 import {
@@ -3908,7 +3909,7 @@ export function FileTransferPanel({
     (event: DragEvent, entry: FileEntry, entryPath: string) => {
       // Controls inside the row (download, refresh, ...) own their presses;
       // starting a drag from them would stage the same file a second time.
-      if ((event.target as HTMLElement).closest('[data-no-drag]')) {
+      if (!shouldStartDrag(event.target as Element | null)) {
         event.preventDefault()
         return
       }

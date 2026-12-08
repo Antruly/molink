@@ -62,6 +62,18 @@ export function parseRemoteDragPayload(
   }
 }
 
+/// The attribute a row control carries to keep the press for itself. The row
+/// is draggable; without this the download button would start an HTML drag too,
+/// and drag-out would stage the same file a second time.
+const NO_DRAG_SELECTOR = '[data-no-drag]'
+
+/// Whether a `dragstart` that landed on `target` should move on to the
+/// drag-out path. A control marked `data-no-drag` (or anything inside one) owns
+/// its own gesture, so the row must not start dragging from it.
+export function shouldStartDrag(target: Element | null | undefined): boolean {
+  return target?.closest?.(NO_DRAG_SELECTOR) == null
+}
+
 /// The row the user started dragging: an already-selected row drags the whole
 /// selection, an unselected row drags only itself. This matches file managers.
 export function dragItemsFor(
