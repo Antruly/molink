@@ -15,9 +15,7 @@
 #include <string>
 #include <system_error>
 
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
+#include "platform/private_file.h"
 
 namespace molink {
 namespace {
@@ -53,21 +51,23 @@ bool write_certificate_pem(const std::string& path, X509* cert) {
   return ok;
 }
 
-bool write_key_pem(const std::string& path, EVP_PKEY* key) {
-  BIO* bio = BIO_new_file(path.c_str(), "wb");
+/// Serialises @p key as an unencrypted PEM in memory.
+///
+/// The key is deliberately not written through `BIO_new_file`: that creates the
+/// file with the process umask (typically 0644) and only a later chmod makes it
+/// owner-only, so there is a window in which any local account can read the
+/// private key. The bytes go through platform::write_private_file instead,
+/// which makes its temporary owner-only before renaming it into place.
+bool key_pem(EVP_PKEY* key, std::string& out) {
+  BIO* bio = BIO_new(BIO_s_mem());
   if (bio == nullptr) return false;
-  const bool ok = PEM_write_bio_PrivateKey(bio, key, nullptr, nullptr, 0,
-                                           nullptr, nullptr) == 1;
+  const bool ok =
+      PEM_write_bio_PrivateKey(bio, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+  char* data = nullptr;
+  const long length = ok ? BIO_get_mem_data(bio, &data) : 0;
+  if (length > 0) out.assign(data, static_cast<std::size_t>(length));
   BIO_free(bio);
-  return ok;
-}
-
-void restrict_key_permissions(const std::string& path) {
-#if !defined(_WIN32)
-  ::chmod(path.c_str(), 0600);
-#else
-  (void)path;
-#endif
+  return ok && !out.empty();
 }
 
 bool load_certificate(const std::string& path, X509** cert) {
@@ -146,10 +146,15 @@ bool generate_identity(const std::string& cert_path, const std::string& key_path
   }
 
   std::string print;
+  std::string key_text;
+  std::string key_error;
   ok = fingerprint_of(cert, print) && write_certificate_pem(cert_path, cert) &&
-       write_key_pem(key_path, key);
-  if (ok) restrict_key_permissions(key_path);
-  if (!ok) error = "could not write the device certificate";
+       key_pem(key, key_text) &&
+       platform::write_private_file(key_path, key_text, key_error);
+  if (!ok) {
+    error = "could not write the device certificate";
+    if (!key_error.empty()) error += ": " + key_error;
+  }
   if (ok) fingerprint = std::move(print);
   X509_free(cert);
   EVP_PKEY_free(key);
