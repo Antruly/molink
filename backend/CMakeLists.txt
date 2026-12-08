@@ -513,7 +513,10 @@ if(MOLINK_ENABLE_NVENC)
   if(NVENC_INCLUDE_DIR AND EXISTS
      "${NVENC_INCLUDE_DIR}/ffnvcodec/nvEncodeAPI.h")
     set(MOLINK_HAVE_NVENC 1)
-    list(APPEND MOLINK_CORE_SOURCES src/capture/nvenc_av1_encoder.cpp)
+    list(APPEND MOLINK_CORE_SOURCES
+      src/capture/nvenc_av1_encoder.cpp
+      src/platform/nvenc_api_win32.cpp
+      src/platform/nvenc_api_posix.cpp)
   endif()
 endif()
 
@@ -2830,6 +2833,8 @@ if(MOLINK_HAVE_NVENC)
   add_executable(molink-core-nvenc-test
     tests/nvenc_test.cpp
     src/capture/nvenc_av1_encoder.cpp
+    src/platform/nvenc_api_win32.cpp
+    src/platform/nvenc_api_posix.cpp
   )
   target_include_directories(molink-core-nvenc-test PRIVATE
     src ${NVENC_INCLUDE_DIR})
@@ -2855,6 +2860,8 @@ if(MOLINK_HAVE_NVENC)
     src/capture/nvenc_av1_encoder.cpp
     src/capture/av1_encoder.cpp
     src/capture/vpx_stream_encoder.cpp
+    src/platform/nvenc_api_win32.cpp
+    src/platform/nvenc_api_posix.cpp
   )
   target_include_directories(molink-core-nvenc-stream-test PRIVATE
     src ${NVENC_INCLUDE_DIR})
