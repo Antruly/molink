@@ -1,5 +1,6 @@
 #include "transport/switchable_transport.h"
 
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -195,10 +196,29 @@ bool switchable_transport::send_binary(transport_channel channel,
 
 void switchable_transport::close(int code, const std::string& reason) {
   if (closed_) return;
+  release(code, reason, nullptr);
+}
+
+void switchable_transport::release(int code, const std::string& reason,
+                                   close_handler notify) {
   closed_ = true;
-  if (relay_) relay_->close(code, reason);
-  if (ice_) ice_->close(code, reason);
+  // Detach the inbound handlers first: closing a path below can run its own
+  // callback synchronously, and that must not re-enter this transport.
+  text_ = nullptr;
+  binary_ = nullptr;
+  close_ = nullptr;
+  std::shared_ptr<session_transport> relay = std::move(relay_);
+  std::shared_ptr<session_transport> ice = std::move(ice_);
+  relay_.reset();
+  ice_.reset();
   active_.reset();
+  if (relay) {
+    std::fprintf(stderr, "session close: relay released\n");
+    std::fflush(stderr);
+    relay->close(code, reason);
+  }
+  if (ice) ice->close(code, reason);
+  if (notify) notify(code, reason);
 }
 
 void switchable_transport::set_handlers(text_handler on_text,
@@ -236,11 +256,13 @@ void switchable_transport::wire(
       [weak, source](int code, const std::string& reason) {
         auto self = weak.lock();
         if (!self || self->closed_ || self->active_.get() != source) return;
-        self->closed_ = true;
-        if (self->relay_ && self->relay_.get() != source) {
-          self->relay_->close(code, reason);
-        }
-        if (self->close_) self->close_(code, reason);
+        // The path that ended is the active one: close and drop the others in
+        // the same call, so a dead session does not keep the relay or the ICE
+        // socket referenced. `notify` is the session owner's handler, not our
+        // own; release() clears it so the relay's close cannot re-enter here.
+        close_handler notify = std::move(self->close_);
+        self->close_ = nullptr;
+        self->release(code, reason, std::move(notify));
       });
 }
 

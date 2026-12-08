@@ -54,11 +54,20 @@ class switchable_transport final
 
   bool switched() const { return switched_; }
   std::shared_ptr<session_transport> relay() const { return relay_; }
+  std::shared_ptr<session_transport> ice() const { return ice_; }
 
  private:
   void wire(const std::shared_ptr<session_transport>& transport);
   /// True once the ICE transport replaced the relay as the active path.
   bool ice_active() const;
+  /// Close every owned path and drop the references in the same call. The
+  /// session closes exactly once, yet a closed transport object that stays
+  /// referenced (a ladder timer, a QUIC client, a libjuice agent) keeps its
+  /// socket and its relay pairing alive until the last owner lets go, which is
+  /// why a reconnect right after a disconnect could still land on the old
+  /// session. `notify` is the close handler to report with; it is cleared here
+  /// first so closing a path cannot re-enter this transport.
+  void release(int code, const std::string& reason, close_handler notify);
 
   std::shared_ptr<session_transport> active_;
   std::shared_ptr<session_transport> relay_;

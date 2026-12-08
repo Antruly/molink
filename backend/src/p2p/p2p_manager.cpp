@@ -519,8 +519,16 @@ void p2p_manager::abort_attempt(
   attempt->queue.clear();
   attempt->queued = 0;
 #if UVCPP_QUIC_ENABLE
-  if (attempt->quic && attempt->quic->connection() != nullptr) {
-    attempt->quic->connection()->close();
+  if (attempt->quic) {
+    if (attempt->quic->connection() != nullptr) {
+      attempt->quic->connection()->close();
+    } else {
+      // The handshake never finished: `connect()` returned 0 and its callback
+      // is still pending. Closing the endpoint cancels it and releases the UDP
+      // socket now, instead of leaving both alive until the handshake times
+      // out -- which is exactly the window a quick reconnect fell into.
+      attempt->quic->close();
+    }
   }
 #endif
   if (attempt->tcp) attempt->tcp->close();
@@ -946,6 +954,8 @@ void p2p_manager::finish_outgoing(uint64_t id, const std::string& error) {
     // The proxy already owns a live relay session; an ICE failure must not
     // tear it down.
     if (entry.agent) entry.agent->close();
+    entry.agent.reset();
+    entry.switcher.reset();
     {
       std::lock_guard<std::mutex> lock(outgoing_mutex_);
       outgoing_poll_.erase(id);
@@ -955,7 +965,10 @@ void p2p_manager::finish_outgoing(uint64_t id, const std::string& error) {
   }
   error_fn callback = std::move(entry.error);
   if (entry.agent) entry.agent->close();
+  entry.agent.reset();
   if (entry.relay) entry.relay->close(transport_close::normal, "connect failed");
+  entry.relay.reset();
+  entry.switcher.reset();
   {
     std::lock_guard<std::mutex> lock(outgoing_mutex_);
     outgoing_poll_.erase(id);
@@ -1098,12 +1111,15 @@ void p2p_manager::finish_incoming(const std::string& connect_id,
   incoming& entry = it->second;
   entry.finished = true;
   if (entry.agent) entry.agent->close();
+  entry.agent.reset();
   if (entry.relay_delivered) {
     // The session already lives on the relay; do not close the relay/switcher.
     incoming_.erase(it);
     return;
   }
   if (entry.relay) entry.relay->close(transport_close::normal, "connect failed");
+  entry.relay.reset();
+  entry.switcher.reset();
   completed_incoming_.insert(connect_id);
   incoming_.erase(it);
 }

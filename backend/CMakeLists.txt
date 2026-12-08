@@ -2746,6 +2746,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME switchable COMMAND molink-core-switchable-test)
 
+# The session close path: closing the switchable must close the relay and the
+# ICE path and forget both, so a reconnect cannot inherit the old session.
+add_executable(molink-core-transport-close-test
+  tests/transport_close_test.cpp
+  src/transport/switchable_transport.cpp
+  src/protocol/frame_packet.cpp
+)
+target_include_directories(molink-core-transport-close-test PRIVATE src)
+set_target_properties(molink-core-transport-close-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-transport-close-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME transport_close COMMAND molink-core-transport-close-test)
+
 # Whether control and file traffic ended up on QUIC, and why not when they did
 # not. Pure decision: fake carriers, no sockets, no libuvcpp.
 add_executable(molink-core-dataplane-test
