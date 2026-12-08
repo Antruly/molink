@@ -913,14 +913,33 @@ bool install_service() {
     install_error(L"OpenSCManager", GetLastError());
     return false;
   }
-  SC_HANDLE service = CreateServiceW(
-      manager, service_name(), service_display_name(),
-      SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
-      SERVICE_ERROR_NORMAL, binary_path.c_str(), nullptr, nullptr, nullptr,
-      nullptr, nullptr);
+  // An upgrade installs a few seconds after the old version's uninstall ran
+  // DeleteService. That call only marks the service: the name stays reserved
+  // until the old helper process exits and its handles close, and until then
+  // CreateService answers ERROR_SERVICE_MARKED_FOR_DELETE (1072). Wait for it
+  // instead of failing, or the upgrade lands files with no registered service
+  // and `sc query` answers 1060.
+  SC_HANDLE service = nullptr;
+  DWORD create_error = 0;
+  for (int attempt = 0;; ++attempt) {
+    service = CreateServiceW(
+        manager, service_name(), service_display_name(),
+        SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
+        SERVICE_ERROR_NORMAL, binary_path.c_str(), nullptr, nullptr, nullptr,
+        nullptr, nullptr);
+    if (service != nullptr) break;
+    create_error = GetLastError();
+    if (!molink::service_paths::is_service_pending_delete(create_error) ||
+        attempt + 1 >= molink::service_paths::kServiceDeleteRetryAttempts) {
+      break;
+    }
+    if (attempt == 0) {
+      log_line("waiting for the previous service to finish deleting");
+    }
+    Sleep(molink::service_paths::kServiceDeleteRetryDelayMs);
+  }
   bool update_config = true;
   if (service == nullptr) {
-    const DWORD create_error = GetLastError();
     if (create_error != ERROR_SERVICE_EXISTS) {
       install_error(L"CreateService", create_error);
     } else {
@@ -1037,16 +1056,58 @@ bool uninstall_service() {
   SC_HANDLE service = OpenServiceW(manager, service_name(),
                                    DELETE | SERVICE_STOP |
                                        SERVICE_QUERY_STATUS);
+  bool wait_for_removal = false;
   if (service != nullptr) {
+    wait_for_removal = true;
     stop_service_handle(service);
-    ok = DeleteService(service) != 0;
-    if (!ok) install_error(L"DeleteService", GetLastError());
+    if (DeleteService(service) == 0) {
+      const DWORD error = GetLastError();
+      // Already marked for deletion: a previous --uninstall, or this one after
+      // a retry, is finishing the same job. Idempotent uninstall means success.
+      if (molink::service_paths::is_service_pending_delete(error)) {
+        wait_for_removal = true;
+      } else {
+        install_error(L"DeleteService", error);
+        ok = false;
+      }
+    }
     CloseServiceHandle(service);
   } else {
     const DWORD error = GetLastError();
-    if (error != ERROR_SERVICE_DOES_NOT_EXIST) {
+    if (error == molink::service_paths::kErrorServiceMarkedForDelete) {
+      // DeleteService only marks the service. The name stays reserved until
+      // the old image exits; an upgrade installs seconds later and its
+      // CreateService would answer 1072, leaving the product without a
+      // service after a "successful" upgrade.
+      wait_for_removal = true;
+    } else if (error != ERROR_SERVICE_DOES_NOT_EXIST) {
       install_error(L"OpenService", error);
       ok = false;
+    }
+  }
+  if (wait_for_removal) {
+    bool removed = false;
+    for (int attempt = 0;
+         attempt < molink::service_paths::kServiceDeleteRetryAttempts;
+         ++attempt) {
+      SC_HANDLE probe = OpenServiceW(manager, service_name(),
+                                     SERVICE_QUERY_STATUS);
+      if (probe == nullptr) {
+        if (GetLastError() ==
+            molink::service_paths::kErrorServiceDoesNotExist) {
+          removed = true;
+          break;
+        }
+      } else {
+        CloseServiceHandle(probe);
+      }
+      Sleep(molink::service_paths::kServiceDeleteRetryDelayMs);
+    }
+    // The delete itself succeeded; only the SCM's bookkeeping is slow. Say so
+    // in the log: the next install retries CreateService on 1072, but a reader
+    // of install.log should not have to infer that from a missing service.
+    if (!removed) {
+      log_line("service name still reserved after uninstall");
     }
   }
   CloseServiceHandle(manager);

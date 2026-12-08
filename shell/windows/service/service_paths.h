@@ -90,6 +90,35 @@ int default_port_for(std::wstring_view service_name);
 /// writes and uninstall removes stays pinned by a host-independent unit test.
 bool is_service_dir_artifact(std::wstring_view file_name);
 
+/// Windows SCM error codes the install and uninstall paths have to name
+/// without including <windows.h> (this header is unit-tested on Linux).
+/// The values are the Win32 constants: ERROR_SERVICE_DOES_NOT_EXIST,
+/// ERROR_SERVICE_EXISTS and ERROR_SERVICE_MARKED_FOR_DELETE.
+inline constexpr unsigned long kErrorServiceDoesNotExist = 1060;
+inline constexpr unsigned long kErrorServiceExists = 1071;
+inline constexpr unsigned long kErrorServiceMarkedForDelete = 1072;
+
+/// How long the service binary waits for the SCM to finish deleting the
+/// previous instance before it gives up (about fifteen seconds at 250 ms).
+///
+/// Measured on Windows 10 19045: deleting a service that is still START_PENDING
+/// leaves CreateService answering 1072 two seconds later, so a few hundred
+/// milliseconds is not enough. The SCM's own stop timeout is 30 s, and the
+/// product's service briefly refuses SERVICE_CONTROL_STOP during a session
+/// hand-off, so the budget covers the common case without hanging a silent
+/// install for the full timeout.
+inline constexpr int kServiceDeleteRetryAttempts = 60;
+inline constexpr int kServiceDeleteRetryDelayMs = 250;
+
+/// True when the SCM still reserves the service name because a previous
+/// uninstall (or the old version's service image) has not finished deleting
+/// it. DeleteService only marks the service; the name is released once the
+/// service process exits and every handle is closed. An upgrade installs
+/// seconds after uninstalling, so CreateService can hit this even though the
+/// delete is proceeding normally. Treating it as fatal leaves the upgrade
+/// with files copied and no registered service (sc query answers 1060).
+bool is_service_pending_delete(unsigned long error);
+
 /// True when `core_path` is exactly `<directory>\molink-core.exe`.
 ///
 /// This is a pure string comparison (case-insensitive, either slash accepted)
