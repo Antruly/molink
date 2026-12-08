@@ -292,6 +292,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/host_process.cpp
   src/platform/child_process.cpp
   src/platform/file_mode.cpp
+  src/platform/file_descriptor.cpp
   src/platform/session_helper.cpp
   src/platform/secure_desktop_watch.cpp
   src/platform/file_info.cpp
@@ -2294,6 +2295,26 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_file_mode
   COMMAND molink-core-platform-file-mode-test)
+
+# The exclusive reservation of a staging file. The interesting branch is the
+# one CI cannot run here (the wide Windows path), so the POSIX half asserts the
+# real descriptor, the EEXIST collision and mode 0600; windows-core builds the
+# other half from the same source.
+add_executable(molink-core-platform-file-descriptor-test
+  tests/platform_file_descriptor_test.cpp
+  src/platform/file_descriptor.cpp
+)
+target_include_directories(molink-core-platform-file-descriptor-test PRIVATE src)
+set_target_properties(molink-core-platform-file-descriptor-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-file-descriptor-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_file_descriptor
+  COMMAND molink-core-platform-file-descriptor-test)
+
 
 # Which local addresses are worth advertising and in what order. The rules are
 # pure, so the Windows and POSIX answers are asserted on every CI host; the

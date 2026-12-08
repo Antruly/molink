@@ -16,20 +16,13 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 #include <webapp/uvcpp_web_json.h>
 
 #include "diag_log.h"
 #include "download_root.h"
 #include "directory_listing.h"
+#include "platform/file_descriptor.h"
+#include "platform/file_names.h"
 #include "platform/paths.h"
 #include "sha256.h"
 #include "util.h"
@@ -72,40 +65,22 @@ std::string random_hex_tag(std::size_t digits) {
 /// layer, so the file channel and the HTTP API cannot disagree about it.
 using platform::home_directory;
 
-/// Reserves `path` exclusively (`O_EXCL`). The returned handle is only used as
-/// a collision test: the actual writes go through `item.out`.
-int open_exclusive(const fs::path& path) {
-#if defined(_WIN32)
-  return _wopen(path.c_str(),
-                _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY,
-                _S_IREAD | _S_IWRITE);
-#else
-  return ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-#endif
-}
-
-void close_handle(int handle) {
-#if defined(_WIN32)
-  _close(handle);
-#else
-  ::close(handle);
-#endif
-}
-
-std::string lowered(std::string value) {
-#if defined(_WIN32)
-  std::transform(value.begin(), value.end(), value.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-#endif
-  return value;
-}
+/// Reserves `path` exclusively so a stale `.part` file from an earlier session
+/// can never be appended to. The handle itself is only a collision test: the
+/// actual writes go through `item.out`.
+using platform::close_file_descriptor;
+using platform::open_exclusive_write;
 
 bool within_root(const fs::path& root, const fs::path& candidate) {
+  const bool fold_case = platform::file_names_case_insensitive();
   auto r = root.begin();
   auto c = candidate.begin();
   for (; r != root.end(); ++r, ++c) {
     if (c == candidate.end()) return false;
-    if (lowered(path_to_utf8(*r)) != lowered(path_to_utf8(*c))) return false;
+    if (!platform::file_names_equal(path_to_utf8(*r), path_to_utf8(*c),
+                                    fold_case)) {
+      return false;
+    }
   }
   return true;
 }
@@ -588,12 +563,12 @@ bool file_transfer::create_temp_upload_file(upload& item,
         dir_path / path_from_utf8(".upload-" + item.ident + "-" + temp_tag_ +
                                   "-" + std::to_string(item.id) + suffix +
                                   ".part");
-    const int handle = open_exclusive(candidate);
+    const int handle = open_exclusive_write(candidate);
     if (handle < 0) {
       if (errno != EEXIST) return false;
       continue;
     }
-    close_handle(handle);
+    close_file_descriptor(handle);
     std::ofstream out(candidate, std::ios::binary | std::ios::trunc);
     if (!out) {
       std::error_code remove_ec;
