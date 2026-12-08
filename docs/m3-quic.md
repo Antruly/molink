@@ -451,3 +451,25 @@ relay probe: PASS
 
 目录服务注册有退避重试，两个 core 的注册等待上限是 90 秒。`--relay-server`
 也可以走环境变量 `MOLINK_SERVER_BINARY`。
+
+同一路径再加 `--terminal-lines N`：探针通过宿主回环 API 打开远程终端开关，
+在同一个中继会话里跑 `seq 1 N`，逐包校验 `seq` 连续、内容与命令输出逐字节一致、
+单包不超过 64 KiB。终端字节与剪贴板、聊天共用中继的连接控制队列（256 KiB），
+这条用例的作用就是证明一次长终端输出不会在该队列上被截断。
+
+本机（Ubuntu 26.10，0.12.158）实测：
+
+```text
+ok: host terminal enabled for this run
+ok: welcome through the relay (session T6B-D5X-...)
+terminal: 1488895 bytes in 6898 packets over 0.36 s (3.92 MiB/s), exit 0, max packet 17343 B, seq ok, bytes ok
+sha256 (source)   86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+sha256 (host copy) 86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+sha256 (download)  86cdee0bc71758df4a1674bb83794009e6d35f63c2c6da4979c807c2b167f9ee
+session transport=quic-relay path=relay protocol=quic
+relay probe: PASS
+```
+
+边界：队列写满时终端字节走的是既有设计——控制队列拒收即丢，靠终端服务
+1 MiB 环形缓冲在 `term-attach` 时补发。上面的 1.4 MB 突发在本地中继上没有触发
+丢弃；链路完全停滞时的补发仍依赖页面重新 attach，这一点没有在本次验收里覆盖。

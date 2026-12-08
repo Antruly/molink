@@ -29,6 +29,12 @@ listener, so the M2 "3% loss stays watchable" acceptance runs without root:
 then has to authenticate, move a 1 MiB file byte-for-byte and keep receiving
 video frames with no gap longer than --max-frame-gap-ms.
 
+`--terminal-lines N` also covers `--relay`: the probe flips the host's
+remote-terminal switch through its loopback API, then runs `seq 1 N` on the
+relayed session. Terminal packets share the relay's control queue with
+clipboard and chat, so this pass is what catches a long terminal burst being
+truncated by that queue's byte budget.
+
 The QUIC client uses `aioquic`. If it is not importable, the probe creates a
 private virtualenv in the system temp directory and re-executes itself there;
 pass `--no-bootstrap` to make a missing dependency an error instead.
@@ -729,7 +735,7 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
     return host_path, hashlib.sha256(bytes(received)).hexdigest()
 
 
-async def exercise_terminal(session: QuicSession, lines: int,
+async def exercise_terminal(session, lines: int,
                             timeout: float = 120.0) -> dict:
     """Check a large terminal output arrives byte-exact on this session.
 
@@ -1255,6 +1261,10 @@ class WsSession:
         self.ws = websocket
         self.parser = MolkParser()
         self.controls: asyncio.Queue = asyncio.Queue()
+        # Same surface as `QuicSession`, so the terminal and file passes work
+        # unchanged on a relayed session.
+        self.messages: list[dict] = []
+        self.frames = 0
         self._pending: asyncio.Queue = asyncio.Queue()
         # One writer drains the outbox so control frames and file chunks keep
         # the order `exercise_file_channel` issued them in.
@@ -1275,15 +1285,31 @@ class WsSession:
             async for message in self.ws:
                 if isinstance(message, str):
                     await self.controls.put(message)
+                    try:
+                        decoded = json.loads(message)
+                    except Exception:
+                        decoded = None
+                    if isinstance(decoded, dict):
+                        self.messages.append(decoded)
                     continue
                 for ptype, payload in self.parser.feed(message):
                     if ptype == PACKET_CONTROL:
-                        await self.controls.put(
-                            payload.decode("utf-8", "replace"))
+                        item = payload.decode("utf-8", "replace")
+                        await self.controls.put(item)
+                        try:
+                            decoded = json.loads(item)
+                        except Exception:
+                            decoded = None
+                        if isinstance(decoded, dict):
+                            self.messages.append(decoded)
                     elif ptype == PACKET_FILE_DATA:
                         item = file_data_of(payload)
                         if item is not None:
                             await self._pending.put(("file", item))
+                    elif ptype == PACKET_TERMINAL_DATA:
+                        item = terminal_body_of(payload)
+                        if item is not None:
+                            await self._pending.put(("terminal", item))
         except Exception:
             pass
 
@@ -1315,9 +1341,24 @@ class WsSession:
     async def wait_file_packet(self, timeout: float = 10.0):
         return await asyncio.wait_for(self._pending.get(), timeout)
 
+    async def next_packet(self, timeout: float = 10.0):
+        """The next file or terminal packet, whichever the host sent."""
+        return await asyncio.wait_for(self._pending.get(), timeout)
+
+    def drain_packets(self) -> list:
+        """Everything already queued, without waiting."""
+        items = []
+        while True:
+            try:
+                items.append(self._pending.get_nowait())
+            except asyncio.QueueEmpty:
+                return items
+
 
 async def run_relay_session(viewer_port: int, target: str, token: str,
-                            upload_dir: str, payload: bytes) -> tuple[str, str]:
+                            upload_dir: str, payload: bytes,
+                            terminal_lines: int = 0
+                            ) -> tuple[str, str, dict | None]:
     """Drive one relayed session through the viewer core's `/ws/connect`."""
     import websockets
 
@@ -1326,17 +1367,26 @@ async def run_relay_session(viewer_port: int, target: str, token: str,
     async with websockets.connect(url, open_timeout=15,
                                   max_size=16 * 1024 * 1024) as ws:
         session = WsSession(ws)
+        channels = ["files", "terminal"] if terminal_lines > 0 else ["files"]
         session.send_json({
             "type": "hello",
             "token": token,
             "name": "relay-probe",
             "intent": "files",
-            "capabilities": {"channels": ["files"]},
+            "capabilities": {"channels": channels},
         })
         welcome = await session.recv_json("welcome", timeout=30.0)
         print(f"ok: welcome through the relay (session "
               f"{str(welcome.get('session', ''))[:8]}...)")
-        return await exercise_file_channel(session, upload_dir, payload)
+        host_path, digest = await exercise_file_channel(session, upload_dir,
+                                                        payload)
+        terminal = None
+        if terminal_lines > 0:
+            # Terminal bytes on a relayed session share the control queue with
+            # clipboard and chat, so this pass is what proves a long `seq`
+            # burst is not truncated by that budget.
+            terminal = await exercise_terminal(session, terminal_lines)
+        return host_path, digest, terminal
 
 
 def run_relay(args, core: str) -> int:
@@ -1359,6 +1409,7 @@ def run_relay(args, core: str) -> int:
     viewer = Host(core, os.path.join(args.workdir, "viewer"),
                   extra_settings=settings)
     failures: list[str] = []
+    terminal_stats: dict | None = None
     payload = random.Random(20261208).randbytes(1024 * 1024)
     source_digest = hashlib.sha256(payload).hexdigest()
     print(f"sha256 (source)   {source_digest}")
@@ -1371,6 +1422,16 @@ def run_relay(args, core: str) -> int:
             host.log_path, r"molink-server: registered as (\S+)", 90.0)
         host_id = host_match.group(1)
         print(f"ok: host registered as {host_id}")
+        if args.terminal_lines > 0:
+            # The remote terminal ships off by default. Turn it on through the
+            # host's own loopback API, exactly as the direct run does.
+            ready = host.wait_ready(args.timeout)
+            settings_reply = http_post_json(
+                host.port, "/api/settings?terminal_enabled=1",
+                token=ready.get("token", ""))
+            if not settings_reply.get("terminal_enabled"):
+                raise RuntimeError("the host refused terminal_enabled=1")
+            print("ok: host terminal enabled for this run")
         viewer.start()
         wait_log_line(viewer.log_path, r"molink-server: registered as (\S+)",
                       90.0)
@@ -1384,14 +1445,16 @@ def run_relay(args, core: str) -> int:
         if not token:
             raise RuntimeError("the host exposes no access code")
 
-        host_path, received_digest = asyncio.run(run_relay_session(
-            viewer.port, host_id, token, host.upload_dir, payload))
+        host_path, received_digest, terminal_stats = asyncio.run(
+            run_relay_session(viewer.port, host_id, token, host.upload_dir,
+                              payload, args.terminal_lines))
         with open(host_path, "rb") as handle:
             host_digest = hashlib.sha256(handle.read()).hexdigest()
         print(f"sha256 (host copy) {host_digest}")
         print(f"sha256 (download)  {received_digest}")
         if host_digest != source_digest or received_digest != source_digest:
             failures.append("the relayed file round trip is not byte-exact")
+        failures.extend(check_terminal(terminal_stats, args))
 
         time.sleep(0.5)
         text = host.log_text()
