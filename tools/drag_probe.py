@@ -167,11 +167,20 @@ class Core:
                 line = self.lines.get(timeout=0.2)
             except queue.Empty:
                 continue
-            match = re.search(r'\{"capture".*"event": "ready".*\}', line)
-            if match is None:
-                match = re.search(r'\{"capture".*\}', line)
-            if match:
-                self.ready = json.loads(match.group(0))
+            # The ready line is a JSON object, but its key order is not part
+            # of the contract (it is dumped sorted, so a new diagnostic field
+            # can move "capture" away from the front). Match the object, then
+            # decide from its contents.
+            start = line.find("{")
+            end = line.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            try:
+                candidate = json.loads(line[start:end + 1])
+            except ValueError:
+                continue
+            if candidate.get("event") == "ready" and candidate.get("capture"):
+                self.ready = candidate
                 break
         if not self.ready:
             self.stop()

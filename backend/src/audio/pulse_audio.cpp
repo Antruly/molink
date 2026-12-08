@@ -101,6 +101,7 @@ class pulse_monitor : public audio_source {
 
   bool available() const override { return available_; }
   audio_format format() const override { return format_; }
+  std::string backend() const override { return "pulse"; }
 
   /// Connect once at startup so the welcome only advertises audio when a
   /// monitor really exists. The stream is closed immediately: the capture

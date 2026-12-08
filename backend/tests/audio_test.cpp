@@ -37,6 +37,7 @@ class fake_source final : public audio_source {
 
   bool available() const override { return true; }
   audio_format format() const override { return format_; }
+  std::string backend() const override { return "fake"; }
   bool start(sink callback, std::string&) override {
     sink_ = std::move(callback);
     return true;
@@ -90,6 +91,10 @@ void test_silence_gate() {
   auto source = std::make_unique<fake_source>(audio_format{48000, 2, 16});
   fake_source* capture = source.get();
   audio_hub hub(std::move(source), options);
+
+  // The startup summary names the backend the hub really drives; a host with
+  // no audio must say so instead of looking like audio was configured off.
+  CHECK(hub.backend() == "fake");
 
   int packets = 0;
   int resumes = 0;
