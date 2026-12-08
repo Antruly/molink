@@ -17,7 +17,6 @@
 #include <utility>
 
 #include "diag_log.h"
-#include "net/socket_wait.h"
 #include "platform/private_file.h"
 #include "platform/socket.h"
 
@@ -510,6 +509,7 @@ using platform::set_nonblocking;
 using platform::set_reuse_address;
 using platform::shutdown_socket;
 using platform::socket_error;
+using platform::wait_writable;
 using platform::socket_length;
 using platform::socket_system_ready;
 using socket_t = platform::socket_handle;

@@ -24,6 +24,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -179,6 +180,71 @@ inline void set_send_timeout(socket_handle fd, int milliseconds) {
 #endif
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
                reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// ---------------------------------------------------------------------------
+// Readiness
+// ---------------------------------------------------------------------------
+//
+// poll()-based readiness, never select()/FD_SET. FD_SET aborts the process
+// once a descriptor reaches FD_SETSIZE (1024 with glibc's _FORTIFY_SOURCE:
+// __GI___fdelt_chk -> __GI___fortify_fail -> SIGABRT). A long-running host
+// easily holds more than 1024 descriptors - one socket per forwarded port
+// connection - so any select() over them is a crash waiting to happen. poll()
+// has no such limit; Winsock's equivalent is WSAPoll().
+
+#if defined(_WIN32)
+inline constexpr short poll_read = POLLRDNORM;
+inline constexpr short poll_write = POLLWRNORM;
+#else
+inline constexpr short poll_read = POLLIN;
+inline constexpr short poll_write = POLLOUT;
+#endif
+
+/// Wait up to @p timeout_ms for @p fd to become ready for @p events.
+///
+/// Returns true when poll reports any actionable event for the descriptor,
+/// including POLLERR/POLLHUP/POLLNVAL: a failed non-blocking connect shows up
+/// as an error/hangup, and the caller is expected to read SO_ERROR afterwards.
+/// Returns false on timeout or an unrecoverable poll error. Interruption by a
+/// signal is retried internally so the timeout stays an upper bound.
+inline bool wait_socket(socket_handle fd, short events, int timeout_ms) {
+  for (;;) {
+#if defined(_WIN32)
+    WSAPOLLFD pfd{};
+    pfd.fd = fd;
+    pfd.events = events;
+    const int ready = ::WSAPoll(&pfd, 1, timeout_ms);
+    if (ready > 0) {
+      return (pfd.revents & (events | POLLERR | POLLHUP | POLLNVAL)) != 0;
+    }
+    if (ready == 0) return false;
+    if (::WSAGetLastError() == WSAEINTR) continue;
+    return false;
+#else
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = events;
+    const int ready = ::poll(&pfd, 1, timeout_ms);
+    if (ready > 0) {
+      return (pfd.revents & (events | POLLERR | POLLHUP | POLLNVAL)) != 0;
+    }
+    if (ready == 0) return false;
+    if (errno == EINTR) continue;
+    return false;
+#endif
+  }
+}
+
+/// poll() equivalent of select() with only the write set: true when a
+/// non-blocking connect has a result to report (success, error or hangup).
+inline bool wait_writable(socket_handle fd, int timeout_ms) {
+  return wait_socket(fd, poll_write, timeout_ms);
+}
+
+/// poll() equivalent of select() with only the read set.
+inline bool wait_readable(socket_handle fd, int timeout_ms) {
+  return wait_socket(fd, poll_read, timeout_ms);
 }
 
 }  // namespace molink::platform

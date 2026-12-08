@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "port_forward.h"
-#include "net/socket_wait.h"
+#include "platform/socket.h"
 #include "portmap_api.h"
 #include "protocol/frame_packet.h"
 #include "transport/port_forward_bridge.h"
@@ -172,7 +172,7 @@ bool recv_exact(test_socket fd, uint8_t* data, std::size_t len,
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now());
     if (left.count() <= 0) return false;
-    if (!molink::wait_readable(fd, static_cast<int>(left.count()))) return false;
+    if (!molink::platform::wait_readable(fd, static_cast<int>(left.count()))) return false;
     const int got =
         ::recv(fd, reinterpret_cast<char*>(data + received),
                static_cast<int>(len - received), 0);
@@ -191,7 +191,7 @@ bool expect_closed(test_socket fd, int timeout_ms = 3000) {
   const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::milliseconds(timeout_ms);
   while (std::chrono::steady_clock::now() < deadline) {
-    if (!molink::wait_readable(fd, 100)) continue;
+    if (!molink::platform::wait_readable(fd, 100)) continue;
     char buffer[16];
     const int got = ::recv(fd, buffer, sizeof(buffer), 0);
     if (got <= 0) return true;
@@ -242,7 +242,7 @@ class echo_server {
     // Wait in short slices so stop() does not need to close the listening
     // socket under a blocked accept().
     while (!stopping_.load()) {
-      if (!molink::wait_readable(listener_, 100)) continue;
+      if (!molink::platform::wait_readable(listener_, 100)) continue;
       sockaddr_in peer{};
       socklen_t length = sizeof(peer);
       const test_socket client =
@@ -1120,8 +1120,10 @@ void test_wait_writable_high_fd() {
     return;
   }
 
+  std::printf("  wait_writable high-fd: exercising fd %d\n", high);
+
   // An idle stream socket is writable, even above FD_SETSIZE.
-  expect(molink::wait_writable(high, 100),
+  expect(molink::platform::wait_writable(high, 100),
          "wait_writable succeeds on fd >= 1024");
 
   char chunk[65536];
@@ -1136,7 +1138,7 @@ void test_wait_writable_high_fd() {
     if (written == 0) break;
   }
   expect(full, "socketpair send queue filled");
-  expect(!molink::wait_writable(high, 10),
+  expect(!molink::platform::wait_writable(high, 10),
          "wait_writable times out on fd >= 1024 without aborting");
 
   for (int fd : filler) ::close(fd);

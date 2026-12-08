@@ -7,7 +7,6 @@
 #include <cstring>
 #include <string>
 
-#include "net/socket_wait.h"
 #include "platform/socket.h"
 
 #if !defined(_WIN32)
@@ -38,7 +37,7 @@ socket_handle connect_with_timeout(const addrinfo* addresses, int timeout_ms) {
     bool connected = ::connect(handle, entry->ai_addr,
                                static_cast<int>(entry->ai_addrlen)) == 0;
     if (!connected && platform::error_in_progress(platform::socket_error())) {
-      connected = wait_writable(handle, timeout_ms);
+      connected = platform::wait_writable(handle, timeout_ms);
       if (connected) {
         int socket_error = 0;
         socket_length length = sizeof(socket_error);
