@@ -2,11 +2,11 @@
 // handle type, error classification and option setters must behave the same
 // on Winsock and POSIX, because the discovery, port-forward and peer-probe
 // paths all rely on them.
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-#include "net/socket_wait.h"
 #include "platform/socket.h"
 
 #if !defined(_WIN32)
@@ -177,7 +177,7 @@ void test_pending_socket_error() {
   ::connect(refused, reinterpret_cast<sockaddr*>(&address), sizeof(address));
   bool writable = false;
   for (int attempt = 0; attempt < 200 && !writable; ++attempt) {
-    writable = wait_writable(refused, 10);
+    writable = platform::wait_writable(refused, 10);
   }
   expect(writable, "the refused connect becomes writable");
   expect(platform::pending_socket_error(refused) != 0,
@@ -249,6 +249,48 @@ void test_invalid_handle_is_harmless() {
 
 }  // namespace
 
+void test_readiness() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "readiness test has a connection");
+    return;
+  }
+
+  // Nothing has been sent, so a read poll must run out its timeout rather than
+  // report readiness early. This is the branch the port-forward accept loop
+  // relies on to stay cheap between connections.
+  const auto started = std::chrono::steady_clock::now();
+  const bool idle_readable = platform::wait_readable(pair.client, 60);
+  const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+  expect(!idle_readable, "an idle connection is not readable");
+  expect(waited >= 50, "wait_readable honours the timeout");
+  expect(waited < 2000, "wait_readable returns once the timeout expires");
+
+  // A writable socket with room in the send buffer reports ready at once.
+  expect(platform::wait_writable(pair.client, 200),
+         "a connected socket is writable");
+
+  // Data sitting in the receive queue is an actionable read event.
+  const char payload = 'r';
+  expect_eq(::send(pair.server, &payload, 1, 0), 1,
+            "the peer accepts one readiness byte");
+  expect(platform::wait_readable(pair.client, 500),
+         "pending data appears as readable");
+
+  // A peer close shows up as a read event too; the caller reads EOF next.
+  platform::close_socket(pair.server);
+  pair.server = platform::invalid_socket;
+  expect(platform::wait_readable(pair.client, 500),
+         "a closed peer appears as readable");
+  char drained[4] = {};
+  expect_eq(::recv(pair.client, drained, sizeof(drained), 0), 1,
+            "the buffered byte is still readable");
+  expect_eq(::recv(pair.client, drained, sizeof(drained), 0), 0,
+            "the next read reports EOF");
+}
+
 int main() {
   test_error_mapping();
   test_invalid_handle_is_harmless();
@@ -256,6 +298,7 @@ int main() {
   test_nonblocking_round_trip();
   test_pending_socket_error();
   test_timeout_and_shutdown();
+  test_readiness();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
