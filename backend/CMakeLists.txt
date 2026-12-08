@@ -2164,6 +2164,22 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME private_file COMMAND molink-core-private-file-test)
 
+# The system trust bundle and system error text the update client reads. Both
+# are platform lookups now, so the test pins the environment rules here instead
+# of trusting whichever CA layout the build host happens to have.
+add_executable(molink-core-platform-trust-store-test
+  tests/platform_trust_store_test.cpp
+)
+target_include_directories(molink-core-platform-trust-store-test PRIVATE src)
+set_target_properties(molink-core-platform-trust-store-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-trust-store-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_trust_store COMMAND molink-core-platform-trust-store-test)
+
 # The socket primitives shared by discovery, port forwarding and the peer
 # probe, exercised on a real loopback connection so each CI host checks its own
 # Winsock/POSIX mapping rather than a compile-time table.

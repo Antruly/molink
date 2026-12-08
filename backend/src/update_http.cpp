@@ -1,9 +1,6 @@
 #include "update_http.h"
 
 #include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -16,6 +13,8 @@
 #include <web/uvcpp_http_request.h>
 #include <web/uvcpp_http_response.h>
 
+#include "platform/error_text.h"
+#include "platform/trust_store.h"
 #include "version.h"
 
 #if UVCPP_OPENSSL_ENABLE
@@ -27,47 +26,15 @@ namespace molink {
 namespace update_http {
 namespace {
 
-namespace fs = std::filesystem;
-
 constexpr int kMaxAttempts = 3;       // the first try plus two retries
 constexpr int kRetryBaseDelayMs = 500;  // 500 ms, then 1 s
 constexpr int kConnectTimeoutMs = 15000;
 
-std::string env_value(const char* name) {
-  const char* value = std::getenv(name);
-  return value == nullptr ? std::string() : std::string(value);
-}
-
-/// The system trust bundle, in the places OpenSSL-based builds usually find
-/// it. libuvcpp's CLIENT context is supposed to load the system store, but the
-/// release archive built against a minimal OpenSSL did not, which turned every
-/// GitHub request into "unable to get local issuer certificate".
-std::string ca_bundle_path() {
-  for (const char* name : {"SSL_CERT_FILE", "CURL_CA_BUNDLE"}) {
-    const std::string value = env_value(name);
-    if (!value.empty()) {
-      std::error_code ec;
-      if (fs::is_regular_file(value, ec)) return value;
-    }
-  }
-#if defined(_WIN32)
-  // No portable PEM path is guaranteed on Windows; the OpenSSL build linked
-  // into the release kit reads the Windows certificate store itself.
-  return std::string();
-#else
-  for (const char* path : {
-           "/etc/ssl/certs/ca-certificates.crt",
-           "/etc/pki/tls/certs/ca-bundle.crt",
-           "/etc/ssl/ca-bundle.pem",
-           "/etc/pki/tls/cacert.pem",
-           "/etc/ssl/cert.pem",
-       }) {
-    std::error_code ec;
-    if (fs::is_regular_file(path, ec)) return path;
-  }
-  return std::string();
-#endif
-}
+/// The system trust bundle. libuvcpp's CLIENT context is supposed to load the
+/// system store, but the release archive built against a minimal OpenSSL did
+/// not, which turned every GitHub request into "unable to get local issuer
+/// certificate". The platform layer knows where each OS keeps it.
+std::string ca_bundle_path() { return platform::system_ca_bundle(); }
 
 /// The 32-bit Windows 7 build links a libuvcpp that predates
 /// `set_follow_redirects` and `peer_verify_error`. Detect the members instead
@@ -137,10 +104,8 @@ std::string transport_reason(int code) {
     case UV_ECANCELED: return "operation canceled";
     default: break;
   }
-#if !defined(_WIN32)
-  const char* text = std::strerror(code < 0 ? -code : code);
-  if (text != nullptr && *text != '\0') return text;
-#endif
+  const std::string text = platform::system_error_text(code);
+  if (!text.empty()) return text;
   return "error code " + std::to_string(code);
 }
 
