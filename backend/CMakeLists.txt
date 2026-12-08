@@ -299,6 +299,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/console_exit_posix.cpp
   src/platform/file_info.cpp
   src/platform/net_addresses.cpp
+  src/platform/host_address.cpp
   src/input/x11_input.cpp
   src/input/windows_input.cpp
   src/input/windows_secure_input.cpp
@@ -2378,6 +2379,27 @@ endforeach()
 add_test(NAME platform_net_addresses
   COMMAND molink-core-platform-net-addresses-test)
 
+# Resolving a host to a numeric literal and reading the source address a route
+# picks. Literals only, so no DNS and no fixed network layout is assumed.
+add_executable(molink-core-platform-host-address-test
+  tests/platform_host_address_test.cpp
+  src/platform/host_address.cpp
+)
+target_include_directories(molink-core-platform-host-address-test PRIVATE src)
+if(WIN32)
+  # inet_ntop/inet_pton and the socket calls live in Winsock.
+  target_link_libraries(molink-core-platform-host-address-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-platform-host-address-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-host-address-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_host_address
+  COMMAND molink-core-platform-host-address-test)
+
 # Linux desktop session classification. Pure environment parsing: a Wayland
 # host can state that only XWayland applications are reachable instead of
 # silently degrading, and every variable combination is covered here.
@@ -3052,6 +3074,7 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
     src/platform/platform_host.cpp
     src/platform/file_info.cpp
     src/platform/net_addresses.cpp
+    src/platform/host_address.cpp
     src/identity.cpp
     src/totp.cpp
     src/util.cpp
