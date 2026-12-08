@@ -218,6 +218,8 @@ endif()
 set(MOLINK_CORE_SOURCES
   src/main.cpp
   src/crash_dump.cpp
+  src/platform/crash_dump_windows.cpp
+  src/platform/crash_dump_posix.cpp
   src/shutdown_flag.cpp
   src/api.cpp
   src/chat_hub.cpp
@@ -1041,6 +1043,8 @@ add_test(NAME settings COMMAND molink-core-settings-test)
 add_executable(molink-core-crash-dump-test
   tests/crash_dump_test.cpp
   src/crash_dump.cpp
+  src/platform/crash_dump_windows.cpp
+  src/platform/crash_dump_posix.cpp
 )
 target_include_directories(molink-core-crash-dump-test PRIVATE src)
 if(WIN32)
