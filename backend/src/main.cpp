@@ -67,19 +67,11 @@
 #include "version.h"
 #include "service_control.h"
 #include "session_controller.h"
+#include "platform/console_exit.h"
 #include "terminal/terminal_service.h"
 #include "terminal/terminal_ws.h"
 #include "transport/web_ws_transport.h"
 #include "transport/ws_transport.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <cerrno>
-#include <csignal>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -141,37 +133,19 @@ std::string current_diag_file() {
          molink::diag_log::file_name_for_day(epoch_ms);
 }
 
-#if defined(_WIN32)
-BOOL WINAPI on_console_ctrl(DWORD type) {
-  const char* reason = "console";
-  int code = static_cast<int>(type);
-  switch (type) {
-    case CTRL_C_EVENT:
-    case CTRL_BREAK_EVENT:
-      note_exit_reason(exit_reason::signal);
-      g_exit_signal.store(0);
-      g_stop = 1;
-      return TRUE;
-    case CTRL_CLOSE_EVENT:
-      reason = "console-close";
-      break;
-    case CTRL_LOGOFF_EVENT:
-      reason = "console-logoff";
-      break;
-    case CTRL_SHUTDOWN_EVENT:
-      reason = "console-shutdown";
-      break;
-    default:
-      break;
-  }
+/// The console that owns this process is going away. Runs on the platform's
+/// console thread (Windows) or inside a signal handler (SIGHUP on POSIX), so it
+/// only touches atomics. A closing console gets its app.exit line written here
+/// because the OS kills the process the moment the handler returns.
+void on_console_exit(const molink::platform::console_exit_event& event) {
   note_exit_reason(exit_reason::signal);
-  log_app_exit(reason, code);
-  // Returning FALSE lets the default handler terminate the process after the
-  // line above has reached the diagnostic file.
-  return FALSE;
+  if (event.keep_running) {
+    g_exit_signal.store(event.code);
+    g_stop = 1;
+    return;
+  }
+  log_app_exit(event.reason, event.code);
 }
-
-#endif
 
 /// Find the built frontend. Explicit configuration wins, then the environment,
 /// then the layouts used by the development tree and installed bundles.
@@ -501,11 +475,11 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "molink display: %s\n", note);
     }
   }
-#if defined(_WIN32)
   // Console logoff/shutdown still leaves one app.exit line before the process
-  // disappears.
-  SetConsoleCtrlHandler(on_console_ctrl, TRUE);
-#endif
+  // disappears; Ctrl-C and SIGHUP stop the loop instead.
+  if (!platform::install_console_exit_guard(on_console_exit)) {
+    diag().log(diag_level::warn, "console.guard", "handler not installed");
+  }
   // Fatal signals (POSIX) and unhandled exceptions (Windows) write an
   // in-process crash report. The systemd coredump for our own builds is
   // frequently unreadable (coredumpctl permission), so a SIGSEGV seen only as
