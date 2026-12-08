@@ -264,10 +264,10 @@ int main() {
              kErrorServiceExists == 1071 &&
              kErrorServiceMarkedForDelete == 1072,
          "the codes match the Win32 SCM constants");
-  expect(kServiceDeleteRetryAttempts * kServiceDeleteRetryDelayMs >= 4000,
-         "the delete wait covers the usual SCM bookkeeping delay");
-  expect(kServiceDeleteRetryAttempts <= 40,
-         "the wait stays short enough not to hang a silent install");
+  expect(kServiceDeleteRetryAttempts * kServiceDeleteRetryDelayMs >= 10000,
+         "the delete wait covers a service still START_PENDING (2 s was not enough)");
+  expect(kServiceDeleteRetryAttempts * kServiceDeleteRetryDelayMs <= 30000,
+         "the wait stays inside the SCM's own 30 s stop timeout");
 
   std::printf("service_paths: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

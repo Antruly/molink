@@ -73,10 +73,14 @@ cdb -z core-50948-1795871038.dmp -c ".ecxr; kb"
 
 0.12.164 起两条路径都不再踩这个窗口：
 
-- `--uninstall` 在删除后等 SCM 真正释放服务名（最多约 5 秒），并把
+- `--uninstall` 在删除后等 SCM 真正释放服务名（最多约 15 秒），并把
   `service name still reserved after uninstall` 写进 `install.log`；
-- `--install` 遇到 1072 每 250 ms 重试，最多 20 次，先写一行
+- `--install` 遇到 1072 每 250 ms 重试，最多 60 次，先写一行
   `waiting for the previous service to finish deleting`。
+
+Windows 10 19045 实测：对还在 START_PENDING 的服务 `sc delete` 之后，立刻与 2 秒后
+的 `sc create` 都报 1072，而 `sc query` 仍显示那个待删服务；等它真正消失就只剩 1060。
+所以等待窗口按 SCM 的 30 秒停止超时取一半。
 
 仍出现 1060 时先看 `%ProgramData%\moLink\service\install.log` 里的阶段名（
 `CreateService` / `StartService`）与错误码，再手动 `molink-service.exe --install`

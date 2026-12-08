@@ -99,8 +99,15 @@ inline constexpr unsigned long kErrorServiceExists = 1071;
 inline constexpr unsigned long kErrorServiceMarkedForDelete = 1072;
 
 /// How long the service binary waits for the SCM to finish deleting the
-/// previous instance before it gives up (about five seconds at 250 ms).
-inline constexpr int kServiceDeleteRetryAttempts = 20;
+/// previous instance before it gives up (about fifteen seconds at 250 ms).
+///
+/// Measured on Windows 10 19045: deleting a service that is still START_PENDING
+/// leaves CreateService answering 1072 two seconds later, so a few hundred
+/// milliseconds is not enough. The SCM's own stop timeout is 30 s, and the
+/// product's service briefly refuses SERVICE_CONTROL_STOP during a session
+/// hand-off, so the budget covers the common case without hanging a silent
+/// install for the full timeout.
+inline constexpr int kServiceDeleteRetryAttempts = 60;
 inline constexpr int kServiceDeleteRetryDelayMs = 250;
 
 /// True when the SCM still reserves the service name because a previous
