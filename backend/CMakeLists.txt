@@ -2667,6 +2667,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/directory_listing.cpp
     src/diag_log.cpp
     src/download_root.cpp
+    src/platform/file_descriptor.cpp
     src/platform/platform_executable.cpp
     src/platform/file_info.cpp
     src/util.cpp
@@ -2689,6 +2690,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET)
     src/directory_listing.cpp
     src/diag_log.cpp
     src/download_root.cpp
+    src/platform/file_descriptor.cpp
     src/platform/platform_executable.cpp
     src/platform/file_info.cpp
     src/util.cpp
