@@ -158,6 +158,10 @@ class p2p_manager {
     bool relay_delivered = false;
     bool ice_delivered = false;
     uint64_t created_ms = 0;
+    /// `relay_create` duration and the moment the relay transport started,
+    /// both for the single `relay timing` line logged on `relay-ready`.
+    uint64_t relay_create_ms = 0;
+    uint64_t relay_started_ms = 0;
     std::shared_ptr<relay_session> relay;
     std::shared_ptr<switchable_transport> switcher;
   };
@@ -203,7 +207,8 @@ class p2p_manager {
   void start_relay_outgoing(uint64_t id, server_client::relay_info info);
   void on_outgoing_relay_ready(uint64_t id);
   void start_relay_incoming(const std::string& connect_id,
-                            server_client::relay_info info);
+                            server_client::relay_info info,
+                            uint64_t create_ms);
   void on_incoming_relay_ready(const std::string& connect_id);
 
   static std::pair<std::string, unsigned int> parse_endpoint(
@@ -229,7 +234,11 @@ class p2p_manager {
   /// Pending-poll interval: idle by default, fast for a short window after a
   /// session ends. Shared with every session controller through options_.
   std::shared_ptr<pending_pace> pace_;
-
+  /// A close reaches the poller through `task_cv_`, but a notification is lost
+  /// when it fires while the worker is already awake (between polls). This
+  /// latch survives that gap, so the poll after a close is immediate instead of
+  /// waiting out the idle interval's remainder.
+  std::atomic<bool> poll_now_{false};
   // Loop-thread state.
   std::map<uint64_t, outgoing> outgoing_;
   std::map<std::string, incoming> incoming_;
