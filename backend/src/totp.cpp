@@ -1,7 +1,8 @@
 #include "totp.h"
 
+#include "platform/secure_random.h"
+
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <random>
@@ -248,19 +249,16 @@ std::string percent_encode(const std::string& value) {
 
 std::string random_bytes(std::size_t count) {
   std::string out(count, '\0');
-  std::size_t filled = 0;
-#if !defined(_WIN32)
-  if (FILE* source = std::fopen("/dev/urandom", "rb")) {
-    filled = std::fread(&out[0], 1, count, source);
-    std::fclose(source);
-    if (filled > count) filled = count;
-  }
-#endif
-  if (filled < count) {
-    std::random_device device;
-    for (; filled < count; ++filled) {
-      out[filled] = static_cast<char>(device() & 0xffu);
-    }
+  if (count == 0) return out;
+  if (platform::fill_secure_random(&out[0], count)) return out;
+  // The kernel interface is the only accepted source; this branch exists so a
+  // host that lost its entropy pool still starts, and it keeps the TOTP secret
+  // at full length instead of handing out zeros. It is not a normal path: the
+  // caller sees no error, so the fallback is documented here rather than
+  // silently spread across the file.
+  std::random_device device;
+  for (std::size_t index = 0; index < count; ++index) {
+    out[index] = static_cast<char>(device() & 0xffu);
   }
   return out;
 }
