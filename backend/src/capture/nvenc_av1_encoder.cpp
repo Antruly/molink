@@ -3,231 +3,20 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
-
-#include <ffnvcodec/nvEncodeAPI.h>
-
-#if defined(_WIN32)
-#include <windows.h>
-#include <d3d11.h>
-#include <dxgi.h>
-#else
-#include <dlfcn.h>
-#endif
+#include "platform/nvenc_api.h"
 
 namespace molink {
 namespace {
 
-#if defined(_WIN32)
-using nvenc_module = HMODULE;
-constexpr const char* kEncodeLibNames[] = {"nvEncodeAPI64.dll",
-                                           "nvEncodeAPI.dll"};
-#else
-using nvenc_module = void*;
-constexpr const char* kEncodeLibNames[] = {"libnvidia-encode.so.1",
-                                           "libnvidia-encode.so"};
-#endif
-
-const char* nvenc_status_name(NVENCSTATUS status) {
-  switch (status) {
-    case NV_ENC_SUCCESS:
-      return "success";
-    case NV_ENC_ERR_NO_ENCODE_DEVICE:
-      return "no encode device";
-    case NV_ENC_ERR_UNSUPPORTED_DEVICE:
-      return "unsupported device";
-    case NV_ENC_ERR_INVALID_ENCODERDEVICE:
-      return "invalid encoder device";
-    case NV_ENC_ERR_INVALID_DEVICE:
-      return "invalid device";
-    case NV_ENC_ERR_DEVICE_NOT_EXIST:
-      return "device does not exist";
-    case NV_ENC_ERR_INVALID_PTR:
-      return "invalid pointer";
-    case NV_ENC_ERR_INVALID_CALL:
-      return "invalid call";
-    case NV_ENC_ERR_OUT_OF_MEMORY:
-      return "out of memory";
-    case NV_ENC_ERR_ENCODER_NOT_INITIALIZED:
-      return "encoder not initialized";
-    case NV_ENC_ERR_UNSUPPORTED_PARAM:
-      return "unsupported parameter";
-    default:
-      return "NVENC error";
-  }
-}
-
-struct api_holder {
-  nvenc_module module = nullptr;
-  NV_ENCODE_API_FUNCTION_LIST fn{};
-
-  bool load(std::string& error) {
-#if defined(_WIN32)
-    for (const char* name : kEncodeLibNames) {
-      module = LoadLibraryA(name);
-      if (module != nullptr) break;
-    }
-#else
-    for (const char* name : kEncodeLibNames) {
-      module = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-      if (module != nullptr) break;
-    }
-#endif
-    if (module == nullptr) {
-      error = "nvenc: the NVIDIA encode library is not installed";
-      return false;
-    }
-#if defined(_WIN32)
-    auto create = reinterpret_cast<NVENCSTATUS(NVENCAPI*)(
-        NV_ENCODE_API_FUNCTION_LIST*)>(
-        GetProcAddress(module, "NvEncodeAPICreateInstance"));
-#else
-    auto create = reinterpret_cast<NVENCSTATUS(*)(
-        NV_ENCODE_API_FUNCTION_LIST*)>(
-        dlsym(module, "NvEncodeAPICreateInstance"));
-#endif
-    if (create == nullptr) {
-      error = "nvenc: NvEncodeAPICreateInstance is missing";
-      return false;
-    }
-    fn.version = NV_ENCODE_API_FUNCTION_LIST_VER;
-    const NVENCSTATUS status = create(&fn);
-    if (status != NV_ENC_SUCCESS) {
-      error = std::string("nvenc: NvEncodeAPICreateInstance failed (") +
-              nvenc_status_name(status) + ")";
-      return false;
-    }
-    if (fn.nvEncOpenEncodeSessionEx == nullptr ||
-        fn.nvEncGetEncodeGUIDs == nullptr ||
-        fn.nvEncInitializeEncoder == nullptr) {
-      error = "nvenc: the driver is too old (missing session API)";
-      return false;
-    }
-    return true;
-  }
-
-  ~api_holder() {
-    if (module == nullptr) return;
-#if defined(_WIN32)
-    FreeLibrary(module);
-#else
-    dlclose(module);
-#endif
-  }
-};
-
-#if defined(_WIN32)
-struct nvenc_device {
-  ID3D11Device* d3d = nullptr;
-  std::string name;
-  bool create(std::string& error) {
-    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    const HRESULT result = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &level, 1,
-        D3D11_SDK_VERSION, &d3d, nullptr, nullptr);
-    if (FAILED(result) || d3d == nullptr) {
-      error = "nvenc: could not create a D3D11 device";
-      return false;
-    }
-    IDXGIDevice* dxgi = nullptr;
-    if (SUCCEEDED(d3d->QueryInterface(IID_IDXGIDevice,
-                                      reinterpret_cast<void**>(&dxgi))) &&
-        dxgi != nullptr) {
-      IDXGIAdapter* adapter = nullptr;
-      if (SUCCEEDED(dxgi->GetAdapter(&adapter)) && adapter != nullptr) {
-        DXGI_ADAPTER_DESC desc{};
-        if (SUCCEEDED(adapter->GetDesc(&desc))) {
-          char utf8[256] = {};
-          WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, utf8,
-                              sizeof(utf8) - 1, nullptr, nullptr);
-          name = utf8;
-        }
-        adapter->Release();
-      }
-      dxgi->Release();
-    }
-    if (name.empty()) name = "NVIDIA NVENC";
-    return true;
-  }
-  void* handle() const { return d3d; }
-  NV_ENC_DEVICE_TYPE type() const { return NV_ENC_DEVICE_TYPE_DIRECTX; }
-  void destroy() {
-    if (d3d != nullptr) {
-      d3d->Release();
-      d3d = nullptr;
-    }
-  }
-  ~nvenc_device() { destroy(); }
-};
-#else
-struct nvenc_device {
-  void* cuda = nullptr;
-  void* context = nullptr;
-  std::string name = "NVIDIA NVENC";
-  void* cu_ctx_destroy = nullptr;
-
-  bool create(std::string& error) {
-    cuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (cuda == nullptr) {
-      error = "nvenc: libcuda.so.1 is not available";
-      return false;
-    }
-    using cu_init_fn = int (*)(unsigned int);
-    using cu_device_get_fn = int (*)(int*, int);
-    using cu_ctx_create_fn = int (*)(void**, unsigned int, int);
-    auto cu_init = reinterpret_cast<cu_init_fn>(dlsym(cuda, "cuInit"));
-    auto cu_device_get =
-        reinterpret_cast<cu_device_get_fn>(dlsym(cuda, "cuDeviceGet"));
-    auto cu_ctx_create = reinterpret_cast<cu_ctx_create_fn>(
-        dlsym(cuda, "cuCtxCreate_v2"));
-    if (cu_init == nullptr || cu_device_get == nullptr ||
-        cu_ctx_create == nullptr) {
-      error = "nvenc: the CUDA driver API is incomplete";
-      return false;
-    }
-    if (cu_init(0) != 0) {
-      error = "nvenc: cuInit failed";
-      return false;
-    }
-    int device = 0;
-    if (cu_device_get(&device, 0) != 0 ||
-        cu_ctx_create(&context, 0, device) != 0 ||
-        context == nullptr) {
-      error = "nvenc: could not create a CUDA context";
-      return false;
-    }
-    cu_ctx_destroy = dlsym(cuda, "cuCtxDestroy_v2");
-    return true;
-  }
-  void* handle() const { return context; }
-  NV_ENC_DEVICE_TYPE type() const { return NV_ENC_DEVICE_TYPE_CUDA; }
-  void destroy() {
-    using cu_ctx_destroy_fn = int (*)(void*);
-    if (context != nullptr && cu_ctx_destroy != nullptr) {
-      reinterpret_cast<cu_ctx_destroy_fn>(cu_ctx_destroy)(context);
-      context = nullptr;
-    }
-    if (cuda != nullptr) {
-      dlclose(cuda);
-      cuda = nullptr;
-    }
-  }
-  ~nvenc_device() { destroy(); }
-};
-#endif
+using platform::nvenc_status_name;
 
 bool same_guid(const GUID& a, const GUID& b) {
   return std::memcmp(&a, &b, sizeof(GUID)) == 0;
@@ -247,22 +36,22 @@ probe_result probe_nvenc() {
   // MOLINK_NVENC_LOG=1 explains why the probe failed: "no GPU in this
   // session" and "driver/API mismatch" look identical from the outside.
   const bool log = std::getenv("MOLINK_NVENC_LOG") != nullptr;
-  api_holder api;
+  platform::nvenc_library api;
   std::string error;
   if (!api.load(error)) {
     if (log) std::fprintf(stderr, "nvenc probe: %s\n", error.c_str());
     return result;
   }
-  nvenc_device device;
-  if (!device.create(error)) {
+  auto device = platform::make_nvenc_device();
+  if (!device->create(error)) {
     if (log) std::fprintf(stderr, "nvenc probe: %s\n", error.c_str());
     return result;
   }
 
   NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS params{};
   params.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-  params.deviceType = device.type();
-  params.device = device.handle();
+  params.deviceType = device->type();
+  params.device = device->handle();
   params.apiVersion = NVENCAPI_VERSION;
   void* session = nullptr;
   const NVENCSTATUS opened =
@@ -293,12 +82,12 @@ probe_result probe_nvenc() {
   api.fn.nvEncDestroyEncoder(session);
   if (log) {
     std::fprintf(stderr, "nvenc probe: device=%s av1=%d h264=%d\n",
-                 device.name.c_str(), av1 ? 1 : 0, h264 ? 1 : 0);
+                 device->name().c_str(), av1 ? 1 : 0, h264 ? 1 : 0);
   }
   if (!av1 && !h264) return result;
   result.available = av1;
   result.h264 = h264;
-  result.detail = device.name;
+  result.detail = device->name();
   return result;
 }
 
@@ -462,11 +251,12 @@ class nvenc_av1_encoder final : public av1_encoder {
   bool open(std::string& error) {
     if (session_ != nullptr) return true;
     if (!api_.load(error)) return false;
-    if (!device_.create(error)) return false;
+    if (device_ == nullptr) device_ = platform::make_nvenc_device();
+    if (!device_->create(error)) return false;
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS params{};
     params.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-    params.deviceType = device_.type();
-    params.device = device_.handle();
+    params.deviceType = device_->type();
+    params.device = device_->handle();
     params.apiVersion = NVENCAPI_VERSION;
     const NVENCSTATUS status =
         api_.fn.nvEncOpenEncodeSessionEx(&params, &session_);
@@ -601,16 +391,16 @@ class nvenc_av1_encoder final : public av1_encoder {
 
   void shutdown() {
     shutdown_buffers();
-    if (session_ != nullptr && api_.module != nullptr) {
+    if (session_ != nullptr && api_.loaded()) {
       api_.fn.nvEncDestroyEncoder(session_);
       session_ = nullptr;
     }
-    device_.destroy();
+    if (device_ != nullptr) device_->destroy();
   }
 
   av1_encoder_config config_;
-  api_holder api_;
-  nvenc_device device_;
+  platform::nvenc_library api_;
+  std::unique_ptr<platform::nvenc_device> device_;
   void* session_ = nullptr;
   NV_ENC_INPUT_PTR input_ = nullptr;
   NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
@@ -784,11 +574,12 @@ class nvenc_stream_encoder final : public av1_stream_encoder {
   bool open(std::string& error) {
     if (session_ != nullptr) return true;
     if (!api_.load(error)) return false;
-    if (!device_.create(error)) return false;
+    if (device_ == nullptr) device_ = platform::make_nvenc_device();
+    if (!device_->create(error)) return false;
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS params{};
     params.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-    params.deviceType = device_.type();
-    params.device = device_.handle();
+    params.deviceType = device_->type();
+    params.device = device_->handle();
     params.apiVersion = NVENCAPI_VERSION;
     const NVENCSTATUS status =
         api_.fn.nvEncOpenEncodeSessionEx(&params, &session_);
@@ -982,17 +773,17 @@ class nvenc_stream_encoder final : public av1_stream_encoder {
 
   void shutdown() {
     shutdown_buffers();
-    if (session_ != nullptr && api_.module != nullptr) {
+    if (session_ != nullptr && api_.loaded()) {
       api_.fn.nvEncDestroyEncoder(session_);
       session_ = nullptr;
     }
-    device_.destroy();
+    if (device_ != nullptr) device_->destroy();
   }
 
   av1_encoder_config config_;
   video_codec codec_ = video_codec::av1_stream;
-  api_holder api_;
-  nvenc_device device_;
+  platform::nvenc_library api_;
+  std::unique_ptr<platform::nvenc_device> device_;
   void* session_ = nullptr;
   NV_ENC_INPUT_PTR input_ = nullptr;
   NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
