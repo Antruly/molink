@@ -505,3 +505,22 @@ relay probe: PASS
 同机直连路径的重连 welcome 是 2.5–3.9 ms，中继首次重连 196 ms，之后每次都
 稳定在 ~1.0 s。这个固定量级与目录配对后首包重传的时序一致，和会话本身
 无关；仍在预算内，但要压到直连量级需要单独查目录侧配对和 QUIC 首包重传。
+
+## 数据面断言（控制/文件是否真跑在 QUIC 上）
+
+```bash
+./build/molink-core ... >/tmp/m3-core.log 2>&1      # stderr 与诊断日志合并采集
+python3 tools/quic_dataplane_assert.py --log /tmp/m3-core.log
+python3 tools/quic_dataplane_assert.py --selftest   # 应输出 selftest: PASS
+```
+
+期望按顺序出现（HTTP/3 直连时第二行为 `session transport=http3 path=direct protocol=http3`）：
+
+```text
+relay attempt protocol=quic result=ok reason=ready
+session transport=quic-relay path=relay protocol=quic
+```
+
+失败时脚本打印全部 `relay attempt` 与前 5 条 `session transport=` 并退出 1：先看 quic
+尝试是否 `result=fail`（`timeout/refused/no-transport` 指向端口、证书或构建），再
+看会话是否落到 `tcp-relay`/`ws`——那说明数据面没走 QUIC。
