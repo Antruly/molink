@@ -896,6 +896,40 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME channel_set COMMAND molink-core-channel-set-test)
 
+# The four rejection reasons for a refused verification code (wrong / used /
+# expired / rate_limited). Pure header: no host, clock or config directory.
+add_executable(molink-core-auth-code-reason-test
+  tests/auth_code_reason_test.cpp
+)
+target_include_directories(molink-core-auth-code-reason-test PRIVATE src)
+set_target_properties(molink-core-auth-code-reason-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-auth-code-reason-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME auth_code_reason COMMAND molink-core-auth-code-reason-test)
+
+# GET /api/settings/security: the default idle-lock document and the 401 rule
+# for a missing token. Pure helpers behind the route; config.cpp supplies
+# constant_time_equals, util.cpp its loopback/endpoint text.
+add_executable(molink-core-security-settings-test
+  tests/security_settings_test.cpp
+  src/config.cpp
+  src/util.cpp
+)
+molink_link_endpoint_text(molink-core-security-settings-test)
+target_include_directories(molink-core-security-settings-test PRIVATE src)
+set_target_properties(molink-core-security-settings-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-security-settings-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME security_settings COMMAND molink-core-security-settings-test)
+
 # Terminal packet bodies: the session channel and /ws/terminal share this
 # framing, so round-trip and truncation rules are checked without a socket.
 add_executable(molink-core-terminal-frame-test

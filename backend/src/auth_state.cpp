@@ -22,6 +22,10 @@ namespace molink {
 namespace {
 
 constexpr int kRemoteSessionLimit = 64;
+/// How many retired temporary codes stay answerable. Only a rejection reads
+/// this list, so it holds just enough for a viewer that reconnects still
+/// holding a code the host rotated out.
+constexpr std::size_t kRetiredTempCodeLimit = 32;
 /// How long a session token stays usable. It survives a core restart (an
 /// update or a service restart) and a host idle lock, because a viewer that
 /// authenticated once cannot present a single-use code again.
@@ -158,6 +162,9 @@ auth_state::auth_state(app_settings settings)
       settings_.temp_mode == "single" || settings_.temp_code.empty() ||
       settings_.temp_remaining <= 0 ||
       !valid_temp_code(settings_.temp_code, err)) {
+    // A code live before this start is a rotation behind now; remembering it
+    // lets the next rejection say `expired` instead of blaming a typo.
+    retire_temp_code_locked(code_reject_reason::expired);
     settings_.temp_remaining = settings_.temp_uses;
     settings_.temp_code = generate_numeric(6);
     settings_.temp_rotated_day = today;
@@ -183,12 +190,26 @@ login_result auth_state::login(const std::string& supplied,
     return result;
   }
   if (!totp_enabled_) {
-    result.ok = verify_code_locked(supplied, consume);
+    code_reject why;
+    result.ok = verify_code_locked(supplied, consume, &why);
+    if (!result.ok && !supplied.empty()) {
+      result.rejected = true;
+      result.reject = why.reason;
+      result.remaining = why.remaining;
+    }
     return result;
   }
   // Check the first factor without spending it: a wrong six-digit code must
   // not consume a single-use verification code.
-  if (!verify_code_locked(supplied, /*consume=*/false)) return result;
+  code_reject why;
+  if (!verify_code_locked(supplied, /*consume=*/false, &why)) {
+    if (!supplied.empty()) {
+      result.rejected = true;
+      result.reject = why.reason;
+      result.remaining = why.remaining;
+    }
+    return result;
+  }
   if (totp.empty()) {
     result.totp_required = true;
     return result;
@@ -467,6 +488,9 @@ bool auth_state::temp_code_enabled_locked() const {
 void auth_state::maybe_rotate_daily_locked() {
   const long long today = epoch_day_now();
   if (settings_.temp_rotated_day == today) return;
+  // The outgoing code is from an earlier day: `expired` is the honest answer
+  // for a viewer that still holds it.
+  retire_temp_code_locked(code_reject_reason::expired);
   settings_.temp_rotated_day = today;
   settings_.temp_remaining = settings_.temp_uses;
   settings_.temp_code = generate_numeric(6);
@@ -500,6 +524,76 @@ app_settings auth_state::settings() const {
   return settings_;
 }
 
+bool auth_state::verify_code_locked(const std::string& supplied, bool consume,
+                                    code_reject* why) {
+  if (why != nullptr) *why = code_reject{};
+  if (supplied.empty()) return false;
+  maybe_rotate_daily_locked();
+  if (constant_time_equals(supplied, settings_.long_term_code)) return true;
+  // A disabled mode's code is not accepted even if the digits still match.
+  const bool temp_enabled = temp_code_enabled_locked();
+  const bool matches_current =
+      temp_enabled &&
+      constant_time_equals(supplied, settings_.temp_code);
+  if (matches_current && settings_.temp_remaining > 0) {
+    if (consume) {
+      --settings_.temp_remaining;
+      // An exhausted code is spent; the fresh one replaces it so the host can
+      // show a usable code on the next view. rotate_temp_locked files the
+      // spent value away before replacing it.
+      if (settings_.temp_remaining <= 0) rotate_temp_locked();
+      persist_locked();
+    }
+    return true;
+  }
+  if (why != nullptr) {
+    code_reject_probe probe;
+    probe.matches_current = matches_current;
+    const retired_temp_code* retired =
+        find_retired_temp_code_locked(supplied);
+    probe.matches_retired = retired != nullptr;
+    if (retired != nullptr) probe.retired_reason = retired->reason;
+    probe.remaining = settings_.temp_remaining;
+    probe.temp_enabled = temp_enabled;
+    *why = classify_code_reject(probe);
+  }
+  return false;
+}
+
+void auth_state::retire_temp_code_locked(code_reject_reason reason) {
+  if (settings_.temp_code.empty()) return;
+  // A value that is already the most recent entry keeps its original reason:
+  // a code spent once must not later read as "expired" as well.
+  for (const retired_temp_code& entry : retired_temp_codes_) {
+    if (entry.value == settings_.temp_code) return;
+  }
+  retired_temp_codes_.push_back({settings_.temp_code, reason});
+  while (retired_temp_codes_.size() > kRetiredTempCodeLimit) {
+    retired_temp_codes_.pop_front();
+  }
+}
+
+const auth_state::retired_temp_code* auth_state::find_retired_temp_code_locked(
+    const std::string& supplied) const {
+  if (supplied.empty()) return nullptr;
+  const retired_temp_code* found = nullptr;
+  // Compare every entry without an early exit: equality is constant-time, and
+  // an early return would make the match position observable through timing.
+  for (const retired_temp_code& entry : retired_temp_codes_) {
+    if (constant_time_equals(supplied, entry.value)) found = &entry;
+  }
+  return found;
+}
+
+void auth_state::rotate_temp_locked() {
+  // rotate_temp_locked is only reachable after the live code was spent.
+  retire_temp_code_locked(code_reject_reason::used);
+  settings_.temp_uses = settings_.temp_mode == "single" ? 1 : settings_.temp_uses;
+  if (settings_.temp_uses < 1) settings_.temp_uses = 1;
+  settings_.temp_remaining = settings_.temp_uses;
+  settings_.temp_code = generate_numeric(6);
+  settings_.temp_rotated_day = epoch_day_now();
+}
 std::string auth_state::set_long_term(const std::string& value,
                                       std::string& err) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -532,6 +626,11 @@ code_view auth_state::set_temp(const std::string& mode, int uses,
   if (next.empty()) next = generate_numeric(6);
   if (!valid_temp_code(next, err)) return code_view{};
 
+  // Someone still holding the previous code must be told to read the new one,
+  // not that they mistyped.
+  if (next != settings_.temp_code) {
+    retire_temp_code_locked(code_reject_reason::expired);
+  }
   settings_.temp_mode = mode;
   settings_.temp_uses = budget;
   settings_.temp_remaining = budget;
@@ -830,32 +929,6 @@ void auth_state::update_access(bool allow_remote_access, bool allow_web_client,
       allow_remote_access ? discovery_enabled : false;
   if (!device_name.empty()) settings_.device_name = device_name;
   persist_locked();
-}
-
-bool auth_state::verify_code_locked(const std::string& supplied, bool consume) {
-  if (supplied.empty()) return false;
-  maybe_rotate_daily_locked();
-  if (constant_time_equals(supplied, settings_.long_term_code)) return true;
-  // A disabled mode's code is not accepted even if the digits still match.
-  if (!temp_code_enabled_locked()) return false;
-  if (!constant_time_equals(supplied, settings_.temp_code) ||
-      settings_.temp_remaining <= 0) {
-    return false;
-  }
-  if (consume) {
-    --settings_.temp_remaining;
-    if (settings_.temp_remaining <= 0) rotate_temp_locked();
-    persist_locked();
-  }
-  return true;
-}
-
-void auth_state::rotate_temp_locked() {
-  settings_.temp_uses = settings_.temp_mode == "single" ? 1 : settings_.temp_uses;
-  if (settings_.temp_uses < 1) settings_.temp_uses = 1;
-  settings_.temp_remaining = settings_.temp_uses;
-  settings_.temp_code = generate_numeric(6);
-  settings_.temp_rotated_day = epoch_day_now();
 }
 
 void auth_state::invalidate_remote_sessions_locked() {

@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 
+#include "auth_code_reason.h"
 #include "settings.h"
 
 namespace molink {
@@ -40,6 +41,12 @@ struct login_result {
   bool totp_invalid = false;
   /// The supplied value was an existing session token, not a code.
   bool session_token = false;
+  /// A verification code was supplied and rejected. @p reject says why and
+  /// @p remaining is the live temporary code's budget, so the host log and the
+  /// error response can carry both without another auth_state lookup.
+  bool rejected = false;
+  code_reject_reason reject = code_reject_reason::wrong;
+  int remaining = 0;
 };
 
 /// Owns the verification codes and the short-lived session tokens issued after
@@ -184,9 +191,26 @@ class auth_state {
   bool set_stun_server(const std::string& value);
 
  private:
+  /// A temporary code the host has retired, kept only so a rejection can say
+  /// `used` or `expired` instead of blaming a typo. Bounded: new codes rotate
+  /// daily and on every single-use spend, so the list stays small.
+  struct retired_temp_code {
+    std::string value;
+    code_reject_reason reason = code_reject_reason::wrong;
+  };
+
   bool valid_session_locked(const std::string& token) const;
-  bool verify_code_locked(const std::string& supplied, bool consume);
+  /// Checks a credential and, when it fails, describes why. A retired code is
+  /// compared the same way as a live one, so `used`/`expired` are learnable
+  /// without ever accepting either.
+  bool verify_code_locked(const std::string& supplied, bool consume,
+                          code_reject* why = nullptr);
   void rotate_temp_locked();
+  /// Files the live temporary code away before replacing it. The caller says
+  /// how it ended: spent (`used`) or rotated out (`expired`).
+  void retire_temp_code_locked(code_reject_reason reason);
+  const retired_temp_code* find_retired_temp_code_locked(
+      const std::string& supplied) const;
   void maybe_rotate_daily_locked();
   bool temp_code_enabled_locked() const;
   code_view view_locked() const;
@@ -211,6 +235,8 @@ class auth_state {
   std::string local_session_;
   /// Session tokens and when they were issued (monotonic ms).
   std::deque<std::pair<std::string, uint64_t>> remote_sessions_;
+  /// Recently retired temporary codes, most recent last.
+  std::deque<retired_temp_code> retired_temp_codes_;
 
   /// Raw 20-byte TOTP secret, kept in memory only; at rest it is sealed in
   /// the `2fa` file. `totp_pending_` is the enrollment candidate.

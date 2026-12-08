@@ -47,6 +47,7 @@
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
 #include "protocol/hello_version.h"
+#include "security_settings.h"
 #include "server_status_json.h"
 #include "stats/host_stats.h"
 #include "ui_store.h"
@@ -783,7 +784,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     // /api/device is loopback-only and self-checks the peer address.
     if (!is_api || path == "/api/health" || path == "/api/device" ||
         path == "/api/state" || path == "/api/login" ||
-        path == "/api/transports" || path == "/api/ui-preferences") {
+        path == "/api/transports" || path == "/api/ui-preferences" ||
+        path == "/api/settings/security") {
       next();
       return;
     }
@@ -3277,6 +3279,44 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             // access toggles apply at once.
             j["restart_required"] = false;
             resp.set_header("Cache-Control", "no-store").json(j);
+            resp.end();
+          });
+
+  // Read-only view of the idle lock, so a script (and the W3 acceptance run)
+  // can read the value that is actually in force instead of clicking through
+  // the UI. The token guard above exempts this path, so authorization happens
+  // here: no credential is a 401, and either a session token or the shell's
+  // per-launch client token is accepted.
+  app.get("/api/settings/security",
+          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
+                 uvcpp_web_next) {
+            const std::string supplied = bearer_token(req);
+            const bool session_ok =
+                deps.auth && deps.auth->valid_session(supplied);
+            if (!security_settings_read_authorized(
+                    supplied, session_ok, deps.client_token)) {
+              uvcpp_json body;
+              body["type"] = "error";
+              body["code"] = "unauthorized";
+              body["message"] = "a bearer token is required";
+              resp.status(401)
+                  .set_header("WWW-Authenticate", "Bearer")
+                  .json(body);
+              resp.end();
+              return;
+            }
+            // The live lock state is the authority here: a PUT (or a
+            // --lock-timeout) changed it at runtime, and only a restart
+            // reloads the file.
+            const int configured =
+                deps.lock ? deps.lock->timeout_seconds()
+                          : deps.config.lock_timeout_seconds;
+            const bool user_configured =
+                deps.config.lock_timeout_explicit ||
+                load_lock_timeout_setting(-1) >= 0;
+            resp.set_header("Cache-Control", "no-store")
+                .json_str(security_settings_to_json(
+                    security_settings_from(configured, user_configured)));
             resp.end();
           });
 
