@@ -36,6 +36,22 @@ inline void restrict_to_owner(const std::string& path) {
 #endif
 }
 
+/// Best-effort owner-only permissions for a directory that holds private
+/// files.
+///
+/// POSIX chmods 0700: a cache directory created with the default umask is
+/// `0755` (or `0775` on a user-private group), which still lets every local
+/// account list what is inside and, on a shared group, create entries next to
+/// the files. Windows leaves the directory alone for the same reason as
+/// `restrict_to_owner`: `%APPDATA%` already excludes other users.
+inline void restrict_directory_to_owner(const std::string& path) {
+#if !defined(_WIN32)
+  ::chmod(path.c_str(), S_IRWXU);
+#else
+  (void)path;
+#endif
+}
+
 /// Move @p temporary onto @p target, replacing whatever is there.
 ///
 /// POSIX rename is atomic and replaces the destination, so the target is never
