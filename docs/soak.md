@@ -63,3 +63,25 @@ host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB slope=+0.09MB/h sampl
 - 一个周期只建一条会话，不模拟多观看端并发；并发场景用 `tools/stress_desktop.py`。
 - 长时间跑会在宿主诊断日志里留下大量 `session` 行，24 小时约几十万行；跑之前把
   `diag_logs_enabled` 设为 0，或接受磁盘占用。
+
+## 5. 30 分钟单会话长稳（soak_session.py）
+
+`tools/soak_session.py` 只建一条桌面会话并一直挂着，每 30 秒发一次 `ping`，逐包统计
+FRAME 帧数与字节数；10 秒没有新帧记一次 `gap`，FRAME 包序号跳号按差值计入 `drops`。
+结束时打印 `frames/bytes/drops`、`gaps/max_gap_s`，末行 `PASS`/`FAIL`。
+
+```
+python3 tools/soak_session.py --minutes 30            # 默认 127.0.0.1:40701
+python3 tools/soak_session.py --minutes 1 --dry-run   # 不连网，合成帧走同一套统计
+```
+
+- 回环默认用 `/api/device` 的 `token`（本进程会话令牌）鉴权，不可用时退回
+  `~/.config/molink/client_token`；也可 `--token`/`--token-file`。`client_token`
+  只给网页/HTTP 用，不是 `/ws/session` 的凭证。
+- **判失败**：`gaps > --max-gaps`（默认 3），或退出码非 0——包括握手被拒
+  （如空闲锁定时的 `host_locked`）、会话中途被关闭、报文不是合法 MOLK 包。
+- `stream-gap` 文本会实时打印；丢帧数量仍以 FRAME 序号跳号计入 `drops`。
+- 主机 `video_push` 下画面完全静止时不发帧，静止超过 10 秒也会记 `gap`，长时间挂着
+  不动桌面时先制造一点画面变化再判读。
+- `--dry-run` 只验证统计与退出码逻辑，不证明宿主健康；真实 30 分钟由人手动跑。
+- `--dry-run` 不需要 `websockets`；真实运行缺库会明确报错退出。
