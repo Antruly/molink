@@ -8,13 +8,10 @@
 #include <cstring>
 #include <utility>
 
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#endif
+// Winsock or the POSIX socket headers, whichever this platform has: the UDP
+// relay only needs the handle type, sockaddr storage and the byte-order
+// helpers, all of which platform/socket.h already names.
+#include "platform/socket.h"
 
 #include <uv.h>
 
