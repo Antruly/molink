@@ -15,8 +15,9 @@ constexpr uint64_t kStepSeconds = 30;
 /// between the host and the authenticator does not reject a valid code.
 constexpr int kDefaultWindow = 1;
 
-/// Cryptographically random bytes from the platform source (/dev/urandom on
-/// POSIX, std::random_device elsewhere).
+/// Cryptographically random bytes from the kernel source through
+/// platform::fill_secure_random (getrandom on Linux, getentropy on macOS,
+/// rand_s on Windows).
 std::string random_bytes(std::size_t count);
 
 /// RFC 4648 base32 without padding, the alphabet authenticator apps expect.

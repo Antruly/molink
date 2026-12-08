@@ -2202,6 +2202,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME platform_socket COMMAND molink-core-platform-socket-test)
 
+# The kernel entropy path behind the 2FA secret: two fills never repeat, every
+# byte value appears, and the lengths that cross a platform chunk boundary come
+# back exact. The helper is header-inline, so the target needs no source file.
+add_executable(molink-core-platform-secure-random-test
+  tests/platform_secure_random_test.cpp
+)
+target_include_directories(molink-core-platform-secure-random-test PRIVATE src)
+set_target_properties(molink-core-platform-secure-random-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-platform-secure-random-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME platform_secure_random
+  COMMAND molink-core-platform-secure-random-test)
+
 # The host/shell shared picture surface: create/unmap/delete the backing file
 # and publish the frame sequence across a real process boundary. The writer and
 # reader halves run in two processes on POSIX so the release-store rule is
