@@ -115,6 +115,27 @@ inline bool error_interrupted(int error) {
 #endif
 }
 
+/// The deadline expired. Winsock reports WSAETIMEDOUT for a receive that ran
+/// out its SO_RCVTIMEO; POSIX reports ETIMEDOUT for a blocking connect and
+/// EAGAIN for the receive case, which is why `error_read_idle` exists below.
+inline bool error_timed_out(int error) {
+#if defined(_WIN32)
+  return error == WSAETIMEDOUT;
+#else
+  return error == ETIMEDOUT;
+#endif
+}
+
+/// A blocking read ended without data, and the right response is to wait
+/// again rather than treat it as a failure: the deadline expired, the socket
+/// was momentarily empty, or a signal cut the call short. This is the case a
+/// beacon loop hits every half second, so it gets one name instead of a
+/// three-way `||` chain in each caller.
+inline bool error_read_idle(int error) {
+  return error_would_block(error) || error_timed_out(error) ||
+         error_interrupted(error);
+}
+
 inline void close_socket(socket_handle fd) {
 #if defined(_WIN32)
   if (fd != invalid_socket) ::closesocket(fd);
