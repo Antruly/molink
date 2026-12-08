@@ -6,6 +6,17 @@ core 默认 `--host ::`，一个 socket 同时接受 IPv6 与 IPv4，无需额�
 本机自检：`python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6`
 （期望 `ipv6 ok`、`ipv4 ok` 两行）。
 
+再加一次真正的局域网路径（非 loopback 源地址）：
+`python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6 \
+    --lan-host auto --port 40981`
+（期望再多一行 `lan ok ws://[240e:…]:40981/ws/session`，以及 `lan peer:` 摘出 core 自己
+记下的对端地址）。`--lan-host auto` 取本机第一个非 deprecated 的全局 IPv6；也可以直接
+给字面量。该模式下探针只在临时 workdir 的 `settings` 里写 `allow_remote_access=1` 并加
+`--allow-remote`，不动 `~/.config/molink`。没有全局 IPv6 时探针以 1 退出。
+
+`/api/device` 只对 loopback 放行，但回给本机的 session token 不是按对端绑定的：探针拿它
+连局域网地址同样能握手成功。远程真机第一次连还是要验证码。
+
 ## 另一台机器直连
 
 1. host 取全局 IPv6（不是 `fe80::`）：`ip -6 addr show scope global`。
