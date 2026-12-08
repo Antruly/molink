@@ -61,15 +61,23 @@ ok: the second subscription also receives packets
 核心启动摘要（`--print-ready` 的同一份 stdout）：
 
 ```
-molink: audio loopback 24000 Hz, 1 channel(s), quality balanced
+molink: audio pulse loopback 48000 Hz, 2 ch, quality balanced
+  audio:   pulse (48000 Hz, 2 ch, quality balanced)
 ```
 
-24000 Hz 单声道是 `audio_quality=balanced` 对 48 kHz 立体声做下混后的输出格式，
+行首的 `pulse` 是实际打开的采集后端（`audio_source::backend()`），后面的格式是
+回环设备的格式；`audio_quality=balanced` 的下混（24 kHz 单声道）由 `audio_hub`
+在分发时完成，所以日志里的采样率与观看端收到的采样率不是同一个值。
+ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality balanced"`，
+壳层不必再猜音频是否可用。
+
 说明 `make_audio_source()` 在 Linux 上真的返回了一个可用源（此前这里只会得到
 `audio capture is not implemented on this platform`，`audio_hub` 根本不会被建出来）。
 
 无声音服务的机器（CI 的 Linux runner）走另一条断言：`make_audio_source()`
-返回 `nullptr` 且错误串非空，测试以 `skip:` 结束而不是失败。
+返回 `nullptr` 且错误串非空，测试以 `skip:` 结束而不是失败；同一路径下启动会写
+`molink: audio off (<原因>)`，ready 行为 `"audio":"none"` 加 `audio_note`，不再是
+一行静默的空缺。
 
 ## 5. 已知限制
 

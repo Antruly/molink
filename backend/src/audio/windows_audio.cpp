@@ -58,6 +58,7 @@ class wasapi_loopback final : public audio_source {
  public:
   bool available() const override { return available_; }
   audio_format format() const override { return format_; }
+  std::string backend() const override { return "wasapi"; }
 
   /// Checks the default render endpoint and records its sample rate without
   /// keeping the device open.

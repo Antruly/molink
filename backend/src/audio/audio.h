@@ -31,6 +31,11 @@ class audio_source {
   virtual ~audio_source() = default;
   virtual bool available() const = 0;
   virtual audio_format format() const = 0;
+  /// Short identifier of the backend that is actually open ("wasapi",
+  /// "pulse"). Reported by the startup summary and the ready line so a host
+  /// that fell back to no audio says why, instead of looking like audio was
+  /// switched off.
+  virtual std::string backend() const = 0;
   virtual bool start(sink callback, std::string& err) = 0;
   virtual void stop() = 0;
 };
@@ -88,6 +93,8 @@ class audio_hub {
   /// The format listeners receive: the source format after the quality
   /// downmix, not necessarily the loopback device's format.
   audio_format format() const;
+  /// Backend name of the source this hub drives ("wasapi", "pulse").
+  std::string backend() const;
 
   /// "high" | "balanced" | "low". Unknown values are rejected.
   bool set_quality(const std::string& quality);
