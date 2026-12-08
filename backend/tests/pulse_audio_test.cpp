@@ -25,7 +25,8 @@ void check(bool ok, const char* what) {
 
 int main() {
   std::string err;
-  std::unique_ptr<molink::audio_source> source = molink::make_audio_source(err);
+  std::unique_ptr<molink::audio_source> source =
+      molink::make_pulse_audio_source(err);
   if (!source) {
     check(!err.empty(), "a missing server is reported, not ignored");
     std::printf("skip: no output monitor on this machine (%s)\n", err.c_str());

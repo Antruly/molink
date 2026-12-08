@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
   auto access_requests = std::make_shared<access_request_registry>();
   auto chat = std::make_shared<chat_hub>();
   std::string audio_error;
-  std::unique_ptr<audio_source> audio_source = make_audio_source(audio_error);
+  std::unique_ptr<audio_source> audio_source = platform::make_audio(audio_error);
   std::shared_ptr<audio_hub> audio;
   if (audio_source) {
     audio_hub_options audio_options;
@@ -591,7 +591,7 @@ int main(int argc, char** argv) {
   }
   auto call = std::make_shared<call_hub>();
   std::string voice_error;
-  std::shared_ptr<voice_engine> voice(make_voice_engine(voice_error));
+  std::shared_ptr<voice_engine> voice(platform::make_voice(voice_error));
   if (voice) call->set_host_microphone(voice->microphone_available());
   const uint64_t started_ms = now_ms();
 

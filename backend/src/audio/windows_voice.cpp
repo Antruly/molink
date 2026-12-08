@@ -305,7 +305,7 @@ class wasapi_voice final : public voice_engine {
 
 }  // namespace
 
-std::unique_ptr<voice_engine> make_voice_engine(std::string& err) {
+std::unique_ptr<voice_engine> make_wasapi_voice_engine(std::string& err) {
   auto engine = std::make_unique<wasapi_voice>();
   engine->probe_microphone(err);
   return engine;
@@ -313,13 +313,4 @@ std::unique_ptr<voice_engine> make_voice_engine(std::string& err) {
 
 }  // namespace molink
 
-#else
-
-namespace molink {
-std::unique_ptr<voice_engine> make_voice_engine(std::string& err) {
-  err = "voice calls are not implemented on this platform";
-  return nullptr;
-}
-}  // namespace molink
-
-#endif
+#endif  // defined(_WIN32)

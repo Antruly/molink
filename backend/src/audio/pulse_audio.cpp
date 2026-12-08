@@ -219,7 +219,7 @@ class pulse_monitor : public audio_source {
 
 }  // namespace
 
-std::unique_ptr<audio_source> make_audio_source(std::string& err) {
+std::unique_ptr<audio_source> make_pulse_audio_source(std::string& err) {
   auto source = std::make_unique<pulse_monitor>();
   if (!source->probe(err)) return nullptr;
   return source;

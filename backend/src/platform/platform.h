@@ -5,9 +5,11 @@
 #include <string>
 
 namespace molink {
+class audio_source;
 class clipboard_service;
 class capture_source;
 class input_injector;
+class voice_engine;
 struct capture_options;
 }  // namespace molink
 
@@ -42,6 +44,17 @@ std::unique_ptr<clipboard_service> make_clipboard(std::string& error);
 std::shared_ptr<capture_source> make_capture(const capture_options& options,
                                              bool allow_display,
                                              std::string& note);
+
+/// System audio loopback for this OS: WASAPI render loopback on Windows and the
+/// default sink monitor on Linux (PulseAudio/PipeWire). Returns nullptr with
+/// @p error set when the platform has no capture backend or no output device;
+/// the host then advertises no audio instead of failing to start.
+std::unique_ptr<audio_source> make_audio(std::string& error);
+
+/// Two-way call audio for this OS. Only Windows has a backend (WASAPI capture
+/// and render); elsewhere this returns nullptr with @p error set so calls stay
+/// listen-only rather than failing.
+std::unique_ptr<voice_engine> make_voice(std::string& error);
 
 /// Human-readable identifier of the platform layer ("windows", "macos",
 /// "linux"), used in diagnostics.
