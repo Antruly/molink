@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 
+#include "net/socket_wait.h"
 #include "platform/socket.h"
 
 #if !defined(_WIN32)
@@ -133,6 +134,57 @@ void test_nonblocking_round_trip() {
   expect_eq(buffer[0], 'x', "the byte survives the round trip");
 }
 
+void test_pending_socket_error() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "pending-error test has a connection");
+    return;
+  }
+  expect_eq(platform::pending_socket_error(pair.client), 0,
+            "a connected socket reports no pending error");
+
+  // Bind a listener on an OS-chosen port, release it, then start a
+  // non-blocking connect to that now-unused port. The stack records
+  // ECONNREFUSED in SO_ERROR, which is exactly what the port-forward connect
+  // loop reads to decide the attempt failed and the next address should be
+  // tried.
+  platform::socket_handle listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listener == platform::invalid_socket) {
+    expect(false, "the refused-connect probe gets a listener");
+    return;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = 0;
+  address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+  platform::socket_length address_length = sizeof(address);
+  if (::bind(listener, reinterpret_cast<sockaddr*>(&address),
+             sizeof(address)) != 0 ||
+      ::getsockname(listener, reinterpret_cast<sockaddr*>(&address),
+                    &address_length) != 0) {
+    platform::close_socket(listener);
+    expect(false, "the refused-connect probe learns its port");
+    return;
+  }
+  platform::close_socket(listener);
+
+  platform::socket_handle refused = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (refused == platform::invalid_socket) {
+    expect(false, "the refused connect gets a socket");
+    return;
+  }
+  platform::set_nonblocking(refused, true);
+  ::connect(refused, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  bool writable = false;
+  for (int attempt = 0; attempt < 200 && !writable; ++attempt) {
+    writable = wait_writable(refused, 10);
+  }
+  expect(writable, "the refused connect becomes writable");
+  expect(platform::pending_socket_error(refused) != 0,
+         "a refused connect leaves an error on the socket");
+  platform::close_socket(refused);
+}
+
 void test_timeout_and_shutdown() {
   socket_pair pair;
   if (!connect_loopback(pair)) {
@@ -202,6 +254,7 @@ int main() {
   test_invalid_handle_is_harmless();
   test_option_settings();
   test_nonblocking_round_trip();
+  test_pending_socket_error();
   test_timeout_and_shutdown();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

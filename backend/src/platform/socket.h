@@ -18,8 +18,10 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -66,6 +68,23 @@ inline int socket_error() {
 #else
   return errno;
 #endif
+}
+
+/// Outcome of a non-blocking connect: 0 when it succeeded, otherwise the
+/// connection-level error the stack recorded for this socket.
+///
+/// Winsock wants an `int` length and a `char*` buffer while POSIX wants
+/// `socklen_t` and `void*`; that difference used to live in the port-forward
+/// connect loop. A failed query reports 0, which callers treat as "not yet
+/// connected" rather than as a connection error.
+inline int pending_socket_error(socket_handle fd) {
+  int value = 0;
+  socket_length length = sizeof(value);
+  if (::getsockopt(fd, SOL_SOCKET, SO_ERROR,
+                   reinterpret_cast<char*>(&value), &length) != 0) {
+    return 0;
+  }
+  return value;
 }
 
 /// The call would have blocked and should be retried when the socket is ready.

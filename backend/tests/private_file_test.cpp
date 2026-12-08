@@ -122,6 +122,41 @@ void test_restrict_to_owner() {
 #endif
 }
 
+void test_replace_private_file() {
+  const fs::path dir = fresh_directory("molink-private-file-swap");
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path target = dir / "settings";
+  const fs::path temporary = dir / "settings.tmp";
+  {
+    std::ofstream out(target);
+    out << "old\n";
+  }
+  {
+    std::ofstream out(temporary);
+    out << "port_mapping=8080:80\n";
+  }
+  std::string err;
+  expect(molink::platform::replace_private_file(temporary.string(),
+                                                target.string(), err),
+         "a staged file replaces the target");
+  expect(err.empty(), "a successful replace reports no error");
+  expect(read_text(target) == "port_mapping=8080:80\n",
+         "the target holds the staged bytes");
+  expect(!fs::exists(temporary), "the staged file is gone after the replace");
+
+  // A replace that cannot happen must say so and leave the target readable:
+  // the settings the host depends on are still there for the next start.
+  const fs::path missing = dir / "never-written.tmp";
+  expect(!molink::platform::replace_private_file(missing.string(),
+                                                 target.string(), err),
+         "a missing staged file fails the replace");
+  expect(!err.empty(), "the failed replace carries a reason");
+  expect(read_text(target) == "port_mapping=8080:80\n",
+         "the target survives a failed replace");
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -129,6 +164,7 @@ int main() {
   test_replaces_existing_file();
   test_reports_failure();
   test_restrict_to_owner();
+  test_replace_private_file();
   if (failures == 0) {
     std::printf("private_file: %d checks, 0 failures\n", checks);
     return 0;
