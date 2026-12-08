@@ -473,3 +473,35 @@ relay probe: PASS
 边界：队列写满时终端字节走的是既有设计——控制队列拒收即丢，靠终端服务
 1 MiB 环形缓冲在 `term-attach` 时补发。上面的 1.4 MB 突发在本地中继上没有触发
 丢弃；链路完全停滞时的补发仍依赖页面重新 attach，这一点没有在本次验收里覆盖。
+
+## 中继路径的重连预算
+
+`--relay` 也跑 M1 的重连预算：探针把首次 welcome 里的 `session_token` 原样
+交回，重新打开 `/ws/connect?relay=1` 并用 `session` 字段重连 `--reconnect-samples`
+次，逐次计时到 welcome。每次重连后再取一次文件列表，认证成功但通道已死的
+情况会因此失败。判据（任一不满足即 FAIL）：
+
+* p95 不超过 `--reconnect-budget-ms`（默认 1500 ms）；
+* 每次 welcome 都原样回显传入的 session token，且 files 通道仍在；
+* 宿主诊断日志有 N 条 `session.auth ... method=resume ... ok=1`，说明没有
+  重花一次性验证码；
+* 宿主日志里的中继会话条数不少于 1 + N，且全部是
+  `path=relay protocol=quic`（某次重连偷偷改走 WebSocket 中继会失败）；
+* 全程不出现 `path=direct`。
+
+本机（Ubuntu 26.10，0.12.159）实测 5 次重连：
+
+```text
+relay reconnect 1: welcome 196.2 ms, file round trip 196.6 ms
+relay reconnect 2: welcome 1004.5 ms, file round trip 1005.0 ms
+relay reconnect 3: welcome 1015.9 ms, file round trip 1017.6 ms
+relay reconnect 4: welcome 1007.6 ms, file round trip 1008.5 ms
+relay reconnect 5: welcome 1003.6 ms, file round trip 1004.5 ms
+relay reconnect latency p50=1004.5ms p95=1015.9ms (5 samples, budget 1500ms)
+relay resume-token authentications: 5
+relay probe: PASS
+```
+
+同机直连路径的重连 welcome 是 2.5–3.9 ms，中继首次重连 196 ms，之后每次都
+稳定在 ~1.0 s。这个固定量级与目录配对后首包重传的时序一致，和会话本身
+无关；仍在预算内，但要压到直连量级需要单独查目录侧配对和 QUIC 首包重传。
