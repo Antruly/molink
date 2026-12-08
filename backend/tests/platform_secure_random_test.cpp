@@ -41,10 +41,10 @@ int main() {
   {
     const std::string source = platform::secure_random_source();
     const bool known = source == "getrandom" || source == "getentropy" ||
-                       source == "rand_s";
+                       source == "bcrypt";
     expect(known, "the source names a kernel interface");
 #if defined(_WIN32)
-    expect(source == "rand_s", "Windows reports rand_s");
+    expect(source == "bcrypt", "Windows reports bcrypt");
 #elif defined(__APPLE__)
     expect(source == "getentropy", "macOS reports getentropy");
 #else

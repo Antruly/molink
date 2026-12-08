@@ -680,7 +680,9 @@ if(MOLINK_BUILD_CORE)
       # direct ConPTY is safe.
       wtsapi32
       # MiniDumpWriteDump for the in-process crash dump.
-      dbghelp)
+      dbghelp
+      # BCryptGenRandom, the kernel entropy source behind the 2FA secret.
+      bcrypt)
     if(MINGW)
       # WASAPI format GUIDs (KSDATAFORMAT_SUBTYPE_*) live in ksguid on MinGW;
       # MSVC pulls them in through the SDK's default libraries.
@@ -1016,8 +1018,9 @@ add_executable(molink-core-settings-test
 molink_link_endpoint_text(molink-core-settings-test)
 target_include_directories(molink-core-settings-test PRIVATE src)
 if(WIN32)
-  # identity.cpp resolves the config directory through the shell API.
-  target_link_libraries(molink-core-settings-test PRIVATE shell32 ole32)
+  # identity.cpp resolves the config directory through the shell API;
+  # auth_state.cpp reads the 2FA key's entropy through BCryptGenRandom.
+  target_link_libraries(molink-core-settings-test PRIVATE shell32 ole32 bcrypt)
 endif()
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
@@ -1773,6 +1776,10 @@ add_executable(molink-core-totp-test
   src/totp.cpp
 )
 target_include_directories(molink-core-totp-test PRIVATE src)
+if(WIN32)
+  # totp.cpp reads the kernel entropy source (BCryptGenRandom).
+  target_link_libraries(molink-core-totp-test PRIVATE bcrypt)
+endif()
 set_target_properties(molink-core-totp-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME totp COMMAND molink-core-totp-test)
@@ -2209,6 +2216,9 @@ add_executable(molink-core-platform-secure-random-test
   tests/platform_secure_random_test.cpp
 )
 target_include_directories(molink-core-platform-secure-random-test PRIVATE src)
+if(WIN32)
+  target_link_libraries(molink-core-platform-secure-random-test PRIVATE bcrypt)
+endif()
 set_target_properties(molink-core-platform-secure-random-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})

@@ -5,8 +5,8 @@
 // them. Every platform has had a kernel CSPRNG for years, so the rule is one
 // source per platform and no user-space substitute on the normal path:
 //
-//   * Windows: rand_s(), the documented cryptographically secure generator in
-//     the CRT. It calls RtlGenRandom, so it needs no extra import library.
+//   * Windows: BCryptGenRandom() with the system-preferred RNG, the documented
+//     kernel generator (bcrypt.lib, the same call libjuice already makes).
 //   * macOS / iOS: getentropy(), which is the raw kernel interface and never
 //     blocks once the pool is seeded.
 //   * Linux: getrandom(), which reads the same pool as /dev/urandom but cannot
@@ -20,7 +20,6 @@
 
 #include <cstddef>
 #include <cstdio>
-#include <cstring>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,11 +29,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// rand_s is only declared when this is defined before <stdlib.h>.
-#ifndef _CRT_RAND_S
-#define _CRT_RAND_S
-#endif
-#include <stdlib.h>
+#include <bcrypt.h>
 #elif defined(__APPLE__)
 #include <sys/random.h>
 #else
@@ -79,14 +74,17 @@ inline bool fill_secure_random(char* out, std::size_t count) {
   if (out == nullptr) return false;
 
 #if defined(_WIN32)
+  // BCryptGenRandom takes a ULONG length; 1024-byte chunks keep every call far
+  // below that and give the retry loop a natural granularity.
   std::size_t filled = 0;
   for (int attempt = 0; attempt < secure_random_detail::kMaxAttempts;
        ++attempt) {
-    unsigned int value = 0;
-    if (rand_s(&value) != 0) return false;
     const std::size_t chunk =
-        count - filled < sizeof(value) ? count - filled : sizeof(value);
-    std::memcpy(out + filled, &value, chunk);
+        count - filled < 1024 ? count - filled : 1024;
+    const NTSTATUS status = ::BCryptGenRandom(
+        nullptr, reinterpret_cast<PUCHAR>(out + filled),
+        static_cast<ULONG>(chunk), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (status != 0) return false;
     filled += chunk;
     if (filled == count) return true;
   }
@@ -126,7 +124,7 @@ inline bool fill_secure_random(char* out, std::size_t count) {
 /// 2FA secret's entropy came from instead of leaving it implicit.
 inline const char* secure_random_source() {
 #if defined(_WIN32)
-  return "rand_s";
+  return "bcrypt";
 #elif defined(__APPLE__)
   return "getentropy";
 #else
