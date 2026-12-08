@@ -482,7 +482,9 @@ class settings_port_forward_store final : public port_forward_store {
       return false;
     }
     platform::restrict_to_owner(tmp.string());
-    if (!platform::replace_private_file(tmp.string(), path, error)) return false;
+    if (!platform::replace_private_file(tmp.string(), path.string(), error)) {
+      return false;
+    }
     platform::restrict_to_owner(path_);
     return true;
   }
