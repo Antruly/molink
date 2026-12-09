@@ -6,6 +6,11 @@ core 默认 `--host ::`，一个 socket 同时接受 IPv6 与 IPv4，无需额�
 本机自检：`python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6`
 （期望 `ipv6 ok`、`ipv4 ok` 两行）。
 
+每行结尾是探针这次真正收到的画面，不是只握手：`frames=` 是带瓦片的帧数，`bytes=` 是这些帧的
+总字节数，之后是屏幕尺寸、编码和首帧是否关键帧、瓦片网格。会话里主机对“屏幕没变”的回包是
+0 瓦片的帧（协议里就有），所以探针只统计 `tile_count > 0` 的帧，`--media-seconds`（默认 4 s）
+内一帧都没有就判失败——握手成功但推不出画面的情况不会再被算成通过。
+
 再加一次真正的局域网路径（非 loopback 源地址）：
 `python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6 \
     --lan-host auto --port 40981`
@@ -14,19 +19,20 @@ core 默认 `--host ::`，一个 socket 同时接受 IPv6 与 IPv4，无需额�
 给字面量。该模式下探针只在临时 workdir 的 `settings` 里写 `allow_remote_access=1` 并加
 `--allow-remote`，不动 `~/.config/molink`。没有全局 IPv6 时探针以 1 退出。
 
-0.12.172 在本机（全局地址 `240e:370:502:43c1::f3e`）的实测输出，退出码 0：
+0.12.189 在本机（全局地址 `240e:370:502:43c1::f3e`）的实测输出，退出码 0：
 
 ```
-core: moLink Core 0.12.172 listening on [::]:40981
-health: version=0.12.172 status=ok
-ipv6 ok  ws://[::1]:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
-ipv4 ok  ws://127.0.0.1:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
-lan ok  ws://[240e:370:502:43c1::f3e]:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
-lan peer: 2026-12-09 13:22:23.004 [INFO ] [WEBSOCKET] WS 升级成功 /ws/session (240e:370:502:43c1::f3e)  (uvcpp_web_app.cpp:1735)
+core: moLink Core 0.12.189 listening on [::]:41071
+health: version=0.12.189 status=ok
+ipv6 ok  ws://[::1]:41071/ws/session channels=audio,chat,clipboard,files,input,terminal,video frames=3 bytes=2765664 640x360 bgra key=1 tile=128x128
+ipv4 ok  ws://127.0.0.1:41071/ws/session channels=audio,chat,clipboard,files,input,terminal,video frames=3 bytes=2765664 640x360 bgra key=1 tile=128x128
+lan ok  ws://[240e:370:502:43c1::f3e]:41071/ws/session channels=audio,chat,clipboard,files,input,terminal,video frames=3 bytes=2765664 640x360 bgra key=1 tile=128x128
+lan peer: 2026-12-09 19:54:24.465 [INFO ] [WEBSOCKET] WS 升级成功 /ws/session (240e:370:502:43c1::f3e)  (uvcpp_web_app.cpp:1735)
 ```
 
-`lan peer` 是 core 自己日志里的那一行：对端地址就是本机全局地址，说明这次握手没有退回
-loopback，`::` 双栈监听同时接受 IPv4 与 IPv6 这一点也是同一次运行里验证的。
+三个地址族收到的是同一份 640×360 合成画面（`--no-capture` 的测试帧），帧数、字节数和瓦片
+网格完全一致，说明 IPv6、IPv4 和全局地址走的是同一条编码/打包链路，而不是局域网那次退回了
+别的路径。真机有屏幕时这里会显示实际的屏幕尺寸和编码（`h264`、`av1` 等）。
 
 `/api/device` 只对 loopback 放行，但回给本机的 session token 不是按对端绑定的：探针拿它
 连局域网地址同样能握手成功。远程真机第一次连还是要验证码。
