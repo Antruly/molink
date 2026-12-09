@@ -669,6 +669,60 @@ async def channel_refusal_session(port: int, token: str, intent: str,
     return result
 
 
+async def codec_refusal_session(port: int, token: str, timeout: float,
+                                advertise: bool = True) -> dict:
+    """Read what the welcome says about stream codecs the host cannot encode.
+
+    The viewer advertises every low-delay decoder it knows; the host answers
+    with the encoders it actually has. `codecs_refused` must name exactly the
+    difference, in preference order, so the toolbar's shorter list is explained
+    rather than left to look like a decoding failure on the viewer. With
+    `advertise=False` the hello sends no video capabilities at all, which is
+    what a pre-negotiation client does: nothing may be refused then.
+    """
+    result: dict[str, Any] = {"error": None, "refused": None,
+                              "stream_codecs": None, "video_mode": None,
+                              "echo": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        hello: dict[str, Any] = {"type": "hello", "name": "functional-codecs",
+                                 "intent": "desktop"}
+        if advertise:
+            hello["capabilities"] = {"video": {
+                "h264": True, "vp9": True, "vp8": True, "av1": True,
+                "av1_stream": True}}
+        await ws.send(json.dumps(hello))
+        deadline = time.time() + max(3.0, min(6.0, timeout / 4))
+        welcomes = 0
+        while time.time() < deadline:
+            try:
+                incoming = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(incoming, (bytes, bytearray)):
+                continue
+            data = json.loads(incoming)
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+            if data.get("type") != "welcome":
+                continue
+            welcomes += 1
+            echo = data.get("viewer_capabilities") or {}
+            # The first welcome is sent before the hello is read; the second
+            # carries the echo. Wait for the echo rather than counting alone,
+            # so a slow hello read cannot be mistaken for a refusal.
+            if welcomes < 2 and not echo.get("h264"):
+                continue
+            result["refused"] = data.get("codecs_refused")
+            result["stream_codecs"] = data.get("stream_codecs")
+            result["video_mode"] = data.get("video_mode")
+            result["echo"] = echo
+            break
+    return result
+
+
 def write_audio_tone(path: str, seconds: float = 10.0,
                      rate: int = 48000) -> None:
     """Write a stereo sine WAV for the host's output to play.
@@ -1248,6 +1302,36 @@ def main() -> int:
               f"/api/stats reports no refusals for a legacy hello "
               f"({legacy['stats_refused']}, sessions="
               f"{legacy['stats_count']}, err={legacy['stats_error']})")
+
+        # The same explanation for encoders: a viewer that advertises every
+        # low-delay decoder must hear which ones this host cannot encode.
+        token = http_json(port, "/api/device")["code"]["value"]
+        codecs = asyncio.run(codec_refusal_session(
+            port, token, args.timeout))
+        check(codecs["error"] is None,
+              f"codec probe has no host error ({codecs['error']})")
+        check((codecs["echo"] or {}).get("av1_stream") is True,
+              f"welcome echoes the viewer's AV1 stream claim "
+              f"({codecs['echo']})")
+        requested_codecs = {"av1", "vp9", "vp8", "h264"}
+        refused_codecs = set(codecs["refused"] or [])
+        offered = set(codecs["stream_codecs"] or []) - {"tiles"}
+        check(refused_codecs <= requested_codecs,
+              f"codecs_refused only names real codecs ({codecs['refused']})")
+        if codecs["video_mode"] == "tiles":
+            print("note: host is in tiles mode; codec refusal equality skipped")
+        else:
+            check(refused_codecs == requested_codecs - offered,
+                  f"welcome names exactly the codecs it cannot encode "
+                  f"(refused={codecs['refused']}, "
+                  f"stream={codecs['stream_codecs']}, "
+                  f"mode={codecs['video_mode']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        legacy_codecs = asyncio.run(codec_refusal_session(
+            port, token, args.timeout, advertise=False))
+        check(legacy_codecs["refused"] == [],
+              f"a hello without video capabilities refuses no codec "
+              f"({legacy_codecs['refused']})")
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
             port, token, ["video", "clipboard"],

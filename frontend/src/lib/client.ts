@@ -139,6 +139,12 @@ export interface Welcome {
   }
   /** Stream codecs this host can encode right now. */
   stream_codecs?: string[]
+  /**
+   * Codecs this viewer advertised in hello that the host cannot encode at
+   * all, in preference order (av1, vp9, vp8, h264). Names the downgrade
+   * instead of leaving the shorter toolbar to be read as a viewer failure.
+   */
+  codecs_refused?: string[]
   /** The host's global stream codec preference (auto/av1/h264/vp9/vp8). */
   codec_preference?: string
   /** False when the pinned codec cannot run here (missing encoder or an

@@ -94,6 +94,24 @@ inline std::vector<std::string> advertised_stream_codecs(
   return codecs;
 }
 
+/// Codecs a viewer asked to decode that this host cannot encode at all.
+///
+/// The `welcome` publishes `stream_codecs` as the intersection of both sides.
+/// Without this list a viewer that advertised AV1 or VP9 only sees it missing
+/// from the toolbar and has to guess whether the host lacks the encoder, the
+/// viewer cannot decode it, or the host pinned a different path. Names come in
+/// the same preference order as `advertised_stream_codecs`.
+inline std::vector<std::string> refused_stream_codecs(
+    const stream_codec_capabilities& host,
+    const stream_codec_capabilities& viewer) {
+  std::vector<std::string> refused;
+  if (viewer.av1 && !host.av1) refused.push_back("av1");
+  if (viewer.vp9 && !host.vp9) refused.push_back("vp9");
+  if (viewer.vp8 && !host.vp8) refused.push_back("vp8");
+  if (viewer.h264 && !host.h264) refused.push_back("h264");
+  return refused;
+}
+
 /// Applies the host video path to a capture source. A "stream" mode pins
 /// stream_always_ unless the viewer chose tiles by hand; auto and tiles both
 /// release the forced mode so the adaptive switch owns the decision.

@@ -2054,6 +2054,15 @@ void send_welcome(session_transport* transport, const session_info& session,
          advertised_stream_codecs(video_mode, host_caps, viewer_caps)) {
       j["stream_codecs"].push_back(codec);
     }
+    // What this viewer advertised but this host cannot encode. The page then
+    // says "AV1 unavailable here" instead of silently pinning a lower rung:
+    // a viewer that probes AV1 first would otherwise read the shorter toolbar
+    // as its own decoding failure.
+    j["codecs_refused"] = uvcpp_json::array();
+    for (const std::string& codec :
+         refused_stream_codecs(host_caps, viewer_caps)) {
+      j["codecs_refused"].push_back(codec);
+    }
     // An explicit encoder that this host cannot run (or this viewer cannot
     // decode) is reported up front. The page shows the named encoder as
     // unavailable instead of letting the picture sit on tiles with no reason.
