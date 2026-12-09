@@ -992,8 +992,11 @@ if(UVP_UVCPP_PREFIX)
 endif()
 target_link_libraries(molink-core-discovery-test PRIVATE ${UVP_UVCPP_TARGET})
 if(WIN32)
-  # inet_pton, the socket calls and the adapter walk.
-  target_link_libraries(molink-core-discovery-test PRIVATE ws2_32 iphlpapi)
+  # inet_pton, the socket calls and the adapter walk; auth_state.cpp reads the
+  # 2FA key's entropy through BCryptGenRandom and identity.cpp resolves the
+  # config directory through the shell API.
+  target_link_libraries(molink-core-discovery-test PRIVATE ws2_32 iphlpapi
+    shell32 ole32 bcrypt)
 endif()
 set_target_properties(molink-core-discovery-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
