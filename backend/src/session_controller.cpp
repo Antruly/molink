@@ -302,6 +302,29 @@ uvcpp_json display_json(const display_info& display) {
   return item;
 }
 
+/// Wire shape of the `display` message: the capture target and the whole
+/// monitor list, so a viewer that missed an earlier change still ends up with
+/// the current layout. `reason` is "switch" for a target chosen by a viewer,
+/// or the hotplug/resize/rotate name when the capture backend noticed it.
+uvcpp_json display_change_json(int index, int width, int height, double scale,
+                               bool primary,
+                               const std::vector<display_info>& displays,
+                               const char* reason) {
+  uvcpp_json message;
+  message["type"] = "display";
+  message["index"] = index;
+  message["width"] = width;
+  message["height"] = height;
+  message["scale"] = scale;
+  message["primary"] = primary;
+  message["reason"] = reason;
+  message["displays"] = uvcpp_json::array();
+  for (const display_info& item : displays) {
+    message["displays"].push_back(display_json(item));
+  }
+  return message;
+}
+
 /// Adapts one session transport to the port-forward host. Worker threads call
 /// send_text/send_data, so everything is hopped onto the app loop where the
 /// transport lives. Control messages and bytes share the file channel, which
@@ -4594,10 +4617,25 @@ void session_controller::on_text(const std::string& text) {
       options_.input->set_display_rect(target.x, target.y, target.input_width,
                                        target.input_height);
     }
-    uvcpp_json ack;
-    ack["type"] = "display";
-    ack["index"] = index;
-    send_json(transport.get(), ack);
+    // A switch is a host-wide event, so it goes out from the handler that
+    // performed it: the viewer that asked gets its acknowledgement and every
+    // other viewer hears the new index on the same tick. Leaving that to the
+    // supervisor's one-second poll made peers learn late, and a supervisor
+    // busy elsewhere could miss the change for as long as the request stayed
+    // unacknowledged. Recording the index first keeps that poll from sending
+    // the same switch a tick later.
+    const uvcpp_json message = display_change_json(
+        index, target.width, target.height, target.scale, target.primary,
+        displays, "switch");
+    if (options_.display_index) options_.display_index->store(index);
+    for (const session_info& peer : registry_->snapshot()) {
+      if (!peer.authenticated) continue;
+      const std::shared_ptr<session_info> live = registry_->find(peer.id);
+      if (!live) continue;
+      const std::shared_ptr<session_transport> peer_transport =
+          live->transport.lock();
+      if (peer_transport) send_json(peer_transport.get(), message);
+    }
     return;
   }
 
@@ -6663,8 +6701,14 @@ void session_supervisor::run() {
   // Baseline the display at the moment the supervisor starts, not at its first
   // tick: a switch that lands in the first second would otherwise be recorded
   // silently and the other viewers would never hear about it.
-  int last_display =
-      options_.capture ? options_.capture->current_display() : -1;
+  int last_display = options_.display_index
+                         ? options_.display_index->load()
+                         : (options_.capture
+                                ? options_.capture->current_display()
+                                : -1);
+  if (last_display < 0 && options_.capture) {
+    last_display = options_.capture->current_display();
+  }
   while (running_.load()) {
     for (int i = 0; i < 4 && running_.load(); ++i) {
       std::this_thread::sleep_for(tick);
@@ -7349,6 +7393,12 @@ void session_supervisor::run() {
     }
     const std::vector<session_info> sessions = registry_->snapshot();
     if (options_.capture) {
+      // A switch announced by the control handler already reached every
+      // viewer; adopting its index here keeps this poll from sending the same
+      // event a second time.
+      if (options_.display_index) {
+        last_display = options_.display_index->load();
+      }
       // The capture target is host-wide; tell every other session when one of
       // them switches monitors so their selector does not go stale.
       // A hotplug, resolution or rotation change also reaches the viewers.
@@ -7363,18 +7413,11 @@ void session_supervisor::run() {
           notice.reason != display_change_reason::none;
       if (layout_changed) {
         last_display = notice.index;
-        uvcpp_json message;
-        message["type"] = "display";
-        message["index"] = notice.index;
-        message["width"] = notice.width;
-        message["height"] = notice.height;
-        message["scale"] = notice.scale;
-        message["primary"] = notice.primary;
-        message["reason"] = display_change_reason_name(notice.reason);
-        message["displays"] = uvcpp_json::array();
-        for (const display_info& item : notice.displays) {
-          message["displays"].push_back(display_json(item));
-        }
+        if (options_.display_index) options_.display_index->store(notice.index);
+        const uvcpp_json message = display_change_json(
+            notice.index, notice.width, notice.height, notice.scale,
+            notice.primary, notice.displays,
+            display_change_reason_name(notice.reason));
         // The injector must follow the new monitor immediately: a click that
         // arrives before the next input message would otherwise land at the
         // old monitor's offset. This is the same rectangle sync_input_rect()
@@ -7410,20 +7453,24 @@ void session_supervisor::run() {
       const int display = options_.capture->current_display();
       if (last_display < 0) {
         last_display = display;
+        if (options_.display_index) options_.display_index->store(display);
       } else if (display != last_display) {
         last_display = display;
+        if (options_.display_index) options_.display_index->store(display);
+        const std::vector<display_info> all = options_.capture->displays();
+        const display_info current = options_.capture->current_display_info();
+        const uvcpp_json message = display_change_json(
+            display, current.width, current.height, current.scale,
+            current.primary, all, "switch");
         for (const session_info& s : sessions) {
           if (!s.authenticated) continue;
           const uint32_t id = s.id;
-          app_.post([registry = registry_, id, display] {
+          app_.post([registry = registry_, id, message] {
             const auto live = registry->find(id);
             if (!live) return;
             const std::shared_ptr<session_transport> transport =
                 live->transport.lock();
             if (!transport) return;
-            uvcpp_json message;
-            message["type"] = "display";
-            message["index"] = display;
             send_json(transport.get(), message);
           });
         }

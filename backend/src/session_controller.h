@@ -56,6 +56,11 @@ struct session_options {
   // room for a throttled ping while still reaping abandoned tabs.
   int idle_close_ms = 300000;
   std::shared_ptr<capture_source> capture;
+  /// Current host-wide capture target, shared by the control handler and the
+  /// supervisor. A manual switch is announced by the handler that performed
+  /// it and recorded here, so the supervisor's next poll sees no change and
+  /// does not send the same event again.
+  std::shared_ptr<std::atomic<int>> display_index;
   std::shared_ptr<input_injector> input;
   std::shared_ptr<clipboard_service> clipboard;
   /// Host-global delayed-render registry shared by every session and by the

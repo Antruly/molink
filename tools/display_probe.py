@@ -449,8 +449,10 @@ async def run(args) -> int:
             ack = await a.wait_display(1, args.timeout, a_msg)
             check(ack is not None, "viewer A receives the display ack (index 1)")
             broadcast = await b.wait_display(1, args.timeout, b_msg)
+            notified_ms = (time.monotonic() - started) * 1000
             check(broadcast is not None,
-                  "viewer B is told the host switched to index 1"
+                  f"viewer B is told the host switched to index 1 "
+                  f"({notified_ms:.0f} ms)"
                   + ("" if broadcast else
                      f" (B saw {b.display_messages})"))
             switched = await a.wait_frame(int(second["width"]), args.timeout,
@@ -468,14 +470,22 @@ async def run(args) -> int:
 
             # Back to the first monitor: a one-way switch must not pass.
             a_frames, b_msg = len(a.frames), len(b.display_messages)
+            back_started = time.monotonic()
             await a.send({"type": "display", "index": 0})
             back = await b.wait_display(0, args.timeout, b_msg)
+            back_ms = (time.monotonic() - back_started) * 1000
             check(back is not None,
-                  "viewer B is told the host switched back to index 0"
+                  f"viewer B is told the host switched back to index 0 "
+                  f"({back_ms:.0f} ms)"
                   + ("" if back else f" (B saw {b.display_messages})"))
             check(await a.wait_frame(int(first["width"]), args.timeout,
                                      a_frames) is not None,
                   f"viewer A gets {first['width']}x{first['height']} again")
+            # Each switch is one host-wide event: a repeated message would
+            # ping-pong the selector twice for the same change.
+            seen = [m.get("index") for m in b.display_messages]
+            check(seen == [1, 0],
+                  f"viewer B saw each switch exactly once ({seen})")
 
             # An out-of-range index must be rejected, not silently accepted.
             await a.send({"type": "display", "index": 99})

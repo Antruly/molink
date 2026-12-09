@@ -734,6 +734,8 @@ int main(int argc, char** argv) {
   session_opts.events = telegram_events;
   session_opts.version = MOLINK_VERSION;
   session_opts.capture = capture;
+  session_opts.display_index = std::make_shared<std::atomic<int>>(
+      capture ? capture->current_display() : -1);
 
   std::shared_ptr<input_injector> input;
   if (!cfg.no_input) {
