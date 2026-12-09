@@ -331,6 +331,10 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 `channels_declared=`、`channels_unknown=`。
 
 宿主自己的门（远程终端开关、按用途剥离画面、剪贴板总开关）会在交集之后再收掉通道。
+剪贴板这一门看的是“宿主有没有后端”：`--no-clipboard` 或平台后端没能启动（例如 Wayland
+会话没有 XWayland 桥）时，`clipboard` 通道在 hello 之后就被收掉，`welcome.channels.clipboard`
+为 `false`、`welcome.clipboard` 也为 `false`，页面据此隐藏剪贴板面板；后端只是暂时
+`available()` 为假（X11 连接抖动）时不收通道，因为会话中途可能恢复。
 `welcome.channels_requested` 是宿主从 hello 读到的集合（门之前的原样），
 `welcome.channels_refused` 是被收掉的通道名数组（按枚举顺序：`video`、`audio`、…）。
 未声明通道的旧客户端两个字段分别是全量集合与空数组——没有“拒绝”，就不该报拒绝。
@@ -365,7 +369,10 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 入站消息同样按通道拒收（0.12.82 起，`audio` 自 0.12.83）：`input`、`clipboard-sync`、
 `clipboard`、`chat`、`audio` 只接受声明了对应通道的会话，否则回
 `{"type":"error","code":"channel_off","message":"this session did not negotiate the <通道> channel"}`
-并写一行 `session.channel.error` 日志（带 `peer`、`type`、`channel`）。声明里没有
+并写一行 `session.channel.error` 日志（带 `peer`、`type`、`channel`）。宿主没有剪贴板
+后端时，`clipboard` / `clipboard-sync` 的拒绝文案改成
+`the host has no clipboard backend (switched off or not started)`，让“宿主没有”和
+“对端没要”在读日志时就能分开（错误码仍是 `channel_off`）。声明里没有
 `chat` 的会话也不再订阅聊天，宿主不会把别人的聊天内容推给它；未声明 `audio` 的会话
 发来的 `audio start/stop` 不会再悄悄订阅宿主音频。
 

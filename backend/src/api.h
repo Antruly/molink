@@ -37,6 +37,10 @@ struct api_deps {
   std::shared_ptr<capture_source> capture;
   std::shared_ptr<input_injector> input;
   std::shared_ptr<clipboard_service> clipboard;
+  /// True when the host was started with clipboard sync switched off. Lets
+  /// /healthz say "disabled" instead of "none", which is what a monitor needs
+  /// to tell an operator decision from a backend that failed to start.
+  bool clipboard_disabled = false;
   std::shared_ptr<lock_state> lock;
   std::shared_ptr<network_settings> network;
   std::string device_id;
