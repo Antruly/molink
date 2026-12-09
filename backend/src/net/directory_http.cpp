@@ -22,6 +22,7 @@
 
 #include "platform/socket.h"
 #include "platform/time_convert.h"
+#include "net/transport_reason.h"
 
 #include <nlohmann/json.hpp>
 
@@ -364,28 +365,26 @@ int last_error_or_zero(Client& client) {
   return 0;
 }
 
-/// Describe why the last connect failed, preferring the TLS reason (a
-/// certificate/handshake failure is not a reachability problem).
-std::string connect_error(cached_http_client& candidate, bool tls) {
+/// Describe why the last connect failed, preferring the transport status over
+/// the TLS state: a TCP failure means no handshake ran, and libuvcpp reports
+/// "no TLS session" for that case too, which hides "nothing is listening".
+///
+/// The wording comes from net::describe_connect_failure(), so the directory
+/// status endpoint tells connection-refused, network-unreachable, timeout,
+/// certificate and handshake failures apart instead of collapsing them into
+/// one message.
+std::string connect_error(cached_http_client& candidate, bool tls,
+                          int status) {
+  std::string verify;
+  int code = status;
 #if UVCPP_OPENSSL_ENABLE
   if (tls) {
-    const std::string verify = peer_verify_or_empty(candidate.client);
-    const int code = last_error_or_zero(candidate.client);
-    // X509_V_OK renders as "ok": the chain verified, so it is not the reason
-    // the connection failed (a protocol error / timeout is).
-    if (!verify.empty() && verify != "ok") {
-      return "could not connect to the server: " + verify;
-    }
-    if (code != 0) {
-      return "could not connect to the server (code " +
-             std::to_string(code) + ")";
-    }
-    return "could not connect to the server (TLS handshake failed)";
+    verify = peer_verify_or_empty(candidate.client);
+    if (code == 0) code = last_error_or_zero(candidate.client);
   }
 #endif
   (void)candidate;
-  (void)tls;
-  return "could not connect to the server";
+  return net::describe_connect_failure(code, verify, tls);
 }
 
 /// Connect `candidate` to one already-resolved numeric address.
@@ -412,18 +411,19 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
         completion->done.store(true);
       });
   if (rc != 0) {
-    error = connect_error(candidate, parsed.tls);
+    error = connect_error(candidate, parsed.tls, rc);
     return rc;
   }
   if (!pump_until(candidate.client,
                   [&completion] { return completion->done.load(); },
                   deadline)) {
-    error = "could not connect to the server (timed out)";
+    error = net::describe_connect_failure(UV_ETIMEDOUT, std::string(),
+                                          parsed.tls);
     return UV_ETIMEDOUT;
   }
   const int status = completion->status.load();
   if (status != 0) {
-    error = connect_error(candidate, parsed.tls);
+    error = connect_error(candidate, parsed.tls, status);
     return status;
   }
   return 0;

@@ -374,14 +374,65 @@ bool test_log_lines() {
               "first-attempt success line") &&
        ok;
 
-  // A transport failure has no HTTP status; the code says what happened.
+  // A transport failure has no HTTP status; the code says what happened and
+  // the sanitized text names the actual cause.
   molink::id_register_attempt timeout;
   timeout.transport_ok = false;
   timeout.transport_error = "server request timed out";
   const std::string line =
       molink::id_register_diagnostics::format_failure(timeout, 1);
-  ok = expect(line == "id.register failed status=0 code=timeout attempt=1",
+  ok = expect(line ==
+                  "id.register failed status=0 code=timeout "
+                  "reason=server_request_timed_out attempt=1",
               "timeout line shape: " + line) &&
+       ok;
+
+  // Issue #13: every transport failure used to collapse into code=network.
+  const std::pair<const char*, const char*> classified[] = {
+      {"could not connect to the server: connection refused", "refused"},
+      {"could not connect to the server: network unreachable", "unreachable"},
+      {"could not connect to the server: host unreachable", "unreachable"},
+      {"could not connect to the server: the certificate check failed: "
+       "unable to get local issuer certificate",
+       "tls_cert"},
+      {"could not connect to the server: the TLS handshake did not complete "
+       "(check that the URL is https:// and the port really serves TLS)",
+       "tls_handshake"},
+      {"could not connect to the server: the TLS handshake failed: connection "
+       "closed",
+       "tls_handshake"},
+  };
+  for (const auto& item : classified) {
+    molink::id_register_attempt failure;
+    failure.transport_ok = false;
+    failure.transport_error = item.first;
+    const std::string text =
+        molink::id_register_diagnostics::format_failure(failure, 2);
+    const std::string expected = std::string(" code=") + item.second + " ";
+    ok = expect(text.find(expected) != std::string::npos,
+                std::string("failure classified as ") + item.second + ": " +
+                    text) &&
+         ok;
+    ok = expect(text.find(" reason=") != std::string::npos,
+                std::string("failure keeps its reason: ") + text) &&
+         ok;
+    ok = expect(text.find("attempt=2") != std::string::npos,
+                std::string("attempt number stays last: ") + text) &&
+         ok;
+  }
+
+  // A directory that answered keeps its own code and adds no transport reason.
+  molink::id_register_attempt rejected;
+  rejected.transport_ok = true;
+  rejected.status = 409;
+  rejected.body_code = "id_conflict";
+  rejected.retry_after = 5;
+  const std::string rejected_line =
+      molink::id_register_diagnostics::format_failure(rejected, 3);
+  ok = expect(rejected_line ==
+                  "id.register failed status=409 code=id_conflict "
+                  "retry_in=5s attempt=3",
+              "answered failure keeps its own code: " + rejected_line) &&
        ok;
 
   return ok;
