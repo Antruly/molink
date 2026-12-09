@@ -55,6 +55,7 @@ class capture_switch final : public capture_source {
   quality_mode quality() const override;
   void set_av1_allowed(bool allowed) override;
   void set_av1_settings(const av1_encoding_settings& settings) override;
+  av1_speed_sample measure_av1_speed(int width, int height) override;
   void set_keyframe_interval_ms(int ms) override;
   bool tile_clock(std::vector<uint8_t>& out) override;
   bool tile_seq(std::vector<uint8_t>& out) override;

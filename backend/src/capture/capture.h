@@ -242,6 +242,17 @@ struct av1_encoding_settings {
   bool full_frame = true;
 };
 
+/// The encoder config a host setting maps to. Shared by the capture's stream
+/// encoder and the CPU speed measurement so both time the same preset.
+inline av1_encoder_config av1_config_from_settings(
+    const av1_encoding_settings& settings) {
+  av1_encoder_config config;
+  config.device = settings.device;
+  config.speed = settings.speed;
+  config.threads = settings.threads;
+  return config;
+}
+
 /// Picks a tile edge from the detected CPU width: smaller tiles spread updates
 /// more evenly and lower latency on strong machines; larger tiles reduce
 /// per-tile overhead on weak ones.
@@ -347,6 +358,16 @@ class capture_source {
   /// Applied on the capture thread with the next frame.
   virtual void set_av1_settings(const av1_encoding_settings& settings) {
     (void)settings;
+  }
+
+  /// Times one CPU AV1 full-screen encode with the host's AV1 settings at
+  /// `width` x `height`. `measured == false` when this build has no software
+  /// encoder. Blocking (a few frames), so callers keep the sample instead of
+  /// asking again every tick.
+  virtual av1_speed_sample measure_av1_speed(int width, int height) {
+    (void)width;
+    (void)height;
+    return {};
   }
 
   /// Forced full-keyframe cadence in milliseconds. 0 disables it; backends may
@@ -611,6 +632,7 @@ class capture_base : public capture_source {
     std::lock_guard<std::mutex> lock(av1_settings_mutex_);
     av1_settings_ = settings;
   }
+  av1_speed_sample measure_av1_speed(int width, int height) override;
   void set_keyframe_interval_ms(int ms) override {
     periodic_keyframe_ms_.store(ms < 0 ? 0 : ms);
   }
@@ -1058,6 +1080,11 @@ class capture_base : public capture_source {
   /// Settings arrive from the API thread; the capture thread copies them.
   mutable std::mutex av1_settings_mutex_;
   av1_encoding_settings av1_settings_;
+  /// Last CPU AV1 speed sample, kept per screen size and preset so the
+  /// measurement (a blocking few frames) runs once per session shape.
+  std::mutex av1_speed_mutex_;
+  av1_speed_sample av1_speed_sample_;
+  std::string av1_speed_key_;
   /// Created lazily on the capture thread the first time AV1 is allowed.
   std::shared_ptr<av1_encoder> av1_encoder_;
   /// The configuration the current encoder (or failed attempt) was built for.

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "capture/av1_speed.h"
 #include "capture/video_encoder.h"
 
 namespace molink {
@@ -130,5 +131,19 @@ int av1_threads_for(int configured);
 
 /// Padded dimensions the encoder actually uses for a rectangle.
 int av1_padded_extent(int extent);
+
+/// Times the CPU AV1 stream encoder on this host: `frames` full-screen
+/// pictures at `width` x `height` with synthetic desktop content, reported as
+/// the median milliseconds per picture. The device is always the CPU backend,
+/// because the question it answers is "can this machine encode AV1 in
+/// software fast enough to auto-select it", not "is the GPU present".
+///
+/// Not measured (`measured == false`) on a build without SVT-AV1, on invalid
+/// sizes, or when the encoder cannot be created. Callers run this once per
+/// screen size and keep the sample; it is a blocking measurement of a few
+/// frames, not something to call every tick.
+av1_speed_sample measure_av1_stream_speed(int width, int height,
+                                          const av1_encoder_config& config,
+                                          int frames = 3);
 
 }  // namespace molink

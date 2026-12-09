@@ -340,6 +340,15 @@ class session_supervisor {
   /// Last `video.drop` line; a sustained egress backlog writes at most one
   /// per two seconds instead of one per discarded frame.
   uint64_t last_video_drop_log_ms_ = 0;
+  /// CPU AV1 speed sample for the screen it was taken on. Consulted only when
+  /// the host has no hardware AV1 encoder.
+  av1_speed_sample av1_speed_;
+  std::string av1_speed_key_;
+  uint64_t av1_speed_at_ms_ = 0;
+  /// Whether this CPU-only host measured AV1 fast enough for the auto rung.
+  /// Measures once per screen size; a rejected sample is retried after a few
+  /// minutes so a busy session start does not keep AV1 off forever.
+  bool av1_cpu_fast();
 };
 
 }  // namespace molink

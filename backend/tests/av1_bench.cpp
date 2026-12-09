@@ -189,14 +189,27 @@ run_stats run_intra(int width, int height, int frames, int qp,
   return stats;
 }
 
-void print_row(const char* mode, const char* speed, const run_stats& stats) {
+void print_row(const char* mode, const char* speed, const run_stats& stats,
+               int width, int height, int threads) {
   if (!stats.ok) {
     std::printf("%-7s %-9s failed: %s\n", mode, speed, stats.error.c_str());
     return;
   }
   const double fps = stats.median_ms > 0 ? 1000.0 / stats.median_ms : 0;
-  std::printf("%-7s %-9s %6.1f ms  %6.2f fps  %8.1f KB/frame\n", mode, speed,
-              stats.median_ms, fps, stats.bytes_per_frame / 1024.0);
+  // The auto gate (av1_speed.h) uses the same numbers: is this encode inside
+  // 60% of the frame at 15 and 30 fps? That is the decision a host makes when
+  // it decides whether CPU AV1 may seed the codec ladder.
+  molink::av1_speed_sample sample;
+  sample.measured = true;
+  sample.median_ms = stats.median_ms;
+  sample.width = width;
+  sample.height = height;
+  sample.threads = threads;
+  const bool fits15 = molink::av1_cpu_fast_enough(sample, 15);
+  const bool fits30 = molink::av1_cpu_fast_enough(sample, 30);
+  std::printf("%-7s %-9s %6.1f ms  %6.2f fps  %8.1f KB/frame  auto:15=%s 30=%s\n",
+              mode, speed, stats.median_ms, fps, stats.bytes_per_frame / 1024.0,
+              fits15 ? "yes" : "no", fits30 ? "yes" : "no");
 }
 
 int parse_int(int argc, char** argv, const char* name, int fallback) {
@@ -225,21 +238,21 @@ int main(int argc, char** argv) {
   }
 
   const unsigned cores = std::thread::hardware_concurrency();
+  const int threads = molink::av1_threads_for(0);
   std::printf("av1 bench: %dx%d, %d frames, qp %d, %u logical cores, "
-              "threads %d\n", width, height, frames, qp, cores,
-              molink::av1_threads_for(0));
+              "threads %d\n", width, height, frames, qp, cores, threads);
 
   bool all_ok = true;
   for (const char* speed : {"fast", "balanced", "quality"}) {
     const run_stats stream = run_stream(width, height, frames, qp, speed);
-    print_row("stream", speed, stream);
+    print_row("stream", speed, stream, width, height, threads);
     all_ok = all_ok && stream.ok;
   }
   // A quality preset caps the stream at a bitrate; rate control costs extra.
   for (const char* speed : {"fast", "balanced", "quality"}) {
     const run_stats stream = run_stream(width, height, frames, qp, speed,
                                         budget);
-    print_row("stream*", speed, stream);
+    print_row("stream*", speed, stream, width, height, threads);
     all_ok = all_ok && stream.ok;
   }
   // A patch is a rectangle, not the whole screen: 1280x720 is the size a
@@ -248,7 +261,7 @@ int main(int argc, char** argv) {
   const int patch_w = (std::min)(width, 1280);
   for (const char* speed : {"fast", "balanced", "quality"}) {
     const run_stats patch = run_intra(patch_w, patch_h, frames, qp, speed);
-    print_row("patch", speed, patch);
+    print_row("patch", speed, patch, patch_w, patch_h, threads);
     all_ok = all_ok && patch.ok;
   }
   // Same rectangle, but its width changes every frame: a real capture hands
@@ -256,12 +269,12 @@ int main(int argc, char** argv) {
   // the pool; six do not, and the row below shows what the eviction costs.
   for (const char* speed : {"fast", "balanced", "quality"}) {
     const run_stats churn = run_intra(patch_w, patch_h, frames, qp, speed, 2);
-    print_row("patch+", speed, churn);
+    print_row("patch+", speed, churn, patch_w, patch_h, threads);
     all_ok = all_ok && churn.ok;
   }
   for (const char* speed : {"fast", "balanced", "quality"}) {
     const run_stats churn = run_intra(patch_w, patch_h, frames, qp, speed, 6);
-    print_row("patch~", speed, churn);
+    print_row("patch~", speed, churn, patch_w, patch_h, threads);
     all_ok = all_ok && churn.ok;
   }
   return all_ok ? 0 : 1;

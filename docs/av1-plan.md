@@ -145,7 +145,8 @@ SVT-AV1 初版参数：low-delay、preset 10–13、CBR 或 QP、8-bit 4:2:0；
    `stream_policy.h` 里「CPU SVT-AV1 … a few frames per second / looks frozen」
    的说法在本机不成立（SVT-AV1 4.x 把 M13/M12 都映射到 M11，比旧版的 preset
    快得多）。硬件 AV1 仍应优先（功耗、弱机、1080p 以上），但「CPU AV1 必然卡」
-   不再能当作默认禁用理由，放开与否要单独评估。
+   不再能当作默认禁用理由，放开与否要单独评估。**已改为实测门槛，见「自动启用
+   的实测门槛」一节。**
 2. **补丁的真实开销是重建编码器，不是像素数**：尺寸每帧变化时 9.5 ms → 21 ms，
    而 720p 与 1080p 的 patch+ 几乎相同（21.9 vs 21.0 ms）——`svt_av1_encoder::
    encode_intra` 在尺寸或 QP 变化时整只 `shutdown()` + `init()`，重建与矩形大小
@@ -180,5 +181,49 @@ CPU 补丁编码器改为按 `(padded_w, padded_h, qp)` 复用实例（`av1_enco
   内存增长。
 - 自适应 QP（`av1_qp_offset_`）变化会让整个池失效一次；QP 变动是按帧率调节的
   低频事件，代价可接受。
+
+## 自动启用的实测门槛（2026-12-09）
+
+在此之前，自动模式只在主机有硬件 AV1 编码器（NVENC）时才把 AV1 排到第一档，
+理由是 `stream_policy.h` 里那句「CPU SVT-AV1 每秒只有几帧」。上面两张表说明
+这句话在本机不成立，于是「默认禁用」换成了实测：
+
+- `av1_encoder.h: measure_av1_stream_speed(w, h, config, frames)` —— 用**软件**
+  编码器（`device=cpu-svt`，speed/threads 取主机 AV1 设置）按真实分辨率编
+  `frames+1` 张合成桌面（面板 + 文字条纹 + 移动条带），丢掉第一张（启动开销），
+  取中位数。没有 SVT-AV1 的构建返回 `measured=false`。
+- `av1_speed.h: av1_cpu_fast_enough(sample, target_fps)` —— 中位数 ≤ 帧预算的
+  **60%** 才算快。剩下的 40% 留给采集、瓦片压缩和传输，它们和编码器抢同样的核。
+- `session_controller`：只在「没有硬件 AV1 + 主机开了 AV1 + 观看端都能解」时调用
+  `capture->measure_av1_speed()`，按屏幕尺寸缓存（换显示器会重测）；被拒的样本
+  5 分钟后重测，免得一次开机时刚好在忙就把 AV1 关掉整场。首次测量要编几帧
+  （1080p 约 12 ms/帧 + 启动），发生在会话刚建立时，不在推流热路径上。
+- 现场开关：`MOLINK_AV1_CPU=0` 强制不让 CPU AV1 进自动档，`=1` 免测直接放行
+  （给「AV1 编码器存在但没被识别成硬件」的机器用）。日志一行：
+  `video.encoder cpu av1 gate size=1920x1080 measured=yes ms=11.5 target_fps=30 fast=yes`。
+
+`molink-av1-bench` 每行现在多一列 `auto:15=… 30=…`，直接用同一个
+`av1_cpu_fast_enough()`，所以表里的判定和主机现场判定是同一段代码。本机
+（28 逻辑核、SVT-AV1 4.1.0、threads=8、QP 32、20 帧中位数）：
+
+| 场景 | fast | balanced | quality | auto@15 | auto@30 |
+|---|---|---|---|---|---|
+| 1080p 整屏流（28 核） | 11.6 ms | 12.8 ms | 12.0 ms | yes | yes |
+| 1080p 整屏流（taskset 4 核） | 10.4 ms | 10.8 ms | 11.0 ms | yes | yes |
+| 1080p 整屏流（taskset 2 核） | 12.2 ms | 12.4 ms | 12.6 ms | yes | yes |
+| 1080p 补丁 1280×720（28 核） | 10.2 ms | 10.4 ms | 9.7 ms | yes | yes |
+| 同上（taskset 2 核） | 21.2 ms | 20.8 ms | 21.1 ms | yes | no |
+| 6 形状轮转（28 核） | 29.3 ms | 23.7 ms | 19.4 ms | yes | no |
+
+读出来的三件事：
+
+1. 门槛看的是**整屏流**（`stream` 行）：这是 AV1 被选中后每帧的真实开销。补丁行
+   只作参考——自动档选的是流编码器。
+2. 整屏流在 taskset 限到 2 核后几乎没变（82 fps）：P 帧只编码移动条带，静态面板
+   几乎免费。真正掉下来的是补丁行（21 ms）和超出编码器池的形状轮转（29 ms），
+   也就是说「弱机」的代价主要出现在补丁路径和形状抖动，不在整屏流本身；门槛按
+   整屏流判定，是这台机器上 AV1 能否出画的正确指标。
+3. 60% 的余量让 1080p@30 需要 ≤20 ms：本机 11.6 ms 通过，1080p@60 需要 ≤10 ms，
+   11.6 ms 不通过。自动档跟着机器走，而不是跟着一句写死的结论走。
 
 

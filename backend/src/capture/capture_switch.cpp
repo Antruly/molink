@@ -170,6 +170,19 @@ void capture_switch::set_av1_settings(const av1_encoding_settings& settings) {
   with([&settings](capture_source& s) { s.set_av1_settings(settings); });
 }
 
+av1_speed_sample capture_switch::measure_av1_speed(int width, int height) {
+  // Measured on the proxy, not forwarded: the answer is about the machine,
+  // and the settings it needs are exactly the ones this class already caches
+  // and replays, so it does not matter which desktop is in front right now.
+  av1_encoding_settings settings;
+  {
+    std::lock_guard<std::mutex> lock(settings_mutex_);
+    settings = av1_settings_;
+  }
+  return measure_av1_stream_speed(width, height,
+                                  av1_config_from_settings(settings));
+}
+
 void capture_switch::set_keyframe_interval_ms(int ms) {
   keyframe_interval_ms_.store(ms);
   with([ms](capture_source& s) { s.set_keyframe_interval_ms(ms); });
