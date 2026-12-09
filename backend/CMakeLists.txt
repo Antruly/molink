@@ -2645,6 +2645,25 @@ set_target_properties(molink-core-vpx-stream-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME vpx_stream COMMAND molink-core-vpx-stream-test)
 
+# Two libvpx streams alive over the same frames, decoded back independently:
+# the host half of the union routing (one encoder per viewer codec). Skips
+# without a libvpx build. `--bench` prints the 1080p pair cost.
+add_executable(molink-core-stream-pair-test
+  tests/stream_pair_test.cpp
+  src/capture/vpx_stream_encoder.cpp
+)
+target_include_directories(molink-core-stream-pair-test PRIVATE src)
+if(MOLINK_HAVE_VPX)
+  target_compile_definitions(molink-core-stream-pair-test PRIVATE
+    MOLINK_HAVE_VPX=1)
+  target_include_directories(molink-core-stream-pair-test PRIVATE
+    ${VPX_INCLUDE_DIR})
+  target_link_libraries(molink-core-stream-pair-test PRIVATE ${VPX_LIBRARY})
+endif()
+set_target_properties(molink-core-stream-pair-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME stream_pair COMMAND molink-core-stream-pair-test)
+
 # WebTransport loopback: a real session over loopback QUIC, both halves of the
 # transport (reliable stream + fragmented datagrams). Skips without HTTP/3.
 if(MOLINK_HAVE_WEBTRANSPORT AND OpenSSL_FOUND)

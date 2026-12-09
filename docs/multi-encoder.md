@@ -60,12 +60,21 @@
   反而被降到 secondary（AV1/VP9 主编码白编一路）。现在能解 primary 就给 primary。
 - 单测 `backend/tests/stream_routing_test.cpp`（27 检查）覆盖单/双/三 viewer、
   AV1 自动档关闭、pin 严格失败、空输入；`ctest` 84 项全通过（4 项环境性跳过）。
+- 编码器侧的两路并发已有可重复测试：`backend/tests/stream_pair_test.cpp`
+  （ctest 名 `stream_pair`）同时建 VP9 与 VP8 libvpx 编码器，把同一批 BGRA 帧
+  依次喂给两路，再用 libvpx 解码器把两路码流各自解回来，检查尺寸、动块位置、
+  关键帧互不影响、单侧改预算后另一路仍可解码。`--bench` 在同一进程里量成本。
+- 本机 1080p 实测（i7-14700K，每路 4 线程，QP 32，4000 kbps，合成桌面带面板和
+  文字条纹）：vp9 编码中位 6.0 ms/帧（p95 8.4），vp8 10.0 ms（p95 11.5），
+  两路「编码+解码」合计中位 17.7 ms（p95 23.4）→ 15/30 fps 帧预算都放得下。
+  采集线程是串行喂两路的，所以这个合计就是两路共用采集线程时每帧的墙钟。
 - 联调证据（合成源，无真实编码）：两个 viewer（只报 VP9 / 只报 VP8）同时在线时
   新内核 `stream choice=3 primary=3 secondary=4 usable=1`，旧发布内核同一组
   viewer 为 `stream choice=0`；三个 viewer 中一个不报任何解码器时回到 `usable=0`。
-- **未验证**：真实两路编码 + 两台客户端同时出画（需要桌面 portal 授权或真机；
-  本机无人值守时 portal 拒绝第二个实例的 ScreenCast，合成源不经过流编码器）。
-  这也意味着「断开一个不影响另一个码流」尚未在真实编码器上跑过。
+- **未验证**：两台真实客户端（页面 / Android）同时出画，以及「断开一个不影响另一个
+  码流」的端到端时序——需要桌面 portal 授权或真机；本机无人值守时 portal 拒绝
+  第二个实例的 ScreenCast。编码器侧的两路并发与解码正确性已由 `stream_pair`
+  钉住（见上），这里缺的是会话发送侧的观测，不是编码器能否并存。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 
