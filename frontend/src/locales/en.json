@@ -98,6 +98,7 @@
   "settings": {
     "tabGeneral": "General",
     "tabSecurity": "Security",
+    "tabTelegram": "Telegram",
     "tabNetwork": "Network",
     "tabPortmap": "Port mapping",
     "tabDisplay": "Display",
@@ -610,6 +611,25 @@
     "cancel": "Cancel",
     "clear": "Clear note",
     "edit": "Edit note"
+  },
+  "telegram": {
+    "title": "Telegram alerts",
+    "hint": "Once a chat is bound, access requests and session events are pushed to that Telegram private chat. The bot token comes from the service environment variable MOLINK_TELEGRAM_BOT_TOKEN and is never stored on this machine.",
+    "loading": "Reading bind status",
+    "unsupported": "This core does not report bind status (needs 0.12.182 or newer).",
+    "error": "Could not read the bind status.",
+    "disabled": "Not enabled",
+    "disabledHint": "MOLINK_TELEGRAM_BOT_TOKEN was not set when the core started. Export it in the service environment, restart moLink Core, then reload this page.",
+    "waiting": "Waiting for a chat",
+    "waitingHint": "Open a private chat with the bot and send /bind {{code}}. Private chats only; five wrong codes rotate the code.",
+    "consoleHint": "The same code is printed in the service console log at startup.",
+    "codeLabel": "One-time bind code",
+    "copy": "Copy",
+    "copied": "Copied",
+    "refresh": "Refresh",
+    "bound": "Telegram alerts on",
+    "chat": "chat {{id}}",
+    "boundHint": "Access requests are delivered to this chat, and the allow/deny buttons act on this host."
   },
   "stats": {
     "title": "Live statistics",
