@@ -4429,6 +4429,37 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             }
             j["audio"] = std::move(audio);
 
+            // Telegram alerts run on their own thread. Report the same counters
+            // the log lines use, so a chat that stopped accepting messages is
+            // visible in the panel instead of only in the diagnostic log. An
+            // unconfigured core still emits the object with enabled=false,
+            // which is not the same as an old core that omits it.
+            uvcpp_json telegram;
+            telegram["enabled"] =
+                deps.telegram && deps.telegram->started();
+            telegram["chat_id"] = deps.telegram ? deps.telegram->chat_id() : "";
+            telegram["access_requests"] =
+                deps.telegram && deps.telegram->subscribes_access_requests();
+            telegram["session_events"] =
+                deps.telegram && deps.telegram->subscribes_session_events();
+            if (deps.telegram) {
+              const notify::telegram_notifier::counters counters =
+                  deps.telegram->snapshot();
+              telegram["sent"] = counters.sent;
+              telegram["failed"] = counters.failed;
+              telegram["abandoned"] = counters.abandoned;
+              telegram["commands"] = counters.commands;
+              telegram["approved"] = counters.approved;
+              telegram["denied"] = counters.denied;
+              telegram["ignored"] = counters.ignored;
+              telegram["events_sent"] = counters.events_sent;
+              telegram["events_failed"] = counters.events_failed;
+              telegram["events_dropped"] = counters.events_dropped;
+              telegram["callbacks"] = counters.callbacks;
+              telegram["callbacks_stale"] = counters.callbacks_stale;
+            }
+            j["telegram"] = std::move(telegram);
+
             const uint64_t now = now_ms();
             uvcpp_json list = uvcpp_json::array();
             for (const session_info& s : sessions) {

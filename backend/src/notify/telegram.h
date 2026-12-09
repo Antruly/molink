@@ -48,6 +48,12 @@ class telegram_notifier {
 
   bool started() const { return thread_.joinable(); }
 
+  /// Chat the alerts go to; empty when the notifier was never configured.
+  /// Safe to read from any thread: the configuration is fixed at construction.
+  const std::string& chat_id() const { return config_.chat_id; }
+  bool subscribes_access_requests() const { return config_.access_requests; }
+  bool subscribes_session_events() const { return config_.session_events; }
+
   struct counters {
     uint64_t sent = 0;
     uint64_t failed = 0;
