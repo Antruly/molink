@@ -233,6 +233,11 @@ std::size_t relay_ladder::video_backlog_bytes() const {
   return active_->video_backlog_bytes();
 }
 
+std::size_t relay_ladder::control_backlog_bytes() const {
+  if (!active_) return 0;
+  return active_->control_backlog_bytes();
+}
+
 void relay_ladder::close(int code, const std::string& reason) {
   (void)code;
   (void)reason;

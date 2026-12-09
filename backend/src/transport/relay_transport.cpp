@@ -141,6 +141,11 @@ std::size_t relay_transport::video_backlog_bytes() const {
   return sends_.queued_bytes(transport_channel::video);
 }
 
+std::size_t relay_transport::control_backlog_bytes() const {
+  std::lock_guard<std::mutex> lock(send_mutex_);
+  return sends_.queued_bytes(transport_channel::control);
+}
+
 void relay_transport::deliver_close(int code, const std::string& reason) {
   if (close_delivered_.exchange(true)) return;
   close_handler handler;
