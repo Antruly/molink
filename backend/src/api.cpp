@@ -4319,6 +4319,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               item["connected_ms"] = s.connected_ms;
               item["idle_ms"] = now > s.last_seen_ms ? now - s.last_seen_ms : 0;
               item["frames_sent"] = s.frames_sent;
+              item["egress_drops"] = s.egress_drops;
               item["has_image"] = s.has_image;
               item["last_capture_seq"] = s.last_capture_seq;
               item["out_seq"] = s.out_seq;
@@ -4523,6 +4524,17 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               channel_json["terminal"] = channels.terminal;
               item["channels"] = std::move(channel_json);
               item["frames_sent"] = s.frames_sent;
+              // Backpressure, per channel: `egress_drops` is the lifetime
+              // count of video frames this viewer's transport refused to
+              // queue, `backlog_bytes` the video bytes still waiting in a
+              // bounded writer. A viewer with a growing backlog and zero
+              // drops is merely behind; drops mean frames were sacrificed.
+              item["egress_drops"] = s.egress_drops;
+              item["backlog_bytes"] = 0;
+              if (const std::shared_ptr<session_transport> transport =
+                      s.transport.lock()) {
+                item["backlog_bytes"] = transport->video_backlog_bytes();
+              }
               item["input_events"] = s.input_events;
               // Milliseconds since this viewer's last injected event, so a
               // page that stopped sending during a drag is distinguishable

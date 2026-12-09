@@ -168,6 +168,12 @@ struct session_info {
   double pointer_y = 0;
   bool pointer_primary_down = false;
   uint64_t frames_sent = 0;
+  /// Video frames this session's transport discarded locally instead of
+  /// putting them on the wire (bounded TCP backlog, relay egress budget).
+  /// Cumulative for the life of the connection: the push clock harvests the
+  /// transports' own take-and-reset counter, adds it here, and the stats panel
+  /// reads this field so a slow viewer stays attributable after the fact.
+  uint64_t egress_drops = 0;
   /// Audio packets this session put on the wire and their wire bytes (header
   /// included, the same way the video pipeline counts). Both stay 0 until the
   /// viewer subscribes, which is how the stats panel tells "audio negotiated
@@ -264,6 +270,10 @@ class session_registry {
   bool has_capability(uint32_t id, capability value) const;
   uint32_t capabilities(uint32_t id) const;
   void touch(session_info& s);
+  /// Adds frames one session's transport refused to queue. Called with the
+  /// count the transport's take-and-reset counter returned, so the lifetime
+  /// total survives the push clock's periodic harvest.
+  void note_egress_drops(uint32_t id, uint64_t frames);
   /// Records the file list just published to one session. A later pull is
   /// validated against it.
   void set_clipboard_offer(uint32_t id,

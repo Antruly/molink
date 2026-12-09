@@ -175,4 +175,14 @@ std::vector<clipboard_offer_entry> session_registry::clipboard_offer(
 
 void session_registry::touch(session_info& s) { s.last_seen_ms = now_ms(); }
 
+void session_registry::note_egress_drops(uint32_t id, uint64_t frames) {
+  if (frames == 0) return;
+  std::lock_guard<std::mutex> lock(mu_);
+  for (const auto& session : sessions_) {
+    if (session->id != id) continue;
+    session->egress_drops += frames;
+    return;
+  }
+}
+
 }  // namespace molink

@@ -6798,7 +6798,15 @@ void session_supervisor::run() {
           if (!peer.authenticated) continue;
           const std::shared_ptr<session_transport> transport =
               peer.transport.lock();
-          if (transport) video_drops += transport->take_video_drops();
+          if (!transport) continue;
+          const uint64_t drops = transport->take_video_drops();
+          if (drops == 0) continue;
+          // Keep a lifetime total on the session record: the transport's
+          // counter is take-and-reset, so without this a burst of drops is
+          // only visible in the aggregate log and the panel cannot say which
+          // viewer it belonged to.
+          registry_->note_egress_drops(peer.id, drops);
+          video_drops += drops;
         }
         if (video_drops > 0) {
           video_pipeline().note_dropped(video_drops);
