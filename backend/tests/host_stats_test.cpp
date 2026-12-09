@@ -116,12 +116,28 @@ void test_resident_set_passes_through() {
          "a platform without a reading stays 0 instead of guessing");
 }
 
+void test_cpu_passes_through() {
+  molink::host_stats_input input;
+  input.cpu_percent = 137.5;
+  input.cpu_measured = true;
+  const molink::host_stats stats = molink::summarise(input);
+  expect(stats.cpu_measured, "a measured CPU share stays measured");
+  expect(stats.cpu_percent == 137.5,
+         "a multi-core CPU share is passed through unchanged");
+
+  molink::host_stats_input unknown;
+  const molink::host_stats blank = molink::summarise(unknown);
+  expect(!blank.cpu_measured && blank.cpu_percent == 0.0,
+         "an unsampled CPU share reports not measured, not 0%");
+}
+
 int main() {
   test_rates_over_a_window();
   test_empty_window();
   test_nothing_produced_still_counts_time();
   test_channel_mask();
   test_resident_set_passes_through();
+  test_cpu_passes_through();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

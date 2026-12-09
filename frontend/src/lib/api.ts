@@ -805,6 +805,10 @@ export interface HostStats {
     authenticated_sessions: number
     /** Host resident set in bytes; 0 when the platform cannot report it. */
     rss_bytes: number
+    /** Share of one core the host used over the last interval (250 = 2.5 cores). */
+    cpu_percent: number
+    /** False on the first poll and on any platform that cannot report CPU. */
+    cpu_measured: boolean
   }
   pipeline: {
     /// False before the first frame of the measurement window.

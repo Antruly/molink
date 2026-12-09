@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -48,12 +49,14 @@
 #include "capture/pipeline_stats.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
+#include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
 #include "platform/host.h"
 #include "platform/net_addresses.h"
+#include "platform/process_cpu.h"
 #include "platform/process_memory.h"
 
 namespace molink {
@@ -4305,9 +4308,15 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   // accumulating (`video.pipeline` still owns the 2 s boundaries; this only
   // peeks), the capture counters, and per-session channel state. Read-only, so
   // polling it never disturbs the diagnostic window.
+  //
+  // CPU is a cumulative counter, so the handler keeps the previous reading in
+  // one sampler shared by every poll. The first call after startup only sets
+  // the baseline; the panel polls every two seconds, so the second call has a
+  // real interval to divide by.
+  const auto cpu_sampler = std::make_shared<cpu_usage_sampler>();
   app.get("/api/stats",
-          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
-                 uvcpp_web_next) {
+          [deps, cpu_sampler](uvcpp_web_request& req,
+                              uvcpp_web_response& resp, uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
@@ -4323,6 +4332,18 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             }
             input.pipeline = video_pipeline().peek();
             input.rss_bytes = platform::process_rss_bytes();
+            const auto sampled_at = std::chrono::steady_clock::now();
+            const uint64_t now_us =
+                static_cast<uint64_t>(std::chrono::duration_cast<
+                                          std::chrono::microseconds>(
+                                          sampled_at.time_since_epoch())
+                                          .count());
+            double cpu_percent = 0.0;
+            if (cpu_sampler->add(platform::process_cpu_micros(), now_us,
+                                 cpu_percent)) {
+              input.cpu_percent = cpu_percent;
+              input.cpu_measured = true;
+            }
             const host_stats summary = summarise(input);
 
             uvcpp_json j;
@@ -4332,6 +4353,8 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["totals"]["authenticated_sessions"] =
                 summary.authenticated_sessions;
             j["totals"]["rss_bytes"] = summary.rss_bytes;
+            j["totals"]["cpu_percent"] = summary.cpu_percent;
+            j["totals"]["cpu_measured"] = summary.cpu_measured;
             uvcpp_json pipeline;
             pipeline["measured"] = summary.measured;
             pipeline["window_us"] = summary.window_us;
