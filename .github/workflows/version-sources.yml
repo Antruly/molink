@@ -1,0 +1,30 @@
+name: Version sources
+
+# The product version is written into the core header, the web package, both
+# Windows shells, the Android fallback and every packaging default. The full
+# gate used to run only when a v* tag was pushed: a pull request that bumped
+# fifteen of the sixteen copies merged green, and the tag's Release Desktop run
+# died in its first step, leaving a tag with no assets. Checking the copies on
+# every pull request costs about ten seconds and turns that into a red check
+# while the change is still a branch.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  version-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A run against the real tree cannot tell a working rule from a regex
+      # that stopped matching, so each case breaks one copy in a scratch tree
+      # and expects the gate to name it.
+      - name: The gate itself rejects a stale copy
+        run: python3 tools/test-check-version-sources.py
+
+      - name: All version copies agree
+        run: ./tools/check-version-sources.sh

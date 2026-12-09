@@ -16,38 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Version sources agree
-        shell: bash
-        run: |
-          set -euo pipefail
-          fail() { echo "::error title=version-mismatch::$*"; exit 1; }
-          core=$(sed -n 's/^#define MOLINK_VERSION "\(.*\)"/\1/p' backend/src/version.h)
-          [ -n "$core" ] || fail "backend/src/version.h has no MOLINK_VERSION"
-          frontend=$(python3 -c 'import json; print(json.load(open("frontend/package.json"))["version"])')
-          [ "$frontend" = "$core" ] || fail "frontend/package.json=$frontend, version.h=$core"
-          native=$(sed -n 's/.*kNativeVersion\[\] = L"\(.*\)";/\1/p' shell/windows/ui_kit_demo.cpp)
-          [ "$native" = "$core" ] || fail "kNativeVersion=$native, version.h=$core"
-          mobile=$(sed -n 's/.*findProperty("molinkVersion") as String?) ?: "\([0-9][0-9.]*\)".*/\1/p' mobile/android/app/build.gradle.kts)
-          [ "$mobile" = "$core" ] || fail "appVersionName fallback=$mobile, version.h=$core"
-          for f in packaging/linux/build-deb.sh packaging/linux/build-rpm.sh \
-                   packaging/linux/build-appimage.sh packaging/macos/build-dmg.sh; do
-            got=$(sed -n 's/.*VERSION:-\([0-9][0-9.]*\).*/\1/p' "$f" | head -1)
-            [ "$got" = "$core" ] || fail "$f default VERSION=$got, version.h=$core"
-          done
-          for f in packaging/windows/installer.iss packaging/windows/win7-x86-installer.iss \
-                   packaging/windows/host-only.iss; do
-            got=$(sed -n 's/^  #define AppVersion "\(.*\)"/\1/p' "$f" | head -1)
-            [ "$got" = "$core" ] || fail "$f AppVersion=$got, version.h=$core"
-          done
-          got=$(sed -n 's/^  !define VERSION "\(.*\)"/\1/p' packaging/windows/portable.nsi | head -1)
-          [ "$got" = "$core" ] || fail "portable.nsi VERSION=$got, version.h=$core"
-          got=$(sed -n 's/.*\[string\]\$Version = "\(.*\)".*/\1/p' packaging/windows/build-win7-x86.ps1 | head -1)
-          [ "$got" = "$core" ] || fail "build-win7-x86.ps1 default Version=$got, version.h=$core"
-          got=$(sed -n 's/.*\[string\]\$Version = "\(.*\)".*/\1/p' packaging/windows/build-host-only.ps1 | head -1)
-          [ "$got" = "$core" ] || fail "build-host-only.ps1 default Version=$got, version.h=$core"
-          got=$(grep -oE "ref_name \|\| '[0-9]+\.[0-9]+\.[0-9]+'" .github/workflows/release-desktop.yml \
-                | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | head -1)
-          [ "$got" = "$core" ] || fail "release-desktop PKG_VERSION fallback=$got, version.h=$core"
-          echo "version sources agree: $core"
+        # Same script the pull-request gate runs (.github/workflows/
+        # version-sources.yml); here it additionally checks the tag name.
+        run: ./tools/check-version-sources.sh
 
   policy:
     # docs/release-policy.md is the rule; this job is the gate.

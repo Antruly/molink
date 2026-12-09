@@ -40,7 +40,12 @@
 
 ## 4. 版本号副本
 
-改版本号时以下文件必须同步（CI 会逐一比对 `backend/src/version.h`）：
+改版本号时以下文件必须同步（`tools/check-version-sources.sh` 会逐一比对 `backend/src/version.h`，
+每个 PR 与打 tag 时都会跑）：
+
+> 0.12.183 的教训：`frontend/package.json` 漏了一处，PR 照样绿（这条检查当时只在 tag 上跑），
+> tag 已推送、`Release Desktop` 在第一个 job 就红，release 里没有任何资产。现在漏一处就是 PR 上
+> 约 10 秒的红灯；tag 已经推出去才发现时，不要补资产，直接删 tag 修好后重新递增。
 
 ```
 backend/src/version.h
