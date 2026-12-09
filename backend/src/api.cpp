@@ -835,6 +835,19 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     j["session_id"] = platform::process_session_id();
     j["uptime_ms"] = uptime_ms(deps.started_ms);
     j["sessions"] = deps.registry->size();
+    // Which backend each platform service ended up with. The startup summary
+    // prints the same names for a human, but this is the machine-readable
+    // copy: one request per host answers "is this Windows box capturing with
+    // DXGI, is that Wayland box down to XWayland, did the clipboard fall
+    // back" without opening a session. A service that never came up reports
+    // "none" instead of leaving the key out, so an old core is
+    // distinguishable from a disabled one.
+    uvcpp_json services;
+    services["capture"] = deps.capture ? deps.capture->backend() : "none";
+    services["input"] = deps.input ? deps.input->backend() : "none";
+    services["clipboard"] = deps.clipboard ? deps.clipboard->backend() : "none";
+    services["audio"] = deps.audio ? deps.audio->backend() : "none";
+    j["services"] = std::move(services);
     resp.set_header("Cache-Control", "no-store").json(j);
     resp.end();
   };
