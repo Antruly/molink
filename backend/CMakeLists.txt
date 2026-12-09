@@ -292,6 +292,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/platform_display_awake.cpp
   src/platform/display_session.cpp
   src/platform/platform_process.cpp
+  src/platform/process_memory.cpp
   src/platform/host_process.cpp
   src/platform/child_process.cpp
   src/platform/file_mode.cpp
@@ -2370,6 +2371,22 @@ if(WIN32)
   target_link_libraries(molink-core-host-process-test PRIVATE shell32)
 endif()
 add_test(NAME host_process COMMAND molink-core-host-process-test)
+
+# Resident set of the host process, the number the soak budget is measured
+# against. Asserts a real reading rather than a compile-only stub.
+add_executable(molink-core-process-memory-test
+  tests/process_memory_test.cpp
+  src/platform/process_memory.cpp
+)
+target_include_directories(molink-core-process-memory-test PRIVATE src)
+set_target_properties(molink-core-process-memory-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-process-memory-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME process_memory COMMAND molink-core-process-memory-test)
 
 # Child processes the updater starts: exit codes from installers, a detached
 # helper that must outlive the host, and the launch failure that used to look

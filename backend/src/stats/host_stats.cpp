@@ -23,6 +23,7 @@ host_stats summarise(const host_stats_input& input) {
   out.uptime_ms = input.uptime_ms;
   out.sessions = input.sessions;
   out.authenticated_sessions = input.authenticated_sessions;
+  out.rss_bytes = input.rss_bytes;
 
   const pipeline_snapshot& p = input.pipeline;
   out.captured = p.captured;

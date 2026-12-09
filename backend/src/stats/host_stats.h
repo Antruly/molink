@@ -28,6 +28,9 @@ struct host_stats {
   uint64_t uptime_ms = 0;
   uint32_t sessions = 0;
   uint32_t authenticated_sessions = 0;
+  /// Resident set of the host process. 0 on a platform that cannot report it,
+  /// so the panel can tell "unknown" from "empty".
+  uint64_t rss_bytes = 0;
   uint64_t captured = 0;
   uint64_t encoded = 0;
   uint64_t sent = 0;
@@ -55,6 +58,7 @@ struct host_stats_input {
   uint64_t uptime_ms = 0;
   uint32_t sessions = 0;
   uint32_t authenticated_sessions = 0;
+  uint64_t rss_bytes = 0;
   pipeline_snapshot pipeline;
 };
 

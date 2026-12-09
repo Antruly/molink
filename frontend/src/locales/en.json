@@ -622,6 +622,7 @@
     "dropped": "Dropped",
     "sessions": "Sessions (authed / all)",
     "queue": "Queue depth",
+    "memory": "Host memory",
     "backend": "Capture backend",
     "stopped": "stopped",
     "encodeP95": "Encode P95",

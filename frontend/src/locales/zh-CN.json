@@ -622,6 +622,7 @@
     "dropped": "丢帧",
     "sessions": "会话（认证/全部）",
     "queue": "队列深度",
+    "memory": "宿主内存",
     "backend": "采集后端",
     "stopped": "未运行",
     "encodeP95": "编码耗时 P95",

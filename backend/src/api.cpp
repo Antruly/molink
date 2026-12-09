@@ -54,6 +54,7 @@
 #include "version.h"
 #include "platform/host.h"
 #include "platform/net_addresses.h"
+#include "platform/process_memory.h"
 
 namespace molink {
 namespace {
@@ -4321,6 +4322,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               if (s.authenticated) ++input.authenticated_sessions;
             }
             input.pipeline = video_pipeline().peek();
+            input.rss_bytes = platform::process_rss_bytes();
             const host_stats summary = summarise(input);
 
             uvcpp_json j;
@@ -4329,6 +4331,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["totals"]["sessions"] = summary.sessions;
             j["totals"]["authenticated_sessions"] =
                 summary.authenticated_sessions;
+            j["totals"]["rss_bytes"] = summary.rss_bytes;
             uvcpp_json pipeline;
             pipeline["measured"] = summary.measured;
             pipeline["window_us"] = summary.window_us;

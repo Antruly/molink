@@ -26,6 +26,15 @@ function percent(ratio: number): string {
   return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`
 }
 
+/// Host resident set. 0 means the platform could not report it, which is not
+/// the same as an empty process, so it shows as a dash.
+function memory(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  const mib = bytes / (1024 * 1024)
+  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`
+  return `${mib.toFixed(0)} MiB`
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
@@ -127,6 +136,7 @@ export function HostStatsCard() {
           value={`${totals.authenticated_sessions}/${totals.sessions}`}
         />
         <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
+        <Metric label={t('stats.memory')} value={memory(totals.rss_bytes)} />
         {capture ? (
           <Metric
             label={t('stats.backend')}

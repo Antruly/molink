@@ -103,11 +103,25 @@ void test_channel_mask() {
 
 }  // namespace
 
+void test_resident_set_passes_through() {
+  molink::host_stats_input input;
+  input.rss_bytes = 123ull * 1024ull * 1024ull;
+  const molink::host_stats stats = molink::summarise(input);
+  expect(stats.rss_bytes == 123ull * 1024ull * 1024ull,
+         "resident set is passed through unchanged");
+
+  molink::host_stats_input unknown;
+  const molink::host_stats blank = molink::summarise(unknown);
+  expect(blank.rss_bytes == 0,
+         "a platform without a reading stays 0 instead of guessing");
+}
+
 int main() {
   test_rates_over_a_window();
   test_empty_window();
   test_nothing_produced_still_counts_time();
   test_channel_mask();
+  test_resident_set_passes_through();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
