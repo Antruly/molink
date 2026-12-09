@@ -879,6 +879,27 @@ export interface HostStats {
     muted_packets?: number
     kbps?: number
   }
+  /// Access-request alerts to a Telegram chat. Older cores omit this; a core
+  /// with the feature available always sends the object, with `enabled: false`
+  /// when the bot token or chat id was never configured.
+  telegram?: {
+    enabled: boolean
+    chat_id: string
+    access_requests: boolean
+    session_events: boolean
+    sent?: number
+    failed?: number
+    abandoned?: number
+    commands?: number
+    approved?: number
+    denied?: number
+    ignored?: number
+    events_sent?: number
+    events_failed?: number
+    events_dropped?: number
+    callbacks?: number
+    callbacks_stale?: number
+  }
   sessions: HostStatsSession[]
 }
 

@@ -626,6 +626,8 @@
     "cpu": "Host CPU",
     "audio": "Audio",
     "audioBitrate": "Audio bitrate",
+    "telegram": "Telegram alerts",
+    "telegramValue": "{{sent}} sent · {{failed}} failed",
     "displays": "{{value}} displays",
     "primary": "primary",
     "mono": "mono",

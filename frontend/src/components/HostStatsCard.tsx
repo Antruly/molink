@@ -204,6 +204,15 @@ export function HostStatsCard() {
             />
           </>
         ) : null}
+        {stats.telegram?.enabled ? (
+          <Metric
+            label={t('stats.telegram')}
+            value={t('stats.telegramValue', {
+              sent: stats.telegram.sent ?? 0,
+              failed: stats.telegram.failed ?? 0,
+            })}
+          />
+        ) : null}
         {stats.pipeline.measured ? (
           <Metric
             label={t('stats.encodeP95')}

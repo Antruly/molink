@@ -1062,6 +1062,51 @@ int main(int argc, char** argv) {
       [&app](std::function<void()> fn) { app.post(std::move(fn)); },
       server_client_state, registry, session_opts);
 
+  // Access-request alerts for a bound Telegram chat. Off unless both the bot
+  // token and the chat id are in the environment: the settings file is served
+  // to the local page, so a bot token must never be stored there. The token is
+  // masked in every line this module writes. Created before the HTTP routes
+  // because /api/stats reports its counters, and those closures capture the
+  // dependency table by value.
+  const notify::telegram_config telegram_config =
+      notify::parse_telegram_config(
+          [](const char* name) -> const char* { return std::getenv(name); });
+  std::shared_ptr<notify::telegram_notifier> telegram;
+  if (notify::telegram_usable(telegram_config)) {
+    // Approvals from the chat are applied on the loop: the registry callback
+    // writes to a session transport, and the notifier thread must never do
+    // that. `post` is the supported cross-thread hop.
+    telegram = std::make_shared<notify::telegram_notifier>(
+        telegram_config, auth->settings().device_name, access_requests,
+        telegram_events,
+        [&app](std::function<void()> fn) { app.post(std::move(fn)); });
+    telegram->start();
+    deps.telegram = telegram;
+    std::string events;
+    if (telegram_config.access_requests) events += "access_request";
+    if (telegram_config.session_events) {
+      if (!events.empty()) events += ",";
+      events += "session_event";
+    }
+    std::fprintf(stderr,
+                 "molink: telegram alerts to chat %s via bot %s (events: %s)\n",
+                 telegram_config.chat_id.c_str(),
+                 notify::mask_bot_token(telegram_config.token).c_str(),
+                 events.c_str());
+  } else if (!telegram_config.token.empty() &&
+             !telegram_config.chat_id.empty()) {
+    // The destination is complete; nothing asked for a known event. Say which
+    // setting is wrong instead of looking configured.
+    std::fprintf(stderr,
+                 "molink: telegram alerts off: MOLINK_TELEGRAM_EVENTS lists no "
+                 "known event (access_request, session_event)\n");
+  } else if (!telegram_config.token.empty() ||
+             !telegram_config.chat_id.empty()) {
+    std::fprintf(stderr,
+                 "molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN and "
+                 "MOLINK_TELEGRAM_CHAT_ID must both be set\n");
+  }
+
   register_http_routes(app, deps);
   app.websocket("/ws/session", make_ws_handler(registry, session_opts));
 #if MOLINK_HAVE_H2_WS
@@ -1266,48 +1311,6 @@ int main(int argc, char** argv) {
 
   session_supervisor supervisor(app, registry, session_opts);
   supervisor.start();
-
-  // Access-request alerts for a bound Telegram chat. Off unless both the bot
-  // token and the chat id are in the environment: the settings file is served
-  // to the local page, so a bot token must never be stored there. The token is
-  // masked in every line this module writes.
-  const notify::telegram_config telegram_config =
-      notify::parse_telegram_config(
-          [](const char* name) -> const char* { return std::getenv(name); });
-  std::unique_ptr<notify::telegram_notifier> telegram;
-  if (notify::telegram_usable(telegram_config)) {
-    // Approvals from the chat are applied on the loop: the registry callback
-    // writes to a session transport, and the notifier thread must never do
-    // that. `post` is the supported cross-thread hop.
-    telegram = std::make_unique<notify::telegram_notifier>(
-        telegram_config, auth->settings().device_name, access_requests,
-        telegram_events,
-        [&app](std::function<void()> fn) { app.post(std::move(fn)); });
-    telegram->start();
-    std::string events;
-    if (telegram_config.access_requests) events += "access_request";
-    if (telegram_config.session_events) {
-      if (!events.empty()) events += ",";
-      events += "session_event";
-    }
-    std::fprintf(stderr,
-                 "molink: telegram alerts to chat %s via bot %s (events: %s)\n",
-                 telegram_config.chat_id.c_str(),
-                 notify::mask_bot_token(telegram_config.token).c_str(),
-                 events.c_str());
-  } else if (!telegram_config.token.empty() &&
-             !telegram_config.chat_id.empty()) {
-    // The destination is complete; nothing asked for a known event. Say which
-    // setting is wrong instead of looking configured.
-    std::fprintf(stderr,
-                 "molink: telegram alerts off: MOLINK_TELEGRAM_EVENTS lists no "
-                 "known event (access_request, session_event)\n");
-  } else if (!telegram_config.token.empty() ||
-             !telegram_config.chat_id.empty()) {
-    std::fprintf(stderr,
-                 "molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN and "
-                 "MOLINK_TELEGRAM_CHAT_ID must both be set\n");
-  }
 
   std::atomic<bool> parent_gone{false};
   std::thread parent_watch;

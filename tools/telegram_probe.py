@@ -631,6 +631,31 @@ def main() -> int:
             scenario(port, bot, args.timeout, session_token, wrong_code)
         )
 
+        # The stats panel reads the notifier through /api/stats. Its counters
+        # must be the same ones the log lines are built from, and the token
+        # must never travel in that payload.
+        stats_doc = http_json(
+            f"http://127.0.0.1:{port}/api/stats",
+            headers={"Authorization": f"Bearer {session_token}"},
+        )
+        telegram = stats_doc.get("telegram") or {}
+        check(telegram.get("enabled") is True,
+              "/api/stats reports telegram alerts enabled")
+        check(telegram.get("chat_id") == CHAT_ID,
+              "/api/stats reports the bound chat id")
+        check(telegram.get("access_requests") is True,
+              "/api/stats reports the access_request subscription")
+        check(telegram.get("session_events") is True,
+              "/api/stats reports the session_event subscription")
+        check((telegram.get("sent") or 0) >= 3,
+              "/api/stats counts the announced requests")
+        check((telegram.get("commands") or 0) >= 3,
+              "/api/stats counts the chat commands")
+        check(BOT_TOKEN not in json.dumps(stats_doc),
+              "the full bot token never reaches /api/stats")
+        print("stats.telegram: "
+              + json.dumps(telegram, ensure_ascii=False, sort_keys=True))
+
         with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
             core_log = handle.read()
         check(f"via bot 123456:***" in core_log,

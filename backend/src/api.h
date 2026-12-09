@@ -18,6 +18,7 @@
 #include "input/input.h"
 #include "lock_state.h"
 #include "network_settings.h"
+#include "notify/telegram.h"
 #include "port_forward.h"
 #include "session_registry.h"
 #include "update_service.h"
@@ -59,6 +60,10 @@ struct api_deps {
   /// Self-updater. Null when this build has updates disabled (the API then
   /// answers 503 instead of pretending to check).
   std::shared_ptr<update_service> updater;
+  /// Access-request alerts. Null when the environment never configured a bot
+  /// token and chat, which the stats panel reports as disabled rather than
+  /// leaving out the field and looking like an old core.
+  std::shared_ptr<notify::telegram_notifier> telegram;
   /// Controller-side TCP mappings owned by this core. Null when this build
   /// has no forwarding support.
   std::shared_ptr<port_forward_manager> port_forward;

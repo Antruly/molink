@@ -124,7 +124,10 @@ python3 tools/telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
 
 探针覆盖：启动行掩码、`/bot<token>/sendMessage` 路径、chat id、请求者/来源/客户端字段、
 同一请求只发一次、第二个请求者单独一条、批准后不再补发、`telegram.notify` 日志，
-以及 core 日志与诊断日志里都不出现完整 token。入站部分用假 `getUpdates` 验证：
+以及 core 日志与诊断日志里都不出现完整 token。`/api/stats` 的 `telegram` 块给出
+`enabled`、`chat_id`、`access_requests` / `session_events` 订阅和与日志同源的计数器
+（`sent`/`failed`/`commands`/`events_sent` 等），统计面板据此显示「已发送 · 失败」一行；
+探针回读该块并断言完整 token 不在其中。入站部分用假 `getUpdates` 验证：
 其他 chat 的命令不改状态；绑定 chat 的 `/approve <编号>` 让对应 viewer 收到 welcome，
 并回一条「已允许」；过期编号回「已不存在」；`telegram.command` 日志齐全。
 会话事件部分：错误验证码产生一条「登录尝试失败」；三个已认证 viewer 断开各产生一条
