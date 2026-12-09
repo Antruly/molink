@@ -113,7 +113,8 @@ async def desktop_session(port: int, token: str, timeout: float,
     """A viewer session: welcome, then tiles, then an input round trip."""
     result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
               "backend": "", "session_token": "", "channels": {},
-              "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0}
+              "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0,
+              "egress_drops": None, "backlog_bytes": None}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -163,6 +164,13 @@ async def desktop_session(port: int, token: str, timeout: float,
                         if int(s.get("frames_sent", 0)) > 0]
                 if live:
                     result["first_frame_ms"] = int(live[-1].get("first_frame_ms", 0))
+                    # Per-session backpressure must be reported even when it
+                    # is idle: 0 drops and a 0-byte backlog are answers, not
+                    # missing data. A core that omits the keys cannot be
+                    # distinguished from a healthy one, which is exactly the
+                    # observability gap this checks for.
+                    result["egress_drops"] = live[-1].get("egress_drops")
+                    result["backlog_bytes"] = live[-1].get("backlog_bytes")
             except Exception:
                 result["first_frame_ms"] = 0
         if result["error"] is None:
@@ -904,6 +912,19 @@ def main() -> int:
         check(0 < first_frame <= 800,
               f"first frame reached the wire within 800 ms ({first_frame} ms)")
         print(f"note: host-side first frame {first_frame} ms (budget 800 ms)")
+
+        # M2: the per-channel backlog must be observable per viewer, not only
+        # as a host-wide aggregate. Both fields are answers even when idle
+        # (0 drops, 0 bytes); a missing key means the panel cannot attribute
+        # backpressure to the session that caused it.
+        egress_drops = desktop.get("egress_drops")
+        backlog_bytes = desktop.get("backlog_bytes")
+        check(isinstance(egress_drops, int) and egress_drops >= 0,
+              f"stats report this viewer's egress drops ({egress_drops!r})")
+        check(isinstance(backlog_bytes, int) and backlog_bytes >= 0,
+              f"stats report this viewer's video backlog ({backlog_bytes!r})")
+        print(f"note: egress drops {egress_drops}, video backlog "
+              f"{backlog_bytes} bytes")
 
         # The input counter the panel shows must reflect the event this session
         # sent. Zero means the host never saw it (the "drag stopped moving"

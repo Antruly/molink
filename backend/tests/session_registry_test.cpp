@@ -154,6 +154,27 @@ void test_capability_override() {
          "snapshot carries the per-session mask");
 }
 
+void test_egress_drops() {
+  session_registry registry;
+  auto session = registry.add(endpoint("10.6.0.1"));
+  expect(session != nullptr, "session for the egress-drop test");
+  std::vector<session_info> snapshot = registry.snapshot();
+  expect(snapshot.size() == 1 && snapshot[0].egress_drops == 0,
+         "a fresh session has no egress drops");
+  registry.note_egress_drops(session->id, 3);
+  registry.note_egress_drops(session->id, 2);
+  // Zero is a no-op, not a reset: the push clock harvests the transport's
+  // counter on ticks that saw nothing, and those must not zero the total.
+  registry.note_egress_drops(session->id, 0);
+  snapshot = registry.snapshot();
+  expect(snapshot[0].egress_drops == 5,
+         "egress drops accumulate on the session record");
+  registry.note_egress_drops(session->id + 100, 7);
+  snapshot = registry.snapshot();
+  expect(snapshot[0].egress_drops == 5,
+         "an unknown session does not absorb the count");
+}
+
 }  // namespace
 
 int main() {
@@ -163,6 +184,7 @@ int main() {
   test_removal_frees_budget();
   test_authenticated_limit();
   test_capability_override();
+  test_egress_drops();
   if (failures == 0) {
     std::printf("session_registry: %d checks passed\n", checks);
     return 0;
