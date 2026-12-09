@@ -723,6 +723,9 @@ export function SessionView({
   // Stream codecs the toolbar may offer: the host can encode them and this
   // page can decode them. Empty for hosts that do not advertise the list.
   const codecOptions = tab.codecOptions ?? []
+  // Codecs this viewer offered that the host has no encoder for. Named in the
+  // quality panel so the shorter encoder list reads as a host downgrade.
+  const codecsRefused = tab.codecsRefused ?? []
   const codecPreference = tab.codecPreference ?? 'auto'
   // The advanced panel's per-device values. Memoised so the 300 ms debounce
   // effect does not restart on unrelated renders.
@@ -3508,6 +3511,7 @@ export function SessionView({
                 advanced={advancedQuality}
                 advancedParams={advancedParams}
                 codecOptions={codecOptions}
+                codecsRefused={codecsRefused}
                 onAdvancedChange={(patch) => setTabAdvanced(tab.id, patch)}
                 onBackToPreset={() => {
                   // Return to the tier that was selected before advanced mode

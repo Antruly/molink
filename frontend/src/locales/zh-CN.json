@@ -516,6 +516,8 @@
     "codecAuto": "自动",
     "codecUnavailable": "该编码器在此主机不可用：本机无法编码，或当前观看端无法解码。画面会停留在平铺，不会自动改用别的编码器。",
     "codecUnavailableShort": "不可用",
+    "codecRefusedOption": "宿主无此编码器",
+    "codecRefusedHint": "宿主机没有 {{list}} 编码器，选中后画面会停留在平铺。",
     "codecExitsTruecolor": "该编码器只支持 4:2:0，选择后会退出真彩色（4:4:4）。继续吗？",
     "truecolorWithCodec": "已指定 {{codec}} 编码器：它与真彩色 4:4:4 互斥，实际使用 4:2:0 视频流。",
     "qualityCustom": "自定义",

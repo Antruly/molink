@@ -438,6 +438,10 @@ export interface ClientHandlers {
   /// Stream codecs the host can encode *and* this page can decode: what the
   /// session toolbar may offer.
   onCodecOptions?: (options: string[]) => void
+  /// Codecs this viewer offered in hello that the host has no encoder for,
+  /// in preference order. The UI names the downgrade instead of leaving a
+  /// shorter encoder menu to be read as a viewer failure.
+  onCodecRefusals?: (codecs: string[]) => void
   /// The host's global stream codec preference changed (another tab, or this
   /// one echoing back).
   onCodecPreference?: (value: string) => void
@@ -2188,6 +2192,9 @@ export class MolinkClient {
           ? welcome.stream_codecs
           : []
         this.emitCodecOptions()
+        this.handlers.onCodecRefusals?.(
+          Array.isArray(welcome.codecs_refused) ? welcome.codecs_refused : [],
+        )
         if (typeof welcome.codec_preference === 'string') {
           this.preferredCodec = welcome.codec_preference
           this.handlers.onCodecPreference?.(welcome.codec_preference)

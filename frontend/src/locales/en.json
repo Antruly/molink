@@ -516,6 +516,8 @@
     "codecAuto": "Auto",
     "codecUnavailable": "This encoder is unavailable on this host: it cannot encode it, or this viewer cannot decode it. The picture stays on tiles; no other codec is substituted.",
     "codecUnavailableShort": "unavailable",
+    "codecRefusedOption": "no host encoder",
+    "codecRefusedHint": "This host has no encoder for {{list}}. Selecting one leaves the picture on tiles.",
     "codecExitsTruecolor": "This encoder is 4:2:0 only. Choosing it exits true colour (4:4:4). Continue?",
     "truecolorWithCodec": "The {{codec}} encoder is pinned: it is mutually exclusive with true colour 4:4:4, so the stream is running at 4:2:0.",
     "qualityCustom": "Custom",

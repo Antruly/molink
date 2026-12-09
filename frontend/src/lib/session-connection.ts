@@ -78,6 +78,8 @@ export interface TabPatch {
   streamCodec?: string
   /// Stream codecs the host can encode and this page can decode.
   codecOptions?: string[]
+  /// Codecs this viewer can encode/decode but the host has no encoder for.
+  codecsRefused?: string[]
   /// The host's global stream codec preference.
   codecPreference?: string
   /// False when the pinned encoder cannot run here; `codecError` names it.
@@ -527,6 +529,8 @@ export class SessionConnection {
         }
       },
       onCodecOptions: (options) => this.sink.onPatch({ codecOptions: options }),
+      onCodecRefusals: (codecs) =>
+        this.sink.onPatch({ codecsRefused: codecs }),
       onCodecPreference: (value) => {
         logDiag('info', 'session.preferred-codec', undefined, {
           target: this.target || undefined,

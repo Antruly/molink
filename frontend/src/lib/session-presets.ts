@@ -630,6 +630,49 @@ export function effectivePresetChroma(
   return isExplicitStreamCodec(codec) && chroma === '444' ? '420' : chroma
 }
 
+/// The advanced panel's encoder list. It is built from what the host
+/// advertises, plus every codec the host said it refused, so the list names
+/// the downgrade instead of quietly showing a shorter menu. Ordering follows
+/// the documented set, not the host's answer.
+export function advancedCodecChoices(
+  advertised: readonly string[],
+  refused: readonly string[],
+  current?: string,
+): SessionPresetCodec[] {
+  const offered = new Set<string>()
+  for (const value of advertised) {
+    if (isExplicitStreamCodec(value)) offered.add(value)
+  }
+  for (const value of refused) {
+    if (isExplicitStreamCodec(value)) offered.add(value)
+  }
+  if (isExplicitStreamCodec(current)) offered.add(current as string)
+  // Older hosts advertise nothing and older viewers know no refusals: still
+  // offer the documented encoders so the panel stays usable.
+  if (offered.size === 0) {
+    for (const value of ADVANCED_CODECS) {
+      if (isExplicitStreamCodec(value)) offered.add(value)
+    }
+  }
+  if (current && !offered.has(current) && current !== 'auto' &&
+      current !== 'tiles') {
+    // A stored per-device choice outside the documented set must stay visible
+    // so the panel does not silently rewrite it.
+    offered.add(current)
+  }
+  const choices: SessionPresetCodec[] = ['auto']
+  for (const value of ADVANCED_CODECS) {
+    if (isExplicitStreamCodec(value) && offered.has(value)) {
+      choices.push(value)
+    }
+  }
+  if (current && !choices.includes(current as SessionPresetCodec)) {
+    choices.push(current as SessionPresetCodec)
+  }
+  choices.push('tiles')
+  return choices
+}
+
 /// True when selecting `codec` would leave the selected picture tier on the
 /// tile path and must therefore warn the viewer about the exit.
 export function codecExitsTruecolor(
