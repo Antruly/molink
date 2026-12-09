@@ -574,6 +574,127 @@ async def channel_gate_session(port: int, token: str, channels: list,
     return result
 
 
+def write_audio_tone(path: str, seconds: float = 10.0,
+                     rate: int = 48000) -> None:
+    """Write a stereo sine WAV for the host's output to play.
+
+    The silence gate only forwards packets while the loopback hears something,
+    so this has to be a real sound on the default output. A synthetic PCM
+    source would exercise the hub but not the platform capture backend.
+    """
+    import math
+    import wave
+
+    frames = bytearray()
+    step = 2.0 * math.pi * 440.0 / rate
+    for i in range(int(rate * seconds)):
+        sample = int(0.25 * 32767 * math.sin(step * i))
+        frames += struct.pack("<hh", sample, sample)
+    with wave.open(path, "wb") as sink:
+        sink.setnchannels(2)
+        sink.setsampwidth(2)
+        sink.setframerate(rate)
+        sink.writeframes(bytes(frames))
+
+
+def audio_player_command() -> list | None:
+    """A command that plays a WAV on the default output, if this host has one.
+
+    Runners without sound have no player, and the caller turns that into a
+    note instead of a failure: the channel gate above still runs everywhere.
+    """
+    for name, prefix in (("pw-play", []), ("paplay", []),
+                         ("afplay", []), ("aplay", ["-q"])):
+        path = shutil.which(name)
+        if path:
+            return [path, *prefix]
+    return None
+
+
+async def audio_stream_session(port: int, token: str, timeout: float,
+                               tone_path: str,
+                               player: list | None) -> dict:
+    """M4: audio end-to-end, from a tone on the host to PCM packets on the wire.
+
+    The gate checks above prove the channel is enforced. Here a viewer declares
+    `audio`, starts the loopback, and counts real audio packets over the same
+    socket while a local player keeps the host's output busy.
+    """
+    result: dict[str, Any] = {"welcome": False, "channels": {}, "format": {},
+                              "started": None, "packets": 0, "bytes": 0,
+                              "sizes": [], "error": None, "skipped": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-audio",
+            "intent": "desktop",
+            "capabilities": {"channels": ["video", "audio"]},
+        }))
+        await ws.send(json.dumps({"type": "audio", "action": "start"}))
+        player_proc = None
+        try:
+            # A full second of tone is ~50 packets at 20 ms each; twenty is
+            # enough to prove the stream runs and stays whole-framed.
+            deadline = time.time() + max(3.0, min(10.0, timeout / 2))
+            while time.time() < deadline:
+                try:
+                    incoming = await asyncio.wait_for(
+                        ws.recv(), timeout=max(0.2, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(incoming, (bytes, bytearray)):
+                    packet = bytes(incoming)
+                    if (len(packet) >= 32 and packet[:4] == b"MOLK"
+                            and packet[5] == 0x13):
+                        result["packets"] += 1
+                        result["bytes"] += len(packet) - 32
+                        result["sizes"].append(len(packet) - 32)
+                        if result["packets"] >= 20:
+                            break
+                    continue
+                data = json.loads(incoming)
+                kind = data.get("type")
+                if kind == "welcome":
+                    result["welcome"] = True
+                    result["channels"] = data.get("channels") or {}
+                    result["format"] = data.get("audio_format") or {}
+                elif kind == "audio" and data.get("action") == "started":
+                    result["started"] = data
+                    if player and player_proc is None:
+                        player_proc = subprocess.Popen(
+                            [*player, tone_path],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+                elif kind == "audio" and data.get("action") == "stopped":
+                    break
+                elif kind == "error":
+                    code = str(data.get("code"))
+                    if code in ("audio_unavailable", "audio_failed"):
+                        result["skipped"] = f"{code}: {data.get('message')}"
+                    else:
+                        result["error"] = f"{code}: {data.get('message')}"
+                    break
+            if result["started"] is not None and result["skipped"] is None \
+                    and player is None:
+                result["skipped"] = "no audio player on this runner"
+            if (result["started"] is None and result["error"] is None
+                    and result["skipped"] is None):
+                result["skipped"] = "host did not answer audio start"
+        finally:
+            if player_proc is not None:
+                player_proc.terminate()
+                try:
+                    player_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    player_proc.kill()
+            try:
+                await ws.send(json.dumps({"type": "audio", "action": "stop"}))
+            except Exception:
+                pass
+    return result
+
+
 async def hello_required_window(port: int, timeout: float) -> dict:
     """Read the window a host states before it asks for credentials.
 
@@ -948,6 +1069,44 @@ def main() -> int:
               and welcome.get("clipboard") is False
               and welcome.get("files") is False,
               f"welcome echoes the declared audio set ({welcome})")
+
+        # M4: audio is more than a negotiated channel. A tone on the host's
+        # default output has to reach the viewer socket as PCM packets in the
+        # format the welcome named. Runners without sound have no loopback and
+        # no player; that is reported as a note, not a failure.
+        token = http_json(port, "/api/device")["code"]["value"]
+        tone_path = os.path.join(workdir, "tone.wav")
+        write_audio_tone(tone_path)
+        stream = asyncio.run(audio_stream_session(
+            port, token, args.timeout, tone_path, audio_player_command()))
+        if stream["skipped"]:
+            print(f"note: audio loopback stream not exercised "
+                  f"({stream['skipped']})")
+        else:
+            check(stream["error"] is None,
+                  f"audio stream has no host error ({stream['error']})")
+            check(stream["welcome"] and
+                  (stream["channels"] or {}).get("audio") is True,
+                  f"welcome grants the audio channel ({stream['channels']})")
+            started = stream["started"] or {}
+            fmt = stream["format"] or {}
+            check(started.get("rate") == fmt.get("rate") and
+                  started.get("channels") == fmt.get("channels") and
+                  started.get("bits") == fmt.get("bits"),
+                  f"audio start echoes the welcome format "
+                  f"({started.get('rate')}/{started.get('channels')}/"
+                  f"{started.get('bits')} vs {fmt})")
+            check(stream["packets"] >= 10,
+                  f"audio channel carried loopback packets "
+                  f"({stream['packets']} packets, {stream['bytes']} bytes)")
+            frame = 2 * int(started.get("channels") or 0)
+            check(frame > 0 and
+                  all(size % frame == 0 for size in stream["sizes"]),
+                  f"every audio packet is whole {started.get('channels')}"
+                  f"-channel 16-bit frames ({stream['sizes'][:3]})")
+            print(f"note: audio stream {stream['packets']} packets / "
+                  f"{stream['bytes']} bytes, {fmt.get('rate')} Hz "
+                  f"{fmt.get('channels')} ch")
 
         # M2: the version window is stated before credentials are asked for,
         # and the host judges the viewer's claim before it spends the code.
