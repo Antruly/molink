@@ -16,7 +16,10 @@ struct id_register_attempt {
   std::string body_code;
   /// `Retry-After` seconds; 0 when the directory did not send one.
   int retry_after = 0;
-  /// Transport error text; only used to tell a timeout from other failures.
+  /// Transport error text. It is classified into a short `code=` (`refused`,
+  /// `timeout`, `unreachable`, `tls_cert`, `tls_handshake`, `network`) and kept,
+  /// sanitized, as the line's `reason=` so the operator sees what the client
+  /// actually reported.
   std::string transport_error;
 };
 

@@ -29,16 +29,47 @@ std::string log_token(const std::string& raw, std::size_t max_length) {
   return out;
 }
 
-std::string failure_code(const id_register_attempt& attempt) {
+/// The `code=` / `reason=` pair for a failed attempt.
+struct failure_shape {
+  std::string code;
+  std::string reason;
+};
+
+/// Classify a failed attempt.
+///
+/// A reached directory answers with its own error code, which is already the
+/// best reason. A transport failure has no HTTP status at all, so the text the
+/// HTTP client produced is classified into a short code and kept as `reason`:
+/// "connection refused", "network unreachable", "TLS handshake" and a
+/// certificate failure are different problems with different fixes, and an
+/// operator reading only `code=network` cannot tell them apart.
+failure_shape describe_failure(const id_register_attempt& attempt) {
+  failure_shape shape;
   if (attempt.transport_ok) {
-    const std::string code = log_token(attempt.body_code, 64);
-    return code.empty() ? std::string("http_error") : code;
+    shape.code = log_token(attempt.body_code, 64);
+    if (shape.code.empty()) shape.code = "http_error";
+    return shape;
   }
-  if (attempt.transport_error.find("timed out") != std::string::npos ||
-      attempt.transport_error.find("timeout") != std::string::npos) {
-    return "timeout";
+  const std::string& text = attempt.transport_error;
+  const auto mentions = [&text](const char* needle) {
+    return text.find(needle) != std::string::npos;
+  };
+  if (mentions("connection refused")) {
+    shape.code = "refused";
+  } else if (mentions("timed out") || mentions("timeout")) {
+    shape.code = "timeout";
+  } else if (mentions("network unreachable") || mentions("host unreachable") ||
+             mentions("network is down")) {
+    shape.code = "unreachable";
+  } else if (mentions("certificate check failed")) {
+    shape.code = "tls_cert";
+  } else if (mentions("TLS handshake")) {
+    shape.code = "tls_handshake";
+  } else {
+    shape.code = "network";
   }
-  return "network";
+  shape.reason = log_token(text, 96);
+  return shape;
 }
 
 }  // namespace
@@ -108,8 +139,9 @@ std::string id_register_diagnostics::format_failure(
     const id_register_attempt& attempt, int attempt_number) {
   std::string line = "id.register failed status=";
   line += std::to_string(attempt.transport_ok ? attempt.status : 0);
-  line += " code=";
-  line += failure_code(attempt);
+  const failure_shape shape = describe_failure(attempt);
+  line += " code=" + shape.code;
+  if (!shape.reason.empty()) line += " reason=" + shape.reason;
   if (attempt.retry_after > 0) {
     line += " retry_in=" + std::to_string(attempt.retry_after) + "s";
   }
