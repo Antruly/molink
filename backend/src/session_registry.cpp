@@ -222,4 +222,19 @@ std::optional<uint32_t> session_registry::stream_kbps(uint32_t id,
   return read_byte_rate(*state, now_ms);
 }
 
+std::optional<uint32_t> session_registry::audio_kbps(uint32_t id,
+                                                     uint64_t now_ms) const {
+  std::shared_ptr<byte_rate_state> state;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& session : sessions_) {
+      if (session->id != id) continue;
+      state = session->audio_rate;
+      break;
+    }
+  }
+  if (!state) return std::nullopt;
+  return read_byte_rate(*state, now_ms);
+}
+
 }  // namespace molink

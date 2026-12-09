@@ -4583,6 +4583,15 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                       : 0;
               item["audio_packets"] = s.audio_packets;
               item["audio_bytes"] = s.audio_bytes;
+              // Bits per second the audio channel carried over the host's last
+              // closed rate window. The loopback gates silence, so a viewer
+              // with a lifetime packet count and a zero here is open but
+              // quiet; without this the panel could not tell that from a
+              // channel that never carried anything.
+              if (const std::optional<uint32_t> kbps =
+                      deps.registry->audio_kbps(s.id, now)) {
+                item["audio_kbps"] = *kbps;
+              }
               item["first_frame_ms"] = s.first_frame_latency_ms;
               uvcpp_json viewer;
               viewer["paint_fps"] = s.viewer_paint_fps;

@@ -652,6 +652,7 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                               "started": None, "packets": 0, "bytes": 0,
                               "sizes": [], "error": None, "skipped": None,
                               "host_packets": 0, "host_bytes": 0,
+                              "host_kbps": 0,
                               "session_token": "", "aggregate": {}}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
@@ -708,7 +709,11 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                     break
             # The host counts the same packets on its side. Read them while the
             # socket is still live: /api/stats drops the session when it closes.
+            # The wire rate needs a closed window, so keep the subscription
+            # open for one window plus a margin before asking; the host keeps
+            # sending while this task sleeps.
             if result["packets"] > 0:
+                await asyncio.sleep(2.2)
                 try:
                     stats = http_json(port, "/api/stats",
                                       token=result["session_token"])
@@ -720,9 +725,11 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                                      key=lambda s: int(s.get("audio_packets", 0)))
                         result["host_packets"] = int(newest.get("audio_packets", 0))
                         result["host_bytes"] = int(newest.get("audio_bytes", 0))
+                        result["host_kbps"] = int(newest.get("audio_kbps", 0))
                 except Exception:
                     result["host_packets"] = 0
                     result["host_bytes"] = 0
+                    result["host_kbps"] = 0
             if result["started"] is not None and result["skipped"] is None \
                     and player is None:
                 result["skipped"] = "no audio player on this runner"
@@ -1234,6 +1241,13 @@ def main() -> int:
                   f"/api/stats counts the audio this session carried "
                   f"({stream['host_packets']} pkts / {stream['host_bytes']} B "
                   f"vs {stream['packets']} / {stream['bytes']} received)")
+            # A lifetime byte total cannot say whether the channel is carrying
+            # anything right now, which is exactly what the silence gate makes
+            # ambiguous. The session row's rate window has to have closed while
+            # the tone is still playing and report a real bitrate.
+            check(stream["host_kbps"] > 0,
+                  f"/api/stats reports the live audio rate "
+                  f"({stream['host_kbps']} kbps)")
             # The panel reads the hub's own counters, not the session rows:
             # backend, output format, listener count and fan-out rate all have
             # to describe the same stream the socket just received.
