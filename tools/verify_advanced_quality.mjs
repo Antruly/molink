@@ -9,7 +9,9 @@
  *   b) ~300 ms later the harness sent session-preset{preset:"custom",fps:...};
  *   c) the pointer drag produced no events on the remote surface;
  *   d) keys stay local while the panel is open;
- *   e) the slider hit-test at its own coordinates is the slider itself.
+ *   e) the slider hit-test at its own coordinates is the slider itself;
+ *   f) a codec the host has no encoder for stays in the encoder list with a
+ *      note, and the panel names the downgrade under the selects.
  *
  * Usage: node tools/verify_advanced_quality.mjs
  */
@@ -239,6 +241,48 @@ async function main() {
   )
   log('advanced panel open')
 
+  // The harness passes av1 as a codec the host cannot encode: it must stay in
+  // the encoder list with a note, and the panel must name the downgrade.
+  const codecButton = await cdp.rect('[data-control="codec"]')
+  await cdp.click(
+    codecButton.x + codecButton.w / 2,
+    codecButton.y + codecButton.h / 2,
+  )
+  await waitFor(
+    () => cdp.eval(`document.querySelector('[data-option="av1"]') !== null`),
+    'encoder list',
+  )
+  const refusedOption = await cdp.eval(`(() => {
+    const option = document.querySelector('[data-option="av1"]')
+    if (!option) return null
+    const note = option.querySelector('span')
+    return { text: option.textContent, note: note ? note.textContent : '' }
+  })()`)
+  if (!refusedOption || !refusedOption.note) {
+    throw new Error(
+      `the refused codec left the encoder list: ${JSON.stringify(refusedOption)}`,
+    )
+  }
+  const refusedHint = await cdp.eval(
+    `document.querySelector('[data-codec-refused]')?.textContent ?? ''`,
+  )
+  if (!refusedHint.includes('AV1')) {
+    throw new Error(`the panel did not name the refused codec: "${refusedHint}"`)
+  }
+  log(`refused codec shown: ${refusedOption.text.trim()} / ${refusedHint}`)
+  await cdp.click(
+    codecButton.x + codecButton.w / 2,
+    codecButton.y + codecButton.h / 2,
+  )
+  await waitFor(
+    () => cdp.eval(`document.querySelector('[data-option="av1"]') === null`),
+    'encoder list close',
+  )
+  // The click above left focus on the select button; the panel's own key
+  // checks ignore keys typed into a control. Release it so the later
+  // forwarding check measures the panel, not this button.
+  await cdp.eval(`document.activeElement?.blur()`)
+
   const before = Number(
     await cdp.eval(`document.querySelector('[data-control="fps"]').value`),
   )
@@ -325,6 +369,8 @@ async function main() {
     panelOpenKeysForwarded: 0,
     panelClosedKeysForwarded: keys.length,
     hitTest: hit,
+    refusedCodec: refusedOption,
+    refusedHint,
   }
   console.log(JSON.stringify(report, null, 2))
   ws.close()

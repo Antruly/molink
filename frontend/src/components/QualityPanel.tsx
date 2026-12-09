@@ -5,12 +5,12 @@ import { ChevronDown, Gauge, X } from 'lucide-react'
 import {
   ADVANCED_BITRATE_MAX,
   ADVANCED_CHROMAS,
-  ADVANCED_CODECS,
   ADVANCED_FPS_MAX,
   ADVANCED_FPS_MIN,
   ADVANCED_QUALITY_MAX,
   SESSION_PRESETS,
   advancedFormatForChroma,
+  advancedCodecChoices,
   advancedQualityHint,
   chromaLabel,
   isExplicitStreamCodec,
@@ -53,7 +53,7 @@ function AdvancedSelect<T extends string>({
   control: string
   label: string
   value: T
-  options: readonly { value: T; label: string }[]
+  options: readonly { value: T; label: string; note?: string }[]
   onChange: (value: T) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -95,6 +95,11 @@ function AdvancedSelect<T extends string>({
               }}
             >
               {option.label}
+              {option.note ? (
+                <span className="ml-1 text-[10px] text-muted">
+                  {option.note}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
@@ -171,6 +176,7 @@ export function QualityPanel({
   advanced,
   advancedParams,
   codecOptions,
+  codecsRefused,
   onPreset,
   onAdvancedChange,
   onBackToPreset,
@@ -185,6 +191,9 @@ export function QualityPanel({
   advancedParams: AdvancedQualityParams
   /// Stream codecs the host advertised. The advanced panel adds 自动/平铺.
   codecOptions: string[]
+  /// Codecs this viewer offered in hello that the host cannot encode at all.
+  /// They stay in the list, marked, so the downgrade is visible.
+  codecsRefused: string[]
   onPreset: (preset: SessionPresetId) => void
   onAdvancedChange: (patch: Partial<AdvancedQualityParams>) => void
   onBackToPreset: () => void
@@ -279,36 +288,15 @@ export function QualityPanel({
   // and the host still receives the QP it documents.
   const qualityLevel = ADVANCED_QUALITY_MAX - advancedParams.quality
 
-  const codecChoices: SessionPresetCodec[] = []
-  const seen = new Set<string>(['auto'])
-  codecChoices.push('auto')
-  for (const value of codecOptions) {
-    if (value === 'auto' || value === 'tiles') continue
-    if (!(ADVANCED_CODECS as readonly string[]).includes(value)) continue
-    if (seen.has(value)) continue
-    seen.add(value)
-    codecChoices.push(value as SessionPresetCodec)
-  }
-  // An older host may advertise nothing; still offer the documented set so
-  // the panel is usable, and let the host reject an encoder it cannot run.
-  if (codecChoices.length === 1) {
-    for (const value of ADVANCED_CODECS) {
-      if (value === 'auto' || value === 'tiles') continue
-      codecChoices.push(value)
-    }
-  }
-  if (!seen.has(advancedParams.codec)) {
-    seen.add(advancedParams.codec)
-    codecChoices.push(advancedParams.codec)
-  }
-  if (!seen.has('tiles')) {
-    seen.add('tiles')
-    codecChoices.push('tiles')
-  }
+  const codecChoices = advancedCodecChoices(
+    codecOptions,
+    codecsRefused,
+    advancedParams.codec,
+  )
 
   const chromaChoices: PresetChroma[] = [...ADVANCED_CHROMAS]
   const rateChoices: PresetRateMode[] = ['auto', 'cq', 'cbr']
-  const codecText = (value: SessionPresetCodec) =>
+  const codecText = (value: string) =>
     value === 'auto'
       ? t('session.codecAuto')
       : value === 'tiles'
@@ -457,10 +445,23 @@ export function QualityPanel({
                       options={codecChoices.map((value) => ({
                         value,
                         label: codecText(value),
+                        note: codecsRefused.includes(value)
+                          ? t('session.codecRefusedOption')
+                          : undefined,
                       }))}
                       onChange={(next) => onAdvancedChange({ codec: next })}
                     />
                   </div>
+                  {codecsRefused.length > 0 ? (
+                    <p
+                      className="text-[10px] leading-snug text-muted"
+                      data-codec-refused={codecsRefused.join(',')}
+                    >
+                      {t('session.codecRefusedHint', {
+                        list: codecsRefused.map(codecText).join(', '),
+                      })}
+                    </p>
+                  ) : null}
                   <AdvancedSelect<PresetRateMode>
                     control="rateMode"
                     label={t('session.rateMode')}

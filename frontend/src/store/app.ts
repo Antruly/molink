@@ -154,6 +154,9 @@ export interface SessionTab {
   /// Stream codecs the session toolbar may offer (host can encode + page can
   /// decode), and the host's current global preference.
   codecOptions?: string[]
+  /// Codecs the host said it has no encoder for (this viewer advertised them).
+  /// Named in the quality panel so the downgrade is visible.
+  codecsRefused?: string[]
   codecPreference?: string
   /// False when the host's pinned encoder cannot run for this session; the
   /// toolbar names `codecError` instead of silently substituting a codec.

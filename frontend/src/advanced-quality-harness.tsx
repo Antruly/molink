@@ -148,6 +148,7 @@ function Harness() {
           preset="balanced"
           advancedParams={params}
           codecOptions={['av1', 'vp9', 'vp8', 'h264']}
+          codecsRefused={['av1']}
           onAdvancedChange={(patch) =>
             setParams((current) => ({ ...current, ...patch }))
           }
