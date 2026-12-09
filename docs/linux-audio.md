@@ -79,6 +79,23 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 `molink: audio off (<原因>)`，ready 行为 `"audio":"none"` 加 `audio_note`，不再是
 一行静默的空缺。
 
+功能套件把这条路走完：`tools/functional_suite.py` 在会话 socket 上声明 `audio`、
+发 `audio action=start`，同时在宿主默认输出播放一段 440 Hz 正弦，然后数回来的
+二进制包（`MOLK` 头、type `0x13`），要求整帧对齐 welcome 公布的格式：
+
+```
+ok: audio start echoes the welcome format (24000/1/16 vs {'bits': 16, 'channels': 1, 'rate': 24000, 'sample_rate': 24000})
+ok: audio channel carried loopback packets (20 packets, 19200 bytes)
+ok: every audio packet is whole 1-channel 16-bit frames ([960, 960, 960])
+note: audio stream 20 packets / 19200 bytes, 24000 Hz 1 ch
+```
+
+960 字节 = 480 帧 × 16 bit 单声道，正好 20 ms；20 个包覆盖 400 ms，说明静音门
+之后回环 PCM 真的一直在往观看端送。没有声卡或没有播放器的 runner 不失败，
+只打一行 `note: audio loopback stream not exercised (...)`，通道门禁与格式断言
+照常跑；Windows 侧的等价路径（WASAPI loopback）在同一套件里，播放器换成
+`afplay`/`aplay` 也可以复用。
+
 ## 5. 已知限制
 
 - 只做输出回环，不做麦克风采集；语音通话仍走各自平台的 `voice_engine`。
