@@ -1,5 +1,7 @@
 #include "p2p/p2p_manager.h"
 
+#include "p2p/relay_timing.h"
+
 #include "net/endpoint.h"
 
 #include <algorithm>
@@ -128,6 +130,7 @@ void p2p_manager::start() {
   // rather than at the housekeeping tick.
   pace_->set_wake([this] {
     plog("session ended: fast pending poll window open");
+    poll_now_.store(true);
     task_cv_.notify_all();
   });
   plog("signaling worker starting");
@@ -182,7 +185,7 @@ void p2p_manager::worker_loop() {
     }
     std::unique_lock<std::mutex> lock(task_mutex_);
     task_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [this] {
-      return !tasks_.empty() || !running_.load();
+      return !tasks_.empty() || !running_.load() || poll_now_.load();
     });
     while (!tasks_.empty()) {
       auto task = std::move(tasks_.front());
@@ -197,11 +200,23 @@ void p2p_manager::worker_loop() {
     const uint64_t now = now_ms();
     std::vector<signal_session_info> pending;
     std::string error;
+    // Re-read the pace after the wait: the fast window can open while the
+    // worker sleeps, and a close that arrived between polls leaves a latch
+    // instead of a lost notification. Either way this poll runs now, and the
+    // interval it reports matches the window in force at this moment (not the
+    // one the sleep was planned under).
+    const bool woke = poll_now_.exchange(false);
+    const uint64_t poll_interval = pace_->interval_ms(now);
     const bool poll_pending =
-        last_pending_ms == 0 || now - last_pending_ms >= pending_interval;
+        woke || last_pending_ms == 0 || now - last_pending_ms >= poll_interval;
+    // How long this poll waited past the previous one. A reconnect that lands
+    // mid-cycle shows up here as the remainder, which is what separates a slow
+    // relay from a slow poll when only the welcome time is known.
+    const uint64_t poll_gap_ms =
+        last_pending_ms != 0 && now > last_pending_ms ? now - last_pending_ms
+                                                      : 0;
     if (poll_pending) last_pending_ms = now;
-    const bool fast_window =
-        pending_interval == pending_pace::kFastIntervalMs;
+    const bool fast_window = poll_interval == pending_pace::kFastIntervalMs;
     if (fast_window != fast_logged) {
       fast_logged = fast_window;
       plog(fast_window ? "pending poll: fast window, 250 ms"
@@ -209,7 +224,9 @@ void p2p_manager::worker_loop() {
     }
     if (poll_pending && server_->signal_pending(pending, error)) {
       if (!pending.empty()) {
-        plog("pending sessions: " + std::to_string(pending.size()));
+        plog("pending sessions: " + std::to_string(pending.size()) +
+             " (after " + std::to_string(poll_gap_ms) + " ms of a " +
+             std::to_string(poll_interval) + " ms cycle)");
       }
       for (const signal_session_info& session : pending) {
         if (session.connect_id.empty()) continue;
@@ -1009,12 +1026,16 @@ void p2p_manager::start_incoming(const signal_session_info& session) {
   enqueue([this, connect_id = session.connect_id] {
     server_client::relay_info info;
     std::string error;
-    if (!server_->relay_create(connect_id, info, error)) {
-      plog("incoming relay unavailable: " + error);
+    const uint64_t started_ms = now_ms();
+    const bool created = server_->relay_create(connect_id, info, error);
+    const uint64_t create_ms = now_ms() - started_ms;
+    if (!created) {
+      plog("incoming relay unavailable after " + std::to_string(create_ms) +
+           " ms: " + error);
       return;
     }
-    post_([this, connect_id, info = std::move(info)]() mutable {
-      start_relay_incoming(connect_id, std::move(info));
+    post_([this, connect_id, create_ms, info = std::move(info)]() mutable {
+      start_relay_incoming(connect_id, std::move(info), create_ms);
     });
   });
 
@@ -1057,10 +1078,14 @@ void p2p_manager::start_incoming(const signal_session_info& session) {
 }
 
 void p2p_manager::start_relay_incoming(const std::string& connect_id,
-                                       server_client::relay_info info) {
+                                       server_client::relay_info info,
+                                       uint64_t create_ms) {
   auto it = incoming_.find(connect_id);
   if (it == incoming_.end() || it->second.finished) return;
-  plog("relay start incoming " + connect_id);
+  it->second.relay_create_ms = create_ms;
+  it->second.relay_started_ms = now_ms();
+  plog("relay start incoming " + connect_id + " (create " +
+       std::to_string(create_ms) + " ms)");
   auto relay = make_relay(info);
   auto switcher = std::make_shared<switchable_transport>(relay);
   it->second.relay = relay;
@@ -1080,6 +1105,13 @@ void p2p_manager::on_incoming_relay_ready(const std::string& connect_id) {
                                         "p2p already established");
     return;
   }
+  const uint64_t now = now_ms();
+  relay_timing timing;
+  timing.create_ms = entry.relay_create_ms;
+  timing.pair_ms = now > entry.relay_started_ms ? now - entry.relay_started_ms
+                                                : 0;
+  timing.total_ms = now > entry.created_ms ? now - entry.created_ms : 0;
+  plog(relay_timing_line(connect_id, timing));
   plog("incoming " + connect_id + " relay ready, starting session");
   entry.relay_delivered = true;
   auto controller = std::make_shared<session_controller>(

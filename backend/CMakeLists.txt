@@ -1314,6 +1314,21 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME pending_pace COMMAND molink-core-pending-pace-test)
 
+# The relay timing line on the incoming path. Header-only formatter, no
+# networking: the p2p test fake would not make the split any clearer.
+add_executable(molink-core-relay-timing-test
+  tests/relay_timing_test.cpp
+)
+target_include_directories(molink-core-relay-timing-test PRIVATE src)
+set_target_properties(molink-core-relay-timing-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-relay-timing-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME relay_timing COMMAND molink-core-relay-timing-test)
+
 # Host PTY, the 1 MiB output ring and the session bookkeeping. The backend is
 # two translation units — platform/pty_posix.cpp and platform/pty_windows.cpp —
 # each guarded so the other platform compiles it empty. Both are listed here so
