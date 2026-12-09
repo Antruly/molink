@@ -153,6 +153,17 @@ int main() {
   test_roundtrip(encoder, 200, 120, 40);
   test_roundtrip(encoder, 72, 72, 130);
 
+  // The encoder pool keeps instances keyed by padded size: shapes that repeat
+  // must stay correct across reuse, and more shapes than the pool holds must
+  // still come back at the right (padded) size after an eviction.
+  for (int round = 0; round < 3; ++round) {
+    test_roundtrip(encoder, 160, 96, 20 + round);
+    test_roundtrip(encoder, 320, 160, 60 + round);
+  }
+  for (int shape = 1; shape <= 6; ++shape) {
+    test_roundtrip(encoder, 64 * shape, 64 + 16 * shape, 100 + shape);
+  }
+
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

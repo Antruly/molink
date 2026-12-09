@@ -141,11 +141,12 @@ run_stats run_stream(int width, int height, int frames, int qp,
 }
 
 // One rectangle patch: the AV1 path the tile pipeline uses for large changes.
-// `churn` alternates the rectangle size every frame, which is what a real
-// capture does (each merged dirty rect has its own size) and forces the
-// encoder to rebuild itself.
+// `shapes` > 1 rotates the rectangle width through that many sizes, which is
+// what a real capture does (each merged dirty rect has its own size). The
+// encoder keeps a small pool of initialised instances keyed by padded size, so
+// a handful of shapes stay warm while a long rotation falls out of the pool.
 run_stats run_intra(int width, int height, int frames, int qp,
-                    const std::string& speed, bool churn = false) {
+                    const std::string& speed, int shapes = 1) {
   run_stats stats;
   molink::av1_encoder_config config;
   config.speed = speed;
@@ -162,9 +163,8 @@ run_stats run_intra(int width, int height, int frames, int qp,
   for (int frame = 0; frame < frames; ++frame) {
     const auto pixels = make_screen(width, height, frame);
     std::vector<uint8_t> packet;
-    // Every other frame is a narrower rect, so the size never matches the
-    // previous one and the encoder must be initialised again.
-    const int w = churn && (frame % 2 == 1) ? (width / 2) : width;
+    const int shape = shapes > 1 ? frame % shapes : 0;
+    const int w = std::max(64, width * (shapes - shape) / shapes);
     const auto start = steady::now();
     const bool encoded = encoder->encode_intra(pixels.data(), stride, w,
                                                height, qp, packet, error);
@@ -251,11 +251,17 @@ int main(int argc, char** argv) {
     print_row("patch", speed, patch);
     all_ok = all_ok && patch.ok;
   }
-  // Same rectangle, but its size changes every frame: a real capture hands
-  // the encoder a differently shaped rect almost every time.
+  // Same rectangle, but its width changes every frame: a real capture hands
+  // the encoder a differently shaped rect almost every time. Two shapes fit
+  // the pool; six do not, and the row below shows what the eviction costs.
   for (const char* speed : {"fast", "balanced", "quality"}) {
-    const run_stats churn = run_intra(patch_w, patch_h, frames, qp, speed, true);
+    const run_stats churn = run_intra(patch_w, patch_h, frames, qp, speed, 2);
     print_row("patch+", speed, churn);
+    all_ok = all_ok && churn.ok;
+  }
+  for (const char* speed : {"fast", "balanced", "quality"}) {
+    const run_stats churn = run_intra(patch_w, patch_h, frames, qp, speed, 6);
+    print_row("patch~", speed, churn);
     all_ok = all_ok && churn.ok;
   }
   return all_ok ? 0 : 1;

@@ -2,6 +2,7 @@
 #include "capture/av1_encoder.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -396,6 +397,89 @@ class svt_av1_encoder final : public av1_encoder {
   std::vector<uint8_t> y_plane_;
   std::vector<uint8_t> u_plane_;
   std::vector<uint8_t> v_plane_;
+};
+
+/// Screen capture hands the patch encoder a differently shaped rectangle
+/// almost every frame, and re-initialising SVT-AV1 costs more than the encode
+/// itself (~21 ms against ~10 ms for a 720p patch on a 28-core host). Keep a
+/// few initialised encoders, keyed by the padded size and QP they were built
+/// for, and reuse the one that matches the rectangle in front of us. When a
+/// new shape arrives and every slot is taken, the least recently used encoder
+/// is dropped.
+class pooled_svt_encoder final : public av1_encoder {
+ public:
+  explicit pooled_svt_encoder(av1_encoder_config config)
+      : config_(std::move(config)) {}
+
+  bool encode_intra(const uint8_t* bgra, std::size_t stride, int width,
+                    int height, int qp, std::vector<uint8_t>& out,
+                    std::string& error) override {
+    if (bgra == nullptr || width <= 0 || height <= 0) {
+      error = "av1: invalid rectangle";
+      return false;
+    }
+    const int key_w = av1_padded_extent(width);
+    const int key_h = av1_padded_extent(height);
+    const int key_qp = std::clamp(qp, 1, 63);
+    std::size_t index = 0;
+    if (!find(key_w, key_h, key_qp, index)) index = admit(key_w, key_h, key_qp);
+    slots_[index].last_used = ++clock_;
+    if (slots_[index].encoder->encode_intra(bgra, stride, width, height,
+                                            key_qp, out, error)) {
+      return true;
+    }
+    // A backend that just failed is not kept: the next rectangle of this
+    // shape starts from a freshly initialised encoder.
+    slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(index));
+    return false;
+  }
+
+ private:
+  struct slot {
+    int width = 0;
+    int height = 0;
+    int qp = 0;
+    uint64_t last_used = 0;
+    std::shared_ptr<av1_encoder> encoder;
+  };
+
+  /// Four shapes cover the merged rectangles of a typical desktop frame;
+  /// every encoder past that costs its own thread pool and reference buffer.
+  static constexpr std::size_t kLimit = 4;
+
+  bool find(int width, int height, int qp, std::size_t& index) const {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+      const slot& entry = slots_[i];
+      if (entry.width == width && entry.height == height &&
+          entry.qp == qp) {
+        index = i;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  std::size_t admit(int width, int height, int qp) {
+    if (slots_.size() == kLimit) {
+      std::size_t oldest = 0;
+      for (std::size_t i = 1; i < slots_.size(); ++i) {
+        if (slots_[i].last_used < slots_[oldest].last_used) oldest = i;
+      }
+      slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(oldest));
+    }
+    slot entry;
+    entry.width = width;
+    entry.height = height;
+    entry.qp = qp;
+    entry.last_used = ++clock_;
+    entry.encoder = std::make_shared<svt_av1_encoder>(config_);
+    slots_.push_back(std::move(entry));
+    return slots_.size() - 1;
+  }
+
+  av1_encoder_config config_;
+  std::vector<slot> slots_;
+  uint64_t clock_ = 0;
 };
 
 
@@ -796,7 +880,7 @@ std::shared_ptr<av1_encoder> make_av1_encoder(
       // CPU?" — the difference is an order of magnitude in frame time.
       std::fprintf(stderr, "av1: auto -> gpu-nvenc\n");
       return std::make_shared<fallback_av1_encoder>(
-          std::move(gpu), std::make_shared<svt_av1_encoder>(config));
+          std::move(gpu), std::make_shared<pooled_svt_encoder>(config));
     }
   }
   if (config.device == "gpu-nvenc") {
@@ -815,7 +899,7 @@ std::shared_ptr<av1_encoder> make_av1_encoder(
     return nullptr;
   }
   if (config.device == "auto") std::fprintf(stderr, "av1: auto -> cpu-svt\n");
-  return std::make_shared<svt_av1_encoder>(config);
+  return std::make_shared<pooled_svt_encoder>(config);
 }
 
 std::shared_ptr<av1_stream_encoder> make_stream_encoder(
