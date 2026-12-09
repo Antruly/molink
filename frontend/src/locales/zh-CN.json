@@ -98,6 +98,7 @@
   "settings": {
     "tabGeneral": "常规",
     "tabSecurity": "安全",
+    "tabTelegram": "Telegram",
     "tabNetwork": "网络",
     "tabPortmap": "端口映射",
     "tabDisplay": "图像",
@@ -610,6 +611,25 @@
     "cancel": "取消",
     "clear": "清除备注",
     "edit": "编辑备注"
+  },
+  "telegram": {
+    "title": "Telegram 通知",
+    "hint": "绑定一个私聊后，访问请求和会话事件会推送到该 Telegram 私聊。Bot token 由服务环境变量 MOLINK_TELEGRAM_BOT_TOKEN 提供，不保存在本机。",
+    "loading": "正在读取绑定状态",
+    "unsupported": "当前核心不支持查询绑定状态（需要 0.12.182 或更新）。",
+    "error": "读不到绑定状态。",
+    "disabled": "未启用",
+    "disabledHint": "服务启动时没有读到 MOLINK_TELEGRAM_BOT_TOKEN。在服务环境里设置该变量并重启 moLink Core，然后刷新此页。",
+    "waiting": "等待绑定",
+    "waitingHint": "在 Telegram 里打开 bot 私聊，发送 /bind {{code}}。只认私聊；连续 5 次错误会换新码。",
+    "consoleHint": "同一份绑定码也会打印在服务控制台日志里。",
+    "codeLabel": "一次性绑定码",
+    "copy": "复制",
+    "copied": "已复制",
+    "refresh": "刷新",
+    "bound": "Telegram 通知已开启",
+    "chat": "私聊 {{id}}",
+    "boundHint": "访问请求会推送到这个私聊，消息里的允许/拒绝按钮直接作用在本机。"
   },
   "stats": {
     "title": "运行统计",

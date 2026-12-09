@@ -8,6 +8,7 @@ import {
   Network,
   RefreshCw,
   ScrollText,
+  Send,
   Server,
   Settings2,
   ShieldCheck,
@@ -30,6 +31,7 @@ import { AboutPanel } from './AboutPanel'
 import { DiagLogPanel } from './DiagLogPanel'
 import { PortMapPanel } from './PortMapPanel'
 import { PreferencesControls } from './PreferencesControls'
+import { TelegramPanel } from './TelegramPanel'
 
 function Switch({
   checked,
@@ -1086,6 +1088,7 @@ function ServerControls() {
 type SettingsSection =
   | 'general'
   | 'security'
+  | 'telegram'
   | 'network'
   | 'portmap'
   | 'display'
@@ -1102,6 +1105,7 @@ const SETTINGS_SECTIONS: {
 }[] = [
   { id: 'general', label: 'settings.tabGeneral', icon: Settings2 },
   { id: 'security', label: 'settings.tabSecurity', icon: ShieldCheck },
+  { id: 'telegram', label: 'settings.tabTelegram', icon: Send },
   { id: 'network', label: 'settings.tabNetwork', icon: Network },
   { id: 'portmap', label: 'settings.tabPortmap', icon: ArrowLeftRight },
   { id: 'display', label: 'settings.tabDisplay', icon: Monitor },
@@ -1202,6 +1206,16 @@ export function SettingsPanel() {
                   onCodePolicy={setCodePolicy}
                   local={localMode}
                 />
+              ) : (
+                <p className="text-[12px] leading-relaxed text-muted">
+                  {t('settings.localOnly')}
+                </p>
+              )
+            ) : null}
+
+            {section === 'telegram' ? (
+              localMode ? (
+                <TelegramPanel />
               ) : (
                 <p className="text-[12px] leading-relaxed text-muted">
                   {t('settings.localOnly')}

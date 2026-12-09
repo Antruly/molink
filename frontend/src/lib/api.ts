@@ -910,6 +910,20 @@ export function fetchHostStats(token: string): Promise<HostStats> {
   return request<HostStats>('/api/stats', {}, token)
 }
 
+/// Bind state of the Telegram alert chat. The core only answers this on the
+/// host machine itself (loopback peer and Host), because `code` is what turns a
+/// private chat into the destination for access requests.
+export interface TelegramBind {
+  enabled: boolean
+  bound: boolean
+  chat_id: string
+  code: string
+}
+
+export function fetchTelegramBind(token: string): Promise<TelegramBind> {
+  return request<TelegramBind>('/api/telegram/bind', {}, token)
+}
+
 export function postAccessDecision(
   token: string,
   id: number,

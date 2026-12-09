@@ -109,6 +109,9 @@ molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
 - 本地页面问 `GET /api/telegram/bind`（仅 loopback + loopback Host）拿到
   `{enabled, bound, chat_id, code}`；`/api/stats.telegram` 只给 `bound` 与 `binding`，
   不给码，因为远程会话令牌也能读 stats。
+- 设置页「Telegram」页签就是这份接口的展示层：未启用（没读到 token）、等待绑定
+  （显示六位码、可复制、附 `/bind` 用法）、已绑定（显示 chat id）三种状态；
+  远程会话打开设置只会看到“仅限本机”，不会拿到码。
 - 绑定前发生的会话事件没有目的地，直接计入 `events_dropped`，不会在绑定后补发。
 
 ### 2.5 会话事件
