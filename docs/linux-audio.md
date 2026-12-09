@@ -87,11 +87,20 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 ok: audio start echoes the welcome format (24000/1/16 vs {'bits': 16, 'channels': 1, 'rate': 24000, 'sample_rate': 24000})
 ok: audio channel carried loopback packets (20 packets, 19200 bytes)
 ok: every audio packet is whole 1-channel 16-bit frames ([960, 960, 960])
+ok: /api/stats counts the audio this session carried (20 pkts / 19840 B vs 20 / 19200 received)
 note: audio stream 20 packets / 19200 bytes, 24000 Hz 1 ch
 ```
 
 960 字节 = 480 帧 × 16 bit 单声道，正好 20 ms；20 个包覆盖 400 ms，说明静音门
-之后回环 PCM 真的一直在往观看端送。没有声卡或没有播放器的 runner 不失败，
+之后回环 PCM 真的一直在往观看端送。19840 = 20 ×（960 载荷 + 32 字节包头），
+宿主在同一个会话上数出来的包数与字节数必须不小于观看端收到的数。
+
+`/api/stats` 的每个会话行因此带 `audio_packets` / `audio_bytes`（字节含 32 字节
+包头），统计面板对声明了音频的会话显示「音频 N 包 · K KiB」。两个计数器只在
+订阅真正送出包时增长，所以「协商了音频但一直没声音」在面板上直接可见，不必
+抓包区分。
+
+没有声卡或没有播放器的 runner 不失败，
 只打一行 `note: audio loopback stream not exercised (...)`，通道门禁与格式断言
 照常跑；Windows 侧的等价路径（WASAPI loopback）在同一套件里，播放器换成
 `afplay`/`aplay` 也可以复用。

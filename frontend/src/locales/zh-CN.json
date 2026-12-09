@@ -630,6 +630,7 @@
     "pending": "未认证",
     "rtt": "RTT {{value}} ms",
     "firstFrame": "首帧 {{value}} ms",
+    "audioStream": "音频 {{packets}} 包 · {{bytes}}",
     "noViewer": "暂无客户端上报",
     "stale": "数据过期",
     "noSessions": "当前没有连接。",

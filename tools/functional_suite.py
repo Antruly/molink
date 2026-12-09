@@ -622,7 +622,9 @@ async def audio_stream_session(port: int, token: str, timeout: float,
     """
     result: dict[str, Any] = {"welcome": False, "channels": {}, "format": {},
                               "started": None, "packets": 0, "bytes": 0,
-                              "sizes": [], "error": None, "skipped": None}
+                              "sizes": [], "error": None, "skipped": None,
+                              "host_packets": 0, "host_bytes": 0,
+                              "session_token": ""}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -659,6 +661,7 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                     result["welcome"] = True
                     result["channels"] = data.get("channels") or {}
                     result["format"] = data.get("audio_format") or {}
+                    result["session_token"] = data.get("session_token", "")
                 elif kind == "audio" and data.get("action") == "started":
                     result["started"] = data
                     if player and player_proc is None:
@@ -675,6 +678,22 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                     else:
                         result["error"] = f"{code}: {data.get('message')}"
                     break
+            # The host counts the same packets on its side. Read them while the
+            # socket is still live: /api/stats drops the session when it closes.
+            if result["packets"] > 0:
+                try:
+                    stats = http_json(port, "/api/stats",
+                                      token=result["session_token"])
+                    live = [s for s in stats.get("sessions", [])
+                            if (s.get("channels") or {}).get("audio")]
+                    if live:
+                        newest = max(live,
+                                     key=lambda s: int(s.get("audio_packets", 0)))
+                        result["host_packets"] = int(newest.get("audio_packets", 0))
+                        result["host_bytes"] = int(newest.get("audio_bytes", 0))
+                except Exception:
+                    result["host_packets"] = 0
+                    result["host_bytes"] = 0
             if result["started"] is not None and result["skipped"] is None \
                     and player is None:
                 result["skipped"] = "no audio player on this runner"
@@ -1104,6 +1123,16 @@ def main() -> int:
                   all(size % frame == 0 for size in stream["sizes"]),
                   f"every audio packet is whole {started.get('channels')}"
                   f"-channel 16-bit frames ({stream['sizes'][:3]})")
+            # The panel reads per-session counters, so they have to agree with
+            # the wire: every packet the viewer held was counted by the host,
+            # and the host's payload (wire bytes minus the 32-byte header) is
+            # at least what the viewer received.
+            check(stream["host_packets"] >= stream["packets"] and
+                  stream["host_bytes"] - 32 * stream["host_packets"] >=
+                  stream["bytes"],
+                  f"/api/stats counts the audio this session carried "
+                  f"({stream['host_packets']} pkts / {stream['host_bytes']} B "
+                  f"vs {stream['packets']} / {stream['bytes']} received)")
             print(f"note: audio stream {stream['packets']} packets / "
                   f"{stream['bytes']} bytes, {fmt.get('rate')} Hz "
                   f"{fmt.get('channels')} ch")

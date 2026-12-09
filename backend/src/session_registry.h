@@ -161,6 +161,12 @@ struct session_info {
   double pointer_y = 0;
   bool pointer_primary_down = false;
   uint64_t frames_sent = 0;
+  /// Audio packets this session put on the wire and their wire bytes (header
+  /// included, the same way the video pipeline counts). Both stay 0 until the
+  /// viewer subscribes, which is how the stats panel tells "audio negotiated
+  /// but nothing carried" from "audio is flowing".
+  uint64_t audio_packets = 0;
+  uint64_t audio_bytes = 0;
   /// Milliseconds from connection to the first frame this session accepted on
   /// the wire. 0 until that frame is sent, so the stats panel can show the
   /// quality target ("first frame <= 800 ms") instead of inferring it.
