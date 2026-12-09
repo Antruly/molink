@@ -4379,6 +4379,34 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               j["capture"]["frames"] = stats.frames;
               j["capture"]["keyframes"] = stats.keyframes;
               j["capture"]["bytes"] = stats.bytes;
+
+              // Monitors are host-wide: switching one moves every viewer on
+              // this host, so the panel shows the same list a welcome carries.
+              // An empty list means the backend cannot enumerate (Wayland
+              // portal without a layout), which must not look like one screen.
+              const std::vector<display_info> displays =
+                  deps.capture->displays();
+              const display_info current =
+                  deps.capture->current_display_info();
+              const int current_index = deps.capture->current_display();
+              uvcpp_json display;
+              display["count"] = displays.size();
+              display["current"] = current_index;
+              display["width"] = current.width;
+              display["height"] = current.height;
+              display["scale"] = current.scale;
+              display["items"] = uvcpp_json::array();
+              for (const display_info& item : displays) {
+                uvcpp_json monitor;
+                monitor["index"] = item.index;
+                monitor["name"] = item.name;
+                monitor["width"] = item.width;
+                monitor["height"] = item.height;
+                monitor["primary"] = item.primary;
+                monitor["current"] = item.index == current_index;
+                display["items"].push_back(std::move(monitor));
+              }
+              j["display"] = std::move(display);
             }
 
             // Loopback is reported on its own window (peek_stats), separate

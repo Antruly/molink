@@ -884,6 +884,30 @@ def main() -> int:
               f"host resident set stays under the 600 MB budget ({rss} bytes)")
         print(f"note: host resident set {rss / (1024 * 1024):.1f} MiB (budget 600 MiB)")
 
+        # Monitors are host-wide and come from the same list a welcome carries.
+        # A backend that cannot enumerate must report count 0; reporting one
+        # fabricated screen would hide a real multi-monitor regression.
+        try:
+            display = http_json(port, "/api/stats", token=api_token).get("display") or {}
+        except Exception:
+            display = {}
+        display_count = int(display.get("count", 0))
+        current_display = int(display.get("current", -1))
+        display_items = display.get("items") or []
+        check(display_count > 0, f"host lists its monitors ({display_count})")
+        check(len(display_items) == display_count,
+              f"monitor list matches the count ({len(display_items)} vs {display_count})")
+        check(0 <= current_display < display_count,
+              f"captured monitor index is in the list (#{current_display} of {display_count})")
+        check(int(display.get("width", 0)) > 0 and int(display.get("height", 0)) > 0,
+              f"host reports the captured monitor size "
+              f"({display.get('width')}x{display.get('height')})")
+        if display_count > 0:
+            check(sum(1 for item in display_items if item.get("current")) == 1,
+                  "exactly one monitor is marked current")
+        print(f"note: {display_count} monitor(s), capturing #{current_display} "
+              f"{display.get('width')}x{display.get('height')}")
+
         # Host CPU is a cumulative counter divided by the wall-clock interval,
         # so the first poll after startup only primes the sampler. Poll until a
         # real share appears, then bound it by the machine's core count: a

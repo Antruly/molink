@@ -838,6 +838,25 @@ export interface HostStats {
     keyframes: number
     bytes: number
   }
+  /// Monitors the host exposes, same list a welcome carries. `count: 0` means
+  /// the backend cannot enumerate displays, not that the host has one screen.
+  display?: {
+    count: number
+    /// Index of the monitor currently captured; host-wide, every viewer moves
+    /// with it.
+    current: number
+    width: number
+    height: number
+    scale: number
+    items: {
+      index: number
+      name: string
+      width: number
+      height: number
+      primary: boolean
+      current: boolean
+    }[]
+  }
   /// Loopback hub state. Older cores omit this; `available: false` means the
   /// host has no audio backend, not that the channel is simply idle.
   audio?: {
