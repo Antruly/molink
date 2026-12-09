@@ -45,6 +45,7 @@
 #include "net/ip_allowlist.h"
 #include "p2p/p2p_manager.h"
 #include "platform/paths.h"
+#include "platform/display_session.h"
 #include "platform/platform.h"
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
@@ -74,6 +75,14 @@ struct clipboard_files_snapshot {
   uint64_t version = 0;
   std::atomic<bool> fetching{false};
 };
+
+/// The `session_type` string this API publishes, back in the enum the platform
+/// layer reasons about. Anything unexpected stays unknown rather than guessed.
+display::session_type session_type_from_name(const std::string& name) {
+  if (name == "wayland") return display::session_type::wayland;
+  if (name == "x11") return display::session_type::x11;
+  return display::session_type::unknown;
+}
 
 std::shared_ptr<clipboard_files_snapshot> clipboard_snapshot() {
   static auto snapshot = std::make_shared<clipboard_files_snapshot>();
@@ -847,6 +856,13 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     services["capture"] = deps.capture ? deps.capture->backend() : "none";
     services["input"] = deps.input ? deps.input->backend() : "none";
     services["clipboard"] = deps.clipboard ? deps.clipboard->backend() : "none";
+    // Reach, not just the name: on Wayland "x11-selection" only means what the
+    // compositor mirrors, and a monitor should learn that from one request
+    // instead of from a startup log on the host.
+    if (const char* note = platform::clipboard_session_note(
+            session_type_from_name(deps.session_type))) {
+      services["clipboard_note"] = note;
+    }
     services["audio"] = deps.audio ? deps.audio->backend() : "none";
     j["services"] = std::move(services);
     resp.set_header("Cache-Control", "no-store").json(j);
@@ -877,6 +893,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["avatar"] = current_settings.avatar;
             j["platform"] = device_platform();
             j["session_type"] = deps.session_type;
+            // What the clipboard backend reaches in this session, right next
+            // to the session type it follows from: a Wayland host's clipboard
+            // is the X11 selection, i.e. the compositor bridge, and neither the
+            // UI nor a bug report should have to infer that from the name.
+            if (const char* note = platform::clipboard_session_note(
+                    session_type_from_name(deps.session_type))) {
+              j["clipboard"]["note"] = note;
+            }
             {
               // Diagnostics writer health: how many lines were accepted,
               // dropped because the queue was full, still queued, and how
@@ -4283,6 +4307,13 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             if (deps.clipboard) {
               j["clipboard"]["backend"] = deps.clipboard->backend();
               j["clipboard"]["available"] = deps.clipboard->available();
+            }
+            // The same reach note /healthz carries, on the polled state the UI
+            // already reads, so diagnostics can explain a bridged or absent
+            // clipboard without opening a second endpoint.
+            if (const char* note = platform::clipboard_session_note(
+                    session_type_from_name(deps.session_type))) {
+              j["clipboard"]["note"] = note;
             }
             if (deps.capture) {
               j["capture"]["backend"] = deps.capture->backend();

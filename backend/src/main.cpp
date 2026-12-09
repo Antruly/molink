@@ -777,6 +777,16 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "molink clipboard: %s\n", clipboard_error.c_str());
     }
   }
+  if (clipboard) {
+    // Wayland has no clipboard backend of its own: the X11 selection *is* the
+    // compositor bridge. State what it reaches at startup, so "clipboard works"
+    // never means something different here than it does on Windows.
+    if (const char* note = platform::clipboard_session_note(session_type)) {
+      diag().log(diag_level::info, "clipboard.session", note,
+                 {{"backend", clipboard->backend()}});
+      std::fprintf(stderr, "molink clipboard: %s\n", note);
+    }
+  }
   session_opts.clipboard = clipboard;
   session_opts.device_id = identity.device_id;
   session_opts.device_name = auth->settings().device_name;

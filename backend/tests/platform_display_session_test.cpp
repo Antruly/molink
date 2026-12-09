@@ -14,6 +14,7 @@ int checks = 0;
 int failures = 0;
 
 using molink::display::session_type;
+using molink::platform::clipboard_session_note;
 using molink::platform::describe_display_session;
 using molink::platform::display_session;
 using molink::platform::display_session_note;
@@ -84,6 +85,26 @@ int main() {
          "the wayland note names xdg-desktop-portal");
   expect(note != nullptr && std::strstr(note, "XWayland") != nullptr,
          "the wayland note explains the XWayland fallback");
+
+  // The clipboard has its own reach: on Wayland the backend is the X11
+  // selection, i.e. the compositor bridge, and saying nothing would let a
+  // bridged clipboard pass for a native one.
+  expect(clipboard_session_note(session_type::wayland) != nullptr,
+         "a wayland session gets a clipboard reach note");
+  expect(clipboard_session_note(session_type::x11) == nullptr,
+         "an x11 session clipboard needs no note");
+  expect(clipboard_session_note(session_type::unknown) == nullptr,
+         "an unknown session clipboard needs no note");
+
+  const char* clip = clipboard_session_note(session_type::wayland);
+  expect(clip != nullptr && std::strstr(clip, "X11 selection") != nullptr,
+         "the clipboard note names the X11 selection");
+  expect(clip != nullptr && std::strstr(clip, "XWayland") != nullptr,
+         "the clipboard note says XWayland is what provides it");
+  // The diagnostics redactor rewrites "session: <word>"; a note that starts
+  // that way would lose its first word in the log it exists for.
+  expect(clip != nullptr && std::strstr(clip, "session:") == nullptr,
+         "the clipboard note avoids the session: redaction shape");
 
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

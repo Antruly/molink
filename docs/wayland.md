@@ -68,8 +68,13 @@ Portal 流的逻辑尺寸缩放；键盘事件、指针按下/抬起与移动都
 
 - 一次只抓一个显示器（Portal `multiple=false`）；多显示器请在对话框里选一个。
 - 光标是嵌入画面的，页面会把本地指针隐藏，避免两个箭头。
-- 剪贴板仍然只有 X11 选区实现（仅 XWayland 应用）；原生 Wayland 应用的
-  剪贴板需要 `wlr-data-control` 或 Clipboard Portal，尚未实现。
+- 剪贴板只有 X11 选区实现，在 Wayland 会话里这份选区就是 compositor 的 XWayland
+  桥：GNOME / KDE 在两个剪贴板之间双向镜像，文本、`image/png` 与 `text/uri-list`
+  文件列表都能过桥（GNOME 51 下用 `wl-copy` / `wl-paste` 与 X11 选区互测双向可用），
+  所以原生 Wayland 应用也能被同步。桥只搬 compositor 愿意搬的格式；compositor 不跑
+  XWayland 时没有 X11 选区，也就没有剪贴板同步。原生 Wayland 剪贴板协议
+  （`ext-data-control` / `wlr-data-control`）尚未实现，启动摘要与 `/healthz` 的
+  `services.clipboard_note` 会写明这份边界，而不是让功能看起来坏了。
 - 组合键（Super、Alt+Tab 等）最终由 compositor 决定；Portal 能发键码，但
   compositor 可能把它当成全局快捷键。
 - 文本输入走 keysym，个别字符取决于主机键盘布局；物理按键始终按物理位置。
