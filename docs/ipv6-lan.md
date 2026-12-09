@@ -14,6 +14,20 @@ core 默认 `--host ::`，一个 socket 同时接受 IPv6 与 IPv4，无需额�
 给字面量。该模式下探针只在临时 workdir 的 `settings` 里写 `allow_remote_access=1` 并加
 `--allow-remote`，不动 `~/.config/molink`。没有全局 IPv6 时探针以 1 退出。
 
+0.12.172 在本机（全局地址 `240e:370:502:43c1::f3e`）的实测输出，退出码 0：
+
+```
+core: moLink Core 0.12.172 listening on [::]:40981
+health: version=0.12.172 status=ok
+ipv6 ok  ws://[::1]:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
+ipv4 ok  ws://127.0.0.1:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
+lan ok  ws://[240e:370:502:43c1::f3e]:40981/ws/session channels=audio,chat,clipboard,files,input,terminal,video
+lan peer: 2026-12-09 13:22:23.004 [INFO ] [WEBSOCKET] WS 升级成功 /ws/session (240e:370:502:43c1::f3e)  (uvcpp_web_app.cpp:1735)
+```
+
+`lan peer` 是 core 自己日志里的那一行：对端地址就是本机全局地址，说明这次握手没有退回
+loopback，`::` 双栈监听同时接受 IPv4 与 IPv6 这一点也是同一次运行里验证的。
+
 `/api/device` 只对 loopback 放行，但回给本机的 session token 不是按对端绑定的：探针拿它
 连局域网地址同样能握手成功。远程真机第一次连还是要验证码。
 
