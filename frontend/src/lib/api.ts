@@ -803,6 +803,18 @@ export interface HostStatsSession {
   /// Milliseconds from connection to the first frame the host put on the wire;
   /// 0 until that frame is sent.
   first_frame_ms: number
+  /// Codec the host is encoding for this viewer right now (h264 / vp9 / vp8 /
+  /// av1, or "none" until the first stream frame). Two viewers can sit on
+  /// different rungs, so this is per session and not host-wide.
+  stream_codec?: string
+  /// Video frames this viewer received and the wire bytes they took since it
+  /// connected, packet header included.
+  stream_frames?: number
+  stream_bytes?: number
+  /// Bits per second this viewer is receiving over the host's last closed rate
+  /// window. Absent until a window has closed, and on cores that do not fold
+  /// one; 0 when the stream has stopped long enough to be stale.
+  stream_kbps?: number
   /// Video frames this viewer's transport refused to queue; frames were lost.
   egress_drops: number
   /// Frames this viewer is losing per minute, over the host's own ten-second

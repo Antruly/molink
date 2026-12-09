@@ -205,4 +205,21 @@ std::optional<uint32_t> session_registry::drop_rate_per_min(
   return std::nullopt;
 }
 
+std::optional<uint32_t> session_registry::stream_kbps(uint32_t id,
+                                                      uint64_t now_ms) const {
+  std::shared_ptr<byte_rate_state> state;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& session : sessions_) {
+      if (session->id != id) continue;
+      state = session->stream_rate;
+      break;
+    }
+  }
+  if (!state) return std::nullopt;
+  // The send path keeps folding while the stats route reads, so the rate's own
+  // lock is taken outside the registry's.
+  return read_byte_rate(*state, now_ms);
+}
+
 }  // namespace molink

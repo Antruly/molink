@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
 import { sessionPressure } from '../lib/host-congestion'
+import { formatKbps, streamSummary } from '../lib/host-stream'
 import { useAppStore } from '../store/app'
 
 function duration(ms: number): string {
@@ -14,12 +15,6 @@ function duration(ms: number): string {
   if (hours > 0) return `${hours}h ${minutes}m`
   if (minutes > 0) return `${minutes}m ${seconds % 60}s`
   return `${seconds}s`
-}
-
-function bitrate(kbps: number): string {
-  if (!Number.isFinite(kbps) || kbps <= 0) return '—'
-  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`
-  return `${Math.round(kbps)} kbps`
 }
 
 function percent(ratio: number): string {
@@ -164,7 +159,7 @@ export function HostStatsCard() {
           label={t('stats.encode')}
           value={pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : '—'}
         />
-        <Metric label={t('stats.bitrate')} value={bitrate(pipeline.kbps)} />
+        <Metric label={t('stats.bitrate')} value={formatKbps(pipeline.kbps)} />
         <Metric
           label={t('stats.dropped')}
           value={`${percent(pipeline.drop_ratio)} (${pipeline.dropped})`}
@@ -202,7 +197,7 @@ export function HostStatsCard() {
             />
             <Metric
               label={t('stats.audioBitrate')}
-              value={bitrate(stats.audio.kbps ?? 0)}
+              value={formatKbps(stats.audio.kbps ?? 0)}
             />
           </>
         ) : null}
@@ -269,6 +264,10 @@ export function HostStatsCard() {
                       })
                     : ''
             const trend = session.drop_rate_per_min ?? null
+            // Which rung the host is actually encoding for this viewer, and
+            // what it is receiving now. Two viewers can sit on different
+            // codecs, so this is per session.
+            const stream = streamSummary(session.stream_codec, session.stream_kbps)
             return (
               <div
                 key={session.id}
@@ -284,6 +283,9 @@ export function HostStatsCard() {
                 <span className="truncate text-muted/80">
                   {channelNames(session)}
                 </span>
+                {stream ? (
+                  <span className="tabular-nums text-muted/80">{stream}</span>
+                ) : null}
                 <span className="ml-auto tabular-nums">
                   {session.viewer.paint_fps > 0
                     ? `${session.viewer.paint_fps.toFixed(0)} fps`
