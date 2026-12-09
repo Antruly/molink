@@ -538,6 +538,14 @@ bool resolve(const std::string& host, uint16_t port, bool passive,
     error = "socket initialization failed";
     return false;
   }
+  // `[::1]` is how an IPv6 literal appears in a URL, and that is the form a
+  // user copies out of the address bar; getaddrinfo only accepts it bare.
+  // Strip one pair of surrounding brackets before asking the resolver, so a
+  // pasted address does not turn into "cannot resolve [::1]".
+  std::string bare = host;
+  if (bare.size() >= 2 && bare.front() == '[' && bare.back() == ']') {
+    bare = bare.substr(1, bare.size() - 2);
+  }
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -546,7 +554,7 @@ bool resolve(const std::string& host, uint16_t port, bool passive,
   const std::string service = std::to_string(port);
   addrinfo* result = nullptr;
   const int status =
-      ::getaddrinfo(host.empty() ? nullptr : host.c_str(), service.c_str(),
+      ::getaddrinfo(bare.empty() ? nullptr : bare.c_str(), service.c_str(),
                     &hints, &result);
   if (status != 0 || result == nullptr) {
     error = "cannot resolve " + (host.empty() ? std::string("*") : host);
