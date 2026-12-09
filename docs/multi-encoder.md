@@ -71,10 +71,23 @@
 - 联调证据（合成源，无真实编码）：两个 viewer（只报 VP9 / 只报 VP8）同时在线时
   新内核 `stream choice=3 primary=3 secondary=4 usable=1`，旧发布内核同一组
   viewer 为 `stream choice=0`；三个 viewer 中一个不报任何解码器时回到 `usable=0`。
+- 会话发送侧现在有每 viewer 的码流账目：`session_info.stream_codec /
+  stream_frames / stream_bytes`，发送成功后按该 viewer 实际取到的那一路累加
+  （含包头的线上字节，和 tile 计数同一口径；RTC 的 H.264 轨道按 RTP 载荷计）。
+  `/api/sessions` 与 `/api/stats` 的会话行都带这三个字段，`stream_codec` 为
+  wire 名（`av1/h264/vp9/vp8/none`）。两个 viewer 落在不同档位时，一眼能看出
+  谁走了 primary、谁走了 secondary，以及各自真正收到多少字节——不再只能从
+  全局 `video.send` 推断。
+- 每 viewer 选流抽成了 `stream_routing.h` 的
+  `payload_stream_choice / decodes_payload / choose_payload_index`，发送路径和
+  `stream_routing` 单测走同一份代码（42 检查）：primary 优先、变体按顺序回落、
+  两 viewer 同帧各取自己那一路、去掉一个不影响另一个的选择、无解码器返回 none。
 - **未验证**：两台真实客户端（页面 / Android）同时出画，以及「断开一个不影响另一个
   码流」的端到端时序——需要桌面 portal 授权或真机；本机无人值守时 portal 拒绝
-  第二个实例的 ScreenCast。编码器侧的两路并发与解码正确性已由 `stream_pair`
-  钉住（见上），这里缺的是会话发送侧的观测，不是编码器能否并存。
+  第二个实例的 ScreenCast（本轮实测 `SelectSources failed: Unavailable cursor
+  mode 1`，回落 XWayland）。编码器侧的两路并发与解码正确性已由 `stream_pair`
+  钉住，选流与每 viewer 字节已由 `stream_routing` + `/api/sessions` 钉住，
+  缺的只剩两台真实客户端接入时的观测。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 

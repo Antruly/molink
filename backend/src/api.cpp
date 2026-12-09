@@ -48,6 +48,7 @@
 #include "platform/platform.h"
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
+#include "capture/stream_routing.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "stats/cpu_usage.h"
@@ -4319,6 +4320,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               item["connected_ms"] = s.connected_ms;
               item["idle_ms"] = now > s.last_seen_ms ? now - s.last_seen_ms : 0;
               item["frames_sent"] = s.frames_sent;
+              item["stream_codec"] =
+                  stream_choice_name(payload_stream_choice(s.stream_codec));
+              item["stream_frames"] = s.stream_frames;
+              item["stream_bytes"] = s.stream_bytes;
               item["egress_drops"] = s.egress_drops;
               item["has_image"] = s.has_image;
               item["last_capture_seq"] = s.last_capture_seq;
@@ -4524,6 +4529,13 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               channel_json["terminal"] = channels.terminal;
               item["channels"] = std::move(channel_json);
               item["frames_sent"] = s.frames_sent;
+              // Which low-delay stream this viewer is on, and its own bytes.
+              // Two viewers with different decoders can be on different rungs
+              // at the same time; `frames_sent` alone cannot tell them apart.
+              item["stream_codec"] =
+                  stream_choice_name(payload_stream_choice(s.stream_codec));
+              item["stream_frames"] = s.stream_frames;
+              item["stream_bytes"] = s.stream_bytes;
               // Backpressure, per channel: `egress_drops` is the lifetime
               // count of video frames this viewer's transport refused to
               // queue, `backlog_bytes` the video bytes still waiting in a

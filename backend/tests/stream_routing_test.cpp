@@ -1,4 +1,6 @@
+#include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #include "capture/stream_routing.h"
@@ -164,6 +166,81 @@ void test_empty_inputs() {
          "a viewer that decodes nothing cannot have the stream started");
 }
 
+// The send side, not the supervisor: given a frame the capture encoded twice,
+// does each viewer get the rung it advertised? The supervisor's plan only says
+// two encoders are wanted; this is the per-viewer pick that decides which
+// bytes actually leave for each session.
+void test_payload_codecs_map_to_rungs() {
+  const uint8_t vp9 = static_cast<uint8_t>(molink::protocol::codec::vp9_stream);
+  const uint8_t vp8 = static_cast<uint8_t>(molink::protocol::codec::vp8_stream);
+  const uint8_t h264 = static_cast<uint8_t>(molink::protocol::codec::h264_stream);
+  const uint8_t av1 = static_cast<uint8_t>(molink::protocol::codec::av1_stream);
+  const uint8_t bgra = static_cast<uint8_t>(molink::protocol::codec::bgra);
+  expect(molink::payload_stream_choice(vp9) == stream_choice::vp9,
+         "vp9_stream maps to the VP9 rung");
+  expect(molink::payload_stream_choice(vp8) == stream_choice::vp8,
+         "vp8_stream maps to the VP8 rung");
+  expect(molink::payload_stream_choice(h264) == stream_choice::h264,
+         "h264_stream maps to the H.264 rung");
+  expect(molink::payload_stream_choice(av1) == stream_choice::av1,
+         "av1_stream maps to the AV1 rung");
+  expect(molink::payload_stream_choice(bgra) == stream_choice::none,
+         "a tile codec is never a stream rung");
+  expect(molink::payload_stream_choice(0) == stream_choice::none,
+         "an empty/unknown codec is never stream-decoded");
+  expect(std::string(molink::stream_choice_name(stream_choice::vp9)) == "vp9" &&
+             std::string(molink::stream_choice_name(stream_choice::none)) ==
+                 "none",
+         "the stats JSON names are stable");
+}
+
+void test_two_viewers_take_their_own_rung() {
+  // One captured picture encoded twice: primary VP9, variant H.264.
+  const uint8_t codecs[] = {
+      static_cast<uint8_t>(molink::protocol::codec::vp9_stream),
+      static_cast<uint8_t>(molink::protocol::codec::h264_stream),
+  };
+  const auto codec_at = [&codecs](int i) { return codecs[i]; };
+  expect(molink::choose_payload_index(viewer(false, true, false, false), 2,
+                                     codec_at) == 0,
+         "a VP9 viewer takes the primary");
+  expect(molink::choose_payload_index(viewer(false, false, false, true), 2,
+                                     codec_at) == 1,
+         "an H.264-only viewer takes the variant, not the primary");
+  expect(molink::choose_payload_index(viewer(false, true, false, true), 2,
+                                     codec_at) == 0,
+         "a viewer that decodes both still takes the primary");
+  expect(molink::choose_payload_index(viewer(false, false, false, false), 2,
+                                     codec_at) == -1,
+         "a viewer that decodes neither gets no stream payload");
+  // Removing one viewer from the set must not change the other's pick: the
+  // frame still carries both rungs, and the selection is per viewer.
+  expect(molink::choose_payload_index(viewer(false, true, false, false), 2,
+                                     codec_at) == 0,
+         "the H.264 viewer leaving leaves the VP9 viewer on the primary");
+}
+
+void test_variant_order_does_not_beat_the_primary() {
+  // AV1 primary with a VP9 variant: the AV1 viewer must not be demoted to the
+  // variant just because the variants are walked first.
+  const uint8_t codecs[] = {
+      static_cast<uint8_t>(molink::protocol::codec::av1_stream),
+      static_cast<uint8_t>(molink::protocol::codec::vp9_stream),
+  };
+  const auto codec_at = [&codecs](int i) { return codecs[i]; };
+  expect(molink::choose_payload_index(viewer(true, true, false, false), 2,
+                                     codec_at) == 0,
+         "AV1 and VP9 both decodable: still the AV1 primary");
+  expect(molink::choose_payload_index(viewer(false, true, false, false), 2,
+                                     codec_at) == 1,
+         "VP9-only viewer falls to the second rung");
+  // A payload the viewer cannot decode must not be chosen even when it is the
+  // only one left (tiles are the caller's fallback, not a silent mislabel).
+  expect(molink::choose_payload_index(viewer(false, false, false, false), 2,
+                                     codec_at) == -1,
+         "no decodable rung is reported as none");
+}
+
 }  // namespace
 
 int main() {
@@ -177,6 +254,9 @@ int main() {
   test_a_rung_everyone_shares_wins();
   test_explicit_pin_is_strict();
   test_empty_inputs();
+  test_payload_codecs_map_to_rungs();
+  test_two_viewers_take_their_own_rung();
+  test_variant_order_does_not_beat_the_primary();
   std::printf("stream_routing: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
