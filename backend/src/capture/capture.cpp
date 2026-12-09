@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "diag_log.h"
+#include "capture/stream_routing.h"
 #include "platform/platform.h"
 
 namespace molink {
@@ -519,6 +520,13 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   // Rungs below the primary stay available for viewers that cannot decode it:
   // the secondary encoder is built on demand and kept, so joining with another
   // codec never rebuilds the primary.
+  // Read the secondary's codec before the ladder below overwrites it: after
+  // this point `secondary_codec_` names the rung the ladder *wants* second,
+  // not the one the live secondary encoder actually produces.
+  const bool secondary_encodes_front =
+      stream_encoder_secondary_ != nullptr &&
+      stream_encoder_ != nullptr &&
+      ladder.front() == secondary_codec_;
   ladder_ = ladder;
   if (ladder.size() > 1) {
     secondary_codec_ = ladder[1];
@@ -570,7 +578,34 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     const bool pending_matches =
         switch_pending_ && next_codec_ == ladder.front() &&
         next_budget_kbps_ == budget_kbps;
-    if (pending_matches) {
+    // A front rung the live secondary already encodes means the viewer that
+    // needed the primary went away. Promote the secondary instead of building
+    // a new primary: the encoder and its reference chain stay, so the viewer
+    // left behind never sees a keyframe or a stalled picture, and the epoch
+    // (the tile/stream switch id) does not move because the mode did not.
+    const stream_switch_action switch_action = plan_stream_switch(
+        ladder.front(), video_codec_, secondary_encodes_front,
+        secondary_codec_);
+    if (switch_action == stream_switch_action::promote_secondary &&
+        (!budget_changed ||
+         stream_encoder_secondary_->set_bitrate(
+             static_cast<uint32_t>(budget_kbps)))) {
+      stream_encoder_ = std::move(stream_encoder_secondary_);
+      video_codec_ = ladder.front();
+      applied_budget_kbps_ = budget_kbps;
+      // A replacement built for the old front is irrelevant now, and its
+      // pending swap must not fire later.
+      stream_encoder_next_.reset();
+      switch_pending_ = false;
+      // The promoted chain continues; a keyframe is owed only when the
+      // secondary had not produced a frame yet (it was built but nobody has
+      // decoded from it), in which case its first encode is its keyframe.
+      stream_keyframe_pending_.store(secondary_keyframe_pending_.exchange(false));
+      diag().log(diag_level::info, "video.encoder", "promoted",
+                 {{"codec", video_codec_name(video_codec_)},
+                  {"kbps", std::to_string(applied_budget_kbps_)},
+                  {"backend", backend()}});
+    } else if (pending_matches) {
       // The new encoder exists and its first encode is a keyframe: take over
       // now and let the old bitstream go.
       stream_encoder_ = std::move(stream_encoder_next_);
