@@ -393,6 +393,23 @@ void test_relay_write_budget_reserves_control_space() {
          "an oversized video frame is refused once the queue has other data");
   expect(molink::relay_write_fits(transport_channel::file, 512 * 1024, 0),
          "a file block fits the reserved share");
+  // A websocket send queue holds whole messages, so it gets a tighter latency
+  // budget than the relay writer: the same frame that fits 1 MiB is refused
+  // once a third of that is already waiting.
+  constexpr std::size_t ws_window = 384 * 1024;
+  constexpr std::size_t ws_reserved = 128 * 1024;
+  expect(molink::relay_write_fits(transport_channel::video, 64 * 1024, 0,
+                                  ws_window, ws_reserved),
+         "a websocket frame fits an empty queue");
+  expect(!molink::relay_write_fits(transport_channel::video, 64 * 1024,
+                                  200 * 1024, ws_window, ws_reserved),
+         "a websocket frame is refused once the queue is backed up");
+  expect(molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024, 0,
+                                  ws_window, ws_reserved),
+         "a large keyframe still goes out on an empty websocket queue");
+  expect(molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024,
+                                  1024, ws_window, ws_reserved) == false,
+         "a websocket frame above the video share waits for an empty queue");
 }
 
 }  // namespace
