@@ -118,7 +118,7 @@ export function HostStatsCard() {
     return labels.length > 0 ? labels.join(' · ') : t('stats.noChannels')
   }
 
-  const { pipeline, totals, capture } = stats
+  const { pipeline, totals, capture, display } = stats
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -201,6 +201,30 @@ export function HostStatsCard() {
           />
         ) : null}
       </div>
+
+      {/* Monitors are host-wide: the highlighted one is what every viewer
+          sees right now. The list is only rendered when the capture backend
+          actually enumerates displays, so an empty list stays a dash rather
+          than a fabricated single screen. */}
+      {display && display.count > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+          <span>{t('stats.displays', { value: display.count })}</span>
+          {display.items.map((monitor) => (
+            <span
+              key={monitor.index}
+              title={monitor.name}
+              className={
+                monitor.current
+                  ? 'font-medium tabular-nums text-ink'
+                  : 'tabular-nums text-muted/80'
+              }
+            >
+              #{monitor.index} {monitor.width}×{monitor.height}
+              {monitor.primary ? ` · ${t('stats.primary')}` : ''}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       {stats.sessions.length > 0 ? (
         <div className="mt-3 space-y-1 border-t border-line/70 pt-2">

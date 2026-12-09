@@ -381,7 +381,11 @@ async def run(args) -> int:
             print(f"FAIL: host did not answer /healthz (log: "
                   f"{os.path.join(workdir, 'core.log')})", file=sys.stderr)
             return 1
-        code = http_json(port, "/api/device")["code"]["value"]
+        device = http_json(port, "/api/device")
+        code = device["code"]["value"]
+        # The device token reads loopback-only host endpoints such as
+        # /api/stats; it is not a session credential.
+        api_token = device.get("token", "")
         # `--print-ready` writes one JSON line naming the backends; reading it
         # avoids the authenticated /api/state on a host nobody has logged into.
         backend = ""
@@ -468,6 +472,21 @@ async def run(args) -> int:
             check(frame_b is not None,
                   "viewer B's picture also moves to the new monitor")
 
+            # The statistics panel reads the same host-wide target. A switch
+            # that moves the viewers but leaves /api/stats on the old index
+            # would make the panel lie about what is being captured.
+            stats_display = (http_json(port, "/api/stats", token=api_token)
+                             .get("display") or {})
+            check(stats_display.get("current") == 1,
+                  f"/api/stats follows the switch (current "
+                  f"{stats_display.get('current')})")
+            check(stats_display.get("width") == int(second["width"]),
+                  f"/api/stats reports the new monitor width "
+                  f"({stats_display.get('width')})")
+            check(len(stats_display.get("items") or []) == len(displays_a),
+                  f"/api/stats lists the same monitors "
+                  f"({len(stats_display.get('items') or [])})")
+
             # Back to the first monitor: a one-way switch must not pass.
             a_frames, b_msg = len(a.frames), len(b.display_messages)
             back_started = time.monotonic()
@@ -481,6 +500,11 @@ async def run(args) -> int:
             check(await a.wait_frame(int(first["width"]), args.timeout,
                                      a_frames) is not None,
                   f"viewer A gets {first['width']}x{first['height']} again")
+            stats_display = (http_json(port, "/api/stats", token=api_token)
+                             .get("display") or {})
+            check(stats_display.get("current") == 0,
+                  f"/api/stats follows the switch back (current "
+                  f"{stats_display.get('current')})")
             # Each switch is one host-wide event: a repeated message would
             # ping-pong the selector twice for the same change.
             seen = [m.get("index") for m in b.display_messages]

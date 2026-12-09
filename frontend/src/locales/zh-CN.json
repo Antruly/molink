@@ -626,6 +626,8 @@
     "cpu": "宿主 CPU",
     "audio": "音频",
     "audioBitrate": "音频码率",
+    "displays": "显示器 {{value}} 块",
+    "primary": "主屏",
     "mono": "单声道",
     "stereo": "立体声",
     "listeners": "{{value}} 路收听",
