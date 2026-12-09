@@ -59,6 +59,13 @@ class ws_transport final
   bool is_open() const override;
   bool send_text(const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
+  /// Video-aware send: refuses a frame when the websocket's write queue is
+  /// already backed up, so control messages are not stuck behind it.
+  bool send_binary(transport_channel channel, const uint8_t* data,
+                   std::size_t len) override;
+  /// Bytes still queued inside libuvcpp (in flight plus not yet written).
+  std::size_t video_backlog_bytes() const override;
+  uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -72,6 +79,9 @@ class ws_transport final
   };
 
   bool send_bytes(bool text, const char* data, std::size_t len);
+  /// Bytes queued inside the connection, or zero when it is gone. Mirrors the
+  /// guard order of send_bytes(): latch, pointer, is_open(), then use.
+  std::size_t pending_bytes() const;
   /// Latches the link closed and drops the connection pointer.
   void detach();
   /// Reports a send that the connection refused. Throttled: a broken link
@@ -87,6 +97,8 @@ class ws_transport final
   close_handler close_;
   /// Last `transport.send_failed` line (monotonic ms).
   std::atomic<std::uint64_t> last_send_failed_log_ms_{0};
+  /// Video frames refused because the write queue was backed up.
+  std::atomic<std::uint64_t> dropped_video_{0};
 };
 
 }  // namespace molink

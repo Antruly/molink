@@ -1,14 +1,24 @@
 #include "transport/ws_transport.h"
 
+#include <cstddef>
 #include <utility>
 
 #include "diag_log.h"
+#include "transport/relay_write_budget.h"
 #include "util.h"
 
 namespace molink {
 namespace {
 
 constexpr std::uint64_t kSendFailedLogIntervalMs = 1000;
+
+/// Video bytes allowed to sit in the websocket write queue, and the part of
+/// that budget kept free for control. A queued frame is latency the viewer has
+/// not received yet, so the queue is kept to about one keyframe instead of the
+/// relay writer's one second of traffic: the smaller it is, the sooner a
+/// display switch or a clipboard sync lands.
+constexpr std::size_t kVideoWindowBytes = 384 * 1024;
+constexpr std::size_t kControlReserveBytes = 128 * 1024;
 
 }  // namespace
 
@@ -34,6 +44,43 @@ bool ws_transport::send_text(const std::string& text) {
 
 bool ws_transport::send_binary(const uint8_t* data, std::size_t len) {
   return send_bytes(false, reinterpret_cast<const char*>(data), len);
+}
+
+bool ws_transport::send_binary(transport_channel channel, const uint8_t* data,
+                               std::size_t len) {
+  if (channel == transport_channel::video) {
+    // A websocket write queue holds whole messages, so a viewer that reads
+    // slower than the host encodes makes it grow without limit: every queued
+    // frame is latency, and a control message sent now waits behind all of
+    // them (a display switch or a clipboard sync that lands seconds late).
+    // Bound video exactly the way the TCP/relay writer does, so a slow viewer
+    // loses frames and asks for a fresh keyframe instead of starving the
+    // reliable channels behind it.
+    if (!relay_write_fits(channel, len, pending_bytes(), kVideoWindowBytes,
+                          kControlReserveBytes)) {
+      dropped_video_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+  }
+  return send_binary(data, len);
+}
+
+std::size_t ws_transport::video_backlog_bytes() const {
+  return pending_bytes();
+}
+
+uint64_t ws_transport::take_video_drops() {
+  return dropped_video_.exchange(0, std::memory_order_relaxed);
+}
+
+std::size_t ws_transport::pending_bytes() const {
+  // Same order as send_bytes(): the close latch is authoritative, and the
+  // pointer is only dereferenced while the connection is still open.
+  if (link_->closed.load(std::memory_order_acquire)) return 0;
+  uvcpp::uvcpp_ws_connection* conn =
+      link_->conn.load(std::memory_order_acquire);
+  if (conn == nullptr || !conn->is_open()) return 0;
+  return conn->pending_send_bytes();
 }
 
 bool ws_transport::send_bytes(bool text, const char* data, std::size_t len) {
