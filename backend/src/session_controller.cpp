@@ -1212,6 +1212,13 @@ frame_send_outcome send_frame_with_av1(
     ++session->stream_frames;
     session->stream_bytes += bytes;
     session->stream_codec = codec;
+    // The same bytes, folded into a two-second window, so the stats panel can
+    // show the bitrate this viewer is receiving now instead of only the
+    // lifetime total, which cannot distinguish a stepped-down ladder from a
+    // stream that never changed.
+    if (session->stream_rate) {
+      note_byte_rate(*session->stream_rate, bytes, now_ms());
+    }
   };
   if (frame.av1_only) {
     // The primary stream bytes are `av1_payload` (the field predates VP9/H.264

@@ -4324,6 +4324,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                   stream_choice_name(payload_stream_choice(s.stream_codec));
               item["stream_frames"] = s.stream_frames;
               item["stream_bytes"] = s.stream_bytes;
+              if (const std::optional<uint32_t> kbps =
+                      deps.registry->stream_kbps(s.id, now)) {
+                item["stream_kbps"] = *kbps;
+              }
               item["egress_drops"] = s.egress_drops;
               item["has_image"] = s.has_image;
               item["last_capture_seq"] = s.last_capture_seq;
@@ -4536,6 +4540,13 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                   stream_choice_name(payload_stream_choice(s.stream_codec));
               item["stream_frames"] = s.stream_frames;
               item["stream_bytes"] = s.stream_bytes;
+              // Bits per second over the host's last closed rate window, so a
+              // viewer that just changed ladder step or codec is visible now
+              // and not only as a lifetime byte total.
+              if (const std::optional<uint32_t> kbps =
+                      deps.registry->stream_kbps(s.id, now)) {
+                item["stream_kbps"] = *kbps;
+              }
               // Backpressure, per channel: `egress_drops` is the lifetime
               // count of video frames this viewer's transport refused to
               // queue, `backlog_bytes` the video bytes still waiting in a

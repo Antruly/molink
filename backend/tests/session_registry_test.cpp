@@ -175,6 +175,28 @@ void test_egress_drops() {
          "an unknown session does not absorb the count");
 }
 
+// The stats route asks the registry for a rate the send path folded into the
+// session's own state. This walks that path the same way session_controller
+// does for every stream frame put on the wire.
+void test_stream_rate() {
+  session_registry registry;
+  const auto session = registry.add(endpoint("10.0.0.7"));
+  expect(session != nullptr, "the rate session is admitted");
+  expect(!registry.stream_kbps(session->id, 1000).has_value(),
+         "a session that sent no stream has no reading");
+  note_byte_rate(*session->stream_rate, 2000, 0);
+  note_byte_rate(*session->stream_rate, 2000, 2000);
+  const std::optional<uint32_t> rate = registry.stream_kbps(session->id, 2000);
+  expect(rate.has_value() && *rate == 16,
+         "the registry reports the folded rate for a live session");
+  expect(!registry.stream_kbps(session->id + 100, 2000).has_value(),
+         "an unknown session has no rate");
+  const std::optional<uint32_t> stale = registry.stream_kbps(
+      session->id, 2000 + kWireRateStaleMs + 1);
+  expect(stale.has_value() && *stale == 0,
+         "a stream that stopped reads as zero, not as the last rate");
+}
+
 }  // namespace
 
 int main() {
@@ -185,6 +207,7 @@ int main() {
   test_authenticated_limit();
   test_capability_override();
   test_egress_drops();
+  test_stream_rate();
   if (failures == 0) {
     std::printf("session_registry: %d checks passed\n", checks);
     return 0;

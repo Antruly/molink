@@ -1,0 +1,48 @@
+// The session line's per-viewer stream label: codec names, the bitrate
+// formatting shared with the host-wide metrics, and the cases where a core or
+// a viewer has nothing to report yet.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  formatKbps,
+  streamCodecLabel,
+  streamSummary,
+} from './host-stream.ts'
+
+test('the host codec bytes map to the names people know', () => {
+  assert.equal(streamCodecLabel('h264'), 'H.264')
+  assert.equal(streamCodecLabel('vp9'), 'VP9')
+  assert.equal(streamCodecLabel('vp8'), 'VP8')
+  assert.equal(streamCodecLabel('av1'), 'AV1')
+})
+
+test('an unknown or missing codec renders as nothing', () => {
+  assert.equal(streamCodecLabel('none'), '')
+  assert.equal(streamCodecLabel(undefined), '')
+  assert.equal(streamCodecLabel(''), '')
+})
+
+test('kbps stays kbps until a megabit, then reads in Mbps', () => {
+  assert.equal(formatKbps(850), '850 kbps')
+  assert.equal(formatKbps(999), '999 kbps')
+  assert.equal(formatKbps(1000), '1.0 Mbps')
+  assert.equal(formatKbps(8250), '8.3 Mbps')
+})
+
+test('a rate that is zero or missing is a dash, not 0 kbps', () => {
+  assert.equal(formatKbps(0), '—')
+  assert.equal(formatKbps(-1), '—')
+  assert.equal(formatKbps(Number.NaN), '—')
+})
+
+test('the summary drops the rate while the first window is open', () => {
+  assert.equal(streamSummary('h264', undefined), 'H.264')
+  assert.equal(streamSummary('h264', 0), 'H.264')
+  assert.equal(streamSummary('vp9', 8250), 'VP9 · 8.3 Mbps')
+})
+
+test('a session without a stream reports nothing at all', () => {
+  assert.equal(streamSummary('none', 1200), '')
+  assert.equal(streamSummary(undefined, undefined), '')
+})

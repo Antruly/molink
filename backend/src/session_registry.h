@@ -12,6 +12,7 @@
 #include "clipboard_pull.h"
 #include "protocol/channel_set.h"
 #include "stats/drop_rate.h"
+#include "stats/stream_rate.h"
 #include "transport/channel_scheduler.h"
 #include "transport/session_transport.h"
 
@@ -180,6 +181,12 @@ struct session_info {
   uint64_t stream_frames = 0;
   uint64_t stream_bytes = 0;
   uint8_t stream_codec = 0;
+  /// Wire bitrate this viewer is receiving, folded from the frames actually
+  /// handed to its transport. The app loop writes it and `/api/stats` reads it
+  /// from a worker, so the state carries its own lock instead of leaning on the
+  /// registry mutex, which the send path never takes.
+  std::shared_ptr<byte_rate_state> stream_rate =
+      std::make_shared<byte_rate_state>();
   /// Video frames this session's transport discarded locally instead of
   /// putting them on the wire (bounded TCP backlog, relay egress budget).
   /// Cumulative for the life of the connection: the push clock harvests the
@@ -302,6 +309,10 @@ class session_registry {
   /// the counter went backwards, or when the newest reading is stale.
   std::optional<uint32_t> drop_rate_per_min(uint32_t id,
                                             uint64_t now_ms) const;
+  /// Bits per second this session is receiving over the last closed rate
+  /// window. Nothing before the first window closes or when the session is
+  /// gone; 0 once the stream has stopped long enough to be stale.
+  std::optional<uint32_t> stream_kbps(uint32_t id, uint64_t now_ms) const;
   /// Records the file list just published to one session. A later pull is
   /// validated against it.
   void set_clipboard_offer(uint32_t id,

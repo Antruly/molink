@@ -1,0 +1,42 @@
+// One viewer's video rung as `/api/stats` reports it: the codec the host is
+// encoding for that viewer and, once a rate window has closed, the bits per
+// second it is receiving now. Kept out of the component so the labels and the
+// "no reading yet" cases are testable without a DOM.
+
+/// Bits per second as a short label. Zero and non-finite mean "nothing to
+/// show", which is not the same as "0 kbps" for a live stream.
+export function formatKbps(kbps: number): string {
+  if (!Number.isFinite(kbps) || kbps <= 0) return '—'
+  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`
+  return `${Math.round(kbps)} kbps`
+}
+
+/// The codec byte the host reports, as the name people recognise. An unknown
+/// or missing value renders as nothing: a core that predates the field, or a
+/// viewer that has not received a stream frame yet, must not look broken.
+export function streamCodecLabel(codec: string | undefined): string {
+  switch ((codec ?? '').toLowerCase()) {
+    case 'h264':
+      return 'H.264'
+    case 'vp8':
+      return 'VP8'
+    case 'vp9':
+      return 'VP9'
+    case 'av1':
+      return 'AV1'
+    default:
+      return ''
+  }
+}
+
+/// "H.264 · 8.2 Mbps" when both are known, just the codec while the first rate
+/// window is still open, and an empty string when there is no stream at all.
+export function streamSummary(
+  codec: string | undefined,
+  kbps: number | undefined,
+): string {
+  const label = streamCodecLabel(codec)
+  if (!label) return ''
+  if (kbps === undefined || !Number.isFinite(kbps) || kbps <= 0) return label
+  return `${label} · ${formatKbps(kbps)}`
+}
