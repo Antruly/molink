@@ -287,6 +287,30 @@ void print_slot(const encoder_slot& slot) {
               median(slot.decode_ms), per_frame_kb);
 }
 
+/// Encodes one frame on one encoder and decodes it with that encoder's own
+/// decoder: the shape of a session with a single viewer left.
+bool encode_single(encoder_slot& slot, const std::vector<uint8_t>& pixels,
+                   int width, int height, bool want_keyframe,
+                   bool& out_keyframe) {
+  std::vector<uint8_t> packet;
+  std::string error;
+  const std::size_t stride = static_cast<std::size_t>(width) * 4;
+  const auto encode_start = steady::now();
+  const bool encoded = slot.encoder->encode_stream(
+      pixels.data(), stride, width, height, 32, want_keyframe, packet,
+      out_keyframe, error);
+  slot.encode_ms.push_back(elapsed_ms(encode_start));
+  if (!encoded) {
+    note(std::string(slot.name) + " encode failed: " + error);
+    return false;
+  }
+  if (packet.empty()) return false;
+  ++slot.packets;
+  slot.bytes += static_cast<long long>(packet.size());
+  if (out_keyframe) ++slot.keyframes;
+  return slot.decoder->decode(packet, error) != nullptr;
+}
+
 bool run_checks(int width, int height, int frames) {
   encoder_slot vp9;
   vp9.name = "vp9";
@@ -355,6 +379,27 @@ bool run_checks(int width, int height, int frames) {
     expect(result.ok, "both chains still decode after one budget change");
     if (!result.ok) break;
   }
+
+  // The primary's viewer disconnects. The capture drops the VP9 encoder and
+  // promotes the live VP8 one, so the viewer that stayed must keep decoding
+  // with no keyframe, no rebuild and no gap in its reference chain.
+  vp9.encoder.reset();
+  vp9.decoder.reset();
+  const int vp8_keyframes_before = vp8.keyframes;
+  int promotion_keyframes = 0;
+  for (int frame = frames + 2; frame < frames + 8; ++frame) {
+    paint(pixels, width, height, frame);
+    bool keyframe = false;
+    const bool decoded = encode_single(vp8, pixels, width, height,
+                                       /*want_keyframe=*/false, keyframe);
+    expect(decoded, "the promoted stream decodes on after the primary left");
+    if (keyframe) ++promotion_keyframes;
+    if (!decoded) break;
+  }
+  expect(promotion_keyframes == 0,
+         "promotion asks for no keyframe from the remaining viewer");
+  expect(vp8.keyframes == vp8_keyframes_before,
+         "promotion leaves the remaining viewer's chain untouched");
 
   std::printf("stream pair: %s  vp9 %d packets/%lld B  vp8 %d packets/%lld B  "
               "%d keyframes each\n",

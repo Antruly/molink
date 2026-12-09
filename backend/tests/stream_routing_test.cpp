@@ -241,6 +241,47 @@ void test_variant_order_does_not_beat_the_primary() {
          "no decodable rung is reported as none");
 }
 
+void test_primary_leaving_promotes_the_secondary() {
+  using molink::plan_stream_switch;
+  using molink::stream_switch_action;
+  // The two-viewer state first: a VP9 primary with a VP8 secondary so the
+  // viewer that cannot decode VP9 still gets a picture.
+  const auto both = molink::plan_stream_routing(
+      {viewer(false, true, true, false), viewer(false, false, true, false)},
+      host(false, true, true, false), /*av1_auto=*/false, stream_choice::none,
+      /*explicit_pin=*/false);
+  expect(both.primary == stream_choice::vp9 && both.secondary == stream_choice::vp8,
+         "two viewers route VP9 primary + VP8 secondary");
+  // The VP9 viewer disconnects; what is left is the rung the secondary
+  // already encodes.
+  const auto left = molink::plan_stream_routing(
+      {viewer(false, false, true, false)}, host(false, true, true, false),
+      /*av1_auto=*/false, stream_choice::none, /*explicit_pin=*/false);
+  expect(left.primary == stream_choice::vp8 && left.secondary == stream_choice::none,
+         "the remaining viewer's rung becomes the primary");
+  expect(plan_stream_switch(left.primary, both.primary, /*have_secondary=*/true,
+                            both.secondary) ==
+             stream_switch_action::promote_secondary,
+         "the live VP8 secondary is promoted, not rebuilt");
+  expect(plan_stream_switch(stream_choice::vp8, stream_choice::vp8, true,
+                            stream_choice::vp9) == stream_switch_action::keep,
+         "an unchanged front rung keeps the live encoder");
+  expect(plan_stream_switch(stream_choice::h264, stream_choice::vp9, true,
+                            stream_choice::vp8) ==
+             stream_switch_action::rebuild,
+         "a rung neither live encoder produces is rebuilt");
+  expect(plan_stream_switch(stream_choice::vp8, stream_choice::vp9, false,
+                            stream_choice::vp9) ==
+             stream_switch_action::rebuild,
+         "no live secondary means no promotion");
+  // The reverse direction: the VP8 viewer leaves and the front rung is back
+  // to AV1, which no live encoder produces.
+  expect(plan_stream_switch(stream_choice::av1, stream_choice::vp8, true,
+                            stream_choice::vp9) ==
+             stream_switch_action::rebuild,
+         "widening back to AV1 needs a new encoder");
+}
+
 }  // namespace
 
 int main() {
@@ -257,6 +298,7 @@ int main() {
   test_payload_codecs_map_to_rungs();
   test_two_viewers_take_their_own_rung();
   test_variant_order_does_not_beat_the_primary();
+  test_primary_leaving_promotes_the_secondary();
   std::printf("stream_routing: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

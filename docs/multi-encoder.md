@@ -80,14 +80,22 @@
   全局 `video.send` 推断。
 - 每 viewer 选流抽成了 `stream_routing.h` 的
   `payload_stream_choice / decodes_payload / choose_payload_index`，发送路径和
-  `stream_routing` 单测走同一份代码（42 检查）：primary 优先、变体按顺序回落、
+  `stream_routing` 单测走同一份代码（49 检查）：primary 优先、变体按顺序回落、
   两 viewer 同帧各取自己那一路、去掉一个不影响另一个的选择、无解码器返回 none。
+- 「primary viewer 断开、只剩 secondary」不再重建编码器：宿主把已经在跑的
+  secondary 编码器提升为 primary（`stream_routing.h` 的 `plan_stream_switch`，
+  capture 用同一规则决定 promote/rebuild）。此前这种情况下 capture 会为新
+  primary 新建一个同编码器的实例——CPU VP9/VP8 上建实例要几百毫秒到一秒，
+  期间画面停住，随后又来一个关键帧；现在 bitstream 和参考链原样继续，epoch
+  不动（模式没变），留下来的 viewer 一帧都不掉。`stream_pair` 增加了这一段：
+  编码器跑几帧后丢掉 primary 那一路，剩下的 vp8 链在同一个解码器上继续解，
+  且不要求任何关键帧（`promotion asks for no keyframe`）。
 - **未验证**：两台真实客户端（页面 / Android）同时出画，以及「断开一个不影响另一个
   码流」的端到端时序——需要桌面 portal 授权或真机；本机无人值守时 portal 拒绝
   第二个实例的 ScreenCast（本轮实测 `SelectSources failed: Unavailable cursor
   mode 1`，回落 XWayland）。编码器侧的两路并发与解码正确性已由 `stream_pair`
-  钉住，选流与每 viewer 字节已由 `stream_routing` + `/api/sessions` 钉住，
-  缺的只剩两台真实客户端接入时的观测。
+  钉住（含提升后不插关键帧），选流、切换规则与每 viewer 字节已由 `stream_routing`
+  + `/api/sessions` 钉住，缺的只剩两台真实客户端接入时的观测。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 

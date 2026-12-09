@@ -175,6 +175,43 @@ inline stream_choice payload_stream_choice(uint8_t codec_byte) {
   }
 }
 
+/// What the capture does with the encoders it already runs when the front rung
+/// of the ladder changes.
+enum class stream_switch_action {
+  keep,               ///< the live primary already encodes the wanted rung
+  promote_secondary,  ///< the live secondary already encodes it
+  rebuild,            ///< neither does: build a new primary
+};
+
+/// Decides how the capture reaches @p wanted without paying for a new encoder.
+///
+/// The viewers under a session move in both directions: a viewer that cannot
+/// decode the primary joins and gets the secondary rung, then that viewer's
+/// primary neighbour leaves and the secondary becomes the widest rung left.
+/// Rebuilding the primary there would re-initialise the codec (up to a second
+/// on the CPU VP9/VP8 path) and reset the reference chain of the one viewer
+/// that stayed, for a codec it already receives -- a keyframe storm caused by
+/// somebody else disconnecting. The secondary encoder is already producing
+/// that bitstream, so it is promoted instead and its chain carries on.
+///
+/// Templated on the codec enum: the capture's ladder uses `video_codec` and
+/// the session plan uses `stream_choice`, and both must follow one rule.
+///
+/// `wanted` is always a real rung (the caller has a non-empty ladder), and
+/// @p have_secondary is false once the secondary encoder is gone, so a stale
+/// codec name can never resurrect a dead bitstream.
+template <typename Codec>
+inline stream_switch_action plan_stream_switch(Codec wanted,
+                                               Codec live_primary,
+                                               bool have_secondary,
+                                               Codec secondary_codec) {
+  if (wanted == live_primary) return stream_switch_action::keep;
+  if (have_secondary && secondary_codec == wanted) {
+    return stream_switch_action::promote_secondary;
+  }
+  return stream_switch_action::rebuild;
+}
+
 /// The short wire name of a stream rung, for diagnostics and the stats JSON.
 inline const char* stream_choice_name(stream_choice choice) {
   switch (choice) {
