@@ -160,6 +160,61 @@ bool ipv6_reachable(const std::string& text) {
   return true;
 }
 
+bool interface_carries_multicast(bool up, bool multicast, bool loopback) {
+  return up && multicast && !loopback;
+}
+
+std::vector<unsigned> multicast_interface_indexes() {
+  std::vector<unsigned> out;
+#if defined(_WIN32)
+  ULONG size = 16 * 1024;
+  std::vector<unsigned char> storage(size);
+  auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+  const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                      GAA_FLAG_SKIP_DNS_SERVER;
+  ULONG result = GetAdaptersAddresses(AF_INET6, flags, nullptr, adapters, &size);
+  if (result == ERROR_BUFFER_OVERFLOW) {
+    storage.resize(size);
+    adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+    result = GetAdaptersAddresses(AF_INET6, flags, nullptr, adapters, &size);
+  }
+  if (result != NO_ERROR) return out;
+
+  for (auto* adapter = adapters; adapter != nullptr; adapter = adapter->Next) {
+    const bool up = adapter->OperStatus == IfOperStatusUp;
+    const bool multicast = (adapter->Flags & IP_ADAPTER_NO_MULTICAST) == 0;
+    const bool loopback = adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+    if (!interface_carries_multicast(up, multicast, loopback)) continue;
+    // A link-local group join wants the IPv6 index; 0 means the stack has not
+    // assigned one, which cannot be joined.
+    if (adapter->Ipv6IfIndex == 0) continue;
+    if (std::find(out.begin(), out.end(), adapter->Ipv6IfIndex) == out.end()) {
+      out.push_back(adapter->Ipv6IfIndex);
+    }
+  }
+#else
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) return out;
+  for (struct ifaddrs* item = interfaces; item != nullptr;
+       item = item->ifa_next) {
+    if (item->ifa_addr == nullptr || item->ifa_name == nullptr) continue;
+    const bool up = (item->ifa_flags & IFF_UP) != 0;
+    const bool multicast = (item->ifa_flags & IFF_MULTICAST) != 0;
+    const bool loopback = (item->ifa_flags & IFF_LOOPBACK) != 0;
+    if (!interface_carries_multicast(up, multicast, loopback)) continue;
+    // getifaddrs reports one entry per address, so the same index shows up
+    // several times; the join only needs it once.
+    const unsigned index = ::if_nametoindex(item->ifa_name);
+    if (index == 0) continue;
+    if (std::find(out.begin(), out.end(), index) == out.end()) {
+      out.push_back(index);
+    }
+  }
+  freeifaddrs(interfaces);
+#endif
+  return out;
+}
+
 void append_unique(std::vector<std::string>& addresses,
                    const std::string& text) {
   if (text.empty()) return;

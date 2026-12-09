@@ -326,6 +326,8 @@ set(MOLINK_CORE_SOURCES
   src/lock_state.cpp
   src/net/ip_allowlist.cpp
   src/net/outbound_policy.cpp
+  src/net/discovery_beacon.cpp
+  src/net/discovery_channel.cpp
   src/net/directory_http.cpp
   src/net/id_register_diagnostics.cpp
   src/session_registry.cpp
@@ -963,6 +965,43 @@ add_test(NAME endpoint COMMAND molink-core-endpoint-test)
 # connect plan only adds a LAN hop when it can actually fall back. Needs
 # <nlohmann/json.hpp> (from libuvcpp), so it lives under the core build.
 if(MOLINK_BUILD_CORE)
+add_executable(molink-core-discovery-test
+  tests/discovery_beacon_test.cpp
+  src/discovery.cpp
+  src/net/discovery_beacon.cpp
+  src/net/discovery_channel.cpp
+  src/platform/net_addresses.cpp
+  src/diag_log.cpp
+  src/settings.cpp
+  src/auth_state.cpp
+  src/config.cpp
+  src/download_root.cpp
+  src/platform/platform_executable.cpp
+  src/platform/platform_host.cpp
+  src/platform/file_info.cpp
+  src/identity.cpp
+  src/totp.cpp
+  src/util.cpp
+)
+molink_link_endpoint_text(molink-core-discovery-test)
+target_include_directories(molink-core-discovery-test PRIVATE src)
+if(UVP_UVCPP_PREFIX)
+  # <nlohmann/json.hpp> comes with libuvcpp.
+  target_include_directories(molink-core-discovery-test BEFORE PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+endif()
+target_link_libraries(molink-core-discovery-test PRIVATE ${UVP_UVCPP_TARGET})
+if(WIN32)
+  # inet_pton, the socket calls and the adapter walk; auth_state.cpp reads the
+  # 2FA key's entropy through BCryptGenRandom and identity.cpp resolves the
+  # config directory through the shell API.
+  target_link_libraries(molink-core-discovery-test PRIVATE ws2_32 iphlpapi
+    shell32 ole32 bcrypt)
+endif()
+set_target_properties(molink-core-discovery-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME discovery COMMAND molink-core-discovery-test)
+
 add_executable(molink-core-device-address-test
   tests/device_address_test.cpp
   src/net/device_address.cpp

@@ -49,4 +49,16 @@ std::vector<std::string> local_ipv4_addresses();
 /// excluded.
 std::vector<std::string> local_ipv6_addresses();
 
+/// True when an interface may carry a link-local multicast beacon: it is up,
+/// it reports the multicast capability and it is not the loopback device
+/// (nothing sent on loopback leaves this host). The three facts are passed in
+/// rather than read, so one test covers the rule for both ports.
+bool interface_carries_multicast(bool up, bool multicast, bool loopback);
+
+/// Interface indexes a link-local multicast group can be joined on — the value
+/// `sin6_scope_id` and `IPV6_MULTICAST_IF` want — in OS order, duplicates
+/// removed. Empty when the OS reports no usable interface, which is a normal
+/// result on a machine with no network.
+std::vector<unsigned> multicast_interface_indexes();
+
 }  // namespace molink::platform

@@ -26,7 +26,27 @@ trap 'rm -rf "$work"' EXIT
 echo "fetching $url"
 curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 \
   -o "$work/uvcpp.zip" "$url"
-unzip -q "$work/uvcpp.zip" -d "$work/unpacked"
+
+# The Windows runner image does not always carry Info-ZIP's unzip (its absence
+# showed up as `line 29: unzip: command not found`). bsdtar reads zip and ships
+# with macOS and Windows 10+; Expand-Archive covers a Windows runner whose bash
+# sees only GNU tar; plain tar is the last attempt.
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$work/uvcpp.zip" -d "$work/unpacked"
+elif command -v bsdtar >/dev/null 2>&1; then
+  mkdir -p "$work/unpacked"
+  bsdtar -xf "$work/uvcpp.zip" -C "$work/unpacked"
+elif command -v powershell.exe >/dev/null 2>&1; then
+  mkdir -p "$work/unpacked"
+  powershell.exe -NoProfile -NonInteractive -Command \
+    "Expand-Archive -Force -LiteralPath '$(cygpath -w "$work/uvcpp.zip")' -DestinationPath '$(cygpath -w "$work/unpacked")'"
+elif command -v tar >/dev/null 2>&1; then
+  mkdir -p "$work/unpacked"
+  tar -xf "$work/uvcpp.zip" -C "$work/unpacked"
+else
+  echo "cannot unpack $work/uvcpp.zip: no unzip, bsdtar, tar or powershell" >&2
+  exit 1
+fi
 
 if [ -f "$work/unpacked/include/uvcpp/uvcpp_config.h" ]; then
   # Win7 kits and other hand-assembled archives have the prefix at the root.

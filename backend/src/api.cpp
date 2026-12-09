@@ -2693,6 +2693,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                 item["platform"] = peer.platform;
                 item["host"] = peer.host;
                 item["port"] = peer.port;
+                // Which beacon carried the address, so the page can tell an
+                // IPv4 LAN peer from one reached over IPv6.
+                item["family"] = peer.family;
                 item["last_seen_ms"] = peer.last_seen_ms;
                 devices.push_back(std::move(item));
               }
