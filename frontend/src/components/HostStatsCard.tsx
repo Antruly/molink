@@ -35,6 +35,15 @@ function memory(bytes: number): string {
   return `${mib.toFixed(0)} MiB`
 }
 
+/// Audio traffic per session is small enough that MiB would round it to zero,
+/// so show KiB until it actually reaches a mebibyte.
+function audioSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (bytes >= 1024 * 1024) return memory(bytes)
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`
+  return `${bytes} B`
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
@@ -188,6 +197,12 @@ export function HostStatsCard() {
                     : t('stats.noViewer')}
                   {session.first_frame_ms > 0
                     ? ` · ${t('stats.firstFrame', { value: session.first_frame_ms })}`
+                    : ''}
+                  {session.channels.audio
+                    ? ` · ${t('stats.audioStream', {
+                        packets: session.audio_packets,
+                        bytes: audioSize(session.audio_bytes),
+                      })}`
                     : ''}
                   {stale ? ` · ${t('stats.stale')}` : ''}
                 </span>

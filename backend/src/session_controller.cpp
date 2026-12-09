@@ -3442,8 +3442,16 @@ void session_controller::send_audio(audio_pcm_ptr pcm, bool resume) {
           out, static_cast<uint8_t>(protocol::packet_type::audio), flags, 0,
           0, epoch_us(), reinterpret_cast<const uint8_t*>(pcm->data()),
           pcm->size() * sizeof(int16_t), err)) {
-    if (send_realtime_audio(session_, out)) return;
-    transport->send_binary(transport_channel::audio, out.data(), out.size());
+    if (!send_realtime_audio(session_, out)) {
+      transport->send_binary(transport_channel::audio, out.data(), out.size());
+    }
+    // Count what left the host, whichever carrier took it. The stats panel
+    // reads these counters, so a channel that negotiated but never carried
+    // sound is visible without a packet capture.
+    if (const std::shared_ptr<session_info> session = session_.lock()) {
+      ++session->audio_packets;
+      session->audio_bytes += out.size();
+    }
   }
 }
 

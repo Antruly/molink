@@ -791,6 +791,10 @@ export interface HostStatsSession {
   channels_declared: number
   channels: HostStatsChannels
   frames_sent: number
+  /// Audio packets this session put on the wire and their wire bytes; both 0
+  /// until the viewer subscribes to the loopback channel.
+  audio_packets: number
+  audio_bytes: number
   /// Milliseconds from connection to the first frame the host put on the wire;
   /// 0 until that frame is sent.
   first_frame_ms: number
