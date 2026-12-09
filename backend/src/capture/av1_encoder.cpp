@@ -2,6 +2,7 @@
 #include "capture/av1_encoder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <deque>
@@ -955,6 +956,88 @@ std::shared_ptr<av1_stream_encoder> make_av1_stream_encoder(
   return make_stream_encoder(config, video_codec::av1_stream, error);
 }
 
+namespace {
+
+/// Desktop-like BGRA for one probe frame: panels, a fine text stripe and a
+/// band that moves with `frame`, so the encoder sees real motion instead of a
+/// still screen it could code away to nothing.
+std::vector<uint8_t> probe_pixels(int width, int height, int frame) {
+  std::vector<uint8_t> px(static_cast<std::size_t>(width) * height * 4);
+  const int band = (frame * 41) % (height + 120) - 60;
+  for (int y = 0; y < height; ++y) {
+    uint8_t* row = px.data() + static_cast<std::size_t>(y) * width * 4;
+    for (int x = 0; x < width; ++x) {
+      uint8_t* p = row + static_cast<std::size_t>(x) * 4;
+      const int panel = ((x * 3 / width) + (y * 2 / height)) % 3;
+      int b = 40 + panel * 55;
+      int g = 60 + panel * 40;
+      int r = 90 + panel * 30;
+      if (y > height / 3 && y < height / 3 + height / 6 &&
+          ((x / 3 + y) % 5) == 0) {
+        b = g = r = 235;
+      }
+      const int dy = y - band;
+      if (dy >= 0 && dy < 80 && (dy / 4) % 2 == 0) {
+        b = 200;
+        g = 150 + ((x * 7) % 40);
+        r = 60;
+      }
+      p[0] = static_cast<uint8_t>(b);
+      p[1] = static_cast<uint8_t>(g);
+      p[2] = static_cast<uint8_t>(r);
+      p[3] = 255;
+    }
+  }
+  return px;
+}
+
+}  // namespace
+
+av1_speed_sample measure_av1_stream_speed(int width, int height,
+                                          const av1_encoder_config& config,
+                                          int frames) {
+  av1_speed_sample sample;
+  sample.width = width;
+  sample.height = height;
+  sample.threads = av1_threads_for(config.threads);
+  if (width < 64 || height < 64 || frames <= 0) return sample;
+  av1_encoder_config probe = config;
+  // Always the software encoder: the gate answers "is CPU AV1 fast enough on
+  // this machine", and a hardware encoder would answer a different question.
+  probe.device = "cpu-svt";
+  std::string error;
+  std::shared_ptr<av1_stream_encoder> encoder =
+      make_stream_encoder(probe, video_codec::av1_stream, &error);
+  if (encoder == nullptr) return sample;
+  const std::size_t stride = static_cast<std::size_t>(width) * 4;
+  std::vector<double> samples;
+  samples.reserve(static_cast<std::size_t>(frames));
+  std::vector<uint8_t> packet;
+  // One extra picture: the first encode pays the encoder start-up (internal
+  // buffers, lookahead) and is not what a steady stream costs per frame.
+  for (int frame = 0; frame <= frames; ++frame) {
+    const std::vector<uint8_t> pixels = probe_pixels(width, height, frame);
+    packet.clear();
+    bool keyframe = false;
+    const auto start = std::chrono::steady_clock::now();
+    const bool encoded = encoder->encode_stream(pixels.data(), stride, width,
+                                                height, 32, frame == 0, packet,
+                                                keyframe, error);
+    const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - start)
+                          .count();
+    if (!encoded) return sample;
+    if (frame > 0) samples.push_back(ms);
+  }
+  std::sort(samples.begin(), samples.end());
+  const std::size_t mid = samples.size() / 2;
+  sample.median_ms = samples.size() % 2 == 1
+                         ? samples[mid]
+                         : (samples[mid - 1] + samples[mid]) / 2;
+  sample.measured = true;
+  return sample;
+}
+
 #else
 
 std::vector<av1_encoder_device> av1_encoder_devices() {
@@ -1052,6 +1135,18 @@ std::shared_ptr<av1_stream_encoder> make_stream_encoder(
 std::shared_ptr<av1_stream_encoder> make_av1_stream_encoder(
     const av1_encoder_config& config, std::string* error) {
   return make_stream_encoder(config, video_codec::av1_stream, error);
+}
+
+av1_speed_sample measure_av1_stream_speed(int width, int height,
+                                          const av1_encoder_config& config,
+                                          int frames) {
+  // No software AV1 encoder in this build: nothing to measure, and the gate
+  // must keep AV1 out of the auto ladder.
+  (void)width;
+  (void)height;
+  (void)config;
+  (void)frames;
+  return {};
 }
 
 #endif  // MOLINK_HAVE_SVT_AV1

@@ -212,6 +212,37 @@ void test_video_codec_choice() {
              stream_choice::av1,
          "a hardware AV1 encoder keeps AV1 first");
 }
+
+void test_cpu_av1_gate() {
+  using molink::av1_cpu_fast_enough;
+  molink::av1_speed_sample sample;
+  expect(!av1_cpu_fast_enough(sample, 30),
+         "an untaken measurement never enables CPU AV1");
+  sample.measured = true;
+  sample.median_ms = 11.5;
+  sample.width = 1920;
+  sample.height = 1080;
+  expect(av1_cpu_fast_enough(sample, 30),
+         "11.5 ms per 1080p frame fits a 30 fps budget");
+  expect(!av1_cpu_fast_enough(sample, 60),
+         "the same encoder cannot also hold 60 fps");
+  expect(av1_cpu_fast_enough(sample, 15), "15 fps is an easier budget");
+  // The gate may spend 60% of the frame: 20 ms at 30 fps, 40 ms at 15 fps.
+  sample.median_ms = 20.0;
+  expect(av1_cpu_fast_enough(sample, 30), "exactly the share is still inside");
+  sample.median_ms = 20.1;
+  expect(!av1_cpu_fast_enough(sample, 30), "past the share is too slow");
+  sample.median_ms = 40.0;
+  expect(av1_cpu_fast_enough(sample, 15), "40 ms holds 15 fps");
+  sample.median_ms = 40.1;
+  expect(!av1_cpu_fast_enough(sample, 15), "40.1 ms does not hold 15 fps");
+  sample.median_ms = 5.0;
+  expect(!av1_cpu_fast_enough(sample, 0),
+         "no target rate means no basis for a verdict");
+  sample.median_ms = 0;
+  expect(!av1_cpu_fast_enough(sample, 30),
+         "a zero measurement is not evidence of speed");
+}
 }  // namespace
 
 int main() {
@@ -227,6 +258,7 @@ int main() {
   test_slow_encoder_only_blocks_entering();
   test_force_and_rollback();
   test_video_codec_choice();
+  test_cpu_av1_gate();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

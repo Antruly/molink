@@ -208,6 +208,36 @@ bool capture_base::tile_clock(std::vector<uint8_t>& out) {
   return true;
 }
 
+av1_speed_sample capture_base::measure_av1_speed(int width, int height) {
+  av1_encoding_settings settings;
+  {
+    std::lock_guard<std::mutex> lock(av1_settings_mutex_);
+    settings = av1_settings_;
+  }
+  const av1_encoder_config config = av1_config_from_settings(settings);
+  const std::string key = std::to_string(width) + "x" +
+                          std::to_string(height) + "@" + config.speed + "/" +
+                          std::to_string(config.threads);
+  {
+    std::lock_guard<std::mutex> lock(av1_speed_mutex_);
+    if (key == av1_speed_key_) return av1_speed_sample_;
+  }
+  const av1_speed_sample sample =
+      measure_av1_stream_speed(width, height, config);
+  {
+    std::lock_guard<std::mutex> lock(av1_speed_mutex_);
+    av1_speed_key_ = key;
+    av1_speed_sample_ = sample;
+  }
+  // One line per measured shape: it is the number behind "AV1 auto: on/off"
+  // in a host log, and it is what a bug report needs to argue with.
+  diag().log(diag_level::info, "video.encoder", "av1 speed",
+             {{"size", key},
+              {"measured", sample.measured ? "yes" : "no"},
+              {"ms", std::to_string(sample.median_ms)}});
+  return sample;
+}
+
 av1_stream_encoder* capture_base::stream_for_frame(
     const std::vector<protocol::tile_blob>& tiles, int screen_w, int screen_h,
     bool& keyframe) {

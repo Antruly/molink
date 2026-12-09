@@ -52,6 +52,22 @@ int main() {
   constexpr int kW = 320;
   constexpr int kH = 240;
   std::string error;
+  // The auto-enable gate judges a CPU-only host by a real measurement, so the
+  // probe has to work wherever the encoder does: a small size must come back
+  // measured with a positive median, and a size below the encoder minimum must
+  // not invent one.
+  const molink::av1_speed_sample probe = molink::measure_av1_stream_speed(
+      kW, kH, molink::av1_encoder_config{}, 2);
+  expect(probe.measured, "the CPU speed probe returns a sample");
+  expect(probe.median_ms > 0, "the sample carries a positive median");
+  expect(probe.width == kW && probe.height == kH,
+         "the sample remembers the size it timed");
+  const molink::av1_speed_sample too_small = molink::measure_av1_stream_speed(
+      32, 32, molink::av1_encoder_config{}, 1);
+  expect(!too_small.measured,
+         "a size below the encoder minimum is not measured");
+  std::printf("probe %dx%d: %.2f ms/frame, %d threads\n", kW, kH,
+              probe.median_ms, probe.threads);
   auto encoder = molink::make_av1_stream_encoder(molink::av1_encoder_config{},
                                                  &error);
   expect(encoder != nullptr, "stream encoder available: " + error);

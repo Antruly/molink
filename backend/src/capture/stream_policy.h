@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "capture/av1_speed.h"
+
 namespace molink {
 
 /// When to switch between the tile/patch path and a real video stream.

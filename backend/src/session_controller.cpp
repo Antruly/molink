@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -6584,6 +6585,64 @@ void session_supervisor::stop() {
   if (push_thread_.joinable()) push_thread_.join();
 }
 
+/// Whether a CPU-only host measured AV1 fast enough to seed the auto codec
+/// ladder at the current screen size and capture rate.
+///
+/// The sample is taken once per screen shape by @ref capture_base, so a
+/// caller may ask on every supervisor tick: only the first ask after a size
+/// change (or after a rejected sample went stale) pays the measurement.
+bool session_supervisor::av1_cpu_fast() {
+  if (options_.capture == nullptr) return false;
+  // The measurement is about the screen the stream will actually carry, so it
+  // is keyed by that screen's size: switching to a 4K monitor re-measures
+  // instead of trusting a number taken at 1080p.
+  int width = 0;
+  int height = 0;
+  if (const auto frame = options_.capture->latest()) {
+    width = frame->width;
+    height = frame->height;
+  }
+  if (width <= 0 || height <= 0) {
+    const display_info info = options_.capture->current_display_info();
+    width = info.width;
+    height = info.height;
+  }
+  if (width <= 0 || height <= 0) return false;  // no shape to time yet
+
+  // Field diagnosis: MOLINK_AV1_CPU=0 keeps CPU AV1 out of the auto rung even
+  // on a machine that measures fast, =1 accepts it without measuring (a host
+  // whose AV1 encoder is elsewhere, e.g. a GPU driver NVENC does not name).
+  const char* forced = std::getenv("MOLINK_AV1_CPU");
+  if (forced != nullptr && std::strcmp(forced, "0") == 0) return false;
+  if (forced != nullptr && std::strcmp(forced, "1") == 0) return true;
+
+  const std::string key = std::to_string(width) + "x" + std::to_string(height);
+  const uint64_t now_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  const int target_fps = options_.capture->target_fps();
+  // A rejected sample is retried after five minutes: a machine that was busy
+  // while it was timed looks slow, and that must not keep AV1 off for the
+  // whole session. An accepted one is kept for the shape.
+  constexpr uint64_t kRetryMs = 5 * 60 * 1000;
+  if (key != av1_speed_key_ ||
+      (now_ms - av1_speed_at_ms_ >= kRetryMs &&
+       !av1_cpu_fast_enough(av1_speed_, target_fps))) {
+    av1_speed_key_ = key;
+    av1_speed_ = options_.capture->measure_av1_speed(width, height);
+    av1_speed_at_ms_ = now_ms;
+    diag().log(diag_level::info, "video.encoder", "cpu av1 gate",
+               {{"size", key},
+                {"measured", av1_speed_.measured ? "yes" : "no"},
+                {"ms", std::to_string(av1_speed_.median_ms)},
+                {"target_fps", std::to_string(target_fps)},
+                {"fast", av1_cpu_fast_enough(av1_speed_, target_fps) ? "yes"
+                                                                    : "no"}});
+  }
+  return av1_cpu_fast_enough(av1_speed_, target_fps);
+}
+
 /// The host side of the frame clock (Phase 2 of the media transport rebuild).
 ///
 /// Every tick offers each push session the newest capture; frames the viewer
@@ -6927,9 +6986,10 @@ void session_supervisor::run() {
           !explicit_codec || pinned != stream_choice::none;
       // Auto mode keeps the union of what the viewers decode: the best rung
       // any viewer decodes becomes the primary, and one more rung covers the
-      // viewers the primary cannot. CPU AV1 cannot hold a live desktop and a
-      // 4:4:4 request keeps every 4:2:0 stream off, so neither may seed a
-      // primary; an explicit pin overrides both.
+      // viewers the primary cannot. AV1 seeds that primary only when this
+      // host has a hardware encoder or measured its CPU encoder fast enough,
+      // and a 4:4:4 request keeps every 4:2:0 stream off; an explicit pin
+      // overrides both.
       stream_routing plan;
       if (explicit_codec) {
         if (pinned != stream_choice::none) {
@@ -6937,8 +6997,18 @@ void session_supervisor::run() {
                                      /*explicit_pin=*/true);
         }
       } else if (!no_subsampling_effective) {
-        const bool av1_auto =
-            enabled && host_caps.av1 && host_caps.av1_hardware;
+        // AV1 used to seed the auto rung only on a host with a hardware AV1
+        // encoder, because "CPU AV1 runs at a few frames per second" was
+        // taken as a fact about every machine. `molink-av1-bench` times a
+        // current SVT-AV1 at ~11 ms per 1080p frame, so the host now measures
+        // its own encoder and AV1 joins the ladder when that number leaves
+        // room for the rest of the pipeline (see av1_speed.h).
+        bool cpu_av1_fast = false;
+        if (enabled && host_caps.av1 && !host_caps.av1_hardware) {
+          cpu_av1_fast = av1_cpu_fast();
+        }
+        const bool av1_auto = enabled && host_caps.av1 &&
+                              (host_caps.av1_hardware || cpu_av1_fast);
         plan = plan_stream_routing(viewer_caps, host_caps, av1_auto,
                                    stream_choice::none, /*explicit_pin=*/false);
       }
@@ -7004,9 +7074,9 @@ void session_supervisor::run() {
       } else if (!live) {
         had_viewers_ = false;
       }
-      // CPU SVT-AV1 at a few frames per second is worse than any other
-      // stream, so "auto" only ranks AV1 first when this host has a hardware
-      // AV1 encoder (NVENC). Pinning AV1 by hand still selects it.
+      // A CPU AV1 stream is only auto-selected when this host measured it
+      // inside the frame budget (see av1_cpu_fast); with a hardware encoder
+      // the measurement is skipped. Pinning AV1 by hand still selects it.
       // An explicit codec is never substituted: if it is unavailable the
       // result is `none` (tiles) and the viewer shows the error, rather than
       // silently switching to another encoder.
