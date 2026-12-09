@@ -1,6 +1,7 @@
 #include "transport/ws_transport.h"
 
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 
 #include "diag_log.h"
@@ -9,6 +10,29 @@
 
 namespace molink {
 namespace {
+
+/// Does this libuvcpp release expose the pending send bytes? The 1.9 line that
+/// release packages still build against has no such accessor; the code has to
+/// compile there too, so the backlog is only tracked where the queue can be
+/// read (and stays 0 elsewhere, exactly as before).
+template <typename Connection, typename = void>
+struct exposes_pending_send_bytes : std::false_type {};
+template <typename Connection>
+struct exposes_pending_send_bytes<
+    Connection,
+    std::void_t<decltype(std::declval<const Connection&>().pending_send_bytes())>>
+    : std::true_type {};
+
+/// Read the connection's queued bytes where the libuvcpp in use knows how.
+/// Written as a template so the accessor is only instantiated on releases that
+/// have it: the 1.9 line the release packages build against does not.
+template <typename Connection>
+std::size_t connection_pending_bytes(const Connection& conn) {
+  if constexpr (exposes_pending_send_bytes<Connection>::value) {
+    return conn.pending_send_bytes();
+  }
+  return 0;
+}
 
 constexpr std::uint64_t kSendFailedLogIntervalMs = 1000;
 
@@ -80,7 +104,11 @@ std::size_t ws_transport::pending_bytes() const {
   uvcpp::uvcpp_ws_connection* conn =
       link_->conn.load(std::memory_order_acquire);
   if (conn == nullptr || !conn->is_open()) return 0;
-  return conn->pending_send_bytes();
+  if constexpr (exposes_pending_send_bytes<
+                    uvcpp::uvcpp_ws_connection>::value) {
+    return connection_pending_bytes(*conn);
+  }
+  return 0;
 }
 
 bool ws_transport::send_bytes(bool text, const char* data, std::size_t len) {
