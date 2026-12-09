@@ -1956,13 +1956,28 @@ void send_welcome(session_transport* transport, const session_info& session,
   // controls for a channel the host will never send.
   {
     uvcpp_json channels;
+    uvcpp_json requested;
     for (uint32_t index = 0; index < protocol::channel_count; ++index) {
       const auto channel = static_cast<protocol::session_channel>(index);
       channels[protocol::channel_name(channel)] =
           protocol::channel_enabled(session.channels, channel);
+      requested[protocol::channel_name(channel)] =
+          protocol::channel_enabled(session.channels_requested, channel);
     }
     j["channels"] = channels;
     j["channels_declared"] = session.channels_declared;
+    // What the viewer asked for versus what the host will carry. Only a
+    // declared list can have a refusal: an undeclared hello keeps the legacy
+    // default, and the host's own gates are not the viewer's loss.
+    j["channels_requested"] = requested;
+    uvcpp_json refused = uvcpp_json::array();
+    if (session.channels_declared) {
+      for (const std::string& name : protocol::channel_refused_names(
+               session.channels_requested, session.channels)) {
+        refused.push_back(name);
+      }
+    }
+    j["channels_refused"] = std::move(refused);
   }
   if (!resume_token.empty()) j["session_token"] = resume_token;
   j["protocol"] = protocol::kProtocolVersion;
@@ -3832,6 +3847,9 @@ void session_controller::on_text(const std::string& text) {
       // object; see viewer_capabilities.h for the precedence rule.
       const viewer_capabilities caps = read_viewer_capabilities(j);
       session->channels = hello_channels.channels;
+      // What was asked for, kept before the host gates below trim it: the
+      // welcome reports both so a held-back channel is explained, not guessed.
+      session->channels_requested = hello_channels.channels;
       // The terminal channel is part of the host vocabulary, but this host may
       // have the feature switched off (or the build may not serve it). The
       // welcome must then answer `false`, never advertise an open that will be
@@ -4089,6 +4107,13 @@ void session_controller::on_text(const std::string& text) {
                 {"clipboard_stream", session->clipboard_stream ? "1" : "0"},
                 {"clipboard_pull", session->clipboard_pull ? "1" : "0"},
                 {"channels", protocol::channel_list_string(session->channels)},
+                {"channels_requested",
+                 protocol::channel_list_string(session->channels_requested)},
+                {"channels_refused",
+                 protocol::channel_list_string(
+                     session->channels_declared
+                         ? (session->channels_requested & ~session->channels)
+                         : 0)},
                 {"channels_declared",
                  session->channels_declared ? "1" : "0"},
                 {"channels_unknown",

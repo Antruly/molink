@@ -145,6 +145,23 @@ inline channel_declaration read_channel_names(
   return out;
 }
 
+/// Names the viewer asked for that this host did not grant, in the same enum
+/// order as channel_list_string. The welcome and `/api/stats` send this next
+/// to the granted set: a viewer that declared `terminal` while the host has
+/// the feature switched off must be able to tell "I never asked" from "the
+/// host refused", which a single intersection cannot express.
+inline std::vector<std::string> channel_refused_names(uint32_t requested,
+                                                      uint32_t granted) {
+  std::vector<std::string> out;
+  for (uint32_t index = 0; index < channel_count; ++index) {
+    const auto channel = static_cast<session_channel>(index);
+    if (!channel_enabled(requested, channel)) continue;
+    if (channel_enabled(granted, channel)) continue;
+    out.push_back(channel_name(channel));
+  }
+  return out;
+}
+
 /// Comma-separated list for logs and the startup summary; never the content of
 /// a channel.
 inline std::string channel_list_string(uint32_t mask) {

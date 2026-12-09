@@ -682,7 +682,9 @@
       "files": "文件",
       "chat": "聊天",
       "terminal": "终端"
-    }
+    },
+    "channelsRefused": "未授予：{{names}}",
+    "channelsRefusedHint": "对端在 hello 里请求了这些通道，但宿主没有提供：可能是远程终端开关已关闭，或该用途的连接本来就不接收画面。"
   },
   "service": {
     "promptTitle": "安装后台服务？",

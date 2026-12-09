@@ -147,6 +147,13 @@ struct session_info {
   /// True when `channels` came from the viewer's hello rather than the legacy
   /// default; the welcome echoes both so the page can tell them apart.
   bool channels_declared = false;
+  /// What the viewer asked for before the host applied its own gates (the
+  /// remote-terminal switch, the video/desktop intent rule, the clipboard
+  /// kill switch). Kept only to explain a held-back channel: the welcome and
+  /// /api/stats report `channels_requested` next to the granted set, so a
+  /// viewer that asked for `terminal` on a host with the feature off sees
+  /// "refused" instead of guessing whether its hello was read.
+  uint32_t channels_requested = protocol::kChannelsAll;
   /// Waiting for the local user to approve a no-code request.
   bool awaiting_approval = false;
   uint32_t access_request_id = 0;

@@ -283,6 +283,18 @@ export function HostStatsCard() {
                 <span className="truncate text-muted/80">
                   {channelNames(session)}
                 </span>
+                {session.channels_refused && session.channels_refused.length > 0 ? (
+                  <span
+                    className="truncate text-warn"
+                    title={t('stats.channelsRefusedHint')}
+                  >
+                    {t('stats.channelsRefused', {
+                      names: session.channels_refused
+                        .map((name) => t(`stats.channels.${name}`))
+                        .join(' · '),
+                    })}
+                  </span>
+                ) : null}
                 {stream ? (
                   <span className="tabular-nums text-muted/80">{stream}</span>
                 ) : null}
