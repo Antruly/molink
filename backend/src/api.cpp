@@ -4450,6 +4450,15 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               channel_json["terminal"] = channels.terminal;
               item["channels"] = std::move(channel_json);
               item["frames_sent"] = s.frames_sent;
+              item["input_events"] = s.input_events;
+              // Milliseconds since this viewer's last injected event, so a
+              // page that stopped sending during a drag is distinguishable
+              // from a host that received the drag and stalled. 0 means the
+              // viewer has not sent one yet (see input_events).
+              item["input_age_ms"] =
+                  s.last_input_event_ms > 0 && now > s.last_input_event_ms
+                      ? now - s.last_input_event_ms
+                      : 0;
               item["audio_packets"] = s.audio_packets;
               item["audio_bytes"] = s.audio_bytes;
               item["first_frame_ms"] = s.first_frame_latency_ms;

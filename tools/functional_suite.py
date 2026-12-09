@@ -113,7 +113,7 @@ async def desktop_session(port: int, token: str, timeout: float,
     """A viewer session: welcome, then tiles, then an input round trip."""
     result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
               "backend": "", "session_token": "", "channels": {},
-              "first_frame_ms": 0}
+              "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -178,6 +178,19 @@ async def desktop_session(port: int, token: str, timeout: float,
                     if data.get("type") == "error":
                         result["error"] = f"input: {data.get('code')} {data.get('message')}"
             except asyncio.TimeoutError:
+                pass
+            # Read the host's own counter back while the session is still live:
+            # this is what the panel shows, and it proves an injected event
+            # reached the input path rather than only the socket.
+            await asyncio.sleep(0.2)
+            try:
+                stats = http_json(port, "/api/stats", token=api_token)
+                live = [s for s in stats.get("sessions", [])
+                        if int(s.get("frames_sent", 0)) > 0]
+                if live:
+                    result["input_events"] = int(live[-1].get("input_events", 0))
+                    result["input_age_ms"] = int(live[-1].get("input_age_ms", 0))
+            except Exception:
                 pass
     return result
 
@@ -870,6 +883,18 @@ def main() -> int:
         check(0 < first_frame <= 800,
               f"first frame reached the wire within 800 ms ({first_frame} ms)")
         print(f"note: host-side first frame {first_frame} ms (budget 800 ms)")
+
+        # The input counter the panel shows must reflect the event this session
+        # sent. Zero means the host never saw it (the "drag stopped moving"
+        # report), not merely that the panel is stale.
+        input_events = int(desktop.get("input_events", 0))
+        input_age = int(desktop.get("input_age_ms", 0))
+        check(input_events >= 1,
+              f"host counted the input event this viewer sent ({input_events})")
+        check(0 <= input_age <= 5000,
+              f"last input event is recent ({input_age} ms)")
+        print(f"note: host saw {input_events} input event(s), "
+              f"last one {input_age} ms ago")
 
         # Soak budget: the host reports its own resident set, so a leak shows
         # up in /api/stats instead of only in an external ps. 0 means the

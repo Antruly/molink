@@ -44,6 +44,16 @@ function audioSize(bytes: number): string {
   return `${bytes} B`
 }
 
+/// Time since an input event, short enough to sit in the session line. The
+/// first few hundred milliseconds matter when a drag "feels frozen", so they
+/// keep millisecond resolution.
+function inputAgo(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms'
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`
+  return `${Math.round(ms / 60000)} min`
+}
+
 /// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The
 /// panel polls this so a host that silently fell back to no loopback, or one
 /// whose quality changed, is visible without reading the log.
@@ -262,6 +272,11 @@ export function HostStatsCard() {
                         bytes: audioSize(session.audio_bytes),
                       })}`
                     : ''}
+                  {session.input_events > 0
+                    ? ` · ${t('stats.inputAge', {
+                        value: inputAgo(session.input_age_ms),
+                      })}`
+                    : ` · ${t('stats.noInput')}`}
                   {stale ? ` · ${t('stats.stale')}` : ''}
                 </span>
               </div>

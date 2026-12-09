@@ -153,6 +153,13 @@ struct session_info {
   /// Last input message from this viewer. Used to pick the active session for
   /// clipboard routing when the viewer has no fresh foreground lease.
   uint64_t last_input_ms = 0;
+  /// Input events this viewer has injected since it connected, and when the
+  /// last one arrived. `last_input_ms` is also refreshed by a foreground
+  /// lease, so it cannot answer "is the page still sending input"; these two
+  /// let the stats panel tell a viewer that stopped sending from one that is
+  /// simply watching.
+  uint64_t input_events = 0;
+  uint64_t last_input_event_ms = 0;
   /// Last normalized pointer position this viewer reported (0..1) and whether
   /// its primary button is down. The capture veto keeps its own copy on the
   /// capture thread (see capture_source::note_pointer); these fields exist so
