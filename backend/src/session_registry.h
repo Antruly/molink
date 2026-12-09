@@ -170,6 +170,16 @@ struct session_info {
   double pointer_y = 0;
   bool pointer_primary_down = false;
   uint64_t frames_sent = 0;
+  /// Low-delay stream frames this viewer received, the wire bytes they took
+  /// (packet header included, counted the same way as the tile counters), and
+  /// the codec byte of the newest one. The capture can encode two streams at
+  /// once for viewers with different decoders; these per-viewer counters are
+  /// how the stats panel shows which rung a viewer is actually on, and that a
+  /// viewer without a stream is not being paid for by the one with it.
+  /// `stream_codec` is 0 until the first stream frame.
+  uint64_t stream_frames = 0;
+  uint64_t stream_bytes = 0;
+  uint8_t stream_codec = 0;
   /// Video frames this session's transport discarded locally instead of
   /// putting them on the wire (bounded TCP backlog, relay egress budget).
   /// Cumulative for the life of the connection: the push clock harvests the

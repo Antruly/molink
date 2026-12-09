@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "capture/stream_policy.h"
+#include "protocol/frame_packet.h"
 
 namespace molink {
 
@@ -151,6 +154,67 @@ inline stream_routing plan_stream_routing(
     }
   }
   return plan;
+}
+
+/// The rung a complete FRAME payload belongs to, from the codec byte in its
+/// header. Tiles and unknown values map to `none`: a tile frame is never
+/// stream-decoded, and a codec this build does not know must not be handed to
+/// a viewer that only advertised the stream rungs.
+inline stream_choice payload_stream_choice(uint8_t codec_byte) {
+  switch (static_cast<protocol::codec>(codec_byte)) {
+    case protocol::codec::av1_stream:
+      return stream_choice::av1;
+    case protocol::codec::h264_stream:
+      return stream_choice::h264;
+    case protocol::codec::vp9_stream:
+      return stream_choice::vp9;
+    case protocol::codec::vp8_stream:
+      return stream_choice::vp8;
+    default:
+      return stream_choice::none;
+  }
+}
+
+/// The short wire name of a stream rung, for diagnostics and the stats JSON.
+inline const char* stream_choice_name(stream_choice choice) {
+  switch (choice) {
+    case stream_choice::av1:
+      return "av1";
+    case stream_choice::h264:
+      return "h264";
+    case stream_choice::vp9:
+      return "vp9";
+    case stream_choice::vp8:
+      return "vp8";
+    case stream_choice::none:
+    default:
+      return "none";
+  }
+}
+
+/// True when @p caps can decode a payload carrying @p codec_byte.
+inline bool decodes_payload(const viewer_stream_caps& caps, uint8_t codec_byte) {
+  return caps.decodes(payload_stream_choice(codec_byte));
+}
+
+/// Index of the payload one viewer should take: 0 is the primary, 1..count-1
+/// are the variants below it, -1 means "none of them".
+///
+/// The primary is checked first. A frame that carries a variant for another
+/// viewer's codec must still reach the viewer that can decode the primary, or
+/// that viewer falls back to tiles whenever a second viewer with a different
+/// codec joins — and the primary encoder's work is wasted.
+///
+/// @p codec_at maps an index to the codec byte of that payload. This keeps the
+/// selection free of `captured_frame` (no capture header, no allocation), so
+/// the send path and the routing test exercise the same code.
+template <typename CodecAt>
+inline int choose_payload_index(const viewer_stream_caps& caps, int count,
+                                CodecAt codec_at) {
+  for (int i = 0; i < count; ++i) {
+    if (decodes_payload(caps, codec_at(i))) return i;
+  }
+  return -1;
 }
 
 }  // namespace molink

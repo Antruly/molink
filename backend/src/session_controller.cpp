@@ -1082,28 +1082,16 @@ uint8_t frame_payload_codec(const std::vector<uint8_t>& payload) {
   return payload[offset];
 }
 
-/// True when this session can decode the stream picture in @p payload. The
-/// stream is only produced for a viewer set that can all decode it, but a
-/// session can join mid-stream without the capability, and the supervisor
-/// needs a second to notice.
-bool can_decode_stream(const std::shared_ptr<session_info>& session,
-                       const std::vector<uint8_t>& payload) {
-  if (payload.empty()) return false;
-  switch (frame_payload_codec(payload)) {
-    case static_cast<uint8_t>(protocol::codec::h264_stream):
-      return session->h264_stream;
-    case static_cast<uint8_t>(protocol::codec::vp9_stream):
-      return session->vp9_stream;
-    case static_cast<uint8_t>(protocol::codec::vp8_stream):
-      return session->vp8_stream;
-    case static_cast<uint8_t>(protocol::codec::av1_stream):
-      // The low-delay stream capability. `av1` is the retired single-frame
-      // path; gating the stream on it silently dropped every AV1 frame once
-      // the proxy stopped advertising the old flag.
-      return session->av1_stream;
-    default:
-      return false;
-  }
+/// The stream decoders this session advertised, in the shape the routing
+/// helpers use. The four booleans are the only thing they need, so the send
+/// path never builds a viewer list.
+viewer_stream_caps viewer_caps_of(const session_info& session) {
+  viewer_stream_caps caps;
+  caps.av1 = session.av1_stream;
+  caps.h264 = session.h264_stream;
+  caps.vp9 = session.vp9_stream;
+  caps.vp8 = session.vp8_stream;
+  return caps;
 }
 
 /// True when the session can decode the frame's primary stream or one of its
@@ -1113,9 +1101,10 @@ bool can_decode_stream(const std::shared_ptr<session_info>& session,
 /// viewer with a different codec joins.
 bool frame_decodable(const std::shared_ptr<session_info>& session,
                      const captured_frame& frame) {
-  if (can_decode_stream(session, frame.av1_payload)) return true;
+  const viewer_stream_caps caps = viewer_caps_of(*session);
+  if (decodes_payload(caps, frame_payload_codec(frame.av1_payload))) return true;
   for (const auto& variant : frame.variants) {
-    if (can_decode_stream(session, variant.payload)) return true;
+    if (decodes_payload(caps, frame_payload_codec(variant.payload))) return true;
   }
   return false;
 }
@@ -1126,9 +1115,19 @@ bool frame_decodable(const std::shared_ptr<session_info>& session,
 const std::vector<uint8_t>* stream_payload_for(
     const std::shared_ptr<session_info>& session, const captured_frame& frame) {
   if (!frame.av1_only) return nullptr;
-  if (can_decode_stream(session, frame.av1_payload)) return &frame.av1_payload;
-  for (const auto& variant : frame.variants) {
-    if (can_decode_stream(session, variant.payload)) return &variant.payload;
+  const viewer_stream_caps caps = viewer_caps_of(*session);
+  // Index 0 is `av1_payload` (the primary), 1..N are `variants`; the shared
+  // helper checks the primary first for the reason documented above.
+  const int index = choose_payload_index(
+      caps, 1 + static_cast<int>(frame.variants.size()), [&frame](int i) {
+        return i == 0 ? frame_payload_codec(frame.av1_payload)
+                      : frame_payload_codec(
+                            frame.variants[static_cast<std::size_t>(i - 1)]
+                                .payload);
+      });
+  if (index == 0) return &frame.av1_payload;
+  if (index > 0) {
+    return &frame.variants[static_cast<std::size_t>(index - 1)].payload;
   }
   return nullptr;
 }
@@ -1205,6 +1204,15 @@ frame_send_outcome send_frame_with_av1(
                                               : 0)},
                 {"bytes", std::to_string(bytes)}});
   };
+  // Per-viewer stream accounting. The capture can carry two streams for two
+  // viewers with different decoders, so one global byte count cannot say which
+  // rung a given viewer is on; these three fields can. Wire bytes include the
+  // packet header, the same way the tile counters count them.
+  const auto note_stream_sent = [&session](uint64_t bytes, uint8_t codec) {
+    ++session->stream_frames;
+    session->stream_bytes += bytes;
+    session->stream_codec = codec;
+  };
   if (frame.av1_only) {
     // The primary stream bytes are `av1_payload` (the field predates VP9/H.264
     // primaries); `variants` are the rungs below it. A viewer that can decode
@@ -1237,6 +1245,7 @@ frame_send_outcome send_frame_with_av1(
         if (session->rtc->send_video(view.data, view.size, frame.ts_us)) {
           ++session->frames_sent;
           note_sent(view.size);
+          note_stream_sent(view.size, frame_payload_codec(*stream_bytes));
           return frame_send_outcome::sent;
         }
       }
@@ -1244,8 +1253,11 @@ frame_send_outcome send_frame_with_av1(
 #endif
     const bool sent = send_frame_payload(session, plan.packet_flags,
                                          frame.ts_us, *stream_bytes, opt);
-    if (sent) note_sent(stream_bytes->size() +
-                        protocol::kPacketHeaderSize);
+    if (sent) {
+      note_sent(stream_bytes->size() + protocol::kPacketHeaderSize);
+      note_stream_sent(stream_bytes->size() + protocol::kPacketHeaderSize,
+                       frame_payload_codec(*stream_bytes));
+    }
     return sent ? frame_send_outcome::sent : frame_send_outcome::refused;
   }
   const frame_send_plan plan = plan_frame_send(session->has_image, frame.payload);
