@@ -664,6 +664,9 @@
     "noInput": "no input yet",
     "noViewer": "no viewer report",
     "stale": "stale",
+    "pressureDrops": "{{value}} frames dropped",
+    "pressureControl": "{{value}} B control queued",
+    "pressureQueue": "{{value}} KiB video queued",
     "noSessions": "No sessions connected.",
     "noChannels": "no channels negotiated",
     "channels": {

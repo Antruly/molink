@@ -2,6 +2,7 @@ import { Activity, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
+import { sessionPressure } from '../lib/host-congestion'
 import { useAppStore } from '../store/app'
 
 function duration(ms: number): string {
@@ -249,6 +250,19 @@ export function HostStatsCard() {
         <div className="mt-3 space-y-1 border-t border-line/70 pt-2">
           {stats.sessions.map((session) => {
             const stale = session.viewer.age_ms > 6000
+            const pressure = sessionPressure(session)
+            const pressureNote =
+              pressure === 'drops'
+                ? t('stats.pressureDrops', { value: session.egress_drops })
+                : pressure === 'control'
+                  ? t('stats.pressureControl', {
+                      value: session.control_backlog_bytes,
+                    })
+                  : pressure === 'queue'
+                    ? t('stats.pressureQueue', {
+                        value: Math.round(session.backlog_bytes / 1024),
+                      })
+                    : ''
             return (
               <div
                 key={session.id}
@@ -287,6 +301,9 @@ export function HostStatsCard() {
                       })}`
                     : ` · ${t('stats.noInput')}`}
                   {stale ? ` · ${t('stats.stale')}` : ''}
+                  {pressureNote ? (
+                    <span className="text-warn"> · {pressureNote}</span>
+                  ) : null}
                 </span>
               </div>
             )
