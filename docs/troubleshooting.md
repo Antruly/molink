@@ -106,6 +106,42 @@ Windows 10 19045 实测：对还在 START_PENDING 的服务 `sc delete` 之后�
 `CreateService` / `StartService`）与错误码，再手动 `molink-service.exe --install`
 （管理员）补注册；这一步是幂等的。
 
+## 卸载后还剩什么（Windows）
+
+0.12.166 在 Win10 19045 上做了一次完整卸载（`"C:\Program Files\moLink\unins000.exe"
+/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=…`，退出码 0），逐项核对：
+
+| 位置 | 卸载后 |
+|---|---|
+| `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B2D9F7D4-6C38-4E7A-9A4B-0B5E8C3F1A72}_is1` | 已删（`reg query` 报找不到） |
+| `sc query moLinkSession` | `1060 指定的服务并未安装` |
+| `C:\Program Files\moLink` | 目录不存在 |
+| `%ProgramData%\moLink\service` | 目录不存在（`[UninstallDelete]` 兜底） |
+| 防火墙规则 `moLink` | `No rules match the specified criteria` |
+| 桌面 / 开始菜单的 `moLink.lnk` | 卸载日志里有对应的 `Deleting file` 行 |
+| 进程 | `molink-service.exe` / `molink-helper.exe` / `molink-core.exe` 全部退出 |
+
+留下两个目录，都是故意的：
+
+- `%APPDATA%\moLink`：`settings`、`token`、`device_id`、`sessions`、`crashdumps` 等用户配置与崩溃现场。重装沿用同一个设备 ID，卸载不等于销毁数据。
+- `%ProgramData%\moLink\logs`：服务账户（LocalSystem）下核心写的日志，实测 5 个 `molink-2026xxxx.log`、684,995 字节。`[UninstallDelete]` 只清 `service`，日志留给人看现场。
+
+所以卸载后如果 `%ProgramData%\moLink` 还在，里面应当只剩 `logs`；再出现 `service` 或任何 exe/dll，说明 `--uninstall` 没跑完，先看 `%ProgramData%\moLink\service\install.log` 的阶段名。
+
+同一台机器卸载干净后重装 0.12.169：setup 退出码 0，卸载项变 `moLink 0.12.169`，
+`sc query moLinkSession` 为 RUNNING，`service.log` 四行：
+
+```
+service started
+service.name=moLinkSession data_dir=C:\ProgramData\moLink\service supervisor=Global\moLinkCoreSupervisor
+helper launched on winsta0\default pid=1828 session=1
+core started pid=9484
+```
+
+`C:\Program Files\moLink\molink-service.exe` 与 `%ProgramData%\moLink\service\molink-service.exe`
+的 SHA256 同为 `4cc373f8ff22f10b209480a24f38a3ac238d06648f647c7c942f338feda16213`，
+防火墙规则 `moLink` 重新加回。卸载后立刻重装没有再踩 1060。
+
 ## 服务模式没有桌面会话时
 
 终端会明确报 `terminal_unavailable`，不会静默用服务账户起 shell —— 这是设计行为，不是故障（见 `docs/protocol.md` 的终端一节）。
