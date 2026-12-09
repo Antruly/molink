@@ -108,10 +108,12 @@ def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
     return subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
-async def desktop_session(port: int, token: str, timeout: float) -> dict:
+async def desktop_session(port: int, token: str, timeout: float,
+                          api_token: str = "") -> dict:
     """A viewer session: welcome, then tiles, then an input round trip."""
     result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
-              "backend": "", "session_token": "", "channels": {}}
+              "backend": "", "session_token": "", "channels": {},
+              "first_frame_ms": 0}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -153,6 +155,16 @@ async def desktop_session(port: int, token: str, timeout: float) -> dict:
                 result["backend"] = (state.get("capture") or {}).get("backend") or ""
             except Exception:
                 result["backend"] = ""
+            # Read the host's own connect-to-first-frame latency while this
+            # session is still live; /api/stats drops it once the socket closes.
+            try:
+                stats = http_json(port, "/api/stats", token=api_token)
+                live = [s for s in stats.get("sessions", [])
+                        if int(s.get("frames_sent", 0)) > 0]
+                if live:
+                    result["first_frame_ms"] = int(live[-1].get("first_frame_ms", 0))
+            except Exception:
+                result["first_frame_ms"] = 0
         if result["error"] is None:
             # An input event must be accepted, not answered with an error.
             await ws.send(json.dumps({
@@ -692,7 +704,8 @@ def main() -> int:
         token = device["code"]["value"]
         check(bool(token), "host handed out a verification code")
 
-        desktop = asyncio.run(desktop_session(port, token, args.timeout))
+        desktop = asyncio.run(desktop_session(port, token, args.timeout,
+                                              api_token))
         check(desktop["error"] is None, f"desktop session has no host error ({desktop['error']})")
         check(desktop["welcome"], "desktop session received a welcome")
         check(desktop["frames"] > 0,
@@ -706,6 +719,16 @@ def main() -> int:
             check(backend != "synthetic",
                   f"capture is not the synthetic fallback (backend={backend or 'unreported'})")
         print(f"note: capture backend = {backend or 'unreported'}")
+
+        # M1 acceptance: the first picture must arrive inside the LAN budget.
+        # desktop_session reads the host's own connect-to-first-wire-frame
+        # latency from /api/stats while the socket is still live.
+        first_frame = int(desktop.get("first_frame_ms", 0))
+        check(first_frame > 0,
+              f"host recorded the first-frame latency ({first_frame} ms)")
+        check(0 < first_frame <= 800,
+              f"first frame reached the wire within 800 ms ({first_frame} ms)")
+        print(f"note: host-side first frame {first_frame} ms (budget 800 ms)")
 
         # M1 acceptance: a viewer that dropped must be back within 1.5 s, with
         # a picture. The metric is the first frame after the reconnect, not the

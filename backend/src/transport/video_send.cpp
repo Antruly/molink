@@ -1,5 +1,6 @@
 #include "transport/video_send.h"
 
+#include <chrono>
 #include <utility>
 
 #include "protocol/frame_packet.h"
@@ -59,6 +60,18 @@ video_packet_result send_frame_packet(
                              bytes.size())) {
     result.status = video_packet_status::sent;
     ++session->frames_sent;
+    if (session->frames_sent == 1 && session->connected_ms != 0) {
+      // The quality target is connect-to-first-picture; record it on the frame
+      // that actually reached the wire, and only once. Same monotonic clock as
+      // session_registry's connected_ms (steady_clock milliseconds).
+      const uint64_t now = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now().time_since_epoch())
+              .count());
+      if (now >= session->connected_ms) {
+        session->first_frame_latency_ms = now - session->connected_ms;
+      }
+    }
     return result;
   }
 

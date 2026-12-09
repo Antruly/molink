@@ -791,6 +791,9 @@ export interface HostStatsSession {
   channels_declared: number
   channels: HostStatsChannels
   frames_sent: number
+  /// Milliseconds from connection to the first frame the host put on the wire;
+  /// 0 until that frame is sent.
+  first_frame_ms: number
   viewer: HostStatsViewer
 }
 
