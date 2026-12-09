@@ -111,6 +111,44 @@ struct telegram_command {
 
 telegram_command parse_command(const std::string& text);
 
+/// One `/bind <code>` typed in a private chat while no chat is bound yet.
+/// Presenting the code printed at startup is what makes that chat the alert
+/// destination; the code is what keeps a stranger who found the bot from
+/// binding their own chat and then approving their own access requests.
+struct bind_request {
+  std::string chat_id;
+  std::string code;
+};
+
+/// `/bind 123456`, optionally `/bind@botname 123456` (the suffix Telegram adds
+/// when the command is chosen from a menu). Returns the six digits, or an
+/// empty string for anything else: free text, a wrong length, a different
+/// command.
+std::string parse_bind_command(const std::string& text);
+
+/// A `getUpdates` answer scanned while no chat is bound. Only messages in
+/// private chats count: a group member must not be able to bind the host's
+/// alerts into a room by typing the code. Everything else advances the offset
+/// and is counted in `ignored`, exactly like parse_updates().
+struct bind_scan {
+  bool ok = false;
+  std::string error;
+  uint64_t next_offset = 0;
+  std::vector<bind_request> requests;
+  uint32_t ignored = 0;
+};
+
+/// Parses a `getUpdates` answer for binding. @p min_message_unix drops the
+/// backlog queued while the host was down, so a code that was valid before a
+/// restart is not replayed into a new one.
+bind_scan scan_bind_updates(uint32_t status, const std::string& body,
+                            uint64_t min_message_unix);
+
+/// True when the notifier has enough to run: a bot token and at least one
+/// known event. A missing chat id is not an error any more; start() opens the
+/// binding flow and the first `/bind <code>` fills it in.
+bool telegram_startable(const telegram_config& config);
+
 /// One inline-keyboard press: the answer to an alert message, carrying a
 /// one-shot token instead of a typed command.
 ///

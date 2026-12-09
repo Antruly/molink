@@ -1,5 +1,6 @@
 #include "notify/telegram.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,9 @@ constexpr auto kCommandWait = std::chrono::seconds(2);
 /// Four sends are already up to 40 s of timeout in one tick; a longer backlog
 /// is drained over the following ticks instead of starving the approval poll.
 constexpr std::size_t kEventsPerTick = 4;
+/// Wrong `/bind` codes in a row before the code is replaced. Five is enough for
+/// a typo and short enough that guessing six digits stays impractical.
+constexpr uint32_t kBindMaxFailures = 5;
 
 struct endpoint {
   bool tls = false;
@@ -140,6 +144,16 @@ std::string make_nonce() {
   return out;
 }
 
+/// Six digits for the `/bind` flow. `random_device` rather than the nonce RNG
+/// above: the code is short and must not be predictable from any other value
+/// this process printed.
+std::string make_bind_code() {
+  static std::mt19937 rng{std::random_device{}()};
+  std::uniform_int_distribution<int> digit(0, 999999);
+  std::string out = std::to_string(digit(rng));
+  return std::string(6 - std::min<std::size_t>(6, out.size()), '0') + out;
+}
+
 struct http_answer {
   bool transport_ok = false;
   uint32_t status = 0;
@@ -212,18 +226,35 @@ http_answer http_call(const std::string& url, const std::string* payload,
 telegram_notifier::telegram_notifier(
     telegram_config config, std::string device_name,
     std::shared_ptr<access_request_registry> registry,
-    std::shared_ptr<session_event_queue> events, loop_post post_to_loop)
+    std::shared_ptr<session_event_queue> events, loop_post post_to_loop,
+    std::function<bool(const std::string&)> save_chat)
     : config_(std::move(config)),
       device_name_(std::move(device_name)),
       registry_(std::move(registry)),
       events_(std::move(events)),
-      post_(std::move(post_to_loop)) {}
+      post_(std::move(post_to_loop)),
+      save_chat_(std::move(save_chat)) {
+  chat_id_ = config_.chat_id;
+  // No chat yet means the startup line (or the local page) must hand out a
+  // code before anything can be delivered.
+  if (chat_id_.empty() && !config_.token.empty()) bind_code_ = make_bind_code();
+}
 
 telegram_notifier::~telegram_notifier() { stop(); }
 
+std::string telegram_notifier::chat_id() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return chat_id_;
+}
+
+std::string telegram_notifier::bind_code() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return bind_code_;
+}
+
 void telegram_notifier::start() {
   if (thread_.joinable()) return;
-  if (!telegram_usable(config_)) return;
+  if (!telegram_startable(config_)) return;
   if (!registry_ && !(events_ && config_.session_events)) return;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -260,6 +291,7 @@ telegram_notifier::counters telegram_notifier::snapshot() const {
   out.events_dropped = events_dropped_.load();
   out.callbacks = callbacks_.load();
   out.callbacks_stale = callbacks_stale_.load();
+  out.binds = binds_.load();
   return out;
 }
 
@@ -270,6 +302,19 @@ void telegram_notifier::run() {
       if (wake_.wait_for(lock, kPollInterval, [this] { return stop_; })) break;
     }
     if (!registry_ && !events_) break;
+
+    if (chat_id().empty()) {
+      // Binding flow: nothing can be delivered until a chat presents the code.
+      // Session events that happen meanwhile have no destination and are
+      // dropped rather than announced late.
+      drop_session_events();
+      const uint64_t bind_tick = steady_ms();
+      if (bind_tick - last_poll_ms_ >= kUpdatesIntervalMs) {
+        last_poll_ms_ = bind_tick;
+        poll_bind_updates();
+      }
+      continue;
+    }
 
     send_session_events();
     if (!registry_) continue;
@@ -320,7 +365,7 @@ void telegram_notifier::run() {
         diag().log(diag_level::info, "telegram.notify", "alert sent",
                    {{"id", std::to_string(id)},
                     {"peer", request->peer_ip},
-                    {"chat", config_.chat_id},
+                    {"chat", chat_id()},
                     {"status", std::to_string(outcome.status)},
                     {"ms", std::to_string(elapsed)}});
       } else {
@@ -357,7 +402,7 @@ void telegram_notifier::send_session_events() {
       ++events_sent_;
       diag().log(diag_level::info, "telegram.event", kind,
                  {{"peer", event.peer_ip},
-                  {"chat", config_.chat_id},
+                  {"chat", chat_id()},
                   {"status", std::to_string(outcome.status)},
                   {"ms", std::to_string(elapsed)}});
     } else {
@@ -380,13 +425,104 @@ send_outcome telegram_notifier::send_text(const std::string& text,
     return out;
   }
   const std::string body =
-      send_message_payload(config_.chat_id, text, reply_markup);
+      send_message_payload(chat_id(), text, reply_markup);
   const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
   if (!answer.transport_ok) {
     out.error = answer.error;
     return out;
   }
   return parse_send_outcome(answer.status, answer.body);
+}
+
+void telegram_notifier::drop_session_events() {
+  if (!events_) return;
+  const std::vector<session_event> batch = events_->take(kEventsPerTick);
+  if (batch.empty()) return;
+  events_dropped_ += batch.size();
+  diag().log(diag_level::info, "telegram.event", "dropped while binding",
+             {{"count", std::to_string(batch.size())}});
+}
+
+void telegram_notifier::poll_bind_updates() {
+  const std::string url = bot_api_url(config_, "getUpdates") +
+                          "?timeout=0&limit=20&offset=" +
+                          std::to_string(update_offset_);
+  const http_answer answer = http_call(url, nullptr, kRequestTimeoutMs);
+  if (!answer.transport_ok) {
+    diag().log(diag_level::warn, "telegram.bind", "getUpdates failed",
+               {{"error", answer.error}});
+    return;
+  }
+  const bind_scan batch =
+      scan_bind_updates(answer.status, answer.body, command_min_unix_);
+  if (!batch.ok) {
+    diag().log(diag_level::warn, "telegram.bind", "getUpdates rejected",
+               {{"status", std::to_string(answer.status)},
+                {"error", batch.error}});
+    return;
+  }
+  if (batch.next_offset > 0) update_offset_ = batch.next_offset;
+  if (batch.ignored > 0) ignored_ += batch.ignored;
+  for (const bind_request& request : batch.requests) {
+    const std::string expected = bind_code();
+    if (expected.empty()) break;
+    if (request.code != expected) {
+      ++bind_failures_;
+      if (bind_failures_ >= kBindMaxFailures) {
+        // Rotate instead of answering: a stranger walking the six digits must
+        // not be able to keep guessing against one code.
+        bind_failures_ = 0;
+        std::string rotated;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          bind_code_ = make_bind_code();
+          rotated = bind_code_;
+        }
+        diag().log(diag_level::warn, "telegram.bind", "code rotated",
+                   {{"chat", request.chat_id},
+                    {"attempts", std::to_string(kBindMaxFailures)}});
+        std::fprintf(stderr, "molink: telegram bind code is now %s\n",
+                     rotated.c_str());
+      } else {
+        diag().log(diag_level::warn, "telegram.bind", "wrong code",
+                   {{"chat", request.chat_id}});
+      }
+      continue;
+    }
+    bind_chat(request.chat_id);
+    break;
+  }
+}
+
+void telegram_notifier::bind_chat(const std::string& chat) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    chat_id_ = chat;
+    bind_code_.clear();
+  }
+  bind_failures_ = 0;
+  ++binds_;
+  bool saved = false;
+  std::string error;
+  if (save_chat_) {
+    saved = save_chat_(chat);
+    if (!saved) {
+      // The binding still applies to this run; the next start asks for the
+      // code again, so a read-only profile does not look configured.
+      error = "not saved";
+    }
+  }
+  diag().log(saved || !save_chat_ ? diag_level::info : diag_level::warn,
+             "telegram.bind", "bound",
+             {{"chat", chat}, {"saved", saved ? "yes" : "no"}});
+  const send_outcome outcome =
+      send_text("已绑定 moLink 通知到本对话。\n"
+                "连接请求会推到这里，可直接点按按钮或回复 /approve、/deny。");
+  diag().log(outcome.ok ? diag_level::info : diag_level::warn, "telegram.bind",
+             outcome.ok ? "confirmation sent" : "confirmation failed",
+             {{"chat", chat},
+              {"status", std::to_string(outcome.status)},
+              {"error", outcome.error}});
 }
 
 void telegram_notifier::poll_updates() {
@@ -400,7 +536,7 @@ void telegram_notifier::poll_updates() {
     return;
   }
   const updates_result batch = parse_updates(
-      answer.status, answer.body, config_.chat_id, command_min_unix_);
+      answer.status, answer.body, chat_id(), command_min_unix_);
   if (!batch.ok) {
     // 401/409 and a proxy page are operator problems; one line, then keep
     // quiet until the next poll instead of spamming the diag log.
@@ -429,7 +565,7 @@ void telegram_notifier::poll_updates() {
     diag().log(applied ? diag_level::info : diag_level::warn, "telegram.command",
                approve ? "approve" : "deny",
                {{"id", std::to_string(command.id)},
-                {"chat", config_.chat_id},
+                {"chat", chat_id()},
                 {"result", applied ? "ok" : "missing"}});
     confirm_command(command.act, command.id, applied);
   }
@@ -449,7 +585,7 @@ void telegram_notifier::handle_callback(const approval_callback& callback) {
     const bool expired = ticket == approval_tickets::outcome::expired;
     diag().log(diag_level::warn, "telegram.command", "button",
                {{"id", std::to_string(callback.id)},
-                {"chat", config_.chat_id},
+                {"chat", chat_id()},
                 {"result", expired ? "expired" : "missing"}});
     answer_callback(callback,
                     "请求 #" + std::to_string(callback.id) +
@@ -470,7 +606,7 @@ void telegram_notifier::handle_callback(const approval_callback& callback) {
   diag().log(applied ? diag_level::info : diag_level::warn, "telegram.command",
              approve ? "approve" : "deny",
              {{"id", std::to_string(callback.id)},
-              {"chat", config_.chat_id},
+              {"chat", chat_id()},
               {"result", applied ? "ok" : "missing"},
               {"via", "button"}});
   std::string text;
@@ -510,7 +646,7 @@ void telegram_notifier::answer_callback(const approval_callback& callback,
 
 void telegram_notifier::clear_keyboard(int64_t message_id) {
   const std::string url = bot_api_url(config_, "editMessageReplyMarkup");
-  const std::string body = clear_keyboard_payload(config_.chat_id, message_id);
+  const std::string body = clear_keyboard_payload(chat_id(), message_id);
   if (url.empty() || body.empty()) return;
   const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
   const send_outcome outcome =

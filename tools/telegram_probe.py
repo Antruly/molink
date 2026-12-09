@@ -141,7 +141,8 @@ class FakeBot:
         return True
 
     def push_command(self, text: str, chat: str = CHAT_ID,
-                     when: float | None = None) -> int:
+                     when: float | None = None,
+                     kind: str = "private") -> int:
         """Queues one text message, the way the user would type it."""
         with self.lock:
             update_id = self.next_update_id
@@ -152,7 +153,7 @@ class FakeBot:
                     "message": {
                         "message_id": update_id,
                         "date": int(when if when is not None else time.time()),
-                        "chat": {"id": int(chat)},
+                        "chat": {"id": int(chat), "type": kind},
                         "text": text,
                     },
                 }

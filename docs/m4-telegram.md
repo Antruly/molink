@@ -12,17 +12,17 @@ token 放进去等于交给任何能打开设置页的页面）。运行 core �
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `MOLINK_TELEGRAM_BOT_TOKEN` | 是 | `@BotFather` 给的 token，日志里只出现 `123456:***` |
-| `MOLINK_TELEGRAM_CHAT_ID` | 是 | 接收消息的 chat id（`@userinfobot` 可查自己的 id） |
+| `MOLINK_TELEGRAM_CHAT_ID` | 否 | 接收消息的 chat id；不填则进入绑定流程（见 §2.4），也可以用它直接指定 |
 | `MOLINK_TELEGRAM_API_BASE` | 否 | 默认 `https://api.telegram.org`；探针用本地假 Bot API 替换 |
 | `MOLINK_TELEGRAM_EVENTS` | 否 | 默认 `access_request`；可写 `access_request,session_event`，未知事件名忽略，不会“看起来订阅了” |
 
-两个必填项缺一个、或事件列表里没有已知事件，功能保持关闭，启动时打一行原因：
+token 缺失、或事件列表里没有已知事件，功能保持关闭，启动时打一行原因：
 
 ```
-molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN and MOLINK_TELEGRAM_CHAT_ID must both be set
+molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN is required (the chat id may be bound later with /bind)
 ```
 
-配置齐全时启动行只打印掩码后的 bot id：
+chat 已定时启动行打印掩码后的 bot id：
 
 ```
 molink: telegram alerts to chat 424242 via bot 123456:*** (events: access_request,session_event)
@@ -92,7 +92,26 @@ molink: telegram alerts to chat 424242 via bot 123456:*** (events: access_reques
 - 每次按下写一行 `telegram.command`，字段为 id / chat / result，动作后追加 `via=button`：
   `result=ok` 表示已生效，`missing` 表示 token 已消费或已作废，`expired` 表示超过 10 分钟。
 
-### 2.3 会话事件
+### 2.4 绑定 chat
+
+没有 `MOLINK_TELEGRAM_CHAT_ID` 时，core 以绑定模式启动并生成一个六位码：
+
+```
+molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
+```
+
+- 只在**私聊**里接受：群里输入同一个码只计数、不绑定，避免把审批按钮交给整个群。
+- `/bind <六位码>`（客户端补的 `/bind@botname` 也认）与码一致才绑定；绑定后立刻持久化到
+  `<配置目录>/telegram_chat`（0600，原子替换），重启时直接沿用，启动行注明
+  `bound from the saved chat`。
+- 绑定成功在 chat 里回一条确认，日志写 `telegram.bind ... :: bound`（`saved=yes/no`）。
+- 码错不回复、只计数；连续 5 次错误后换新码并重新打印到启动日志，避免有人穷举六位数。
+- 本地页面问 `GET /api/telegram/bind`（仅 loopback + loopback Host）拿到
+  `{enabled, bound, chat_id, code}`；`/api/stats.telegram` 只给 `bound` 与 `binding`，
+  不给码，因为远程会话令牌也能读 stats。
+- 绑定前发生的会话事件没有目的地，直接计入 `events_dropped`，不会在绑定后补发。
+
+### 2.5 会话事件
 
 订阅里加上 `session_event` 后，通知线程每分钟的同一轮 tick 里会先取会话事件队列
 （每 tick 最多 4 条），再轮询访问请求；队列由会话线程填充，发布只加锁入队，
@@ -140,9 +159,19 @@ viewer 拿到 welcome、`editMessageReplyMarkup` 把同一消息的键盘清空�
 再按一次同一按钮仍收到回答，但文本是「已不存在」，`show_alert=true`；
 `telegram.command` 里能看到 `via=button` 的成功行与 `:: button` 的失效行。
 
+绑定探针（不设 `MOLINK_TELEGRAM_CHAT_ID`，从启动日志取码）：
+
+```
+python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-bind
+```
+
+覆盖：启动行带六位码与掩码 bot id、`GET /api/telegram/bind` 给 `{enabled:true,bound:false,code}`、
+错误码不绑定且写 `telegram.bind ... :: wrong code`、群里的正确码不绑定、私聊正确码绑定并回确认、
+`/api/telegram/bind` 变为 `{bound:true,chat_id,code:""}`、`telegram_chat` 内容与 0600 权限、
+重启后不带环境 chat id 仍以保存的 chat 启动、`bound from the saved chat` 行、日志无完整 token。
+
 ## 4. 未包含（后续切片）
 
-- 绑定流程：设置页生成一次性绑定码，用户在 Telegram 里发给 bot 完成 chat 绑定，
-  不再需要手填 chat id。
+- 设置页展示：把 `GET /api/telegram/bind` 的码与绑定状态放进设置页（本切片只提供接口与启动日志）。
 - 被踢（kick）与发布完成通知：`closed` 事件会把关闭原因原样带出，等 kick 功能落地
   后自然覆盖；发布完成属于 CI 侧事件。
