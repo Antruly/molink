@@ -3679,9 +3679,16 @@ void session_controller::on_text(const std::string& text) {
   /// and audio now do too.
   auto require_channel = [&](protocol::session_channel channel) -> bool {
     if (protocol::channel_enabled(session->channels, channel)) return true;
-    const std::string message =
+    std::string message =
         std::string("this session did not negotiate the ") +
         protocol::channel_name(channel) + " channel";
+    if (channel == protocol::session_channel::clipboard &&
+        options_.clipboard == nullptr) {
+      // Not a negotiation miss: this host has nothing to carry. Saying "did
+      // not negotiate" would send the viewer looking at its own hello.
+      message =
+          "the host has no clipboard backend (switched off or not started)";
+    }
     send_error(transport.get(), "channel_off", message);
     diag().log(diag_level::warn, "session.channel.error", message,
                {{"peer", peer_ip},
@@ -3873,8 +3880,21 @@ void session_controller::on_text(const std::string& text) {
       session->av1_stream = caps.av1_stream;
       session->seq_clock = caps.seq_clock;
       session->tile_deflate = caps.tile_deflate;
-      session->clipboard_stream = clipboard_stream_capable(j);
-      session->clipboard_pull = caps.clipboard_pull;
+      // A host whose clipboard is switched off (`--no-clipboard`) or whose
+      // backend never started cannot move clipboard traffic in either
+      // direction. The welcome's state block already says so; the channel set
+      // has to agree, or the page keeps a clipboard panel that answers
+      // nothing. Clearing the bit also makes `channels_refused` name the
+      // channel for a viewer that asked for it. Only the absence of a backend
+      // is a session-long fact: a backend that reports `available()` false for
+      // a moment stays granted, because it may come back mid-session.
+      const bool clipboard_carried = options_.clipboard != nullptr;
+      session->clipboard_stream = clipboard_carried && clipboard_stream_capable(j);
+      session->clipboard_pull = clipboard_carried && caps.clipboard_pull;
+      if (!clipboard_carried) {
+        session->channels &=
+            ~protocol::channel_bit(protocol::session_channel::clipboard);
+      }
       // `video_push` only says "the host may drive my frame clock". It does
       // not say the window is on screen: only an explicit `video-push on`
       // grants a foreground lease, so a client that advertises this in hello

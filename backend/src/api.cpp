@@ -855,7 +855,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     uvcpp_json services;
     services["capture"] = deps.capture ? deps.capture->backend() : "none";
     services["input"] = deps.input ? deps.input->backend() : "none";
-    services["clipboard"] = deps.clipboard ? deps.clipboard->backend() : "none";
+    services["clipboard"] = deps.clipboard
+                                ? deps.clipboard->backend()
+                                : (deps.clipboard_disabled ? "disabled"
+                                                           : "none");
     // Reach, not just the name: on Wayland "x11-selection" only means what the
     // compositor mirrors, and a monitor should learn that from one request
     // instead of from a startup log on the host.

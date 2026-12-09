@@ -868,6 +868,7 @@ int main(int argc, char** argv) {
   deps.capture = capture;
   deps.input = input;
   deps.clipboard = clipboard;
+  deps.clipboard_disabled = cfg.no_clipboard;
   deps.device_id = identity.device_id;
   deps.cert_fingerprint = tls.fingerprint;
   if (!tls.cert_path.empty()) {

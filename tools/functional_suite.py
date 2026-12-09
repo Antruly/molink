@@ -89,7 +89,8 @@ def http_ok(url: str, timeout: float = 3.0) -> bool:
         return False
 
 
-def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
+def start_core(core: str, workdir: str, port: int,
+               extra_args: list[str] | None = None) -> subprocess.Popen:
     env = dict(os.environ)
     env["MOLINK_CONFIG_DIR"] = workdir
     env.setdefault("RUST_BACKTRACE", "1")
@@ -101,6 +102,8 @@ def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
         "--udp-port", str(port + 3),
         "--http3-port", str(port + 4),
     ]
+    if extra_args:
+        args += list(extra_args)
     web_root = os.path.join(os.path.dirname(core), "web")
     if os.path.isdir(web_root):
         args += ["--web-root", web_root]
@@ -1338,6 +1341,67 @@ def main() -> int:
             {"type": "clipboard", "action": "get"}, args.timeout))
         check(gate["error"] is None or "channel_off" not in gate["error"],
               f"clipboard read with the clipboard channel is not refused ({gate['error']})")
+
+        # A host with the clipboard switched off must not advertise the
+        # channel. The state block already reports clipboard=false; the
+        # channel set has to agree, otherwise the page keeps a clipboard
+        # panel that answers nothing. The refusal must also be explained: the
+        # viewer asked for `clipboard` and the welcome has to say the host
+        # held it back, and a clipboard message has to be told the host has
+        # no backend rather than that the viewer never asked.
+        np_port = free_port()
+        np_dir = os.path.join(workdir, "noclipboard")
+        os.makedirs(np_dir, exist_ok=True)
+        shutil.copyfile(os.path.join(workdir, "settings"),
+                        os.path.join(np_dir, "settings"))
+        np_core = start_core(args.core, np_dir, np_port, ["--no-clipboard"])
+        try:
+            if check(wait_for_host(np_port, time.time() + 20),
+                     "no-clipboard core answers /healthz"):
+                np_health = http_json(np_port, "/healthz")
+                np_services = np_health.get("services", {})
+                check(np_services.get("clipboard") == "disabled",
+                      f"no-clipboard host names the switch "
+                      f"({np_services.get('clipboard')})")
+                np_device = http_json(np_port, "/api/device")
+                np_token = np_device["code"]["value"]
+                np_api = np_device.get("token", "")
+                np_refusal = asyncio.run(channel_refusal_session(
+                    np_port, np_token, "desktop", ["video", "clipboard"],
+                    args.timeout, np_api))
+                check(np_refusal["error"] is None,
+                      f"no-clipboard session has no host error "
+                      f"({np_refusal['error']})")
+                check((np_refusal["channels"] or {}).get("clipboard") is False,
+                      f"no-clipboard welcome withholds the clipboard channel "
+                      f"({np_refusal['channels']})")
+                check((np_refusal["channels"] or {}).get("video") is True,
+                      f"no-clipboard welcome still grants video "
+                      f"({np_refusal['channels']})")
+                check(np_refusal["refused"] == ["clipboard"],
+                      f"no-clipboard welcome names the held-back clipboard "
+                      f"channel ({np_refusal['refused']})")
+                check(np_refusal["stats_refused"] == ["clipboard"],
+                      f"/api/stats names the held-back clipboard channel "
+                      f"({np_refusal['stats_refused']}, "
+                      f"sessions={np_refusal['stats_count']}, "
+                      f"err={np_refusal['stats_error']})")
+                np_token = http_json(np_port, "/api/device")["code"]["value"]
+                np_gate = asyncio.run(channel_gate_session(
+                    np_port, np_token, ["video", "clipboard"],
+                    {"type": "clipboard-sync", "text": "FUNC-CLIP-OFF"},
+                    args.timeout))
+                check(np_gate["error"] is not None and
+                      "channel_off" in np_gate["error"] and
+                      "no clipboard backend" in np_gate["error"],
+                      f"clipboard traffic on a no-clipboard host is refused "
+                      f"as unavailable ({np_gate['error']})")
+        finally:
+            np_core.terminate()
+            try:
+                np_core.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                np_core.kill()
 
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
