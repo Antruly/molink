@@ -803,6 +803,8 @@ export interface HostStats {
     uptime_ms: number
     sessions: number
     authenticated_sessions: number
+    /** Host resident set in bytes; 0 when the platform cannot report it. */
+    rss_bytes: number
   }
   pipeline: {
     /// False before the first frame of the measurement window.

@@ -730,6 +730,19 @@ def main() -> int:
               f"first frame reached the wire within 800 ms ({first_frame} ms)")
         print(f"note: host-side first frame {first_frame} ms (budget 800 ms)")
 
+        # Soak budget: the host reports its own resident set, so a leak shows
+        # up in /api/stats instead of only in an external ps. 0 means the
+        # platform refused to answer, which is a failure for this check.
+        try:
+            totals = http_json(port, "/api/stats", token=api_token).get("totals") or {}
+        except Exception:
+            totals = {}
+        rss = int(totals.get("rss_bytes", 0))
+        check(rss > 0, f"host reports its resident set ({rss} bytes)")
+        check(rss < 600 * 1024 * 1024,
+              f"host resident set stays under the 600 MB budget ({rss} bytes)")
+        print(f"note: host resident set {rss / (1024 * 1024):.1f} MiB (budget 600 MiB)")
+
         # M1 acceptance: a viewer that dropped must be back within 1.5 s, with
         # a picture. The metric is the first frame after the reconnect, not the
         # welcome: a welcome without a frame is exactly the black-screen case.
