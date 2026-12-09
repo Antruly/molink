@@ -301,7 +301,13 @@ export function HostStatsCard() {
                     ? ` · ${t('stats.audioStream', {
                         packets: session.audio_packets,
                         bytes: audioSize(session.audio_bytes),
-                      })}`
+                      })}${
+                        session.audio_kbps === undefined
+                          ? ''
+                          : session.audio_kbps > 0
+                            ? ` · ${formatKbps(session.audio_kbps)}`
+                            : ` · ${t('stats.audioSilent')}`
+                      }`
                     : ''}
                   {session.input_events > 0
                     ? ` · ${t('stats.inputAge', {

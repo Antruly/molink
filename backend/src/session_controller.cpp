@@ -3467,10 +3467,15 @@ void session_controller::send_audio(audio_pcm_ptr pcm, bool resume) {
     }
     // Count what left the host, whichever carrier took it. The stats panel
     // reads these counters, so a channel that negotiated but never carried
-    // sound is visible without a packet capture.
+    // sound is visible without a packet capture. The same bytes also feed a
+    // closed rate window: the loopback gates silence, so the lifetime total
+    // alone cannot say whether the channel is quiet *now* or was never used.
     if (const std::shared_ptr<session_info> session = session_.lock()) {
       ++session->audio_packets;
       session->audio_bytes += out.size();
+      if (session->audio_rate) {
+        note_byte_rate(*session->audio_rate, out.size(), now_ms());
+      }
     }
   }
 }

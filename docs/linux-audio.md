@@ -107,6 +107,12 @@ note: audio stream 20 packets / 19200 bytes, 24000 Hz 1 ch
 订阅真正送出包时增长，所以「协商了音频但一直没声音」在面板上直接可见，不必
 抓包区分。
 
+同一行还带 `audio_kbps`：宿主把送给该会话的音频字节折进一个两秒窗口，关窗时
+发布比特率，与视频的 `stream_kbps` 用同一套折叠与过期规则（`stats/stream_rate`）。
+静音门会把安静时的包压掉，因此累计字节数无法回答「现在是不是在出声」——
+`audio_kbps=0` 表示通道开着但此刻静音，字段缺失表示还没关过窗（或旧版本 core）。
+面板据此把这一行显示成「音频 N 包 · K KiB · 128 kbps」或「… · 当前静音」。
+
 没有声卡或没有播放器的 runner 不失败，
 只打一行 `note: audio loopback stream not exercised (...)`，通道门禁与格式断言
 照常跑；Windows 侧的等价路径（WASAPI loopback）在同一套件里，播放器换成

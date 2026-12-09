@@ -197,6 +197,28 @@ void test_stream_rate() {
          "a stream that stopped reads as zero, not as the last rate");
 }
 
+// The audio channel folds its own bytes into a window on the same record. The
+// loopback gates silence, so the rate must fall back to zero after a quiet
+// stretch instead of repeating the last healthy number.
+void test_audio_rate() {
+  session_registry registry;
+  const auto session = registry.add(endpoint("10.0.0.8"));
+  expect(session != nullptr, "the audio-rate session is admitted");
+  expect(!registry.audio_kbps(session->id, 1000).has_value(),
+         "a session that carried no audio has no reading");
+  note_byte_rate(*session->audio_rate, 3000, 0);
+  note_byte_rate(*session->audio_rate, 3000, 2000);
+  const std::optional<uint32_t> rate = registry.audio_kbps(session->id, 2000);
+  expect(rate.has_value() && *rate == 24,
+         "the registry reports the folded audio rate for a live session");
+  expect(!registry.audio_kbps(session->id + 100, 2000).has_value(),
+         "an unknown session has no audio rate");
+  const std::optional<uint32_t> quiet = registry.audio_kbps(
+      session->id, 2000 + kWireRateStaleMs + 1);
+  expect(quiet.has_value() && *quiet == 0,
+         "a gated (silent) audio channel reads as zero, not as the last rate");
+}
+
 }  // namespace
 
 int main() {
@@ -208,6 +230,7 @@ int main() {
   test_capability_override();
   test_egress_drops();
   test_stream_rate();
+  test_audio_rate();
   if (failures == 0) {
     std::printf("session_registry: %d checks passed\n", checks);
     return 0;

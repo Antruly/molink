@@ -205,6 +205,13 @@ struct session_info {
   /// but nothing carried" from "audio is flowing".
   uint64_t audio_packets = 0;
   uint64_t audio_bytes = 0;
+  /// The same wire bytes folded into a closed rate window, so the panel can
+  /// show what the audio channel carries *now*. The loopback gates silence
+  /// (no packets while the host is quiet), so a lifetime byte total cannot
+  /// tell "silent right now" from "this viewer never subscribed"; a current
+  /// rate of zero says the channel is open but quiet.
+  std::shared_ptr<byte_rate_state> audio_rate =
+      std::make_shared<byte_rate_state>();
   /// Milliseconds from connection to the first frame this session accepted on
   /// the wire. 0 until that frame is sent, so the stats panel can show the
   /// quality target ("first frame <= 800 ms") instead of inferring it.
@@ -313,6 +320,10 @@ class session_registry {
   /// window. Nothing before the first window closes or when the session is
   /// gone; 0 once the stream has stopped long enough to be stale.
   std::optional<uint32_t> stream_kbps(uint32_t id, uint64_t now_ms) const;
+  /// Bits per second this session's audio channel put on the wire over the
+  /// last closed window. Nothing before one closes or when the session is
+  /// gone; 0 while the loopback is gated on silence or has gone stale.
+  std::optional<uint32_t> audio_kbps(uint32_t id, uint64_t now_ms) const;
   /// Records the file list just published to one session. A later pull is
   /// validated against it.
   void set_clipboard_offer(uint32_t id,

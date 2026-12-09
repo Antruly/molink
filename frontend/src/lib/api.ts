@@ -800,6 +800,11 @@ export interface HostStatsSession {
   /// until the viewer subscribes to the loopback channel.
   audio_packets: number
   audio_bytes: number
+  /// Bits per second the audio channel carried over the host's last closed
+  /// rate window. Absent before one closes and on cores that do not fold it;
+  /// 0 means the loopback is gated on silence right now (the channel is open
+  /// but quiet), which a lifetime byte total cannot express.
+  audio_kbps?: number
   /// Milliseconds from connection to the first frame the host put on the wire;
   /// 0 until that frame is sent.
   first_frame_ms: number

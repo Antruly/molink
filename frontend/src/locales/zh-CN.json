@@ -660,6 +660,7 @@
     "rtt": "RTT {{value}} ms",
     "firstFrame": "首帧 {{value}} ms",
     "audioStream": "音频 {{packets}} 包 · {{bytes}}",
+    "audioSilent": "当前静音",
     "inputAge": "输入 {{value}} 前",
     "noInput": "暂无输入",
     "noViewer": "暂无客户端上报",
