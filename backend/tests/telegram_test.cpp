@@ -3,12 +3,20 @@
 // socket and no Bot API are involved, so this runs wherever the core builds.
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 #include "notify/session_events.h"
 #include "notify/telegram_rules.h"
+#include "notify/telegram_store.h"
 
 namespace {
 
@@ -564,6 +572,108 @@ void test_tracker_retries() {
   expect(tracker.tracked() == 0, "the abandoned entry is forgotten");
 }
 
+void test_parse_bind_command() {
+  expect(molink::notify::parse_bind_command("/bind 123456") == "123456",
+         "a /bind with six digits carries the code");
+  expect(molink::notify::parse_bind_command("  /BIND 000007\n") == "000007",
+         "the verb is case-insensitive and leading zeros survive");
+  expect(molink::notify::parse_bind_command("/bind@molink_bot 424242") ==
+             "424242",
+         "the client's @botname suffix is stripped");
+  expect(molink::notify::parse_bind_command("/bind 12345").empty(),
+         "a five-digit code is not the code the host printed");
+  expect(molink::notify::parse_bind_command("/bind 1234567").empty(),
+         "a seven-digit code is not the code the host printed");
+  expect(molink::notify::parse_bind_command("/bind abcdef").empty(),
+         "letters are not a code");
+  expect(molink::notify::parse_bind_command("/bind").empty(),
+         "a bind without a code does nothing");
+  expect(molink::notify::parse_bind_command("bind 123456").empty(),
+         "free text is not a command");
+  expect(molink::notify::parse_bind_command("/approve 123456").empty(),
+         "another command with six digits is not a bind");
+}
+
+void test_scan_bind_updates() {
+  // Update 1 binds from a private chat; 2 is the same code typed into a group;
+  // 3 is stale (queued before the host started); 4 is an unrelated message;
+  // 5 is a button press.
+  const std::string body = R"({"ok":true,"result":[
+    {"update_id":101,"message":{"message_id":1,"date":1700000100,
+      "text":"/bind 123456","chat":{"id":777,"type":"private"}}},
+    {"update_id":102,"message":{"message_id":2,"date":1700000101,
+      "text":"/bind 123456","chat":{"id":-100,"type":"group"}}},
+    {"update_id":103,"message":{"message_id":3,"date":1700000001,
+      "text":"/bind 123456","chat":{"id":888,"type":"private"}}},
+    {"update_id":104,"message":{"message_id":4,"date":1700000102,
+      "text":"hello","chat":{"id":999,"type":"private"}}},
+    {"update_id":105,"callback_query":{"id":"cb","data":"ap|3|0123456789abcdef",
+      "message":{"message_id":5,"date":1700000103,
+        "chat":{"id":777,"type":"private"}}}}
+  ]})";
+  const molink::notify::bind_scan scan =
+      molink::notify::scan_bind_updates(200, body, 1700000050);
+  expect(scan.ok, "a Bot API answer is parsed");
+  expect(scan.next_offset == 106, "the offset is one past the last update");
+  expect(scan.requests.size() == 1, "only the private, fresh message binds");
+  if (scan.requests.size() == 1) {
+    expect(scan.requests[0].chat_id == "777", "the private chat id is carried");
+    expect(scan.requests[0].code == "123456", "the code is carried");
+  }
+  expect(scan.ignored == 4, "group, stale, free text and callback are counted");
+
+  const molink::notify::bind_scan rejected =
+      molink::notify::scan_bind_updates(401, R"({"ok":false})", 0);
+  expect(!rejected.ok && contains(rejected.error, "http status 401"),
+         "a rejected getUpdates is reported, not treated as empty");
+
+  const molink::notify::bind_scan garbage =
+      molink::notify::scan_bind_updates(200, "<html>", 0);
+  expect(!garbage.ok && !garbage.error.empty(),
+         "a proxy answer is reported as invalid, not thrown");
+}
+
+void test_bound_chat_store() {
+  namespace fs = std::filesystem;
+  const fs::path dir =
+      fs::temp_directory_path() / "molink-telegram-store-test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+
+  expect(molink::notify::load_bound_chat(dir.string()).empty(),
+         "no file means no saved chat");
+  std::string error;
+  expect(molink::notify::save_bound_chat(dir.string(), "424242", error),
+         "a chat id is saved");
+  expect(error.empty(), "a successful save clears the error");
+  expect(molink::notify::load_bound_chat(dir.string()) == "424242",
+         "the saved chat id is read back");
+
+#if !defined(_WIN32)
+  struct stat info {};
+  const std::string path = molink::notify::bound_chat_path(dir.string());
+  expect(::stat(path.c_str(), &info) == 0 &&
+             (info.st_mode & 0777) == 0600,
+         "the saved file is owner-only");
+#endif
+
+  error.clear();
+  expect(!molink::notify::save_bound_chat(dir.string(), "not-a-chat", error),
+         "a value that is not a chat id is refused");
+  expect(!error.empty(), "the refusal explains itself");
+
+  {
+    std::ofstream raw(molink::notify::bound_chat_path(dir.string()),
+                      std::ios::trunc);
+    raw << "  -1001234567 \n";
+  }
+  expect(molink::notify::load_bound_chat(dir.string()) == "-1001234567",
+         "surrounding whitespace is trimmed on read");
+
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -578,6 +688,9 @@ int main() {
   test_url();
   test_text();
   test_parse_command();
+  test_parse_bind_command();
+  test_scan_bind_updates();
+  test_bound_chat_store();
   test_parse_updates();
   test_approval_keyboard();
   test_parse_approval_callback();

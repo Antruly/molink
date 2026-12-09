@@ -36,7 +36,8 @@ class telegram_notifier {
   telegram_notifier(telegram_config config, std::string device_name,
                     std::shared_ptr<access_request_registry> registry,
                     std::shared_ptr<session_event_queue> events = {},
-                    loop_post post_to_loop = {});
+                    loop_post post_to_loop = {},
+                    std::function<bool(const std::string&)> save_chat = {});
   ~telegram_notifier();
 
   telegram_notifier(const telegram_notifier&) = delete;
@@ -48,9 +49,15 @@ class telegram_notifier {
 
   bool started() const { return thread_.joinable(); }
 
-  /// Chat the alerts go to; empty when the notifier was never configured.
-  /// Safe to read from any thread: the configuration is fixed at construction.
-  const std::string& chat_id() const { return config_.chat_id; }
+  /// Chat the alerts go to; empty while the binding flow is waiting for the
+  /// first `/bind <code>`. Safe to read from any thread.
+  std::string chat_id() const;
+  /// True once a chat is bound, whether from the environment, the persisted
+  /// file or a `/bind` in this run.
+  bool bound() const { return !chat_id().empty(); }
+  /// Six digits to send to the bot while unbound; empty once bound. Only the
+  /// local page asks for this.
+  std::string bind_code() const;
   bool subscribes_access_requests() const { return config_.access_requests; }
   bool subscribes_session_events() const { return config_.session_events; }
 
@@ -67,11 +74,23 @@ class telegram_notifier {
     uint64_t events_dropped = 0;
     uint64_t callbacks = 0;
     uint64_t callbacks_stale = 0;
+    /// Chats bound through `/bind` during this run.
+    uint64_t binds = 0;
   };
   counters snapshot() const;
 
  private:
   void run();
+  /// getUpdates while no chat is bound: looks for `/bind <code>` in private
+  /// chats and binds the first matching one. Shares the offset with the normal
+  /// approval poll, so a message is consumed exactly once either way.
+  void poll_bind_updates();
+  /// Applies one matching `/bind`: records the chat, persists it, confirms in
+  /// the chat.
+  void bind_chat(const std::string& chat);
+  /// Drains queued session events while unbound; they have no destination and
+  /// are counted as dropped rather than sent later.
+  void drop_session_events();
   /// Drains queued session events and sends at most kEventsPerTick of them.
   /// Runs before the access-request poll so a disconnect notice is not stuck
   /// behind an approval round trip.
@@ -108,10 +127,19 @@ class telegram_notifier {
   std::shared_ptr<session_event_queue> events_;
   session_event_gate gate_;
   loop_post post_;
+  std::function<bool(const std::string&)> save_chat_;
   std::thread thread_;
-  std::mutex mutex_;
+  /// Guards chat_id_ / bind_code_: the HTTP thread reads them while the
+  /// notifier thread writes them after a `/bind`.
+  mutable std::mutex mutex_;
   std::condition_variable wake_;
   bool stop_ = false;
+  std::string chat_id_;
+  std::string bind_code_;
+  /// Wrong `/bind` codes in a row. Rotating after a few keeps a stranger from
+  /// walking a million guesses; the local user just reads the new code from
+  /// the log or the local page.
+  uint32_t bind_failures_ = 0;
   alert_tracker tracker_;
   approval_tickets tickets_;
   /// Offset for the next getUpdates. Only the notifier thread touches it.
@@ -131,6 +159,7 @@ class telegram_notifier {
   std::atomic<uint64_t> events_dropped_{0};
   std::atomic<uint64_t> callbacks_{0};
   std::atomic<uint64_t> callbacks_stale_{0};
+  std::atomic<uint64_t> binds_{0};
 };
 
 }  // namespace notify

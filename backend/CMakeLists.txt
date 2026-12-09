@@ -252,6 +252,7 @@ set(MOLINK_CORE_SOURCES
   src/notify/telegram_rules.cpp
   src/notify/session_events.cpp
   src/notify/telegram.cpp
+  src/notify/telegram_store.cpp
   src/capture/dirty_rects.cpp
   src/capture/av1_encoder.cpp
   src/capture/vpx_stream_encoder.cpp
@@ -1600,6 +1601,7 @@ add_executable(molink-core-telegram-test
   tests/telegram_test.cpp
   src/notify/telegram_rules.cpp
   src/notify/session_events.cpp
+  src/notify/telegram_store.cpp
 )
 target_include_directories(molink-core-telegram-test PRIVATE src)
 if(UVP_UVCPP_TARGET AND TARGET ${UVP_UVCPP_TARGET})

@@ -45,6 +45,7 @@
 #include "lock_state.h"
 #include "network_settings.h"
 #include "notify/telegram.h"
+#include "notify/telegram_store.h"
 #include "input/input.h"
 #include "platform/display_session.h"
 #include "platform/executable.h"
@@ -1062,24 +1063,39 @@ int main(int argc, char** argv) {
       [&app](std::function<void()> fn) { app.post(std::move(fn)); },
       server_client_state, registry, session_opts);
 
-  // Access-request alerts for a bound Telegram chat. Off unless both the bot
-  // token and the chat id are in the environment: the settings file is served
-  // to the local page, so a bot token must never be stored there. The token is
-  // masked in every line this module writes. Created before the HTTP routes
-  // because /api/stats reports its counters, and those closures capture the
-  // dependency table by value.
-  const notify::telegram_config telegram_config =
+  // Access-request alerts for a Telegram chat. The token comes from the
+  // environment (the settings file is served to the local page, so a secret
+  // must never be stored there). The chat is either in the environment, in the
+  // id a previous `/bind` saved, or bound at runtime: the startup line prints
+  // a six-digit code to send to the bot. Created before the HTTP routes
+  // because /api/stats and /api/telegram/bind report it, and those closures
+  // capture the dependency table by value.
+  notify::telegram_config telegram_config =
       notify::parse_telegram_config(
           [](const char* name) -> const char* { return std::getenv(name); });
+  bool telegram_chat_from_file = false;
+  if (telegram_config.chat_id.empty() && !telegram_config.token.empty()) {
+    const std::string saved =
+        notify::load_bound_chat(config_directory());
+    if (!saved.empty()) {
+      telegram_config.chat_id = saved;
+      telegram_chat_from_file = true;
+    }
+  }
   std::shared_ptr<notify::telegram_notifier> telegram;
-  if (notify::telegram_usable(telegram_config)) {
+  if (notify::telegram_startable(telegram_config)) {
     // Approvals from the chat are applied on the loop: the registry callback
     // writes to a session transport, and the notifier thread must never do
     // that. `post` is the supported cross-thread hop.
+    const std::string config_dir = config_directory();
     telegram = std::make_shared<notify::telegram_notifier>(
         telegram_config, auth->settings().device_name, access_requests,
         telegram_events,
-        [&app](std::function<void()> fn) { app.post(std::move(fn)); });
+        [&app](std::function<void()> fn) { app.post(std::move(fn)); },
+        [config_dir](const std::string& chat) {
+          std::string error;
+          return notify::save_bound_chat(config_dir, chat, error);
+        });
     telegram->start();
     deps.telegram = telegram;
     std::string events;
@@ -1088,11 +1104,20 @@ int main(int argc, char** argv) {
       if (!events.empty()) events += ",";
       events += "session_event";
     }
-    std::fprintf(stderr,
-                 "molink: telegram alerts to chat %s via bot %s (events: %s)\n",
-                 telegram_config.chat_id.c_str(),
-                 notify::mask_bot_token(telegram_config.token).c_str(),
-                 events.c_str());
+    if (!telegram->chat_id().empty()) {
+      std::fprintf(stderr,
+                   "molink: telegram alerts to chat %s via bot %s (events: %s%s)\n",
+                   telegram->chat_id().c_str(),
+                   notify::mask_bot_token(telegram_config.token).c_str(),
+                   events.c_str(),
+                   telegram_chat_from_file ? ", bound from the saved chat" : "");
+    } else {
+      std::fprintf(stderr,
+                   "molink: telegram binding: send /bind %s to bot %s in a "
+                   "private chat\n",
+                   telegram->bind_code().c_str(),
+                   notify::mask_bot_token(telegram_config.token).c_str());
+    }
   } else if (!telegram_config.token.empty() &&
              !telegram_config.chat_id.empty()) {
     // The destination is complete; nothing asked for a known event. Say which
@@ -1103,8 +1128,8 @@ int main(int argc, char** argv) {
   } else if (!telegram_config.token.empty() ||
              !telegram_config.chat_id.empty()) {
     std::fprintf(stderr,
-                 "molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN and "
-                 "MOLINK_TELEGRAM_CHAT_ID must both be set\n");
+                 "molink: telegram alerts off: MOLINK_TELEGRAM_BOT_TOKEN is "
+                 "required (the chat id may be bound later with /bind)\n");
   }
 
   register_http_routes(app, deps);

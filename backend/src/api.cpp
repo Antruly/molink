@@ -786,7 +786,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     const std::string& path = req.path();
     const bool is_api = path.compare(0, 5, "/api/") == 0;
     // /api/device is loopback-only and self-checks the peer address.
+    // /api/telegram/bind is the same: loopback peer plus loopback Host, and
+    // its answer is the code the console already printed for that user.
     if (!is_api || path == "/api/health" || path == "/api/device" ||
+        path == "/api/telegram/bind" ||
         path == "/api/state" || path == "/api/login" ||
         path == "/api/transports" || path == "/api/ui-preferences") {
       next();
@@ -1158,6 +1161,29 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
         deps.server ? deps.server->status() : server_status{};
     return server_status_json(set, status);
   };
+  // The bind code is what turns a private chat into the alert destination, and
+  // the same code later approves access requests from that chat. It is printed
+  // to the local console, so it must not leave the machine: loopback peer plus
+  // loopback Host, and never through /api/stats (which a remote session token
+  // can read).
+  app.get("/api/telegram/bind",
+          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
+                 uvcpp_web_next) {
+            if (!is_loopback_peer(req.peer_ip()) ||
+                !loopback_host_header(req)) {
+              resp.status(403).json_str(R"({"code":"loopback_only"})");
+              resp.end();
+              return;
+            }
+            uvcpp_json body;
+            const bool started = deps.telegram && deps.telegram->started();
+            body["enabled"] = started;
+            body["bound"] = deps.telegram && deps.telegram->bound();
+            body["chat_id"] = deps.telegram ? deps.telegram->chat_id() : "";
+            body["code"] = deps.telegram ? deps.telegram->bind_code() : "";
+            resp.set_header("Cache-Control", "no-store").json(body);
+            resp.end();
+          });
   app.get("/api/server",
           [deps, server_json](uvcpp_web_request& req, uvcpp_web_response& resp,
                               uvcpp_web_next) {
@@ -4438,6 +4464,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             telegram["enabled"] =
                 deps.telegram && deps.telegram->started();
             telegram["chat_id"] = deps.telegram ? deps.telegram->chat_id() : "";
+            telegram["bound"] = deps.telegram && deps.telegram->bound();
+            telegram["binding"] = deps.telegram && deps.telegram->started() &&
+                                  !deps.telegram->bound();
             telegram["access_requests"] =
                 deps.telegram && deps.telegram->subscribes_access_requests();
             telegram["session_events"] =

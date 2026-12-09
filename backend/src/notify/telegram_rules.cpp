@@ -113,6 +113,41 @@ bool telegram_usable(const telegram_config& config) {
          (config.access_requests || config.session_events);
 }
 
+bool telegram_startable(const telegram_config& config) {
+  return !config.token.empty() &&
+         (config.access_requests || config.session_events);
+}
+
+std::string parse_bind_command(const std::string& text) {
+  const std::string trimmed = trim(text);
+  if (trimmed.size() < 2 || trimmed.front() != '/') return std::string();
+  std::size_t end = 1;
+  while (end < trimmed.size() &&
+         !std::isspace(static_cast<unsigned char>(trimmed[end]))) {
+    ++end;
+  }
+  std::string verb = trimmed.substr(1, end - 1);
+  const std::size_t at = verb.find('@');
+  if (at != std::string::npos) verb.resize(at);
+  std::transform(verb.begin(), verb.end(), verb.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  if (verb != "bind") return std::string();
+
+  while (end < trimmed.size() &&
+         std::isspace(static_cast<unsigned char>(trimmed[end]))) {
+    ++end;
+  }
+  const std::string code = trimmed.substr(end);
+  // The code the startup line printed is exactly six digits; anything else is
+  // a typo or someone probing, and neither may bind a chat.
+  if (code.size() != 6) return std::string();
+  for (const unsigned char c : code) {
+    if (!std::isdigit(c)) return std::string();
+  }
+  return code;
+}
+
 std::string mask_bot_token(const std::string& token) {
   const std::size_t colon = token.find(':');
   if (colon == std::string::npos) return "***";
@@ -578,6 +613,75 @@ void approval_tickets::forget(const std::vector<uint32_t>& pending) {
                       pending.end();
     it = live ? std::next(it) : entries_.erase(it);
   }
+}
+
+bind_scan scan_bind_updates(uint32_t status, const std::string& body,
+                            uint64_t min_message_unix) {
+  bind_scan out;
+  const std::string status_text = "http status " + std::to_string(status);
+  if (body.empty()) {
+    out.error = "empty getUpdates response (" + status_text + ")";
+    return out;
+  }
+  const nlohmann::json answer = nlohmann::json::parse(
+      body, /*cb=*/nullptr, /*allow_exceptions=*/false);
+  if (answer.is_discarded() || !answer.is_object()) {
+    out.error = "invalid getUpdates response (" + status_text + ")";
+    return out;
+  }
+  if (status < 200 || status >= 300 || !answer.value("ok", false)) {
+    out.error = bounded(answer.value(
+        "description", std::string("getUpdates failed (" + status_text + ")")));
+    return out;
+  }
+  const auto result = answer.find("result");
+  if (result == answer.end() || !result->is_array()) {
+    out.error = "getUpdates answer has no result array";
+    return out;
+  }
+
+  for (const nlohmann::json& update : *result) {
+    if (!update.is_object()) continue;
+    const int64_t update_id = update.value("update_id", int64_t(0));
+    if (update_id > 0) {
+      const uint64_t next = static_cast<uint64_t>(update_id) + 1;
+      if (next > out.next_offset) out.next_offset = next;
+    }
+    const auto message = update.find("message");
+    if (message == update.end() || !message->is_object()) {
+      ++out.ignored;
+      continue;
+    }
+    const auto chat = message->find("chat");
+    const auto id = chat != message->end() && chat->is_object()
+                        ? chat->find("id")
+                        : message->end();
+    if (chat == message->end() || !chat->is_object() ||
+        chat->value("type", std::string()) != "private" ||
+        id == chat->end() || id->is_null()) {
+      // Groups and channels are counted, never allowed: binding the alerts
+      // into a room would hand the approval buttons to everyone in it.
+      ++out.ignored;
+      continue;
+    }
+    const std::string chat_id = id->is_string()
+                                    ? id->get<std::string>()
+                                    : std::to_string(id->get<int64_t>());
+    const int64_t date = message->value("date", int64_t(0));
+    const std::string code =
+        parse_bind_command(message->value("text", std::string()));
+    if (chat_id.empty() || code.empty() ||
+        (date > 0 && static_cast<uint64_t>(date) < min_message_unix)) {
+      ++out.ignored;
+      continue;
+    }
+    bind_request request;
+    request.chat_id = chat_id;
+    request.code = code;
+    out.requests.push_back(std::move(request));
+  }
+  out.ok = true;
+  return out;
 }
 
 }  // namespace molink::notify
