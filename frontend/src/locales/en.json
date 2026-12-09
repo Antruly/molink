@@ -682,7 +682,9 @@
       "files": "Files",
       "chat": "Chat",
       "terminal": "Terminal"
-    }
+    },
+    "channelsRefused": "not granted: {{names}}",
+    "channelsRefusedHint": "The viewer asked for these channels in hello, but this host does not serve them: the remote terminal switch may be off, or this connection's intent does not carry video."
   },
   "service": {
     "promptTitle": "Install the background service?",

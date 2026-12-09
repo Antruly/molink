@@ -788,8 +788,14 @@ export interface HostStatsSession {
   session: string
   authenticated: boolean
   intent: string
-  channels_declared: number
+  channels_declared: boolean
   channels: HostStatsChannels
+  /// What the viewer asked for in hello, before the host's own gates. Equal
+  /// to `channels` on a legacy hello that declared nothing.
+  channels_requested?: HostStatsChannels
+  /// Channels the viewer asked for that the host would not carry (the remote
+  /// terminal switch, intent rules). Empty when it asked for nothing.
+  channels_refused?: string[]
   frames_sent: number
   /// Input events this viewer injected since it connected. 0 means the page
   /// has not sent any (it may only be watching).

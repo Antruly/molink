@@ -130,6 +130,27 @@ void test_names_are_exact() {
   expect(channel_from_name("clipboard", channel), "the exact name matches");
 }
 
+void test_refusals_name_only_what_was_asked_and_held_back() {
+  const uint32_t asked = channel_bit(session_channel::video) |
+                         channel_bit(session_channel::terminal);
+  const uint32_t granted = channel_bit(session_channel::video);
+  const std::vector<std::string> refused =
+      channel_refused_names(asked, granted);
+  expect(refused.size() == 1, "one asked channel was held back");
+  expect(!refused.empty() && refused[0] == "terminal",
+         "the refusal is named terminal");
+  expect(channel_refused_names(granted, granted).empty(),
+         "a fully granted request has no refusal");
+  expect(channel_refused_names(0, granted).empty(),
+         "a viewer that asked for nothing has no refusal");
+  // Granted channels the viewer never asked for are not refusals: a legacy
+  // hello gets the whole host vocabulary and must not be told it was denied.
+  expect(channel_refused_names(channel_bit(session_channel::video),
+                               kHostChannels)
+             .empty(),
+         "extra grants are not reported as refusals");
+}
+
 void test_list_string_is_stable_and_ordered() {
   const uint32_t mask = channel_bit(session_channel::chat) |
                         channel_bit(session_channel::video) |
@@ -155,6 +176,7 @@ int main() {
   test_empty_list_is_an_explicit_opt_out();
   test_terminal_is_recognized_and_granted();
   test_names_are_exact();
+  test_refusals_name_only_what_was_asked_and_held_back();
   test_list_string_is_stable_and_ordered();
   if (failures != 0) {
     std::fprintf(stderr, "%d/%d checks failed\n", failures, checks);

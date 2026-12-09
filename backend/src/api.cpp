@@ -4535,6 +4535,29 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               channel_json["chat"] = channels.chat;
               channel_json["terminal"] = channels.terminal;
               item["channels"] = std::move(channel_json);
+              // What the viewer asked for before the host's own gates, and
+              // the names it did not get. Without these two the row shows a
+              // held-back terminal as "never asked", which is the wrong
+              // conclusion when the host switch is off.
+              const channel_state requested =
+                  channel_state_from_mask(s.channels_requested);
+              uvcpp_json requested_json;
+              requested_json["video"] = requested.video;
+              requested_json["audio"] = requested.audio;
+              requested_json["input"] = requested.input;
+              requested_json["clipboard"] = requested.clipboard;
+              requested_json["files"] = requested.files;
+              requested_json["chat"] = requested.chat;
+              requested_json["terminal"] = requested.terminal;
+              item["channels_requested"] = std::move(requested_json);
+              uvcpp_json refused = uvcpp_json::array();
+              if (s.channels_declared) {
+                for (const std::string& name : protocol::channel_refused_names(
+                         s.channels_requested, s.channels)) {
+                  refused.push_back(name);
+                }
+              }
+              item["channels_refused"] = std::move(refused);
               item["frames_sent"] = s.frames_sent;
               // Which low-delay stream this viewer is on, and its own bytes.
               // Two viewers with different decoders can be on different rungs
