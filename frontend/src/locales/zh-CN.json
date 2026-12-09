@@ -665,6 +665,7 @@
     "noViewer": "暂无客户端上报",
     "stale": "数据过期",
     "pressureDrops": "已丢弃 {{value}} 帧",
+    "pressureDropRate": "每分钟丢 {{value}} 帧",
     "pressureControl": "控制通道排队 {{value}} 字节",
     "pressureQueue": "画面排队 {{value}} KiB",
     "pressureCounts": "累计丢帧 {{drops}} · 画面排队 {{queue}} KiB · 控制排队 {{control}} B",

@@ -665,6 +665,7 @@
     "noViewer": "no viewer report",
     "stale": "stale",
     "pressureDrops": "{{value}} frames dropped",
+    "pressureDropRate": "dropping {{value}} frames/min",
     "pressureControl": "{{value}} B control queued",
     "pressureQueue": "{{value}} KiB video queued",
     "pressureCounts": "drops {{drops}} · video {{queue}} KiB · control {{control}} B",

@@ -46,3 +46,32 @@ test('a control backlog outranks a video backlog, because it delays input replie
     'control',
   )
 })
+
+test('a viewer that stopped losing frames is no longer congested', () => {
+  // The lifetime counter keeps the frames it lost during one stutter; the
+  // host's windowed rate is what says they are not still being lost.
+  assert.equal(
+    sessionPressure({ egress_drops: 40, drop_rate_per_min: 0 }),
+    'ok',
+  )
+  assert.equal(
+    sessionPressure({
+      egress_drops: 40,
+      drop_rate_per_min: 0,
+      control_backlog_bytes: 64,
+    }),
+    'control',
+  )
+})
+
+test('a live drop rate outranks a backlog even though the total is small', () => {
+  assert.equal(
+    sessionPressure({
+      egress_drops: 3,
+      drop_rate_per_min: 120,
+      backlog_bytes: 4 * BACKLOG_WARN_BYTES,
+      control_backlog_bytes: 64,
+    }),
+    'drops',
+  )
+})

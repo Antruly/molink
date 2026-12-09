@@ -254,7 +254,11 @@ export function HostStatsCard() {
             const pressure = sessionPressure(session)
             const pressureNote =
               pressure === 'drops'
-                ? t('stats.pressureDrops', { value: session.egress_drops })
+                ? (session.drop_rate_per_min ?? 0) > 0
+                  ? t('stats.pressureDropRate', {
+                      value: session.drop_rate_per_min,
+                    })
+                  : t('stats.pressureDrops', { value: session.egress_drops })
                 : pressure === 'control'
                   ? t('stats.pressureControl', {
                       value: session.control_backlog_bytes,
@@ -307,7 +311,7 @@ export function HostStatsCard() {
                     <span className="text-warn"> · {pressureNote}</span>
                   ) : null}
                 </span>
-                {pressure !== 'ok' ? (
+                {pressure !== 'ok' || (session.egress_drops ?? 0) > 0 ? (
                   <div className="w-full pl-6 text-[10px] tabular-nums text-muted/80">
                     {t('stats.pressureCounts', {
                       drops: session.egress_drops ?? 0,
