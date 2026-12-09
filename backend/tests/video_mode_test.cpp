@@ -190,11 +190,53 @@ void test_auto_releases_stream_always() {
          "tiles also releases the forced stream");
 }
 
+void test_refused_codecs_name_the_downgrade() {
+  using molink::refused_stream_codecs;
+  using molink::stream_codec_capabilities;
+
+  stream_codec_capabilities host;
+  stream_codec_capabilities viewer;
+  viewer.av1 = viewer.vp9 = viewer.vp8 = viewer.h264 = true;
+
+  // A build with no stream encoder at all refuses every codec the viewer
+  // advertised, in preference order.
+  std::vector<std::string> refused = refused_stream_codecs(host, viewer);
+  expect(refused.size() == 4 && refused[0] == "av1" && refused[1] == "vp9" &&
+             refused[2] == "vp8" && refused[3] == "h264",
+         "every advertised codec is refused in preference order");
+
+  // A fully capable host refuses nothing, so a legacy viewer's welcome is
+  // unchanged.
+  host.av1 = host.vp9 = host.vp8 = host.h264 = true;
+  expect(refused_stream_codecs(host, viewer).empty(),
+         "a host with every encoder refuses nothing");
+
+  // Only the gap is named: an AV1-only host still explains the missing VP9.
+  host = stream_codec_capabilities{};
+  host.av1 = true;
+  refused = refused_stream_codecs(host, viewer);
+  expect(refused.size() == 3 && !contains(refused, "av1") &&
+             contains(refused, "vp9") && contains(refused, "h264"),
+         "a partial host names exactly the codecs it cannot encode");
+
+  // An old viewer that only speaks H.264 is refused only when H.264 is gone.
+  stream_codec_capabilities h264_viewer;
+  h264_viewer.h264 = true;
+  stream_codec_capabilities vp9_host;
+  vp9_host.vp9 = true;
+  refused = refused_stream_codecs(vp9_host, h264_viewer);
+  expect(refused.size() == 1 && refused[0] == "h264",
+         "a missing H.264 encoder is reported to an H.264-only viewer");
+  expect(refused_stream_codecs(vp9_host, stream_codec_capabilities{}).empty(),
+         "a viewer that asks for nothing is refused nothing");
+}
+
 }  // namespace
 
 int main() {
   test_settings_values_normalise();
   test_welcome_advertises_both_paths_in_auto();
+  test_refused_codecs_name_the_downgrade();
   test_stream_always_preference_overrides_mode();
   test_explicit_codec_locks_the_stream();
   test_auto_releases_stream_always();
