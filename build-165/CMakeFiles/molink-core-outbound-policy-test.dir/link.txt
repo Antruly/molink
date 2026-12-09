@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-outbound-policy-test.dir/link.d "CMakeFiles/molink-core-outbound-policy-test.dir/tests/outbound_policy_test.cpp.o" "CMakeFiles/molink-core-outbound-policy-test.dir/src/net/outbound_policy.cpp.o" "CMakeFiles/molink-core-outbound-policy-test.dir/src/diag_log.cpp.o" -o molink-core-outbound-policy-test

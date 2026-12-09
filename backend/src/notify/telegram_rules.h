@@ -111,6 +111,60 @@ struct telegram_command {
 
 telegram_command parse_command(const std::string& text);
 
+/// `/bind <code>`: the one-time code a local user generated on the settings
+/// page, typed into the chat that should receive alerts. Returns an empty
+/// string for anything else, including `/bind` with no argument.
+std::string parse_bind_command(const std::string& text);
+
+/// One shared secret between the settings page and the notifier. `expires_ms`
+/// is a monotonic deadline supplied by the caller.
+struct bind_request {
+  std::string chat_id;
+  std::string code;
+};
+
+/// The single live binding code.
+///
+/// A code is minted on demand, lives for ten minutes, is consumed by the first
+/// matching `/bind`, and dies after five wrong guesses, so a six-digit code
+/// cannot be brute-forced by a stranger who found the bot. Only one code is
+/// live at a time: asking for a new one invalidates the previous code instead
+/// of widening the window.
+class binding_authority {
+ public:
+  static constexpr uint64_t kLifetimeMs = 10 * 60 * 1000;
+  static constexpr int kMaxAttempts = 5;
+
+  enum class outcome {
+    /// Matched a live code; it is now consumed.
+    accepted,
+    /// Live code, wrong value. Counted; the code dies on the last attempt.
+    wrong,
+    /// The code existed but outlived kLifetimeMs.
+    expired,
+    /// No code is pending (never issued, already consumed or burned).
+    none,
+  };
+
+  /// Mints a random six-digit code, replacing any previous one. `now_ms` is
+  /// monotonic.
+  std::string issue(uint64_t now_ms);
+  /// Fixed-code overload for tests.
+  void issue(uint64_t now_ms, const std::string& code);
+  outcome redeem(const std::string& candidate, uint64_t now_ms);
+
+  bool pending(uint64_t now_ms) const;
+  /// Deadline of the live code, 0 when none. Exposed so the settings page can
+  /// tell the user how long the code is good for.
+  uint64_t expires_ms() const { return expires_ms_; }
+  int attempts_left() const { return kMaxAttempts - attempts_; }
+
+ private:
+  std::string code_;
+  uint64_t expires_ms_ = 0;
+  int attempts_ = 0;
+};
+
 /// One inline-keyboard press: the answer to an alert message, carrying a
 /// one-shot token instead of a typed command.
 ///
@@ -148,6 +202,10 @@ struct updates_result {
   uint64_t next_offset = 0;
   std::vector<telegram_command> commands;
   std::vector<approval_callback> callbacks;
+  /// `/bind <code>` messages from any private chat. The notifier decides
+  /// whether the host is still unbound and whether the code matches; parsing
+  /// here keeps the Bot API shape in one place.
+  std::vector<bind_request> binds;
   /// Non-command messages from the bound chat, and all messages from other
   /// chats. Reported once per batch, never answered.
   uint32_t ignored = 0;

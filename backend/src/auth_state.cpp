@@ -601,6 +601,24 @@ void auth_state::set_host_only(bool host_only) {
   persist_locked();
 }
 
+void auth_state::set_telegram_chat(std::string chat_id) {
+  while (!chat_id.empty() &&
+         (chat_id.back() == '\r' || chat_id.back() == '\n' ||
+          chat_id.back() == ' ' || chat_id.back() == '\t')) {
+    chat_id.pop_back();
+  }
+  std::size_t start = 0;
+  while (start < chat_id.size() &&
+         (chat_id[start] == ' ' || chat_id[start] == '\t')) {
+    ++start;
+  }
+  chat_id = chat_id.substr(start);
+  if (chat_id.size() > 64) chat_id.resize(64);
+  std::lock_guard<std::mutex> lock(mutex_);
+  settings_.telegram_chat_id = std::move(chat_id);
+  persist_locked();
+}
+
 void auth_state::set_allow_access_requests(bool allow) {
   std::lock_guard<std::mutex> lock(mutex_);
   settings_.allow_access_requests = allow;

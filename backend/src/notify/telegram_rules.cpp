@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "platform/secure_random.h"
+
 namespace molink::notify {
 namespace {
 
@@ -134,7 +136,6 @@ std::string send_message_url(const telegram_config& config) {
 }
 
 telegram_command parse_command(const std::string& text) {
-  telegram_command out;
   const std::string trimmed = trim(text);
   if (trimmed.size() < 2 || trimmed.front() != '/') return out;
 

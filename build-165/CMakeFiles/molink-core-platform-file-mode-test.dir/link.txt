@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-file-mode-test.dir/link.d "CMakeFiles/molink-core-platform-file-mode-test.dir/tests/platform_file_mode_test.cpp.o" "CMakeFiles/molink-core-platform-file-mode-test.dir/src/platform/file_mode.cpp.o" -o molink-core-platform-file-mode-test

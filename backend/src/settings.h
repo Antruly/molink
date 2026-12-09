@@ -94,6 +94,11 @@ struct app_settings {
   /// a change applies to the next one and never drops an established session.
   std::string ip_allowlist;
   std::string device_name;
+  /// Chat id this host may send Telegram alerts to, learned through the
+  /// one-time binding code on the settings page (the bot token itself stays in
+  /// the environment, never here). Empty means unbound. Not a credential: a
+  /// chat id cannot send anything without the token.
+  std::string telegram_chat_id;
 
   /// Host-side AV1 encoding. When on, the capture thread encodes the changed
   /// picture as AV1 and the page paints the core's decode of it.

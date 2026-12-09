@@ -119,6 +119,9 @@ class auth_state {
   /// Host-only edition: refuse every outbound session this core would open,
   /// except a loopback self-connection.
   void set_host_only(bool host_only);
+  /// Telegram chat learned through the one-time binding code. Empty unbinds.
+  /// Persisted like every other setting; the bot token is not stored here.
+  void set_telegram_chat(std::string chat_id);
   /// Toggle the no-code approval flow without touching the other access
   /// switches. Defaults to enabled.
   void set_allow_access_requests(bool allow);

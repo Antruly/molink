@@ -232,6 +232,8 @@ app_settings load_settings() {
       }
     } else if (key == "device_name") {
       if (!value.empty()) settings.device_name = value;
+    } else if (key == "telegram_chat_id") {
+      settings.telegram_chat_id = value;
     } else if (key == "server_enabled") {
       settings.server_enabled = parse_bool(value, true);
     } else if (key == "avatar") {
@@ -389,6 +391,7 @@ void save_settings(const app_settings& settings) {
          << settings.keyframe_interval_seconds << "\n";
   stream << "audio_quality=" << settings.audio_quality << "\n";
   stream << "device_name=" << settings.device_name << "\n";
+  stream << "telegram_chat_id=" << settings.telegram_chat_id << "\n";
   stream << "avatar=" << settings.avatar << "\n";
   stream << "server_enabled=" << (settings.server_enabled ? 1 : 0) << "\n";
   stream << "server_url=" << settings.server_url << "\n";

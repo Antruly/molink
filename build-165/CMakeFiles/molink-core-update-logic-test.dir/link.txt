@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-update-logic-test.dir/link.d "CMakeFiles/molink-core-update-logic-test.dir/tests/update_logic_test.cpp.o" "CMakeFiles/molink-core-update-logic-test.dir/src/update_logic.cpp.o" -o molink-core-update-logic-test
