@@ -82,6 +82,26 @@ Windows 10 19045 实测：对还在 START_PENDING 的服务 `sc delete` 之后�
 的 `sc create` 都报 1072，而 `sc query` 仍显示那个待删服务；等它真正消失就只剩 1060。
 所以等待窗口按 SCM 的 30 秒停止超时取一半。
 
+0.12.166 的 Windows 包在同一台虚拟机上跑了两组：
+
+- **真实覆盖安装**：0.12.122 的服务还在 RUNNING 时静默安装 0.12.166
+  （`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG`），setup 退出码 0；卸载项
+  变为 `moLink 0.12.166`，`C:\Program Files\moLink\molink-service.exe` 与
+  `%ProgramData%\moLink\service\molink-service.exe` 的 SHA256 同为
+  `ef5589bf79de2df8f7eb83e8424d448e00d8b637f87e0f34230c4d18eb893b91`，
+  `sc query molinkSession` 为 RUNNING，service.log 新增
+  `helper launched on winsta0\default … session=1` 与 `core started pid=5768`。
+  这一轮旧进程退得快，没落进 1072 窗口；修复的价值在第 2 组。
+- **强制 1072**：把测试服务停在 START_PENDING 后 `sc delete`，立刻对同名跑
+  `--install`。`%ProgramData%\<SVC>\service\service.log` 首行是
+  `waiting for the previous service to finish deleting`；旧进程一直不退时重试满
+  60 次才放弃，墙钟 21.2 秒（60 × 250 ms 睡眠，外加每次 `CreateService` 在 SCM
+  侧约 100 ms），`install.log` 只留一行 `CreateService failed (error 1072)`。
+  换成 3 秒即退的进程，同样序列的 `--install` 2.5 秒就成功，`sc query` 为 RUNNING。
+
+等待行写在服务日志（`%ProgramData%\moLink\service\service.log`），`install.log`
+只记最终失败阶段，排查时两个都要看。
+
 仍出现 1060 时先看 `%ProgramData%\moLink\service\install.log` 里的阶段名（
 `CreateService` / `StartService`）与错误码，再手动 `molink-service.exe --install`
 （管理员）补注册；这一步是幂等的。
