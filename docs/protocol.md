@@ -745,7 +745,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/healthz` | 否 | 健康检查，含 `service: "moLink Core"` |
+| GET | `/healthz` | 否 | 健康检查，含 `service: "moLink Core"` 与 `services`（`capture`/`input`/`clipboard`/`audio` 本次启动选中的后端，未启动为 `none`） |
 | GET | `/api/health` | 否 | 同 `/healthz` |
 | GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`） |
 | GET | `/api/transports` | 否 | 传输协商表：可用性、端口、推荐顺序 |
