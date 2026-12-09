@@ -667,6 +667,9 @@
     "pressureDrops": "{{value}} frames dropped",
     "pressureControl": "{{value}} B control queued",
     "pressureQueue": "{{value}} KiB video queued",
+    "pressureCounts": "drops {{drops}} · video {{queue}} KiB · control {{control}} B",
+    "dropRate": "{{value}}/min",
+    "dropSettled": "no new drops",
     "noSessions": "No sessions connected.",
     "noChannels": "no channels negotiated",
     "channels": {
