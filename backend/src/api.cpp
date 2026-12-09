@@ -4527,13 +4527,19 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               // Backpressure, per channel: `egress_drops` is the lifetime
               // count of video frames this viewer's transport refused to
               // queue, `backlog_bytes` the video bytes still waiting in a
-              // bounded writer. A viewer with a growing backlog and zero
-              // drops is merely behind; drops mean frames were sacrificed.
+              // bounded writer, and `control_backlog_bytes` the reliable
+              // channel bytes (terminal, clipboard) held behind a full write
+              // window. A viewer with a growing backlog and zero drops is
+              // merely behind; drops mean frames were sacrificed, and a
+              // control backlog means its input/clipboard replies are late.
               item["egress_drops"] = s.egress_drops;
               item["backlog_bytes"] = 0;
+              item["control_backlog_bytes"] = 0;
               if (const std::shared_ptr<session_transport> transport =
                       s.transport.lock()) {
                 item["backlog_bytes"] = transport->video_backlog_bytes();
+                item["control_backlog_bytes"] =
+                    transport->control_backlog_bytes();
               }
               item["input_events"] = s.input_events;
               // Milliseconds since this viewer's last injected event, so a

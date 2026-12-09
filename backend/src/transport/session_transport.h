@@ -109,6 +109,13 @@ class session_transport {
   /// (their backpressure shows up as a refused send or viewer feedback).
   virtual std::size_t video_backlog_bytes() const { return 0; }
 
+  /// Bytes currently held on the reliable control channel because the write
+  /// window was full (terminal output, clipboard sync, open/exit notices).
+  /// A non-zero value means this viewer is behind on traffic that cannot be
+  /// dropped: the session is still alive, but its control stream is late.
+  /// Transports with no reliable control queue report zero.
+  virtual std::size_t control_backlog_bytes() const { return 0; }
+
   virtual void close(int code, const std::string& reason) = 0;
 
   /// Installs the inbound handlers. Passing empty handlers is allowed and

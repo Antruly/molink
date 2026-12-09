@@ -174,6 +174,13 @@ std::size_t switchable_transport::video_backlog_bytes() const {
   return 0;
 }
 
+std::size_t switchable_transport::control_backlog_bytes() const {
+  // Control and clipboard ride the active carrier (see send_text), so its
+  // reliable queue is this session's. The relay only holds file bytes.
+  if (active_) return active_->control_backlog_bytes();
+  return 0;
+}
+
 bool switchable_transport::send_binary(transport_channel channel,
                                        const uint8_t* data,
                                        std::size_t len) {

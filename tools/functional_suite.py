@@ -114,7 +114,8 @@ async def desktop_session(port: int, token: str, timeout: float,
     result = {"frames": 0, "welcome": False, "error": None, "bytes": 0,
               "backend": "", "session_token": "", "channels": {},
               "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0,
-              "egress_drops": None, "backlog_bytes": None}
+              "egress_drops": None, "backlog_bytes": None,
+              "control_backlog_bytes": None}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -171,6 +172,8 @@ async def desktop_session(port: int, token: str, timeout: float,
                     # observability gap this checks for.
                     result["egress_drops"] = live[-1].get("egress_drops")
                     result["backlog_bytes"] = live[-1].get("backlog_bytes")
+                    result["control_backlog_bytes"] = \
+                        live[-1].get("control_backlog_bytes")
             except Exception:
                 result["first_frame_ms"] = 0
         if result["error"] is None:
@@ -919,12 +922,18 @@ def main() -> int:
         # backpressure to the session that caused it.
         egress_drops = desktop.get("egress_drops")
         backlog_bytes = desktop.get("backlog_bytes")
+        control_backlog = desktop.get("control_backlog_bytes")
         check(isinstance(egress_drops, int) and egress_drops >= 0,
               f"stats report this viewer's egress drops ({egress_drops!r})")
         check(isinstance(backlog_bytes, int) and backlog_bytes >= 0,
               f"stats report this viewer's video backlog ({backlog_bytes!r})")
+        # Reliable traffic has its own queue: terminal output and clipboard
+        # sync are never dropped, so a slow viewer shows up here as bytes
+        # waiting, not as frames lost.
+        check(isinstance(control_backlog, int) and control_backlog >= 0,
+              f"stats report this viewer's control backlog ({control_backlog!r})")
         print(f"note: egress drops {egress_drops}, video backlog "
-              f"{backlog_bytes} bytes")
+              f"{backlog_bytes} bytes, control backlog {control_backlog} bytes")
 
         # The input counter the panel shows must reflect the event this session
         # sent. Zero means the host never saw it (the "drag stopped moving"

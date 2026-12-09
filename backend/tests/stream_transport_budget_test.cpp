@@ -59,6 +59,8 @@ int main() {
     expect(link.send_binary(one.data(), one.size()), "unbounded accepts");
     expect(link.send_binary(one.data(), one.size()), "unbounded accepts again");
     expect(link.inflight_bytes() == 0, "unbounded keeps no in-flight count");
+    expect(link.control_backlog_bytes() == 0,
+           "an unbounded transport holds no control backlog");
     link.note_write(0);
     link.note_write(0);
     expect(link.is_open(), "an unbounded transport ignores completion");
@@ -312,11 +314,20 @@ int main() {
                             big.size()),
            "an oversize control message is held while the window is busy");
     expect(writes.size() == before, "the held oversize message waits");
+    // The held bytes are exactly what the panel must report for this session:
+    // they are reliable traffic, not video, so they cannot be counted as the
+    // video backlog or silently dropped.
+    expect(link.control_backlog_bytes() == big.size(),
+           "the held control message is reported as control backlog");
     for (std::size_t i = 0; i < outstanding / chunk; ++i) link.note_write(0);
     expect(link.inflight_bytes() == big.size(),
            "the held oversize message leaves once the window is empty");
+    expect(link.control_backlog_bytes() == 0,
+           "a flushed control message leaves no backlog");
     link.note_write(0);
     expect(link.inflight_bytes() == 0, "and it drains like any other write");
+    expect(link.control_backlog_bytes() == 0,
+           "a drained control queue reads zero, not a stale peak");
   }
 
   // The queue is bounded: a peer that stops draining must not grow the host
