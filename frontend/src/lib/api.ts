@@ -803,6 +803,13 @@ export interface HostStatsSession {
   /// Milliseconds from connection to the first frame the host put on the wire;
   /// 0 until that frame is sent.
   first_frame_ms: number
+  /// Video frames this viewer's transport refused to queue; frames were lost.
+  egress_drops: number
+  /// Video bytes still waiting behind the bounded writer.
+  backlog_bytes: number
+  /// Reliable-channel bytes (input/clipboard replies) waiting behind a full
+  /// write window.
+  control_backlog_bytes: number
   viewer: HostStatsViewer
 }
 

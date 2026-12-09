@@ -664,6 +664,9 @@
     "noInput": "暂无输入",
     "noViewer": "暂无客户端上报",
     "stale": "数据过期",
+    "pressureDrops": "已丢弃 {{value}} 帧",
+    "pressureControl": "控制通道排队 {{value}} 字节",
+    "pressureQueue": "画面排队 {{value}} KiB",
     "noSessions": "当前没有连接。",
     "noChannels": "未协商通道",
     "channels": {

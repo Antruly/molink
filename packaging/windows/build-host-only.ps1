@@ -16,7 +16,7 @@
 # build-win7x86-shell, ...) and takes its runtime DLLs from GCC and the
 # libuvcpp kit instead of vcpkg (which only has x64 binaries here).
 param(
-  [string]$Version = "0.12.192",
+  [string]$Version = "0.12.193",
   [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
   [string]$Stage = '',
   [string]$Repo = '',
