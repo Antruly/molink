@@ -204,7 +204,11 @@ async def reconnect_session(port: int, resume: str, timeout: float) -> dict:
     """
     result = {"ms": 0.0, "welcome_ms": 0.0, "frames": 0, "welcome": False,
               "error": None, "channels": {}}
-    started = time.monotonic()
+    # perf_counter, not monotonic: on Windows time.monotonic() is GetTickCount64
+    # with a ~15.6 ms tick, so a reconnect that really took 3 ms reports exactly
+    # 0.0 and the "first frame within 1.5 s" check below rejects a perfectly
+    # healthy session. perf_counter uses QueryPerformanceCounter there.
+    started = time.perf_counter()
     url = f"ws://127.0.0.1:{port}/ws/session?token={resume}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -215,23 +219,23 @@ async def reconnect_session(port: int, resume: str, timeout: float) -> dict:
             "channels": ["video"],
         }))
         deadline = started + timeout
-        while time.monotonic() < deadline:
+        while time.perf_counter() < deadline:
             try:
                 message = await asyncio.wait_for(
-                    ws.recv(), timeout=max(0.2, deadline - time.monotonic()))
+                    ws.recv(), timeout=max(0.2, deadline - time.perf_counter()))
             except asyncio.TimeoutError:
                 break
             if isinstance(message, (bytes, bytearray)):
                 result["frames"] += 1
                 if result["frames"] == 1:
-                    result["ms"] = (time.monotonic() - started) * 1000
+                    result["ms"] = (time.perf_counter() - started) * 1000
                     break
                 continue
             data = json.loads(message)
             kind = data.get("type")
             if kind == "welcome":
                 result["welcome"] = True
-                result["welcome_ms"] = (time.monotonic() - started) * 1000
+                result["welcome_ms"] = (time.perf_counter() - started) * 1000
                 result["channels"] = data.get("channels") or {}
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
@@ -968,8 +972,8 @@ def main() -> int:
                   f"reconnect resumed video ({reconnect['frames']} frames)")
             check(reconnect["ms"] > 0 and reconnect["ms"] <= 1500.0,
                   f"reconnect reached the first frame within 1.5 s "
-                  f"({reconnect['ms']:.0f} ms, welcome at "
-                  f"{reconnect['welcome_ms']:.0f} ms)")
+                  f"({reconnect['ms']:.1f} ms, welcome at "
+                  f"{reconnect['welcome_ms']:.1f} ms)")
             print(f"note: reconnect first frame {reconnect['ms']:.0f} ms "
                   f"(budget 1500 ms), welcome {reconnect['welcome_ms']:.0f} ms")
 
