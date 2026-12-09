@@ -93,9 +93,9 @@ bool wait_for(Predicate predicate, int timeout_ms = 3000) {
 }
 
 bool bind_test_socket(const char* host, uint16_t port, test_socket& out,
-                      uint16_t& bound_port) {
+                      uint16_t& bound_port, int family = AF_INET) {
   addrinfo hints{};
-  hints.ai_family = AF_INET;
+  hints.ai_family = family;
   hints.ai_socktype = SOCK_STREAM;
   addrinfo* result = nullptr;
   const std::string service = std::to_string(port);
@@ -119,29 +119,47 @@ bool bind_test_socket(const char* host, uint16_t port, test_socket& out,
     return false;
   }
   freeaddrinfo(result);
-  sockaddr_in local{};
+  // sockaddr_storage, not sockaddr_in: an AF_INET6 bind writes 28 bytes and
+  // reading it back into a sockaddr_in only works on the v4 path.
+  sockaddr_storage local{};
   socklen_t length = sizeof(local);
   if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
     close_test_socket(fd);
     return false;
   }
-  bound_port = ntohs(local.sin_port);
+  if (local.ss_family == AF_INET6) {
+    bound_port = ntohs(reinterpret_cast<sockaddr_in6*>(&local)->sin6_port);
+  } else {
+    bound_port = ntohs(reinterpret_cast<sockaddr_in*>(&local)->sin_port);
+  }
   out = fd;
   return true;
 }
 
-test_socket connect_test_socket(uint16_t port) {
-  test_socket fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (fd == kBadSocket) return kBadSocket;
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_port = htons(port);
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) !=
-      0) {
-    close_test_socket(fd);
+test_socket connect_test_socket(uint16_t port, const char* host = "127.0.0.1") {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* result = nullptr;
+  const std::string service = std::to_string(port);
+  if (::getaddrinfo(host, service.c_str(), &hints, &result) != 0 ||
+      result == nullptr) {
     return kBadSocket;
   }
+  test_socket fd = kBadSocket;
+  for (addrinfo* address = result; address != nullptr;
+       address = address->ai_next) {
+    fd = ::socket(address->ai_family, address->ai_socktype,
+                  address->ai_protocol);
+    if (fd == kBadSocket) continue;
+    if (::connect(fd, address->ai_addr,
+                  static_cast<socklen_t>(address->ai_addrlen)) == 0) {
+      break;
+    }
+    close_test_socket(fd);
+    fd = kBadSocket;
+  }
+  freeaddrinfo(result);
   return fd;
 }
 
@@ -207,8 +225,9 @@ class echo_server {
  public:
   ~echo_server() { stop(); }
 
-  bool start(std::string& error) {
-    if (!bind_test_socket("127.0.0.1", 0, listener_, bound_port_)) {
+  bool start(std::string& error, const char* host = "127.0.0.1",
+             int family = AF_INET) {
+    if (!bind_test_socket(host, 0, listener_, bound_port_, family)) {
       error = "cannot bind echo listener";
       return false;
     }
@@ -1147,6 +1166,128 @@ void test_wait_writable_high_fd() {
 #endif
 }
 
+// A mapping whose listener and target are both IPv6 literals. The forwarder
+// resolves with AF_UNSPEC and keeps sockaddr_storage from bind to accept, so
+// `::1` has to behave exactly like `127.0.0.1`; the roadmap's port-mapping row
+// asks for `[::1]:13389 -> [::1]:28418` and nothing asserted it. A host without
+// IPv6 skips with a note instead of failing the suite.
+void test_ipv6_mapping() {
+  std::printf("ipv6 listener and target:\n");
+  test_socket probe = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+  if (probe == kBadSocket) {
+    std::printf("  note: this host has no IPv6, skipped\n");
+    return;
+  }
+  close_test_socket(probe);
+
+  echo_server echo;
+  std::string error;
+  if (!echo.start(error, "::1", AF_INET6)) {
+    std::printf("  note: ::1 is not available, skipped (%s)\n", error.c_str());
+    return;
+  }
+
+  const std::filesystem::path directory = make_temp_dir("ipv6");
+  const std::filesystem::path settings = directory / "settings";
+  molink::port_forward_manager manager(
+      molink::make_settings_port_forward_store(settings.string()),
+      [] { return true; });
+
+  molink::port_mapping mapping = make_mapping(echo.port(), 0);
+  mapping.listen_host = "::1";
+  mapping.target_host = "::1";
+  expect(manager.add(mapping, error),
+         "a ::1 -> ::1 mapping starts its listener");
+  expect(mapping.listening, "the ipv6 mapping reports listening");
+  if (!mapping.listening) {
+    echo.stop();
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+    return;
+  }
+
+  bridge_state bridge;
+  bridge.manager = &manager;
+  auto manager_link = std::make_shared<test_link>(&bridge, true);
+  auto host_link = std::make_shared<test_link>(&bridge, false);
+  auto host = std::make_unique<molink::port_forward_host>(
+      host_link, [] { return true; });
+  bridge.host = host.get();
+  manager.attach_link(manager_link);
+  expect(manager.linked(), "the ipv6 mapping attaches to a session");
+
+  std::vector<uint8_t> payload(64 * 1024);
+  for (std::size_t i = 0; i < payload.size(); ++i) {
+    payload[i] = static_cast<uint8_t>((i * 17u + 3u) & 0xff);
+  }
+
+  test_socket client = connect_test_socket(mapping.listen_port, "::1");
+  expect(client != kBadSocket, "a client dials [::1] and reaches the listener");
+  if (client != kBadSocket) {
+    expect(send_all_test(client, payload.data(), payload.size()),
+           "the ipv6 client sends its payload");
+    std::vector<uint8_t> echoed(payload.size());
+    expect(recv_exact(client, echoed.data(), echoed.size()),
+           "bytes come back over the ipv6 tunnel");
+    expect(echoed == payload, "the ipv6 echo matches byte for byte");
+    shutdown_test_socket(client);
+    close_test_socket(client);
+  }
+
+  molink::port_mapping stats;
+  expect(wait_for([&] {
+           return manager.get(mapping.id, stats) && stats.active_streams == 0;
+         }),
+         "the ipv6 stream is reclaimed after the client closes");
+  expect(manager.get(mapping.id, stats) && stats.bytes_in == payload.size(),
+         "bytes_in counts the ipv6 client's bytes");
+  expect(manager.get(mapping.id, stats) && stats.bytes_out == payload.size(),
+         "bytes_out counts the ipv6 reply bytes");
+
+  expect(manager.remove(mapping.id, error), "the ipv6 mapping is removed");
+  test_socket rebound = kBadSocket;
+  uint16_t rebound_port = 0;
+  expect(bind_test_socket("::1", mapping.listen_port, rebound, rebound_port,
+                          AF_INET6),
+         "removing the ipv6 mapping releases [::1]:port");
+  if (rebound != kBadSocket) close_test_socket(rebound);
+
+  // A bracketed literal — the form copied out of a URL — has to resolve too.
+  // The listener stays IPv4 here, so this also covers a v4 client reaching a
+  // v6-only target through the tunnel.
+  molink::port_mapping bracketed = make_mapping(echo.port(), 0);
+  bracketed.target_host = "[::1]";
+  expect(manager.add(bracketed, error),
+         "a bracketed [::1] target is accepted");
+  if (bracketed.listening) {
+    test_socket bridged = connect_test_socket(bracketed.listen_port);
+    expect(bridged != kBadSocket,
+           "the v4 listener of a [::1]-target mapping accepts a client");
+    if (bridged != kBadSocket) {
+      const uint8_t probe_bytes[] = {'b', 'r', 'a', 'c', 'k', 'e', 't'};
+      expect(send_all_test(bridged, probe_bytes, sizeof(probe_bytes)),
+             "the client sends through the bracketed mapping");
+      uint8_t echoed[sizeof(probe_bytes)] = {};
+      expect(recv_exact(bridged, echoed, sizeof(echoed)),
+             "the bracketed target echoes back");
+      expect(std::memcmp(echoed, probe_bytes, sizeof(probe_bytes)) == 0,
+             "the bracketed mapping forwards byte for byte");
+      shutdown_test_socket(bridged);
+      close_test_socket(bridged);
+    }
+    expect(manager.remove(bracketed.id, error),
+           "the bracketed mapping is removed");
+  }
+
+  host->stop();
+  host.reset();
+  bridge.host = nullptr;
+  echo.stop();
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+  std::printf("  done\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1166,6 +1307,7 @@ int main() {
   test_bind_failure_rolls_back();
   test_host_connect_failure();
   test_echo_and_recovery();
+  test_ipv6_mapping();
   test_wait_writable_high_fd();
 #if defined(_WIN32)
   WSACleanup();
