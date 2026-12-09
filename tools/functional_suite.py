@@ -846,6 +846,23 @@ def main() -> int:
         if not check(wait_for_host(port, time.time() + 20), "core answers /healthz"):
             return 1
 
+        # /healthz names the backend every platform service settled on, so the
+        # platform matrix can compare hosts with one request instead of one
+        # session each. Schema stability is the assertion here; the exact
+        # backend names differ per platform (dxgi-duplication on Windows,
+        # x11-shm here) and are printed for the run log.
+        health = http_json(port, "/healthz")
+        services = health.get("services", {})
+        check(isinstance(services, dict) and
+              set(services) == {"capture", "input", "clipboard", "audio"},
+              f"/healthz reports the four platform services ({services})")
+        check(services.get("capture") not in (None, "", "none"),
+              f"capture backend is named ({services.get('capture')})")
+        print(f"services: capture={services.get('capture')} "
+              f"input={services.get('input')} "
+              f"clipboard={services.get('clipboard')} "
+              f"audio={services.get('audio')}")
+
         # The core's default bind is `::` with dual-stack on, so the same
         # listener must answer an IPv6 client while IPv4 keeps working. A
         # runner without IPv6 loopback reports the gap instead of failing.
