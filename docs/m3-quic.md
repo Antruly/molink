@@ -627,3 +627,17 @@ relay timing <id>: create=3 ms pair=3 ms total=6 ms
 `pending poll: idle, 1000 ms`），不按拍刷日志。单测
 `molink-core-pending-pace-test` 覆盖窗口边界（第 64999/65000 ms）、第二次会话
 结束续窗和唤醒回调（13 checks / 0 failures）。
+
+## 16. 端到端断言：控制/文件是否真跑在 QUIC 上（M3-5）
+
+`tools/quic_dataplane_assert.py` 只读已采集的 core 日志，不启动进程。采集：
+`MOLINK_P2P_LOG=1 molink-core --relay ... 2>&1 | tee /tmp/m3relay/host.log`，
+再跑 `python3 tools/quic_dataplane_assert.py --log /tmp/m3relay/host.log`。
+期望两行，顺序算数（会话行必须在成功的 QUIC 尝试之后）：
+`relay attempt protocol=quic result=ok reason=ready`、
+`session transport=quic-relay path=relay protocol=quic`；直连 HTTP/3 的替代判据是
+`session transport=http3 path=direct protocol=quic`。失败时退出 1 并打印全部
+`relay attempt` 行与前 5 条 `session transport` 行：先看 QUIC 是否
+`result=fail reason=timeout`（端口/证书/中继不通），再看会话是否落在
+`tcp-relay`/`ws-relay` 并紧跟 `session transport.fallback`。`--selftest` 用内联
+日志验证成功、回落与顺序错误各判定，无需宿主即可验证脚本本身。
