@@ -5885,7 +5885,9 @@ void session_controller::on_text(const std::string& text) {
     // A viewer that sent input is the one the user is working in. With no
     // `video-push` foreground signal (legacy clients), this is what makes the
     // clipboard route to the right session.
-    session->last_input_ms = now_ms();
+    const uint64_t input_now = now_ms();
+    session->last_input_ms = input_now;
+    session->last_input_event_ms = input_now;
     // Record the arrival for the pipeline diagnostic before doing any work:
     // the gap from this instant to the next grab is what the viewer feels as
     // "the picture waited for me". It is not (yet) a capture request.
@@ -5999,6 +6001,10 @@ void session_controller::on_text(const std::string& text) {
         if (rejected_error.empty()) rejected_error = decode_error;
         return false;
       }
+      // Counted after decoding, before injection: the panel answers "did this
+      // viewer send anything", so an event the host later refuses still counts
+      // as arrived. Malformed events do not.
+      ++session->input_events;
       const input_injector::status status =
           inject_input_event(*options_.input, decoded, input_error,
                              &send_secure_attention, &wheel_notches_);

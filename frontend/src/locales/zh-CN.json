@@ -638,6 +638,8 @@
     "rtt": "RTT {{value}} ms",
     "firstFrame": "首帧 {{value}} ms",
     "audioStream": "音频 {{packets}} 包 · {{bytes}}",
+    "inputAge": "输入 {{value}} 前",
+    "noInput": "暂无输入",
     "noViewer": "暂无客户端上报",
     "stale": "数据过期",
     "noSessions": "当前没有连接。",

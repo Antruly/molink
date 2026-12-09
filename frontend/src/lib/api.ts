@@ -791,6 +791,11 @@ export interface HostStatsSession {
   channels_declared: number
   channels: HostStatsChannels
   frames_sent: number
+  /// Input events this viewer injected since it connected. 0 means the page
+  /// has not sent any (it may only be watching).
+  input_events: number
+  /// Milliseconds since the last injected event; 0 when there has been none.
+  input_age_ms: number
   /// Audio packets this session put on the wire and their wire bytes; both 0
   /// until the viewer subscribes to the loopback channel.
   audio_packets: number
