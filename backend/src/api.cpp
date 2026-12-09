@@ -4375,6 +4375,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               channel_json["terminal"] = channels.terminal;
               item["channels"] = std::move(channel_json);
               item["frames_sent"] = s.frames_sent;
+              item["first_frame_ms"] = s.first_frame_latency_ms;
               uvcpp_json viewer;
               viewer["paint_fps"] = s.viewer_paint_fps;
               viewer["dropped"] = s.viewer_dropped;

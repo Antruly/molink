@@ -168,6 +168,9 @@ export function HostStatsCard() {
                   {session.viewer.age_ms > 0
                     ? t('stats.rtt', { value: session.viewer.rtt_ms })
                     : t('stats.noViewer')}
+                  {session.first_frame_ms > 0
+                    ? ` · ${t('stats.firstFrame', { value: session.first_frame_ms })}`
+                    : ''}
                   {stale ? ` · ${t('stats.stale')}` : ''}
                 </span>
               </div>

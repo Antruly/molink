@@ -627,6 +627,7 @@
     "encodeP95": "Encode P95",
     "pending": "unauthenticated",
     "rtt": "RTT {{value}} ms",
+    "firstFrame": "First frame {{value}} ms",
     "noViewer": "no viewer report",
     "stale": "stale",
     "noSessions": "No sessions connected.",

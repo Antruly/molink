@@ -161,6 +161,10 @@ struct session_info {
   double pointer_y = 0;
   bool pointer_primary_down = false;
   uint64_t frames_sent = 0;
+  /// Milliseconds from connection to the first frame this session accepted on
+  /// the wire. 0 until that frame is sent, so the stats panel can show the
+  /// quality target ("first frame <= 800 ms") instead of inferring it.
+  uint64_t first_frame_latency_ms = 0;
   /// Sequence on the wire (one per frame sent to this session).
   uint32_t out_seq = 0;
   /// Capture sequence this session has been brought up to. -1 means it has no
