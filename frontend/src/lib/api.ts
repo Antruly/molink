@@ -1,267 +1,266 @@
-import { formatHost } from './net'
-import { clipboardRangeQuery } from './clipboard-lazy'
-import type {
-  PortMapping,
-  PortmapCreateInput,
-  PortmapPreset,
-} from './portmap'
-import type { SessionType } from './session-type'
+import { formatHost } from "./net";
+import { clipboardRangeQuery } from "./clipboard-lazy";
+import type { PortMapping, PortmapCreateInput, PortmapPreset } from "./portmap";
+import type { SessionType } from "./session-type";
 
 export interface DeviceCapabilities {
-  screen_capture: boolean
-  input_injection: boolean
-  clipboard: boolean
+  screen_capture: boolean;
+  input_injection: boolean;
+  clipboard: boolean;
   /// The local core can mount remote clipboard files with FUSE and relay
   /// range reads, so copying on the host transfers no bytes.
-  clipboard_virtual?: boolean
+  clipboard_virtual?: boolean;
 }
 
 export interface AuthCode {
-  mode: 'single' | 'multi'
-  value: string
-  remaining: number
-  uses: number
-  long_term_set: boolean
+  mode: "single" | "multi";
+  value: string;
+  remaining: number;
+  uses: number;
+  long_term_set: boolean;
   /// Whether each temporary mode may be used at all.
-  single_enabled?: boolean
-  multi_enabled?: boolean
+  single_enabled?: boolean;
+  multi_enabled?: boolean;
 }
 
 export interface DeviceInfo {
-  device_id: string
-  device_name?: string
-  avatar?: string
-  platform?: string
-  token: string
-  service: string
-  product: string
-  version: string
-  protocol: number
-  host: string
-  port: number
-  capabilities: DeviceCapabilities
-  addresses?: string[]
-  code?: AuthCode
+  device_id: string;
+  device_name?: string;
+  avatar?: string;
+  platform?: string;
+  token: string;
+  service: string;
+  product: string;
+  version: string;
+  protocol: number;
+  host: string;
+  port: number;
+  capabilities: DeviceCapabilities;
+  addresses?: string[];
+  code?: AuthCode;
 }
 
 export interface AccessRequest {
-  id: number
-  peer_ip: string
-  name: string
-  client: string
-  created_ms: number
+  id: number;
+  peer_ip: string;
+  name: string;
+  client: string;
+  created_ms: number;
 }
 
 export interface ServerInfo {
-  url: string
-  custom_url?: string
-  default_url?: string
-  using_default?: boolean
-  enabled: boolean
-  registered: boolean
-  online: boolean
-  domain?: string
-  domain_valid?: boolean
-  device_id: string
-  display_id: string
+  url: string;
+  custom_url?: string;
+  default_url?: string;
+  using_default?: boolean;
+  enabled: boolean;
+  registered: boolean;
+  online: boolean;
+  domain?: string;
+  domain_valid?: boolean;
+  device_id: string;
+  display_id: string;
   /// Structured registration failure, e.g.
   /// `id.register failed status=409 code=device_limit retry_in=30s attempt=3`.
-  last_error: string
+  last_error: string;
   /// ISO-8601 UTC timestamp of last_error; cleared after a successful attempt.
-  last_error_at?: string
+  last_error_at?: string;
   /// Consecutive ID-registration failures; 0 after success.
-  consecutive_failures?: number
+  consecutive_failures?: number;
 }
 
 export interface ServerConfig extends ServerInfo {
-  invite: string
-  ca: string
+  invite: string;
+  ca: string;
 }
 
 export interface DeviceLookup {
-  id: string
-  display_id: string
-  name: string
-  online: boolean
-  address: string
-  peer_ip: string
-  port: number
-  version: string
-  platform?: string
-  avatar?: string
+  id: string;
+  display_id: string;
+  name: string;
+  online: boolean;
+  address: string;
+  peer_ip: string;
+  port: number;
+  version: string;
+  platform?: string;
+  avatar?: string;
 }
 
 export interface PeerStatus {
-  id: string
-  display_id: string
-  name: string
-  platform?: string
-  avatar?: string
-  online: boolean
-  last_seen_ms: number
+  id: string;
+  display_id: string;
+  name: string;
+  platform?: string;
+  avatar?: string;
+  online: boolean;
+  last_seen_ms: number;
 }
 
 export interface DomainDevice {
-  id: string
-  display_id: string
-  name: string
-  platform?: string
-  avatar?: string
-  host: string
-  port: number
-  online: boolean
-  last_seen_ms: number
+  id: string;
+  display_id: string;
+  name: string;
+  platform?: string;
+  avatar?: string;
+  host: string;
+  port: number;
+  online: boolean;
+  last_seen_ms: number;
 }
 
 export interface DomainConfig {
-  domain: string
-  domain_valid: boolean
+  domain: string;
+  domain_valid: boolean;
 }
 
 export interface DomainList {
-  domain: string
-  domain_valid: boolean
-  devices: DomainDevice[]
+  domain: string;
+  domain_valid: boolean;
+  devices: DomainDevice[];
 }
 
 export interface SavedDevicePreference {
-  key: string
-  id?: string
-  host: string
-  port: number
-  label: string
-  platform?: string
-  avatar?: string
-  token?: string
-  savedAt: number
+  key: string;
+  id?: string;
+  host: string;
+  port: number;
+  label: string;
+  platform?: string;
+  avatar?: string;
+  token?: string;
+  savedAt: number;
 }
 
 export interface RecentPreference {
-  host: string
-  port: number
-  label: string
-  at: number
-  token?: string
-  id?: string
-  platform?: string
-  avatar?: string
+  host: string;
+  port: number;
+  label: string;
+  at: number;
+  token?: string;
+  id?: string;
+  platform?: string;
+  avatar?: string;
 }
 
 export interface UiPreferences {
-  uiMode?: 'simple' | 'advanced'
+  uiMode?: "simple" | "advanced";
   /// UI language; mirrored here so the native Windows shell can localize its
   /// tray menu without reading the WebView localStorage.
-  language?: string
-  savedDevices?: SavedDevicePreference[]
-  recents?: RecentPreference[]
+  language?: string;
+  savedDevices?: SavedDevicePreference[];
+  recents?: RecentPreference[];
   /// Notes shared by device name (normalized name -> note).
-  deviceNotes?: Record<string, string>
+  deviceNotes?: Record<string, string>;
   /// Last values typed into the simple connect form.
-  connectDraft?: { input: string; code: string }
+  connectDraft?: { input: string; code: string };
   /// Whether reconnect credentials are persisted at all.
-  rememberDevice?: boolean
+  rememberDevice?: boolean;
   /// The remembered first-use answer to the combo-forwarding dialog. Kept in
   /// ui.json so the native shell (whose origin changes every launch) does not
   /// ask again.
-  comboForwardAsked?: 'enabled' | 'declined'
+  comboForwardAsked?: "enabled" | "declined";
   /// Whether the hidden input may use the local IME and send committed text.
-  localIme?: boolean
+  localIme?: boolean;
   /// Default picture preset for a new session (viewer-side only).
-  defaultPreset?: string
+  defaultPreset?: string;
   /// Viewer-owned presets keyed by `molink.preset.<host>:<port>`. Written by
   /// the native shell through ui.json so a restarted viewer keeps each
   /// device's tier even though the core's origin changes every launch.
-  presets?: Record<string, { preset: string; fps?: number; updatedAt?: number }>
+  presets?: Record<
+    string,
+    { preset: string; fps?: number; updatedAt?: number }
+  >;
   /// Advanced画质 mode switch (viewer-global).
-  advancedQuality?: boolean
+  advancedQuality?: boolean;
   /// Advanced parameters keyed by `molink.advanced.<host>:<port>`.
   advanced?: Record<
     string,
     {
-      fps: number
-      quality: number
-      bitrateKbps: number
-      rateMode: string
-      format: string
-      chroma: string
-      codec: string
+      fps: number;
+      quality: number;
+      bitrateKbps: number;
+      rateMode: string;
+      format: string;
+      chroma: string;
+      codec: string;
     }
-  >
+  >;
   /// Host session tokens keyed by `molink.session.<host>:<port>`. Written by
   /// the native shell through ui.json so a restarted client can reconnect
   /// without spending another verification code.
-  sessions?: Record<string, { token: string; savedAt: number }>
+  sessions?: Record<string, { token: string; savedAt: number }>;
 }
 
 export interface ServerState {
-  service: string
-  product: string
-  version: string
-  protocol: number
-  device_id: string
-  local: boolean
-  locked: boolean
-  allow_access_requests: boolean
-  access_requests?: AccessRequest[]
-  lock_timeout: number
-  open_sessions: number
-  host: string
-  port: number
-  bound_port: number
-  tcp_port: number
-  udp_port: number
-  restart_required: boolean
-  device_name?: string
-  avatar?: string
-  platform?: string
+  service: string;
+  product: string;
+  version: string;
+  protocol: number;
+  device_id: string;
+  local: boolean;
+  locked: boolean;
+  allow_access_requests: boolean;
+  access_requests?: AccessRequest[];
+  lock_timeout: number;
+  open_sessions: number;
+  host: string;
+  port: number;
+  bound_port: number;
+  tcp_port: number;
+  udp_port: number;
+  restart_required: boolean;
+  device_name?: string;
+  avatar?: string;
+  platform?: string;
   /// Host desktop session. Absent on an older core, which behaves like
   /// unknown.
-  session_type?: SessionType
+  session_type?: SessionType;
   /// Active capture backend ("wayland-portal", "x11-shm", "synthetic").
-  capture?: { backend?: string }
+  capture?: { backend?: string };
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
   /// when screen sharing was granted but remote control was not.
-  input?: { backend?: string; available?: boolean }
-  allow_remote_access?: boolean
+  input?: { backend?: string; available?: boolean };
+  allow_remote_access?: boolean;
   /// This core refuses every outbound session except a loopback
   /// self-connection. Optional so an older core (no field) renders normally.
-  host_only?: boolean
-  server?: ServerInfo
+  host_only?: boolean;
+  server?: ServerInfo;
 }
 
 export interface LoginResult {
-  ok: boolean
-  session_token: string
-  device_id: string
-  service: string
-  version: string
-  protocol: number
-  local: boolean
-  lock_timeout: number
+  ok: boolean;
+  session_token: string;
+  device_id: string;
+  service: string;
+  version: string;
+  protocol: number;
+  local: boolean;
+  lock_timeout: number;
 }
 
 export interface CoreInfo {
-  device_id?: string
-  service: string
-  product: string
-  version: string
-  protocol: number
-  capabilities: DeviceCapabilities
-  sessions: number
+  device_id?: string;
+  service: string;
+  product: string;
+  version: string;
+  protocol: number;
+  capabilities: DeviceCapabilities;
+  sessions: number;
 }
 
 export class ApiError extends Error {
-  readonly status: number
-  readonly code: string
+  readonly status: number;
+  readonly code: string;
   /// Optional machine-readable detail (e.g. the `reason` on
   /// `bad_download_root`). Empty when the endpoint does not send one.
-  readonly reason: string
+  readonly reason: string;
 
-  constructor(status: number, code: string, reason = '') {
-    super(code)
-    this.status = status
-    this.code = code
-    this.reason = reason
+  constructor(status: number, code: string, reason = "") {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -273,33 +272,34 @@ export function isLoopbackOnlyError(caught: unknown): boolean {
   return (
     caught instanceof ApiError &&
     caught.status === 403 &&
-    caught.code === 'loopback_only'
-  )
+    caught.code === "loopback_only"
+  );
 }
 
-const params = new URLSearchParams(window.location.search)
+const params = new URLSearchParams(window.location.search);
 /// Per-launch token injected by the desktop shell. The core requires it for
 /// loopback UI/state/device access when allow_web_client is off.
-const clientToken = params.get('client') ?? ''
+const clientToken = params.get("client") ?? "";
 
 /// Base URL of the local core. Three cases: shell/Vite pass host+port in the
 /// query, the page itself is served by the core, or we fall back to the
 /// default port.
 export function coreBaseUrl(): string {
-  const host = params.get('host')
-  const port = params.get('port')
-  const securePage = window.location.protocol === 'https:'
+  const host = params.get("host");
+  const port = params.get("port");
+  const securePage = window.location.protocol === "https:";
   const sameHost =
     host !== null &&
-    (host === window.location.hostname || host === '127.0.0.1' ||
-     host === 'localhost')
-  const scheme = securePage && sameHost ? 'https' : 'http'
-  if (host && port) return `${scheme}://${formatHost(host)}:${port}`
-  if (window.location.port && window.location.port !== '1420') {
-    return window.location.origin
+    (host === window.location.hostname ||
+      host === "127.0.0.1" ||
+      host === "localhost");
+  const scheme = securePage && sameHost ? "https" : "http";
+  if (host && port) return `${scheme}://${formatHost(host)}:${port}`;
+  if (window.location.port && window.location.port !== "1420") {
+    return window.location.origin;
   }
-  const fallbackPort = port ?? '28418'
-  return `http://127.0.0.1:${fallbackPort}`
+  const fallbackPort = port ?? "28418";
+  return `http://127.0.0.1:${fallbackPort}`;
 }
 
 async function request<T>(
@@ -307,56 +307,56 @@ async function request<T>(
   init: RequestInit = {},
   token?: string,
 ): Promise<T> {
-  const headers = new Headers(init.headers)
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (clientToken) headers.set('X-MoLink-Client', clientToken)
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (clientToken) headers.set("X-MoLink-Client", clientToken);
   const response = await fetch(`${coreBaseUrl()}${path}`, {
     ...init,
     headers,
-    cache: 'no-store',
-  })
+    cache: "no-store",
+  });
   if (!response.ok) {
-    let code = ''
-    let reason = ''
+    let code = "";
+    let reason = "";
     try {
       const body = (await response.json()) as {
-        code?: string
-        error?: string
-        reason?: string
-      }
-      code = body.code ?? body.error ?? ''
-      reason = body.reason ?? ''
+        code?: string;
+        error?: string;
+        reason?: string;
+      };
+      code = body.code ?? body.error ?? "";
+      reason = body.reason ?? "";
     } catch {
-      code = ''
+      code = "";
     }
     throw new ApiError(
       response.status,
       code || `http_${response.status}`,
       reason,
-    )
+    );
   }
-  if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
 }
 
 export function fetchState(): Promise<ServerState> {
-  return request<ServerState>('/api/state')
+  return request<ServerState>("/api/state");
 }
 
 export async function fetchDeviceInfo(): Promise<DeviceInfo> {
-  return request<DeviceInfo>('/api/device')
+  return request<DeviceInfo>("/api/device");
 }
 
 export function login(token: string): Promise<LoginResult> {
-  return request<LoginResult>('/api/login', { method: 'POST' }, token)
+  return request<LoginResult>("/api/login", { method: "POST" }, token);
 }
 
 export function fetchInfo(token: string): Promise<CoreInfo> {
-  return request<CoreInfo>('/api/info', {}, token)
+  return request<CoreInfo>("/api/info", {}, token);
 }
 
 export function postActivity(token: string): Promise<void> {
-  return request<void>('/api/activity', { method: 'POST' }, token)
+  return request<void>("/api/activity", { method: "POST" }, token);
 }
 
 export function postUiState(
@@ -367,133 +367,133 @@ export function postUiState(
   const query = new URLSearchParams({
     client,
     sessions: String(sessions),
-  })
+  });
   return request<void>(
     `/api/ui-state?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export interface Av1Device {
-  id: string
-  name: string
-  hardware: boolean
-  available: boolean
-  detail?: string
+  id: string;
+  name: string;
+  hardware: boolean;
+  available: boolean;
+  detail?: string;
 }
 
 export interface Av1Effective {
-  speed: string
-  enc_mode: number
-  threads: number
-  qp: number
-  max_area_percent: number
-  hardware?: boolean
+  speed: string;
+  enc_mode: number;
+  threads: number;
+  qp: number;
+  max_area_percent: number;
+  hardware?: boolean;
 }
 
 export interface Av1Encoder {
-  id: string
-  name: string
-  hardware: boolean
-  available: boolean
-  av1: boolean
-  h264: boolean
-  vp9: boolean
-  vp8: boolean
+  id: string;
+  name: string;
+  hardware: boolean;
+  available: boolean;
+  av1: boolean;
+  h264: boolean;
+  vp9: boolean;
+  vp8: boolean;
 }
 
 export interface Av1Settings {
-  available: boolean
-  enabled: boolean
+  available: boolean;
+  enabled: boolean;
   /// AV1 carries the whole picture; tiles are only a fallback.
-  full_frame: boolean
-  device: string
-  speed: 'auto' | 'fast' | 'balanced' | 'quality'
-  qp: number
-  max_area_percent: number
-  threads: number
-  keyframe_interval_seconds: number
+  full_frame: boolean;
+  device: string;
+  speed: "auto" | "fast" | "balanced" | "quality";
+  qp: number;
+  max_area_percent: number;
+  threads: number;
+  keyframe_interval_seconds: number;
   /// Percentage of the screen that must move before the stream takes over.
-  stream_enter_percent?: number
+  stream_enter_percent?: number;
   /// "auto" keeps the hardware-first ladder; a pinned codec wins when every
   /// viewer can decode it.
-  codec_preference?: string
+  codec_preference?: string;
   /// Video path: stream / tiles (no adaptive mixing).
-  video_mode?: string
-  devices: Av1Device[]
+  video_mode?: string;
+  devices: Av1Device[];
   /// What this host can actually encode right now. Used by the codec picker
   /// to name an encoder this build/machine does not have.
-  encoders?: Av1Encoder[]
-  active_quality?: string
-  effective?: Av1Effective
+  encoders?: Av1Encoder[];
+  active_quality?: string;
+  effective?: Av1Effective;
 }
 
 export interface Av1SettingsUpdate {
-  enabled?: boolean
-  full_frame?: boolean
-  device?: string
-  speed?: Av1Settings['speed']
-  qp?: number
-  max_area_percent?: number
-  threads?: number
-  keyframe_interval_seconds?: number
-  stream_enter_percent?: number
-  stream_codec?: string
-  video_mode?: string
+  enabled?: boolean;
+  full_frame?: boolean;
+  device?: string;
+  speed?: Av1Settings["speed"];
+  qp?: number;
+  max_area_percent?: number;
+  threads?: number;
+  keyframe_interval_seconds?: number;
+  stream_enter_percent?: number;
+  stream_codec?: string;
+  video_mode?: string;
 }
 
 export function fetchAv1Settings(token: string): Promise<Av1Settings> {
-  return request<Av1Settings>('/api/encoding', {}, token)
+  return request<Av1Settings>("/api/encoding", {}, token);
 }
 
 export function postAv1Settings(
   token: string,
   update: Av1SettingsUpdate,
 ): Promise<Av1Settings> {
-  const query = new URLSearchParams()
+  const query = new URLSearchParams();
   if (update.enabled !== undefined) {
-    query.set('enabled', update.enabled ? '1' : '0')
+    query.set("enabled", update.enabled ? "1" : "0");
   }
   if (update.full_frame !== undefined) {
-    query.set('full_frame', update.full_frame ? '1' : '0')
+    query.set("full_frame", update.full_frame ? "1" : "0");
   }
-  if (update.device !== undefined) query.set('device', update.device)
-  if (update.speed !== undefined) query.set('speed', update.speed)
-  if (update.qp !== undefined) query.set('qp', String(update.qp))
+  if (update.device !== undefined) query.set("device", update.device);
+  if (update.speed !== undefined) query.set("speed", update.speed);
+  if (update.qp !== undefined) query.set("qp", String(update.qp));
   if (update.max_area_percent !== undefined) {
-    query.set('max_area_percent', String(update.max_area_percent))
+    query.set("max_area_percent", String(update.max_area_percent));
   }
   if (update.threads !== undefined) {
-    query.set('threads', String(update.threads))
+    query.set("threads", String(update.threads));
   }
   if (update.keyframe_interval_seconds !== undefined) {
     query.set(
-      'keyframe_interval_seconds',
+      "keyframe_interval_seconds",
       String(update.keyframe_interval_seconds),
-    )
+    );
   }
   if (update.stream_enter_percent !== undefined) {
-    query.set('stream_enter_percent', String(update.stream_enter_percent))
+    query.set("stream_enter_percent", String(update.stream_enter_percent));
   }
   if (update.stream_codec !== undefined) {
-    query.set('stream_codec', update.stream_codec)
+    query.set("stream_codec", update.stream_codec);
   }
   if (update.video_mode !== undefined) {
-    query.set('video_mode', update.video_mode)
+    query.set("video_mode", update.video_mode);
   }
   return request<Av1Settings>(
     `/api/encoding?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export interface NetworkPorts {
-  tcp_port: number
-  udp_port: number
-  bound_port: number
-  restart_required: boolean
+  tcp_port: number;
+  udp_port: number;
+  bound_port: number;
+  restart_required: boolean;
 }
 
 export function postNetworkPorts(
@@ -503,82 +503,82 @@ export function postNetworkPorts(
 ): Promise<NetworkPorts> {
   return request<NetworkPorts>(
     `/api/network?tcp=${tcp}&udp=${udp}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export interface DiscoveredPeer {
-  device_id: string
-  name: string
-  host: string
-  port: number
-  last_seen_ms: number
-  platform?: string
+  device_id: string;
+  name: string;
+  host: string;
+  port: number;
+  last_seen_ms: number;
+  platform?: string;
 }
 
 export interface DiscoveryResult {
-  enabled: boolean
-  devices: DiscoveredPeer[]
+  enabled: boolean;
+  devices: DiscoveredPeer[];
 }
 
 export function fetchDiscovery(token: string): Promise<DiscoveryResult> {
-  return request<DiscoveryResult>('/api/discovery', {}, token)
+  return request<DiscoveryResult>("/api/discovery", {}, token);
 }
 
 export interface SecuritySettings {
-  server_enabled?: boolean
-  allow_remote_access: boolean
-  allow_web_client: boolean
-  discovery_enabled: boolean
-  allow_access_requests: boolean
+  server_enabled?: boolean;
+  allow_remote_access: boolean;
+  allow_web_client: boolean;
+  discovery_enabled: boolean;
+  allow_access_requests: boolean;
   /// Fan a host clipboard change out to every viewer when no viewer is the
   /// active one. Off by default; the host stores it as
   /// allow_sync_between_sessions.
-  allow_sync_between_sessions?: boolean
-  encrypt_remote?: boolean
-  encrypt_lan?: boolean
+  allow_sync_between_sessions?: boolean;
+  encrypt_remote?: boolean;
+  encrypt_lan?: boolean;
   /// Skip the directory's certificate check. Off by default; only meant for
   /// a server whose certificate the system trust store does not know.
-  server_insecure_tls?: boolean
-  stun_server?: string
+  server_insecure_tls?: boolean;
+  stun_server?: string;
   /// Whitespace-separated CIDR list for incoming peers. Empty means no
   /// restriction; loopback is always allowed.
-  ip_allowlist?: string
-  device_name: string
-  long_term_code: string
+  ip_allowlist?: string;
+  device_name: string;
+  long_term_code: string;
   /// Host audio send quality: 48 kHz stereo, 24 kHz mono or 16 kHz mono.
-  audio_quality?: 'high' | 'balanced' | 'low'
+  audio_quality?: "high" | "balanced" | "low";
   /// Allow this host to open port-mapping tunnels for a viewer. Off by
   /// default; the core reads it on every forward-open.
-  port_forward_enabled?: boolean
+  port_forward_enabled?: boolean;
   /// Allow viewers to open a remote terminal on this host. Off by default:
   /// the terminal is a shell as the host user, so it is opt-in.
-  terminal_enabled?: boolean
+  terminal_enabled?: boolean;
   /// Include the host pointer in the stream. Off by default: the viewer keeps
   /// its own cursor, which does not wait for a frame.
-  show_remote_cursor?: boolean
+  show_remote_cursor?: boolean;
   /// Storage root for files received from remote devices. The GET response
   /// carries the effective path (the stored choice, or the platform default).
   /// A new root applies to the next transfer; running transfers keep their
   /// destination.
-  download_root?: string
+  download_root?: string;
   /// The platform default, shown when the user wants to reset the choice.
-  download_root_default?: string
-  restart_required: boolean
+  download_root_default?: string;
+  restart_required: boolean;
 }
 
 export interface TwoFactorStatus {
-  enabled: boolean
+  enabled: boolean;
   /// `otpauth://` URI for the authenticator app, present while a secret is
   /// waiting to be confirmed.
-  uri: string
-  issuer: string
-  account: string
+  uri: string;
+  issuer: string;
+  account: string;
 }
 
 export function fetchTwoFactor(token: string): Promise<TwoFactorStatus> {
-  return request<TwoFactorStatus>('/api/2fa', {}, token)
+  return request<TwoFactorStatus>("/api/2fa", {}, token);
 }
 
 /// Confirms the secret with a code from the authenticator app.
@@ -586,11 +586,15 @@ export function enableTwoFactor(
   token: string,
   code: string,
 ): Promise<{ ok: boolean; enabled: boolean }> {
-  return request('/api/2fa/enable', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
-  }, token)
+  return request(
+    "/api/2fa/enable",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    },
+    token,
+  );
 }
 
 /// Turning it off needs a current code or the long-term password.
@@ -598,87 +602,88 @@ export function disableTwoFactor(
   token: string,
   credential: string,
 ): Promise<{ ok: boolean }> {
-  return request('/api/2fa/disable', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ credential }),
-  }, token)
+  return request(
+    "/api/2fa/disable",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential }),
+    },
+    token,
+  );
 }
 
 export function fetchSettings(token: string): Promise<SecuritySettings> {
-  return request<SecuritySettings>('/api/settings', {}, token)
+  return request<SecuritySettings>("/api/settings", {}, token);
 }
 
 export function postSettings(
   token: string,
   values: {
-    allowRemote?: boolean
-    allowWeb?: boolean
-    discovery?: boolean
-    allowAccessRequests?: boolean
-    syncBetweenSessions?: boolean
-    encryptRemote?: boolean
-    encryptLan?: boolean
-    name?: string
-    stunServer?: string
-    ipAllowlist?: string
-    audioQuality?: 'high' | 'balanced' | 'low'
+    allowRemote?: boolean;
+    allowWeb?: boolean;
+    discovery?: boolean;
+    allowAccessRequests?: boolean;
+    syncBetweenSessions?: boolean;
+    encryptRemote?: boolean;
+    encryptLan?: boolean;
+    name?: string;
+    stunServer?: string;
+    ipAllowlist?: string;
+    audioQuality?: "high" | "balanced" | "low";
     /// Only sent when the caller changes it, so the other settings keep their
     /// current values.
-    portForwardEnabled?: boolean
-    terminalEnabled?: boolean
-    showRemoteCursor?: boolean
+    portForwardEnabled?: boolean;
+    terminalEnabled?: boolean;
+    showRemoteCursor?: boolean;
   },
 ): Promise<SecuritySettings> {
   // Only send what the caller changes: the core treats an absent flag as
   // "keep the current value", while sending `0` would switch it off.
-  const query = new URLSearchParams()
+  const query = new URLSearchParams();
   if (values.allowRemote !== undefined) {
-    query.set('allow_remote', values.allowRemote ? '1' : '0')
+    query.set("allow_remote", values.allowRemote ? "1" : "0");
   }
   if (values.allowWeb !== undefined) {
-    query.set('allow_web', values.allowWeb ? '1' : '0')
+    query.set("allow_web", values.allowWeb ? "1" : "0");
   }
   if (values.discovery !== undefined) {
-    query.set('discovery', values.discovery ? '1' : '0')
+    query.set("discovery", values.discovery ? "1" : "0");
   }
   if (values.allowAccessRequests !== undefined) {
-    query.set('access_requests', values.allowAccessRequests ? '1' : '0')
+    query.set("access_requests", values.allowAccessRequests ? "1" : "0");
   }
-  if (values.name !== undefined) query.set('name', values.name)
+  if (values.name !== undefined) query.set("name", values.name);
   if (values.syncBetweenSessions !== undefined) {
-    query.set('sync_between_sessions', values.syncBetweenSessions ? '1' : '0')
+    query.set("sync_between_sessions", values.syncBetweenSessions ? "1" : "0");
   }
   if (values.encryptRemote !== undefined) {
-    query.set('encrypt_remote', values.encryptRemote ? '1' : '0')
+    query.set("encrypt_remote", values.encryptRemote ? "1" : "0");
   }
   if (values.encryptLan !== undefined) {
-    query.set('encrypt_lan', values.encryptLan ? '1' : '0')
+    query.set("encrypt_lan", values.encryptLan ? "1" : "0");
   }
-  if (values.stunServer !== undefined) query.set('stun', values.stunServer)
+  if (values.stunServer !== undefined) query.set("stun", values.stunServer);
   if (values.ipAllowlist !== undefined) {
-    query.set('ip_allowlist', values.ipAllowlist)
+    query.set("ip_allowlist", values.ipAllowlist);
   }
   if (values.audioQuality !== undefined) {
-    query.set('audio_quality', values.audioQuality)
+    query.set("audio_quality", values.audioQuality);
   }
   if (values.portForwardEnabled !== undefined) {
-    query.set(
-      'port_forward_enabled',
-      values.portForwardEnabled ? '1' : '0',
-    )
+    query.set("port_forward_enabled", values.portForwardEnabled ? "1" : "0");
   }
   if (values.terminalEnabled !== undefined) {
-    query.set('terminal_enabled', values.terminalEnabled ? '1' : '0')
+    query.set("terminal_enabled", values.terminalEnabled ? "1" : "0");
   }
   if (values.showRemoteCursor !== undefined) {
-    query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
+    query.set("show_remote_cursor", values.showRemoteCursor ? "1" : "0");
   }
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 /// Changes only the storage root. The core validates the path and answers
@@ -689,267 +694,273 @@ export function postDownloadRoot(
   token: string,
   root: string,
 ): Promise<SecuritySettings> {
-  const query = new URLSearchParams({ download_root: root })
+  const query = new URLSearchParams({ download_root: root });
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export interface WindowsSession {
-  id: number
-  state: number
-  station: string
-  user: string
+  id: number;
+  state: number;
+  station: string;
+  user: string;
 }
 
 export interface WindowsSessionsResult {
-  ok: boolean
-  available?: boolean
-  error?: string
-  sessions?: WindowsSession[]
+  ok: boolean;
+  available?: boolean;
+  error?: string;
+  sessions?: WindowsSession[];
 }
 
 export function fetchWindowsSessions(
   token: string,
 ): Promise<WindowsSessionsResult> {
-  return request<WindowsSessionsResult>('/api/windows/sessions', {}, token)
+  return request<WindowsSessionsResult>("/api/windows/sessions", {}, token);
 }
 
 export function postWindowsSession(
   token: string,
-  action: 'switch' | 'kick',
+  action: "switch" | "kick",
   id: number,
 ): Promise<{ ok: boolean; error?: string }> {
   return request<{ ok: boolean; error?: string }>(
     `/api/windows/session/${action}?id=${id}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export interface ServiceStatus {
-  available: boolean
-  installed: boolean
-  running: boolean
-  desired: boolean
-  platform?: string
-  autostart?: boolean
+  available: boolean;
+  installed: boolean;
+  running: boolean;
+  desired: boolean;
+  platform?: string;
+  autostart?: boolean;
   /// Windows: the ImagePath the service is actually registered with.
-  path?: string
+  path?: string;
   /// Windows: where this build expects the helper binary.
-  expected?: string
+  expected?: string;
   /// Windows: `path` is wrong, or the binary it names is missing.
-  stale?: boolean
+  stale?: boolean;
   /// Windows: the core already has administrator rights, so no UAC prompt.
-  elevated?: boolean
-  error?: string
+  elevated?: boolean;
+  error?: string;
 }
 
 export function fetchServiceStatus(token: string): Promise<ServiceStatus> {
-  return request<ServiceStatus>('/api/service/status', {}, token)
+  return request<ServiceStatus>("/api/service/status", {}, token);
 }
 
 export function postServiceAction(
   token: string,
-  action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart',
+  action: "install" | "uninstall" | "start" | "stop" | "restart",
 ): Promise<{ ok: boolean; error?: string }> {
   return request<{ ok: boolean; error?: string }>(
     `/api/service/${action}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 /// Channel booleans are what the session negotiated, not health flags: false
 /// means the viewer never asked for that channel (or the host refused it).
 export interface HostStatsChannels {
-  video: boolean
-  audio: boolean
-  input: boolean
-  clipboard: boolean
-  files: boolean
-  chat: boolean
-  terminal: boolean
+  video: boolean;
+  audio: boolean;
+  input: boolean;
+  clipboard: boolean;
+  files: boolean;
+  chat: boolean;
+  terminal: boolean;
 }
 
 export interface HostStatsViewer {
-  paint_fps: number
-  dropped: number
-  rx_rate: number
-  rtt_ms: number
+  paint_fps: number;
+  dropped: number;
+  rx_rate: number;
+  rtt_ms: number;
   /// Milliseconds since the viewer last reported; 0 means no report yet.
-  age_ms: number
+  age_ms: number;
 }
 
 export interface HostStatsSession {
-  id: number
-  session: string
-  authenticated: boolean
-  intent: string
-  channels_declared: number
-  channels: HostStatsChannels
-  frames_sent: number
+  id: number;
+  session: string;
+  authenticated: boolean;
+  intent: string;
+  channels_declared: boolean;
+  channels: HostStatsChannels;
+  /// What the viewer asked for in hello, before the host's own gates. Equal
+  /// to `channels` on a legacy hello that declared nothing.
+  channels_requested?: HostStatsChannels;
+  /// Channels the viewer asked for that the host would not carry (the remote
+  /// terminal switch, intent rules). Empty when it asked for nothing.
+  channels_refused?: string[];
+  frames_sent: number;
   /// Input events this viewer injected since it connected. 0 means the page
   /// has not sent any (it may only be watching).
-  input_events: number
+  input_events: number;
   /// Milliseconds since the last injected event; 0 when there has been none.
-  input_age_ms: number
+  input_age_ms: number;
   /// Audio packets this session put on the wire and their wire bytes; both 0
   /// until the viewer subscribes to the loopback channel.
-  audio_packets: number
-  audio_bytes: number
+  audio_packets: number;
+  audio_bytes: number;
   /// Bits per second the audio channel carried over the host's last closed
   /// rate window. Absent before one closes and on cores that do not fold it;
   /// 0 means the loopback is gated on silence right now (the channel is open
   /// but quiet), which a lifetime byte total cannot express.
-  audio_kbps?: number
+  audio_kbps?: number;
   /// Milliseconds from connection to the first frame the host put on the wire;
   /// 0 until that frame is sent.
-  first_frame_ms: number
+  first_frame_ms: number;
   /// Codec the host is encoding for this viewer right now (h264 / vp9 / vp8 /
   /// av1, or "none" until the first stream frame). Two viewers can sit on
   /// different rungs, so this is per session and not host-wide.
-  stream_codec?: string
+  stream_codec?: string;
   /// Video frames this viewer received and the wire bytes they took since it
   /// connected, packet header included.
-  stream_frames?: number
-  stream_bytes?: number
+  stream_frames?: number;
+  stream_bytes?: number;
   /// Bits per second this viewer is receiving over the host's last closed rate
   /// window. Absent until a window has closed, and on cores that do not fold
   /// one; 0 when the stream has stopped long enough to be stale.
-  stream_kbps?: number
+  stream_kbps?: number;
   /// Video frames this viewer's transport refused to queue; frames were lost.
-  egress_drops: number
+  egress_drops: number;
   /// Frames this viewer is losing per minute, over the host's own ten-second
   /// window. Absent until the host has two readings a second apart, and on
   /// cores that do not keep the history themselves.
-  drop_rate_per_min?: number
+  drop_rate_per_min?: number;
   /// Video bytes still waiting behind the bounded writer.
-  backlog_bytes: number
+  backlog_bytes: number;
   /// Reliable-channel bytes (input/clipboard replies) waiting behind a full
   /// write window.
-  control_backlog_bytes: number
-  viewer: HostStatsViewer
+  control_backlog_bytes: number;
+  viewer: HostStatsViewer;
 }
 
 export interface HostStats {
-  version: string
+  version: string;
   totals: {
-    uptime_ms: number
-    sessions: number
-    authenticated_sessions: number
+    uptime_ms: number;
+    sessions: number;
+    authenticated_sessions: number;
     /** Host resident set in bytes; 0 when the platform cannot report it. */
-    rss_bytes: number
+    rss_bytes: number;
     /** Share of one core the host used over the last interval (250 = 2.5 cores). */
-    cpu_percent: number
+    cpu_percent: number;
     /** False on the first poll and on any platform that cannot report CPU. */
-    cpu_measured: boolean
-  }
+    cpu_measured: boolean;
+  };
   pipeline: {
     /// False before the first frame of the measurement window.
-    measured: boolean
-    window_us: number
-    captured: number
-    encoded: number
-    sent: number
-    dropped: number
-    bytes: number
-    queue_depth: number
-    capture_fps: number
-    encode_fps: number
-    kbps: number
-    drop_ratio: number
-    age_p95_us: number
-    encode_p95_us: number
-  }
+    measured: boolean;
+    window_us: number;
+    captured: number;
+    encoded: number;
+    sent: number;
+    dropped: number;
+    bytes: number;
+    queue_depth: number;
+    capture_fps: number;
+    encode_fps: number;
+    kbps: number;
+    drop_ratio: number;
+    age_p95_us: number;
+    encode_p95_us: number;
+  };
   capture?: {
-    backend: string
-    running: boolean
-    frames: number
-    keyframes: number
-    bytes: number
-  }
+    backend: string;
+    running: boolean;
+    frames: number;
+    keyframes: number;
+    bytes: number;
+  };
   /// Monitors the host exposes, same list a welcome carries. `count: 0` means
   /// the backend cannot enumerate displays, not that the host has one screen.
   display?: {
-    count: number
+    count: number;
     /// Index of the monitor currently captured; host-wide, every viewer moves
     /// with it.
-    current: number
-    width: number
-    height: number
-    scale: number
+    current: number;
+    width: number;
+    height: number;
+    scale: number;
     items: {
-      index: number
-      name: string
-      width: number
-      height: number
-      primary: boolean
-      current: boolean
-    }[]
-  }
+      index: number;
+      name: string;
+      width: number;
+      height: number;
+      primary: boolean;
+      current: boolean;
+    }[];
+  };
   /// Loopback hub state. Older cores omit this; `available: false` means the
   /// host has no audio backend, not that the channel is simply idle.
   audio?: {
-    available: boolean
-    backend?: string
-    quality?: string
+    available: boolean;
+    backend?: string;
+    quality?: string;
     /// Format listeners receive after the quality downmix.
-    sample_rate?: number
-    channels?: number
+    sample_rate?: number;
+    channels?: number;
     /// Subscribed viewers right now.
-    listeners?: number
+    listeners?: number;
     /// Packets fanned out / suppressed by the silence gate since the previous
     /// poll, and the payload rate over that interval.
-    sent_packets?: number
-    muted_packets?: number
-    kbps?: number
-  }
+    sent_packets?: number;
+    muted_packets?: number;
+    kbps?: number;
+  };
   /// Access-request alerts to a Telegram chat. Older cores omit this; a core
   /// with the feature available always sends the object, with `enabled: false`
   /// when the bot token or chat id was never configured.
   telegram?: {
-    enabled: boolean
-    chat_id: string
-    access_requests: boolean
-    session_events: boolean
-    sent?: number
-    failed?: number
-    abandoned?: number
-    commands?: number
-    approved?: number
-    denied?: number
-    ignored?: number
-    events_sent?: number
-    events_failed?: number
-    events_dropped?: number
-    callbacks?: number
-    callbacks_stale?: number
-  }
-  sessions: HostStatsSession[]
+    enabled: boolean;
+    chat_id: string;
+    access_requests: boolean;
+    session_events: boolean;
+    sent?: number;
+    failed?: number;
+    abandoned?: number;
+    commands?: number;
+    approved?: number;
+    denied?: number;
+    ignored?: number;
+    events_sent?: number;
+    events_failed?: number;
+    events_dropped?: number;
+    callbacks?: number;
+    callbacks_stale?: number;
+  };
+  sessions: HostStatsSession[];
 }
 
 /// Loopback-only read of the host's capture and session statistics. Older
 /// cores answer 404; callers should treat that as "no panel" rather than an
 /// error.
 export function fetchHostStats(token: string): Promise<HostStats> {
-  return request<HostStats>('/api/stats', {}, token)
+  return request<HostStats>("/api/stats", {}, token);
 }
 
 /// Bind state of the Telegram alert chat. The core only answers this on the
 /// host machine itself (loopback peer and Host), because `code` is what turns a
 /// private chat into the destination for access requests.
 export interface TelegramBind {
-  enabled: boolean
-  bound: boolean
-  chat_id: string
-  code: string
+  enabled: boolean;
+  bound: boolean;
+  chat_id: string;
+  code: string;
 }
 
 export function fetchTelegramBind(token: string): Promise<TelegramBind> {
-  return request<TelegramBind>('/api/telegram/bind', {}, token)
+  return request<TelegramBind>("/api/telegram/bind", {}, token);
 }
 
 export function postAccessDecision(
@@ -958,24 +969,24 @@ export function postAccessDecision(
   allow: boolean,
 ): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(
-    `/api/access/${allow ? 'approve' : 'deny'}?id=${id}`,
-    { method: 'POST' },
+    `/api/access/${allow ? "approve" : "deny"}?id=${id}`,
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export function postAuthCode(
   token: string,
-  mode: 'single' | 'multi',
+  mode: "single" | "multi",
   uses: number,
   value: string,
 ): Promise<AuthCode> {
-  const query = new URLSearchParams({ mode, uses: String(uses), value })
+  const query = new URLSearchParams({ mode, uses: String(uses), value });
   return request<AuthCode>(
     `/api/auth/code?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export function postCodePolicy(
@@ -984,27 +995,27 @@ export function postCodePolicy(
   multi: boolean,
 ): Promise<AuthCode> {
   const query = new URLSearchParams({
-    single: single ? '1' : '0',
-    multi: multi ? '1' : '0',
-  })
+    single: single ? "1" : "0",
+    multi: multi ? "1" : "0",
+  });
   return request<AuthCode>(
     `/api/auth/code-policy?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 export async function postLongTermCode(
   token: string,
   value: string,
 ): Promise<string> {
-  const query = new URLSearchParams({ value })
+  const query = new URLSearchParams({ value });
   const result = await request<{ long_term_code: string }>(
     `/api/auth/long-term?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
-  return result.long_term_code
+  );
+  return result.long_term_code;
 }
 
 export async function postLockTimeout(
@@ -1013,90 +1024,92 @@ export async function postLockTimeout(
 ): Promise<number> {
   const result = await request<{ lock_timeout: number }>(
     `/api/lock-timeout?seconds=${seconds}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
-  return result.lock_timeout
+  );
+  return result.lock_timeout;
 }
 
 export interface ChatEntry {
-  id: number
-  from: 'remote' | 'host' | string
-  sender_name?: string
-  sender_id?: string
-  sender_session?: number
-  text: string
-  ts: number
+  id: number;
+  from: "remote" | "host" | string;
+  sender_name?: string;
+  sender_id?: string;
+  sender_session?: number;
+  text: string;
+  ts: number;
 }
 
 export interface ChatResult {
-  messages: ChatEntry[]
-  cursor: number
+  messages: ChatEntry[];
+  cursor: number;
 }
 
 /// Host-side chat log. Loopback only; the session websocket carries the other
 /// direction for a controlling client.
 export function fetchChat(token: string, since: number): Promise<ChatResult> {
-  return request<ChatResult>(`/api/chat?since=${since}`, {}, token)
+  return request<ChatResult>(`/api/chat?since=${since}`, {}, token);
 }
 
 export function postChat(token: string, text: string): Promise<void> {
-  const query = new URLSearchParams({ text })
-  return request<void>(`/api/chat?${query.toString()}`, { method: 'POST' }, token)
+  const query = new URLSearchParams({ text });
+  return request<void>(
+    `/api/chat?${query.toString()}`,
+    { method: "POST" },
+    token,
+  );
 }
 
 export interface ClipboardFileInfo {
-  id: string
-  name: string
-  size: number
+  id: string;
+  name: string;
+  size: number;
   /// The local core staged this file from the remote: do not offer it back.
-  echo?: boolean
+  echo?: boolean;
 }
 
 export interface ClipboardFilesResult {
-  version: number
-  files: ClipboardFileInfo[]
+  version: number;
+  files: ClipboardFileInfo[];
 }
 
 /// The PNG currently on the *local* core's clipboard (loopback only).
 /// `size` is zero when the clipboard holds no image. `echo` is true for an
 /// image this core just wrote while applying a remote clipboard.
 export interface ClipboardImageInfo {
-  version: number
-  size: number
-  hash?: string
-  echo?: boolean
-  too_large?: boolean
+  version: number;
+  size: number;
+  hash?: string;
+  echo?: boolean;
+  too_large?: boolean;
 }
 
 export function fetchClipboardImageInfo(
   token: string,
 ): Promise<ClipboardImageInfo> {
-  return request<ClipboardImageInfo>('/api/clipboard-image-info', {}, token)
+  return request<ClipboardImageInfo>("/api/clipboard-image-info", {}, token);
 }
 
 /// The PNG bytes of the local clipboard image.
-export async function fetchClipboardImage(
-  token: string,
-): Promise<ArrayBuffer> {
-  const headers = new Headers()
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (clientToken) headers.set('X-MoLink-Client', clientToken)
+export async function fetchClipboardImage(token: string): Promise<ArrayBuffer> {
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (clientToken) headers.set("X-MoLink-Client", clientToken);
   const response = await fetch(`${coreBaseUrl()}/api/clipboard-image`, {
     headers,
-    cache: 'no-store',
-  })
+    cache: "no-store",
+  });
   if (!response.ok) {
-    let code = ''
+    let code = "";
     try {
-      const body = (await response.json()) as { code?: string }
-      code = body.code ?? ''
+      const body = (await response.json()) as { code?: string };
+      code = body.code ?? "";
     } catch {
       // Ignore malformed error bodies.
     }
-    throw new ApiError(response.status, code || 'clipboard_image_failed')
+    throw new ApiError(response.status, code || "clipboard_image_failed");
   }
-  return response.arrayBuffer()
+  return response.arrayBuffer();
 }
 
 /// Put a downloaded PNG on the local clipboard. `text` is the text copied
@@ -1108,21 +1121,21 @@ export function applyClipboardImage(
   text?: string,
 ): Promise<{ ok: boolean; count: number }> {
   return request<{ ok: boolean; count: number }>(
-    '/api/clipboard-image-apply',
+    "/api/clipboard-image-apply",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(text ? { ids: [id], text } : { ids: [id] }),
     },
     token,
-  )
+  );
 }
 
 /// Files currently on the *local* core's clipboard (loopback only).
 export function fetchClipboardFiles(
   token: string,
 ): Promise<ClipboardFilesResult> {
-  return request<ClipboardFilesResult>('/api/clipboard-files', {}, token)
+  return request<ClipboardFilesResult>("/api/clipboard-files", {}, token);
 }
 
 /// Contents of one file on the local clipboard. The id is opaque; the core
@@ -1137,32 +1150,32 @@ export async function fetchClipboardFile(
   offset?: number,
   length?: number,
 ): Promise<ArrayBuffer> {
-  const headers = new Headers()
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (clientToken) headers.set('X-MoLink-Client', clientToken)
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (clientToken) headers.set("X-MoLink-Client", clientToken);
   const response = await fetch(
     `${coreBaseUrl()}/api/clipboard-file?id=${encodeURIComponent(id)}` +
       clipboardRangeQuery(offset, length),
-    { headers, cache: 'no-store' },
-  )
+    { headers, cache: "no-store" },
+  );
   if (!response.ok) {
-    let code = ''
+    let code = "";
     try {
-      const body = (await response.json()) as { code?: string }
-      code = body.code ?? ''
+      const body = (await response.json()) as { code?: string };
+      code = body.code ?? "";
     } catch {
       // Ignore malformed error bodies.
     }
-    throw new ApiError(response.status, code || 'clipboard_file_failed')
+    throw new ApiError(response.status, code || "clipboard_file_failed");
   }
-  return response.arrayBuffer()
+  return response.arrayBuffer();
 }
 
 /// One staged remote file. `path` is the final path it will have once applied;
 /// the bytes live in a private temp file until then.
 export interface StagedClipboardFile {
-  id: string
-  path: string
+  id: string;
+  path: string;
 }
 
 /// Declare a file that is about to be downloaded into the local staging area.
@@ -1177,19 +1190,19 @@ export function stageClipboardFile(
   rel?: string,
   isDir?: boolean,
 ): Promise<StagedClipboardFile> {
-  const body: Record<string, unknown> = { name, size }
-  if (batch) body.batch = batch
-  if (rel) body.rel = rel
-  if (isDir) body.is_dir = true
+  const body: Record<string, unknown> = { name, size };
+  if (batch) body.batch = batch;
+  if (rel) body.rel = rel;
+  if (isDir) body.is_dir = true;
   return request<StagedClipboardFile>(
-    '/api/clipboard-stage',
+    "/api/clipboard-stage",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     },
     token,
-  )
+  );
 }
 
 /// Append one contiguous chunk. The core answers 409 when `offset` is not the
@@ -1204,14 +1217,14 @@ export function appendClipboardStage(
   return request<void>(
     `/api/clipboard-stage/${encodeURIComponent(id)}?offset=${offset}`,
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
       // Copy into an ArrayBuffer so fetch does not see a possibly shared
       // backing store (Fetch BodyInit rejects SharedArrayBuffer views).
       body: new Uint8Array(data).buffer,
     },
     token,
-  )
+  );
 }
 
 /// Delete an unfinished staging entry (clipboard changed mid-download).
@@ -1221,9 +1234,9 @@ export function abortClipboardStage(
 ): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(
     `/api/clipboard-stage/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
+    { method: "DELETE" },
     token,
-  )
+  );
 }
 
 /// After every file is complete, hand the ordered ids to the local clipboard.
@@ -1232,27 +1245,27 @@ export function applyClipboardStage(
   ids: string[],
 ): Promise<{ ok: boolean; count: number }> {
   return request<{ ok: boolean; count: number }>(
-    '/api/clipboard-apply',
+    "/api/clipboard-apply",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids }),
     },
     token,
-  )
+  );
 }
 
 export interface VirtualClipboardOfferFile {
-  id: number
-  name: string
-  size: number
+  id: number;
+  name: string;
+  size: number;
 }
 
 export interface VirtualClipboardOffer {
-  ok: boolean
-  mount: string
-  omitted: number
-  paths: string[]
+  ok: boolean;
+  mount: string;
+  omitted: number;
+  paths: string[];
 }
 
 /// Publish remote clipboard files on this machine's clipboard and return the
@@ -1268,14 +1281,14 @@ export function offerVirtualClipboard(
   session: string,
 ): Promise<VirtualClipboardOffer> {
   return request<VirtualClipboardOffer>(
-    '/api/clipboard-virtual-offer',
+    "/api/clipboard-virtual-offer",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ files, session }),
     },
     token,
-  )
+  );
 }
 
 /// Unmount a generation. Without `mount` the core clears whatever it owns;
@@ -1285,48 +1298,43 @@ export function clearVirtualClipboard(
   mount?: string,
 ): Promise<{ ok: boolean; cleared: boolean }> {
   return request<{ ok: boolean; cleared: boolean }>(
-    '/api/clipboard-virtual-clear',
+    "/api/clipboard-virtual-clear",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(mount ? { mount } : {}),
     },
     token,
-  )
+  );
 }
 
 /// Loopback WebSocket that relays virtual-file pulls. It lives outside
 /// `/api/`, so the browser's (header-less) upgrade is not sent through the
 /// bearer-token guard; the core checks the peer is loopback instead.
 export function virtualClipboardBridgeUrl(mount: string): string {
-  const base = coreBaseUrl().replace(/^http/, 'ws')
-  return `${base}/ws/clipboard-virtual?mount=${encodeURIComponent(mount)}`
+  const base = coreBaseUrl().replace(/^http/, "ws");
+  return `${base}/ws/clipboard-virtual?mount=${encodeURIComponent(mount)}`;
 }
 
 export interface CallState {
-  state: 'idle' | 'ringing' | 'active'
-  started_ms: number
-  host_microphone: boolean
+  state: "idle" | "ringing" | "active";
+  started_ms: number;
+  host_microphone: boolean;
 }
 
 export function fetchCall(token: string): Promise<CallState> {
-  return request<CallState>('/api/call', {}, token)
+  return request<CallState>("/api/call", {}, token);
 }
 
 export function postCall(
   token: string,
-  action: 'accept' | 'decline' | 'end',
+  action: "accept" | "decline" | "end",
 ): Promise<void> {
-  return request<void>(
-    `/api/call?action=${action}`,
-    { method: 'POST' },
-    token,
-  )
+  return request<void>(`/api/call?action=${action}`, { method: "POST" }, token);
 }
 
-
 export function fetchServerConfig(token: string): Promise<ServerConfig> {
-  return request<ServerConfig>('/api/server', {}, token)
+  return request<ServerConfig>("/api/server", {}, token);
 }
 
 export function postServerConfig(
@@ -1335,12 +1343,12 @@ export function postServerConfig(
   invite: string,
   ca: string,
 ): Promise<ServerConfig> {
-  const query = new URLSearchParams({ url, invite, ca })
+  const query = new URLSearchParams({ url, invite, ca });
   return request<ServerConfig>(
     `/api/server?${query.toString()}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
 /// Toggle the remote directory without touching a configured custom URL.
@@ -1350,44 +1358,47 @@ export function postServerEnabled(
 ): Promise<ServerConfig> {
   return request<ServerConfig>(
     `/api/server?enabled=${enabled ? 1 : 0}`,
-    { method: 'POST' },
+    { method: "POST" },
     token,
-  )
+  );
 }
 
-export function saveAvatar(token: string, avatar: string): Promise<{ avatar: string }> {
+export function saveAvatar(
+  token: string,
+  avatar: string,
+): Promise<{ avatar: string }> {
   return request<{ avatar: string }>(
-    '/api/avatar',
+    "/api/avatar",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ avatar }),
     },
     token,
-  )
+  );
 }
 
 export interface FsEntry {
-  name: string
-  dir: boolean
-  size: number
-  mtime?: number
-  hidden?: boolean
+  name: string;
+  dir: boolean;
+  size: number;
+  mtime?: number;
+  hidden?: boolean;
   /// Symlink or Windows junction/reparse point.
-  link?: boolean
+  link?: boolean;
   /// Present on volume-list rows only: the absolute root to open.
-  path?: string
+  path?: string;
   /// "fixed", "removable", "network", "cdrom", "ram", "home", "unknown".
-  kind?: string
+  kind?: string;
   /// Set when the name was readable but its metadata was not.
-  error?: string
-  root?: boolean
+  error?: string;
+  root?: boolean;
 }
 
 export interface FsRoot {
-  name: string
-  path: string
-  kind: string
+  name: string;
+  path: string;
+  kind: string;
 }
 
 /// A folder listing from the *local* core (`/api/fs/list`). It exists so the
@@ -1395,19 +1406,19 @@ export interface FsRoot {
 /// System Access API cannot do. Only valid when `/api/state` reported
 /// `local: true`; a remote page must never call it.
 export interface FsListing {
-  path: string
-  root: string
-  parent: string
-  roots: FsRoot[]
-  entries: FsEntry[]
+  path: string;
+  root: string;
+  parent: string;
+  roots: FsRoot[];
+  entries: FsEntry[];
 }
 
 export function fetchLocalDirectory(
   token: string,
   path: string,
 ): Promise<FsListing> {
-  const query = new URLSearchParams({ path })
-  return request<FsListing>(`/api/fs/list?${query.toString()}`, {}, token)
+  const query = new URLSearchParams({ path });
+  return request<FsListing>(`/api/fs/list?${query.toString()}`, {}, token);
 }
 
 /// `request` with the same auth headers, for endpoints that return bytes or
@@ -1417,14 +1428,14 @@ function binaryRequest(
   init: RequestInit,
   token: string,
 ): Promise<Response> {
-  const headers = new Headers(init.headers)
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (clientToken) headers.set('X-MoLink-Client', clientToken)
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (clientToken) headers.set("X-MoLink-Client", clientToken);
   return fetch(`${coreBaseUrl()}${path}`, {
     ...init,
     headers,
-    cache: 'no-store',
-  })
+    cache: "no-store",
+  });
 }
 
 /// One range of a local file, read by the local core (desktop shell only).
@@ -1438,14 +1449,14 @@ export async function readLocalFileRange(
     path,
     offset: String(offset),
     length: String(length),
-  })
+  });
   const response = await binaryRequest(
     `/api/fs/read?${query.toString()}`,
     {},
     token,
-  )
-  if (!response.ok) throw new ApiError(response.status, 'read_failed')
-  return new Uint8Array(await response.arrayBuffer())
+  );
+  if (!response.ok) throw new ApiError(response.status, "read_failed");
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 /// Appends one received chunk to a local staging file. `truncate` is set for
@@ -1460,14 +1471,14 @@ export async function writeLocalFileChunk(
   const query = new URLSearchParams({
     path,
     offset: String(offset),
-    truncate: truncate ? '1' : '0',
-  })
+    truncate: truncate ? "1" : "0",
+  });
   const response = await binaryRequest(
     `/api/fs/write?${query.toString()}`,
-    { method: 'POST', body: data as BodyInit },
+    { method: "POST", body: data as BodyInit },
     token,
-  )
-  if (!response.ok) throw new ApiError(response.status, 'write_failed')
+  );
+  if (!response.ok) throw new ApiError(response.status, "write_failed");
 }
 
 /// Renames a finished staging file into place. The server picks a non-existing
@@ -1477,19 +1488,23 @@ export async function moveLocalFile(
   from: string,
   to: string,
 ): Promise<string> {
-  const result = await request<{ ok: boolean; path?: string; message?: string }>(
-    '/api/fs/move',
+  const result = await request<{
+    ok: boolean;
+    path?: string;
+    message?: string;
+  }>(
+    "/api/fs/move",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ from, to }),
     },
     token,
-  )
+  );
   if (!result.ok || !result.path) {
-    throw new ApiError(500, 'move_failed')
+    throw new ApiError(500, "move_failed");
   }
-  return result.path
+  return result.path;
 }
 
 /// Creates a folder (and parents) on this machine for a received tree.
@@ -1498,15 +1513,15 @@ export async function makeLocalDirectory(
   path: string,
 ): Promise<void> {
   const result = await request<{ ok: boolean }>(
-    '/api/fs/mkdir',
+    "/api/fs/mkdir",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     },
     token,
-  )
-  if (!result.ok) throw new ApiError(500, 'mkdir_failed')
+  );
+  if (!result.ok) throw new ApiError(500, "mkdir_failed");
 }
 
 /// Removes a staging file after a cancelled/failed download.
@@ -1515,40 +1530,40 @@ export async function removeLocalFile(
   path: string,
 ): Promise<void> {
   await request<{ ok: boolean }>(
-    '/api/fs/remove',
+    "/api/fs/remove",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     },
     token,
-  )
+  );
 }
 
 /// Ask the directory to join a shared code, or to issue a fresh one for this
 /// device (which revokes the code it owned).
 export function postDomain(
   token: string,
-  action: 'join' | 'rotate',
+  action: "join" | "rotate",
   code?: string,
 ): Promise<DomainConfig> {
   return request<DomainConfig>(
-    '/api/domain',
+    "/api/domain",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, code }),
     },
     token,
-  )
+  );
 }
 
 export function fetchDomainDevices(token: string): Promise<DomainList> {
-  return request<DomainList>('/api/domain/devices', {}, token)
+  return request<DomainList>("/api/domain/devices", {}, token);
 }
 
 export function fetchUiPreferences(token: string): Promise<UiPreferences> {
-  return request<UiPreferences>('/api/ui-preferences', {}, token)
+  return request<UiPreferences>("/api/ui-preferences", {}, token);
 }
 
 export function saveUiPreferences(
@@ -1556,14 +1571,14 @@ export function saveUiPreferences(
   value: UiPreferences,
 ): Promise<UiPreferences> {
   return request<UiPreferences>(
-    '/api/ui-preferences',
+    "/api/ui-preferences",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(value),
     },
     token,
-  )
+  );
 }
 
 /// Batch online status for the saved/recent device list. The directory only
@@ -1577,14 +1592,14 @@ export async function lookupDevices(
   token: string,
   ids: string[],
 ): Promise<PeerStatus[]> {
-  if (!serverUrl || ids.length === 0) return []
-  const query = ids.slice(0, 20).map(encodeURIComponent).join(',')
+  if (!serverUrl || ids.length === 0) return [];
+  const query = ids.slice(0, 20).map(encodeURIComponent).join(",");
   const body = await request<{ devices?: PeerStatus[] }>(
     `/api/directory/devices?ids=${query}`,
     {},
     token,
-  )
-  return body.devices ?? []
+  );
+  return body.devices ?? [];
 }
 
 /// Resolves a device ID via the local core's directory connection.
@@ -1593,37 +1608,37 @@ export async function lookupDevice(
   token: string,
   id: string,
 ): Promise<DeviceLookup> {
-  if (!serverUrl) throw new ApiError(0, 'server_not_configured')
+  if (!serverUrl) throw new ApiError(0, "server_not_configured");
   return request<DeviceLookup>(
     `/api/directory/device?id=${encodeURIComponent(id)}`,
     {},
     token,
-  )
+  );
 }
 
 export interface PortmapList {
-  code: string
-  mappings: PortMapping[]
+  code: string;
+  mappings: PortMapping[];
 }
 
 export interface PortmapUpdate {
-  code: string
-  mapping: PortMapping
-  listen_port?: number
+  code: string;
+  mapping: PortMapping;
+  listen_port?: number;
 }
 
 export function fetchPortMappings(token: string): Promise<PortmapList> {
-  return request<PortmapList>('/api/portmap', {}, token)
+  return request<PortmapList>("/api/portmap", {}, token);
 }
 
 export function fetchPortmapPresets(
   token: string,
 ): Promise<{ code: string; presets: PortmapPreset[] }> {
   return request<{ code: string; presets: PortmapPreset[] }>(
-    '/api/portmap/presets',
+    "/api/portmap/presets",
     {},
     token,
-  )
+  );
 }
 
 export function createPortMapping(
@@ -1631,20 +1646,20 @@ export function createPortMapping(
   input: PortmapCreateInput,
 ): Promise<PortmapUpdate> {
   return request<PortmapUpdate>(
-    '/api/portmap',
+    "/api/portmap",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     },
     token,
-  )
+  );
 }
 
 export interface PortmapPatch {
-  enabled?: boolean
-  target_host?: string
-  target_port?: number
+  enabled?: boolean;
+  target_host?: string;
+  target_port?: number;
 }
 
 export function patchPortMapping(
@@ -1655,12 +1670,12 @@ export function patchPortMapping(
   return request<PortmapUpdate>(
     `/api/portmap/${id}`,
     {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     },
     token,
-  )
+  );
 }
 
 export function deletePortMapping(
@@ -1669,53 +1684,53 @@ export function deletePortMapping(
 ): Promise<{ code: string }> {
   return request<{ code: string }>(
     `/api/portmap/${id}`,
-    { method: 'DELETE' },
+    { method: "DELETE" },
     token,
-  )
+  );
 }
 
 // ---- self-update ---------------------------------------------------------
 
 export type UpdatePhase =
-  | 'idle'
-  | 'checking'
-  | 'downloading'
-  | 'verifying'
-  | 'installing'
-  | 'needs_restart'
-  | 'needs_privilege'
-  | 'done'
-  | 'error'
+  | "idle"
+  | "checking"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "needs_restart"
+  | "needs_privilege"
+  | "done"
+  | "error";
 
 export interface UpdateAssetInfo {
-  name: string
-  url: string
-  size: number
+  name: string;
+  url: string;
+  size: number;
   /// `sha256:<hex>` when the release published a digest; empty otherwise.
-  sha256: string
+  sha256: string;
 }
 
 export interface UpdateState {
-  phase: UpdatePhase
-  current: string
-  latest: string
-  update_available: boolean
-  asset_index: number
-  asset: UpdateAssetInfo | null
-  bytes: number
-  total_bytes: number
+  phase: UpdatePhase;
+  current: string;
+  latest: string;
+  update_available: boolean;
+  asset_index: number;
+  asset: UpdateAssetInfo | null;
+  bytes: number;
+  total_bytes: number;
   /// 0..1; stays 0 when the total is unknown.
-  progress: number
-  form: string
-  error_code: string
-  message: string
-  exit_code: number
+  progress: number;
+  form: string;
+  error_code: string;
+  message: string;
+  exit_code: number;
 }
 
 /// Starts a background release check on the core and returns the initial
 /// state; poll fetchUpdateState() until the phase leaves `checking`.
 export function checkCoreUpdate(token: string): Promise<UpdateState> {
-  return request<UpdateState>('/api/update/check', {}, token)
+  return request<UpdateState>("/api/update/check", {}, token);
 }
 
 /// Starts downloading, verifying and installing. The response is immediate;
@@ -1726,16 +1741,16 @@ export function applyCoreUpdate(
   restart = true,
 ): Promise<UpdateState> {
   return request<UpdateState>(
-    '/api/update/apply',
+    "/api/update/apply",
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ asset: assetIndex, restart }),
     },
     token,
-  )
+  );
 }
 
 export function fetchUpdateState(token: string): Promise<UpdateState> {
-  return request<UpdateState>('/api/update/state', {}, token)
+  return request<UpdateState>("/api/update/state", {}, token);
 }

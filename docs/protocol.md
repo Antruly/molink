@@ -323,7 +323,15 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 
 `welcome.channels` 回显七个通道的布尔值（宿主交集结果），`welcome.channels_declared`
 说明这个集合来自 hello（`true`）还是旧客户端默认值（`false`）。`session.hello capabilities`
-日志同时带 `channels=`（逗号分隔）、`channels_declared=`、`channels_unknown=`。
+日志同时带 `channels=`（逗号分隔）、`channels_requested=`、`channels_refused=`、
+`channels_declared=`、`channels_unknown=`。
+
+宿主自己的门（远程终端开关、按用途剥离画面、剪贴板总开关）会在交集之后再收掉通道。
+`welcome.channels_requested` 是宿主从 hello 读到的集合（门之前的原样），
+`welcome.channels_refused` 是被收掉的通道名数组（按枚举顺序：`video`、`audio`、…）。
+未声明通道的旧客户端两个字段分别是全量集合与空数组——没有“拒绝”，就不该报拒绝。
+`/api/stats` 的会话行带同样的 `channels_requested` 与 `channels_refused`，统计面板据此把
+“对端没要”和“宿主没给”分开显示。
 
 Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12.76 起）：
 

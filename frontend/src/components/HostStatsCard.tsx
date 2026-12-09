@@ -1,53 +1,57 @@
-import { Activity, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
-import { sessionPressure } from '../lib/host-congestion'
-import { formatKbps, streamSummary } from '../lib/host-stream'
-import { useAppStore } from '../store/app'
+import { Activity, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  fetchHostStats,
+  type HostStats,
+  type HostStatsSession,
+} from "../lib/api";
+import { sessionPressure } from "../lib/host-congestion";
+import { formatKbps, streamSummary } from "../lib/host-stream";
+import { useAppStore } from "../store/app";
 
 function duration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m ${seconds % 60}s`
-  return `${seconds}s`
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
 }
 
 function percent(ratio: number): string {
-  if (!Number.isFinite(ratio) || ratio <= 0) return '0%'
-  return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`
+  if (!Number.isFinite(ratio) || ratio <= 0) return "0%";
+  return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`;
 }
 
 /// Host resident set. 0 means the platform could not report it, which is not
 /// the same as an empty process, so it shows as a dash.
 function memory(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  const mib = bytes / (1024 * 1024)
-  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`
-  return `${mib.toFixed(0)} MiB`
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  const mib = bytes / (1024 * 1024);
+  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
+  return `${mib.toFixed(0)} MiB`;
 }
 
 /// Audio traffic per session is small enough that MiB would round it to zero,
 /// so show KiB until it actually reaches a mebibyte.
 function audioSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  if (bytes >= 1024 * 1024) return memory(bytes)
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`
-  return `${bytes} B`
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes >= 1024 * 1024) return memory(bytes);
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} B`;
 }
 
 /// Time since an input event, short enough to sit in the session line. The
 /// first few hundred milliseconds matter when a drag "feels frozen", so they
 /// keep millisecond resolution.
 function inputAgo(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '0 ms'
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`
-  return `${Math.round(ms / 60000)} min`
+  if (!Number.isFinite(ms) || ms < 0) return "0 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.round(ms / 60000)} min`;
 }
 
 /// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The
@@ -62,9 +66,10 @@ function audioFormat(
   const rate =
     sampleRate >= 1000
       ? `${Math.round(sampleRate / 1000)} kHz`
-      : `${sampleRate} Hz`
-  const layout = channels === 1 ? mono : channels === 2 ? stereo : `${channels} ch`
-  return `${rate} · ${layout}`
+      : `${sampleRate} Hz`;
+  const layout =
+    channels === 1 ? mono : channels === 2 ? stereo : `${channels} ch`;
+  return `${rate} · ${layout}`;
 }
 
 function Metric({ label, value }: { label: string; value: string }) {
@@ -77,7 +82,7 @@ function Metric({ label, value }: { label: string; value: string }) {
         {value}
       </div>
     </div>
-  )
+  );
 }
 
 /// A loopback-only overview of what the host is actually doing: capture and
@@ -85,66 +90,74 @@ function Metric({ label, value }: { label: string; value: string }) {
 /// the viewer's own reported numbers. Older cores without `/api/stats` make
 /// the card disappear instead of showing an error.
 export function HostStatsCard() {
-  const { t } = useTranslation()
-  const localMode = useAppStore((state) => state.localMode)
-  const token = useAppStore((state) => state.token)
-  const [stats, setStats] = useState<HostStats | null>(null)
-  const [missing, setMissing] = useState(false)
+  const { t } = useTranslation();
+  const localMode = useAppStore((state) => state.localMode);
+  const token = useAppStore((state) => state.token);
+  const [stats, setStats] = useState<HostStats | null>(null);
+  const [missing, setMissing] = useState(false);
 
   const load = useCallback(async () => {
-    if (!token) return
+    if (!token) return;
     try {
-      const next = await fetchHostStats(token)
-      setStats(next)
-      setMissing(false)
+      const next = await fetchHostStats(token);
+      setStats(next);
+      setMissing(false);
     } catch {
       // A core that predates the endpoint answers 404; treat it as absent.
-      setMissing(true)
+      setMissing(true);
     }
-  }, [token])
+  }, [token]);
 
   useEffect(() => {
-    if (!localMode) return
-    const initial = window.setTimeout(() => void load(), 0)
-    const poll = window.setInterval(() => void load(), 2000)
+    if (!localMode) return;
+    const initial = window.setTimeout(() => void load(), 0);
+    const poll = window.setInterval(() => void load(), 2000);
     return () => {
-      window.clearTimeout(initial)
-      window.clearInterval(poll)
-    }
-  }, [localMode, load])
+      window.clearTimeout(initial);
+      window.clearInterval(poll);
+    };
+  }, [localMode, load]);
 
-  if (!localMode || missing || !stats) return null
+  if (!localMode || missing || !stats) return null;
 
   const channelNames = (session: HostStatsSession): string => {
-    const channels = session.channels
+    const channels = session.channels;
     const labels = (
-      ['video', 'audio', 'input', 'clipboard', 'files', 'chat', 'terminal'] as const
+      [
+        "video",
+        "audio",
+        "input",
+        "clipboard",
+        "files",
+        "chat",
+        "terminal",
+      ] as const
     )
       .filter((name) => channels[name])
-      .map((name) => t(`stats.channels.${name}`))
-    return labels.length > 0 ? labels.join(' · ') : t('stats.noChannels')
-  }
+      .map((name) => t(`stats.channels.${name}`));
+    return labels.length > 0 ? labels.join(" · ") : t("stats.noChannels");
+  };
 
-  const { pipeline, totals, capture, display } = stats
+  const { pipeline, totals, capture, display } = stats;
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <Activity size={18} className="shrink-0 text-accent" />
         <span className="text-[13px] font-medium text-ink">
-          {t('stats.title')}
+          {t("stats.title")}
         </span>
-        <span className={pipeline.measured ? 'chip chip-on' : 'chip'}>
-          {pipeline.measured ? t('stats.live') : t('stats.idle')}
+        <span className={pipeline.measured ? "chip chip-on" : "chip"}>
+          {pipeline.measured ? t("stats.live") : t("stats.idle")}
         </span>
         <span className="text-[10px] text-muted/80">
-          {t('stats.uptime', { value: duration(totals.uptime_ms) })}
+          {t("stats.uptime", { value: duration(totals.uptime_ms) })}
         </span>
         <button
           type="button"
           className="btn btn-quiet ml-auto h-8 w-8 !px-0"
           onClick={() => void load()}
-          title={t('service.refresh')}
-          aria-label={t('service.refresh')}
+          title={t("service.refresh")}
+          aria-label={t("service.refresh")}
         >
           <RefreshCw size={12} />
         </button>
@@ -152,59 +165,61 @@ export function HostStatsCard() {
 
       <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
         <Metric
-          label={t('stats.capture')}
-          value={pipeline.measured ? `${pipeline.capture_fps.toFixed(1)} fps` : '—'}
+          label={t("stats.capture")}
+          value={
+            pipeline.measured ? `${pipeline.capture_fps.toFixed(1)} fps` : "—"
+          }
         />
         <Metric
-          label={t('stats.encode')}
-          value={pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : '—'}
+          label={t("stats.encode")}
+          value={
+            pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : "—"
+          }
         />
-        <Metric label={t('stats.bitrate')} value={formatKbps(pipeline.kbps)} />
+        <Metric label={t("stats.bitrate")} value={formatKbps(pipeline.kbps)} />
         <Metric
-          label={t('stats.dropped')}
+          label={t("stats.dropped")}
           value={`${percent(pipeline.drop_ratio)} (${pipeline.dropped})`}
         />
         <Metric
-          label={t('stats.sessions')}
+          label={t("stats.sessions")}
           value={`${totals.authenticated_sessions}/${totals.sessions}`}
         />
-        <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
-        <Metric label={t('stats.memory')} value={memory(totals.rss_bytes)} />
+        <Metric label={t("stats.queue")} value={String(pipeline.queue_depth)} />
+        <Metric label={t("stats.memory")} value={memory(totals.rss_bytes)} />
         <Metric
-          label={t('stats.cpu')}
+          label={t("stats.cpu")}
           value={
-            totals.cpu_measured
-              ? `${totals.cpu_percent.toFixed(0)}%`
-              : '—'
+            totals.cpu_measured ? `${totals.cpu_percent.toFixed(0)}%` : "—"
           }
         />
         {capture ? (
           <Metric
-            label={t('stats.backend')}
-            value={`${capture.backend}${capture.running ? '' : ` (${t('stats.stopped')})`}`}
+            label={t("stats.backend")}
+            value={`${capture.backend}${capture.running ? "" : ` (${t("stats.stopped")})`}`}
           />
         ) : null}
         {stats.audio?.available ? (
           <>
             <Metric
-              label={t('stats.audio')}
+              label={t("stats.audio")}
               value={`${audioFormat(
                 stats.audio.sample_rate ?? 0,
                 stats.audio.channels ?? 0,
-                t('stats.mono'),
-                t('stats.stereo'),
-              )} · ${t('stats.listeners', { value: stats.audio.listeners ?? 0 })}`}
+                t("stats.mono"),
+                t("stats.stereo"),
+              )} · ${t("stats.listeners", { value: stats.audio.listeners ?? 0 })}`}
             />
             <Metric
-              label={t('stats.audioBitrate')}
+              label={t("stats.audioBitrate")}
               value={formatKbps(stats.audio.kbps ?? 0)}
             />
           </>
         ) : null}
         {stats.telegram?.enabled ? (
           <Metric
-            label={t('stats.telegram')}
-            value={t('stats.telegramValue', {
+            label={t("stats.telegram")}
+            value={t("stats.telegramValue", {
               sent: stats.telegram.sent ?? 0,
               failed: stats.telegram.failed ?? 0,
             })}
@@ -212,7 +227,7 @@ export function HostStatsCard() {
         ) : null}
         {stats.pipeline.measured ? (
           <Metric
-            label={t('stats.encodeP95')}
+            label={t("stats.encodeP95")}
             value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
           />
         ) : null}
@@ -224,19 +239,19 @@ export function HostStatsCard() {
           than a fabricated single screen. */}
       {display && display.count > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-          <span>{t('stats.displays', { value: display.count })}</span>
+          <span>{t("stats.displays", { value: display.count })}</span>
           {display.items.map((monitor) => (
             <span
               key={monitor.index}
               title={monitor.name}
               className={
                 monitor.current
-                  ? 'font-medium tabular-nums text-ink'
-                  : 'tabular-nums text-muted/80'
+                  ? "font-medium tabular-nums text-ink"
+                  : "tabular-nums text-muted/80"
               }
             >
               #{monitor.index} {monitor.width}×{monitor.height}
-              {monitor.primary ? ` · ${t('stats.primary')}` : ''}
+              {monitor.primary ? ` · ${t("stats.primary")}` : ""}
             </span>
           ))}
         </div>
@@ -245,29 +260,32 @@ export function HostStatsCard() {
       {stats.sessions.length > 0 ? (
         <div className="mt-3 space-y-1 border-t border-line/70 pt-2">
           {stats.sessions.map((session) => {
-            const stale = session.viewer.age_ms > 6000
-            const pressure = sessionPressure(session)
+            const stale = session.viewer.age_ms > 6000;
+            const pressure = sessionPressure(session);
             const pressureNote =
-              pressure === 'drops'
+              pressure === "drops"
                 ? (session.drop_rate_per_min ?? 0) > 0
-                  ? t('stats.pressureDropRate', {
+                  ? t("stats.pressureDropRate", {
                       value: session.drop_rate_per_min,
                     })
-                  : t('stats.pressureDrops', { value: session.egress_drops })
-                : pressure === 'control'
-                  ? t('stats.pressureControl', {
+                  : t("stats.pressureDrops", { value: session.egress_drops })
+                : pressure === "control"
+                  ? t("stats.pressureControl", {
                       value: session.control_backlog_bytes,
                     })
-                  : pressure === 'queue'
-                    ? t('stats.pressureQueue', {
+                  : pressure === "queue"
+                    ? t("stats.pressureQueue", {
                         value: Math.round(session.backlog_bytes / 1024),
                       })
-                    : ''
-            const trend = session.drop_rate_per_min ?? null
+                    : "";
+            const trend = session.drop_rate_per_min ?? null;
             // Which rung the host is actually encoding for this viewer, and
             // what it is receiving now. Two viewers can sit on different
             // codecs, so this is per session.
-            const stream = streamSummary(session.stream_codec, session.stream_kbps)
+            const stream = streamSummary(
+              session.stream_codec,
+              session.stream_kbps,
+            );
             return (
               <div
                 key={session.id}
@@ -277,51 +295,64 @@ export function HostStatsCard() {
                   #{session.id}
                 </span>
                 <span className="truncate">
-                  {session.intent || '—'}
-                  {session.authenticated ? '' : ` · ${t('stats.pending')}`}
+                  {session.intent || "—"}
+                  {session.authenticated ? "" : ` · ${t("stats.pending")}`}
                 </span>
                 <span className="truncate text-muted/80">
                   {channelNames(session)}
                 </span>
+                {session.channels_refused &&
+                session.channels_refused.length > 0 ? (
+                  <span
+                    className="truncate text-warn"
+                    title={t("stats.channelsRefusedHint")}
+                  >
+                    {t("stats.channelsRefused", {
+                      names: session.channels_refused
+                        .map((name) => t(`stats.channels.${name}`))
+                        .join(" · "),
+                    })}
+                  </span>
+                ) : null}
                 {stream ? (
                   <span className="tabular-nums text-muted/80">{stream}</span>
                 ) : null}
                 <span className="ml-auto tabular-nums">
                   {session.viewer.paint_fps > 0
                     ? `${session.viewer.paint_fps.toFixed(0)} fps`
-                    : '—'}
-                  {' · '}
+                    : "—"}
+                  {" · "}
                   {session.viewer.age_ms > 0
-                    ? t('stats.rtt', { value: session.viewer.rtt_ms })
-                    : t('stats.noViewer')}
+                    ? t("stats.rtt", { value: session.viewer.rtt_ms })
+                    : t("stats.noViewer")}
                   {session.first_frame_ms > 0
-                    ? ` · ${t('stats.firstFrame', { value: session.first_frame_ms })}`
-                    : ''}
+                    ? ` · ${t("stats.firstFrame", { value: session.first_frame_ms })}`
+                    : ""}
                   {session.channels.audio
-                    ? ` · ${t('stats.audioStream', {
+                    ? ` · ${t("stats.audioStream", {
                         packets: session.audio_packets,
                         bytes: audioSize(session.audio_bytes),
                       })}${
                         session.audio_kbps === undefined
-                          ? ''
+                          ? ""
                           : session.audio_kbps > 0
                             ? ` · ${formatKbps(session.audio_kbps)}`
-                            : ` · ${t('stats.audioSilent')}`
+                            : ` · ${t("stats.audioSilent")}`
                       }`
-                    : ''}
+                    : ""}
                   {session.input_events > 0
-                    ? ` · ${t('stats.inputAge', {
+                    ? ` · ${t("stats.inputAge", {
                         value: inputAgo(session.input_age_ms),
                       })}`
-                    : ` · ${t('stats.noInput')}`}
-                  {stale ? ` · ${t('stats.stale')}` : ''}
+                    : ` · ${t("stats.noInput")}`}
+                  {stale ? ` · ${t("stats.stale")}` : ""}
                   {pressureNote ? (
                     <span className="text-warn"> · {pressureNote}</span>
                   ) : null}
                 </span>
-                {pressure !== 'ok' || (session.egress_drops ?? 0) > 0 ? (
+                {pressure !== "ok" || (session.egress_drops ?? 0) > 0 ? (
                   <div className="w-full pl-6 text-[10px] tabular-nums text-muted/80">
-                    {t('stats.pressureCounts', {
+                    {t("stats.pressureCounts", {
                       drops: session.egress_drops ?? 0,
                       queue: Math.round((session.backlog_bytes ?? 0) / 1024),
                       control: session.control_backlog_bytes ?? 0,
@@ -329,19 +360,19 @@ export function HostStatsCard() {
                     {trend === null || (session.egress_drops ?? 0) === 0
                       ? null
                       : trend > 0
-                        ? ` · ${t('stats.dropRate', { value: trend })}`
-                        : ` · ${t('stats.dropSettled')}`}
+                        ? ` · ${t("stats.dropRate", { value: trend })}`
+                        : ` · ${t("stats.dropSettled")}`}
                   </div>
                 ) : null}
               </div>
-            )
+            );
           })}
         </div>
       ) : (
         <div className="mt-2 text-[11px] text-muted/80">
-          {t('stats.noSessions')}
+          {t("stats.noSessions")}
         </div>
       )}
     </div>
-  )
+  );
 }

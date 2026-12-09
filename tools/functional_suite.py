@@ -602,6 +602,73 @@ async def channel_gate_session(port: int, token: str, channels: list,
     return result
 
 
+async def channel_refusal_session(port: int, token: str, intent: str,
+                                  channels: list | None, timeout: float,
+                                  api_token: str = "") -> dict:
+    """Read what the welcome says about a requested-but-not-granted channel.
+
+    An intent that never carries video (`chat`) while hello still lists
+    `video` is the reproducible refusal: the host strips the bit and must say
+    so, otherwise the page cannot tell "I never asked" from "the host said no".
+    `channels=None` sends a legacy hello that declares nothing. With
+    `api_token` the live session row is also read back from `/api/stats`, so
+    the panel's data source is checked, not just the welcome.
+    """
+    result: dict[str, Any] = {"error": None, "channels": None,
+                              "requested": None, "refused": None,
+                              "declared": None, "stats_requested": None,
+                              "stats_refused": None, "stats_count": None,
+                              "stats_error": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        hello: dict[str, Any] = {"type": "hello", "name": "functional-refusal",
+                                 "intent": intent}
+        if channels is not None:
+            hello["capabilities"] = {"channels": channels}
+        await ws.send(json.dumps(hello))
+        deadline = time.time() + max(3.0, min(6.0, timeout / 4))
+        welcomes = 0
+        while time.time() < deadline:
+            try:
+                incoming = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(incoming, (bytes, bytearray)):
+                continue
+            data = json.loads(incoming)
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+            if data.get("type") != "welcome":
+                continue
+            welcomes += 1
+            # The first welcome of a query-token session is sent before the
+            # hello is read; the second one carries the echo.
+            if welcomes >= 2 or data.get("channels_declared") is True:
+                result["channels"] = data.get("channels")
+                result["requested"] = data.get("channels_requested")
+                result["refused"] = data.get("channels_refused")
+                result["declared"] = data.get("channels_declared")
+                break
+        if result["declared"] is not None and api_token:
+            # Same fields the panel reads; checked while this socket is still
+            # open, because /api/stats drops the row when it closes.
+            try:
+                stats = http_json(port, "/api/stats", token=api_token)
+                result["stats_count"] = len(stats.get("sessions") or [])
+                live = [s for s in stats.get("sessions", [])
+                        if bool(s.get("channels_declared")) ==
+                        bool(result["declared"])]
+                if live:
+                    result["stats_requested"] = \
+                        live[-1].get("channels_requested")
+                    result["stats_refused"] = live[-1].get("channels_refused")
+            except Exception as exc:
+                result["stats_error"] = repr(exc)
+    return result
+
+
 def write_audio_tone(path: str, seconds: float = 10.0,
                      rate: int = 48000) -> None:
     """Write a stereo sine WAV for the host's output to play.
@@ -1145,6 +1212,42 @@ def main() -> int:
             {"type": "clipboard-sync", "text": "FUNC-CLIP-OFF"}, args.timeout))
         check(gate["error"] is not None and "channel_off" in gate["error"],
               f"clipboard-sync without the clipboard channel is refused ({gate['error']})")
+
+        # A granted subset must be explainable: a chat-intent page that still
+        # lists `video` gets it stripped by the intent rule, and the welcome
+        # has to say so rather than leaving the page to guess.
+        token = http_json(port, "/api/device")["code"]["value"]
+        refusal = asyncio.run(channel_refusal_session(
+            port, token, "chat", ["video", "chat"], args.timeout, api_token))
+        check(refusal["error"] is None,
+              f"refusal probe has no host error ({refusal['error']})")
+        check((refusal["channels"] or {}).get("video") is False,
+              f"welcome does not grant video to a chat intent "
+              f"({refusal['channels']})")
+        check((refusal["channels"] or {}).get("chat") is True,
+              f"welcome grants the chat channel ({refusal['channels']})")
+        check((refusal["requested"] or {}).get("video") is True,
+              f"welcome echoes the requested video bit ({refusal['requested']})")
+        check(refusal["refused"] == ["video"],
+              f"welcome names the held-back channel ({refusal['refused']})")
+        check(refusal["declared"] is True,
+              "welcome says the channel set came from hello")
+        check((refusal["stats_requested"] or {}).get("video") is True,
+              f"/api/stats echoes the requested video bit "
+              f"({refusal['stats_requested']})")
+        check(refusal["stats_refused"] == ["video"],
+              f"/api/stats names the held-back channel "
+              f"({refusal['stats_refused']})")
+        token = http_json(port, "/api/device")["code"]["value"]
+        legacy = asyncio.run(channel_refusal_session(
+            port, token, "desktop", None, args.timeout, api_token))
+        check(legacy["refused"] == [] and legacy["declared"] is False,
+              f"a legacy hello reports no refusals "
+              f"(refused={legacy['refused']}, declared={legacy['declared']})")
+        check(legacy["stats_refused"] == [],
+              f"/api/stats reports no refusals for a legacy hello "
+              f"({legacy['stats_refused']}, sessions="
+              f"{legacy['stats_count']}, err={legacy['stats_error']})")
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
             port, token, ["video", "clipboard"],
