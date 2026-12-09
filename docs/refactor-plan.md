@@ -48,6 +48,8 @@
 4. **transport 层**：WebSocket（兼容旧客户端）+ QUIC/UDP（低延迟、抗丢包），同一套消息语义。
 5. **shell 层**：只做 UI 与本地 IPC，不再直接碰采集和注入。
 
+门禁：`tools/check-platform-branches.py` 在每个 PR 上跑。`platform/` 之外不允许按平台分叉的代码；按平台命名的编译单元（`windows_*`、`macos_*`、`x11_*`、`*_win`，构建时只编译本平台那一份）以及只包 `#include` / `static_assert` 的条件块不算分叉——它们改不了运行时行为。
+
 ### 2.2 核心接口（示意）
 
 ```cpp

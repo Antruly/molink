@@ -1,0 +1,36 @@
+name: Platform gates
+
+# docs/refactor-plan.md §2.1: backend/src/platform/ is the only place that may
+# know the operating system. These are the static gates for that rule.
+#
+# They are text checks, so they run in seconds on every pull request instead of
+# waiting behind a full build: a shared file that grows a `#if defined(_WIN32)`
+# around real logic is caught in the review, not months later on the one
+# platform where the two branches disagree.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  platform-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Only platform/ names the OS socket headers
+        run: python3 tools/check-platform-includes.py
+
+      - name: Shared code does not branch on the platform
+        # Real logic behind `#if defined(_WIN32)` belongs behind a platform/
+        # interface, not in a file both platforms compile.
+        run: python3 tools/check-platform-branches.py
+
+      - name: Check the gates themselves
+        # One run against the clean tree cannot tell a working rule from a
+        # regex that stopped matching; the fixtures bend each invariant.
+        run: |
+          python3 tools/test-check-platform-branches.py
+          python3 tools/test-check-version-sources.py
