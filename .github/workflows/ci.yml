@@ -76,6 +76,16 @@ jobs:
         # named. Socket headers had leaked into net/ and transport/ again.
         run: python3 tools/check-platform-includes.py
 
+      - name: Shared code does not branch on the platform
+        # Same rule for preprocessor branches: real logic behind
+        # `#if defined(_WIN32)` belongs behind a platform/ interface.
+        run: python3 tools/check-platform-branches.py
+
+      - name: Check the platform-branch gate itself
+        # One run against the clean tree cannot tell a working rule from a
+        # regex that stopped matching; the fixtures bend each invariant.
+        run: python3 tools/test-check-platform-branches.py
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
