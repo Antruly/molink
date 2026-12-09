@@ -185,4 +185,24 @@ void session_registry::note_egress_drops(uint32_t id, uint64_t frames) {
   }
 }
 
+void session_registry::sample_drop_rates(uint64_t now_ms) {
+  std::lock_guard<std::mutex> lock(mu_);
+  for (const auto& session : sessions_) {
+    if (!session->authenticated) continue;
+    record_drop_sample(session->drop_history,
+                       {session->egress_drops, now_ms});
+  }
+}
+
+std::optional<uint32_t> session_registry::drop_rate_per_min(
+    uint32_t id, uint64_t now_ms) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  for (const auto& session : sessions_) {
+    if (session->id == id) {
+      return molink::drop_rate_per_min(session->drop_history, now_ms);
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace molink

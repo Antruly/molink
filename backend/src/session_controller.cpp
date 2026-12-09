@@ -6788,6 +6788,12 @@ void session_supervisor::run() {
     }
     if (!running_.load()) break;
 
+    // Per-session drop trend: one reading a second, taken here rather than by
+    // the stats panel, so the history keeps running while no panel is open.
+    // A viewer that was losing frames and then settled still reads as settled
+    // the moment the panel reopens instead of starting from zero.
+    registry_->sample_drop_rates(now_ms());
+
     // Retained `.part` files from a dropped session expire even when no new
     // file action arrives to sweep them lazily.
     file_transfer::sweep_orphans();
