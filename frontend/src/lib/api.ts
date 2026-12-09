@@ -838,6 +838,23 @@ export interface HostStats {
     keyframes: number
     bytes: number
   }
+  /// Loopback hub state. Older cores omit this; `available: false` means the
+  /// host has no audio backend, not that the channel is simply idle.
+  audio?: {
+    available: boolean
+    backend?: string
+    quality?: string
+    /// Format listeners receive after the quality downmix.
+    sample_rate?: number
+    channels?: number
+    /// Subscribed viewers right now.
+    listeners?: number
+    /// Packets fanned out / suppressed by the silence gate since the previous
+    /// poll, and the payload rate over that interval.
+    sent_packets?: number
+    muted_packets?: number
+    kbps?: number
+  }
   sessions: HostStatsSession[]
 }
 

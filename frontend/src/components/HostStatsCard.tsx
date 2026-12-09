@@ -44,6 +44,23 @@ function audioSize(bytes: number): string {
   return `${bytes} B`
 }
 
+/// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The
+/// panel polls this so a host that silently fell back to no loopback, or one
+/// whose quality changed, is visible without reading the log.
+function audioFormat(
+  sampleRate: number,
+  channels: number,
+  mono: string,
+  stereo: string,
+): string {
+  const rate =
+    sampleRate >= 1000
+      ? `${Math.round(sampleRate / 1000)} kHz`
+      : `${sampleRate} Hz`
+  const layout = channels === 1 ? mono : channels === 2 ? stereo : `${channels} ch`
+  return `${rate} · ${layout}`
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
@@ -159,6 +176,23 @@ export function HostStatsCard() {
             label={t('stats.backend')}
             value={`${capture.backend}${capture.running ? '' : ` (${t('stats.stopped')})`}`}
           />
+        ) : null}
+        {stats.audio?.available ? (
+          <>
+            <Metric
+              label={t('stats.audio')}
+              value={`${audioFormat(
+                stats.audio.sample_rate ?? 0,
+                stats.audio.channels ?? 0,
+                t('stats.mono'),
+                t('stats.stereo'),
+              )} · ${t('stats.listeners', { value: stats.audio.listeners ?? 0 })}`}
+            />
+            <Metric
+              label={t('stats.audioBitrate')}
+              value={bitrate(stats.audio.kbps ?? 0)}
+            />
+          </>
         ) : null}
         {stats.pipeline.measured ? (
           <Metric

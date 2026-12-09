@@ -154,6 +154,42 @@ void test_silence_gate() {
   CHECK(stats.kbps > 0.0);
 }
 
+void test_peek_stats_keeps_take_window() {
+  audio_hub_options options;
+  options.quality = "high";
+  uint64_t clock = 1000;
+  options.now_ms = [&clock] { return clock; };
+
+  auto source = std::make_unique<fake_source>(audio_format{48000, 2, 16});
+  fake_source* capture = source.get();
+  audio_hub hub(std::move(source), options);
+
+  std::string error;
+  CHECK(hub.subscribe([](audio_pcm_ptr, bool) {}, error) != 0);
+
+  clock = 2000;
+  capture->emit_samples(constant_pcm(480, 2, 8000));
+
+  const audio_hub_stats peeked = hub.peek_stats();
+  CHECK(peeked.sent_packets == 1);
+  CHECK(peeked.listeners == 1);
+  CHECK(peeked.sample_rate == 48000);
+  CHECK(peeked.channels == 2);
+  CHECK(peeked.kbps > 0.0);
+
+  // peek has its own window: the diagnostic take that follows still sees the
+  // same packet instead of finding an empty interval.
+  const audio_hub_stats taken = hub.take_stats();
+  CHECK(taken.sent_packets == 1);
+  CHECK(taken.kbps > 0.0);
+
+  // And the next peek starts from zero on both counters and rate.
+  clock = 3000;
+  const audio_hub_stats idle = hub.peek_stats();
+  CHECK(idle.sent_packets == 0);
+  CHECK(idle.kbps == 0.0);
+}
+
 void test_balanced_downsample() {
   audio_hub_options options;
   options.quality = "balanced";
@@ -266,6 +302,7 @@ void test_shared_buffer() {
 
 int main() {
   test_silence_gate();
+  test_peek_stats_keeps_take_window();
   test_balanced_downsample();
   test_low_downsample_and_quality_change();
   test_shared_buffer();

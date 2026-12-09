@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include "audio/audio.h"
 #include "diag_log.h"
 #include "service_control.h"
 
@@ -4379,6 +4380,26 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               j["capture"]["keyframes"] = stats.keyframes;
               j["capture"]["bytes"] = stats.bytes;
             }
+
+            // Loopback is reported on its own window (peek_stats), separate
+            // from the diagnostic take, so a two-second poll does not make the
+            // periodic log line look idle. A host without audio still says so
+            // instead of leaving the field out and looking like an old core.
+            const bool audio_available = deps.audio && deps.audio->available();
+            uvcpp_json audio;
+            audio["available"] = audio_available;
+            if (audio_available) {
+              const audio_hub_stats stats = deps.audio->peek_stats();
+              audio["backend"] = deps.audio->backend();
+              audio["quality"] = deps.audio->quality();
+              audio["sample_rate"] = stats.sample_rate;
+              audio["channels"] = stats.channels;
+              audio["listeners"] = stats.listeners;
+              audio["sent_packets"] = stats.sent_packets;
+              audio["muted_packets"] = stats.muted_packets;
+              audio["kbps"] = stats.kbps;
+            }
+            j["audio"] = std::move(audio);
 
             const uint64_t now = now_ms();
             uvcpp_json list = uvcpp_json::array();
