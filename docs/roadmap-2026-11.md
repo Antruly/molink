@@ -324,6 +324,13 @@
 - [x] **V2 监听双栈**：core 默认绑定 `::`，v4 仍可连。验收：`ss -ltnH 'sport = :<port>'` → `*:<port>`；`http://[::1]:<port>/healthz` 与 `http://127.0.0.1:<port>/healthz` 都回 200；`functional_suite.py` 增加 IPv6 回环检查（无 v6 的 runner 打 note 跳过）；前端不再把 `::`/`0.0.0.0` 当可拨地址（`isAnyAddressHost`，单测 `frontend/src/lib/net.test.mjs`）。端口映射的监听仍只做 v4。
 - [x] **V3 发现**：v6 组播，保留 v4 回退。两个地址族各一条通道（`net/discovery_channel.{h,cpp}`）：v4 仍是 `239.255.42.99:28423` 单次加入；v6 用瞬态链路本地组 `ff12::6d6c:28423`，按 `platform::multicast_interface_indexes()`（up + multicast + 非 loopback）逐个接口加入并在发送时指定接口。beacon 载荷收进 `net/discovery_beacon.{h,cpp}`，新增可选字段 `ipv6`（发送方的全局/ULA 地址）——链路本地组播的源地址是 `fe80::`，带 scope 无法回拨，所以地址由载荷给出；老版本忽略未知字段。同一设备两族都听到时仍是一行，IPv4 优先（`discovery_family_wins`），`/api/discovery` 多一个 `family` 字段。日志 `discovery.start`（两族组地址、v6 接口数、失败原因）与 `discovery.peer`（device/host/port/family，仅新设备或地址变化时一行）。验收：`ctest -R discovery` 50 项（载荷往返、未知字段、非法端口/魔数/版本、地址过滤、族优先、接口规则、两族真实通道互发、以及带 `auth_state` 的整个服务端到端收到 v6 beacon 并给出 `family=ipv6` 与载荷地址）。
 - [ ] **V4 ICE v6 直连**：候选与快速路径，日志 `p2p.path=direct_v6|stun|relay`
+- [x] **端口映射 v6**（V5 的一部分）：转发器本来就用 `AF_UNSPEC` + `sockaddr_storage`，
+  本轮补上两个缺口——`[::1]` 这类从地址栏复制来的方括号字面量在解析前剥掉（此前
+  `getaddrinfo("[::1]")` 直接失败，映射只报 `cannot resolve`），并用 `port_forward`
+  测试钉住 `::1 -> ::1` 的完整隧道（64 KiB 往返、字节计数、端口释放）与「v4 监听 →
+  `[::1]` 目标」。验收：`ctest -R port_forward` 170 项 0 失败；把剥括号那段改回去，
+  同一用例立刻报 `the bracketed target echoes back`、`the bracketed mapping forwards
+  byte for byte` 两条失败（A/B 对照），改回来 0 失败。
 - [ ] **V5 UI/白名单/防火墙**
 
 ### 10.4 风险
