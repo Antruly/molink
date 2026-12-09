@@ -21,13 +21,21 @@ this machine's own global address, which the kernel sources from the interface
 — the host sees a non-loopback peer — and turns LAN access on only in the
 scratch settings file this run writes. It never touches `~/.config/molink`.
 
+A welcome document alone only proves the handshake. Each session therefore
+pulls frames for up to `--media-seconds` (default 4 s) and must receive at
+least one FRAME packet that carries tiles. The host answers a pull with a
+0-tile frame when nothing on screen changed, so the probe counts only frames
+with a picture, and reports the codec, the screen size and the packet size it
+saw.
+
 Usage:
     python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6
     python3 tools/ipv6_lan_probe.py --core build/molink-core --workdir /tmp/lan6 \
         --lan-host auto
 
 Exit code is 1 if an address family fails, if the welcome message carries no
-`channels` map, or if `--lan-host` was requested and no global IPv6 exists.
+`channels` map, if a session delivers no frame with tiles inside the window,
+or if `--lan-host` was requested and no global IPv6 exists.
 """
 from __future__ import annotations
 
@@ -37,12 +45,54 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
 import urllib.request
 
 HOSTS = (("ipv6", "::1"), ("ipv4", "127.0.0.1"))
+
+PACKET_MAGIC = b"MOLK"
+PACKET_TYPE_FRAME = 0x02
+PACKET_HEADER_BYTES = 32
+FRAME_HEADER_BYTES = 16
+
+# codec enum, backend/src/protocol/frame_packet.h. Only the ones a viewer is
+# likely to be handed are named; anything newer prints its number.
+CODEC_NAMES = {
+    1: "bgra", 2: "png", 3: "h264", 4: "av1", 5: "deflate-bgra", 6: "rgb24",
+    7: "rgb565", 8: "deflate-rgb24", 9: "deflate-rgb565", 10: "gray8",
+    11: "deflate-gray8", 12: "av1-stream", 13: "jpeg", 14: "h264-stream",
+    15: "vp8-stream", 16: "vp9-stream",
+}
+
+
+def frame_shape(packet: bytes) -> dict | None:
+    """Body header of a FRAME packet, or None when this is not one.
+
+    Layout: the 32-byte "MOLK" packet header, then the FRAME body header
+    (frame_seq, tile_count, codec, flags, screen_w, screen_h, tile_w, tile_h).
+    A frame with zero tiles is the host's "nothing changed since your last
+    pull" answer and carries no picture, so callers must look at `tiles`.
+    """
+    if len(packet) < PACKET_HEADER_BYTES + FRAME_HEADER_BYTES:
+        return None
+    if packet[:4] != PACKET_MAGIC or packet[5] != PACKET_TYPE_FRAME:
+        return None
+    (seq, tiles, codec, flags, width, height, tile_w,
+     tile_h) = struct.unpack_from("<IHBBHHHH", packet, PACKET_HEADER_BYTES)
+    return {
+        "seq": seq,
+        "tiles": tiles,
+        "codec": CODEC_NAMES.get(codec, str(codec)),
+        "keyframe": bool(flags & 0x01),
+        "width": width,
+        "height": height,
+        "tile_w": tile_w,
+        "tile_h": tile_h,
+        "bytes": len(packet),
+    }
 
 
 def authority(host: str, port: int) -> str:
@@ -121,35 +171,66 @@ def peer_log_lines(log_path: str, address: str) -> list[str]:
     return hits
 
 
-async def session_welcome(host: str, port: int, token: str,
-                          timeout: float = 10.0) -> dict:
-    """Send a desktop hello and return the welcome document."""
+async def session_media(host: str, port: int, token: str, seconds: float,
+                        fps: float = 30.0) -> dict:
+    """Open a session, pull frames, and return what actually arrived.
+
+    The hello is the desktop one a viewer sends. Pulling instead of asking for
+    `video_push` keeps this check valid for every client build: a pull is
+    answered even when the host has nothing new (a 0-tile frame), so the loop
+    ends early only after it has seen three frames that carry tiles.
+    """
     import websockets
 
     url = f"ws://{authority(host, port)}/ws/session?token={token}"
-    deadline = time.time() + timeout
+    interval = 1.0 / fps
+    deadline = time.time() + seconds
+    welcome: dict | None = None
+    pictures = 0
+    picture_bytes = 0
+    queries = 0
+    first: dict | None = None
     async with websockets.connect(url, open_timeout=5, max_size=None) as ws:
         await ws.send(json.dumps({
             "type": "hello", "name": "ipv6-lan-probe", "intent": "desktop",
         }))
         while time.time() < deadline:
-            remaining = max(0.2, deadline - time.time())
+            await ws.send(json.dumps({"type": "request-frame"}))
+            queries += 1
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                message = await asyncio.wait_for(ws.recv(), timeout=interval)
             except asyncio.TimeoutError:
-                break
+                message = None
             if isinstance(message, (bytes, bytearray)):
-                continue  # frames may precede the welcome; not our concern
+                shape = frame_shape(bytes(message))
+                if shape and shape["tiles"] > 0:
+                    pictures += 1
+                    picture_bytes += shape["bytes"]
+                    if first is None:
+                        first = shape
+                    if pictures >= 3:
+                        break
+                continue
+            if message is None:
+                continue
             try:
-                data = json.loads(message)
+                document = json.loads(message)
             except ValueError:
                 continue
-            if data.get("type") == "welcome":
-                return data
-            if data.get("type") == "error":
+            if document.get("type") == "welcome":
+                welcome = document
+            elif document.get("type") == "error":
                 raise RuntimeError(
-                    f"{data.get('code')}: {data.get('message')}")
-    raise TimeoutError(f"no welcome within {timeout:.0f}s")
+                    f"{document.get('code')}: {document.get('message')}")
+    if welcome is None:
+        raise TimeoutError(f"no welcome within {seconds:.0f}s")
+    return {
+        "welcome": welcome,
+        "pictures": pictures,
+        "picture_bytes": picture_bytes,
+        "queries": queries,
+        "first": first,
+    }
 
 
 def main() -> int:
@@ -166,6 +247,8 @@ def main() -> int:
                              "global address")
     parser.add_argument("--timeout", type=float, default=20.0,
                         help="seconds to wait for the core to answer /healthz")
+    parser.add_argument("--media-seconds", type=float, default=4.0,
+                        help="seconds each session may take to deliver frames")
     args = parser.parse_args()
 
     if not socket.has_ipv6:
@@ -231,19 +314,32 @@ def main() -> int:
 
             def try_session(family: str, host: str) -> None:
                 try:
-                    welcome = asyncio.run(
-                        session_welcome(host, port, token))
+                    report = asyncio.run(session_media(
+                        host, port, token, args.media_seconds))
                 except (OSError, RuntimeError, TimeoutError,
                         asyncio.TimeoutError) as exc:
                     print(f"{family} FAIL: {type(exc).__name__}: {exc}")
                     failures.append(family)
                     return
+                welcome = report["welcome"]
                 if not isinstance(welcome.get("channels"), dict):
                     print(f"{family} FAIL: welcome has no channels field")
                     failures.append(family)
                     return
+                first = report["first"]
+                if first is None:
+                    print(f"{family} FAIL: session carried no frame with tiles "
+                          f"in {args.media_seconds:.0f}s "
+                          f"({report['queries']} pulls answered with 0 tiles)")
+                    failures.append(family)
+                    return
                 print(f"{family} ok  ws://{authority(host, port)}/ws/session "
-                      f"channels={','.join(sorted(welcome['channels']))}")
+                      f"channels={','.join(sorted(welcome['channels']))} "
+                      f"frames={report['pictures']} "
+                      f"bytes={report['picture_bytes']} "
+                      f"{first['width']}x{first['height']} {first['codec']} "
+                      f"key={int(first['keyframe'])} "
+                      f"tile={first['tile_w']}x{first['tile_h']}")
 
             for family, host in HOSTS:
                 try_session(family, host)
