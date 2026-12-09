@@ -805,6 +805,10 @@ export interface HostStatsSession {
   first_frame_ms: number
   /// Video frames this viewer's transport refused to queue; frames were lost.
   egress_drops: number
+  /// Frames this viewer is losing per minute, over the host's own ten-second
+  /// window. Absent until the host has two readings a second apart, and on
+  /// cores that do not keep the history themselves.
+  drop_rate_per_min?: number
   /// Video bytes still waiting behind the bounded writer.
   backlog_bytes: number
   /// Reliable-channel bytes (input/clipboard replies) waiting behind a full

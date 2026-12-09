@@ -249,6 +249,7 @@ set(MOLINK_CORE_SOURCES
   src/capture/frame_encode.cpp
   src/capture/pipeline_stats.cpp
   src/stats/host_stats.cpp
+  src/stats/drop_rate.cpp
   src/notify/telegram_rules.cpp
   src/notify/session_events.cpp
   src/notify/telegram.cpp
@@ -1592,6 +1593,17 @@ set_target_properties(molink-core-host-stats-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME host_stats COMMAND molink-core-host-stats-test)
 
+# Per-session drop trend behind /api/stats: ten-second window pruning and the
+# frames-per-minute arithmetic. Pure data, no registry and no clock.
+add_executable(molink-core-drop-rate-test
+  tests/drop_rate_test.cpp
+  src/stats/drop_rate.cpp
+)
+target_include_directories(molink-core-drop-rate-test PRIVATE src)
+set_target_properties(molink-core-drop-rate-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME drop_rate COMMAND molink-core-drop-rate-test)
+
 # Telegram access-request alerts: configuration rules, message/payload text,
 # Bot API answer parsing and the exactly-once tracker. No socket is opened, so
 # one fake environment drives every case. <nlohmann/json.hpp> arrives with the
@@ -1861,6 +1873,7 @@ endif()
 add_executable(molink-core-session-registry-test
   tests/session_registry_test.cpp
   src/session_registry.cpp
+  src/stats/drop_rate.cpp
   src/util.cpp
 )
 molink_link_endpoint_text(molink-core-session-registry-test)

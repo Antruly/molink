@@ -4533,6 +4533,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               // merely behind; drops mean frames were sacrificed, and a
               // control backlog means its input/clipboard replies are late.
               item["egress_drops"] = s.egress_drops;
+              // Frames lost per minute over the supervisor's own ten-second
+              // window. The panel used to derive this from its own polls, so
+              // closing it threw the history away; the host now keeps it and
+              // only reports it once two readings a second apart exist.
+              if (const std::optional<uint32_t> rate =
+                      deps.registry->drop_rate_per_min(s.id, now)) {
+                item["drop_rate_per_min"] = *rate;
+              }
               item["backlog_bytes"] = 0;
               item["control_backlog_bytes"] = 0;
               if (const std::shared_ptr<session_transport> transport =

@@ -1,13 +1,8 @@
 import { Activity, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
-import {
-  appendPressureSample,
-  dropRatePerMinute,
-  sessionPressure,
-  type PressureSample,
-} from '../lib/host-congestion'
+import { sessionPressure } from '../lib/host-congestion'
 import { useAppStore } from '../store/app'
 
 function duration(ms: number): string {
@@ -100,34 +95,11 @@ export function HostStatsCard() {
   const token = useAppStore((state) => state.token)
   const [stats, setStats] = useState<HostStats | null>(null)
   const [missing, setMissing] = useState(false)
-  /// Frames lost per minute over the panel's own ten-second window, per
-  /// session. Null until two polls have landed.
-  const [trends, setTrends] = useState<Record<number, number | null>>({})
-  const samples = useRef<Map<number, PressureSample[]>>(new Map())
 
   const load = useCallback(async () => {
     if (!token) return
     try {
       const next = await fetchHostStats(token)
-      // The session row already carries the lifetime drop total; only its
-      // history tells a viewer that lost a few frames once apart from one
-      // that is still losing them.
-      const at = Date.now()
-      const live = new Set<number>()
-      const nextTrends: Record<number, number | null> = {}
-      for (const session of next.sessions) {
-        live.add(session.id)
-        const kept = appendPressureSample(samples.current.get(session.id) ?? [], {
-          drops: session.egress_drops ?? 0,
-          at,
-        })
-        samples.current.set(session.id, kept)
-        nextTrends[session.id] = dropRatePerMinute(kept)
-      }
-      for (const id of [...samples.current.keys()]) {
-        if (!live.has(id)) samples.current.delete(id)
-      }
-      setTrends(nextTrends)
       setStats(next)
       setMissing(false)
     } catch {
@@ -292,7 +264,7 @@ export function HostStatsCard() {
                         value: Math.round(session.backlog_bytes / 1024),
                       })
                     : ''
-            const trend = trends[session.id] ?? null
+            const trend = session.drop_rate_per_min ?? null
             return (
               <div
                 key={session.id}

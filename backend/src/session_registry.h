@@ -4,12 +4,14 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "capabilities.h"
 #include "clipboard_pull.h"
 #include "protocol/channel_set.h"
+#include "stats/drop_rate.h"
 #include "transport/channel_scheduler.h"
 #include "transport/session_transport.h"
 
@@ -174,6 +176,12 @@ struct session_info {
   /// transports' own take-and-reset counter, adds it here, and the stats panel
   /// reads this field so a slow viewer stays attributable after the fact.
   uint64_t egress_drops = 0;
+  /// The last ten seconds of `egress_drops` readings, taken by the supervisor
+  /// once a second rather than by whoever has the stats panel open. That way
+  /// the trend survives a closed panel: reopening it shows the rate a viewer
+  /// is currently losing frames at, not a curve that restarts at zero.
+  /// Guarded by session_registry::mu_.
+  std::vector<drop_sample> drop_history;
   /// Audio packets this session put on the wire and their wire bytes (header
   /// included, the same way the video pipeline counts). Both stay 0 until the
   /// viewer subscribes, which is how the stats panel tells "audio negotiated
@@ -274,6 +282,16 @@ class session_registry {
   /// count the transport's take-and-reset counter returned, so the lifetime
   /// total survives the push clock's periodic harvest.
   void note_egress_drops(uint32_t id, uint64_t frames);
+  /// Appends one `egress_drops` reading per authenticated session and prunes
+  /// readings older than the rate window. Called from the supervisor's
+  /// one-second clock, so the history exists whether or not anyone has the
+  /// stats panel open.
+  void sample_drop_rates(uint64_t now_ms);
+  /// Frames one session lost per minute over the readings still inside the
+  /// window. Nothing when the supervisor has not sampled it twice yet, when
+  /// the counter went backwards, or when the newest reading is stale.
+  std::optional<uint32_t> drop_rate_per_min(uint32_t id,
+                                            uint64_t now_ms) const;
   /// Records the file list just published to one session. A later pull is
   /// validated against it.
   void set_clipboard_offer(uint32_t id,
