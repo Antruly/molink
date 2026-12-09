@@ -102,6 +102,10 @@ class audio_hub {
 
   /// Counters since the previous call, with the rate over that window.
   audio_hub_stats take_stats();
+  /// Same shape as take_stats(), but over its own interval: the stats panel
+  /// polls this every two seconds and the diagnostic window that take_stats()
+  /// owns is left intact, so the two readers never steal each other's numbers.
+  audio_hub_stats peek_stats();
 
   /// Returns a subscription token, or 0 on failure.
   int subscribe(listener fn, std::string& err);
@@ -117,6 +121,9 @@ class audio_hub {
   /// Packets grouped per output sample (1 when no downsampling is needed).
   static int downsample_ratio(int source_rate, const std::string& quality);
   uint64_t now_ms() const;
+
+  /// Fill in the format and listener fields shared by both windows.
+  void describe_locked(audio_hub_stats& stats) const;
 
   std::unique_ptr<audio_source> source_;
   mutable std::mutex mutex_;
@@ -146,6 +153,13 @@ class audio_hub {
   uint64_t stats_sent_packets_ = 0;
   uint64_t stats_muted_packets_ = 0;
   uint64_t stats_bytes_ = 0;
+
+  /// Independent window for peek_stats(); the panel polls it far more often
+  /// than the diagnostic log takes its numbers.
+  uint64_t last_peek_ms_ = 0;
+  uint64_t peek_sent_packets_ = 0;
+  uint64_t peek_muted_packets_ = 0;
+  uint64_t peek_bytes_ = 0;
 };
 
 }  // namespace molink

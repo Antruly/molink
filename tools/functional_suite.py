@@ -624,7 +624,7 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                               "started": None, "packets": 0, "bytes": 0,
                               "sizes": [], "error": None, "skipped": None,
                               "host_packets": 0, "host_bytes": 0,
-                              "session_token": ""}
+                              "session_token": "", "aggregate": {}}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -684,6 +684,7 @@ async def audio_stream_session(port: int, token: str, timeout: float,
                 try:
                     stats = http_json(port, "/api/stats",
                                       token=result["session_token"])
+                    result["aggregate"] = stats.get("audio") or {}
                     live = [s for s in stats.get("sessions", [])
                             if (s.get("channels") or {}).get("audio")]
                     if live:
@@ -1133,6 +1134,28 @@ def main() -> int:
                   f"/api/stats counts the audio this session carried "
                   f"({stream['host_packets']} pkts / {stream['host_bytes']} B "
                   f"vs {stream['packets']} / {stream['bytes']} received)")
+            # The panel reads the hub's own counters, not the session rows:
+            # backend, output format, listener count and fan-out rate all have
+            # to describe the same stream the socket just received.
+            aggregate = stream["aggregate"] or {}
+            check(aggregate.get("available") is True,
+                  f"/api/stats reports the loopback backend ({aggregate})")
+            check(int(aggregate.get("listeners") or 0) >= 1,
+                  f"/api/stats counts the subscribed viewer "
+                  f"({aggregate.get('listeners')})")
+            check(int(aggregate.get("sent_packets") or 0) > 0,
+                  f"/api/stats counts packets the hub fanned out "
+                  f"({aggregate.get('sent_packets')})")
+            check(aggregate.get("sample_rate") == fmt.get("rate") and
+                  aggregate.get("channels") == fmt.get("channels"),
+                  f"/api/stats reports the welcome audio format "
+                  f"({aggregate.get('sample_rate')}/{aggregate.get('channels')}"
+                  f" vs {fmt.get('rate')}/{fmt.get('channels')})")
+            print(f"note: audio hub {aggregate.get('backend')} "
+                  f"{aggregate.get('sample_rate')} Hz "
+                  f"{aggregate.get('channels')} ch, "
+                  f"{aggregate.get('listeners')} listener(s), "
+                  f"{float(aggregate.get('kbps') or 0):.1f} kbps")
             print(f"note: audio stream {stream['packets']} packets / "
                   f"{stream['bytes']} bytes, {fmt.get('rate')} Hz "
                   f"{fmt.get('channels')} ch")

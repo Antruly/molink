@@ -25,7 +25,9 @@ audio_hub::audio_hub(std::unique_ptr<audio_source> source,
       quality_(normalize_quality(options_.quality)) {
   if (options_.silence_packets < 1) options_.silence_packets = 1;
   if (source_) last_source_format_ = source_->format();
-  last_stats_ms_ = now_ms();
+  const uint64_t now = now_ms();
+  last_stats_ms_ = now;
+  last_peek_ms_ = now;
 }
 
 audio_hub::~audio_hub() {
@@ -131,7 +133,12 @@ int audio_hub::subscribe(listener fn, std::string& err) {
     stats_sent_packets_ = 0;
     stats_muted_packets_ = 0;
     stats_bytes_ = 0;
-    last_stats_ms_ = now_ms();
+    peek_sent_packets_ = 0;
+    peek_muted_packets_ = 0;
+    peek_bytes_ = 0;
+    const uint64_t now = now_ms();
+    last_stats_ms_ = now;
+    last_peek_ms_ = now;
   }
   return token;
 }
@@ -161,6 +168,13 @@ void audio_hub::unsubscribe(int token) {
   if (stop && source_) source_->stop();
 }
 
+void audio_hub::describe_locked(audio_hub_stats& stats) const {
+  const audio_format out = output_format(last_source_format_, quality_);
+  stats.sample_rate = out.sample_rate;
+  stats.channels = out.channels;
+  stats.listeners = static_cast<int>(listeners_.size());
+}
+
 audio_hub_stats audio_hub::take_stats() {
   std::lock_guard<std::mutex> lock(mutex_);
   const uint64_t now = now_ms();
@@ -174,14 +188,31 @@ audio_hub_stats audio_hub::take_stats() {
         static_cast<double>(stats_bytes_) * 8.0 / 1000.0 /
         (static_cast<double>(elapsed_ms) / 1000.0);
   }
-  const audio_format out = output_format(last_source_format_, quality_);
-  stats.sample_rate = out.sample_rate;
-  stats.channels = out.channels;
-  stats.listeners = static_cast<int>(listeners_.size());
+  describe_locked(stats);
   stats_sent_packets_ = 0;
   stats_muted_packets_ = 0;
   stats_bytes_ = 0;
   last_stats_ms_ = now;
+  return stats;
+}
+
+audio_hub_stats audio_hub::peek_stats() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const uint64_t now = now_ms();
+  const uint64_t elapsed_ms = now >= last_peek_ms_ ? now - last_peek_ms_ : 0;
+  audio_hub_stats stats;
+  stats.sent_packets = peek_sent_packets_;
+  stats.muted_packets = peek_muted_packets_;
+  if (elapsed_ms > 0) {
+    stats.kbps =
+        static_cast<double>(peek_bytes_) * 8.0 / 1000.0 /
+        (static_cast<double>(elapsed_ms) / 1000.0);
+  }
+  describe_locked(stats);
+  peek_sent_packets_ = 0;
+  peek_muted_packets_ = 0;
+  peek_bytes_ = 0;
+  last_peek_ms_ = now;
   return stats;
 }
 
@@ -232,8 +263,10 @@ void audio_hub::dispatch(std::vector<uint8_t> pcm) {
         gate_silent_ms =
             now >= silence_started_ms_ ? now - silence_started_ms_ : 0;
         ++stats_muted_packets_;
+        ++peek_muted_packets_;
       } else if (muted_) {
         ++stats_muted_packets_;
+        ++peek_muted_packets_;
       } else {
         send = true;
       }
@@ -285,10 +318,13 @@ void audio_hub::dispatch(std::vector<uint8_t> pcm) {
         output = std::make_shared<const audio_pcm>(std::move(mixed));
       }
       if (output && !output->empty()) {
-        ++stats_sent_packets_;
-        stats_bytes_ +=
+        const uint64_t wire_bytes =
             static_cast<uint64_t>(output->size()) * 2 *
             static_cast<uint64_t>(listeners.size());
+        ++stats_sent_packets_;
+        stats_bytes_ += wire_bytes;
+        ++peek_sent_packets_;
+        peek_bytes_ += wire_bytes;
         deliver = true;
       }
     }

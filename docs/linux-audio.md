@@ -71,6 +71,13 @@ molink: audio pulse loopback 48000 Hz, 2 ch, quality balanced
 ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality balanced"`，
 壳层不必再猜音频是否可用。
 
+统计面板从 `/api/stats` 的 `audio` 对象读聚合状态：`available`、`backend`、
+`quality`、下混后的 `sample_rate`/`channels`、`listeners`、本窗口的
+`sent_packets`/`muted_packets` 与 `kbps`。它调用 `peek_stats()`，与诊断日志的
+`take_stats()` 各用各的窗口：两秒一次的面板轮询不会把日志那一行取成空的。
+无音频的机器照样返回对象，只是 `available=false`，面板据此隐藏这两项而不是
+显示一个容易误读的 0。
+
 说明 `make_audio_source()` 在 Linux 上真的返回了一个可用源（此前这里只会得到
 `audio capture is not implemented on this platform`，`audio_hub` 根本不会被建出来）。
 
