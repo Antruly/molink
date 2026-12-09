@@ -120,3 +120,38 @@ SVT-AV1 初版参数：low-delay、preset 10–13、CBR 或 QP、8-bit 4:2:0；
 4. WebCodecs 解码（支持时）+ 回退；
 5. 画质/延迟调优，preset 与矩形阈值；
 6. 硬件编码（NVENC/VideoToolbox）作为后续。
+
+## CPU 计时（2026-12-09，本机实测）
+
+`MOLINK_ENABLE_AV1=ON` 构建后跑 `cmake --build build --target molink-av1-bench`，
+再用 `./build/molink-av1-bench --width/--height/--frames/--qp/--kbps`。工具不进
+`ctest`（共享 runner 上的墙钟数字没有意义），逐帧取中位数。本机：28 逻辑核
+（avx2）、SVT-AV1 4.1.0、8 线程、QP 32、合成桌面画面（面板 + 文字条纹 + 移动
+条带），1080p 与 720p 各 20 帧。
+
+| 场景（1080p 整屏帧） | fast | balanced | quality | 码流 |
+|---|---|---|---|---|
+| 整屏流，不限码率 | 11.5 ms / 87 fps | 12.4 ms / 81 fps | 11.7 ms / 86 fps | 29.5 KB/帧 |
+| 整屏流，3000 kbit/s 上限 | 10.8 ms / 93 fps | 10.7 ms / 93 fps | 10.8 ms / 93 fps | 15.5 KB/帧 |
+| 1280×720 补丁，尺寸不变 | 9.3 ms / 108 fps | 9.7 ms / 103 fps | 9.2 ms / 108 fps | 45.2 KB/帧 |
+| 1280×720 补丁，尺寸每帧变 | 20.6 ms / 49 fps | 22.0 ms / 45 fps | 23.1 ms / 43 fps | 35.9 KB/帧 |
+
+720p 整屏流：fast 131 fps、balanced 179 fps、quality 172 fps（16.8 KB/帧）；
+720p 补丁与 1080p 同一矩形尺寸，数字一致（~9.5 ms；尺寸每帧变 ~21–22 ms）。
+
+读出来的三件事：
+
+1. **这台机器上 CPU AV1 不是幻灯片**：1080p 整屏 81–93 fps，补丁 100 fps 以上。
+   `stream_policy.h` 里「CPU SVT-AV1 … a few frames per second / looks frozen」
+   的说法在本机不成立（SVT-AV1 4.x 把 M13/M12 都映射到 M11，比旧版的 preset
+   快得多）。硬件 AV1 仍应优先（功耗、弱机、1080p 以上），但「CPU AV1 必然卡」
+   不再能当作默认禁用理由，放开与否要单独评估。
+2. **补丁的真实开销是重建编码器，不是像素数**：尺寸每帧变化时 9.5 ms → 21 ms，
+   而 720p 与 1080p 的 patch+ 几乎相同（21.9 vs 21.0 ms）——`svt_av1_encoder::
+   encode_intra` 在尺寸或 QP 变化时整只 `shutdown()` + `init()`，重建与矩形大小
+   无关。真实采集里每个合并脏矩形的尺寸几乎每帧都不同，所以这一路 100 fps 会
+   掉到 ~45 fps。按 `(padded_w, padded_h, qp)` 缓存编码器实例是一个明确的下一
+   个切片，预期把补丁成本压回 ~10 ms。
+3. 全 intra 路径下三档 speed 都映射到 M9，因此 patch 行的三档数字相同；码率
+   上限只影响整屏流（29.5 → 15.5 KB/帧），不拖慢编码。
+
