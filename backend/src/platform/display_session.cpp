@@ -55,4 +55,14 @@ const char* display_session_note(display::session_type type) {
          "dialog is denied, moLink falls back to XWayland applications.";
 }
 
+const char* clipboard_session_note(display::session_type type) {
+  if (type != display::session_type::wayland) return nullptr;
+  // Same rule as above: no "session:" before a word, the log redactor turns
+  // that shape into "session=***" and would eat the first word of the note.
+  return "Wayland sessions use the X11 selection, which the compositor "
+         "mirrors from its own clipboard. Native Wayland applications are "
+         "reached while that bridge runs; a compositor started without "
+         "XWayland has no clipboard sync at all.";
+}
+
 }  // namespace molink::platform

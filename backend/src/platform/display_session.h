@@ -36,4 +36,15 @@ std::optional<display_session> current_display_session();
 /// xdg-desktop-portal, and a denied dialog silently leaves XWayland only.
 const char* display_session_note(display::session_type type);
 
+/// What the clipboard backend really reaches in @p type, or nullptr when the
+/// answer adds nothing (plain X11, Windows, macOS).
+///
+/// Linux only has the X11 selection backend. Inside a Wayland session that
+/// selection is the compositor's XWayland bridge, not the native clipboard, so
+/// the reach is "whatever the compositor mirrors in either direction" and a
+/// compositor started without XWayland has none at all. The value is reported
+/// at startup and in `/healthz` so a user, a monitor and the diagnostics log
+/// all see the same words instead of assuming a Windows-grade clipboard.
+const char* clipboard_session_note(display::session_type type);
+
 }  // namespace molink::platform
