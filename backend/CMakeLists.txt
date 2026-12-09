@@ -3031,6 +3031,19 @@ if(MOLINK_SVT_AV1_FOUND AND MOLINK_DAV1D_FOUND)
   endforeach()
   add_test(NAME av1_stream COMMAND molink-core-av1-stream-test)
 
+  # What a CPU-only host really pays for AV1: build and run it by hand, it is
+  # not part of ctest (wall-clock numbers on a shared runner are noise).
+  add_executable(molink-av1-bench EXCLUDE_FROM_ALL
+    tests/av1_bench.cpp
+    src/capture/av1_encoder.cpp
+    src/capture/vpx_stream_encoder.cpp)
+  target_include_directories(molink-av1-bench PRIVATE src ${SVT_AV1_INCLUDE_DIR})
+  target_compile_definitions(molink-av1-bench PRIVATE MOLINK_HAVE_SVT_AV1=1)
+  target_link_libraries(molink-av1-bench PRIVATE ${SVT_AV1_LIBRARY})
+  set_target_properties(molink-av1-bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+
   # Capture-side split: large changes become AV1 patches, small ones stay
   # tiles. This exercises frame_encode.cpp with the real encoder.
   find_package(ZLIB MODULE QUIET)
