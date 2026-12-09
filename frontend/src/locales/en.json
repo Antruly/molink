@@ -623,6 +623,7 @@
     "sessions": "Sessions (authed / all)",
     "queue": "Queue depth",
     "memory": "Host memory",
+    "cpu": "Host CPU",
     "backend": "Capture backend",
     "stopped": "stopped",
     "encodeP95": "Encode P95",

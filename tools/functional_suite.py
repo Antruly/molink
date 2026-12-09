@@ -743,6 +743,27 @@ def main() -> int:
               f"host resident set stays under the 600 MB budget ({rss} bytes)")
         print(f"note: host resident set {rss / (1024 * 1024):.1f} MiB (budget 600 MiB)")
 
+        # Host CPU is a cumulative counter divided by the wall-clock interval,
+        # so the first poll after startup only primes the sampler. Poll until a
+        # real share appears, then bound it by the machine's core count: a
+        # multi-threaded encoder may legitimately exceed 100%.
+        cpu = None
+        for _ in range(8):
+            try:
+                totals = http_json(port, "/api/stats", token=api_token).get("totals") or {}
+            except Exception:
+                totals = {}
+            if totals.get("cpu_measured"):
+                cpu = float(totals.get("cpu_percent", 0.0))
+                break
+            time.sleep(0.5)
+        check(cpu is not None, "host reports its own CPU use after a sample interval")
+        if cpu is not None:
+            cores = os.cpu_count() or 1
+            check(0.0 <= cpu <= 100.0 * cores + 1.0,
+                  f"host CPU share stays within {cores} cores ({cpu:.0f}%)")
+            print(f"note: host CPU {cpu:.0f}% of one core on a {cores}-core machine")
+
         # M1 acceptance: a viewer that dropped must be back within 1.5 s, with
         # a picture. The metric is the first frame after the reconnect, not the
         # welcome: a welcome without a frame is exactly the black-screen case.

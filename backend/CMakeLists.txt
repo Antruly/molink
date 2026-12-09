@@ -293,6 +293,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/display_session.cpp
   src/platform/platform_process.cpp
   src/platform/process_memory.cpp
+  src/platform/process_cpu.cpp
   src/platform/host_process.cpp
   src/platform/child_process.cpp
   src/platform/file_mode.cpp
@@ -2387,6 +2388,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME process_memory COMMAND molink-core-process-memory-test)
+
+# Cumulative host CPU time plus the sampler that turns two readings into a
+# share. The live half fails when a platform returns 0 or a value that does
+# not move; the sampler half pins the arithmetic with synthetic counters.
+add_executable(molink-core-process-cpu-test
+  tests/process_cpu_test.cpp
+  src/platform/process_cpu.cpp
+)
+target_include_directories(molink-core-process-cpu-test PRIVATE src)
+set_target_properties(molink-core-process-cpu-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-process-cpu-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME process_cpu COMMAND molink-core-process-cpu-test)
 
 # Child processes the updater starts: exit codes from installers, a detached
 # helper that must outlive the host, and the launch failure that used to look

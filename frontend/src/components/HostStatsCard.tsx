@@ -137,6 +137,14 @@ export function HostStatsCard() {
         />
         <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
         <Metric label={t('stats.memory')} value={memory(totals.rss_bytes)} />
+        <Metric
+          label={t('stats.cpu')}
+          value={
+            totals.cpu_measured
+              ? `${totals.cpu_percent.toFixed(0)}%`
+              : '—'
+          }
+        />
         {capture ? (
           <Metric
             label={t('stats.backend')}
