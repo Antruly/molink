@@ -342,6 +342,14 @@ class session_supervisor {
   uint64_t last_video_drop_log_ms_ = 0;
   /// Last `video.ack` line: same throttle, for the frame-acknowledgement cap.
   uint64_t last_video_ack_log_ms_ = 0;
+  /// Clock-tick tally: while a due tick sends nothing, one `video.push` line
+  /// every two seconds names where the picture stopped (window holds, a
+  /// keyframe wait, or a send that found nothing new) -- without a probe.
+  uint64_t push_tally_ms_ = 0;
+  uint64_t push_tally_due_ = 0;
+  uint64_t push_tally_posted_ = 0;
+  uint64_t push_tally_ran_ = 0;
+  uint64_t push_tally_sent_ = 0;
   /// CPU AV1 speed sample for the screen it was taken on. Consulted only when
   /// the host has no hardware AV1 encoder.
   av1_speed_sample av1_speed_;
