@@ -2001,6 +2001,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   // `video_push` in hello stops polling `request-frame`; clients that never
   // ask keep the pull path, which stays the compatibility default.
   j["video_push"] = true;
+  // The host understands `viewer-frames`. A page must not send painted-frame
+  // acknowledgements to an older core: it answers an unknown type with an
+  // error, and one error per painted frame would flood the session.
+  j["frame_ack"] = true;
   // The host can deflate tile frames on the send path. A viewer that
   // advertised `tile_deflate` in hello gets compressed tile payloads; every
   // other client keeps the raw/interleaved frames it always received.
@@ -3904,6 +3908,7 @@ void session_controller::on_text(const std::string& text) {
       session->vp9_stream = caps.vp9;
       session->vp8_stream = caps.vp8;
       session->webrtc = caps.webrtc;
+      session->frame_ack = caps.frame_ack;
       if (!intent_wants_video(session->intent) ||
           !protocol::channels_want_video(session->channels)) {
         // A files/chat/terminal session never receives a picture, so it must
@@ -3918,6 +3923,7 @@ void session_controller::on_text(const std::string& text) {
         session->tile_deflate = false;
         session->push_enabled = false;
         session->webrtc = false;
+        session->frame_ack = false;
         // The channel set follows: this page asked for no picture, so the
         // welcome must not claim the video channel is on.
         session->channels &=
@@ -4338,6 +4344,38 @@ void session_controller::on_text(const std::string& text) {
                     {"dropped", std::to_string(static_cast<int>(dropped))}});
       }
     }
+    return;
+  }
+
+  if (type == "viewer-frames") {
+    // A painted-frame acknowledgement, the per-frame counterpart of the
+    // one-second `viewer` sample. The push clock keeps at most
+    // kAckWindowFrames pictures in flight, so how many the viewer has actually
+    // painted is the only input that can tell "the queue is short" from "the
+    // queue is one client-side buffer deep". Only a viewer that advertised
+    // `frame_ack` is believed, and only forward-moving numbers count: a page
+    // that reconnected starts its own numbering again.
+    if (!session->frame_ack || !options_.capture) return;
+    if (!require_video_intent()) return;
+    double acked = -1;
+    if (!number_field(j, "acked", acked) || acked < 0) return;
+    const int64_t seq = static_cast<int64_t>(acked);
+    if (session->last_capture_seq < 0 || seq > session->last_capture_seq) {
+      // The viewer cannot have painted a picture the host has not sent, so
+      // this is a stale number from a session that restarted its sequence (or
+      // a frame that was refused before it left). Debug-only: one line per
+      // ack would be noise at the default level.
+      if (diag().would_log(diag_level::debug)) {
+        diag().log(diag_level::debug, "video.ack.reject",
+                   "acknowledgement outside the sent range",
+                   {{"acked", std::to_string(seq)},
+                    {"sent", std::to_string(session->last_capture_seq)}});
+      }
+      return;
+    }
+    if (seq <= session->viewer_ack_seq) return;
+    session->viewer_ack_seq = seq;
+    session->viewer_ack_ms = now_ms();
     return;
   }
 
@@ -6783,6 +6821,50 @@ void session_supervisor::run_push_clock() {
     }
     if (!any) continue;
     clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
+
+    // Unacknowledged frames, from the per-frame acknowledgements. The viewer
+    // with the most pictures outstanding decides: `last_capture_seq` is the
+    // newest sequence this session was sent, so the difference is what it
+    // still owes a paint. An acknowledgement older than kAckStaleMs stops
+    // counting -- a viewer that closed its lid or stopped painting must not
+    // pin the whole clock at the floor. A host whose viewers never ack (every
+    // client before `frame_ack`) never reaches note_inflight().
+    constexpr uint64_t kAckStaleMs = 3000;
+    int worst_inflight = -1;
+    for (const session_info& peer : registry_->snapshot()) {
+      if (!peer.authenticated || !peer.push_enabled || !peer.frame_ack) {
+        continue;
+      }
+      if (!intent_wants_video(peer.intent)) continue;
+      if (peer.viewer_ack_seq < 0 || peer.last_capture_seq < 0) continue;
+      if (peer.viewer_ack_ms == 0 || now_ms < peer.viewer_ack_ms ||
+          now_ms - peer.viewer_ack_ms > kAckStaleMs) {
+        continue;
+      }
+      const int64_t inflight = peer.last_capture_seq - peer.viewer_ack_seq;
+      const int frames = inflight < 0 ? 0 : static_cast<int>(inflight);
+      worst_inflight =
+          worst_inflight < 0 ? frames : (std::max)(worst_inflight, frames);
+    }
+    if (worst_inflight < 0 && clock.ack_limited()) {
+      // Every acknowledging viewer went quiet (hidden tab, closed socket, or
+      // an ack older than kAckStaleMs). Nothing says the queue is still full,
+      // so let the cap recover instead of pinning the shared clock.
+      clock.note_inflight(0, now_ms);
+    }
+    if (worst_inflight >= 0) {
+      clock.note_inflight(worst_inflight, now_ms);
+      if (worst_inflight >= video_push_clock::kAckWindowFrames &&
+          (last_video_ack_log_ms_ == 0 ||
+           now_ms - last_video_ack_log_ms_ >= 2000)) {
+        last_video_ack_log_ms_ = now_ms;
+        diag().log(diag_level::info, "video.ack",
+                   "holding the clock for unpainted frames",
+                   {{"inflight", std::to_string(worst_inflight)},
+                    {"window", std::to_string(video_push_clock::kAckWindowFrames)},
+                    {"fps", std::to_string(clock.fps())}});
+      }
+    }
 
     // Tile backpressure (issue #177): a queue that is already holding frames,
     // or a single send-side deflate that overran its frame budget, halves the

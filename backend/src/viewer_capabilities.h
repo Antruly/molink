@@ -35,6 +35,9 @@ struct viewer_capabilities {
   /// local core proxy still emits.
   bool av1_stream = false;
   bool webrtc = false;
+  /// The viewer acknowledges painted frames with `viewer-frames`, so the host
+  /// can hold the push clock to the frames it is actually painting.
+  bool frame_ack = false;
   bool clipboard_stream = false;
   bool clipboard_pull = false;
   /// True when the hello carried a usable `capabilities` object, so the log

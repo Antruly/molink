@@ -132,6 +132,13 @@ struct session_info {
   /// Last round-trip time the viewer measured (ms); 0 = not reported yet.
   double viewer_rtt_ms = 0;
   uint64_t viewer_stats_ms = 0;
+  /// The viewer acknowledges every painted frame with `viewer-frames`. The
+  /// newest acknowledged capture sequence and when it arrived (monotonic ms).
+  /// A stale acknowledgement is ignored: a viewer that stopped painting must
+  /// not hold the whole clock down.
+  bool frame_ack = false;
+  int64_t viewer_ack_seq = -1;
+  uint64_t viewer_ack_ms = 0;
   /// Identity the client reported in hello; lets a shared chat label who sent
   /// each message when several viewers are connected.
   std::string client_name;
