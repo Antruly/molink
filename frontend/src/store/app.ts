@@ -38,6 +38,7 @@ import type {
   Welcome,
 } from '../lib/client'
 import { cleanDeviceNote, deviceNoteKey } from '../lib/device-note'
+import { settingsFailureFrom, type SettingsFailure } from '../lib/settings-failure'
 import { isAnyAddressHost } from '../lib/net'
 import type { SessionIntent } from '../lib/session-modes'
 import {
@@ -327,6 +328,9 @@ interface AppState {
   lockTimeout: number
   server: ServerState | null
   stateError: string | null
+  /// Detail of the last refused settings save: the stable code plus the
+  /// 1-based entry index for list-valued fields. Null after a successful save.
+  settingsFailure: SettingsFailure | null
   device: DeviceInfo | null
   security: SecuritySettings | null
   nearby: DiscoveredPeer[]
@@ -1017,6 +1021,7 @@ export const useAppStore = create<AppState>((set, get) => {
     lockTimeout: 60,
     server: null,
     stateError: null,
+    settingsFailure: null,
     device: null,
     security: null,
     nearby: [],
@@ -1730,10 +1735,13 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!token) return false
       try {
         const security = await postSettings(token, values)
-        set({ security })
+        set({ security, settingsFailure: null })
         return true
-      } catch {
-        set({ stateError: 'settings_failed' })
+      } catch (error) {
+        set({
+          stateError: 'settings_failed',
+          settingsFailure: settingsFailureFrom(error),
+        })
         return false
       }
     },
