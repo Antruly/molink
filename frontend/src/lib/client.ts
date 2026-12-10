@@ -28,6 +28,7 @@ import {
   type TerminalControl,
 } from './terminal'
 import { isInputErrorCode, redactDiagnosticText } from './input-errors'
+import { isIcePathFailure } from './session-close'
 import { shouldForceMissingStreamRequest } from './stream-recovery'
 import { H264StreamDecoder, h264StreamSupported } from './h264-stream'
 import { inflateTile, tileDeflateCapable } from './tile-deflate'
@@ -1328,7 +1329,10 @@ export class MolinkClient {
         shellSession.notifyEnded('unauthorized')
         return
       }
-      if (this.transportPath === 'p2p' && closeReason === 'ICE path failed' &&
+      // The host marks a dead ICE path with its own close code; the reason
+      // text is only a fallback for hosts that predate it.
+      if (this.transportPath === 'p2p' &&
+          isIcePathFailure(event.code, closeReason) &&
           this.lastConnect?.targetId && !forceRelay && !this.closedByUser) {
         this.lastConnect.forceRelay = true
         this.proxyFailed = false
