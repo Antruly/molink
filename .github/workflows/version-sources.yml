@@ -28,3 +28,19 @@ jobs:
 
       - name: All version copies agree
         run: ./tools/check-version-sources.sh
+
+  probe-runner-tmp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report distro and AV1 packages
+        run: |
+          set -x
+          . /etc/os-release; echo "ID=$ID VERSION_ID=$VERSION_ID PRETTY=$PRETTY_NAME"
+          uname -r
+          echo '--- sources'; ls /etc/apt/sources.list.d/; cat /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          echo '--- lists before update'; ls /var/lib/apt/lists/ | head -20
+          echo '--- update'
+          APT_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=5"
+          sudo apt-get update $APT_OPTS
+          echo '--- policy'
+          apt-cache policy libsvtav1enc-dev libsvtav1-dev libaom-dev libdav1d-dev
