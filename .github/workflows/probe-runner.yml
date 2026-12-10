@@ -1,0 +1,28 @@
+name: Probe runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report distro and AV1 packages
+        run: |
+          set -x
+          . /etc/os-release; echo "ID=$ID VERSION_ID=$VERSION_ID PRETTY=$PRETTY_NAME"
+          uname -r
+          echo '--- sources'
+          cat /etc/apt/sources.list 2>/dev/null || true
+          ls /etc/apt/sources.list.d/
+          cat /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          cat /etc/apt/sources.list.d/*.list 2>/dev/null || true
+          echo '--- lists before update'
+          ls -l /var/lib/apt/lists/ | head -20
+          echo '--- update'
+          APT_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=5"
+          sudo apt-get update $APT_OPTS
+          echo '--- policy'
+          apt-cache policy libsvtav1enc-dev libsvtav1-dev libaom-dev libdav1d-dev
+          apt-cache show libsvtav1enc-dev >/dev/null 2>&1 && echo "show libsvtav1enc-dev: ok" || echo "show libsvtav1enc-dev: missing"
+          apt-cache show libsvtav1-dev >/dev/null 2>&1 && echo "show libsvtav1-dev: ok" || echo "show libsvtav1-dev: missing"
