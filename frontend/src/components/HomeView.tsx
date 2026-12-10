@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError, lookupDevice } from '../lib/api'
+import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
 import { formatDisplayId } from '../lib/format'
@@ -117,9 +117,7 @@ export function HomeView() {
     identityMode === 'name'
       ? device?.device_name || device?.device_id || ''
       : identityMode === 'id'
-        ? serverInfo?.display_id ||
-          serverInfo?.device_id ||
-          t('home.idNotRegistered')
+        ? publicDeviceId(serverInfo) || t('home.idNotRegistered')
         : localEndpoint || t('home.ipUnavailable')
   const identityCopyable =
     identityMode === 'name'

@@ -20,6 +20,10 @@ nlohmann::json server_status_json(const app_settings& settings,
   json["online"] = status.online;
   json["device_id"] = status.device_id;
   json["display_id"] = status.display_id;
+  // Which ID to show/copy: the display form once the directory knows this
+  // host, otherwise the stored id. Computed by the same helper /api/device
+  // uses, so the settings page and the home page cannot pick differently.
+  json["public_id"] = public_device_id(status.device_id, status);
   json["domain"] = status.domain;
   json["domain_valid"] = status.domain_valid;
   json["last_error"] = status.last_error;

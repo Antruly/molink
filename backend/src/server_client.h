@@ -40,6 +40,18 @@ struct server_status {
   uint64_t last_heartbeat_ms = 0;
 };
 
+/// How a directory ID is shown and copied: 3-3-3 groups ("M2T-8YN-HPJ").
+/// Anything that is not nine alphanumerics comes back unchanged, so a caller
+/// can pass an already-formatted or a foreign value through the same helper.
+std::string format_device_display_id(const std::string& id);
+
+/// The one ID this host is known by. Every surface -- `/api/device`,
+/// `/api/state`, the home page and the logs -- calls this instead of deriving
+/// an ID of its own: the directory's display id once registered (falling back
+/// to its device id), otherwise the identity persisted on this machine.
+std::string public_device_id(const std::string& local_device_id,
+                             const server_status& status);
+
 /// One device on the same domain code, as returned by the directory.
 struct domain_peer {
   std::string id;

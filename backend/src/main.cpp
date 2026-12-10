@@ -230,7 +230,9 @@ void print_ready(const molink::core_config& cfg, int port,
                  const std::string& input_backend,
                  const std::string& clipboard_backend,
                  const std::string& audio_backend, const std::string& audio_note,
-                 const std::string& device_id, bool http2_available,
+                 const std::string& device_id,
+                 const molink::server_status& server,
+                 bool http2_available,
                  bool quic_available, bool tcp_available,
                  bool http3_available, int tile_size, int change_threshold,
                  bool tls_enabled, const std::string& cert_fingerprint) {
@@ -261,7 +263,7 @@ void print_ready(const molink::core_config& cfg, int port,
   j["ports"]["quic"] = cfg.quic_port;
   j["ports"]["tcp_data"] = cfg.tcp_data_port;
   j["ports"]["udp_data"] = cfg.udp_port;
-  j["device_id"] = device_id;
+  j["device_id"] = molink::public_device_id(device_id, server);
   j["capture"] = capture_backend;
   j["tile_size"] = tile_size;
   j["change_threshold"] = change_threshold;
@@ -1371,6 +1373,7 @@ int main(int argc, char** argv) {
                 clipboard ? clipboard->backend()
                           : (cfg.no_clipboard ? "disabled" : "none"),
                 audio_backend, audio_note, identity.device_id,
+                server_client_state->status(),
                 deps.http2_available,
                 quic_available->load(), tcp_available->load(),
                 http3_available->load(), capture_opts.tile_size,
