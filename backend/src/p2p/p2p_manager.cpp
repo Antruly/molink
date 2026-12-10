@@ -3,6 +3,7 @@
 #include "p2p/relay_timing.h"
 
 #include "net/endpoint.h"
+#include "net/directory_stage.h"
 
 #include <algorithm>
 #include <chrono>
@@ -172,6 +173,8 @@ void p2p_manager::worker_loop() {
   plog("signaling worker entered");
   std::string last_pending_error;
   uint64_t last_pending_ms = 0;
+  int pending_failures = 0;
+  uint64_t pending_retry_at_ms = 0;
   bool fast_logged = false;
   while (running_.load()) {
     const uint64_t tick_ms = now_ms();
@@ -184,6 +187,9 @@ void p2p_manager::worker_loop() {
         tick_ms - last_pending_ms < pending_interval) {
       wait_ms = std::min<uint64_t>(wait_ms,
                                    pending_interval - (tick_ms - last_pending_ms));
+    }
+    if (pending_retry_at_ms != 0 && pending_retry_at_ms > tick_ms) {
+      wait_ms = std::min<uint64_t>(wait_ms, pending_retry_at_ms - tick_ms);
     }
     std::unique_lock<std::mutex> lock(task_mutex_);
     task_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [this] {
@@ -209,8 +215,17 @@ void p2p_manager::worker_loop() {
     // one the sleep was planned under).
     const bool woke = poll_now_.exchange(false);
     const uint64_t poll_interval = pace_->interval_ms(now);
-    const bool poll_pending =
+    // After a failure the next poll is pushed out instead of hammering a
+    // directory that is timing out: 1 s, 2 s, 4 s, 8 s, capped at 15 s. A
+    // healthy poll, or an explicit wake (a session just ended), resets it.
+    if (woke) pending_retry_at_ms = 0;
+    const bool poll_due =
         woke || last_pending_ms == 0 || now - last_pending_ms >= poll_interval;
+    if (poll_due && pending_retry_at_ms != 0 && now < pending_retry_at_ms) {
+      post_([this] { sweep(); });
+      continue;
+    }
+    const bool poll_pending = poll_due;
     // How long this poll waited past the previous one. A reconnect that lands
     // mid-cycle shows up here as the remainder, which is what separates a slow
     // relay from a slow poll when only the welcome time is known.
@@ -225,6 +240,9 @@ void p2p_manager::worker_loop() {
                        : "pending poll: idle, 1000 ms");
     }
     if (poll_pending && server_->signal_pending(pending, error)) {
+      pending_failures = 0;
+      pending_retry_at_ms = 0;
+      last_pending_error.clear();
       if (!pending.empty()) {
         plog("pending sessions: " + std::to_string(pending.size()) +
              " (after " + std::to_string(poll_gap_ms) + " ms of a " +
@@ -238,9 +256,21 @@ void p2p_manager::worker_loop() {
         }
         post_([this, session] { start_incoming(session); });
       }
-    } else if (poll_pending && error != last_pending_error) {
-      plog("pending poll: " + error);
-      last_pending_error = error;
+    } else if (poll_pending) {
+      // A bare "server request failed (-104)" was the only symptom of a
+      // directory whose TLS handshake stalled. Prefix the stage that failed
+      // (dns / tcp / tls / tls_cert / send) and a short code, then back off so
+      // a directory that is timing out is not retried every cycle.
+      ++pending_failures;
+      const int delay_ms = net::pending_backoff_ms(pending_failures);
+      if (delay_ms > 0) pending_retry_at_ms = now + delay_ms;
+      const std::string line = net::pending_failure_line(error);
+      if (line != last_pending_error) {
+        plog("pending poll: " + line +
+             (delay_ms > 0 ? " retry_in=" + std::to_string(delay_ms) + "ms"
+                           : std::string()));
+        last_pending_error = line;
+      }
     }
 
     std::vector<outgoing_poll> poll;

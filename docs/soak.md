@@ -63,3 +63,20 @@ host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB slope=+0.09MB/h sampl
 - 一个周期只建一条会话，不模拟多观看端并发；并发场景用 `tools/stress_desktop.py`。
 - 长时间跑会在宿主诊断日志里留下大量 `session` 行，24 小时约几十万行；跑之前把
   `diag_logs_enabled` 设为 0，或接受磁盘占用。
+
+## 5. 单会话长稳（`tools/soak_session.py`）
+
+上面是「反复建断」；本章是「一条会话开 30 分钟」：脚本每 30 秒 ping、每秒请求一帧，
+统计帧数、字节数与包序号缺口，任何 10 秒无帧的空档记为一次 `gap`。
+
+```
+python3 tools/soak_session.py --minutes 30            # 本机 40701，token 自动取
+python3 tools/soak_session.py --minutes 1 --dry-run   # 自检，不发网络
+```
+
+- 结尾固定两行：`frames=<n> bytes=<n> drops=<n>` 和 `gaps=<n> max_gap_s=<x>`。
+- 失败判定：`gaps > 3`（`--max-gaps` 可调）或进程退出码非 0；拒绝会话、token 错误
+  退出码为 2 并打印 `FAIL: ...`。
+- 通过需两者同时成立：退出码 0 且 `gaps<=3`；`drops` 只报告，用于看丢包趋势。
+- 静态桌面也会因每秒 `request-frame` 收到空瓦片帧；断线会自动重连，次数见
+  `reconnects=`。

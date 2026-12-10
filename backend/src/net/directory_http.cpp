@@ -23,6 +23,7 @@
 
 #include "platform/socket.h"
 #include "platform/time_convert.h"
+#include "net/directory_stage.h"
 #include "net/transport_reason.h"
 
 #include <nlohmann/json.hpp>
@@ -405,17 +406,29 @@ void disable_handshake_timer_if_available(Tcp* tcp) {
 
 /// Point the TLS session at `host` even though the socket is already connected
 /// to a literal address: SNI and PEER_STRICT both key off the name.
+///
+/// Returns true when the session really carries an SNI name, i.e. the build
+/// exposes the setter and `host` is a name rather than an address literal.
+///
+/// The libuvcpp handshake timer is disabled for *every* TLS dial, name or
+/// literal. Gating that on `host` looking like a name left the timer armed
+/// for IP-literal dials, and the handle it leaks then makes `uv_loop_close()`
+/// fail - one descriptor table per dial. Only the SNI override needs a name.
 template <typename Client>
-void configure_tls_target_if_available(Client& client, const std::string& host) {
+bool configure_tls_target_if_available(Client& client,
+                                       const std::string& host) {
   if constexpr (has_get_tcp_client<Client>::value) {
     if (auto* tcp = client.get_tcp_client()) {
-      set_sni_if_available(tcp, host);
+      const bool sni = net::is_sni_name(host) &&
+                       has_tls_server_name<std::decay_t<decltype(*tcp)>>::value;
+      if (sni) set_sni_if_available(tcp, host);
       disable_handshake_timer_if_available(tcp);
+      return sni;
     }
-  } else {
-    (void)client;
-    (void)host;
   }
+  (void)client;
+  (void)host;
+  return false;
 }
 
 template <typename Client>
@@ -482,21 +495,6 @@ int tls_ssl_error_if_available(Client& client) {
   return 0;
 }
 
-/// ` alpn=h2` for the stage line; empty when the build cannot report it.
-template <typename Client>
-std::string tls_alpn_suffix(Client& client) {
-  if constexpr (has_get_tcp_client<Client>::value) {
-    using Tcp = std::decay_t<decltype(*client.get_tcp_client())>;
-    if (auto* tcp = client.get_tcp_client()) {
-      if constexpr (has_alpn_selected<Tcp>::value) {
-        const std::string alpn = tcp->tls_alpn_selected();
-        if (!alpn.empty()) return " alpn=" + log_token(alpn, 16);
-      }
-    }
-  }
-  return std::string();
-}
-
 
 
 
@@ -522,6 +520,30 @@ std::string connect_error(cached_http_client& candidate, bool tls,
   return net::describe_connect_failure(code, verify, tls);
 }
 
+/// Why this dial failed, in the vocabulary the stage lines and the fallback
+/// policy share. A TCP failure is classified from the status alone; a TLS
+/// failure also weighs OpenSSL's `SSL_ERROR_*` and the verification text.
+net::dial_failure dial_failure_of(cached_http_client& candidate, bool tls,
+                                  int status) {
+  if (!tls) return net::classify_tcp_failure(status);
+  const int ssl_error = tls_ssl_error_if_available(candidate);
+  return net::classify_tls_failure(status, ssl_error,
+                                   peer_verify_or_empty(candidate.client));
+}
+
+/// Read back the negotiated ALPN name for the `tls_ok` line.
+std::string tls_alpn_name(cached_http_client& candidate) {
+  if constexpr (has_get_tcp_client<uvcpp::uvcpp_http_client>::value) {
+    using Tcp = std::decay_t<decltype(*candidate.client.get_tcp_client())>;
+    if (auto* tcp = tcp_client_if_available(candidate.client)) {
+      if constexpr (has_alpn_selected<Tcp>::value) {
+        return log_token(tls_alpn_or_empty(*tcp), 16);
+      }
+    }
+  }
+  return std::string();
+}
+
 /// Connect `candidate` to one already-resolved numeric address.
 ///
 /// The connect is asynchronous on the client's own loop; the caller pumps that
@@ -529,19 +551,52 @@ std::string connect_error(cached_http_client& candidate, bool tls,
 /// address keeps libuv's asynchronous getaddrinfo (which cannot be cancelled)
 /// out of the loop, so destroying the client after a timeout can always close
 /// it.
+///
+/// Every line names its stage: `stage=tcp ... tcp_begin` before the connect,
+/// `stage=tcp ... tcp=ok <ms> sni=.. tls_begin` when the socket is up, then
+/// `stage=tls ... tls_ok <ms>` or `stage=tls ... tls_error=<code> <ms>
+/// kind=<...>`. A failure therefore never degrades to a bare libuv number.
 int connect_address(cached_http_client& candidate, const parsed_url& parsed,
                     const std::string& address, steady_clock::time_point deadline,
-                    std::string& error) {
+                    std::string& error, const net::dial_policy& policy,
+                    int attempt, int attempts, bool fallback_next) {
+  bool sni_applied = false;
 #if UVCPP_OPENSSL_ENABLE
   if (parsed.tls) {
     // The TLS session must see the directory's name even though the socket
     // goes to the pre-resolved address: SNI and PEER_STRICT both key off it.
-    configure_tls_target_if_available(candidate.client, parsed.host);
+    // An IP literal is not a legal SNI name (RFC 6066 §3); libuvcpp skips it
+    // and checks the certificate against the literal, so the line does not
+    // claim one - but the call still runs to disable the library timer.
+    sni_applied =
+        configure_tls_target_if_available(candidate.client, parsed.host);
   }
 #endif
+  // Disabling libuvcpp's own handshake timer above leaves the driver as the
+  // only bound on the handshake. Bound the TLS phase separately from the TCP
+  // connect so a silent peer cannot consume the whole request budget: the
+  // timer starts when TCP comes up, which is before the ClientHello reaches
+  // the server, so the client gives up before the server's 10 s guard fires.
+  const auto request_deadline = deadline;
+  const auto tls_deadline = [&]() -> steady_clock::time_point {
+    if (!parsed.tls || policy.handshake_timeout_ms <= 0) {
+      return request_deadline;
+    }
+    const auto bound = steady_clock::now() +
+                       std::chrono::milliseconds(policy.handshake_timeout_ms);
+    return bound < request_deadline ? bound : request_deadline;
+  };
+
+  net::dial_line line;
+  line.host = parsed.host;
+  line.address = address;
+  line.sni = sni_applied ? parsed.host : std::string();
+  line.attempt = attempt;
+  line.attempts = attempts;
+  line.fallback_next = fallback_next;
+
   const steady_clock::time_point began = steady_clock::now();
-  tlog("dns=" + parsed.host + " ip=" + address + " port=" +
-       std::to_string(parsed.port) + " tcp_begin");
+  tlog(net::tcp_begin_line(line));
   auto completion = std::make_shared<connect_completion>();
   const int rc = candidate.client.connect(
       address.c_str(), parsed.port, [completion](int status) {
@@ -549,9 +604,11 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
         completion->done.store(true);
       });
   if (rc != 0) {
+    line.status = rc;
+    line.ms = elapsed_ms(began);
+    line.reason = net::transport_reason(rc);
     error = connect_error(candidate, parsed.tls, rc);
-    tlog("ip=" + address + " tcp_error=" + std::to_string(rc) + " in " +
-         std::to_string(elapsed_ms(began)) + "ms");
+    tlog(net::tcp_error_line(line, net::classify_tcp_failure(rc)));
     return rc;
   }
 
@@ -561,13 +618,15 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
   // "connect" into tcp_ok and tls_begin, so a report can say whether the time
   // went into the network or into the handshake.
   bool tcp_reported = false;
+  steady_clock::time_point tls_began = began;
   const auto watch_tcp = [&] {
     if (tcp_reported || !parsed.tls) return;
     auto* tcp = tcp_client_if_available(candidate.client);
     if (tcp == nullptr || !tcp->has_status(uvcpp::TCP_CLIENT_CONNECTED)) return;
     tcp_reported = true;
-    tlog("ip=" + address + " tcp_ok in " + std::to_string(elapsed_ms(began)) +
-         "ms tls_begin sni=" + parsed.host);
+    tls_began = steady_clock::now();
+    line.ms = elapsed_ms(began);
+    tlog(net::tcp_ok_line(line));
   };
   const auto connected = pump_until(
       candidate.client,
@@ -575,38 +634,64 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
         watch_tcp();
         return completion->done.load();
       },
-      deadline);
+      parsed.tls ? tls_deadline() : request_deadline);
   if (!connected) {
+    const std::int64_t total_ms = elapsed_ms(began);
     error = net::describe_connect_failure(UV_ETIMEDOUT, std::string(),
                                           parsed.tls);
-    tlog("ip=" + address + " tcp_error=timeout in " +
-         std::to_string(elapsed_ms(began)) + "ms");
+    line.ms = total_ms;
+    if (!tcp_reported) {
+      // The socket never came up inside the request budget.
+      line.status = UV_ETIMEDOUT;
+      line.reason = net::transport_reason(UV_ETIMEDOUT);
+      tlog(net::tcp_error_line(line, net::dial_failure::timeout));
+      return UV_ETIMEDOUT;
+    }
+    // TCP was up and the TLS phase hit the client-side bound.
+    line.status = UV_ETIMEDOUT;
+    line.ssl_error = 0;
+    line.reason = "TLS handshake exceeded " +
+                  std::to_string(policy.handshake_timeout_ms) + "ms";
+    line.ms = elapsed_ms(tls_began);
+    tlog(net::tls_error_line(line, net::dial_failure::timeout));
     return UV_ETIMEDOUT;
   }
   const int status = completion->status.load();
   const std::int64_t total_ms = elapsed_ms(began);
   if (status != 0) {
-    std::string error_code = std::to_string(status);
-    if (parsed.tls) {
-      // The callback's status for a failed handshake is libuvcpp's own code
-      // (UV_EPROTO, UV_ETIMEDOUT when its 10 s guard fires, or the socket
-      // error). Prefer OpenSSL's number when it recorded one: "tls_error=1"
-      // separates a protocol failure from a certificate failure.
-      const int ssl_error = tls_ssl_error_if_available(candidate.client);
-      if (ssl_error != 0) error_code += "/ssl=" + std::to_string(ssl_error);
+    const net::dial_failure failure = dial_failure_of(candidate, parsed.tls,
+                                                      status);
+    line.status = status;
+    line.ms = tcp_reported && parsed.tls ? elapsed_ms(tls_began) : total_ms;
+    line.reason = net::transport_reason(status);
+    line.verify = log_token(peer_verify_or_empty(candidate.client), 64);
+    if (line.verify == "ok") {
+      // `ok` is the accessor's default before verification actually failed;
+      // on a failed handshake it means "not a certificate problem". Printing
+      // `verify=ok` next to `tls_error` reads like a contradiction.
+      line.verify.clear();
     }
     error = connect_error(candidate, parsed.tls, status);
-    tlog("ip=" + address + " tls_error=" + error_code + " in " +
-         std::to_string(total_ms) + "ms (" + net::transport_reason(status) +
-         ")" + (tcp_reported ? std::string() : " (no tcp)"));
+    const std::string stage_line =
+        parsed.tls && tcp_reported
+            ? net::tls_error_line(line, failure)
+            : net::tcp_error_line(line, failure);
+    tlog(stage_line +
+         (tcp_reported || !parsed.tls ? std::string() : " (no tcp)"));
     return status;
   }
+  line.ms = tcp_reported && parsed.tls ? elapsed_ms(tls_began) : total_ms;
   if (parsed.tls) {
-    tlog("ip=" + address + " tls_ok in " + std::to_string(total_ms) +
-         "ms" + (tcp_reported ? std::string() : " (handshake unobserved)") +
-         tls_alpn_suffix(candidate.client));
+    line.alpn = tls_alpn_name(candidate);
+    // Certificate failures leave `verify=ok` behind even though they failed
+    // earlier, so a success line must not carry a verification verdict at
+    // all.
+    line.verify.clear();
+    tlog(net::tls_ok_line(line) +
+         (tcp_reported ? std::string() : " (handshake unobserved)"));
   } else {
-    tlog("ip=" + address + " tcp_ok in " + std::to_string(total_ms) + "ms");
+    tlog("stage=tcp dns=" + address + " tcp=ok " + std::to_string(total_ms) +
+         "ms" + net::dial_attempt_suffix(line));
   }
   return 0;
 }
@@ -935,22 +1020,55 @@ bool directory_http_execute(const directory_http_request& request,
            std::to_string(elapsed_ms(resolve_began)) + "ms");
 
       cached.reset();
+      // Dial every resolved address in resolution order, falling back to the
+      // next one when this one fails. The old loop already did that, but the
+      // lines now say which attempt failed and that a fallback follows, so an
+      // IPv6-first resolver result that refuses is visibly followed by IPv4.
+      const net::dial_policy policy = net::dial_policy_from_env();
       const steady_clock::time_point deadline =
           steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+      const std::vector<std::string> ordered = net::dial_order(addresses);
       bool connected = false;
-      for (const std::string& address : addresses) {
+      for (std::size_t index = 0; index < ordered.size(); ++index) {
+        const std::string& address = ordered[index];
+        const bool last = index + 1 >= ordered.size();
         cached.reset(new cached_http_client());
         if (!configure(*cached)) {
           cached.reset();
           return false;
         }
         cached->address = address;
-        if (connect_address(*cached, parsed, address, deadline, error) == 0) {
+        const int status =
+            connect_address(*cached, parsed, address, deadline, error, policy,
+                            static_cast<int>(index) + 1,
+                            static_cast<int>(ordered.size()), !last);
+        if (status == 0) {
           connected = true;
           break;
         }
+        // Classify before resetting: the TLS state (OpenSSL error, verify
+        // text) lives on the client that is about to be destroyed.
+        const net::dial_failure failure = dial_failure_of(*cached, parsed.tls,
+                                                          status);
         cached.reset();
-        if (steady_clock::now() >= deadline) break;
+        // Give up when the request budget is spent, and never exceed it to
+        // pay a fallback pause: the deadline belongs to the caller.
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - steady_clock::now());
+        if (remaining.count() <= 0) break;
+        if (last) continue;
+        const int pause = net::dial_retry_delay_ms(
+            failure, std::min<int>(policy.retry_backoff_ms,
+                                   static_cast<int>(remaining.count())));
+        if (pause > 0) {
+          // A transient TLS failure gets one short pause before the next
+          // address; a refusal or an unreachable address moves on at once.
+          tlog("fallback paused " + std::to_string(pause) +
+               "ms kind=" + net::dial_failure_name(failure) +
+               " next_attempt=" + std::to_string(index + 2) + "/" +
+               std::to_string(ordered.size()));
+          std::this_thread::sleep_for(std::chrono::milliseconds(pause));
+        }
       }
       if (!connected) {
         if (error.empty()) error = "could not connect to the server";
