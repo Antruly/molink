@@ -1685,10 +1685,40 @@ void send_capture_frame(session_transport* transport,
                    frame_is_keyframe_for(session, *candidate);
           });
       if (key >= 0) {
+        if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+          static thread_local uint64_t last_restart_log_ms = 0;
+          const uint64_t restart_now = now_ms();
+          if (restart_now - last_restart_log_ms >= 1000) {
+            last_restart_log_ms = restart_now;
+            const auto key_frame =
+                opt.capture->find(static_cast<uint32_t>(key));
+            const uint64_t key_now_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            long long key_age_ms = -1;
+            if (key_frame && key_now_us > key_frame->ts_us) {
+              key_age_ms = static_cast<long long>(
+                  (key_now_us - key_frame->ts_us) / 1000);
+            }
+            std::fprintf(stderr,
+                         "host: push restart key=%lld latest=%u last=%lld "
+                         "behind=%u key_age_ms=%lld\n",
+                         static_cast<long long>(key), latest->seq,
+                         static_cast<long long>(last),
+                         latest->seq - static_cast<uint32_t>(key), key_age_ms);
+          }
+        }
         video_pipeline().note_dropped(latest->seq -
                                       static_cast<uint32_t>(key) + 1);
         first = static_cast<uint32_t>(key);
         restart_from_keyframe = true;
+        // Keep a keyframe in the pipeline for the next restart. The supply is
+        // request-driven (measured: ~2.6 requests and ~2.75 starts a second
+        // against a 5 fps clock), so a tick that only reuses an older keyframe
+        // never asks for the next one and every other tick has nothing the
+        // viewer can decode from.
+        ask_keyframe(200);
       } else {
         video_pipeline().note_dropped(latest->seq - first + 1);
         // A slow viewer needs a fresh keyframe every tick it is behind, not
@@ -7142,6 +7172,20 @@ void session_supervisor::run_push_clock() {
     } else if (now_ms >= push_tally_ms_ + 2000) {
       const uint64_t due_delta = due_now - push_tally_due_;
       const uint64_t sent_delta = sent_now - push_tally_sent_;
+      if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+        std::fprintf(stderr,
+                     "host: push tally fps=%d dues=%llu posted=%llu ran=%llu "
+                     "sent=%llu held=%llu declined=%llu inflight=%d "
+                     "window=%d\n",
+                     clock.fps(), static_cast<unsigned long long>(due_delta),
+                     static_cast<unsigned long long>(posted_now -
+                                                     push_tally_posted_),
+                     static_cast<unsigned long long>(ran_now - push_tally_ran_),
+                     static_cast<unsigned long long>(sent_delta),
+                     static_cast<unsigned long long>(tally->held.load()),
+                     static_cast<unsigned long long>(tally->declined.load()),
+                     worst_inflight, worst_window);
+      }
       if (due_delta > 0 && sent_delta == 0) {
         diag().log(diag_level::info, "video.push",
                    "clock due, no picture sent",

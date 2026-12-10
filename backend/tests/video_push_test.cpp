@@ -43,24 +43,41 @@ void test_target_changes() {
 void test_viewer_backpressure() {
   molink::video_push_clock clock(60);
   clock.due(0);
-  // A viewer painting a third of what it is sent, with drops, halves the
-  // clock -- once per second at most.
+  // A viewer painting a third of what it is sent, with drops, lands the clock
+  // on the cadence it measured. Halving overshot: half of a 5 fps clock is two
+  // pictures a second for a viewer painting four, and the viewer was handed
+  // more than it painted on every other second (issue #512).
   clock.note_viewer(20.0, 5, 1000);
-  expect(clock.fps() == 30, "a slow viewer halves the clock");
+  expect(clock.fps() == 20, "a slow viewer lands the clock on its paint rate");
   clock.note_viewer(5.0, 5, 1200);
-  expect(clock.fps() == 30, "feedback inside the same second is ignored");
+  expect(clock.fps() == 20, "feedback inside the same second is ignored");
   clock.note_viewer(10.0, 2, 2100);
-  expect(clock.fps() == 15, "a second slow sample halves it again");
-  // Halving goes below the encoder's 5 fps floor: a viewer painting once a
-  // second was being sent five pictures a second it could not draw, and paid
-  // for every one of them (issue #500).
+  expect(clock.fps() == 10, "a slower sample lands again");
+  // The floor follows the measured rate, not the encoder's 5 fps: a viewer
+  // painting once a second was being sent five pictures it could not draw
+  // (issue #500).
   clock.note_viewer(1.0, 1, 3200);
-  expect(clock.fps() == 7, "a 1 fps viewer pulls the clock below 15");
+  expect(clock.fps() == molink::video_push_clock::kMinViewerFps,
+         "a 1 fps viewer takes the clock to the viewer floor");
   clock.note_viewer(1.0, 1, 4300);
-  expect(clock.fps() == 3, "and keeps pulling it down each second");
-  clock.note_viewer(1.0, 1, 5400);
   expect(clock.fps() == molink::video_push_clock::kMinViewerFps,
          "the viewer floor is one frame a second, not five");
+}
+
+void test_paint_deadband_holds() {
+  molink::video_push_clock clock(30);
+  clock.due(0);
+  clock.note_viewer(4.0, 3, 1000);
+  expect(clock.fps() == 4, "a 4 fps viewer takes the clock to four");
+  // Painting within a picture a second of the clock is keeping up: the clock
+  // must not climb past the rate the viewer reported and make it pay for
+  // pictures it cannot paint (issue #512: 4 fps viewers were sent 5.5).
+  clock.note_viewer(4.0, 3, 2000);
+  expect(clock.fps() == 4, "painting at the clock holds it");
+  clock.note_viewer(5.0, 2, 3000);
+  expect(clock.fps() == 4, "one picture of headroom is inside the deadband");
+  clock.note_viewer(6.0, 0, 4000);
+  expect(clock.fps() > 4, "a faster viewer climbs again");
 }
 
 void test_viewer_recovery() {
@@ -68,14 +85,14 @@ void test_viewer_recovery() {
   clock.due(0);
   clock.note_viewer(10.0, 3, 1000);
   clock.note_viewer(5.0, 3, 2000);
-  expect(clock.fps() == 15, "two slow samples leave the clock at a quarter");
+  expect(clock.fps() == 5, "two slow samples leave the clock on the paint rate");
   // One step up is a quarter of the rate in force, not of the ceiling: a
   // viewer that paints once a second must not be handed eight frames because
   // the capture happens to run at 30.
   clock.note_viewer(14.0, 0, 3000);
-  expect(clock.fps() == 18, "recovery steps up by a quarter of the clock");
+  expect(clock.fps() == 6, "recovery steps up by a quarter of the clock");
   clock.note_viewer(20.0, 0, 4000);
-  expect(clock.fps() == 22, "and again on the next good second");
+  expect(clock.fps() == 7, "and again on the next good second");
   int seconds = 4000;
   while (clock.fps() < 60 && seconds < 30000) {
     seconds += 1000;
@@ -128,6 +145,7 @@ int main() {
   test_cadence();
   test_target_changes();
   test_viewer_backpressure();
+  test_paint_deadband_holds();
   test_viewer_recovery();
   test_drops_only_without_paint_loss();
   test_tile_pressure_halves_and_recovers_with_hysteresis();
