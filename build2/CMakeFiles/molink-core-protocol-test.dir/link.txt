@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-protocol-test.dir/link.d "CMakeFiles/molink-core-protocol-test.dir/tests/frame_packet_test.cpp.o" "CMakeFiles/molink-core-protocol-test.dir/src/protocol/frame_packet.cpp.o" -o molink-core-protocol-test

@@ -15,6 +15,8 @@ shell/*/build/
 shell/*/build-*/
 squashfs-root/
 build/
+# 顶层编号构建目录（build2/、build3/…）：并行实验用，不进版本库。
+/build[0-9]*/
 squashfs-root/
 
 backend/cmake-build-*/

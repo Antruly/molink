@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-download-root-test.dir/link.d "CMakeFiles/molink-core-download-root-test.dir/tests/download_root_test.cpp.o" "CMakeFiles/molink-core-download-root-test.dir/src/download_root.cpp.o" -o molink-core-download-root-test

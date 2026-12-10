@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-clipboard-sync-test.dir/link.d "CMakeFiles/molink-core-clipboard-sync-test.dir/tests/clipboard_sync_test.cpp.o" "CMakeFiles/molink-core-clipboard-sync-test.dir/home/zwy/dev/molink-cc-capture/shell/windows/clipboard_sync.cpp.o" -o molink-core-clipboard-sync-test

@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-stream-policy-test.dir/link.d "CMakeFiles/molink-core-stream-policy-test.dir/tests/stream_policy_test.cpp.o" -o molink-core-stream-policy-test
