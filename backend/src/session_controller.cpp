@@ -7003,13 +7003,31 @@ void session_supervisor::run_push_clock() {
         // viewer cannot drain. The rule expires with the acknowledgement, so a
         // viewer that stops acking gets its pictures again after
         // kViewerAckStaleMs instead of a frozen screen.
-        if (viewer_window_holds_send(
-                live->unpainted_sent_frames, live->frame_ack,
-                live->viewer_ack_ms, now_ms, kViewerAckStaleMs,
-                viewer_ack_window(live->viewer_ack_interval_ms,
-                                  video_push_clock::kAckWindowFrames))) {
+        //
+        // Before the first acknowledgement there is no cadence to measure, but
+        // there is a queue: a viewer that paints once a second was handed the
+        // whole capture backlog while its first ack was in flight (30 pictures
+        // in the first second of an 18 s run). The first send is the reference
+        // for that grace window; a viewer that never acknowledges falls back to
+        // the old behaviour after kViewerAckStaleMs.
+        uint64_t ack_ref_ms = viewer_window_reference_ms(
+            live->viewer_ack_ms, live->viewer_first_send_ms,
+            live->unpainted_sent_frames);
+        // Until the viewer's cadence is measured (two acks) one picture is
+        // enough: three startup pictures were still half a second of queue for
+        // a viewer painting once a second, and the second ack -- which is what
+        // measures the cadence -- comes right after the second picture.
+        const int window =
+            live->viewer_ack_interval_ms == 0
+                ? 1
+                : viewer_ack_window(live->viewer_ack_interval_ms,
+                                    video_push_clock::kAckWindowFrames);
+        if (viewer_window_holds_send(live->unpainted_sent_frames,
+                                     live->frame_ack, ack_ref_ms, now_ms,
+                                     kViewerAckStaleMs, window)) {
           continue;
         }
+        if (live->viewer_first_send_ms == 0) live->viewer_first_send_ms = now_ms;
         send_capture_frame(transport.get(), live, options, /*push=*/true);
         // These rode along with `request-frame` in the pull model. A pushed
         // session sends no requests, so the clock has to carry them or the

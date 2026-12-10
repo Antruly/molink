@@ -83,6 +83,28 @@ inline int viewer_ack_window(uint64_t ack_interval_ms, int window_frames) {
   return window_frames;
 }
 
+/// The time the send window is measured against: the newest acknowledgement,
+/// or -- before the first one arrives -- the time the first picture went out.
+///
+/// Without the second case the window has nothing to compare against, so it
+/// lets every tick through: a viewer painting once a second was handed the
+/// whole capture while its first ack was in flight (30 pictures in the first
+/// second of a measured run). The first send is a real timestamp for the same
+/// grace rule; a viewer that never acknowledges still falls back to unlimited
+/// sending after the stale timeout, which is the caller's check.
+///
+/// @param ack_ms last acknowledgement, 0 when none has arrived yet.
+/// @param first_send_ms when the first picture went to this viewer, 0 before
+///        anything was sent.
+/// @param unpainted_frames pictures sent and not acknowledged.
+inline uint64_t viewer_window_reference_ms(uint64_t ack_ms,
+                                           uint64_t first_send_ms,
+                                           int unpainted_frames) {
+  if (ack_ms != 0) return ack_ms;
+  if (unpainted_frames <= 0) return 0;
+  return first_send_ms;
+}
+
 /// True when a viewer already holds a full window of unpainted pictures, so
 /// sending another one would only lengthen a queue it cannot drain.
 ///

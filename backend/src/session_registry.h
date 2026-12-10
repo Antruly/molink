@@ -140,6 +140,12 @@ struct session_info {
   bool frame_ack = false;
   int64_t viewer_ack_seq = -1;
   uint64_t viewer_ack_ms = 0;
+  /// When the first picture went to this viewer, used as the acknowledgement
+  /// reference until its first ack arrives. Without it a viewer that
+  /// acknowledges once a second received the whole capture backlog while that
+  /// first ack was in flight -- 30 pictures in the first second of an 18 s
+  /// measurement, which is the overshoot the ack window exists to prevent.
+  uint64_t viewer_first_send_ms = 0;
   /// Identity the client reported in hello; lets a shared chat label who sent
   /// each message when several viewers are connected.
   std::string client_name;

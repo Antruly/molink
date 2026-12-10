@@ -161,6 +161,18 @@ void test_ack_window_from_cadence() {
          "a disabled window still admits one picture");
 }
 
+void test_window_reference() {
+  using molink::viewer_window_reference_ms;
+  expect(viewer_window_reference_ms(0, 0, 0) == 0,
+         "no ack and nothing sent has no reference");
+  expect(viewer_window_reference_ms(0, 5000, 0) == 0,
+         "nothing unpainted needs no reference");
+  expect(viewer_window_reference_ms(0, 5000, 1) == 5000,
+         "before the first ack the first send is the reference");
+  expect(viewer_window_reference_ms(9000, 5000, 2) == 9000,
+         "a later ack replaces the first send");
+}
+
 }  // namespace
 
 int main() {
@@ -171,6 +183,7 @@ int main() {
   test_ack_bookkeeping();
   test_window_holds_send();
   test_ack_window_from_cadence();
+  test_window_reference();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
