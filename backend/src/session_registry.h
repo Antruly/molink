@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -235,6 +236,11 @@ struct session_info {
   /// Capture sequence this session has been brought up to. -1 means it has no
   /// usable base image yet.
   int64_t last_capture_seq = -1;
+  /// Capture sequences put on the wire and not yet acknowledged (issue #509),
+  /// oldest first; `unpainted_sent_frames` is its size for readers that only
+  /// need the count. Empty for a viewer that never acknowledged.
+  std::deque<int64_t> unacked_sent;
+  int unpainted_sent_frames = 0;
   bool has_image = false;
   /// stream_epoch_id of the last mode the viewer was told about (0xffffffff
   /// forces the first frame to carry it). The client drops the previous
