@@ -119,7 +119,11 @@ class Vnc:
     def open_run(self, command_line: str) -> None:
         # Run remembers the previous command; clear it before typing. Typing
         # the whole line in one go loses characters on this guest, so send it
-        # in short chunks with a pause between them.
+        # in short chunks with a pause between them. Escape first: with a
+        # full-screen app in front, Win+R opens behind it and the keystrokes
+        # land in the app instead of the dialog.
+        self.run("key", "esc")
+        time.sleep(0.5)
         self.run("key", "super-r")
         time.sleep(2.5)
         focus_run_field(self, self.run_field)
