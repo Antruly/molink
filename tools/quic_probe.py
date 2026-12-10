@@ -50,6 +50,13 @@ connection over `::1`. It is the only variant that notices a QUIC listener
 which came up IPv4-only while the web port answered on both families: the
 default run cannot tell the two apart.
 
+A core built without OpenSSL has no TLS, so QUIC can never come up. The probe
+reads the core's own `this build has no OpenSSL` verdict and exits 77 with
+`SKIP` instead of reporting the eight assertions that can only fail in that
+build. Exit codes: 0 pass, 1 failure, 2 bad invocation, 77 skipped because
+the build cannot run the path at all (CI builds with TLS, so 77 there is a
+regression, not a pass).
+
 Usage:
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3probe
     python3 tools/quic_probe.py --core build/molink-core --workdir /tmp/m3loss \
@@ -391,6 +398,22 @@ class LossyRelay:
         self.front = self.back = None
 
 
+class ProbeSkip(Exception):
+    """This build cannot run the acceptance at all, so nothing is proven.
+
+    A core compiled without OpenSSL has no TLS, and QUIC/HTTP3/data-TCP stay
+    unavailable no matter how long the probe waits. Reporting that as a
+    failure turned one missing build dependency into eight misleading
+    assertions ("no session transport=quic line" and friends) on a machine
+    where QUIC could never have run. The build marker decides the skip; a
+    host that has TLS but still refuses QUIC stays a hard failure.
+    """
+
+
+# Printed once by the core when the binary has no TLS at all:
+#   molink tls: this build has no OpenSSL; encrypted transport is unavailable
+NO_TLS_MARKER = "this build has no OpenSSL"
+
 
 class Host:
     def __init__(self, core: str, workdir: str,
@@ -468,6 +491,11 @@ class Host:
                 return info
             return None
         if not wait_until(transports, deadline):
+            if NO_TLS_MARKER in self.log_text():
+                raise ProbeSkip(
+                    "this core was built without OpenSSL, so it has no TLS "
+                    "and never serves QUIC; run the probe against a TLS build "
+                    "(the functional workflow does)")
             raise RuntimeError("the host never advertised an available QUIC listener")
         self.quic_host, port = advertised_quic_endpoint(
             advertised["info"], self.quic_port)
@@ -1509,6 +1537,11 @@ def run_relay(args, core: str) -> int:
         print(f"ok: relay server ready, QUIC relay on "
               f"{url_host()}:{server.quic_port}, directory {server.url}")
         host.start()
+        if wait_until(lambda: NO_TLS_MARKER in host.log_text(),
+                      time.time() + 10):
+            raise ProbeSkip(
+                "this core was built without OpenSSL, so it has no TLS and "
+                "cannot register with the directory or serve the QUIC relay")
         host_match = wait_log_line(
             host.log_path, r"molink-server: registered as (\S+)", 90.0)
         host_id = host_match.group(1)
@@ -1603,6 +1636,9 @@ def run_relay(args, core: str) -> int:
                 f"only {len(resume_auths)} resume-token authentications for "
                 f"{len(reconnects)} relayed reconnects; the reconnect may "
                 "have spent a code")
+    except ProbeSkip as skip:
+        print(f"relay probe: SKIP ({skip})", file=sys.stderr)
+        return 77
     except Exception as error:
         failures.append(f"{type(error).__name__}: {error}")
         if os.environ.get("MOLINK_PROBE_TRACE"):
@@ -1800,6 +1836,9 @@ def main() -> int:
         fallback_token = http_json(host.port, "/api/device")["code"]["value"]
         websocket_probe(host.port, fallback_token)
         time.sleep(0.5)
+    except ProbeSkip as skip:
+        print(f"quic probe: SKIP ({skip})", flush=True)
+        return 77
     except Exception as error:
         failures.append(f"{type(error).__name__}: {error}")
         if os.environ.get("MOLINK_PROBE_TRACE"):
