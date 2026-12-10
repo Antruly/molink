@@ -130,6 +130,13 @@ INFO session.transport transport=http3-relay protocol=http3 path=relay carrier=q
 session transport=http3-relay path=relay protocol=http3
 """
 
+# The direct HTTP/3 form the docs cite as the alternative verdict: no relay,
+# but the session still landed on a QUIC-based carrier after the attempt.
+PASS_HTTP3_DIRECT = """\
+relay attempt protocol=quic result=ok reason=ready
+session transport=http3 path=direct protocol=quic
+"""
+
 FAIL_NEVER_QUIC = """\
 relay attempt protocol=quic result=fail reason=timeout
 relay attempt protocol=tcp result=ok reason=ready
@@ -143,6 +150,13 @@ session transport=tcp-relay path=relay protocol=tcp
 
 FAIL_NO_ATTEMPT = """\
 session transport=quic-relay path=relay protocol=quic
+"""
+
+# The ordering check is the whole point: a QUIC session line that predates the
+# successful attempt belongs to an earlier connection and proves nothing.
+FAIL_SESSION_BEFORE_ATTEMPT = """\
+session transport=quic-relay path=relay protocol=quic
+relay attempt protocol=quic result=ok reason=ready
 """
 
 FAIL_STALE_ATTEMPT = """\
@@ -159,9 +173,11 @@ def selftest():
     cases = [
         ("relay QUIC attempt then quic-relay session", PASS_RELAY, True),
         ("relay QUIC attempt then http3 session", PASS_HTTP3, True),
+        ("relay QUIC attempt then direct http3 session", PASS_HTTP3_DIRECT, True),
         ("QUIC never succeeded, fell back to ws", FAIL_NEVER_QUIC, False),
         ("QUIC succeeded but session ran on TCP", FAIL_QUIC_THEN_TCP, False),
         ("QUIC session with no relay attempt", FAIL_NO_ATTEMPT, False),
+        ("QUIC session line before the attempt", FAIL_SESSION_BEFORE_ATTEMPT, False),
         # A later fallback does not erase the QUIC session that came before it:
         # the verdict is about whether QUIC carried a session, not the last one.
         ("QUIC session followed by a later WS fallback", FAIL_STALE_ATTEMPT, True),
