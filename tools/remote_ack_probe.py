@@ -162,7 +162,7 @@ async def run(args: argparse.Namespace) -> int:
         interval = 1.0 / args.paint_fps if args.paint_fps > 0 else 0.0
         next_paint = loop.time() + interval
         next_report = loop.time() + 1.0
-        pending: int | None = None
+        latest: int | None = None
         next_sample = loop.time() + 1.0
 
         while loop.time() < end:
@@ -198,23 +198,24 @@ async def run(args: argparse.Namespace) -> int:
                 else:
                     # A picture still waiting for its paint is overwritten by
                     # this one: the viewer never showed it.
-                    if pending is not None and pending != seq:
+                    if latest is not None and latest != seq:
                         dropped_total += 1
                         window_dropped += 1
-                    pending = seq
+                    latest = seq
             now = loop.time()
-            # Paint on the probe's own clock, not on arrival: a viewer whose
-            # display runs at 4 fps paints four times a second whether the host
-            # sent four pictures or forty (issue #512).
+            # Paint on the probe's own clock, not on arrival: a display that
+            # runs at 4 fps redraws four times a second whether the host sent
+            # four pictures or forty. The rate it reports is therefore its own
+            # cadence -- the one thing the host cannot infer from arrival,
+            # which is what the paint rate is supposed to tell it (issue #512).
             if args.paint_fps > 0 and now >= next_paint:
-                if pending is not None:
+                if latest is not None:
                     painted += 1
                     window_painted += 1
                     paint_times.append(now)
                     await ws.send(json.dumps({"type": "viewer-frames",
-                                              "acked": pending}))
+                                              "acked": latest}))
                     acked += 1
-                    pending = None
                 next_paint += interval
                 if next_paint <= now:
                     # Late by a whole interval (a stall, a slow sample): restart
