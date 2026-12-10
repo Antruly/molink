@@ -126,6 +126,41 @@ void test_window_holds_send() {
          "a zero window disables the rule");
 }
 
+/// The window follows the paint cadence the host measured (issue #512): a
+/// viewer that acknowledges once a second keeps one picture outstanding, a
+/// 30 fps viewer keeps the constant three, and an unmeasured viewer is left
+/// alone.
+void test_ack_window_from_cadence() {
+  using molink::viewer_ack_window;
+  constexpr int constant = 3;
+  expect(viewer_ack_window(0, constant) == constant,
+         "an unmeasured cadence keeps the constant window");
+  expect(viewer_ack_window(1000, constant) == 1,
+         "a 1 fps viewer holds one picture");
+  expect(viewer_ack_window(800, constant) == 1,
+         "1.25 fps is the slowest cadence that still gets one picture");
+  expect(viewer_ack_window(799, constant) == 2,
+         "just faster than 1.25 fps gets two pictures");
+  expect(viewer_ack_window(500, constant) == 2,
+         "a 4 fps viewer holds two pictures");
+  expect(viewer_ack_window(400, constant) == 2,
+         "2.5 fps still holds two pictures");
+  expect(viewer_ack_window(399, constant) == constant,
+         "faster than 2.5 fps keeps the full window");
+  expect(viewer_ack_window(100, constant) == constant,
+         "a 10 fps viewer keeps the full window");
+  expect(viewer_ack_window(50, constant) == constant,
+         "a 20 fps viewer keeps the full window");
+  expect(viewer_ack_window(33, constant) == constant,
+         "a 30 fps viewer keeps the full window");
+  expect(viewer_ack_window(16, constant) == constant,
+         "a faster viewer is still capped at the constant");
+  expect(viewer_ack_window(300000, constant) == 1,
+         "a viewer that paints once every five minutes holds one picture");
+  expect(viewer_ack_window(1000, 0) == 1,
+         "a disabled window still admits one picture");
+}
+
 }  // namespace
 
 int main() {
@@ -135,6 +170,7 @@ int main() {
   test_push_backlog_window();
   test_ack_bookkeeping();
   test_window_holds_send();
+  test_ack_window_from_cadence();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -48,6 +48,41 @@ inline bool viewer_backlog_beyond_window(int window_frames, bool push,
   return missing_frames > static_cast<uint32_t>(window_frames);
 }
 
+/// How many pictures a viewer may hold unpainted, from the paint cadence the
+/// host measured.
+///
+/// `kAckWindowFrames` is a constant, so it describes a 30 fps viewer (three
+/// frames = 100 ms of queue). A viewer painting once a second was given the
+/// same three frames: it acknowledged one picture per second and the host
+/// refilled the window immediately, so it still received 2.6 pictures a second
+/// (issue #512). The window is therefore narrowed by the interval between the
+/// viewer's acknowledgements: at 800 ms (1.25 fps and slower) one picture, at
+/// 400 ms two, otherwise the constant.
+///
+/// The thresholds are deliberately coarse. The interval is measured from
+/// acknowledgements, so it also reflects how often pictures arrive: a viewer
+/// that paints four times a second sees about 500 ms between acks even though
+/// it is fine, and pinning that viewer to a single picture cost it a third of
+/// its frames in the acceptance run (2.3 fps against 3.7). Only a viewer that
+/// is clearly slower than that, and therefore clearly paying for pictures it
+/// cannot paint, is narrowed to one.
+///
+/// A viewer that has not acknowledged twice yet keeps the full window; the
+/// rule only narrows a cadence the host has actually measured.
+///
+/// @param ack_interval_ms measured interval between acknowledgements, 0 when
+///        there is no measurement yet.
+/// @param window_frames the constant window (`kAckWindowFrames`).
+inline int viewer_ack_window(uint64_t ack_interval_ms, int window_frames) {
+  if (window_frames < 1) return 1;
+  if (ack_interval_ms == 0) return window_frames;
+  constexpr uint64_t kOnePictureMs = 800;
+  constexpr uint64_t kTwoPicturesMs = 400;
+  if (ack_interval_ms >= kOnePictureMs) return 1;
+  if (ack_interval_ms >= kTwoPicturesMs) return window_frames < 2 ? 1 : 2;
+  return window_frames;
+}
+
 /// True when a viewer already holds a full window of unpainted pictures, so
 /// sending another one would only lengthen a queue it cannot drain.
 ///

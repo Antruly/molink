@@ -49,7 +49,9 @@
 #include "platform/platform.h"
 #include "portmap_api.h"
 #include "capture/pipeline_stats.h"
+#include "capture/replay_policy.h"
 #include "capture/stream_routing.h"
+#include "capture/video_push.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "stats/cpu_usage.h"
@@ -4672,6 +4674,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               }
               if (s.frame_ack && s.viewer_ack_seq >= 0) {
                 viewer["ack_seq"] = s.viewer_ack_seq;
+                // The paint cadence the host measured, and the send window it
+                // derives: a viewer painting once a second keeps one picture
+                // outstanding instead of the three a 30 fps viewer gets
+                // (issue #512).
+                viewer["ack_interval_ms"] = s.viewer_ack_interval_ms;
+                viewer["ack_window"] =
+                    viewer_ack_window(s.viewer_ack_interval_ms,
+                                      video_push_clock::kAckWindowFrames);
                 viewer["ack_age_ms"] =
                     s.viewer_ack_ms > 0 && now > s.viewer_ack_ms
                         ? now - s.viewer_ack_ms

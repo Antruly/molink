@@ -241,6 +241,11 @@ struct session_info {
   /// need the count. Empty for a viewer that never acknowledged.
   std::deque<int64_t> unacked_sent;
   int unpainted_sent_frames = 0;
+  /// Interval between the viewer's frame acknowledgements (ms), folded over
+  /// the last few so one late paint does not move the send window. 0 until two
+  /// acknowledgements have arrived; `viewer_ack_window()` turns it into the
+  /// number of pictures this viewer may hold unpainted (issue #512).
+  uint64_t viewer_ack_interval_ms = 0;
   bool has_image = false;
   /// stream_epoch_id of the last mode the viewer was told about (0xffffffff
   /// forces the first frame to carry it). The client drops the previous
