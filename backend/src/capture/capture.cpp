@@ -338,7 +338,14 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
       stream_always_.load() || now < stream_nudge_until_.load();
   bool mode_changed = false;
   const char* switch_trigger = "movement";
-  if (forced || secure_desktop || locked) {
+  // A pinned encoder forces the stream, but only after the supervisor has
+  // handed this source the encoder it pinned. The lock is published before the
+  // first one-second supervisor tick, and entering the stream in that gap had
+  // no codec to build: every frame forced the mode on, rolled it back with
+  // "no decodable codec" and bumped the epoch again, which is the switch storm
+  // the codec gate above exists to prevent. The secure desktop keeps its own
+  // forced entry: its helper frames are only usable through the stream.
+  if (forced || secure_desktop || (locked && any_stream_codec)) {
     switch_trigger = secure_desktop ? "secure-desktop"
                                     : (locked ? "pinned-codec" : "forced");
     stream_policy_.armed = true;

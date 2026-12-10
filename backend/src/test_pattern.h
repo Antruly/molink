@@ -28,4 +28,13 @@ bool build_test_frame_payload(uint32_t frame_seq,
                               std::vector<uint8_t>& out, bool& keyframe,
                               std::string& err, bool force_keyframe = false);
 
+/// Renders frame @p frame_seq as one packed BGRA picture (stride = width * 4),
+/// with exactly the pixels `build_test_frame_payload` puts in its tiles. A
+/// capture backend that runs the tile path and the stream encoder from the
+/// same picture needs the raw pixels, because the encoders take a screen
+/// buffer rather than tiles; keeping both on one renderer is what makes a
+/// synthetic stream frame show the same content as the tiles beside it.
+bool render_test_frame(uint32_t frame_seq, const test_pattern_options& opts,
+                       std::vector<uint8_t>& out, std::string& err);
+
 }  // namespace molink

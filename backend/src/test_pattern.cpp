@@ -12,7 +12,56 @@ inline uint8_t clamp_byte(int v) {
   return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
+/// One pixel of the animated pattern, in BGRA order. The tile payload builder
+/// and the raw renderer read the same function, so a source that also runs the
+/// stream encoder can never show a different picture than its tiles.
+inline void pattern_pixel(uint32_t frame_seq, const test_pattern_options& opts,
+                          int gx, int gy, uint8_t* out) {
+  // Hue ramp across the screen so tile seams are obvious.
+  const int r = gx * 255 / opts.width;
+  const int g = gy * 255 / opts.height;
+  // Checkerboard that scrolls with the frame number, proving the displayed
+  // frame actually advances.
+  const bool checker = (((gx / 32) + (gy / 32) + frame_seq) & 1u) != 0u;
+  int b = checker ? 200 : 40;
+  int rr = r;
+  int gg = g;
+  // A white bar sweeps horizontally once per 120 frames.
+  const int bar = static_cast<int>((gx + frame_seq * 6u) % opts.width);
+  if (bar < 6) {
+    rr = gg = 255;
+    b = 255;
+  }
+  out[0] = clamp_byte(b);
+  out[1] = clamp_byte(gg);
+  out[2] = clamp_byte(rr);
+  out[3] = 255;
+}
+
 }  // namespace
+
+bool render_test_frame(uint32_t frame_seq, const test_pattern_options& opts,
+                       std::vector<uint8_t>& out, std::string& err) {
+  if (opts.width == 0 || opts.height == 0) {
+    err = "test pattern dimensions must be non-zero";
+    return false;
+  }
+  const std::size_t bytes =
+      static_cast<std::size_t>(opts.width) * opts.height * 4u;
+  if (bytes > test_pattern_options::kMaxBytes) {
+    err = "test pattern exceeds the frame payload budget";
+    return false;
+  }
+  out.resize(bytes);
+  uint8_t* p = out.data();
+  for (uint16_t gy = 0; gy < opts.height; ++gy) {
+    for (uint16_t gx = 0; gx < opts.width; ++gx) {
+      pattern_pixel(frame_seq, opts, gx, gy, p);
+      p += 4;
+    }
+  }
+  return true;
+}
 
 bool build_test_frame_payload(uint32_t frame_seq,
                               const test_pattern_options& opts,
@@ -59,26 +108,8 @@ bool build_test_frame_payload(uint32_t frame_seq,
         const uint16_t gy = static_cast<uint16_t>(ty + y);
         for (uint16_t x = 0; x < tile.w; ++x) {
           const uint16_t gx = static_cast<uint16_t>(tx + x);
-          // Hue ramp across the screen so tile seams are obvious.
-          const int r = gx * 255 / opts.width;
-          const int g = gy * 255 / opts.height;
-          // Checkerboard that scrolls with the frame number, proving the
-          // displayed frame actually advances.
-          const bool checker =
-              (((gx / 32) + (gy / 32) + frame_seq) & 1u) != 0u;
-          int b = checker ? 200 : 40;
-          int rr = r;
-          int gg = g;
-          // A white bar sweeps horizontally once per 120 frames.
-          const int bar = static_cast<int>((gx + frame_seq * 6u) % opts.width);
-          if (bar < 6) {
-            rr = gg = 255;
-            b = 255;
-          }
-          *p++ = clamp_byte(b);
-          *p++ = clamp_byte(gg);
-          *p++ = clamp_byte(rr);
-          *p++ = 255;
+          pattern_pixel(frame_seq, opts, gx, gy, p);
+          p += 4;
         }
       }
       tiles.push_back(std::move(tile));
