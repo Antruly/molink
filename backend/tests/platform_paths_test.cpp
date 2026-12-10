@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "platform/config_dir.h"
 #include "platform/executable.h"
 #include "platform/paths.h"
 
@@ -348,8 +349,85 @@ void test_host_log_directory() {
   expect_eq(platform::log_directory(),
             platform::log_directory(
                 platform::host_os(), platform::process_env(),
-                [](const std::string&) { return false; }),
+                [](const std::string&) { return false; },
+                platform::host_only_product()),
             "the host log directory follows the pure rule");
+}
+
+void test_product_named_directories() {
+  // The two products can be installed under one account; every per-user path
+  // must name its product. These are the host-only spellings the core and the
+  // host shell resolve, asserted on any host.
+  const auto roaming = env_from({{"APPDATA", "C:\\Users\\Z\\AppData\\Roaming"}});
+  expect_eq(platform::config_directory(os_family::windows, std::string(),
+                                       roaming, true),
+            "C:\\Users\\Z\\AppData\\Roaming\\moLinkHost",
+            "windows: host-only config is not the full product's");
+  expect_eq(platform::config_directory(
+                os_family::macos, std::string(), env_from({{"HOME", "/Users/z"}}),
+                true),
+            "/Users/z/Library/Application Support/moLinkHost",
+            "macos: host-only config is not the full product's");
+  expect_eq(platform::config_directory(
+                os_family::linux_, std::string(),
+                env_from({{"HOME", "/home/z"}, {"XDG_CONFIG_HOME", "/cfg/z"}}),
+                true),
+            "/cfg/z/molink-host",
+            "linux: host-only config is not the full product's");
+  expect_eq(platform::config_directory(os_family::windows, std::string(),
+                                       env_from({}), true),
+            std::string(),
+            "windows: host-only still never invents a base");
+
+  const auto installed = [](const std::string& path) {
+    return path == "C:\\ProgramData\\moLinkHost";
+  };
+  const auto absent = [](const std::string&) { return false; };
+  expect_eq(platform::log_directory(os_family::windows,
+                                    env_from({{"ProgramData", "C:\\ProgramData"}}),
+                                    installed, true),
+            "C:\\ProgramData\\moLinkHost\\logs",
+            "windows: host-only logs live in its own ProgramData tree");
+  expect_eq(platform::log_directory(
+                os_family::windows,
+                env_from({{"LOCALAPPDATA", "C:\\Users\\Z\\AppData\\Local"}}),
+                absent, true),
+            "C:\\Users\\Z\\AppData\\Local\\moLinkHost\\logs",
+            "windows: host-only portable fallback keeps the product name");
+  expect_eq(platform::log_directory(os_family::macos,
+                                    env_from({{"HOME", "/Users/z"}}), absent,
+                                    true),
+            "/Users/z/Library/Logs/moLinkHost",
+            "macos: host-only logs are separate");
+  expect_eq(platform::log_directory(os_family::linux_,
+                                    env_from({{"HOME", "/home/z"}}), absent,
+                                    true),
+            "/home/z/.local/share/molink-host/logs",
+            "linux: host-only logs are separate");
+
+  // This build's own answer must carry the product leaf its compile-time
+  // option selected: a host-only core that forgot to pass the flag would land
+  // back in the full product's directory.
+  const platform::product_names names = platform::product_path_names(
+      platform::host_os(), platform::host_only_product());
+  const std::string config = platform::config_directory();
+  expect(!config.empty(), "this host resolves a configuration directory");
+  expect(config.size() >= std::string(names.config).size() &&
+             config.compare(config.size() - std::string(names.config).size(),
+                            std::string(names.config).size(), names.config) == 0,
+         "the host configuration directory ends with this product's name");
+  const std::string logs = platform::log_directory();
+  if (!logs.empty())
+    expect(logs.find(std::string("/") + names.data) != std::string::npos ||
+               logs.find(std::string("\\") + names.data) != std::string::npos,
+           "the host log directory names this product");
+#if defined(MOLINK_HOST_ONLY_BUILD) && MOLINK_HOST_ONLY_BUILD
+  expect(platform::host_only_product(),
+         "a host-only build reports the host-only product");
+#else
+  expect(!platform::host_only_product(),
+         "a full build reports the full product");
+#endif
 }
 
 void test_utf16_home() {
@@ -452,6 +530,7 @@ int main() {
   test_log_directory_windows();
   test_log_directory_posix();
   test_host_log_directory();
+  test_product_named_directories();
   test_utf16_home();
   test_host_identity();
   std::printf("%d checks, %d failures\n", checks, failures);
