@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <iomanip>
@@ -26,6 +27,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <net/uvcpp_tcp_client.h>
 #include <web/uvcpp_http_client.h>
 #include <web/uvcpp_http_request.h>
 #include <web/uvcpp_http_response.h>
@@ -42,6 +44,20 @@ namespace molink {
 namespace {
 
 using steady_clock = std::chrono::steady_clock;
+
+/// How long a keep-alive connection may sit idle before the next request
+/// reconnects instead of reusing it.
+///
+/// Most directories and hops drop an idle connection somewhere in the 5-60 s
+/// range without the FIN reaching this process (NAT expiry, load balancers,
+/// the server's own idle sweep). Reusing that handle costs a full connect
+/// anyway and, while libuvcpp still believes the socket is connected, the
+/// first write is accepted locally and the failure surfaces as a bare
+/// ECONNRESET. A dedicated connection is cheap here: the directory sees at
+/// most one request every few seconds per core, and a fresh TLS session costs
+/// one round trip. Reuse within the limit is kept for bursts (a session
+/// starting several calls in a row).
+constexpr std::chrono::seconds kIdleConnectionReuseLimit{4};
 
 struct parsed_url {
   std::string host;
@@ -127,6 +143,12 @@ struct cached_http_client {
   std::string host;
   int port = 0;
   bool tls = false;
+  /// The numeric address this client dialled, for the stage log.
+  std::string address;
+  /// When the last request on this connection finished. Used to retire an idle
+  /// keep-alive connection before the peer's idle timeout turns it into a
+  /// silent half-dead socket.
+  steady_clock::time_point last_used{};
   /// Whether the cached TLS context was built with a skipped peer check.
   bool insecure_tls = false;
 #if UVCPP_OPENSSL_ENABLE
@@ -269,6 +291,53 @@ struct connect_completion {
   std::atomic<int> status{0};
 };
 
+/// One-line stage report for the directory transport.
+///
+/// The registration path used to be silent until a request failed, so the
+/// first visible symptom of a bad directory was `server request failed (-104)`
+/// from the p2p poll - with no way to tell DNS from TCP from TLS. These lines
+/// name the stage, the address actually dialled and, for TLS, how long the
+/// handshake took and what OpenSSL said. They go to stderr next to the other
+/// `molink-server:` lines, and `MOLINK_TRANSPORT_LOG=0` silences them.
+void tlog(const std::string& line) {
+  static const bool enabled = [] {
+    const char* value = std::getenv("MOLINK_TRANSPORT_LOG");
+    return value == nullptr || *value == '\0' || std::strcmp(value, "0") != 0;
+  }();
+  if (!enabled) return;
+  std::fprintf(stderr, "directory: %s\n", line.c_str());
+  std::fflush(stderr);
+}
+
+std::string host_port_text(const std::string& host, int port) {
+  return host + ":" + std::to_string(port);
+}
+
+std::string log_token(const std::string& raw, std::size_t max_length) {
+  std::string out;
+  bool last_underscore = false;
+  for (char c : raw) {
+    const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9');
+    if (alnum || c == '-' || c == '_' || c == '.' || c == ':') {
+      out.push_back(c);
+      last_underscore = false;
+    } else if (!out.empty() && !last_underscore) {
+      out.push_back('_');
+      last_underscore = true;
+    }
+    if (out.size() >= max_length) break;
+  }
+  while (!out.empty() && out.back() == '_') out.pop_back();
+  return out;
+}
+
+std::int64_t elapsed_ms(steady_clock::time_point from) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             steady_clock::now() - from)
+      .count();
+}
+
 /// The 32-bit Windows 7 build links a libuvcpp that predates the TLS accessors
 /// used below (`get_tcp_client`, `peer_verify_error`, `get_last_error`,
 /// `set_tls_server_name`, `set_tls_handshake_timeout_ms`). Each call is wrapped
@@ -357,13 +426,79 @@ std::string peer_verify_or_empty(Client& client) {
   return std::string();
 }
 
-template <typename Client>
-int last_error_or_zero(Client& client) {
-  if constexpr (has_get_last_error<Client>::value) {
+template <typename T>
+int last_error_or_zero(T& client) {
+  if constexpr (has_get_last_error<T>::value) {
     return client.get_last_error();
   }
   return 0;
 }
+
+// Negotiated TLS details, read back after the handshake so the stage line can
+// say what actually came out of it. The accessor is optional: the Windows 7
+// libuvcpp that lacks the handshake setters may also lack it.
+
+template <typename Tcp, typename = void>
+struct has_alpn_selected : std::false_type {};
+template <typename Tcp>
+struct has_alpn_selected<
+    Tcp, std::void_t<decltype(std::declval<const Tcp&>().tls_alpn_selected())>>
+    : std::true_type {};
+
+template <typename Tcp, typename = void>
+struct has_tls_last_ssl_error : std::false_type {};
+template <typename Tcp>
+struct has_tls_last_ssl_error<
+    Tcp, std::void_t<decltype(std::declval<const Tcp&>().tls_last_ssl_error())>>
+    : std::true_type {};
+
+template <typename Tcp>
+std::string tls_alpn_or_empty(const Tcp& tcp) {
+  if constexpr (has_alpn_selected<Tcp>::value) {
+    return tcp.tls_alpn_selected();
+  }
+  return std::string();
+}
+
+template <typename T>
+auto tcp_client_if_available(T& client) -> decltype(client.get_tcp_client()) {
+  if constexpr (has_get_tcp_client<T>::value) {
+    return client.get_tcp_client();
+  }
+  return nullptr;
+}
+
+/// `SSL_ERROR_*` recorded by the last failed handshake; 0 when unknown.
+template <typename Client>
+int tls_ssl_error_if_available(Client& client) {
+  if constexpr (has_get_tcp_client<Client>::value) {
+    using Tcp = std::decay_t<decltype(*client.get_tcp_client())>;
+    if (auto* tcp = client.get_tcp_client()) {
+      if constexpr (has_tls_last_ssl_error<Tcp>::value) {
+        return tcp->tls_last_ssl_error();
+      }
+    }
+  }
+  return 0;
+}
+
+/// ` alpn=h2` for the stage line; empty when the build cannot report it.
+template <typename Client>
+std::string tls_alpn_suffix(Client& client) {
+  if constexpr (has_get_tcp_client<Client>::value) {
+    using Tcp = std::decay_t<decltype(*client.get_tcp_client())>;
+    if (auto* tcp = client.get_tcp_client()) {
+      if constexpr (has_alpn_selected<Tcp>::value) {
+        const std::string alpn = tcp->tls_alpn_selected();
+        if (!alpn.empty()) return " alpn=" + log_token(alpn, 16);
+      }
+    }
+  }
+  return std::string();
+}
+
+
+
 
 /// Describe why the last connect failed, preferring the transport status over
 /// the TLS state: a TCP failure means no handshake ran, and libuvcpp reports
@@ -404,6 +539,9 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
     configure_tls_target_if_available(candidate.client, parsed.host);
   }
 #endif
+  const steady_clock::time_point began = steady_clock::now();
+  tlog("dns=" + parsed.host + " ip=" + address + " port=" +
+       std::to_string(parsed.port) + " tcp_begin");
   auto completion = std::make_shared<connect_completion>();
   const int rc = candidate.client.connect(
       address.c_str(), parsed.port, [completion](int status) {
@@ -412,19 +550,63 @@ int connect_address(cached_http_client& candidate, const parsed_url& parsed,
       });
   if (rc != 0) {
     error = connect_error(candidate, parsed.tls, rc);
+    tlog("ip=" + address + " tcp_error=" + std::to_string(rc) + " in " +
+         std::to_string(elapsed_ms(began)) + "ms");
     return rc;
   }
-  if (!pump_until(candidate.client,
-                  [&completion] { return completion->done.load(); },
-                  deadline)) {
+
+  // libuvcpp completes the connect callback only after a TLS handshake, but it
+  // flips TCP_CLIENT_CONNECTED on the TCP layer as soon as the socket is up.
+  // Watching that flag while the loop is pumped splits the one opaque
+  // "connect" into tcp_ok and tls_begin, so a report can say whether the time
+  // went into the network or into the handshake.
+  bool tcp_reported = false;
+  const auto watch_tcp = [&] {
+    if (tcp_reported || !parsed.tls) return;
+    auto* tcp = tcp_client_if_available(candidate.client);
+    if (tcp == nullptr || !tcp->has_status(uvcpp::TCP_CLIENT_CONNECTED)) return;
+    tcp_reported = true;
+    tlog("ip=" + address + " tcp_ok in " + std::to_string(elapsed_ms(began)) +
+         "ms tls_begin sni=" + parsed.host);
+  };
+  const auto connected = pump_until(
+      candidate.client,
+      [&completion, &watch_tcp] {
+        watch_tcp();
+        return completion->done.load();
+      },
+      deadline);
+  if (!connected) {
     error = net::describe_connect_failure(UV_ETIMEDOUT, std::string(),
                                           parsed.tls);
+    tlog("ip=" + address + " tcp_error=timeout in " +
+         std::to_string(elapsed_ms(began)) + "ms");
     return UV_ETIMEDOUT;
   }
   const int status = completion->status.load();
+  const std::int64_t total_ms = elapsed_ms(began);
   if (status != 0) {
+    std::string error_code = std::to_string(status);
+    if (parsed.tls) {
+      // The callback's status for a failed handshake is libuvcpp's own code
+      // (UV_EPROTO, UV_ETIMEDOUT when its 10 s guard fires, or the socket
+      // error). Prefer OpenSSL's number when it recorded one: "tls_error=1"
+      // separates a protocol failure from a certificate failure.
+      const int ssl_error = tls_ssl_error_if_available(candidate.client);
+      if (ssl_error != 0) error_code += "/ssl=" + std::to_string(ssl_error);
+    }
     error = connect_error(candidate, parsed.tls, status);
+    tlog("ip=" + address + " tls_error=" + error_code + " in " +
+         std::to_string(total_ms) + "ms (" + net::transport_reason(status) +
+         ")" + (tcp_reported ? std::string() : " (no tcp)"));
     return status;
+  }
+  if (parsed.tls) {
+    tlog("ip=" + address + " tls_ok in " + std::to_string(total_ms) +
+         "ms" + (tcp_reported ? std::string() : " (handshake unobserved)") +
+         tls_alpn_suffix(candidate.client));
+  } else {
+    tlog("ip=" + address + " tcp_ok in " + std::to_string(total_ms) + "ms");
   }
   return 0;
 }
@@ -705,95 +887,151 @@ bool directory_http_execute(const directory_http_request& request,
   // A connected keep-alive connection can carry the next request. Anything
   // else needs a new client: libuvcpp's client owns exactly one TCP handle and
   // cannot reconnect it once it closed (UV_EALREADY), so a dead idle
-  // connection forces a rebuild. Exactly one request is sent per call; a
-  // failed write is reported to the caller rather than retried, so
-  // non-idempotent POSTs (a domain rotate, a signaling create) are never
-  // delivered twice.
-  const bool reuse_connection =
-      cached && matches_endpoint(*cached) &&
-      cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
-  if (!reuse_connection) {
-    // Resolve first: no libuv handle exists yet, so a resolver timeout leaves
-    // nothing behind for the loop to wait on.
-    std::vector<std::string> addresses;
-    if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses, error)) {
-      cached.reset();
-      return false;
-    }
+  // connection forces a rebuild.
+  const auto reused = [&cached, &matches_endpoint] {
+    return cached && matches_endpoint(*cached) &&
+           cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
+  };
 
+  // "Connected" is not the same as "still usable". The directory, a load
+  // balancer or a NAT drops an idle connection without a FIN reaching us, and
+  // libuvcpp keeps `HTTP_CLIENT_CONNECTED` until a read fails. Reusing that
+  // half-dead handle fails the next write instantly with ECONNRESET (-104) -
+  // which is exactly how the p2p poll reported every stale connection. Idle
+  // connections are therefore retired before they can be reused.
+  if (reused() && cached->last_used.time_since_epoch().count() != 0 &&
+      steady_clock::now() - cached->last_used >= kIdleConnectionReuseLimit) {
+    tlog("ip=" + cached->address + " keepalive stale after " +
+         std::to_string(elapsed_ms(cached->last_used)) +
+         "ms, reconnecting");
     cached.reset();
-    const steady_clock::time_point deadline =
-        steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    bool connected = false;
-    for (const std::string& address : addresses) {
-      cached.reset(new cached_http_client());
-      if (!configure(*cached)) {
+  }
+
+  // Exactly one request is sent per call. A request that fails on a *reused*
+  // connection has not been delivered: a half-closed keep-alive socket fails
+  // the write before any byte leaves, so retrying it once on a fresh
+  // connection cannot deliver it twice. A failed request on a connection this
+  // call dialled is reported as before, so non-idempotent POSTs (a domain
+  // rotate, a signaling create) are never repeated.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const bool fresh_connection = !reused();
+    if (fresh_connection) {
+      // Resolve first: no libuv handle exists yet, so a resolver timeout
+      // leaves nothing behind for the loop to wait on.
+      std::vector<std::string> addresses;
+      const steady_clock::time_point resolve_began = steady_clock::now();
+      if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses,
+                        error)) {
+        tlog("dns=" + parsed.host + " dns_error in " +
+             std::to_string(elapsed_ms(resolve_began)) + "ms (" + error + ")");
         cached.reset();
         return false;
       }
-      if (connect_address(*cached, parsed, address, deadline, error) == 0) {
-        connected = true;
-        break;
-      }
+      tlog("dns=" + parsed.host + " -> " +
+           std::to_string(addresses.size()) + " address(es) in " +
+           std::to_string(elapsed_ms(resolve_began)) + "ms");
+
       cached.reset();
-      if (steady_clock::now() >= deadline) break;
+      const steady_clock::time_point deadline =
+          steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+      bool connected = false;
+      for (const std::string& address : addresses) {
+        cached.reset(new cached_http_client());
+        if (!configure(*cached)) {
+          cached.reset();
+          return false;
+        }
+        cached->address = address;
+        if (connect_address(*cached, parsed, address, deadline, error) == 0) {
+          connected = true;
+          break;
+        }
+        cached.reset();
+        if (steady_clock::now() >= deadline) break;
+      }
+      if (!connected) {
+        if (error.empty()) error = "could not connect to the server";
+        return false;
+      }
     }
-    if (!connected) {
-      if (error.empty()) error = "could not connect to the server";
+
+    auto outgoing = request.post
+                        ? uvcpp::uvcpp_http_request::make_post(
+                              target.c_str(), request.payload.c_str(),
+                              request.payload.size(), "application/json")
+                        : uvcpp::uvcpp_http_request::make_get(target.c_str());
+    // The connection was made to a resolved address, so libuvcpp would
+    // otherwise stamp the Host header with that address. Keep the name the URL
+    // carried.
+    outgoing.set_header("host", parsed.host);
+
+    auto completion = std::make_shared<send_completion>();
+    completion->response = std::make_shared<uvcpp::uvcpp_http_response>();
+    const int rc = cached->client.send(
+        outgoing, [completion](const uvcpp::uvcpp_http_response& response,
+                               int status) {
+          *completion->response = response;
+          completion->status.store(status);
+          completion->done.store(true);
+        });
+    if (rc != 0) {
+      cached.reset();
+      error = "server request failed (" + std::to_string(rc) + ")";
+      tlog("send_error=" + std::to_string(rc) + " (" +
+           net::transport_reason(rc) + ")" +
+           (fresh_connection ? std::string(" on a fresh connection")
+                             : std::string(", retrying on a fresh one")));
+      if (fresh_connection) return false;
+      continue;
+    }
+
+    const steady_clock::time_point send_deadline =
+        steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    if (!pump_until(cached->client,
+                    [&completion] { return completion->done.load(); },
+                    send_deadline)) {
+      cached.reset();
+      error = "server request timed out";
+      tlog("send_error=timeout after " + std::to_string(timeout_ms) + "ms");
       return false;
     }
+    const int status = completion->status.load();
+    if (status != 0) {
+#if UVCPP_OPENSSL_ENABLE
+      const std::string peer_verify =
+          parsed.tls ? peer_verify_or_empty(cached->client) : std::string();
+#else
+      const std::string peer_verify;
+#endif
+      // Drop the cached client: after a failed request libuvcpp's handle
+      // cannot be reconnected, and the next request starts from a clean
+      // context.
+      cached.reset();
+      error = "server request failed (" + std::to_string(status) + ")";
+      tlog("send_error=" + std::to_string(status) + " (" +
+           net::transport_reason(status) +
+           (peer_verify.empty() ? std::string()
+                                : ", verify=" + log_token(peer_verify, 64)) +
+           ")" +
+           (fresh_connection ? std::string(" on a fresh connection")
+                             : std::string(", retrying on a fresh one")));
+      if (fresh_connection) return false;
+      continue;
+    }
+    cached->last_used = steady_clock::now();
+    http_status = static_cast<int>(completion->response->status_code);
+    body = completion->response->body.to_string();
+    result.status = http_status;
+    result.body = body;
+    result.body_code = extract_body_code(body);
+    result.retry_after =
+        parse_retry_after(completion->response->get_header("retry-after"));
+    tlog("http_status=" + std::to_string(http_status) + " request_ok");
+    error.clear();
+    return true;
   }
-
-  auto outgoing = request.post
-                      ? uvcpp::uvcpp_http_request::make_post(
-                            target.c_str(), request.payload.c_str(),
-                            request.payload.size(), "application/json")
-                      : uvcpp::uvcpp_http_request::make_get(target.c_str());
-  // The connection was made to a resolved address, so libuvcpp would otherwise
-  // stamp the Host header with that address. Keep the name the URL carried.
-  outgoing.set_header("host", parsed.host);
-
-  auto completion = std::make_shared<send_completion>();
-  completion->response = std::make_shared<uvcpp::uvcpp_http_response>();
-  const int rc = cached->client.send(
-      outgoing, [completion](const uvcpp::uvcpp_http_response& response,
-                             int status) {
-        *completion->response = response;
-        completion->status.store(status);
-        completion->done.store(true);
-      });
-  if (rc != 0) {
-    cached.reset();
-    error = "server request failed (" + std::to_string(rc) + ")";
-    return false;
-  }
-
-  const steady_clock::time_point send_deadline =
-      steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  if (!pump_until(cached->client,
-                  [&completion] { return completion->done.load(); },
-                  send_deadline)) {
-    cached.reset();
-    error = "server request timed out";
-    return false;
-  }
-  const int status = completion->status.load();
-  if (status != 0) {
-    // Drop the cached client: after a failed request libuvcpp's handle cannot
-    // be reconnected, and the next request starts from a clean context.
-    cached.reset();
-    error = "server request failed (" + std::to_string(status) + ")";
-    return false;
-  }
-  http_status = static_cast<int>(completion->response->status_code);
-  body = completion->response->body.to_string();
-  result.status = http_status;
-  result.body = body;
-  result.body_code = extract_body_code(body);
-  result.retry_after =
-      parse_retry_after(completion->response->get_header("retry-after"));
-  error.clear();
-  return true;
+  if (error.empty()) error = "server request failed";
+  return false;
 }
 
 bool directory_http_execute(const directory_http_request& request,
