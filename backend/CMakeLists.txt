@@ -231,6 +231,7 @@ set(MOLINK_CORE_SOURCES
   src/server_client.cpp
   src/net/device_address.cpp
   src/net/endpoint.cpp
+  src/net/directory_keepalive.cpp
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
@@ -1357,6 +1358,29 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME pending_pace COMMAND molink-core-pending-pace-test)
+
+# Keep-alive reuse, address-family demotion and the preemptive-reconnect
+# budget. The decisions are header-only and, unlike the stage helpers, do not
+# include <uv.h>: the family classifier reuses net/endpoint.cpp, so this test
+# runs without libuv.
+add_executable(molink-core-directory-keepalive-test
+  tests/directory_keepalive_test.cpp
+  src/net/endpoint.cpp
+)
+target_include_directories(molink-core-directory-keepalive-test PRIVATE src)
+if(WIN32)
+  # inet_pton lives in Winsock.
+  target_link_libraries(molink-core-directory-keepalive-test PRIVATE ws2_32)
+endif()
+set_target_properties(molink-core-directory-keepalive-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-directory-keepalive-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME directory_keepalive
+  COMMAND molink-core-directory-keepalive-test)
 
 # The relay timing line on the incoming path. Header-only formatter, no
 # networking: the p2p test fake would not make the split any clearer.
