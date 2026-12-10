@@ -9,6 +9,8 @@ silently:
   * uninstall stops the service before uninstalling it;
   * every firewall rule an installer adds is deleted again on uninstall, in
     all three Inno scripts;
+  * every inbound firewall rule an installer adds stays address-family
+    agnostic, so the same rule admits IPv4 and IPv6 peers;
   * every [UninstallRun] entry carries a unique RunOnceId (Inno drops all but
     the last entry sharing an id);
   * the product uses a different AppId (and service/data names) than the full
@@ -35,6 +37,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ISS = ROOT / "packaging/windows/host-only.iss"
 BUILD_PS1 = ROOT / "packaging/windows/build-host-only.ps1"
+WIN7_PS1 = ROOT / "packaging/windows/build-win7-x86.ps1"
 STAGE_SH = ROOT / "packaging/windows/stage.sh"
 
 FULL_ISS = [ROOT / "packaging/windows/installer.iss",
@@ -311,6 +314,66 @@ def check_firewall_cleanup(iss: str, label: str) -> None:
         )
 
 
+FIREWALL_ADD_RE = re.compile(r"advfirewall\s+firewall\s+add\s+rule\b", re.I)
+
+
+def firewall_add_tails(text: str) -> list[str]:
+    """Return the parameters of every `netsh ... add rule` invocation.
+
+    The four callers write the same command in three different quoting styles
+    (Inno runs netsh.exe with a Parameters string, the Win7 packager builds an
+    install-firewall.cmd inside a PowerShell string), so the parser keeps
+    everything after the `add rule` words and matches tokens case-insensitively
+    instead of assuming one spelling.
+    """
+    tails: list[str] = []
+    for line in re.split(r"[\r\n]+", text):
+        for match in FIREWALL_ADD_RE.finditer(line):
+            tails.append(line[match.end():])
+    return tails
+
+
+def check_firewall_dual_stack(text: str, label: str) -> None:
+    """Inbound firewall rules must admit IPv6 as well as IPv4.
+
+    netsh has no per-family switch: a rule stays dual-stack as long as it is
+    not narrowed by an address filter. Two ways to lose IPv6 silently, both on
+    a machine that still looks healthy:
+
+      * `profile=private`/`profile=domain` -- an adapter Windows classifies as
+        Public (a fresh LAN is Public until the user says otherwise) gets no
+        inbound rule at all, which is the "LAN sees the device but cannot
+        connect" report;
+      * `localip=`/`remoteip=` with an IPv4 literal or subnet -- the rule then
+        matches only IPv4 clients and every IPv6 address the app prints in its
+        URL is dead on arrival.
+
+    Program-scoped rules (`program=...molink-core.exe`) inherit both families
+    from Windows, so the check pins the properties that keep it that way.
+    """
+    tails = firewall_add_tails(text)
+    if not tails:
+        raise Failure(f"{label}: no inbound firewall rule is added")
+    for tail in tails:
+        if not re.search(r"\bdir=in\b", tail, re.I):
+            raise Failure(
+                f"{label}: firewall rule is not dir=in: {tail[:90]}"
+            )
+        if not re.search(r"\bprofile=any\b", tail, re.I):
+            raise Failure(
+                f"{label}: firewall rule does not use profile=any: {tail[:90]}; "
+                "a Public-network machine then has no inbound rule at all"
+            )
+        for key in ("localip", "remoteip"):
+            match = re.search(r"\b" + key + r"=[\"']?([^\s\"']+)", tail, re.I)
+            if match and match.group(1).lower() != "any":
+                raise Failure(
+                    f"{label}: firewall rule narrows {key}={match.group(1)}: "
+                    f"{tail[:90]}; an IPv4 literal or subnet there drops every "
+                    "IPv6 peer, and the IPv6 URL the app hands out stops working"
+                )
+
+
 RUN_ONCE_RE = re.compile(r'RunOnceId:\s*"([^"]*)"')
 
 
@@ -440,9 +503,14 @@ def main() -> int:
         for index, full_script in enumerate(full_iss):
             check_full_installer(full_script)
             check_firewall_cleanup(full_script, FULL_ISS[index].name)
+            check_firewall_dual_stack(full_script, FULL_ISS[index].name)
             check_run_once_ids(full_script, FULL_ISS[index].name)
         check_firewall_cleanup(iss, "host-only.iss")
+        check_firewall_dual_stack(iss, "host-only.iss")
         check_run_once_ids(iss, "host-only.iss")
+        # The Win7 x86 package ships install-firewall.cmd instead of an Inno
+        # task; the rule it writes must stay dual-stack too.
+        check_firewall_dual_stack(read(WIN7_PS1), WIN7_PS1.name)
     except Failure as exc:
         print(f"installer check failed: {exc}", file=sys.stderr)
         return 1
