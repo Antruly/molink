@@ -463,6 +463,11 @@ void send_error(session_transport* transport, const char* code,
   send_json(transport, j);
 }
 
+/// An acknowledgement older than this stops counting: a viewer that closed its
+/// lid or stopped painting must not pin the clock, and must not be held off by
+/// the send window either.
+constexpr uint64_t kViewerAckStaleMs = 3000;
+
 constexpr capability kAllCapabilities[] = {
     capability::screen,          capability::input,
     capability::clipboard_read,  capability::clipboard_write,
@@ -6874,15 +6879,17 @@ void session_supervisor::run_push_clock() {
     if (!any) continue;
     clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
 
-    // Unacknowledged pictures, from the per-frame acknowledgements. The viewer
-    // with the most pictures outstanding decides. The count is the pictures
-    // really sent and not yet painted (issue #509); `last_capture_seq` minus
-    // the acked sequence is a distance in the capture stream, not a queue
-    // length. An acknowledgement older than kAckStaleMs stops counting -- a
-    // viewer that closed its lid or stopped painting must not pin the whole
-    // clock at the floor. A host whose viewers never ack (every client before
-    // `frame_ack`) never reaches note_inflight().
-    constexpr uint64_t kAckStaleMs = 3000;
+    // Unacknowledged pictures, from the per-frame acknowledgements. The count
+    // is the pictures really sent and not yet painted (issue #509);
+    // `last_capture_seq` minus the acked sequence is a distance in the capture
+    // stream, not a queue length. This is reported here and used by the send
+    // loop, which skips a viewer already holding a full window. The clock
+    // itself is not lowered by it: a full window is the normal state of a
+    // flow-controlled sender, and halving the rate whenever the queue reached
+    // the window pinned the whole clock at the floor (a 4 fps viewer received
+    // 0.9 fps in the acceptance run). An acknowledgement older than
+    // kViewerAckStaleMs stops counting -- a viewer that closed its lid or
+    // stopped painting must not hold its own video off.
     int worst_inflight = -1;
     for (const session_info& peer : registry_->snapshot()) {
       if (!peer.authenticated || !peer.push_enabled || !peer.frame_ack) {
@@ -6891,7 +6898,7 @@ void session_supervisor::run_push_clock() {
       if (!intent_wants_video(peer.intent)) continue;
       if (peer.viewer_ack_seq < 0) continue;
       if (peer.viewer_ack_ms == 0 || now_ms < peer.viewer_ack_ms ||
-          now_ms - peer.viewer_ack_ms > kAckStaleMs) {
+          now_ms - peer.viewer_ack_ms > kViewerAckStaleMs) {
         continue;
       }
       const int frames = peer.unpainted_sent_frames < 0
@@ -6900,24 +6907,15 @@ void session_supervisor::run_push_clock() {
       worst_inflight =
           worst_inflight < 0 ? frames : (std::max)(worst_inflight, frames);
     }
-    if (worst_inflight < 0 && clock.ack_limited()) {
-      // Every acknowledging viewer went quiet (hidden tab, closed socket, or
-      // an ack older than kAckStaleMs). Nothing says the queue is still full,
-      // so let the cap recover instead of pinning the shared clock.
-      clock.note_inflight(0, now_ms);
-    }
-    if (worst_inflight >= 0) {
-      clock.note_inflight(worst_inflight, now_ms);
-      if (worst_inflight >= video_push_clock::kAckWindowFrames &&
-          (last_video_ack_log_ms_ == 0 ||
-           now_ms - last_video_ack_log_ms_ >= 2000)) {
-        last_video_ack_log_ms_ = now_ms;
-        diag().log(diag_level::info, "video.ack",
-                   "holding the clock for unpainted frames",
-                   {{"inflight", std::to_string(worst_inflight)},
-                    {"window", std::to_string(video_push_clock::kAckWindowFrames)},
-                    {"fps", std::to_string(clock.fps())}});
-      }
+    if (worst_inflight >= video_push_clock::kAckWindowFrames &&
+        (last_video_ack_log_ms_ == 0 ||
+         now_ms - last_video_ack_log_ms_ >= 2000)) {
+      last_video_ack_log_ms_ = now_ms;
+      diag().log(diag_level::info, "video.ack",
+                 "holding sends for unpainted frames",
+                 {{"inflight", std::to_string(worst_inflight)},
+                  {"window", std::to_string(video_push_clock::kAckWindowFrames)},
+                  {"fps", std::to_string(clock.fps())}});
     }
 
     // Tile backpressure (issue #177): a queue that is already holding frames,
@@ -6954,7 +6952,7 @@ void session_supervisor::run_push_clock() {
     auto registry_ref = registry_;
     auto post = options_.post;
     session_options options = options_;
-    post([registry_ref, options] {
+    post([registry_ref, options, now_ms] {
       for (const session_info& peer : registry_ref->snapshot()) {
         if (!peer.authenticated || !peer.push_enabled ||
             peer.transport.expired()) {
@@ -6970,6 +6968,20 @@ void session_supervisor::run_push_clock() {
         const std::shared_ptr<session_transport> transport =
             live->transport.lock();
         if (!transport) continue;
+        // A viewer still holding a full window of unpainted pictures is passed
+        // over this tick. The clock lowers its rate for a slow viewer, but a
+        // rate is not a queue bound: at the floor it still adds a picture per
+        // interval, and a 1 fps viewer stayed three to five pictures behind
+        // (issue #509). Only the send loop can stop adding to a queue the
+        // viewer cannot drain. The rule expires with the acknowledgement, so a
+        // viewer that stops acking gets its pictures again after
+        // kViewerAckStaleMs instead of a frozen screen.
+        if (viewer_window_holds_send(live->unpainted_sent_frames,
+                                     live->frame_ack, live->viewer_ack_ms,
+                                     now_ms, kViewerAckStaleMs,
+                                     video_push_clock::kAckWindowFrames)) {
+          continue;
+        }
         send_capture_frame(transport.get(), live, options, /*push=*/true);
         // These rode along with `request-frame` in the pull model. A pushed
         // session sends no requests, so the clock has to carry them or the

@@ -122,60 +122,6 @@ void test_tile_pressure_halves_and_recovers_with_hysteresis() {
   expect(clock.fps() == 30, "recovery follows the new ceiling");
 }
 
-/// Frame acknowledgements: a viewer that leaves a full window unpainted lowers
-/// the clock, and a viewer that catches up gets it back one step at a time.
-void test_ack_window_halves_and_recovers() {
-  molink::video_push_clock clock(30);
-  expect(clock.fps() == 30, "ack: the clock starts at the capture rate");
-  clock.note_inflight(2, 1000);
-  expect(clock.fps() == 30 && !clock.ack_limited(),
-         "ack: two frames in flight are inside the window");
-  clock.note_inflight(molink::video_push_clock::kAckWindowFrames, 1100);
-  expect(clock.fps() == 15, "ack: a full window halves the rate");
-  expect(clock.ack_limited(), "ack: the cap is reported");
-  // Still full a moment later: the same episode must not halve again.
-  clock.note_inflight(molink::video_push_clock::kAckWindowFrames, 1200);
-  expect(clock.fps() == 15, "ack: a second sample inside the step is ignored");
-  clock.note_inflight(molink::video_push_clock::kAckWindowFrames, 2100);
-  expect(clock.fps() == 7, "ack: a full window for another second halves again");
-  // Painted everything, but only one quiet tick: no recovery yet.
-  clock.note_inflight(0, 2200);
-  expect(clock.fps() == 7, "ack: one quiet tick does not recover");
-  clock.note_inflight(0, 3100);
-  expect(clock.fps() == 8, "ack: a quiet second recovers one step in place");
-  clock.note_inflight(0, 3600);
-  expect(clock.fps() == 8, "ack: recovery is one step per second");
-  clock.note_inflight(0, 4100);
-  expect(clock.fps() == 10, "ack: the second quiet second climbs again");
-  uint64_t ms = 4100;
-  while (clock.fps() < 30 && ms < 60000) {
-    ms += 1000;
-    clock.note_inflight(0, ms);
-  }
-  expect(clock.fps() == 30, "ack: the clock returns to the capture rate");
-  expect(!clock.ack_limited(), "ack: the cap clears once the rate is back");
-}
-
-/// The cap steps down once a second, not once per frame, and a new capture
-/// ceiling cannot raise the rate while the window is still full.
-void test_ack_window_steps_at_most_once_a_second() {
-  molink::video_push_clock clock(60);
-  clock.note_inflight(5, 1000);
-  expect(clock.fps() == 30, "ack step: the first full window halves 60");
-  clock.note_inflight(5, 1100);
-  clock.note_inflight(5, 1999);
-  expect(clock.fps() == 30, "ack step: no extra halving inside the second");
-  clock.note_inflight(5, 2000);
-  expect(clock.fps() == 15, "ack step: the next second halves again");
-  clock.set_target_fps(120);
-  expect(clock.fps() == 15, "ack step: a new ceiling keeps the ack cap");
-  expect(clock.target_fps() == 120, "ack step: the ceiling itself is stored");
-  clock.note_inflight(5, 3000);
-  expect(clock.fps() == 7, "ack step: the floor is approached step by step");
-  clock.set_target_fps(8);
-  expect(clock.fps() == 7, "ack step: a lower ceiling still applies");
-}
-
 }  // namespace
 
 int main() {
@@ -185,8 +131,6 @@ int main() {
   test_viewer_recovery();
   test_drops_only_without_paint_loss();
   test_tile_pressure_halves_and_recovers_with_hysteresis();
-  test_ack_window_halves_and_recovers();
-  test_ack_window_steps_at_most_once_a_second();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -48,6 +48,36 @@ inline bool viewer_backlog_beyond_window(int window_frames, bool push,
   return missing_frames > static_cast<uint32_t>(window_frames);
 }
 
+/// True when a viewer already holds a full window of unpainted pictures, so
+/// sending another one would only lengthen a queue it cannot drain.
+///
+/// `note_viewer()` lowers the send rate when a viewer's paint sample says it
+/// cannot keep up, but a rate is not a queue bound: a viewer painting at
+/// 0.9 fps was still sent a picture every interval and held three to five
+/// unpainted. The push loop asks this before each send; the viewer is passed
+/// over until it has painted what it already has, so the window -- not the
+/// clock -- is what bounds the queue (issue #509).
+///
+/// Only a viewer that acknowledges is held back, and only while its
+/// acknowledgement is fresh: a viewer that stopped acknowledging (hidden tab,
+/// half-open socket) must not lose the video path for good — the stale window
+/// hands it back to the old behaviour instead of pinning it at zero frames.
+///
+/// @param unpainted_frames pictures sent and not acknowledged yet.
+/// @param ack_ms last acknowledgement, 0 when the viewer never sent one.
+/// @param ack_stale_ms age after which an acknowledgement stops counting.
+/// @param window_frames the send window (`kAckWindowFrames`).
+inline bool viewer_window_holds_send(int unpainted_frames, bool frame_ack,
+                                     uint64_t ack_ms, uint64_t now_ms,
+                                     uint64_t ack_stale_ms,
+                                     int window_frames) {
+  if (!frame_ack || window_frames < 1) return false;
+  if (ack_ms == 0 || now_ms < ack_ms || now_ms - ack_ms > ack_stale_ms) {
+    return false;
+  }
+  return unpainted_frames >= window_frames;
+}
+
 /// Remembers the pictures put on the wire so the host can report how many the
 /// viewer has not painted yet.
 ///

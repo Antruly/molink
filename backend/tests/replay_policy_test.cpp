@@ -92,6 +92,40 @@ void test_ack_bookkeeping() {
   expect(sent.size() == 256,
          "a viewer that never acknowledges cannot grow the list past its cap");
 }
+/// The send window: a viewer that still holds a full window of unpainted
+/// pictures gets no new one, and a stale acknowledgement releases it.
+void test_window_holds_send() {
+  using molink::viewer_window_holds_send;
+  constexpr int window = 3;
+  constexpr uint64_t stale = 3000;
+  constexpr uint64_t now = 100000;
+  // Inside the window: keep sending.
+  expect(!viewer_window_holds_send(0, true, now - 10, now, stale, window),
+         "an idle viewer is never held back");
+  expect(!viewer_window_holds_send(2, true, now - 10, now, stale, window),
+         "two unpainted pictures are inside the window");
+  // At the window: hold.
+  expect(viewer_window_holds_send(3, true, now - 10, now, stale, window),
+         "a full window stops the next send");
+  expect(viewer_window_holds_send(9, true, now - 10, now, stale, window),
+         "a deeper backlog is held too");
+  // The hold only applies to viewers that acknowledge at all.
+  expect(!viewer_window_holds_send(9, false, now - 10, now, stale, window),
+         "a viewer without frame_ack keeps the old behaviour");
+  // A viewer that stopped acknowledging must not lose video forever.
+  expect(!viewer_window_holds_send(9, true, 0, now, stale, window),
+         "a viewer that never acknowledged is not held");
+  expect(viewer_window_holds_send(9, true, now - stale, now, stale, window),
+         "an acknowledgement exactly at the stale limit still counts");
+  expect(!viewer_window_holds_send(9, true, now - stale - 1, now, stale,
+                                   window),
+         "a stale acknowledgement releases the send");
+  expect(!viewer_window_holds_send(9, true, now + 1, now, stale, window),
+         "an acknowledgement from the future is not trusted");
+  expect(!viewer_window_holds_send(9, true, now - 10, now, stale, 0),
+         "a zero window disables the rule");
+}
+
 }  // namespace
 
 int main() {
@@ -100,6 +134,7 @@ int main() {
   test_new_client_requests_keyframe();
   test_push_backlog_window();
   test_ack_bookkeeping();
+  test_window_holds_send();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
