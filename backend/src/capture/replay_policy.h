@@ -48,6 +48,31 @@ inline bool viewer_backlog_beyond_window(int window_frames, bool push,
   return missing_frames > static_cast<uint32_t>(window_frames);
 }
 
+/// Capture sequence of the newest stream keyframe a slow viewer can restart
+/// from, or -1 when the history within reach holds none.
+///
+/// A viewer painting slower than the capture sees the keyframe the previous
+/// tick asked for already overtaken by deltas: the tick lands on a delta it
+/// cannot apply and asks again, so the picture never restarts. The newest
+/// keyframe is intra-coded, so everything between it and the newest picture
+/// can be dropped without breaking the decode chain.
+///
+/// @param first oldest capture sequence still worth sending this tick.
+/// @param latest newest capture sequence.
+/// @param is_keyframe predicate over a sequence number; false when the frame
+///        has left the history or is not a keyframe.
+template <typename IsKeyframe>
+inline int64_t newest_keyframe_seq(uint32_t first, uint32_t latest,
+                                   IsKeyframe is_keyframe) {
+  if (first > latest) return -1;
+  const uint32_t span = (std::min)(latest - first, kReplayMaxFrames - 1);
+  for (uint32_t back = 0; back <= span; ++back) {
+    const uint32_t seq = latest - back;
+    if (is_keyframe(seq)) return static_cast<int64_t>(seq);
+  }
+  return -1;
+}
+
 /// How many pictures a viewer may hold unpainted, from the paint cadence the
 /// host measured.
 ///

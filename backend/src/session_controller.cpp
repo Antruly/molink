@@ -1487,11 +1487,11 @@ void send_capture_frame(session_transport* transport,
   // keyframe every tick, and each request makes the capture publish a
   // full-screen frame -- expensive, and it marks every tile-clock cell as
   // changed, which sends every *other* viewer after the whole screen too.
-  const auto ask_keyframe = [&opt, &session]() {
+  const auto ask_keyframe = [&opt, &session](uint64_t min_interval_ms = 1000) {
     if (!opt.capture) return;
     const uint64_t now = now_ms();
     if (session->last_keyframe_request_ms != 0 &&
-        now - session->last_keyframe_request_ms < 1000) {
+        now - session->last_keyframe_request_ms < min_interval_ms) {
       return;
     }
     session->last_keyframe_request_ms = now;
@@ -1664,61 +1664,89 @@ void send_capture_frame(session_transport* transport,
   // for a keyframe and restart from it at the rate the viewer can paint.
   // The comparison uses the constant window: it is about how many capture
   // frames a viewer can be behind, not how many pictures it may hold unpainted.
+  bool restart_from_keyframe = false;
   if (viewer_backlog_beyond_window(video_push_clock::kAckWindowFrames, push,
                                    session->frame_ack,
                                    latest->seq - first + 1)) {
     if (latest->av1_only && !frame_is_keyframe_for(session, *latest)) {
       // A stream delta references the picture before it, so the backlog
-      // cannot be resumed mid-way. Ask for a keyframe and send nothing this
-      // tick: restarting from an older keyframe would replay the same
-      // backlog again, which is the queue that made a 1 fps viewer receive
-      // 30 pictures a second in the first place.
-      video_pipeline().note_dropped(latest->seq - first + 1);
-      ask_keyframe();
-      // A viewer that never got the keyframe looks exactly like a host that
-      // sends nothing. Name the wait once a second so the stall is visible in
-      // the host log: the sequence it is stuck behind, how far capture has
-      // moved on, and whether the newest picture is the keyframe it needs.
-      static thread_local uint64_t last_wait_log_ms = 0;
-      const uint64_t wait_now = now_ms();
-      if (wait_now - last_wait_log_ms >= 1000) {
-        last_wait_log_ms = wait_now;
-        const std::vector<uint8_t>* payload =
-            stream_payload_for(session, *latest);
-        const bool payload_kf =
-            payload != nullptr &&
-            protocol::frame_payload_is_keyframe(payload->data(),
-                                                payload->size());
-        diag().log(diag_level::info, "video.push.wait",
-                   "waiting for a stream keyframe",
-                   {{"last", std::to_string(static_cast<long long>(last))},
-                    {"latest", std::to_string(latest->seq)},
-                    {"missing", std::to_string(latest->seq - first + 1)},
-                    {"keyframe", latest->keyframe ? "1" : "0"},
-                    {"payload_kf", payload_kf ? "1" : "0"},
-                    {"payload_bytes",
-                     std::to_string(payload != nullptr ? payload->size() : 0)},
-                    {"variants", std::to_string(latest->variants.size())},
-                    {"codec", std::to_string(latest->codec)}});
+      // cannot be resumed mid-way. The keyframe the previous tick asked for
+      // is usually already behind the newest picture by the time this tick
+      // runs (a viewer painting 4 fps checks every ~8 capture frames), and
+      // waiting for a keyframe that is "latest right now" never happens:
+      // every tick lands on a delta and asks again. Restart from the newest
+      // keyframe the history still holds instead, and send only that one --
+      // replaying the deltas behind it is the queue this branch exists to
+      // avoid.
+      const int64_t key =
+          newest_keyframe_seq(first, latest->seq, [&](uint32_t seq) {
+            const auto candidate = opt.capture->find(seq);
+            return candidate != nullptr && candidate->av1_only &&
+                   frame_is_keyframe_for(session, *candidate);
+          });
+      if (key >= 0) {
+        video_pipeline().note_dropped(latest->seq -
+                                      static_cast<uint32_t>(key) + 1);
+        first = static_cast<uint32_t>(key);
+        restart_from_keyframe = true;
+      } else {
+        video_pipeline().note_dropped(latest->seq - first + 1);
+        // A slow viewer needs a fresh keyframe every tick it is behind, not
+        // once a second: the picture it asked for is superseded within ~8
+        // capture frames, and the one-second throttle kept it frozen.
+        ask_keyframe(200);
+        // A viewer that never got the keyframe looks exactly like a host that
+        // sends nothing. Name the wait once a second so the stall is visible in
+        // the host log: the sequence it is stuck behind, how far capture has
+        // moved on, and whether the newest picture is the keyframe it needs.
+        static thread_local uint64_t last_wait_log_ms = 0;
+        const uint64_t wait_now = now_ms();
+        if (wait_now - last_wait_log_ms >= 1000) {
+          last_wait_log_ms = wait_now;
+          const std::vector<uint8_t>* payload =
+              stream_payload_for(session, *latest);
+          const bool payload_kf =
+              payload != nullptr &&
+              protocol::frame_payload_is_keyframe(payload->data(),
+                                                  payload->size());
+          diag().log(diag_level::info, "video.push.wait",
+                     "waiting for a stream keyframe",
+                     {{"last", std::to_string(static_cast<long long>(last))},
+                      {"latest", std::to_string(latest->seq)},
+                      {"missing", std::to_string(latest->seq - first + 1)},
+                      {"keyframe", latest->keyframe ? "1" : "0"},
+                      {"payload_kf", payload_kf ? "1" : "0"},
+                      {"payload_bytes",
+                       std::to_string(payload != nullptr ? payload->size() : 0)},
+                      {"variants", std::to_string(latest->variants.size())},
+                      {"codec", std::to_string(latest->codec)}});
+        }
+        if (!push) {
+          send_empty_frame(transport, session, latest->width, latest->height,
+                           false);
+        }
+        return;
       }
-      if (!push) {
-        send_empty_frame(transport, session, latest->width, latest->height,
-                         false);
-      }
-      return;
+    } else {
+      video_pipeline().note_dropped(latest->seq - first);
+      first = latest->seq;
     }
-    video_pipeline().note_dropped(latest->seq - first);
-    first = latest->seq;
   }
-  const uint32_t missing = latest->seq - first + 1;
+  // A restart sends one intra picture; the frames between it and the newest
+  // capture are deltas the slow viewer could not paint and does not need.
+  const uint32_t last_to_send = restart_from_keyframe ? first : latest->seq;
+  const uint32_t missing = last_to_send - first + 1;
 
   const uint64_t now_us = static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::system_clock::now().time_since_epoch())
           .count());
   const auto oldest_pending = opt.capture->find(first);
+  // A restart frame is intra-coded: its age is how old the picture is, not
+  // whether the viewer can apply it, so it must not trip the stale-frame
+  // action that would skip to a delta the viewer cannot decode.
   const uint64_t oldest_age_us =
-      oldest_pending && now_us > oldest_pending->ts_us
+      !restart_from_keyframe && oldest_pending && now_us > oldest_pending->ts_us
           ? now_us - oldest_pending->ts_us
           : 0;
   const replay_action action =
@@ -1753,7 +1781,7 @@ void send_capture_frame(session_transport* transport,
   }
 
 
-  for (uint32_t seq = first; seq <= latest->seq; ++seq) {
+  for (uint32_t seq = first; seq <= last_to_send; ++seq) {
     const std::shared_ptr<const captured_frame> frame = opt.capture->find(seq);
     if (!frame) {
       if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
