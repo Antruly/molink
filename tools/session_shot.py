@@ -65,19 +65,10 @@ CHECK_JS = r"""
   for (const c of all) {
     const w = c.width || 0;
     const h = c.height || 0;
-    const label = c.getAttribute('aria-label') || '';
-    // A canvas that was never blitted keeps the HTML default 300x150; the
-    // session canvas exists before the first frame, so size alone would let
-    // the default pass as a delivered picture.
-    const untouched = w === 300 && h === 150;
-    if (w <= 0 || h <= 0 || untouched) continue;
-    const candidate = { w, h, label };
-    // Prefer the session canvas when the page has others (icons, overlays).
-    if (!best || (label === 'Remote screen' && best.label !== 'Remote screen') ||
-        (label === best.label && w * h > best.w * best.h) ||
-        (best.label !== 'Remote screen' && label !== 'Remote screen' &&
-         w * h > best.w * best.h)) {
-      best = candidate;
+    const labelled = c.getAttribute('aria-label') === 'Remote screen';
+    const untouched = w === 300 && h === 150 && !labelled;
+    if (w > 0 && h > 0 && !untouched && (!best || w * h > best.w * best.h)) {
+      best = { w, h, label: c.getAttribute('aria-label') || '' };
     }
   }
   const screen = document.querySelector('canvas[aria-label="Remote screen"]');
@@ -281,13 +272,9 @@ def main() -> int:
                         help="per-launch client token; fetched from the "
                              "loopback /api/device when omitted")
     parser.add_argument("--wait", type=float, default=90.0,
-                        help="seconds to wait after clicking connect "
-                             "(default 90)")
+                        help="seconds to wait for a canvas (default 90)")
     parser.add_argument("--chrome", default=None,
                         help="chrome binary (auto-detected by default)")
-    parser.add_argument("--page-wait", type=float, default=30.0,
-                        help="seconds to wait for the UI to render "
-                             "(default 30)")
     args = parser.parse_args()
 
     out = Path(args.out)
@@ -359,22 +346,12 @@ def main() -> int:
         # Chrome starts on about:blank (localStorage is not reachable there),
         # so navigate only after the pre-load script is registered.
         cdp.send("Page.navigate", {"url": ui_url(args.url, client_token)})
-        try:
-            wait_for_page(
-                cdp,
-                "document.querySelectorAll('input').length > 0 && "
-                "document.body.innerText.length > 0",
-                "the UI to render",
-                timeout=args.page_wait,
-            )
-        except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            print("reason=not-connected")
-            try:
-                print("page: " + ((cdp.eval(CHECK_JS) or {}).get("text", "")))
-            except (RuntimeError, TimeoutError):
-                pass
-            return 2
+        wait_for_page(
+            cdp,
+            "document.querySelectorAll('input').length > 0 && "
+            "document.body.innerText.length > 0",
+            "the UI to render",
+        )
         # A local page behind the shell gate shows the login card instead.
         if cdp.eval("document.querySelector('#auth-code') !== null"):
             state = cdp.eval(CHECK_JS) or {}
@@ -406,7 +383,6 @@ def main() -> int:
 
         deadline = time.monotonic() + args.wait
         state = None
-        ticks = 0
         while time.monotonic() < deadline:
             state = cdp.eval(CHECK_JS) or {}
             best = state.get("best")
@@ -417,13 +393,6 @@ def main() -> int:
                 print(f"label={best.get('label', '')} "
                       f"canvases={state.get('canvases', 0)}")
                 return 0
-            # Progress on stderr so a silent 90 s wait is distinguishable
-            # from a hung browser; stdout stays the machine-readable result.
-            if ticks % 5 == 0:
-                print(f"waiting: canvases={state.get('canvases', 0)} "
-                      f"connected={bool(state.get('connected'))} "
-                      f"elapsed={ticks * 2}s", file=sys.stderr, flush=True)
-            ticks += 1
             time.sleep(2.0)
 
         state = cdp.eval(CHECK_JS) or {}

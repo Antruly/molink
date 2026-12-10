@@ -86,13 +86,7 @@ export interface ServerConfig extends ServerInfo {
 /// `public_id` wins, then the display form, then the raw device id. A screen
 /// that picked its own field is how the home page and the settings page came
 /// to show different IDs.
-///
-/// Any state that carries the three id fields qualifies -- `/api/state`
-/// answers `ServerState`, which carries the device id but not the directory
-/// fields, and the auth screen shows the same ID from it.
-export function publicDeviceId(
-  info?: { public_id?: string; display_id?: string; device_id?: string } | null,
-): string {
+export function publicDeviceId(info?: ServerInfo | null): string {
   if (!info) return ''
   return info.public_id || info.display_id || info.device_id || ''
 }

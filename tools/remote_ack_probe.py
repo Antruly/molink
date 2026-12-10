@@ -8,11 +8,8 @@ actually sends and what `/api/stats` says about the session.
 
 It speaks the ordinary viewer protocol: hello with the video capabilities, one
 binary FRAME packet at a time, and `viewer-frames{acked}` for every picture the
-"screen" drew. `--paint-fps` gives that screen its own clock, so it paints at
-that rate whether pictures arrive faster or slower, counts the pictures it
-overwrote as drops, and reports `viewer{fps,dropped}` once a second -- exactly
-what the web client sends. That is the case the ack window and the push clock
-exist for, and the report is what lets the host follow the viewer's cadence.
+"screen" drew. `--paint-fps` slows that down to imitate a viewer whose display
+cannot keep up, which is the case the ack window exists for.
 
 Usage:
   python3 tools/remote_ack_probe.py ws://127.0.0.1:40711/ws/session \
@@ -143,31 +140,18 @@ async def run(args: argparse.Namespace) -> int:
     welcome: dict = {}
     samples: list[dict] = []
     started = time.time()
-    # A slow viewer paints on its own display clock, and the pictures that
-    # arrived between two paints are exactly the drops it reports. Both matter
-    # to the host: the paint rate is the cadence it follows, the drop count
-    # says the viewer is the limit rather than the link.
-    painted = 0
-    dropped_total = 0
-    rx_bytes = 0
-    paint_times: list[float] = []
-    window_painted = 0
-    window_dropped = 0
-    window_rx = 0
 
     async with websockets.connect(args.url, max_size=None) as ws:
         await ws.send(json.dumps(hello(code)))
         loop = asyncio.get_running_loop()
         end = loop.time() + args.seconds
-        interval = 1.0 / args.paint_fps if args.paint_fps > 0 else 0.0
-        next_paint = loop.time() + interval
-        next_report = loop.time() + 1.0
+        next_ack = loop.time() if args.paint_fps > 0 else 0.0
         pending: int | None = None
         next_sample = loop.time() + 1.0
 
         while loop.time() < end:
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=0.05)
+                message = await asyncio.wait_for(ws.recv(), timeout=0.15)
             except asyncio.TimeoutError:
                 message = None
             if isinstance(message, str):
@@ -183,8 +167,6 @@ async def run(args: argparse.Namespace) -> int:
                     print(f"[host] {message[:200]}")
             elif isinstance(message, bytes) and is_frame(message):
                 received += 1
-                rx_bytes += len(message)
-                window_rx += len(message)
                 seq = frame_seq(message)
                 seqs.append(seq)
                 sizes.append(len(message))
@@ -196,52 +178,13 @@ async def run(args: argparse.Namespace) -> int:
                     await ws.send(json.dumps({"type": "viewer-frames", "acked": seq}))
                     acked += 1
                 else:
-                    # A picture still waiting for its paint is overwritten by
-                    # this one: the viewer never showed it.
-                    if pending is not None and pending != seq:
-                        dropped_total += 1
-                        window_dropped += 1
                     pending = seq
             now = loop.time()
-            # Paint on the probe's own clock, not on arrival: a viewer whose
-            # display runs at 4 fps paints four times a second whether the host
-            # sent four pictures or forty (issue #512).
-            if args.paint_fps > 0 and now >= next_paint:
-                if pending is not None:
-                    painted += 1
-                    window_painted += 1
-                    paint_times.append(now)
-                    await ws.send(json.dumps({"type": "viewer-frames",
-                                              "acked": pending}))
-                    acked += 1
-                    pending = None
-                next_paint += interval
-                if next_paint <= now:
-                    # Late by a whole interval (a stall, a slow sample): restart
-                    # the schedule instead of bursting to catch up.
-                    next_paint = now + interval
-            # Once a second, report what this viewer actually painted -- the
-            # same `viewer` message the web client sends. The host's push clock
-            # follows it; without it the host can only infer a cadence from
-            # acknowledgements, which also carry the arrival rate.
-            if args.paint_fps > 0 and now >= next_report:
-                span = max(now - (next_report - 1.0), 1e-6)
-                await ws.send(json.dumps({
-                    "type": "viewer",
-                    "fps": round(window_painted / span),
-                    "dropped": window_dropped,
-                    "rx": round(window_rx / span),
-                    "rtt": 0,
-                }))
-                if not args.quiet:
-                    print(f"[paint] {window_painted / span:.2f} fps "
-                          f"dropped={window_dropped} rx={window_rx}")
-                window_painted = 0
-                window_dropped = 0
-                window_rx = 0
-                next_report += 1.0
-                if next_report <= now:
-                    next_report = now + 1.0
+            if args.paint_fps > 0 and now >= next_ack and pending is not None:
+                await ws.send(json.dumps({"type": "viewer-frames", "acked": pending}))
+                acked += 1
+                pending = None
+                next_ack = now + 1.0 / args.paint_fps
             if args.api and now >= next_sample:
                 next_sample = now + 1.5
                 stats = await asyncio.get_running_loop().run_in_executor(
@@ -257,11 +200,6 @@ async def run(args: argparse.Namespace) -> int:
     print("\n=== result ===")
     print(f"seconds={elapsed:.1f} frames={received} fps={received / elapsed:.1f} "
           f"acked={acked} paint={'every-frame' if args.paint_fps <= 0 else args.paint_fps}")
-    if args.paint_fps > 0 and paint_times:
-        gaps = [b - a for a, b in zip(paint_times, paint_times[1:])]
-        mean_gap = sum(gaps) / len(gaps) * 1000.0 if gaps else 0.0
-        print(f"painted={painted} fps={painted / elapsed:.2f} dropped={dropped_total} "
-              f"ack_gap_ms={mean_gap:.0f} rx_kib={rx_bytes // 1024}")
     if seqs:
         print(f"seq {seqs[0]}..{seqs[-1]} unique={len(set(seqs))}")
         print(f"codecs={codecs}")

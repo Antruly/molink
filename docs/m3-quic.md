@@ -641,8 +641,3 @@ relay timing <id>: create=3 ms pair=3 ms total=6 ms
 `result=fail reason=timeout`（端口/证书/中继不通），再看会话是否落在
 `tcp-relay`/`ws-relay` 并紧跟 `session transport.fallback`。`--selftest` 用内联
 日志验证成功、回落与顺序错误各判定，无需宿主即可验证脚本本身。
-
-`--selftest` 的判据覆盖：中继 QUIC → `quic-relay`、中继 QUIC → `http3`、
-中继 QUIC → 直连 `http3`（§16 的替代判据）、QUIC 全失败回落 ws、QUIC 成功但会话
-落在 `tcp-relay`、只有会话行没有尝试行、以及**会话行出现在尝试行之前**（属上一条
-连接，不算数）。最后一项是脚本存在的理由：顺序错了，日志看起来仍像“跑在 QUIC 上”。
