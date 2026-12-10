@@ -23,6 +23,13 @@ namespace molink {
 class video_push_clock {
  public:
   static constexpr int kMinFps = 5;
+  /// A viewer that paints once a second may ask the clock for one frame a
+  /// second. The 5 fps floor exists for the encoder and the tile path (a
+  /// moving picture must not stop), but a viewer painting 1 fps pays for
+  /// every picture it cannot draw: sending it 5 fps made the slowest viewer
+  /// receive the most bytes. The floor only follows a *measured* paint rate,
+  /// so a viewer that never reports one is unaffected.
+  static constexpr int kMinViewerFps = 1;
   static constexpr int kDefaultFps = 30;
   /// Pressure must be gone this long before the clock recovers: the issue asks
   /// for hysteresis so a queue that crosses the threshold for one tick does
@@ -92,9 +99,14 @@ class video_push_clock {
     if (paint_fps <= 0.0) return;
     if (paint_fps < fps_ * 0.6 && dropped > 0) {
       limited_ = true;
-      fps_ = std::max(kMinFps, fps_ / 2);
+      fps_ = std::max(kMinViewerFps, fps_ / 2);
     } else if (paint_fps >= fps_ * 0.9 && fps_ < base_fps_) {
-      fps_ = std::min(base_fps_, fps_ + std::max(1, base_fps_ / 4));
+      // The recovery step is relative to the rate in force, not to the
+      // capture ceiling. A quarter of the ceiling is seven frames at 30 fps,
+      // so a viewer painting once a second was handed eight frames the moment
+      // it looked healthy -- and the clock sat oscillating around whatever
+      // that step landed on instead of following the viewer (issue #500).
+      fps_ = std::min(base_fps_, fps_ + std::max(1, fps_ / 4));
       if (fps_ >= base_fps_) limited_ = false;
     }
     if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
@@ -120,7 +132,7 @@ class video_push_clock {
           now_ms < last_ack_step_ms_ ||
           now_ms - last_ack_step_ms_ >= kAckStepMs) {
         last_ack_step_ms_ = now_ms;
-        fps_ = std::max(kMinFps, fps_ / 2);
+        fps_ = std::max(kMinViewerFps, fps_ / 2);
         if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
       }
       ack_limited_ = true;
@@ -139,7 +151,11 @@ class video_push_clock {
       return;
     }
     last_ack_recover_ms_ = now_ms;
-    fps_ = std::min(base_fps_, fps_ + std::max(1, base_fps_ / 4));
+    // Relative to the rate in force, for the same reason as `note_viewer()`:
+    // a quarter of the capture ceiling is a seven-frame jump at 30 fps, which
+    // hands a viewer painting once a second eight pictures the instant its
+    // window clears (issue #500).
+    fps_ = std::min(base_fps_, fps_ + std::max(1, fps_ / 4));
     if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
     ack_fps_ = fps_;
     if (fps_ >= base_fps_ && !pressure_limited_) {

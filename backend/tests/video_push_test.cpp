@@ -51,12 +51,16 @@ void test_viewer_backpressure() {
   expect(clock.fps() == 30, "feedback inside the same second is ignored");
   clock.note_viewer(10.0, 2, 2100);
   expect(clock.fps() == 15, "a second slow sample halves it again");
+  // Halving goes below the encoder's 5 fps floor: a viewer painting once a
+  // second was being sent five pictures a second it could not draw, and paid
+  // for every one of them (issue #500).
   clock.note_viewer(1.0, 1, 3200);
+  expect(clock.fps() == 7, "a 1 fps viewer pulls the clock below 15");
   clock.note_viewer(1.0, 1, 4300);
+  expect(clock.fps() == 3, "and keeps pulling it down each second");
   clock.note_viewer(1.0, 1, 5400);
-  clock.note_viewer(1.0, 1, 6500);
-  expect(clock.fps() == molink::video_push_clock::kMinFps,
-         "the clock never drops below its floor");
+  expect(clock.fps() == molink::video_push_clock::kMinViewerFps,
+         "the viewer floor is one frame a second, not five");
 }
 
 void test_viewer_recovery() {
@@ -65,13 +69,20 @@ void test_viewer_recovery() {
   clock.note_viewer(10.0, 3, 1000);
   clock.note_viewer(5.0, 3, 2000);
   expect(clock.fps() == 15, "two slow samples leave the clock at a quarter");
+  // One step up is a quarter of the rate in force, not of the ceiling: a
+  // viewer that paints once a second must not be handed eight frames because
+  // the capture happens to run at 30.
   clock.note_viewer(14.0, 0, 3000);
-  expect(clock.fps() == 30, "a viewer that keeps up recovers one step");
-  clock.note_viewer(28.0, 0, 4000);
-  expect(clock.fps() == 45, "and again on the next good second");
-  clock.note_viewer(44.0, 0, 5000);
-  expect(clock.fps() == 60, "recovery stops at the capture rate");
-  clock.note_viewer(60.0, 0, 6000);
+  expect(clock.fps() == 18, "recovery steps up by a quarter of the clock");
+  clock.note_viewer(20.0, 0, 4000);
+  expect(clock.fps() == 22, "and again on the next good second");
+  int seconds = 4000;
+  while (clock.fps() < 60 && seconds < 30000) {
+    seconds += 1000;
+    clock.note_viewer(60.0, 0, static_cast<uint64_t>(seconds));
+  }
+  expect(clock.fps() == 60, "steady good seconds reach the capture rate");
+  clock.note_viewer(60.0, 0, 40000);
   expect(clock.fps() == 60, "the ceiling holds");
 }
 
@@ -131,13 +142,16 @@ void test_ack_window_halves_and_recovers() {
   clock.note_inflight(0, 2200);
   expect(clock.fps() == 7, "ack: one quiet tick does not recover");
   clock.note_inflight(0, 3100);
-  expect(clock.fps() == 14, "ack: a quiet second recovers one step");
+  expect(clock.fps() == 8, "ack: a quiet second recovers one step in place");
   clock.note_inflight(0, 3600);
-  expect(clock.fps() == 14, "ack: recovery is one step per second");
+  expect(clock.fps() == 8, "ack: recovery is one step per second");
   clock.note_inflight(0, 4100);
-  expect(clock.fps() == 21, "ack: the second quiet second climbs again");
-  clock.note_inflight(0, 5100);
-  clock.note_inflight(0, 6100);
+  expect(clock.fps() == 10, "ack: the second quiet second climbs again");
+  uint64_t ms = 4100;
+  while (clock.fps() < 30 && ms < 60000) {
+    ms += 1000;
+    clock.note_inflight(0, ms);
+  }
   expect(clock.fps() == 30, "ack: the clock returns to the capture rate");
   expect(!clock.ack_limited(), "ack: the cap clears once the rate is back");
 }
