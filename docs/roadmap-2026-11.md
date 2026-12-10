@@ -340,7 +340,18 @@
   `[::1]` 目标」。验收：`ctest -R port_forward` 170 项 0 失败；把剥括号那段改回去，
   同一用例立刻报 `the bracketed target echoes back`、`the bracketed mapping forwards
   byte for byte` 两条失败（A/B 对照），改回来 0 失败。
-- [ ] **V5 UI/白名单/防火墙**
+- [x] **V5 UI/白名单/防火墙**：
+  - UI：`frontend/src/lib/net.ts` 的 `formatHost()` 只给 IPv6 字面量加一次方括号、`isAnyAddressHost()`
+    不再把 `::`/`0.0.0.0` 当可拨地址，连接框接受 `[2001:db8::1]:28418` 与裸 v6（`net.test.mjs`）；
+  - 白名单：`net/ip_allowlist` 支持 v6 与前缀（`fd00::/8`、`fd00::1/128`、`fd00::/129` 被拒并指明第几项，
+    `ip_allowlist_test` 173 项），v4 `/0` 不会顺带放行 v6；
+  - 防火墙：安装包按程序放行（`program=...\molink-core.exe`），真机 `netsh` 读到
+    `Profiles: Domain,Private,Public`、`LocalIP/RemoteIP: Any`、`Protocol: Any`——同一个入站规则同时覆盖
+    v4 与 v6，不需要第二条 v6 规则。取值与两种「静默丢 v6」的写法（profile 降级、`remoteip=` 收窄到 v4 网段）
+    记在 `docs/ipv6-lan.md` 的「Windows 宿主：防火墙」，并由 `tools/check-inno-script.py::check_firewall_dual_stack`
+    对四个放行点（三个 `.iss` + `build-win7-x86.ps1` 生成的 `install-firewall.cmd`）持续把关，
+    `tools/test-check-inno-script.py` 的三条变异证明它会响。
+
 
 ### 10.4 风险
 - 现有测试与探针大量写死 `127.0.0.1`，改动集中在地址解析层可以降低回归面

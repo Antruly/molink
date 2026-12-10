@@ -146,6 +146,33 @@ CASES = [
         "check_full_installer",
         "does not delete the moLinkSession service",
     ),
+    (
+        "host-only 防火墙规则只在专用网络生效（公用网络下完全不可达）",
+        "packaging/windows/host-only.iss",
+        "Run",
+        'dir=in action=allow program=""{app}\\molink-core.exe"" profile=any',
+        'dir=in action=allow program=""{app}\\molink-core.exe"" profile=private',
+        "check_firewall_dual_stack",
+        "does not use profile=any",
+    ),
+    (
+        "完整安装包把入站规则收窄到 IPv4 网段（IPv6 对端全部被丢）",
+        "packaging/windows/installer.iss",
+        "Run",
+        'profile=any enable=yes',
+        'profile=any remoteip=192.168.0.0/16 enable=yes',
+        "check_firewall_dual_stack",
+        "narrows remoteip=192.168.0.0/16",
+    ),
+    (
+        "Win7 x86 打包脚本生成的放行命令变成出站规则",
+        "packaging/windows/build-win7-x86.ps1",
+        None,
+        'name=`"moLink Core`" dir=in action=allow',
+        'name=`"moLink Core`" dir=out action=allow',
+        "check_firewall_dual_stack",
+        "is not dir=in",
+    ),
 ]
 
 
@@ -157,6 +184,7 @@ def main() -> int:
             "packaging/windows/host-only.iss",
             "packaging/windows/installer.iss",
             "packaging/windows/win7-x86-installer.iss",
+            "packaging/windows/build-win7-x86.ps1",
         )
     }
 
@@ -173,6 +201,7 @@ def main() -> int:
         ("host-only:install", lambda: checker.check_install(host)),
         ("host-only:uninstall", lambda: checker.check_uninstall(host)),
         ("host-only:firewall", lambda: checker.check_firewall_cleanup(host, "host-only.iss")),
+        ("host-only:dual-stack", lambda: checker.check_firewall_dual_stack(host, "host-only.iss")),
         ("host-only:runonce", lambda: checker.check_run_once_ids(host, "host-only.iss")),
     ]
     for name, script in zip(
@@ -181,7 +210,13 @@ def main() -> int:
     ):
         baseline.append((f"{name}:full", lambda s=script, n=name: checker.check_full_installer(s)))
         baseline.append((f"{name}:firewall", lambda s=script, n=name: checker.check_firewall_cleanup(s, n)))
+        baseline.append((f"{name}:dual-stack", lambda s=script, n=name: checker.check_firewall_dual_stack(s, n)))
         baseline.append((f"{name}:runonce", lambda s=script, n=name: checker.check_run_once_ids(s, n)))
+    win7_ps1 = scripts["packaging/windows/build-win7-x86.ps1"]
+    baseline.append(
+        ("build-win7-x86.ps1:dual-stack",
+         lambda: checker.check_firewall_dual_stack(win7_ps1, "build-win7-x86.ps1"))
+    )
     for name, run in baseline:
         try:
             run()
