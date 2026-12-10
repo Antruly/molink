@@ -1029,6 +1029,7 @@ bool directory_http_execute(const directory_http_request& request,
           steady_clock::now() + std::chrono::milliseconds(timeout_ms);
       const std::vector<std::string> ordered = net::dial_order(addresses);
       bool connected = false;
+      net::dial_failure last_failure = net::dial_failure::none;
       for (std::size_t index = 0; index < ordered.size(); ++index) {
         const std::string& address = ordered[index];
         const bool last = index + 1 >= ordered.size();
@@ -1050,6 +1051,7 @@ bool directory_http_execute(const directory_http_request& request,
         // text) lives on the client that is about to be destroyed.
         const net::dial_failure failure = dial_failure_of(*cached, parsed.tls,
                                                           status);
+        last_failure = failure;
         cached.reset();
         // Give up when the request budget is spent, and never exceed it to
         // pay a fallback pause: the deadline belongs to the caller.
@@ -1068,6 +1070,46 @@ bool directory_http_execute(const directory_http_request& request,
                " next_attempt=" + std::to_string(index + 2) + "/" +
                std::to_string(ordered.size()));
           std::this_thread::sleep_for(std::chrono::milliseconds(pause));
+        }
+      }
+      // The case behind issue #13: a host that runs the directory itself often
+      // cannot reach its public name (no hairpin NAT), while the very same
+      // service is listening on loopback of this machine. After every resolved
+      // address failed below TLS, spend one more attempt on the same port at
+      // loopback. When the directory is elsewhere this is an immediate
+      // refusal; the caller's original error is kept either way.
+      if (!connected && policy.loopback_retry) {
+        const std::string retry =
+            net::loopback_retry_address(last_failure, ordered, parsed.host);
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - steady_clock::now());
+        if (!retry.empty() && remaining.count() > 0) {
+          const std::string original_error = error;
+          tlog("stage=loopback retry=" + retry + " port=" +
+               std::to_string(parsed.port) + " kind=" +
+               net::dial_failure_name(last_failure) +
+               " (the directory may run on this machine)");
+          cached.reset(new cached_http_client());
+          if (configure(*cached)) {
+            cached->address = retry;
+            const int attempt = static_cast<int>(ordered.size());
+            const int status =
+                connect_address(*cached, parsed, retry, deadline, error, policy,
+                                attempt, attempt, false);
+            if (status == 0) {
+              connected = true;
+              error.clear();
+            } else {
+              cached.reset();
+              // The loopback attempt is a guess; its failure must not replace
+              // the diagnosis of the address the URL actually named.
+              error = original_error;
+            }
+          } else {
+            cached.reset();
+            error = original_error;
+          }
         }
       }
       if (!connected) {

@@ -64,6 +64,34 @@ cdb -z core-50948-1795871038.dmp -c ".ecxr; kb"
 - **WS 发帧**（已修）：会话断开后仍向已释放连接发视频帧，崩在 zlib。0.12.32 起用 libuvcpp 1.12.0 的 `retired` 守卫 + 会话侧先停推送。
 - **ID 服务器心跳**（未结案）：服务器连不上时，心跳线程里 `uvcpp_http_client::connect_wait` 的 `uv_run` 偶发 SIGSEGV（issue #163）。0.12.52 起会留下 `crash-*.txt`，下次出现请按上面三样一起提。
 
+## ID 服务器与主机在同一台机器上连不上（issue #13）
+
+主机自己跑目录服务（`molink-server`）时，设置里仍填机器对外的名字（例如
+`https://molink.ssvr.top:28430`）。家用路由器大多不支持发夹回环（hairpin NAT），
+局域网内访问自己的公网地址会直接被拒或超时，于是 `/api/state` 长期显示
+“正在连接 ID 服务器”，`last_error` 是 `could not connect to the server:
+connection refused`（旧版本统一写成 `no TLS session`）。
+
+0.12.242 起，目录拨号在所有解析出的地址都在 TLS 之前失败后，会在**同一端口**上
+再试一次 `127.0.0.1`（IPv6-only 的解析结果试 `::1`）；目录就在本机时这一次会成功，
+目录在别的机器上时只是一次立刻被拒的尝试，原始失败原因保持不变：
+
+```
+directory: stage=tcp dns=182.96.55.206 tcp_error=-111 1ms kind=refused (connection refused) attempt=1/1 (no tcp)
+directory: stage=loopback retry=127.0.0.1 port=28430 kind=refused (the directory may run on this machine)
+directory: stage=tls dns=127.0.0.1 tls_ok 4ms alpn=http_1.1 attempt=1/1
+molink-server: registered as 56E-FDE-U3G (id 56EFDEU3G)
+```
+
+只在 TCP 阶段失败时重试：证书或握手失败说明公布的地址上确实有服务在应答，换个地址
+就是另一个服务器，不会再试。`MOLINK_DIRECTORY_LOOPBACK_RETRY=0` 可以关掉这次重试。
+验收脚本：
+
+```
+python3 tools/loopback_directory_probe.py --core build/molink-core \
+    --server /path/to/molink-server --workdir /tmp/molink-directory-loopback
+```
+
 ## Windows 升级后服务不在了（`sc query moLinkSession` 报 1060）
 
 覆盖安装会先跑旧版本的卸载（`molink-service.exe --uninstall`），紧接着跑新版本的

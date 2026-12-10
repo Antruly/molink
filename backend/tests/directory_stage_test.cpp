@@ -75,11 +75,68 @@ using molink::net::dial_retry_delay_ms;
 using molink::net::parse_millis_setting;
 using molink::net::pending_backoff_ms;
 using molink::net::pending_failure_line;
+using molink::net::is_loopback_text;
+using molink::net::loopback_retry_address;
 using molink::net::tcp_begin_line;
 using molink::net::tcp_error_line;
 using molink::net::tcp_ok_line;
 using molink::net::tls_error_line;
 using molink::net::tls_ok_line;
+
+// ---------------------------------------------------------------------------
+// Loopback retry after a below-TLS failure (issue #13)
+// ---------------------------------------------------------------------------
+
+void test_loopback_retry() {
+  const std::vector<std::string> v4{"60.162.238.12"};
+  const std::vector<std::string> v6{"240e:370:501:9e21::1"};
+  const std::vector<std::string> both{"60.162.238.12", "240e:370:501:9e21::1"};
+
+  expect(loopback_retry_address(dial_failure::refused, v4,
+                                "molink.ssvr.top") == "127.0.0.1",
+         "a refused public address retries on IPv4 loopback");
+  expect(loopback_retry_address(dial_failure::timeout, v4,
+                                "molink.ssvr.top") == "127.0.0.1",
+         "a timed-out public address retries on IPv4 loopback");
+  expect(loopback_retry_address(dial_failure::unreachable, v4,
+                                "192.168.2.112") == "127.0.0.1",
+         "an unreachable local LAN address retries on loopback");
+  expect(loopback_retry_address(dial_failure::refused, v6, "molink.ssvr.top") ==
+             "::1",
+         "an IPv6-only resolution retries on IPv6 loopback");
+  expect(loopback_retry_address(dial_failure::timeout, both,
+                                "molink.ssvr.top") == "::1",
+         "the loopback family follows the last address tried");
+
+  expect(loopback_retry_address(dial_failure::certificate, v4,
+                                "molink.ssvr.top").empty(),
+         "a certificate failure proves a listener answered: no retry");
+  expect(loopback_retry_address(dial_failure::handshake, v4,
+                                "molink.ssvr.top").empty(),
+         "a handshake failure is not a routing problem");
+  expect(loopback_retry_address(dial_failure::reset, v4,
+                                "molink.ssvr.top").empty(),
+         "a reset means the peer answered: no retry");
+  expect(loopback_retry_address(dial_failure::none, v4, "molink.ssvr.top")
+             .empty(),
+         "no failure means no retry");
+  expect(loopback_retry_address(dial_failure::refused, v4, "127.0.0.1").empty(),
+         "a URL that already names loopback does not retry on itself");
+  expect(loopback_retry_address(dial_failure::refused, v4, "localhost").empty(),
+         "the localhost name does not retry on loopback either");
+  expect(loopback_retry_address(dial_failure::refused, {"127.0.0.1"},
+                                "molink.ssvr.top")
+             .empty(),
+         "an already dialled loopback address is not dialled twice");
+
+  expect(is_loopback_text("127.0.0.1") && is_loopback_text("127.1.2.3") &&
+             is_loopback_text("::1") && is_loopback_text("localhost") &&
+             is_loopback_text("[::1]"),
+         "the loopback spellings are recognised");
+  expect(!is_loopback_text("192.168.2.112") &&
+             !is_loopback_text("240e:370:501:9e21::1"),
+         "a LAN address is not loopback");
+}
 
 // ---------------------------------------------------------------------------
 // The three failures from the task, as pure classifications
@@ -503,6 +560,7 @@ int main() {
   test_handshake_timeout();
   test_certificate_failure();
   test_connection_reset();
+  test_loopback_retry();
   test_stage_split();
   test_fallback_order();
   test_settings_and_backoff();

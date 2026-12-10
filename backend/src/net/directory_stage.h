@@ -234,6 +234,50 @@ inline bool is_sni_name(const std::string& host) {
          host.find(':') == std::string::npos;
 }
 
+/// True for the loopback literals and the one name that always means them.
+inline bool is_loopback_text(const std::string& text) {
+  if (text == "localhost") return true;
+  if (text == "::1" || text == "[::1]") return true;
+  return text.size() >= 4 && text.compare(0, 4, "127.") == 0;
+}
+
+/// The loopback address to retry once on, after every resolved address of a
+/// dial failed below TLS. Empty means "do not retry".
+///
+/// A host that runs the directory itself cannot always reach the name it
+/// registered with (issue #13): consumer routers rarely hairpin, so the public
+/// name refuses or times out from inside the LAN while the same service is
+/// listening on `0.0.0.0:28430` on this very machine. Once TCP has failed for
+/// all resolved addresses, one attempt to loopback on the same port costs an
+/// immediate refusal when the directory really is elsewhere, and turns
+/// "the ID server never connects" into a working registration when it is here.
+///
+/// No retry when the URL already points at loopback, when a loopback address
+/// was already dialled, or when the failure came from TLS or from the peer
+/// (a certificate or reset answer proves something was listening at the
+/// published address, so another address would be a different server).
+inline std::string loopback_retry_address(dial_failure failure,
+                                          const std::vector<std::string>& tried,
+                                          const std::string& host) {
+  switch (failure) {
+    case dial_failure::refused:
+    case dial_failure::unreachable:
+    case dial_failure::timeout:
+      break;
+    default:
+      return std::string();
+  }
+  if (is_loopback_text(host)) return std::string();
+  for (const std::string& address : tried) {
+    if (is_loopback_text(address)) return std::string();
+  }
+  // Same family as the last address tried, so an IPv6-only directory on this
+  // machine is reached on ::1 rather than on an address it never bound.
+  const bool ipv6 =
+      !tried.empty() && tried.back().find(':') != std::string::npos;
+  return ipv6 ? "::1" : "127.0.0.1";
+}
+
 /// The addresses of one dial, consumed in resolution order.
 struct dial_plan {
   std::vector<std::string> addresses;
@@ -289,7 +333,24 @@ inline int parse_millis_setting(const char* text, int fallback, int minimum,
 struct dial_policy {
   int handshake_timeout_ms = 10000;
   int retry_backoff_ms = 250;
+  /// Try the same port on loopback once after a below-TLS failure, so a
+  /// directory running on this machine stays reachable when the router does
+  /// not hairpin its own public name (issue #13). `MOLINK_DIRECTORY_LOOPBACK_RETRY=0`
+  /// turns it off.
+  bool loopback_retry = true;
 };
+
+/// `0`, `off`, `no` and `false` disable a flag; anything else (including an
+/// empty value) leaves the default in place.
+inline bool env_flag_disabled(const char* name) {
+  const char* value = std::getenv(name);
+  if (value == nullptr) return false;
+  std::string text(value);
+  for (char& c : text) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return text == "0" || text == "off" || text == "no" || text == "false";
+}
 
 inline dial_policy dial_policy_from_env() {
   dial_policy policy;
@@ -297,6 +358,7 @@ inline dial_policy dial_policy_from_env() {
       std::getenv("MOLINK_DIRECTORY_TLS_TIMEOUT_MS"), 10000, 1000, 60000);
   policy.retry_backoff_ms = parse_millis_setting(
       std::getenv("MOLINK_DIRECTORY_DIAL_BACKOFF_MS"), 250, 0, 10000);
+  policy.loopback_retry = !env_flag_disabled("MOLINK_DIRECTORY_LOOPBACK_RETRY");
   return policy;
 }
 
