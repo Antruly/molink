@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 import inspect
 import json
 import math
@@ -115,6 +116,9 @@ class Core:
         self.proc: subprocess.Popen[str] | None = None
         self.ready: dict = {}
         self.lines: queue.Queue[str] = queue.Queue()
+        # Last lines seen from the core, so a failed start can say why instead
+        # of only "never printed its ready line".
+        self.recent: deque[str] = deque(maxlen=40)
         self.config = workdir / "config"
         self.logs = workdir / "logs"
 
@@ -152,13 +156,23 @@ class Core:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            # The core prints UTF-8 whatever the console code page is; on a
+            # Windows runner Python would otherwise decode the pipe as cp1252
+            # and the reader thread dies before the ready line is seen.
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         assert self.proc.stdout is not None
 
         def pump() -> None:
-            for line in self.proc.stdout:  # type: ignore[union-attr]
-                self.lines.put(line.rstrip("\n"))
+            try:
+                for line in self.proc.stdout:  # type: ignore[union-attr]
+                    text = line.rstrip("\n")
+                    self.recent.append(text)
+                    self.lines.put(text)
+            except Exception as exc:  # noqa: BLE001 - reported by start()
+                self.recent.append(f"<reader stopped: {exc!r}>")
 
         threading.Thread(target=pump, daemon=True).start()
         deadline = time.time() + timeout
@@ -183,8 +197,9 @@ class Core:
                 self.ready = candidate
                 break
         if not self.ready:
+            tail = "\n".join(self.recent) or "(no output)"
             self.stop()
-            sys.exit("core never printed its ready line")
+            sys.exit(f"core never printed its ready line; last output:\n{tail}")
         if not self.ready.get("input"):
             self.stop()
             sys.exit(
