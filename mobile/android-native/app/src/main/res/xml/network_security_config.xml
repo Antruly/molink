@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The built-in directory (MOLINK_DEFAULT_SERVER_URL) serves HTTPS with a
+     certificate from CloudFlare's Origin CA, which is not in Android's system
+     trust store. The PEM is shipped as a raw resource and trusted for that one
+     host only; every other host keeps the system anchors, and cleartext stays
+     allowed because session sockets are ws:// on the LAN. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config>
+        <domain includeSubdomains="false">molink.ssvr.top</domain>
+        <trust-anchors>
+            <certificates src="@raw/directory_ca" />
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

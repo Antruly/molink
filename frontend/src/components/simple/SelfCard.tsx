@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { publicDeviceId } from '../../lib/api'
 import { deviceEndpoints } from '../../lib/device-address'
 import { useAppStore } from '../../store/app'
 import { Avatar, AvatarPicker } from './Avatar'
@@ -57,7 +58,10 @@ export function SelfCard() {
   const enabled = serverInfo?.enabled ?? true
   const registered = serverInfo?.registered ?? false
   const online = serverInfo?.online ?? false
-  const directoryId = serverInfo?.display_id || ''
+  // One source for the shown/copied ID, the same helper the home and
+  // settings screens use; the local identity only stands in while this host
+  // has not registered yet.
+  const directoryId = publicDeviceId(serverInfo)
   const localId = device?.device_id ?? ''
   const shownId = registered && directoryId ? directoryId : localId
   const endpoints = deviceEndpoints(

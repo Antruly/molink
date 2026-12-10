@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>moLink WebRTC spike</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --line: #30363d; --text: #e6edf3;
+    --muted: #8b949e; --ok: #3fb950; --bad: #f85149; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 22px 40px; background: var(--bg); color: var(--text);
+    font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  h1 { font-size: 17px; margin: 0 0 4px; font-weight: 600; }
+  p.lead { color: var(--muted); margin: 0 0 14px; max-width: 110ch; }
+  #status {
+    margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--panel); white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #status .true { color: var(--ok); }
+  #status .false { color: var(--bad); }
+  .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+  .stage { flex: 1 1 420px; min-width: 300px; }
+  .stage h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; color: var(--accent); }
+  canvas {
+    width: 100%; max-width: 720px; aspect-ratio: 16 / 9; background: #000;
+    border: 1px solid var(--line); border-radius: 6px; display: block;
+  }
+  form {
+    display: grid; grid-template-columns: max-content minmax(140px, 1fr) max-content minmax(140px, 1fr);
+    gap: 8px 10px; align-items: center; margin: 16px 0 8px;
+    padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+  }
+  label { color: var(--muted); }
+  input {
+    background: #0b1017; color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 6px 8px; font: inherit; min-width: 0;
+  }
+  button {
+    background: #21262d; color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 6px 12px; font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #log {
+    margin-top: 12px; height: 190px; overflow: auto; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 6px; background: #0b1017;
+    color: var(--muted); white-space: pre-wrap; font-size: 12px;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+  code { color: var(--text); }
+</style>
+
+<h1>moLink WebRTC spike</h1>
+<p class="lead">
+  Brings up a real <code>RTCPeerConnection</code> from this page. In <b>core</b> mode
+  the host's offer arrives over the existing session WebSocket
+  (<code>rtc-offer</code>) and the H.264 picture is decoded by the browser from
+  the ICE path directly, then painted to the <b>track</b> canvas. The
+  <b>MOLK</b> canvas is fed by raw <code>MOLK</code> packets: from the data
+  channel when the host sends them, and otherwise from the WebSocket baseline.
+  In <b>self-test</b> mode two in-page peers prove the MOLK-over-DataChannel
+  parser and the track-to-canvas painter without any host.
+</p>
+
+<pre id="status">connected=false</pre>
+
+<div class="row">
+  <div class="stage">
+    <h2>track · RTCPeerConnection video track → canvas</h2>
+    <canvas id="track"></canvas>
+  </div>
+  <div class="stage">
+    <h2>MOLK · raw MOLK packets → canvas</h2>
+    <canvas id="molk"></canvas>
+  </div>
+</div>
+
+<form id="cfg">
+  <label for="host">host</label><input id="host" value="127.0.0.1">
+  <label for="port">port</label><input id="port" value="28418" inputmode="numeric">
+  <label for="token">token</label><input id="token" placeholder="ready-line token">
+  <label for="mode">mode</label>
+  <select id="mode">
+    <option value="core">core</option>
+    <option value="selftest">self-test</option>
+  </select>
+  <span></span>
+  <button id="run" type="submit">connect</button>
+  <button id="kf" type="button" title="Ask the host for another frame">request frame</button>
+  <button id="reset" type="button">reset</button>
+</form>
+
+<p class="hint">
+  Query parameters: <code>?host=127.0.0.1&amp;port=28418&amp;token=…&amp;mode=core&amp;autostart=1</code>.
+  The token is the <code>token</code> field of the core's <code>--print-ready</code> line.
+  Open the devtools console to see the same <code>connected=</code> line.
+</p>
+<div id="log"></div>
+
+<script>
+'use strict'
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id)
+const state = {
+  mode: 'core',
+  coreConnected: false,
+  pcState: 'new',
+  iceState: 'new',
+  dcOpen: false,
+  trackFrames: 0,
+  molkDc: 0,
+  molkWs: 0,
+  unsupported: 0,
+  offerSeen: false,
+  answerSent: false,
+  iceCandidates: 0,
+  lastError: '',
+}
+window.__spike = state
+
+function connected() {
+  if (state.mode === 'selftest') return state.selftestConnected === true
+  return state.pcState === 'connected' || state.iceState === 'connected' ||
+    state.iceState === 'completed'
+}
+
+function renderStatus() {
+  const ok = connected()
+  state.connected = ok
+  const text =
+    `connected=${ok} mode=${state.mode} pc=${state.pcState} ice=${state.iceState} ` +
+    `dc=${state.dcOpen} offer=${state.offerSeen} answer=${state.answerSent} ` +
+    `trackFrames=${state.trackFrames} molkDC=${state.molkDc} molkWs=${state.molkWs} ` +
+    `unsupported=${state.unsupported}` +
+    (state.lastError ? ` error=${state.lastError}` : '')
+  const el = $('status')
+  el.textContent = text
+  el.innerHTML = el.innerHTML.replace(
+    /connected=(true|false)/,
+    'connected=<span class="$1">$1</span>')
+  console.log(text)
+}
+
+function log(message) {
+  const line = `[${new Date().toISOString().slice(11, 23)}] ${message}`
+  const el = $('log')
+  el.textContent = `${line}\n${el.textContent}`
+  if (el.textContent.length > 60000) el.textContent = el.textContent.slice(0, 60000)
+}
+
+function fail(message) {
+  state.lastError = String(message)
+  log(`ERROR ${message}`)
+  renderStatus()
+}
+
+// ---------------------------------------------------------------------------
+// MOLK packet parsing (mirrors backend/src/protocol/frame_packet.h)
+//   packet:   magic[4] version u8 type u8 flags u16 session u32 seq u32
+//             ts_us u64 payload_len u32 reserved u32        (32 bytes)
+//   frame:    frame_seq u32 tile_count u16 codec u8 flags u8
+//             screen_w u16 screen_h u16 tile_w u16 tile_h u16  (16 bytes)
+//   tile:     x u16 y u16 w u16 h u16 flags u8 reserved[3] byte_length u32
+// ---------------------------------------------------------------------------
+const CODEC = {
+  bgra: 1, png: 2, h264: 3, av1: 4, deflate_bgra: 5, rgb24: 6, rgb565: 7,
+  deflate_rgb24: 8, deflate_rgb565: 9, gray8: 10, deflate_gray8: 11,
+  av1_stream: 12, jpeg: 13, h264_stream: 14, vp8_stream: 15, vp9_stream: 16,
+}
+const STREAM_CODECS = new Set([
+  CODEC.av1_stream, CODEC.h264_stream, CODEC.vp8_stream, CODEC.vp9_stream,
+])
+
+function parseMolk(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 32) return null
+  const bytes = new Uint8Array(buffer)
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x4f || bytes[2] !== 0x4c ||
+      bytes[3] !== 0x4b) return null
+  const dv = new DataView(buffer)
+  const type = dv.getUint8(5)
+  if (type !== 0x02) return { type }
+  const payloadLen = dv.getUint32(24, true)
+  if (32 + payloadLen > buffer.byteLength) return null
+  const frame = new DataView(buffer, 32, payloadLen)
+  if (payloadLen < 16) return null
+  const frameSeq = frame.getUint32(0, true)
+  const tileCount = frame.getUint16(4, true)
+  const codec = frame.getUint8(6)
+  const flags = frame.getUint8(7)
+  const screenW = frame.getUint16(8, true)
+  const screenH = frame.getUint16(10, true)
+  const entries = []
+  for (let i = 0; i < tileCount; i += 1) {
+    const at = 16 + i * 16
+    if (at + 16 > payloadLen) return null
+    entries.push({
+      x: frame.getUint16(at, true), y: frame.getUint16(at + 2, true),
+      w: frame.getUint16(at + 4, true), h: frame.getUint16(at + 6, true),
+      len: frame.getUint32(at + 12, true),
+    })
+  }
+  let offset = 16 + tileCount * 16
+  const tiles = []
+  for (const entry of entries) {
+    if (offset + entry.len > payloadLen) return null
+    tiles.push({ ...entry, bytes: new Uint8Array(buffer, 32 + offset, entry.len) })
+    offset += entry.len
+  }
+  return {
+    type, frameSeq, tileCount, codec, screenW, screenH, tiles,
+    keyframe: (flags & 0x01) !== 0,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Canvas painting. Each target owns its canvas and a promise chain so async
+// decodes (JPEG/PNG/deflate) still land in packet order.
+// ---------------------------------------------------------------------------
+const targets = {
+  track: { canvas: $('track'), ctx: $('track').getContext('2d', { willReadFrequently: true }), ready: false, chain: Promise.resolve(), count: 0 },
+  molk: { canvas: $('molk'), ctx: $('molk').getContext('2d', { willReadFrequently: true }), ready: false, chain: Promise.resolve(), count: 0 },
+}
+
+function ensureSize(target, width, height) {
+  if (!width || !height) return false
+  if (target.canvas.width !== width || target.canvas.height !== height) {
+    target.canvas.width = width
+    target.canvas.height = height
+    target.ctx.imageSmoothingEnabled = false
+  }
+  return true
+}
+
+function enqueue(target, job) {
+  target.chain = target.chain.then(job).catch((error) => {
+    state.unsupported += 1
+    log(`paint: ${error}`)
+  })
+  return target.chain
+}
+
+async function inflate(bytes, format = 'deflate') {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('no DecompressionStream')
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
+async function putRaw(target, x, y, w, h, codec, bytes) {
+  let data = bytes
+  let kind = codec
+  if (codec === CODEC.deflate_bgra) { data = await inflate(bytes); kind = CODEC.bgra }
+  else if (codec === CODEC.deflate_rgb24) { data = await inflate(bytes); kind = CODEC.rgb24 }
+  else if (codec === CODEC.deflate_rgb565) { data = await inflate(bytes); kind = CODEC.rgb565 }
+  else if (codec === CODEC.deflate_gray8) { data = await inflate(bytes); kind = CODEC.gray8 }
+
+  const pixels = w * h
+  const image = target.ctx.createImageData(w, h)
+  const out = image.data
+  if (kind === CODEC.bgra) {
+    if (data.length < pixels * 4) throw new Error('short bgra tile')
+    for (let i = 0, j = 0; i < pixels; i += 1, j += 4) {
+      out[j] = data[j + 2]; out[j + 1] = data[j + 1]
+      out[j + 2] = data[j]; out[j + 3] = 255
+    }
+  } else if (kind === CODEC.rgb24) {
+    if (data.length < pixels * 3) throw new Error('short rgb24 tile')
+    for (let i = 0, j = 0, k = 0; i < pixels; i += 1, j += 4, k += 3) {
+      out[j] = data[k]; out[j + 1] = data[k + 1]
+      out[j + 2] = data[k + 2]; out[j + 3] = 255
+    }
+  } else if (kind === CODEC.rgb565) {
+    if (data.length < pixels * 2) throw new Error('short rgb565 tile')
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    for (let i = 0, j = 0; i < pixels; i += 1, j += 4) {
+      const v = view.getUint16(i * 2, true)
+      out[j] = ((v >> 11) & 0x1f) << 3
+      out[j + 1] = ((v >> 5) & 0x3f) << 2
+      out[j + 2] = (v & 0x1f) << 3
+      out[j + 3] = 255
+    }
+  } else if (kind === CODEC.gray8) {
+    if (data.length < pixels) throw new Error('short gray8 tile')
+    for (let i = 0, j = 0; i < pixels; i += 1, j += 4) {
+      out[j] = out[j + 1] = out[j + 2] = data[i]; out[j + 3] = 255
+    }
+  } else {
+    throw new Error(`raw codec ${kind} is not painted`)
+  }
+  target.ctx.putImageData(image, x, y)
+}
+
+async function putImage(target, x, y, w, h, mime, bytes) {
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }))
+  target.ctx.drawImage(bitmap, x, y, w, h)
+  bitmap.close?.()
+}
+
+function paintFrame(buffer, target, source) {
+  const packet = parseMolk(buffer)
+  if (packet === null) { state.unsupported += 1; return }
+  if (packet.type !== 0x02) return
+  if (STREAM_CODECS.has(packet.codec)) {
+    // A full-screen stream picture needs WebCodecs or the RTP track. Counting
+    // it as unsupported keeps the spike honest instead of painting garbage.
+    state.unsupported += 1
+    return
+  }
+  ensureSize(target, packet.screenW, packet.screenH)
+  enqueue(target, async () => {
+    for (const tile of packet.tiles) {
+      if (packet.codec === CODEC.jpeg) {
+        await putImage(target, tile.x, tile.y, tile.w, tile.h, 'image/jpeg', tile.bytes)
+      } else if (packet.codec === CODEC.png) {
+        await putImage(target, tile.x, tile.y, tile.w, tile.h, 'image/png', tile.bytes)
+      } else {
+        await putRaw(target, tile.x, tile.y, tile.w, tile.h, packet.codec, tile.bytes)
+      }
+    }
+  })
+  target.count += 1
+  if (source === 'ws') { state.molkWs += 1 } else { state.molkDc += 1 }
+}
+
+// The video track is painted through requestAnimationFrame (or the newer
+// requestVideoFrameCallback), which is exactly what the real client does.
+function paintVideo(target, video) {
+  ensureSize(target, video.videoWidth || 1280, video.videoHeight || 720)
+  const draw = () => {
+    if (video.videoWidth && video.videoHeight) {
+      ensureSize(target, video.videoWidth, video.videoHeight)
+      target.ctx.drawImage(video, 0, 0, target.canvas.width, target.canvas.height)
+      state.trackFrames += 1
+    }
+    if ('requestVideoFrameCallback' in video) {
+      video.requestVideoFrameCallback(draw)
+    } else {
+      requestAnimationFrame(draw)
+    }
+  }
+  if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(draw)
+  else requestAnimationFrame(draw)
+}
+
+// ---------------------------------------------------------------------------
+// Core mode: session WebSocket + host offer
+// ---------------------------------------------------------------------------
+let ws = null
+let pc = null
+let pullTimer = null
+
+function wsUrl(host, port) {
+  return `ws://${host}:${port}/ws/session`
+}
+
+function hello(token) {
+  // Both capability shapes, like the real client: the nested object is what a
+  // current host reads first, the flat booleans are what older hosts read. A
+  // nested-only hello is enough for `webrtc`, but the host's stream routing
+  // reads `h264_stream`, so sending only one shape can leave the video track
+  // without a codec even though the track itself came up.
+  const video = {
+    h264: true, webrtc: true, video_push: true, seq_clock: true,
+  }
+  return JSON.stringify({
+    type: 'hello', token, protocol: 1, intent: 'desktop', client: 'molink-web',
+    name: 'webrtc-spike',
+    // Flat mirror of the same claims (the pre-capabilities vocabulary).
+    h264_stream: true, webrtc: true, video_push: true, seq_clock: true,
+    capabilities: {
+      video,
+      channels: ['video', 'control'],
+    },
+  })
+}
+
+function connectCore(host, port, token) {
+  teardown()
+  state.mode = 'core'
+  state.coreConnected = false
+  renderStatus()
+  log(`ws: ${wsUrl(host, port)}`)
+  ws = new WebSocket(wsUrl(host, port))
+  ws.binaryType = 'arraybuffer'
+  ws.onopen = () => {
+    state.coreConnected = true
+    log('ws: open, sending hello')
+    ws.send(hello(token))
+  }
+  ws.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      handleText(event.data)
+    } else {
+      paintFrame(event.data, targets.molk, 'ws')
+    }
+  }
+  ws.onerror = () => fail(
+    'websocket error (a file:// page cannot open ws://; serve this page ' +
+    'over http://127.0.0.1)')
+  ws.onclose = (event) => {
+    state.coreConnected = false
+    state.dcOpen = false
+    log(`ws: closed code=${event.code} reason=${event.reason || ''}`)
+    renderStatus()
+  }
+}
+
+function handleText(text) {
+  let message
+  try { message = JSON.parse(text) } catch { return }
+  switch (message.type) {
+    case 'welcome': {
+      // The host is the offerer, so ICE candidates never ride in `welcome`:
+      // they arrive as separate `rtc-ice` messages. `welcome` only carries the
+      // ICE servers both sides should use (empty means host candidates only,
+      // which is what a LAN/loopback session needs).
+      state.iceServers = Array.isArray(message.ice_servers)
+        ? message.ice_servers.slice()
+        : []
+      log(`welcome: webrtc=${message.webrtc} ice=[${state.iceServers.join(',')}] ` +
+          `streams=${JSON.stringify(message.stream_codecs || [])}`)
+      // Pull mode works even when the page is not considered visible: one
+      // request-frame per tick keeps the tile/JPEG baseline flowing.
+      if (pullTimer === null) {
+        pullTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'request-frame' }))
+          }
+        }, 250)
+      }
+      break
+    }
+    case 'rtc-offer':
+      acceptOffer(message.sdp).catch((error) => fail(`offer: ${error}`))
+      break
+    case 'rtc-ice':
+      if (pc && typeof message.candidate === 'string' && message.candidate !== '') {
+        state.iceCandidates += 1
+        pc.addIceCandidate({ candidate: message.candidate, sdpMid: message.mid || '' })
+          .catch((error) => log(`ice: ${error}`))
+      }
+      break
+    case 'error':
+      fail(`${message.code || 'error'}: ${message.message || ''}`)
+      break
+    default:
+      break
+  }
+}
+
+async function acceptOffer(sdp) {
+  if (typeof RTCPeerConnection === 'undefined') {
+    fail('this browser has no RTCPeerConnection')
+    return
+  }
+  if (!sdp) { fail('rtc-offer without SDP'); return }
+  state.offerSeen = true
+  teardownPeer()
+  const iceServers = (state.iceServers || []).map((url) => ({ urls: url }))
+  pc = new RTCPeerConnection({ iceServers })
+  attachPeer(pc, 'core')
+  await pc.setRemoteDescription({ type: 'offer', sdp })
+  const answer = await pc.createAnswer()
+  await pc.setLocalDescription(answer)
+  state.answerSent = true
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'rtc-answer', sdp: answer.sdp || '' }))
+  }
+  log(`answer: ${(answer.sdp || '').length} bytes, candidates=${state.iceCandidates}`)
+  renderStatus()
+}
+
+function attachPeer(peer, label) {
+  peer.onicecandidate = (event) => {
+    if (!event.candidate) return
+    if (label === 'core' && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: 'rtc-ice', candidate: event.candidate.candidate,
+        mid: event.candidate.sdpMid || '',
+      }))
+    }
+  }
+  peer.onconnectionstatechange = () => {
+    state.pcState = peer.connectionState
+    log(`${label}: connection=${peer.connectionState}`)
+    renderStatus()
+  }
+  peer.oniceconnectionstatechange = () => {
+    state.iceState = peer.iceConnectionState
+    log(`${label}: ice=${peer.iceConnectionState}`)
+    renderStatus()
+  }
+  peer.ontrack = (event) => {
+    log(`${label}: track ${event.track.kind} id=${event.track.id}`)
+    const video = document.createElement('video')
+    video.autoplay = true
+    video.muted = true
+    video.playsInline = true
+    video.srcObject = event.streams[0] || new MediaStream([event.track])
+    video.play().catch((error) => log(`track play: ${error}`))
+    paintVideo(targets.track, video)
+  }
+  peer.ondatachannel = (event) => {
+    const channel = event.channel
+    log(`${label}: data channel '${channel.label}'`)
+    if (channel.label !== 'molink') return
+    channel.binaryType = 'arraybuffer'
+    state.channel = channel
+    window.__spikeChannel = channel
+    channel.onopen = () => { state.dcOpen = true; renderStatus() }
+    channel.onclose = () => { state.dcOpen = false; renderStatus() }
+    channel.onmessage = (message) => {
+      if (typeof message.data === 'string') {
+        log(`${label} dc: ${message.data.slice(0, 160)}`)
+      } else {
+        // A host that frames MOLK itself; today the core sends H.264 as RTP.
+        paintFrame(message.data, targets.molk, 'dc')
+      }
+    }
+  }
+}
+
+function requestFrame() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'request-frame' }))
+    log('request-frame sent')
+  }
+}
+
+function teardownPeer() {
+  if (pc) {
+    try { pc.close() } catch { /* already closed */ }
+    pc = null
+  }
+  state.pcState = 'closed'
+  state.iceState = 'closed'
+  state.dcOpen = false
+}
+
+function teardown() {
+  if (pullTimer !== null) { clearInterval(pullTimer); pullTimer = null }
+  teardownPeer()
+  if (ws) {
+    try { ws.close() } catch { /* already closed */ }
+    ws = null
+  }
+  state.offerSeen = false
+  state.answerSent = false
+  state.iceCandidates = 0
+  renderStatus()
+}
+
+// ---------------------------------------------------------------------------
+// Self-test: two in-page peers. Proves the MOLK-over-DataChannel parser and the
+// track-to-canvas painter with no host and no proxy.
+// ---------------------------------------------------------------------------
+function buildMolkFrame(seq, width, height) {
+  const tileCount = 1
+  const pixelBytes = width * height * 4
+  const payloadLen = 16 + tileCount * 16 + pixelBytes
+  const buffer = new ArrayBuffer(32 + payloadLen)
+  const dv = new DataView(buffer)
+  const u8 = new Uint8Array(buffer)
+  u8.set([0x4d, 0x4f, 0x4c, 0x4b], 0)       // "MOLK"
+  dv.setUint8(4, 1)                          // version
+  dv.setUint8(5, 0x02)                       // packet_type::frame
+  dv.setUint16(6, 1, true)                   // kPacketFlagKeyframe
+  dv.setUint32(8, 1, true)                   // session
+  dv.setUint32(12, seq, true)                // packet seq
+  dv.setBigUint64(16, BigInt(Date.now()) * 1000n, true)
+  dv.setUint32(24, payloadLen, true)
+  dv.setUint32(28, 0, true)
+  const out = 32
+  dv.setUint32(out, seq, true)               // frame_seq
+  dv.setUint16(out + 4, tileCount, true)
+  dv.setUint8(out + 6, CODEC.bgra)
+  dv.setUint8(out + 7, 0x01)                 // kFrameFlagKeyframe
+  dv.setUint16(out + 8, width, true)
+  dv.setUint16(out + 10, height, true)
+  dv.setUint16(out + 12, width, true)
+  dv.setUint16(out + 14, height, true)
+  const tile = out + 16
+  dv.setUint16(tile, 0, true); dv.setUint16(tile + 2, 0, true)
+  dv.setUint16(tile + 4, width, true); dv.setUint16(tile + 6, height, true)
+  dv.setUint8(tile + 8, 0x01)                // kTileFlagChanged
+  dv.setUint32(tile + 12, pixelBytes, true)
+  const pixels = new Uint8Array(buffer, 32 + 16 + tileCount * 16, pixelBytes)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * 4
+      pixels[i] = (x + seq * 4) & 0xff          // B
+      pixels[i + 1] = (y * 2) & 0xff            // G
+      pixels[i + 2] = (x * 2) & 0xff            // R
+      pixels[i + 3] = 255                       // A
+    }
+  }
+  return buffer
+}
+
+async function runSelfTest() {
+  teardown()
+  state.mode = 'selftest'
+  state.selftestConnected = false
+  renderStatus()
+  if (typeof RTCPeerConnection === 'undefined') {
+    fail('this browser has no RTCPeerConnection')
+    return
+  }
+  const a = new RTCPeerConnection()
+  const b = new RTCPeerConnection()
+  const videoSource = document.createElement('canvas')
+  videoSource.width = 640
+  videoSource.height = 360
+  const sourceCtx = videoSource.getContext('2d')
+  let tick = 0
+  setInterval(() => {
+    tick += 1
+    const gradient = sourceCtx.createLinearGradient(0, 0, 640, 360)
+    gradient.addColorStop(0, `hsl(${tick % 360} 80% 45%)`)
+    gradient.addColorStop(1, '#101820')
+    sourceCtx.fillStyle = gradient
+    sourceCtx.fillRect(0, 0, 640, 360)
+    sourceCtx.fillStyle = '#fff'
+    sourceCtx.font = '28px monospace'
+    sourceCtx.fillText(`track frame ${tick}`, 24, 48)
+  }, 1000 / 30)
+  const stream = videoSource.captureStream(30)
+  for (const track of stream.getTracks()) a.addTrack(track, stream)
+
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate)
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate)
+  b.ontrack = (event) => {
+    const video = document.createElement('video')
+    video.autoplay = true; video.muted = true; video.playsInline = true
+    video.srcObject = event.streams[0] || new MediaStream([event.track])
+    video.play().catch((error) => log(`selftest play: ${error}`))
+    paintVideo(targets.track, video)
+  }
+  const channel = a.createDataChannel('molink', { ordered: true })
+  channel.binaryType = 'arraybuffer'
+  b.ondatachannel = (event) => {
+    const incoming = event.channel
+    incoming.binaryType = 'arraybuffer'
+    incoming.onopen = () => { state.dcOpen = true; renderStatus() }
+    incoming.onclose = () => { state.dcOpen = false; renderStatus() }
+    incoming.onmessage = (message) => {
+      paintFrame(message.data, targets.molk, 'dc')
+      renderStatus()
+    }
+  }
+  channel.onopen = () => {
+    log('selftest: data channel open, streaming MOLK frames over it')
+    let seq = 0
+    const send = () => {
+      if (channel.readyState !== 'open') return
+      channel.send(buildMolkFrame(seq, 320, 180))
+      seq += 1
+      setTimeout(send, 250)
+    }
+    send()
+  }
+  b.onconnectionstatechange = () => {
+    log(`selftest: b connection=${b.connectionState}`)
+    if (b.connectionState === 'connected') {
+      state.selftestConnected = true
+      state.pcState = 'connected'
+      renderStatus()
+    }
+  }
+  const offer = await a.createOffer()
+  await a.setLocalDescription(offer)
+  await b.setRemoteDescription(offer)
+  const answer = await b.createAnswer()
+  await b.setLocalDescription(answer)
+  await a.setRemoteDescription(answer)
+  log('selftest: offer/answer exchanged')
+}
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+$('cfg').addEventListener('submit', (event) => {
+  event.preventDefault()
+  const host = $('host').value.trim() || '127.0.0.1'
+  const port = Number($('port').value) || 28418
+  const token = $('token').value.trim()
+  if ($('mode').value === 'selftest') {
+    runSelfTest().catch((error) => fail(`selftest: ${error}`))
+  } else if (!token) {
+    fail('the core token is required in core mode')
+  } else {
+    connectCore(host, port, token)
+  }
+})
+$('kf').addEventListener('click', requestFrame)
+$('reset').addEventListener('click', () => {
+  teardown()
+  targets.track.count = 0
+  targets.molk.count = 0
+  log('reset')
+})
+
+const params = new URLSearchParams(location.search)
+for (const key of ['host', 'port', 'token', 'mode']) {
+  if (params.has(key)) $(key).value = params.get(key)
+}
+state.iceServers = []
+renderStatus()
+if (location.protocol === 'file:') {
+  log('note: core mode needs an http origin. Chrome blocks ws:// from a ' +
+      'file:// page; serve this directory over http://127.0.0.1 and reload. ' +
+      'self-test mode works as-is.')
+}
+log('spike loaded; fill the form or pass query parameters')
+if (params.get('autostart') === '1') {
+  if ($('mode').value === 'selftest') {
+    runSelfTest().catch((error) => fail(`selftest: ${error}`))
+  } else {
+    connectCore($('host').value.trim(), Number($('port').value),
+                $('token').value.trim())
+  }
+}
+</script>
+</html>

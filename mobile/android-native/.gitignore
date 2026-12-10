@@ -1,0 +1,6 @@
+# Gradle and Android build state. These are machine-specific caches; committing
+# them made every build look like a source change and bloated the history.
+.gradle/
+build/
+app/build/
+local.properties

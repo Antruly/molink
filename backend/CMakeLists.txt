@@ -3392,6 +3392,58 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
   add_test(NAME id_register COMMAND molink-core-id-register-test)
 endif()
 
+# The device ID has one source of truth. Registration and every heartbeat write
+# the directory's answer back to server.json, and /api/device, the home page
+# and the logs all derive their value from public_device_id(). The test drives
+# a real server_client against a scripted directory: a stale server.json is
+# overwritten, the token and URL survive, and a heartbeat that changes the
+# display id is persisted too.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
+  add_executable(molink-core-id-source-test
+    tests/id_source_of_truth_test.cpp
+    src/net/directory_http.cpp
+    src/net/id_register_diagnostics.cpp
+    src/net/device_address.cpp
+    src/net/endpoint.cpp
+    src/server_status_json.cpp
+    src/server_client.cpp
+    src/auth_state.cpp
+    src/settings.cpp
+    src/config.cpp
+    src/download_root.cpp
+    src/platform/platform_executable.cpp
+    src/platform/platform_host.cpp
+    src/platform/file_info.cpp
+    src/platform/net_addresses.cpp
+    src/platform/host_address.cpp
+    src/identity.cpp
+    src/totp.cpp
+    src/util.cpp
+    src/transport/tls_pin.cpp
+  )
+  target_include_directories(molink-core-id-source-test PRIVATE
+    src ${UVP_UVCPP_PREFIX}/include)
+  target_link_directories(molink-core-id-source-test PRIVATE
+    ${UVP_UVCPP_PREFIX}/lib)
+  target_compile_definitions(molink-core-id-source-test PRIVATE
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-id-source-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-id-source-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER ${uvp_config} uvp_config_upper)
+    set_target_properties(molink-core-id-source-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-id-source-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME id_source_of_truth COMMAND molink-core-id-source-test)
+endif()
+
 # Slow-receiver pressure on the real relay transport: a loopback WebSocket
 # server stops reading while file traffic is pushed, and the transport has to
 # apply backpressure instead of growing the client's send queue.

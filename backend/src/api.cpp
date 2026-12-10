@@ -876,9 +876,18 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
   app.get("/healthz", health);
   app.get("/api/health", health);
 
-  app.get("/api/state",
-          [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
-                 uvcpp_web_next) {
+/// The ID every surface shows. A prepared route captures this lambda once and
+/// every handler reads the same live value from the same two inputs, so
+/// /api/device, /api/state and the login reply can never disagree.
+const auto device_public_id = [deps]() {
+  return public_device_id(
+      deps.device_id, deps.server ? deps.server->status() : server_status{});
+};
+
+app.get("/api/state",
+          [deps, device_public_id](uvcpp_web_request& req,
+                                   uvcpp_web_response& resp,
+                                   uvcpp_web_next) {
             uvcpp_json j;
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
@@ -886,7 +895,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             j["protocol"] = protocol::kProtocolVersion;
             j["protocol_min"] = protocol::kProtocolMin;
             j["protocol_max"] = protocol::kProtocolMax;
-            j["device_id"] = deps.device_id;
+            j["device_id"] = device_public_id();
             const bool local = is_loopback_peer(req.peer_ip());
             j["local"] = local;
             const app_settings current_settings =
@@ -932,6 +941,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               server["online"] = status.online;
               server["device_id"] = status.device_id;
               server["display_id"] = status.display_id;
+              // The same value `/api/device` and the home page show, so a
+              // client never has to guess which of the three to trust.
+              server["public_id"] = device_public_id();
               server["domain"] = status.domain;
               server["domain_valid"] = status.domain_valid;
               server["last_error"] = status.last_error;
@@ -1101,8 +1113,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
           });
 
   app.post("/api/login",
-           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
-                  uvcpp_web_next) {
+           [deps, device_public_id](uvcpp_web_request& req,
+                                    uvcpp_web_response& resp,
+                                    uvcpp_web_next) {
              if (!deps.lock) {
                resp.status(503).json_str(R"({"error":"locking unavailable"})");
                resp.end();
@@ -1178,7 +1191,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              uvcpp_json j;
              j["ok"] = true;
              j["session_token"] = deps.auth->create_session();
-             j["device_id"] = deps.device_id;
+             j["device_id"] = device_public_id();
              j["service"] = MOLINK_CORE_SERVICE;
              j["version"] = MOLINK_VERSION;
              j["protocol"] = 1;
@@ -1379,8 +1392,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
           });
 
   app.post("/api/chat",
-           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
-                  uvcpp_web_next) {
+           [deps, device_public_id](uvcpp_web_request& req,
+                                    uvcpp_web_response& resp,
+                                    uvcpp_web_next) {
              if (!is_loopback_peer(req.peer_ip()) || !deps.chat) {
                resp.status(403).json_str(R"({"code":"loopback_only"})");
                resp.end();
@@ -1396,7 +1410,11 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
              }
              const std::string host_name =
                  deps.auth ? deps.auth->settings().device_name : std::string();
-             deps.chat->post("host", text, host_name, deps.device_id, 0);
+             // The chat line identifies the host by the same id the UI shows,
+             // not by a local identity the directory may never have seen.
+             deps.chat->post(
+                 "host", text, host_name,
+                 device_public_id(), 0);
              resp.status(204).end();
            });
 
@@ -2611,9 +2629,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
            });
 
   app.get("/api/device",
-          [deps, virtual_clipboard_service](uvcpp_web_request& req,
-                                            uvcpp_web_response& resp,
-                                            uvcpp_web_next) {
+          [deps, virtual_clipboard_service,
+           device_public_id](uvcpp_web_request& req, uvcpp_web_response& resp,
+                             uvcpp_web_next) {
             // Loopback-only, and the local UI is exempt from the idle lock.
             // /api/device is exempt from the bearer-token middleware (a shell
             // adopts a core it did not spawn), so a remote session verifies
@@ -2644,7 +2662,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               return;
             }
             uvcpp_json j;
-            j["device_id"] = deps.device_id;
+            j["device_id"] = device_public_id();
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
             j["version"] = MOLINK_VERSION;
@@ -4268,9 +4286,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
            });
 
   app.get("/api/info",
-          [deps, virtual_clipboard_service](uvcpp_web_request& req,
-                                            uvcpp_web_response& resp,
-                                            uvcpp_web_next) {
+          [deps, virtual_clipboard_service,
+           device_public_id](uvcpp_web_request& req, uvcpp_web_response& resp,
+                             uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
@@ -4279,7 +4297,7 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             uvcpp_json j;
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
-            j["device_id"] = deps.device_id;
+            j["device_id"] = device_public_id();
             j["version"] = MOLINK_VERSION;
             j["protocol"] = protocol::kProtocolVersion;
             j["protocol_min"] = protocol::kProtocolMin;
