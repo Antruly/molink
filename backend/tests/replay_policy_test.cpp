@@ -44,12 +44,36 @@ void test_new_client_requests_keyframe() {
              replay_action::request_keyframe,
          "old pending frame cannot bootstrap a new client");
 }
+
+void test_push_backlog_window() {
+  using molink::viewer_backlog_beyond_window;
+  constexpr int window = 3;
+  // One or two pictures behind is normal push operation: replay them.
+  expect(!viewer_backlog_beyond_window(window, true, true, 1),
+         "one pending picture is replayed");
+  expect(!viewer_backlog_beyond_window(window, true, true, 3),
+         "a backlog exactly at the window is still replayed");
+  // Past the window the viewer cannot paint them before the next arrives.
+  expect(viewer_backlog_beyond_window(window, true, true, 4),
+         "a backlog past the window is skipped");
+  expect(viewer_backlog_beyond_window(window, true, true, 46),
+         "a 1 fps viewer on a 30 fps capture is far past the window");
+  // Pull sessions keep their request/answer semantics.
+  expect(!viewer_backlog_beyond_window(window, false, true, 46),
+         "pull sessions are not skipped by the push rule");
+  // A viewer that never acknowledged (old client) is not held back.
+  expect(!viewer_backlog_beyond_window(window, true, false, 46),
+         "a viewer without frame_ack keeps the old behaviour");
+  expect(!viewer_backlog_beyond_window(0, true, true, 46),
+         "a zero window disables the rule");
+}
 }  // namespace
 
 int main() {
   test_normal_replay();
   test_slow_client_skips();
   test_new_client_requests_keyframe();
+  test_push_backlog_window();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
