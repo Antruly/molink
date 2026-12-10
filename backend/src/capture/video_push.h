@@ -35,18 +35,13 @@ class video_push_clock {
   /// for hysteresis so a queue that crosses the threshold for one tick does
   /// not make the picture flap between 10 and 5 fps.
   static constexpr uint64_t kPressureRecoverMs = 2000;
-  /// Frames a viewer may leave unpainted before the clock treats it as a
-  /// backlog. Frame acknowledgements arrive per painted picture, so this is
-  /// the send window in frames, not bytes: three frames at 30 fps is 100 ms
-  /// of queue, and a viewer that needs longer is asking for a lower rate.
+  /// Frames a viewer may leave unpainted before the sender passes it over.
+  /// Frame acknowledgements arrive per painted picture, so this is the send
+  /// window in frames, not bytes: three frames at 30 fps is 100 ms of queue,
+  /// and a viewer that needs longer is asking for a lower rate. The window is
+  /// the flow control; the clock keeps running at the capture rate so a slot
+  /// that frees up is used on the next tick, not a second later.
   static constexpr int kAckWindowFrames = 3;
-  /// The rate drops one halving per second at most: a single late ack after a
-  /// garbage collection pause must not collapse a 60 fps stream to 5 fps.
-  static constexpr uint64_t kAckStepMs = 1000;
-  /// The viewer has acknowledged everything in the window for this long before
-  /// the clock recovers one step, so a picture hovering at the edge does not
-  /// flap between two rates.
-  static constexpr uint64_t kAckRecoverMs = 1000;
 
   explicit video_push_clock(int target_fps = kDefaultFps)
       : base_fps_(clamp_fps(target_fps)), fps_(base_fps_) {}
@@ -59,7 +54,6 @@ class video_push_clock {
     // A pressure episode keeps the cap it entered with: raising the capture
     // ceiling while a queue is still draining must not raise the tile rate.
     if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
-    if (ack_limited_) fps_ = std::min(fps_, ack_fps_);
   }
 
   int target_fps() const { return base_fps_; }
@@ -70,9 +64,6 @@ class video_push_clock {
   /// the capture rate -- 10 fps becomes 5 -- and only recovers after
   /// kPressureRecoverMs without pressure.
   bool pressure_limited() const { return pressure_limited_; }
-
-  /// True when a viewer's unacknowledged frames are holding the clock down.
-  bool ack_limited() const { return ack_limited_; }
 
   /// True when a frame is due at @p now_ms. A due call advances the clock, so
   /// a skipped send (nothing new to show, or a refused transport) does not
@@ -110,58 +101,6 @@ class video_push_clock {
       if (fps_ >= base_fps_) limited_ = false;
     }
     if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
-  }
-
-  /// Frame acknowledgements from the viewer: how many pictures were sent but
-  /// not painted yet. `note_viewer()` learns the same thing from a one-second
-  /// paint-rate sample, which is too late to keep the queue short; this is the
-  /// per-frame signal, so the host stops adding frames while a viewer is still
-  /// painting the previous ones.
-  ///
-  /// The rule is the same shape as `note_backpressure()`: enter immediately,
-  /// step the rate down once per kAckStepMs while the window stays full, and
-  /// recover one step only after kAckRecoverMs inside the window. Only the
-  /// slowest acknowledged viewer is fed in, and the caller stops calling this
-  /// once a viewer's acknowledgment goes stale.
-  void note_inflight(int frames_in_flight, uint64_t now_ms) {
-    if (frames_in_flight < 0) frames_in_flight = 0;
-    if (frames_in_flight >= kAckWindowFrames) {
-      // The window is full right now; recovery is measured from here.
-      last_ack_ms_ = now_ms;
-      if (!ack_limited_ || last_ack_step_ms_ == 0 ||
-          now_ms < last_ack_step_ms_ ||
-          now_ms - last_ack_step_ms_ >= kAckStepMs) {
-        last_ack_step_ms_ = now_ms;
-        fps_ = std::max(kMinViewerFps, fps_ / 2);
-        if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
-      }
-      ack_limited_ = true;
-      ack_fps_ = fps_;
-      return;
-    }
-    if (!ack_limited_) return;
-    // One quiet tick is not recovery: the window has to stay clear for
-    // kAckRecoverMs, and then the rate climbs one step per kAckRecoverMs.
-    if (now_ms < last_ack_ms_ ||
-        now_ms - last_ack_ms_ < kAckRecoverMs) {
-      return;
-    }
-    if (now_ms >= last_ack_recover_ms_ &&
-        now_ms - last_ack_recover_ms_ < kAckRecoverMs) {
-      return;
-    }
-    last_ack_recover_ms_ = now_ms;
-    // Relative to the rate in force, for the same reason as `note_viewer()`:
-    // a quarter of the capture ceiling is a seven-frame jump at 30 fps, which
-    // hands a viewer painting once a second eight pictures the instant its
-    // window clears (issue #500).
-    fps_ = std::min(base_fps_, fps_ + std::max(1, fps_ / 4));
-    if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
-    ack_fps_ = fps_;
-    if (fps_ >= base_fps_ && !pressure_limited_) {
-      ack_limited_ = false;
-      ack_fps_ = base_fps_;
-    }
   }
 
   /// Send-queue backlog / per-frame encode pressure from the app-loop send
@@ -208,14 +147,6 @@ class video_push_clock {
   bool pressure_limited_ = false;
   int pressure_fps_ = kMinFps;
   uint64_t last_pressure_ms_ = 0;
-  /// The slowest viewer is leaving frames unpainted. Kept separate from the
-  /// two above for the same reason: only an acknowledgement inside the window
-  /// may lift this cap.
-  bool ack_limited_ = false;
-  int ack_fps_ = kDefaultFps;
-  uint64_t last_ack_ms_ = 0;
-  uint64_t last_ack_step_ms_ = 0;
-  uint64_t last_ack_recover_ms_ = 0;
   bool started_ = false;
   uint64_t last_ms_ = 0;
   uint64_t last_viewer_ms_ = 0;
