@@ -86,6 +86,22 @@ void test_viewer_recovery() {
   expect(clock.fps() == 60, "the ceiling holds");
 }
 
+void test_viewer_never_sent_below_its_paint_rate() {
+  molink::video_push_clock clock(30);
+  clock.due(0);
+  // A 4 fps viewer: halving walks 30 -> 15 -> 7, but 7 is a rate it cannot
+  // paint, and the pictures under it are the ones it overwrites before
+  // drawing them. The floor is the paint rate itself (issue #512).
+  clock.note_viewer(4.0, 2, 1000);
+  expect(clock.fps() == 15, "the first slow second halves 30");
+  clock.note_viewer(4.0, 2, 2000);
+  expect(clock.fps() == 7, "the next halves again while above the paint rate");
+  clock.note_viewer(4.0, 2, 3000);
+  expect(clock.fps() == 4, "the clock stops at the paint rate");
+  clock.note_viewer(4.0, 1, 4000);
+  expect(clock.fps() == 4, "and holds there while the viewer keeps overwriting");
+}
+
 void test_drops_only_without_paint_loss() {
   molink::video_push_clock clock(30);
   clock.due(0);
@@ -129,6 +145,7 @@ int main() {
   test_target_changes();
   test_viewer_backpressure();
   test_viewer_recovery();
+  test_viewer_never_sent_below_its_paint_rate();
   test_drops_only_without_paint_loss();
   test_tile_pressure_halves_and_recovers_with_hysteresis();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

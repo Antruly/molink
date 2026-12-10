@@ -86,23 +86,38 @@ class video_push_clock {
   }
 
   /// Viewer feedback, at most once a second. Painting well below the clock
-  /// with drops means the viewer, not the codec, is the limit: halve the
-  /// rate. A viewer that keeps up recovers one step at a time, so a single
-  /// good second does not immediately overload it again.
+  /// with drops means the viewer, not the codec, is the limit: step down by
+  /// half -- but never below what the viewer actually paints, because every
+  /// picture under that rate is one it overwrites before drawing it (a 4 fps
+  /// viewer was handed 5 fps and dropped one picture a second, issue #512).
+  /// The same measurement raises the rate, and that step is bounded by the
+  /// paint rate too, so the two rates meet instead of flapping between them.
   void note_viewer(double paint_fps, int dropped, uint64_t now_ms) {
     if (last_viewer_ms_ != 0 && now_ms - last_viewer_ms_ < 1000) return;
     last_viewer_ms_ = now_ms;
     if (paint_fps <= 0.0) return;
-    if (paint_fps < fps_ * 0.6 && dropped > 0) {
+    const int painted = (std::max)(
+        kMinViewerFps, static_cast<int>(paint_fps + 0.5));
+    if (paint_fps < fps_ * 0.9 && dropped > 0) {
       limited_ = true;
-      fps_ = (std::max)(kMinViewerFps, fps_ / 2);
+      fps_ = (std::max)(painted, fps_ / 2);
     } else if (paint_fps >= fps_ * 0.9 && fps_ < base_fps_) {
       // The recovery step is relative to the rate in force, not to the
       // capture ceiling. A quarter of the ceiling is seven frames at 30 fps,
       // so a viewer painting once a second was handed eight frames the moment
       // it looked healthy -- and the clock sat oscillating around whatever
       // that step landed on instead of following the viewer (issue #500).
-      fps_ = (std::min)(base_fps_, fps_ + (std::max)(1, fps_ / 4));
+      int next = (std::min)(base_fps_, fps_ + (std::max)(1, fps_ / 4));
+      // A viewer that overwrites pictures is already at its own limit: its
+      // paint rate is the highest rate it can hold, so the step stops there
+      // instead of going one frame past it and being cut back next second
+      // (issue #512). A viewer that drops nothing is limited by the clock,
+      // not by itself -- its paint rate is the arrival rate -- and must keep
+      // the full step, or the clock can never climb back to the capture rate.
+      if (dropped > 0) {
+        next = (std::min)(next, (std::max)(fps_, painted));
+      }
+      fps_ = next;
       if (fps_ >= base_fps_) limited_ = false;
     }
     if (pressure_limited_) fps_ = (std::min)(fps_, pressure_fps_);

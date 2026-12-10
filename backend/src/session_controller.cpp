@@ -1469,6 +1469,22 @@ void maybe_send_cursor(session_transport* transport,
   }
 }
 
+/// Counters for one push tick: the clock increments `due`, `posted`, `ran`,
+/// `held` and `sent`; the send path names the two declines it can explain -- a
+/// restart from a history keyframe and a wait for a stream keyframe. Issue #512
+/// needed them apart: a 4 fps viewer received 3.1 fps and only the send path
+/// can say which tick produced nothing.
+struct push_clock_tally {
+  std::atomic<uint64_t> due{0};
+  std::atomic<uint64_t> posted{0};
+  std::atomic<uint64_t> ran{0};
+  std::atomic<uint64_t> held{0};
+  std::atomic<uint64_t> sent{0};
+  std::atomic<uint64_t> declined{0};
+  std::atomic<uint64_t> restarts{0};
+  std::atomic<uint64_t> waits{0};
+};
+
 /// Sends whatever this session still needs to reach the newest capture.
 ///
 /// @param push the host drives the clock for this session: when there is
@@ -1477,7 +1493,8 @@ void maybe_send_cursor(session_transport* transport,
 ///        must not pay a packet for every idle tick.
 void send_capture_frame(session_transport* transport,
                         const std::shared_ptr<session_info>& session,
-                        const session_options& opt, bool push = false) {
+                        const session_options& opt, bool push = false,
+                        push_clock_tally* tally = nullptr) {
   if (!opt.capture) {
     send_empty_frame(transport, session, 0, 0, false);
     return;
@@ -1687,10 +1704,58 @@ void send_capture_frame(session_transport* transport,
       if (key >= 0) {
         video_pipeline().note_dropped(latest->seq -
                                       static_cast<uint32_t>(key) + 1);
+        // Issue #512: this branch runs on every tick a slow viewer is behind,
+        // and when the history holds no keyframe newer than the one already
+        // sent, `key` is that same picture -- the tick sends the same intra
+        // frame again instead of a new one. Name that case in the log: the
+        // chosen sequence, whether it repeats the last send, and the age of
+        // the picture in capture time, next to what the viewer reported. One
+        // line a second is enough to read a 4 fps run without a debugger.
+        static thread_local uint64_t last_restart_log_ms = 0;
+        const uint64_t restart_now = now_ms();
+        if (restart_now - last_restart_log_ms >= 1000) {
+          last_restart_log_ms = restart_now;
+          const auto key_frame =
+              opt.capture->find(static_cast<uint32_t>(key));
+          const uint64_t key_age_ms =
+              key_frame != nullptr && latest->ts_us > key_frame->ts_us
+                  ? (latest->ts_us - key_frame->ts_us) / 1000
+                  : 0;
+          diag().log(
+              diag_level::info, "video.push.restart",
+              "restarting from a history keyframe",
+              {{"session", std::to_string(session->id)},
+               {"key", std::to_string(static_cast<long long>(key))},
+               {"last", std::to_string(
+                            static_cast<long long>(session->last_capture_seq))},
+               {"same",
+                key == session->last_capture_seq ? "1" : "0"},
+               {"latest", std::to_string(latest->seq)},
+               {"behind", std::to_string(latest->seq - first)},
+               {"key_age_ms", std::to_string(key_age_ms)},
+               {"unpainted",
+                std::to_string(session->unpainted_sent_frames)},
+               {"paint_fps", std::to_string(
+                                 static_cast<int>(session->viewer_paint_fps))},
+               {"ack", std::to_string(
+                           static_cast<long long>(session->viewer_ack_seq))}});
+        }
         first = static_cast<uint32_t>(key);
         restart_from_keyframe = true;
+        // The picture after this one cannot come from the same keyframe: the
+        // history holds no newer one, so the next tick would look, find
+        // nothing, and spend the tick waiting for the keyframe it asked for
+        // then. Asking here puts that keyframe in the history by the time the
+        // tick for the viewer's next paint arrives (issue #512).
+        ask_keyframe(200);
+        if (tally != nullptr) {
+          tally->restarts.fetch_add(1, std::memory_order_relaxed);
+        }
       } else {
         video_pipeline().note_dropped(latest->seq - first + 1);
+        if (tally != nullptr) {
+          tally->waits.fetch_add(1, std::memory_order_relaxed);
+        }
         // A slow viewer needs a fresh keyframe every tick it is behind, not
         // once a second: the picture it asked for is superseded within ~8
         // capture frames, and the one-second throttle kept it frozen.
@@ -6889,14 +6954,6 @@ bool session_supervisor::av1_cpu_fast() {
 /// tick that produced no picture is otherwise invisible: the capture keeps
 /// producing, the queue keeps growing, and only a probe attached to a viewer
 /// can tell what is missing. These counters let the clock name the reason.
-struct push_clock_tally {
-  std::atomic<uint64_t> due{0};
-  std::atomic<uint64_t> posted{0};
-  std::atomic<uint64_t> ran{0};
-  std::atomic<uint64_t> held{0};
-  std::atomic<uint64_t> sent{0};
-  std::atomic<uint64_t> declined{0};
-};
 
 /// The host side of the frame clock (Phase 2 of the media transport rebuild).
 ///
@@ -7108,7 +7165,8 @@ void session_supervisor::run_push_clock() {
         }
         if (live->viewer_first_send_ms == 0) live->viewer_first_send_ms = now_ms;
         const int64_t seq_before = live->last_capture_seq;
-        send_capture_frame(transport.get(), live, options, /*push=*/true);
+        send_capture_frame(transport.get(), live, options, /*push=*/true,
+                           tally.get());
         if (live->last_capture_seq != seq_before) {
           tally->sent.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -7142,6 +7200,23 @@ void session_supervisor::run_push_clock() {
     } else if (now_ms >= push_tally_ms_ + 2000) {
       const uint64_t due_delta = due_now - push_tally_due_;
       const uint64_t sent_delta = sent_now - push_tally_sent_;
+      // The full tick account at debug level: what a 3 fps arrival out of a
+      // 4 fps viewer's cadence is made of has to be readable as numbers, not
+      // inferred from one line that only fires when nothing at all was sent.
+      diag().log(diag_level::debug, "video.push.tally", "push tick counters",
+                 {{"due", std::to_string(due_delta)},
+                  {"posted", std::to_string(posted_now - push_tally_posted_)},
+                  {"ran", std::to_string(ran_now - push_tally_ran_)},
+                  {"sent", std::to_string(sent_delta)},
+                  {"held", std::to_string(tally->held.load())},
+                  {"declined", std::to_string(tally->declined.load())},
+                  {"restarts", std::to_string(tally->restarts.load())},
+                  {"waits", std::to_string(tally->waits.load())},
+                  {"sessions", std::to_string(viewers)},
+                  {"inflight", std::to_string(worst_inflight)},
+                  {"window", std::to_string(worst_window)},
+                  {"paint_fps", std::to_string(static_cast<int>(slowest))},
+                  {"fps", std::to_string(clock.fps())}});
       if (due_delta > 0 && sent_delta == 0) {
         diag().log(diag_level::info, "video.push",
                    "clock due, no picture sent",
