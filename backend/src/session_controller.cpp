@@ -1531,8 +1531,14 @@ void send_capture_frame(session_transport* transport,
       // the *current* pixels directly and is not gated on the capture's
       // keyframe state, so it always bootstraps the picture. Only for a tile
       // capture: a stream viewer would have its tiles overwritten by the next
-      // stream keyframe anyway.
-      if (!latest->av1_only) {
+      // stream keyframe anyway, and the refresh is the heaviest picture this
+      // host can produce -- one uncompressed full screen, 4 MB at 1280x800,
+      // for a viewer that would otherwise need a few kilobytes of stream
+      // keyframe (issue #500). The newest frame's codec is not the test: the
+      // encoder holds a picture for a tick every so often, which made
+      // `av1_only` false while the stream was live and let a slow viewer pay
+      // the full-screen refresh instead of waiting one frame.
+      if (!opt.capture->stream_on()) {
         const uint64_t now = now_ms();
         if (session->last_keyframe_request_ms == 0 ||
             now - session->last_keyframe_request_ms >= 1000) {
