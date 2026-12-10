@@ -8,13 +8,24 @@
 #include <req/uvcpp_udp_send.h>
 #include <uvcpp/uvcpp_buf.h>
 
-#include "util.h"
+#include <chrono>
+
+#include "platform/socket.h"
 
 namespace molink {
 namespace {
 
 constexpr int kTickMs = 50;
 constexpr std::size_t kMaxDatagram = 65536;
+
+/// Monotonic milliseconds. The grace window only needs a local clock, and
+/// keeping it here lets the ICE agent be linked into a test without util.cpp.
+std::uint64_t monotonic_ms() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
 
 }  // namespace
 
@@ -34,37 +45,38 @@ ice_agent::ice_agent(uvcpp::uvcpp_loop* loop) : loop_(loop) {
 ice_agent::~ice_agent() { close(); }
 
 bool ice_agent::start(const std::string& stun_host, uint16_t stun_port,
-                      std::string& error) {
+                      std::string& error, ice_family family) {
   if (started_ || loop_ == nullptr) {
     error = "ICE agent already started";
     return false;
   }
-  udp_ = std::make_unique<uvcpp::uvcpp_udp>(loop_);
-  struct sockaddr_in bind_address;
-  std::memset(&bind_address, 0, sizeof(bind_address));
-  bind_address.sin_family = AF_INET;
-  bind_address.sin_addr.s_addr = htonl(INADDR_ANY);
-  bind_address.sin_port = htons(bind_port_);
-  if (udp_->bind(reinterpret_cast<const struct sockaddr*>(&bind_address), 0) !=
-      0) {
+  // A fixed port is what a firewall rule can admit; libjuice never binds a
+  // socket itself in external mode, so this is also the port it advertises
+  // through STUN and in every host candidate.
+  const platform::dual_stack_udp bound =
+      platform::bind_udp_dual_stack(bind_port_);
+  if (bound.fd == platform::invalid_socket) {
     error = bind_port_ == 0
                 ? "cannot bind the P2P UDP socket"
                 : "cannot bind the P2P UDP socket on port " +
                       std::to_string(bind_port_);
     return false;
   }
-  struct sockaddr_storage bound;
-  std::memset(&bound, 0, sizeof(bound));
-  int bound_len = sizeof(bound);
-  if (udp_->getsockname(reinterpret_cast<struct sockaddr*>(&bound),
-                        &bound_len) != 0) {
-    error = "cannot read the P2P UDP port";
+  if (family == ice_family::ipv6 && !bound.ipv6) {
+    platform::close_socket(bound.fd);
+    error = "this machine has no IPv6 socket for the P2P path";
     return false;
   }
-  uint16_t port = 0;
-  if (bound.ss_family == AF_INET) {
-    port = ntohs(reinterpret_cast<struct sockaddr_in*>(&bound)->sin_port);
+  ipv6_socket_ = bound.ipv6;
+
+  udp_ = std::make_unique<uvcpp::uvcpp_udp>(loop_);
+  if (udp_->open(static_cast<uv_os_sock_t>(bound.fd)) != 0) {
+    platform::close_socket(bound.fd);
+    udp_.reset();
+    error = "cannot adopt the P2P UDP socket";
+    return false;
   }
+  const uint16_t port = bound.port;
   if (port == 0) {
     error = "the P2P UDP socket has no port";
     return false;
@@ -93,7 +105,14 @@ bool ice_agent::start(const std::string& stun_host, uint16_t stun_port,
   config.external.user_ptr = this;
   config.external.local_address = nullptr;
   config.external.local_port = port;
-  config.external.address_family = JUICE_ADDRESS_FAMILY_IPV4;
+  // The socket is dual-stack, so libjuice may gather candidates from both
+  // families on the same port. A single-family agent still runs on that
+  // socket; the family filter below only trims the candidate list.
+  config.external.address_family =
+      !ipv6_socket_                  ? JUICE_ADDRESS_FAMILY_IPV4
+      : family == ice_family::ipv4   ? JUICE_ADDRESS_FAMILY_IPV4
+      : family == ice_family::ipv6   ? JUICE_ADDRESS_FAMILY_IPV6
+                                     : JUICE_ADDRESS_FAMILY_ANY;
   config.cb_state_changed = &ice_agent::on_state;
   config.cb_candidate = &ice_agent::on_candidate;
   config.cb_gathering_done = &ice_agent::on_gathering_done;
@@ -183,7 +202,18 @@ std::string ice_agent::selected_remote() const {
                                    sizeof(remote)) != 0) {
     return {};
   }
-  return std::string(remote);
+  std::string text = remote;
+  // libjuice formats `host:port` without brackets. A peer reached over the
+  // dual-stack socket's IPv4 half shows up as `::ffff:a.b.c.d:port`; callers
+  // above this layer expect the plain IPv4 spelling they saw before.
+  const std::size_t colon = text.rfind(':');
+  if (colon != std::string::npos) {
+    std::string host = text.substr(0, colon);
+    if (platform::unmap_v4_mapped(host)) {
+      return host + text.substr(colon);
+    }
+  }
+  return text;
 }
 
 void ice_agent::receive_datagram(const uint8_t* data, std::size_t len,
@@ -205,7 +235,7 @@ void ice_agent::tick() {
   // callback fires at most once, and close()/destruction clears it entirely.
   const ice_disconnect_grace::result result = grace_.observe(
       current == JUICE_STATE_FAILED,
-      current == JUICE_STATE_DISCONNECTED, now_ms());
+      current == JUICE_STATE_DISCONNECTED, monotonic_ms());
   if (result != ice_disconnect_grace::result::close_now) return;
   auto notify = std::move(session_state_);
   notify(current);
@@ -239,6 +269,17 @@ int ice_agent::sendto_callback(void* user_ptr, const void* data,
       dst == nullptr) {
     return -1;
   }
+  // libjuice keeps the peer's candidate address verbatim, and a remote that
+  // only offered IPv4 arrives as a sockaddr_in. A dual-stack socket can only
+  // reach that peer through its IPv4-mapped form, so the rewrite happens here,
+  // once, instead of inside every candidate.
+  const struct sockaddr* target = static_cast<const struct sockaddr*>(dst);
+  struct sockaddr_storage mapped;
+  platform::socket_length mapped_length = 0;
+  if (agent->ipv6_socket_ &&
+      platform::map_v4_to_v6(target, mapped, mapped_length)) {
+    target = reinterpret_cast<const struct sockaddr*>(&mapped);
+  }
   // libuvcpp's async send queues in libuv, so a large fragmented keyframe is
   // paced by the loop instead of failing with EAGAIN.
   auto* payload = new udp_send_payload();
@@ -250,9 +291,8 @@ int ice_agent::sendto_callback(void* user_ptr, const void* data,
   request->init();
   request->set_uv_buf(&payload->buffer, false);
   request->set_data(payload);
-  const int rc = agent->udp_->send(
-      request, &payload->buffer, 1,
-      static_cast<const struct sockaddr*>(dst), on_udp_send);
+  const int rc = agent->udp_->send(request, &payload->buffer, 1, target,
+                                   on_udp_send);
   if (rc != 0) {
     delete payload;
     delete request;

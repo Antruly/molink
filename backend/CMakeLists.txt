@@ -3609,6 +3609,43 @@ if(MOLINK_BUILD_CORE)
   add_test(NAME p2p_relay_order COMMAND molink-core-p2p-relay-order-test)
 endif()
 
+# The ICE agent's socket is dual-stack: one port carries IPv4 and IPv6 host
+# candidates, an IPv4 peer is reached through the IPv4-mapped form, and a v6
+# pair connects without STUN. The test runs real libjuice agents between them
+# so the candidate list and the completed pair are observed, not assumed.
+if(MOLINK_BUILD_CORE)
+  add_executable(molink-core-ice-agent-test
+    tests/ice_agent_test.cpp
+    src/p2p/ice_agent.cpp
+    src/net/endpoint.cpp
+    src/platform/net_addresses.cpp
+  )
+  target_include_directories(molink-core-ice-agent-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-ice-agent-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+  endif()
+  target_link_libraries(molink-core-ice-agent-test PRIVATE
+    ${UVP_UVCPP_TARGET} ${MOLINK_LIBJUICE_TARGET})
+  if(WIN32)
+    # The test drives the socket helpers in platform/socket.h directly.
+    target_link_libraries(molink-core-ice-agent-test PRIVATE ws2_32 iphlpapi)
+  endif()
+  set_target_properties(molink-core-ice-agent-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-ice-agent-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-ice-agent-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME ice_agent COMMAND molink-core-ice-agent-test)
+endif()
+
 if (MSVC)
   # MSVC reads a source without a BOM in the system code page. On a Chinese
   # Windows install that is GBK (936), so a UTF-8 source with Chinese comments

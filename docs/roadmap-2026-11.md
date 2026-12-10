@@ -323,7 +323,16 @@
 - [x] **V1 地址层**：`net/endpoint.{h,cpp}` 的 `parse_endpoint()` 一套文法（`host:port`、`[v6]:port`、裸 v6、裸 v6 + 套接字风格的 `host:port`），返回 host/port/地址族；`is_loopback_address()` 认 127/8、`::1`、`::ffff:127.x`；`is_private_address()` 认 RFC1918、169.254/16、`fc00::/7`、`fe80::/10`。验收：`molink-core-endpoint-test` 90 项（含 `::1`、`[::1]:28418`、`fe80::1%eth0`、`2001:db8::1` 不把最后一组当端口）；`p2p_manager::parse_endpoint`、`allowlist_is_loopback`、`is_lan_address` 三处改为调用它，原有 `ip_allowlist`（173 项）与 `device_address`（64 项）用例不改即通过。`util.cpp::is_loopback_peer` 最后也并进来了：它原来是一串精确字符串比较，`127.0.0.2`、`::ffff:127.9.8.7` 这些本机别名会被当成 LAN 对端（「仅本机」时连接被直接关掉，锁屏时还会被要求输验证码）；现在它直接调 `net::is_loopback_address()`，编译 util.cpp 的 8 个测试目标由 CMake 函数统一补 `net/endpoint.cpp` 与 Windows 的 `ws2_32`，`session_auth_test` 钉住 127/8 与 v4-mapped 两种写法。验收：`ss` 下 `127.0.0.2`/`127.3.4.5` 作源地址请求 `/healthz` 从「无响应」变为 200，`/api/state` 回 `client_token_required`（说明已按本机处理而不是在连接层被关）。
 - [x] **V2 监听双栈**：core 默认绑定 `::`，v4 仍可连。验收：`ss -ltnH 'sport = :<port>'` → `*:<port>`；`http://[::1]:<port>/healthz` 与 `http://127.0.0.1:<port>/healthz` 都回 200；`functional_suite.py` 增加 IPv6 回环检查（无 v6 的 runner 打 note 跳过）；前端不再把 `::`/`0.0.0.0` 当可拨地址（`isAnyAddressHost`，单测 `frontend/src/lib/net.test.mjs`）。端口映射的监听仍只做 v4。
 - [x] **V3 发现**：v6 组播，保留 v4 回退。两个地址族各一条通道（`net/discovery_channel.{h,cpp}`）：v4 仍是 `239.255.42.99:28423` 单次加入；v6 用瞬态链路本地组 `ff12::6d6c:28423`，按 `platform::multicast_interface_indexes()`（up + multicast + 非 loopback）逐个接口加入并在发送时指定接口。beacon 载荷收进 `net/discovery_beacon.{h,cpp}`，新增可选字段 `ipv6`（发送方的全局/ULA 地址）——链路本地组播的源地址是 `fe80::`，带 scope 无法回拨，所以地址由载荷给出；老版本忽略未知字段。同一设备两族都听到时仍是一行，IPv4 优先（`discovery_family_wins`），`/api/discovery` 多一个 `family` 字段。日志 `discovery.start`（两族组地址、v6 接口数、失败原因）与 `discovery.peer`（device/host/port/family，仅新设备或地址变化时一行）。验收：`ctest -R discovery` 50 项（载荷往返、未知字段、非法端口/魔数/版本、地址过滤、族优先、接口规则、两族真实通道互发、以及带 `auth_state` 的整个服务端到端收到 v6 beacon 并给出 `family=ipv6` 与载荷地址）。
-- [ ] **V4 ICE v6 直连**：候选与快速路径，日志 `p2p.path=direct_v6|stun|relay`
+- [x] **V4 ICE v6 直连**：ICE 的 UDP socket 改成双栈（`AF_INET6` + `IPV6_V6ONLY=0`，
+  没有 v6 时退回 `AF_INET`），一个端口上同时广告 IPv4 与可拨 IPv6 的 host 候选；
+  发往 IPv4 对端的目的地址按 `::ffff:a.b.c.d` 交给 socket，`selected_remote()` 再把
+  报告的 mapped 地址还原成纯 v4，上层看到的仍是原来的字符串。选中的那一条打
+  `p2p.path=direct_ipv6|direct_ipv4 remote=<host>:<port>`（stderr 与 `MOLINK_P2P_LOG`）。
+  验收：`ctest -R ice_agent` 三组用例——一个 `any` agent 在同一端口上 gather 到 v4 与
+  v6 候选；两个 v6-only agent 不放 STUN 直接连通并收发数据，`selected_remote` 是全局
+  v6（`240e:370:502:43c1::f3e:32777`）；两个 v4-only agent 照旧连通且地址是纯 v4
+  （`192.168.2.112:47791`）；本机 `ctest` 123 项 0 失败。没有全局 v6 的机器只 gather
+  到 v4 候选，行为与改前一致。
 - [x] **端口映射 v6**（V5 的一部分）：转发器本来就用 `AF_UNSPEC` + `sockaddr_storage`，
   本轮补上两个缺口——`[::1]` 这类从地址栏复制来的方括号字面量在解析前剥掉（此前
   `getaddrinfo("[::1]")` 直接失败，映射只报 `cannot resolve`），并用 `port_forward`
