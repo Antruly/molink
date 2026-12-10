@@ -74,7 +74,8 @@ Windows 的 `netsh advfirewall` 没有 v4/v6 开关：一条入站规则是不�
 地址过滤收窄，以及 profile 是否覆盖当前网络。安装包的规则是**按程序**放行的
 （`program=...\molink-core.exe`），Windows 在 ALE 层按程序命中，IPv4 与 IPv6 连接走同一条规则。
 
-真机取值（win10 虚拟机 `DOCKERW-C3PC1JK`，`Get-NetFirewallRule` 与 `netsh` 各取一次）：
+真机取值（win10 虚拟机 `DOCKERW-C3PC1JK`，`Get-NetFirewallRule` 与 `netsh` 各取一次；这台测试机装的是
+完整版，规则名 `moLink`，host-only 的 `moLink Host` 用的是同一条 `netsh` 参数，只有名字不同）：
 
 ```
 rule: moLink | enabled=True | dir=Inbound | action=Allow | profile=Any
