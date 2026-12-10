@@ -3339,6 +3339,43 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
   add_test(NAME directory_dial COMMAND molink-core-directory-dial-test)
 endif()
 
+# Staged directory diagnostics: the registration/poll path used to surface a
+# failed TLS handshake as a bare `server request failed (-104)`. Every dial
+# now names its stage (`tcp_begin` / `tcp=ok ... tls_begin` / `tls_ok` /
+# `tls_error=<code> kind=<...>`), SNI is set explicitly, TLS has its own
+# client-side bound, and the fallback walks the resolver order with a bounded
+# backoff. The pure half asserts the three failure classes from the task
+# (handshake timeout / certificate failure / connection reset) and the
+# fallback order; the live half reads the stage lines back from stderr.
+if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-directory-stage-test
+    tests/directory_stage_test.cpp
+    src/net/directory_http.cpp
+  )
+  target_include_directories(molink-core-directory-stage-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-directory-stage-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-directory-stage-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-directory-stage-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto pthread)
+  set_target_properties(molink-core-directory-stage-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-directory-stage-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-directory-stage-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME directory_stage COMMAND molink-core-directory-stage-test)
+endif()
+
 # ID-registration diagnostics (issue #157): a failed registration used to be
 # reported only as "not registered with the directory" from the p2p layer. The
 # transport now carries the status/code/Retry-After up, the registration path
