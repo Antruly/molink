@@ -4659,24 +4659,23 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
               viewer["rx_rate"] = s.viewer_rx_rate;
               viewer["rtt_ms"] = s.viewer_rtt_ms;
               // Frame acknowledgements: the newest capture sequence the
-              // viewer has painted, and how many pictures the host sent after
-              // it. `frame_ack=false` means this client never acks, so neither
-              // field is a measurement and both stay absent. `inflight_frames`
-              // also stays absent while the session has no base picture
-              // (`last_capture_seq` is -1 between a refused frame and the
-              // keyframe that follows): the acked sequence is still real, but
-              // there is nothing to subtract it from.
+              // viewer has painted, and how many pictures the host sent that
+              // it has not painted yet. The count comes from the pictures put
+              // on the wire; the capture-sequence gap is not a queue length
+              // (a 5 fps push on a 30 fps capture is five sequences apart with
+              // nothing outstanding -- issue #509). `frame_ack=false` means
+              // this client never acks, so neither field is a measurement and
+              // both stay absent.
               viewer["frame_ack"] = s.frame_ack;
+              if (s.frame_ack) {
+                viewer["inflight_frames"] = s.unpainted_sent_frames;
+              }
               if (s.frame_ack && s.viewer_ack_seq >= 0) {
                 viewer["ack_seq"] = s.viewer_ack_seq;
                 viewer["ack_age_ms"] =
                     s.viewer_ack_ms > 0 && now > s.viewer_ack_ms
                         ? now - s.viewer_ack_ms
                         : 0;
-                if (s.last_capture_seq >= s.viewer_ack_seq) {
-                  viewer["inflight_frames"] =
-                      s.last_capture_seq - s.viewer_ack_seq;
-                }
               }
               viewer["age_ms"] =
                   s.viewer_stats_ms > 0 && now > s.viewer_stats_ms

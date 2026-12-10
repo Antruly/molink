@@ -67,6 +67,31 @@ void test_push_backlog_window() {
   expect(!viewer_backlog_beyond_window(0, true, true, 46),
          "a zero window disables the rule");
 }
+
+void test_ack_bookkeeping() {
+  using molink::viewer_note_sent;
+  using molink::viewer_prune_acked;
+  std::deque<int64_t> sent;
+  // A 30 fps capture under a 5 fps push: the sequences are far apart, but only
+  // the pictures really sent are outstanding.
+  viewer_note_sent(sent, 10);
+  viewer_note_sent(sent, 16);
+  viewer_note_sent(sent, 23);
+  expect(sent.size() == 3, "only pictures put on the wire are counted");
+  viewer_prune_acked(sent, 10);
+  expect(sent.size() == 2 && sent.front() == 16,
+         "painting the oldest picture drops it");
+  viewer_prune_acked(sent, 17);
+  expect(sent.size() == 1 && sent.front() == 23,
+         "an acknowledgement covers everything older");
+  viewer_prune_acked(sent, 23);
+  expect(sent.empty(), "painting everything empties the list");
+  viewer_prune_acked(sent, 4096);
+  expect(sent.empty(), "an acknowledgement past the list is harmless");
+  for (int i = 0; i < 1000; ++i) viewer_note_sent(sent, i);
+  expect(sent.size() == 256,
+         "a viewer that never acknowledges cannot grow the list past its cap");
+}
 }  // namespace
 
 int main() {
@@ -74,6 +99,7 @@ int main() {
   test_slow_client_skips();
   test_new_client_requests_keyframe();
   test_push_backlog_window();
+  test_ack_bookkeeping();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

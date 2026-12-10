@@ -1878,6 +1878,13 @@ void send_capture_frame(session_transport* transport,
       return;
     }
     session->last_capture_seq = seq;
+    if (session->frame_ack) {
+      // The viewer now owes a paint for this picture (issue #509): the count of
+      // these is what /api/stats reports as inflight_frames.
+      viewer_note_sent(session->unacked_sent, seq);
+      session->unpainted_sent_frames =
+          static_cast<int>(session->unacked_sent.size());
+    }
     if (frame_is_keyframe_for(session, *frame)) session->has_image = true;
   }
 }
@@ -4414,6 +4421,13 @@ void session_controller::on_text(const std::string& text) {
     if (seq <= session->viewer_ack_seq) return;
     session->viewer_ack_seq = seq;
     session->viewer_ack_ms = now_ms();
+    // The pictures this acknowledgement covers are painted now. Keeping the
+    // list here (rather than in the push tick) means pull sessions get the same
+    // bookkeeping, and a viewer that acks faster than the clock sends never
+    // accumulates anything.
+    viewer_prune_acked(session->unacked_sent, seq);
+    session->unpainted_sent_frames =
+        static_cast<int>(session->unacked_sent.size());
     return;
   }
 
@@ -6860,13 +6874,14 @@ void session_supervisor::run_push_clock() {
     if (!any) continue;
     clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
 
-    // Unacknowledged frames, from the per-frame acknowledgements. The viewer
-    // with the most pictures outstanding decides: `last_capture_seq` is the
-    // newest sequence this session was sent, so the difference is what it
-    // still owes a paint. An acknowledgement older than kAckStaleMs stops
-    // counting -- a viewer that closed its lid or stopped painting must not
-    // pin the whole clock at the floor. A host whose viewers never ack (every
-    // client before `frame_ack`) never reaches note_inflight().
+    // Unacknowledged pictures, from the per-frame acknowledgements. The viewer
+    // with the most pictures outstanding decides. The count is the pictures
+    // really sent and not yet painted (issue #509); `last_capture_seq` minus
+    // the acked sequence is a distance in the capture stream, not a queue
+    // length. An acknowledgement older than kAckStaleMs stops counting -- a
+    // viewer that closed its lid or stopped painting must not pin the whole
+    // clock at the floor. A host whose viewers never ack (every client before
+    // `frame_ack`) never reaches note_inflight().
     constexpr uint64_t kAckStaleMs = 3000;
     int worst_inflight = -1;
     for (const session_info& peer : registry_->snapshot()) {
@@ -6874,13 +6889,14 @@ void session_supervisor::run_push_clock() {
         continue;
       }
       if (!intent_wants_video(peer.intent)) continue;
-      if (peer.viewer_ack_seq < 0 || peer.last_capture_seq < 0) continue;
+      if (peer.viewer_ack_seq < 0) continue;
       if (peer.viewer_ack_ms == 0 || now_ms < peer.viewer_ack_ms ||
           now_ms - peer.viewer_ack_ms > kAckStaleMs) {
         continue;
       }
-      const int64_t inflight = peer.last_capture_seq - peer.viewer_ack_seq;
-      const int frames = inflight < 0 ? 0 : static_cast<int>(inflight);
+      const int frames = peer.unpainted_sent_frames < 0
+                             ? 0
+                             : peer.unpainted_sent_frames;
       worst_inflight =
           worst_inflight < 0 ? frames : (std::max)(worst_inflight, frames);
     }
