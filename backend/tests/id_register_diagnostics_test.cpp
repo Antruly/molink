@@ -439,6 +439,84 @@ bool test_log_lines() {
 }
 
 // ---------------------------------------------------------------------------
+// The three transport failures an operator has to tell apart
+// ---------------------------------------------------------------------------
+
+// A missing/unreadable CA file, a certificate that does not chain to the
+// configured CA, and a reset keep-alive connection all used to read as a
+// generic network failure. Each has a different fix, so the pure classifier
+// must name them.
+bool test_transport_failure_mapping() {
+  bool ok = true;
+  struct case_ {
+    const char* transport_error;
+    const char* code;
+  };
+  const case_ cases[] = {
+      // settings.server_ca points at a file that is gone or not a PEM.
+      {"could not load the server CA file", "ca_missing"},
+      // The Origin CA chain is not trusted: no CA file, or the wrong one.
+      {"could not connect to the server: the certificate check failed: "
+       "unable to get local issuer certificate",
+       "tls_cert"},
+      {"could not connect to the server: the certificate check failed: "
+       "hostname mismatch",
+       "tls_cert"},
+      // The pooled keep-alive socket was already gone (directory restart).
+      {"server request failed: connection reset by peer (-104)", "reset"},
+      {"server request failed: broken pipe (-32)", "closed"},
+  };
+  for (const case_& item : cases) {
+    molink::id_register_attempt attempt;
+    attempt.transport_ok = false;
+    attempt.transport_error = item.transport_error;
+    const std::string line =
+        molink::id_register_diagnostics::format_failure(attempt, 1);
+    const std::string expected = std::string(" code=") + item.code + " ";
+    ok = expect(line.find(expected) != std::string::npos,
+                std::string("transport failure classified as ") + item.code +
+                    ": " + line) &&
+         ok;
+    ok = expect(line.find("status=0") != std::string::npos,
+                std::string("no HTTP status on a transport failure: ") + line) &&
+         ok;
+    std::printf("mapping: %s\n", line.c_str());
+  }
+
+  // A heartbeat failure is its own line: it must not inflate the registration
+  // streak or overwrite last_error (the device id is still valid).
+  std::vector<std::pair<bool, std::string>> lines;
+  molink::id_register_diagnostics diagnostics(
+      [&lines](bool warn, const std::string& line) {
+        lines.emplace_back(warn, line);
+      });
+  diagnostics.heartbeat_failed(
+      "server request failed: connection reset by peer (-104)");
+  ok = expect(lines.size() == 1 && lines.front().first,
+              "heartbeat failure is one warn line") &&
+       ok;
+  if (!lines.empty()) {
+    ok = expect(lines.front().second.find("id.heartbeat failed") == 0,
+                "heartbeat line prefix: " + lines.front().second) &&
+         ok;
+    ok = expect(lines.front().second.find("code=reset") !=
+                    std::string::npos,
+                "heartbeat reset classification: " + lines.front().second) &&
+         ok;
+    ok = expect(lines.front().second.find("reason=") != std::string::npos,
+                "heartbeat keeps the reason: " + lines.front().second) &&
+         ok;
+  }
+  ok = expect(diagnostics.status().consecutive_failures == 0,
+              "heartbeat failure leaves the registration streak alone") &&
+       ok;
+  ok = expect(diagnostics.status().last_error.empty(),
+              "heartbeat failure does not set last_error") &&
+       ok;
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
 // Real server_client: /api/server's last_error appears and then clears
 // ---------------------------------------------------------------------------
 
@@ -548,6 +626,7 @@ bool test_api_server_status() {
 int main() {
   if (!test_transport_result()) return 1;
   if (!test_log_lines()) return 1;
+  if (!test_transport_failure_mapping()) return 1;
   if (!test_api_server_status()) return 1;
   std::printf("id_register_diagnostics: all checks passed\n");
   return 0;

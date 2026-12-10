@@ -257,13 +257,170 @@ void test_live_handshake() {
   expect_missing(error, "no TLS session", "the session wording is gone");
 }
 
+/// A plain-HTTP directory that answers the first request on a keep-alive
+/// connection and then closes it. The client keeps the pooled connection, so
+/// the next request is written into a socket the peer already tore down —
+/// the exact shape of the `-104` seen when the directory restarted. A GET must
+/// recover on a fresh connection; a POST must not be replayed.
+class droppy_directory {
+ public:
+  explicit droppy_directory(std::string body) : body_(std::move(body)) {}
+
+  bool start() {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd_ < 0) return false;
+    int on = 1;
+    ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      return false;
+    }
+    if (::listen(fd_, 8) != 0) return false;
+    socklen_t len = sizeof(addr);
+    if (::getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+      return false;
+    }
+    port_ = ntohs(addr.sin_port);
+    thread_ = std::thread([this] { run(); });
+    return true;
+  }
+
+  void stop() {
+    running_.store(false);
+    if (fd_ >= 0) {
+      ::shutdown(fd_, SHUT_RDWR);
+      ::close(fd_);
+      fd_ = -1;
+    }
+    if (thread_.joinable()) thread_.join();
+  }
+
+  int port() const { return port_; }
+  int requests() const { return requests_.load(); }
+
+ private:
+  void run() {
+    while (running_.load()) {
+      const int client = ::accept(fd_, nullptr, nullptr);
+      if (client < 0) return;
+      std::string request;
+      char buffer[2048];
+      while (request.find("\r\n\r\n") == std::string::npos) {
+        const ssize_t count = ::recv(client, buffer, sizeof(buffer), 0);
+        if (count <= 0) break;
+        request.append(buffer, static_cast<std::size_t>(count));
+      }
+      ++requests_;
+      const std::string head =
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+          "Content-Length: " +
+          std::to_string(body_.size()) + "\r\nConnection: keep-alive\r\n\r\n";
+      ::send(client, head.data(), head.size(), MSG_NOSIGNAL);
+      ::send(client, body_.data(), body_.size(), MSG_NOSIGNAL);
+      // Tear the connection down without a FIN handshake the client can
+      // observe before it writes the next request.
+      linger reset{};
+      reset.l_onoff = 1;
+      reset.l_linger = 0;
+      ::setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+      ::close(client);
+    }
+  }
+
+  std::string body_;
+  int fd_ = -1;
+  int port_ = 0;
+  std::atomic<bool> running_{true};
+  std::atomic<int> requests_{0};
+  std::thread thread_;
+};
+
+// A GET on a pooled connection the peer reset must transparently reconnect and
+// succeed; the old code reported `server request failed (-104)` and left the
+// registration/heartbeat to wait out its backoff.
+void test_live_stale_connection_retry() {
+  droppy_directory directory("{\"ok\":true}");
+  expect(directory.start(), "the droppy directory started");
+  if (directory.port() <= 0) return;
+  const std::string url = "http://127.0.0.1:" + std::to_string(directory.port());
+
+  molink::directory_http_request request;
+  request.url = url;
+  request.path = "/v1/connect/pending";
+  request.timeout_ms = 2000;
+  std::string error;
+  molink::directory_http_result result;
+  const bool first = molink::directory_http_execute(request, result, error);
+  expect(first, "the first request succeeds");
+  if (!first) std::fprintf(stderr, "  first error: %s\n", error.c_str());
+  expect(result.status == 200, "the first response is 200");
+  // The pooled connection is now dead from the peer's side; the second request
+  // must not surface the reset to the caller.
+  molink::directory_http_result second_result;
+  error.clear();
+  const bool second =
+      molink::directory_http_execute(request, second_result, error);
+  directory.stop();
+  expect(second, "a stale pooled connection is retried");
+  if (!second) std::fprintf(stderr, "  retry error: %s\n", error.c_str());
+  expect(second_result.status == 200, "the retried request gets a 200");
+  expect(second_result.body == "{\"ok\":true}", "the retried body is intact");
+  expect(directory.requests() >= 2, "the retry opened a fresh connection");
+}
+
+// ---------------------------------------------------------------------------
+// registration path used to log `server request failed (-104)` and nothing
+// else, so a directory restart and a dead network looked the same.
+void test_request_failure_wording() {
+  using molink::net::describe_request_failure;
+  using molink::net::stale_connection_status;
+  expect(describe_request_failure(UV_ECONNRESET) ==
+             "server request failed: connection reset by peer (-104)",
+         "a reset names the cause and keeps the number");
+  expect_contains(describe_request_failure(UV_EPIPE), "broken pipe",
+                  "a broken pipe names the cause");
+  expect(describe_request_failure(0) == "server request failed",
+         "a bare request failure keeps the short form");
+  expect(stale_connection_status(UV_ECONNRESET),
+         "ECONNRESET is a stale pooled connection");
+  expect(stale_connection_status(UV_EPIPE), "EPIPE is a stale connection");
+  expect(!stale_connection_status(UV_ETIMEDOUT),
+         "a timeout is not a stale connection");
+  expect(!stale_connection_status(UV_ECONNREFUSED),
+         "a refusal happens before a connection exists");
+}
+
+// A CA path that cannot be read is a local configuration problem; reporting
+// it as a network failure sends the operator to the wrong machine.
+void test_live_missing_ca() {
+  molink::directory_http_request request;
+  request.url = "https://127.0.0.1:1";
+  request.path = "/v1/devices/register";
+  request.post = true;
+  request.payload = "{}";
+  request.ca_path = "/nonexistent/molink-directory-ca.pem";
+  request.timeout_ms = 1500;
+  molink::directory_http_result result;
+  std::string error;
+  const bool ok = molink::directory_http_execute(request, result, error);
+  expect(!ok, "an unreadable CA file fails the request");
+  expect_contains(error, "could not load the server CA file",
+                  "an unreadable CA is named as one");
+}
+
 }  // namespace
 
 int main() {
   test_transport_reason();
   test_describe_connect_failure();
+  test_live_stale_connection_retry();
+  test_request_failure_wording();
   test_live_refused();
   test_live_handshake();
+  test_live_missing_ca();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

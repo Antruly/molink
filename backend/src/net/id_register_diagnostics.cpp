@@ -54,7 +54,13 @@ failure_shape describe_failure(const id_register_attempt& attempt) {
   const auto mentions = [&text](const char* needle) {
     return text.find(needle) != std::string::npos;
   };
-  if (mentions("connection refused")) {
+  if (mentions("could not load the server CA file")) {
+    // The configured CA path exists in settings but OpenSSL could not read or
+    // parse it: a missing/renamed file, an unreadable mode, or a path that is
+    // not a PEM. This is a local configuration problem, never a network one,
+    // and "network" sent operators looking at the directory.
+    shape.code = "ca_missing";
+  } else if (mentions("connection refused")) {
     shape.code = "refused";
   } else if (mentions("timed out") || mentions("timeout")) {
     shape.code = "timeout";
@@ -65,6 +71,13 @@ failure_shape describe_failure(const id_register_attempt& attempt) {
     shape.code = "tls_cert";
   } else if (mentions("TLS handshake")) {
     shape.code = "tls_handshake";
+  } else if (mentions("connection reset by peer")) {
+    // A keep-alive connection the peer (or a restart) already tore down. It is
+    // distinct from "the network is down": the next attempt reaches the same
+    // directory fine.
+    shape.code = "reset";
+  } else if (mentions("connection closed") || mentions("broken pipe")) {
+    shape.code = "closed";
   } else {
     shape.code = "network";
   }
@@ -118,6 +131,22 @@ void id_register_diagnostics::succeed(const std::string& device_id,
   if (sink) sink(false, line);
 }
 
+void id_register_diagnostics::heartbeat_failed(
+    const std::string& transport_error) {
+  std::string line;
+  log_sink sink;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++attempts_;
+    line = format_heartbeat_failure(transport_error, attempts_);
+    // The registration streak is untouched: a heartbeat failure does not mean
+    // the device id is gone, and /api/server's consecutive_failures keeps
+    // meaning "registration attempts since the last success".
+    sink = sink_;
+  }
+  if (sink) sink(true, line);
+}
+
 void id_register_diagnostics::reset() {
   std::lock_guard<std::mutex> lock(mutex_);
   attempts_ = 0;
@@ -145,6 +174,18 @@ std::string id_register_diagnostics::format_failure(
   if (attempt.retry_after > 0) {
     line += " retry_in=" + std::to_string(attempt.retry_after) + "s";
   }
+  line += " attempt=" + std::to_string(attempt_number);
+  return line;
+}
+
+std::string id_register_diagnostics::format_heartbeat_failure(
+    const std::string& transport_error, int attempt_number) {
+  id_register_attempt attempt;
+  attempt.transport_ok = false;
+  attempt.transport_error = transport_error;
+  const failure_shape shape = describe_failure(attempt);
+  std::string line = "id.heartbeat failed code=" + shape.code;
+  if (!shape.reason.empty()) line += " reason=" + shape.reason;
   line += " attempt=" + std::to_string(attempt_number);
   return line;
 }

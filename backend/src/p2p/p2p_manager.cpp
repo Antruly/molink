@@ -237,6 +237,8 @@ void p2p_manager::worker_loop() {
         post_([this, session] { start_incoming(session); });
       }
     } else if (poll_pending && error != last_pending_error) {
+      // `error` is the transport text from directory_http (e.g. "server
+      // request failed: connection reset by peer (-104)"), not just a number.
       plog("pending poll: " + error);
       last_pending_error = error;
     }

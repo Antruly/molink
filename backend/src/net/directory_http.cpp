@@ -709,82 +709,106 @@ bool directory_http_execute(const directory_http_request& request,
   // failed write is reported to the caller rather than retried, so
   // non-idempotent POSTs (a domain rotate, a signaling create) are never
   // delivered twice.
-  const bool reuse_connection =
-      cached && matches_endpoint(*cached) &&
-      cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
-  if (!reuse_connection) {
-    // Resolve first: no libuv handle exists yet, so a resolver timeout leaves
-    // nothing behind for the loop to wait on.
-    std::vector<std::string> addresses;
-    if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses, error)) {
-      cached.reset();
-      return false;
-    }
-
-    cached.reset();
-    const steady_clock::time_point deadline =
-        steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    bool connected = false;
-    for (const std::string& address : addresses) {
-      cached.reset(new cached_http_client());
-      if (!configure(*cached)) {
-        cached.reset();
-        return false;
-      }
-      if (connect_address(*cached, parsed, address, deadline, error) == 0) {
-        connected = true;
-        break;
-      }
-      cached.reset();
-      if (steady_clock::now() >= deadline) break;
-    }
-    if (!connected) {
-      if (error.empty()) error = "could not connect to the server";
-      return false;
-    }
-  }
-
-  auto outgoing = request.post
-                      ? uvcpp::uvcpp_http_request::make_post(
-                            target.c_str(), request.payload.c_str(),
-                            request.payload.size(), "application/json")
-                      : uvcpp::uvcpp_http_request::make_get(target.c_str());
-  // The connection was made to a resolved address, so libuvcpp would otherwise
-  // stamp the Host header with that address. Keep the name the URL carried.
-  outgoing.set_header("host", parsed.host);
-
+  //
+  // The one exception is a *stale pooled connection* on a GET: the socket we
+  // wrote to was already gone (directory restart, keep-alive reaper) and
+  // libuvcpp reports ECONNRESET/EPIPE/ECANCELED. A GET has no side effect, so
+  // replaying it on a fresh connection cannot duplicate anything; it only stops
+  // a restart from costing a full retry interval. A POST is never replayed:
+  // a reset cannot be told apart from "the peer processed it and then died",
+  // and a second /v1/devices/register would leak a device id.
   auto completion = std::make_shared<send_completion>();
-  completion->response = std::make_shared<uvcpp::uvcpp_http_response>();
-  const int rc = cached->client.send(
-      outgoing, [completion](const uvcpp::uvcpp_http_response& response,
-                             int status) {
-        *completion->response = response;
-        completion->status.store(status);
-        completion->done.store(true);
-      });
-  if (rc != 0) {
-    cached.reset();
-    error = "server request failed (" + std::to_string(rc) + ")";
-    return false;
-  }
+  const auto attempt = [&](bool reuse_connection) -> int {
+    if (!reuse_connection || !cached || !matches_endpoint(*cached) ||
+        !cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED)) {
+      // Resolve first: no libuv handle exists yet, so a resolver timeout
+      // leaves nothing behind for the loop to wait on.
+      std::vector<std::string> addresses;
+      if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses,
+                        error)) {
+        cached.reset();
+        return UV_EAI_FAIL;
+      }
 
-  const steady_clock::time_point send_deadline =
-      steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  if (!pump_until(cached->client,
-                  [&completion] { return completion->done.load(); },
-                  send_deadline)) {
-    cached.reset();
-    error = "server request timed out";
-    return false;
+      cached.reset();
+      const steady_clock::time_point deadline =
+          steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+      bool connected = false;
+      int last_status = 0;
+      for (const std::string& address : addresses) {
+        cached.reset(new cached_http_client());
+        if (!configure(*cached)) {
+          cached.reset();
+          return UV_EINVAL;
+        }
+        last_status =
+            connect_address(*cached, parsed, address, deadline, error);
+        if (last_status == 0) {
+          connected = true;
+          break;
+        }
+        cached.reset();
+        if (steady_clock::now() >= deadline) break;
+      }
+      if (!connected) {
+        if (error.empty()) error = "could not connect to the server";
+        return last_status == 0 ? UV_ETIMEDOUT : last_status;
+      }
+    }
+
+    auto outgoing = request.post
+                        ? uvcpp::uvcpp_http_request::make_post(
+                              target.c_str(), request.payload.c_str(),
+                              request.payload.size(), "application/json")
+                        : uvcpp::uvcpp_http_request::make_get(target.c_str());
+    // The connection was made to a resolved address, so libuvcpp would
+    // otherwise stamp the Host header with that address. Keep the name the URL
+    // carried.
+    outgoing.set_header("host", parsed.host);
+
+    completion = std::make_shared<send_completion>();
+    completion->response = std::make_shared<uvcpp::uvcpp_http_response>();
+    const int rc = cached->client.send(
+        outgoing, [completion](const uvcpp::uvcpp_http_response& response,
+                               int status) {
+          *completion->response = response;
+          completion->status.store(status);
+          completion->done.store(true);
+        });
+    if (rc != 0) {
+      cached.reset();
+      error = net::describe_request_failure(rc);
+      return rc;
+    }
+
+    const steady_clock::time_point send_deadline =
+        steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    if (!pump_until(cached->client,
+                    [&completion] { return completion->done.load(); },
+                    send_deadline)) {
+      cached.reset();
+      error = "server request timed out";
+      return UV_ETIMEDOUT;
+    }
+    const int status = completion->status.load();
+    if (status != 0) {
+      // Drop the cached client: after a failed request libuvcpp's handle
+      // cannot be reconnected, and the next request starts from a clean
+      // context.
+      cached.reset();
+      error = net::describe_request_failure(status);
+      return status;
+    }
+    return 0;
+  };
+
+  int status = attempt(true);
+  if (!request.post && net::stale_connection_status(status)) {
+    // attempt() reset the dead client, so this connects from scratch.
+    status = attempt(false);
   }
-  const int status = completion->status.load();
-  if (status != 0) {
-    // Drop the cached client: after a failed request libuvcpp's handle cannot
-    // be reconnected, and the next request starts from a clean context.
-    cached.reset();
-    error = "server request failed (" + std::to_string(status) + ")";
-    return false;
-  }
+  if (status != 0) return false;
+
   http_status = static_cast<int>(completion->response->status_code);
   body = completion->response->body.to_string();
   result.status = http_status;

@@ -1041,6 +1041,10 @@ bool server_client::try_heartbeat() {
   int http_status = 0;
   if (!post(active_url_, "/v1/devices/heartbeat", query, payload.dump(), body,
             http_status, error)) {
+    // This used to leave no trace outside the p2p poller, whose line only
+    // said `server request failed (-104)`. Name the cause here, once per
+    // heartbeat failure.
+    diagnostics_.heartbeat_failed(error);
     set_state(true, false, error);
     return false;
   }

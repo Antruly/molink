@@ -55,6 +55,12 @@ class id_register_diagnostics {
   /// previous failure state.
   void succeed(const std::string& device_id, int status);
 
+  /// Emits one warn line for a failed heartbeat without touching the
+  /// registration streak. The heartbeat is the only request a registered core
+  /// sends, so before this the sole evidence of a reset directory connection
+  /// was the p2p layer's `pending poll: server request failed (-104)`.
+  void heartbeat_failed(const std::string& transport_error);
+
   /// Forgets the current streak without logging (the endpoint changed).
   void reset();
 
@@ -63,6 +69,8 @@ class id_register_diagnostics {
   // ---- pure helpers, exposed for tests --------------------------------
   static std::string format_failure(const id_register_attempt& attempt,
                                     int attempt_number);
+  static std::string format_heartbeat_failure(
+      const std::string& transport_error, int attempt_number);
   static std::string format_success(const std::string& device_id, int status,
                                     int attempts);
   static std::string iso8601_utc(std::time_t when);

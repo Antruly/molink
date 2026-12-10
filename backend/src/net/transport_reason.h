@@ -58,6 +58,38 @@ inline bool unreachable_status(int code) {
   }
 }
 
+/// Explain a failed *request* (the connect succeeded, or a pooled keep-alive
+/// connection was reused) with the libuv status the client reported.
+///
+/// The registration/poll paths used to log only `server request failed (-104)`,
+/// which names neither the cause nor whether a retry could help. The numeric
+/// status is still carried in parentheses so support can match it against the
+/// client log, and the readable reason comes first.
+inline std::string describe_request_failure(int status) {
+  if (status == 0) return "server request failed";
+  return "server request failed: " + transport_reason(status) + " (" +
+         std::to_string(status) + ")";
+}
+
+/// Whether a failed request failed on a *pooled* connection that the peer had
+/// already torn down (a directory restart, an idle keep-alive reaper). Such a
+/// failure says nothing about the request itself: the socket was dead before
+/// the request bytes left, so retrying an idempotent request on a fresh
+/// connection is safe and turns a restart into a sub-second blip instead of a
+/// full retry interval.
+inline bool stale_connection_status(int status) {
+  switch (status) {
+    case UV_ECONNRESET:
+    case UV_EPIPE:
+    case UV_ECANCELED:
+    case UV_EOF:
+    case UV_ENOTCONN:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /// Explain a failed connect to a directory-style HTTP(S) endpoint.
 ///
 /// The three failures an operator has to tell apart are "nothing answers on
