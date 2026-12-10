@@ -14,6 +14,9 @@ name: Functional
 on:
   pull_request:
     branches: [main]
+    # `labeled` is what starts `drag-windows` on a pull request: the job is
+    # heavy, so it only runs when someone adds the drag-functional label.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
