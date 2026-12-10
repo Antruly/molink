@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "capture/capture.h"
+#include "capture/frame_encode.h"
 #include "protocol/frame_packet.h"
 #include "test_pattern.h"
 
@@ -25,6 +26,13 @@ uint64_t epoch_us() {
 /// Fallback source: the animated test pattern, exposed through the same
 /// interface as a real display so the rest of the pipeline never branches on
 /// where frames came from.
+///
+/// It renders one BGRA picture per tick and then goes through the same
+/// `build_changed_tiles` + `encode_capture_frame` path as the Windows and X11
+/// backends, including `stream_for_frame`. A source that only built a tile
+/// payload could never exercise the video stream: the mode switch, the
+/// encoder ladder and every viewer-side decoder stayed untested on a machine
+/// without a display, which is exactly where the automated runs happen.
 class synthetic_capture : public capture_base {
  public:
   explicit synthetic_capture(const capture_options& options)
@@ -37,12 +45,10 @@ class synthetic_capture : public capture_base {
     if (running_.load()) return true;
 
     apply_monitor(current_.load());
-    pattern_.tile = 128;
 
     // Validate the geometry once so start() can report a real error.
     std::vector<uint8_t> probe;
-    bool keyframe = false;
-    if (!build_test_frame_payload(0, pattern_, probe, keyframe, err)) {
+    if (!render_test_frame(0, pattern_, probe, err)) {
       return false;
     }
 
@@ -133,33 +139,7 @@ class synthetic_capture : public capture_base {
         next = std::chrono::steady_clock::now();
       }
 
-      std::vector<uint8_t> payload;
-      bool keyframe = false;
-      std::string err;
-      const uint64_t capture_start_us = epoch_us();
-      if (build_test_frame_payload(seq, pattern_, payload, keyframe, err)) {
-        const uint64_t capture_done_us = epoch_us();
-        auto frame = std::make_shared<captured_frame>();
-        frame->seq = seq++;
-        frame->ts_us = capture_done_us;
-        frame->capture_start_us = capture_start_us;
-        frame->capture_done_us = capture_done_us;
-        // The synthetic source has no separate grab and encode: the pattern
-        // build is both. Report it as the encode so the latency line has a
-        // number for a host running on the test source.
-        frame->encode_start_us = capture_start_us;
-        frame->encode_end_us = capture_done_us;
-        frame->trigger = capture_trigger::timer;
-        frame->trigger_us = capture_start_us;
-        frame->keyframe = keyframe;
-        frame->width = pattern_.width;
-        frame->height = pattern_.height;
-        frame->tile_w = pattern_.tile;
-        frame->tile_h = pattern_.tile;
-        frame->codec = static_cast<uint8_t>(protocol::codec::bgra);
-        frame->payload = std::move(payload);
-        publish(std::move(frame));
-      }
+      publish_one(seq++);
 
       next += std::chrono::milliseconds(1000 / std::max(1, target_fps()));
       const auto now = std::chrono::steady_clock::now();
@@ -168,37 +148,103 @@ class synthetic_capture : public capture_base {
     }
   }
 
+  /// Renders one frame and publishes it through the shared encode path. The
+  /// tile payload and the stream encoder read the same BGRA picture, so a
+  /// viewer on either path sees the same content.
   void publish_one(uint32_t seq, bool force_keyframe = false) {
-    std::vector<uint8_t> payload;
-    bool keyframe = false;
-    std::string err;
+    const uint16_t tile = static_cast<uint16_t>(
+        std::max<int>(64, options_.tile_size == 0 ? 128 : options_.tile_size));
+    pattern_.tile = tile;
+
     const uint64_t capture_start_us = epoch_us();
-    if (!build_test_frame_payload(seq, pattern_, payload, keyframe, err,
-                                  force_keyframe)) {
+    std::string err;
+    if (!render_test_frame(seq, pattern_, pixels_, err)) return;
+
+    const uint16_t width = pattern_.width;
+    const uint16_t height = pattern_.height;
+    const std::size_t stride = static_cast<std::size_t>(width) * 4u;
+    if (previous_.size() != pixels_.size()) {
+      previous_.assign(pixels_.size(), 0);
+      have_previous_ = false;
+    }
+    // The pattern advances every frame, so a keyframe every 60 frames keeps
+    // the delta and keyframe paths both exercised; a monitor switch forces
+    // one because the canvas size changed underneath the decoder.
+    const bool keyframe = force_keyframe || !have_previous_ ||
+                          (seq % 60u == 0u);
+
+    protocol::frame_header header;
+    header.frame_seq = seq;
+    header.codec = static_cast<uint8_t>(protocol::codec::bgra);
+    header.flags = keyframe ? protocol::kFrameFlagKeyframe
+                            : protocol::kFrameFlagPartial;
+    header.screen_w = width;
+    header.screen_h = height;
+    header.tile_w = tile;
+    header.tile_h = tile;
+
+    std::vector<protocol::tile_blob> tiles;
+    build_changed_tiles(pixels_.data(), stride, width, height, tile,
+                        previous_.data(), keyframe, /*dirty=*/nullptr,
+                        /*force_opaque=*/false,
+                        quality_change_threshold(options_.change_threshold),
+                        tiles);
+
+    encode_options encoding;
+    encoding.compress = options_.compress && quality_compress();
+    encoding.format = quality_format();
+    encoding.effort = quality_effort();
+    encoding.av1_qp = quality_av1_qp();
+    encoding.av1_grayscale = quality_av1_grayscale();
+    encoding.tile_downscale = quality_tile_downscale();
+    bool stream_keyframe = false;
+    encoding.av1_stream =
+        stream_for_frame(tiles, width, height, stream_keyframe);
+    encoding.av1_stream_keyframe = stream_keyframe;
+    encoding.av1_stream_qp = quality_av1_qp_stream();
+
+    std::vector<uint8_t> payload;
+    std::vector<uint8_t> av1_payload;
+    bool av1_only = false;
+    const uint64_t encode_start_us = epoch_us();
+    if (!encode_capture_frame(header, tiles, encoding, pixels_.data(), stride,
+                              payload, &av1_payload, err, &av1_only)) {
       return;
     }
-    const uint64_t capture_done_us = epoch_us();
+    const uint64_t encode_end_us = epoch_us();
+
     auto frame = std::make_shared<captured_frame>();
     frame->seq = seq;
-    frame->ts_us = capture_done_us;
+    frame->ts_us = encode_end_us;
     frame->capture_start_us = capture_start_us;
-    frame->capture_done_us = capture_done_us;
-    frame->encode_start_us = capture_start_us;
-    frame->encode_end_us = capture_done_us;
-    frame->trigger = capture_trigger::initial;
+    frame->capture_done_us = encode_start_us;
+    // Encoding is real work now (tiles, deflate, the stream encoder), so the
+    // latency line reports the actual encode time instead of the render time.
+    frame->encode_start_us = encode_start_us;
+    frame->encode_end_us = encode_end_us;
+    frame->trigger =
+        have_previous_ ? capture_trigger::timer : capture_trigger::initial;
     frame->trigger_us = capture_start_us;
     frame->keyframe = keyframe;
-    frame->width = pattern_.width;
-    frame->height = pattern_.height;
-    frame->tile_w = pattern_.tile;
-    frame->tile_h = pattern_.tile;
-    frame->codec = static_cast<uint8_t>(protocol::codec::bgra);
+    frame->width = width;
+    frame->height = height;
+    frame->tile_w = tile;
+    frame->tile_h = tile;
+    frame->codec = header.codec;
     frame->payload = std::move(payload);
+    frame->av1_payload = std::move(av1_payload);
+    frame->av1_only = av1_only;
     publish(std::move(frame));
+    have_previous_ = true;
   }
 
   capture_options options_;
   test_pattern_options pattern_;
+  /// Current picture and the last picture the clients saw; the delta between
+  /// them is what `build_changed_tiles` turns into tiles.
+  std::vector<uint8_t> pixels_;
+  std::vector<uint8_t> previous_;
+  bool have_previous_ = false;
   /// Published monitors; fixed at construction, so the reader side needs no
   /// lock. Only the pattern size and the current index move at runtime.
   std::vector<display_info> monitors_;

@@ -2799,6 +2799,18 @@ set_target_properties(molink-core-av1-stream-fallback-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME av1_stream_fallback COMMAND molink-core-av1-stream-fallback-test)
 
+# The synthetic source renders one picture and feeds both the tile payload and
+# the stream encoder from it; this pins that they describe the same pixels.
+add_executable(molink-core-test-pattern-test
+  tests/test_pattern_test.cpp
+  src/test_pattern.cpp
+  src/protocol/frame_packet.cpp
+)
+target_include_directories(molink-core-test-pattern-test PRIVATE src)
+set_target_properties(molink-core-test-pattern-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME test_pattern COMMAND molink-core-test-pattern-test)
+
 # The host-side frame clock is pure scheduling, so it needs no transport.
 add_executable(molink-core-video-push-test
   tests/video_push_test.cpp
