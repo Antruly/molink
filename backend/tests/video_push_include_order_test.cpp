@@ -35,11 +35,11 @@ int main() {
   expect(clock.fps() == 10, "set_target_fps applied");
   expect(clock.interval_ms() == 100, "interval at 10 fps is 100 ms");
 
-  // A viewer painting well below the clock halves it through the same code the
-  // macros wrap.
+  // A viewer painting well below the clock lands it on the measured rate
+  // through the same code the macros wrap.
   clock.note_viewer(0.5, 2, 1000);
-  expect(clock.fps() == 5, "slow viewer halves the clock");
-  expect(clock.interval_ms() == 200, "interval at 5 fps is 200 ms");
+  expect(clock.fps() == 1, "slow viewer lands on its paint rate");
+  expect(clock.interval_ms() == 1000, "interval at 1 fps is 1000 ms");
 
   clock.note_backpressure(true, 2000);
   expect(clock.pressure_limited(), "backpressure limits the clock");

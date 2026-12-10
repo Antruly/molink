@@ -710,12 +710,16 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
       std::fprintf(stderr,
                    "host: capture mode streaming=%d epoch=%u avg=%.1f%% "
                    "dragging=%d congested=%d blocked=%d secure=%d ladder=%zu "
-                   "encoder=%d backend=%s\n",
+                   "encoder=%d backend=%s kf_requests=%llu kf_starts=%llu\n",
                    stream_policy_.streaming ? 1 : 0, stream_policy_.epoch(),
                    stream_policy_.average() * 100.0, dragging ? 1 : 0,
                    congested ? 1 : 0, encoder_blocked ? 1 : 0,
                    secure_desktop ? 1 : 0, ladder.size(),
-                   stream_encoder_ ? 1 : 0, backend().c_str());
+                   stream_encoder_ ? 1 : 0, backend().c_str(),
+                   static_cast<unsigned long long>(
+                       stream_keyframe_requests_.load()),
+                   static_cast<unsigned long long>(
+                       stream_keyframe_starts_.load()));
     }
   }
   if (!stream_policy_.streaming || !stream_encoder_) return nullptr;
@@ -724,6 +728,7 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   stream_live_.store(true);
   keyframe = stream_keyframe_pending_.load();
   stream_keyframe_pending_.store(false);
+  if (keyframe) stream_keyframe_starts_.fetch_add(1, std::memory_order_relaxed);
   return stream_encoder_.get();
 }
 

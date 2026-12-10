@@ -93,10 +93,19 @@ class video_push_clock {
     if (last_viewer_ms_ != 0 && now_ms - last_viewer_ms_ < 1000) return;
     last_viewer_ms_ = now_ms;
     if (paint_fps <= 0.0) return;
-    if (paint_fps < fps_ * 0.6 && dropped > 0) {
-      limited_ = true;
-      fps_ = (std::max)(kMinViewerFps, fps_ / 2);
-    } else if (paint_fps >= fps_ * 0.9 && fps_ < base_fps_) {
+    // One picture a second of deadband: painting within a frame of the clock
+    // is keeping up, and the clock holds instead of climbing past the cadence
+    // the viewer reported. Halving overshot every time -- a 4 fps viewer sat at
+    // 5.5 pictures a second (1.4x its paint rate) and half of a 3 fps clock is
+    // 1 -- so a slow sample lands on the measured rate instead (issue #512).
+    if (paint_fps < fps_ - 1.0 && dropped > 0) {
+      const int wanted = std::clamp(static_cast<int>(paint_fps + 0.5),
+                                    kMinViewerFps, base_fps_);
+      if (wanted < fps_) {
+        limited_ = true;
+        fps_ = wanted;
+      }
+    } else if (paint_fps > fps_ + 1.0 && fps_ < base_fps_) {
       // The recovery step is relative to the rate in force, not to the
       // capture ceiling. A quarter of the ceiling is seven frames at 30 fps,
       // so a viewer painting once a second was handed eight frames the moment

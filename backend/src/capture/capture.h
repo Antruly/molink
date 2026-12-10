@@ -535,6 +535,7 @@ class capture_base : public capture_source {
   std::shared_ptr<const captured_frame> find(uint32_t seq) const override;
   void request_keyframe() override {
     keyframe_requested_.store(true);
+    stream_keyframe_requests_.fetch_add(1, std::memory_order_relaxed);
     // A viewer that joins (or lost the stream) cannot decode a delta: the
     // stream has to restart from a keyframe.
     stream_keyframe_pending_.store(true);
@@ -1067,6 +1068,11 @@ class capture_base : public capture_source {
   /// this.
   std::atomic<bool> stream_locked_{false};
   std::atomic<bool> stream_keyframe_pending_{true};
+  /// Diagnostics for #512: how many stream keyframes the sessions asked for
+  /// and how many the capture actually started. A restart path that asks every
+  /// tick while far fewer keyframes appear is a supply limit, not a clock one.
+  std::atomic<uint64_t> stream_keyframe_requests_{0};
+  std::atomic<uint64_t> stream_keyframe_starts_{0};
   /// A viewer is behind; box-average large tiles and stop lifting the AV1
   /// downscale while it lasts.
   std::atomic<bool> viewer_pressure_{false};
