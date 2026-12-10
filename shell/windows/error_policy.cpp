@@ -84,6 +84,17 @@ bool looks_like_session_failure(const std::string& message) {
   return false;
 }
 
+bool is_ice_path_failure(int code, const std::string& reason) {
+  // The host's close code sits in the application-private range (4000-4999),
+  // so the number alone identifies the condition and survives any rewording.
+  if (code == 4001) return true;
+  // Hosts that predate the code sent the same meaning as prose.
+  const std::size_t first = reason.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return false;
+  const std::size_t last = reason.find_last_not_of(" \t\r\n");
+  return lower(reason.substr(first, last - first + 1)) == "ice path failed";
+}
+
 route classify(const std::string& code, const std::string& message) {
   route result;
   if (is_session_error(code) ||

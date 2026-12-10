@@ -1939,7 +1939,7 @@ void native_log(const std::wstring& text) {
 
 /// Version of this native shell (shipped together with the core). Bump it in
 /// the same commit that tags a release.
-constexpr wchar_t kNativeVersion[] = L"0.12.240";
+constexpr wchar_t kNativeVersion[] = L"0.12.241";
 constexpr wchar_t kReleasesApi[] =
     L"https://api.github.com/repos/Antruly/molink/releases/latest";
 
@@ -2543,6 +2543,10 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
           ? g.resume_token
           : std::string();
   const bool proxy = g.proxy_mode;
+  // `force relay` is both a user switch and the ICE fallback: the core reads
+  // it as `relay=only`, so the same session is established through the fixed
+  // relay instead of retrying a P2P path that just failed.
+  const bool relay_only = proxy && g.force_relay;
   // A running core with a published surface decodes streams; always talk to
   // it (never dial the host directly) so the surface gets the picture.
   const bool surface_mode =
@@ -2551,7 +2555,7 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
   // it before connecting so `welcome` sends the Web's session-preset payload
   // before the first frame.
   const std::string startup_preset = current_preset_json();
-  std::thread([host, port, token, proxy, target_is_id, target_utf8,
+  std::thread([host, port, token, proxy, relay_only, target_is_id, target_utf8,
                generation, surface_mode, resume, startup_preset] {
     auto* client = new molink::net::session_client();
     client->set_startup_preset(startup_preset);
@@ -2561,6 +2565,7 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
     endpoint.port = port;
     endpoint.token = token;
     endpoint.direct_session = !proxy;
+    endpoint.relay_only = relay_only;
     if (target_is_id) {
       endpoint.host.clear();
       endpoint.port = 0;
@@ -2571,6 +2576,7 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
     native_log(L"connect: target=" + std::wstring(host.begin(), host.end()) +
                L" proxy=" + (proxy ? L"1" : L"0") +
                L" id=" + (target_is_id ? L"1" : L"0") +
+               L" relay_only=" + (relay_only ? L"1" : L"0") +
                L" surface_env=" + (surface_mode ? L"1" : L"0") +
                L" core_started=" + (g.local_core_started ? L"1" : L"0"));
     auto* result = new connect_result();
@@ -12074,6 +12080,25 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
           // or a never-accepted request is final: the banner explains it.
           const bool retryable =
               g.session_accepted && g.session->last_error().empty();
+          // The P2P path died but the session is still reachable through the
+          // fixed relay: switch the proxy to `relay=only` before the retry
+          // below, which is what the web page does with forceRelay. Without
+          // this the retry re-attempts ICE and fails the same way again.
+          if (retryable && g.proxy_mode && !g.force_relay &&
+              molink::native::alerts::is_ice_path_failure(
+                  g.session->last_close_code(),
+                  g.session->last_close_reason())) {
+            g.force_relay = true;
+            const int close_code = g.session->last_close_code();
+            const std::wstring close_reason(
+                g.session->last_close_reason().begin(),
+                g.session->last_close_reason().end());
+            native_log(L"relay fallback: ICE path failed (code=" +
+                       std::to_wstring(close_code) + L" reason=" +
+                       close_reason +
+                       L"); reconnecting through the fixed relay");
+            show_toast(tr("toast.relayFallback"), 1);
+          }
           if (!g.session_accepted && g.core_connect && !g.force_direct) {
             // The core session never reached the host (probe/relay failure):
             // retry once with a direct dial so the user still gets tiles.
