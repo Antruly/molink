@@ -80,11 +80,33 @@ void test_local_toast() {
                "a denied request stays a toast");
 }
 
+void test_relay_fallback_trigger() {
+  using molink::native::alerts::is_ice_path_failure;
+  // The host's application-private close code is the contract: the number
+  // alone decides, whatever the prose says.
+  expect(is_ice_path_failure(4001, ""), "4001 alone is an ICE failure");
+  expect(is_ice_path_failure(4001, "anything"), "4001 wins over the prose");
+  // Older hosts sent going_away with the same text.
+  expect(is_ice_path_failure(1001, "ICE path failed"),
+         "the legacy prose still triggers the fallback");
+  expect(is_ice_path_failure(1001, "  ice PATH failed  "),
+         "the legacy prose is trimmed and case-insensitive");
+  // Everything else must not silently move a session onto the relay.
+  expect(!is_ice_path_failure(1000, "bye"), "a normal close is not ICE");
+  expect(!is_ice_path_failure(1001, "idle timeout"),
+         "an idle timeout is not an ICE failure");
+  expect(!is_ice_path_failure(1008, "invalid token"),
+         "a credential failure is not an ICE failure");
+  expect(!is_ice_path_failure(4001 - 1, "ICE path failed x"),
+         "the legacy text must match the whole reason");
+}
+
 }  // namespace
 
 int main() {
   test_session_banner();
   test_local_toast();
+  test_relay_fallback_trigger();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

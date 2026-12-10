@@ -15,6 +15,7 @@
 #include "file_panel_logic.h"
 #include "native_diag.h"
 #include "puff.h"
+#include "session_path.h"
 
 namespace molink::net {
 namespace {
@@ -438,17 +439,12 @@ bool decode_tile(uint8_t codec, const uint8_t* data, size_t size, int width,
 
 std::string quality_path(const session_endpoint& endpoint) {
   if (endpoint.direct_session) return "/ws/session";
-  std::string path;
   if (!endpoint.target.empty()) {
-    path = "/ws/connect?target=" + endpoint.target;
-  } else {
-    path = "/ws/direct?host=" + endpoint.host +
-           "&port=" + std::to_string(endpoint.port);
+    return session_connect_path(endpoint.target, endpoint.client_token,
+                                endpoint.relay_only);
   }
-  if (!endpoint.client_token.empty()) {
-    path += "&client=" + endpoint.client_token;
-  }
-  return path;
+  return session_direct_proxy_path(endpoint.host, endpoint.port,
+                                   endpoint.client_token);
 }
 
 /// Reads a decimal number (`fps:29.7`). The integer helper would truncate a
@@ -621,6 +617,10 @@ bool session_client::start(const std::string& core_host, int core_port,
     {
       const int code = ws_.close_code();
       const std::string& reason = ws_.close_reason();
+      // Keep the machine-readable pair for the relay fallback: the code is the
+      // contract, the prose only covers hosts that predate it.
+      last_close_code_.store(code);
+      close_reason_ = reason;
       if (code != 0 || !reason.empty()) {
         close_detail_ = std::to_wstring(code);
         if (!reason.empty()) close_detail_ += L": " + wide_of(reason);

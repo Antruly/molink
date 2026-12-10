@@ -35,6 +35,15 @@ bool is_session_error(const std::string& code);
 /// instead of a code (`hello timeout`, `handshake failed`, ...).
 bool looks_like_session_failure(const std::string& message);
 
+/// True when a close means "the P2P path died, reconnect through the relay".
+///
+/// The host closes an ICE failure with the application-private code 4001
+/// (`transport_close::ice_failed`); the text is for humans. Older hosts only
+/// sent `going_away` with the same prose, so the text stays as a fallback and
+/// is compared case-insensitively after trimming — the web page keys on the
+/// same pair, and a reworded reason must not silently disable the fallback.
+bool is_ice_path_failure(int code, const std::string& reason);
+
 /// Returns the toast/banner split and the toast tone for one failure.
 route classify(const std::string& code, const std::string& message);
 

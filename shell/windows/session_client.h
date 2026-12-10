@@ -134,6 +134,10 @@ struct session_endpoint {
   /// Per-launch client token of the local core (proxy mode). Appended as
   /// `&client=` to /ws/direct and /ws/connect.
   std::string client_token;
+  /// Ask the core for a fixed-relay session (`&relay=only` on /ws/connect):
+  /// no ICE, same relay path. The UI sets it with the "force relay" switch and
+  /// the reconnect after an ICE failure turns it on by itself.
+  bool relay_only = false;
 };
 
 class session_client {
@@ -208,6 +212,13 @@ class session_client {
   /// Last socket close: code and reason text. The reason is what the host or
   /// the network said, and is written to the session log on reconnect.
   const std::wstring& close_detail() const { return close_detail_; }
+  /// Numeric close code of the last socket close (0 when the socket ended
+  /// without a close frame). The relay fallback keys on this instead of the
+  /// prose in `close_detail()`.
+  int last_close_code() const { return last_close_code_.load(); }
+  /// Prose the peer sent next to that code ("ICE path failed"); empty when
+  /// none. Only a fallback for hosts that predate the code.
+  const std::string& last_close_reason() const { return close_reason_; }
   /// Machine-readable part of the last host `error` (invalid_code,
   /// access_denied, locked, ...), empty when none.
   const std::wstring& last_error_code() const { return last_error_code_; }
@@ -688,6 +699,8 @@ class session_client {
   std::atomic<uint8_t> live_codec_{0};
   std::atomic<bool> input_available_{false};
   std::wstring close_detail_;
+  std::atomic<int> last_close_code_{0};
+  std::string close_reason_;
   std::wstring path_label_;
   std::wstring protocol_label_;
   /// The viewer's selected picture preset, sent once on `welcome` (Web sends

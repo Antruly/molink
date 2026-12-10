@@ -1456,6 +1456,17 @@ set_target_properties(molink-core-error-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME error_policy COMMAND molink-core-error-policy-test)
 
+# The native shell's proxy query. The relay fallback depends on `relay=only`
+# reaching /ws/connect, so the query is pinned by a pure-header test.
+add_executable(molink-core-session-path-test
+  tests/session_path_test.cpp
+)
+target_include_directories(molink-core-session-path-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+set_target_properties(molink-core-session-path-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME session_path COMMAND molink-core-session-path-test)
+
 # A locked host names the lock instead of blaming the verification code; the
 # rule is a pure header so it is tested without the controller.
 add_executable(molink-core-session-auth-test
