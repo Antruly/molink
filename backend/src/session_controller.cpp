@@ -6993,7 +6993,14 @@ void session_supervisor::run_push_clock() {
       if (peer.viewer_dropped > 0) dropping = true;
     }
     if (!any) continue;
-    clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
+    if (slowest <= 0.0) {
+      // Nobody reported a paint rate: the clock may still be carrying a rate
+      // from a viewer that has gone. Release it instead of serving the next
+      // viewer at that cadence (issue #512).
+      clock.note_no_viewer(now_ms);
+    } else {
+      clock.note_viewer(slowest, dropping ? 1 : 0, now_ms);
+    }
 
     // Unacknowledged pictures, from the per-frame acknowledgements. The count
     // is the pictures really sent and not yet painted (issue #509);

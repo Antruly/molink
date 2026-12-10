@@ -103,6 +103,29 @@ void test_viewer_recovery() {
   expect(clock.fps() == 60, "the ceiling holds");
 }
 
+void test_next_viewer_gets_the_capture_rate() {
+  molink::video_push_clock clock(30);
+  clock.due(0);
+  clock.note_viewer(1.0, 1, 1000);
+  expect(clock.fps() == 1, "a 1 fps viewer takes the clock to one");
+  clock.note_viewer(1.0, 1, 2000);
+  expect(clock.fps() == 1, "and holds it while it reports");
+  clock.note_no_viewer(2500);
+  expect(clock.fps() == 1, "a release inside the same second is ignored");
+  clock.note_no_viewer(3000);
+  expect(clock.fps() == 30,
+         "with no measured viewer the clock returns to the capture rate");
+  // A release must not lift a real send backlog: pressure is its own cap.
+  clock.note_backpressure(true, 4000);
+  expect(clock.fps() == 15, "pressure caps the clock at half the capture rate");
+  clock.note_viewer(2.0, 2, 5000);
+  expect(clock.fps() == 2, "a slow viewer still lowers the clock under pressure");
+  clock.note_no_viewer(6000);
+  expect(clock.fps() == 15, "a release keeps the pressure cap");
+  clock.note_backpressure(false, 9000);
+  expect(clock.fps() == 30, "pressure recovery follows the capture ceiling");
+}
+
 void test_drops_only_without_paint_loss() {
   molink::video_push_clock clock(30);
   clock.due(0);
@@ -147,6 +170,7 @@ int main() {
   test_viewer_backpressure();
   test_paint_deadband_holds();
   test_viewer_recovery();
+  test_next_viewer_gets_the_capture_rate();
   test_drops_only_without_paint_loss();
   test_tile_pressure_halves_and_recovers_with_hysteresis();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
