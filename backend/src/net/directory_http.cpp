@@ -888,7 +888,10 @@ bool directory_http_execute(const directory_http_request& request,
   // else needs a new client: libuvcpp's client owns exactly one TCP handle and
   // cannot reconnect it once it closed (UV_EALREADY), so a dead idle
   // connection forces a rebuild.
-  const auto reused = [&cached, &matches_endpoint] {
+  // `cached` is a thread_local, so the lambda uses it directly: capturing a
+  // variable with static storage duration is ill-formed ([expr.prim.lambda]),
+  // and MSVC rejects it (C3495) while GCC only warns.
+  const auto reused = [&matches_endpoint] {
     return cached && matches_endpoint(*cached) &&
            cached->client.has_status(uvcpp::HTTP_CLIENT_CONNECTED);
   };
