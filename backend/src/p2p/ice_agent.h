@@ -17,6 +17,16 @@
 
 namespace molink {
 
+/// Which local addresses an ICE agent offers to the peer.
+///
+/// `any` is what the host uses: one dual-stack socket gathers the LAN IPv4
+/// address and every dialable IPv6 address on the same port, and the peer
+/// picks whichever it can reach. The two single-family values exist so a
+/// caller can force a path — the acceptance test uses them to prove the IPv6
+/// pair works on its own, and a host behind a broken IPv6 setup can pin v4
+/// instead of waiting for a v6 pair to time out.
+enum class ice_family { any, ipv4, ipv6 };
+
 /// One ICE agent with an application-owned UDP socket.
 ///
 /// The socket is a libuvcpp `uvcpp_udp` bound to an ephemeral IPv4 port, so it
@@ -41,9 +51,10 @@ class ice_agent {
   ice_agent& operator=(const ice_agent&) = delete;
 
   /// Bind the socket and start gathering. `stun_host` may be empty (host
-  /// candidates only).
+  /// candidates only). @p family defaults to `any`: a single dual-stack socket
+  /// whose candidates cover IPv4 and IPv6 on the same port.
   bool start(const std::string& stun_host, uint16_t stun_port,
-             std::string& error);
+             std::string& error, ice_family family = ice_family::any);
   void set_handlers(candidate_handler candidate, gathering_handler gathering,
                     state_handler state, data_handler data);
   void set_data_handler(data_handler data);
@@ -85,6 +96,9 @@ class ice_agent {
   /// Fixed local UDP port from MOLINK_P2P_PORT (0 = ephemeral). A predictable
   /// port lets a firewall rule admit the peer's connectivity checks.
   uint16_t bind_port_ = 0;
+  /// The bound socket is AF_INET6 with IPV6_V6ONLY=0, so every IPv4
+  /// destination must be sent as its IPv4-mapped form.
+  bool ipv6_socket_ = false;
   bool started_ = false;
   bool closed_ = false;
   /// DISCONNECTED is recoverable; only a grace-period expiry closes the

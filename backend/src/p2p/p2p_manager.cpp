@@ -51,6 +51,29 @@ void plog(const std::string& message) {
 
 constexpr std::size_t kLanTcpBacklogBytes = 8u * 1024u * 1024u;
 
+/// One token for the address family of a completed pair, so a log reader can
+/// tell a native IPv6 path from an IPv4 one without parsing the address.
+const char* family_label(const net::endpoint& endpoint) {
+  switch (endpoint.family) {
+    case net::address_family::ipv6:
+      return "ipv6";
+    case net::address_family::ipv4:
+      return "ipv4";
+    default:
+      return "name";
+  }
+}
+
+/// `p2p.path=direct_<family> remote=<host>:<port>` for the pair libjuice
+/// selected. Two machines with a global IPv6 address meet on
+/// `direct_ipv6` without STUN; an IPv4 pair keeps reading `direct_ipv4`.
+std::string direct_path_line(const std::string& remote) {
+  net::endpoint endpoint;
+  const std::string family =
+      net::parse_endpoint(remote, endpoint) ? family_label(endpoint) : "unknown";
+  return "p2p.path=direct_" + family + " remote=" + remote;
+}
+
 std::shared_ptr<juice_transport> make_live_ice(
     const std::shared_ptr<ice_agent>& agent, const std::string& ip,
     unsigned int port) {
@@ -974,7 +997,9 @@ void p2p_manager::deliver_outgoing(uint64_t id) {
   outgoing& entry = it->second;
   if (entry.ice_completed || !entry.agent) return;
   entry.ice_completed = true;
-  const auto endpoint = parse_endpoint(entry.agent->selected_remote());
+  const std::string remote = entry.agent->selected_remote();
+  plog(direct_path_line(remote));
+  const auto endpoint = parse_endpoint(remote);
   auto ice = make_live_ice(entry.agent, endpoint.first, endpoint.second);
 
   if (entry.delivered && entry.switcher) {
@@ -1158,7 +1183,9 @@ void p2p_manager::deliver_incoming(const std::string& connect_id) {
   if (entry.ice_delivered) return;
   entry.ice_delivered = true;
   plog("incoming " + connect_id + " ICE completed");
-  const auto endpoint = parse_endpoint(entry.agent->selected_remote());
+  const std::string remote = entry.agent->selected_remote();
+  plog("incoming " + connect_id + " " + direct_path_line(remote));
+  const auto endpoint = parse_endpoint(remote);
   auto transport = make_live_ice(entry.agent, endpoint.first, endpoint.second);
 
   if (entry.relay_delivered && entry.switcher) {

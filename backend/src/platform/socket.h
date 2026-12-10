@@ -31,6 +31,9 @@
 #endif
 
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
 
 namespace molink::platform {
 
@@ -266,6 +269,155 @@ inline bool wait_writable(socket_handle fd, int timeout_ms) {
 /// poll() equivalent of select() with only the read set.
 inline bool wait_readable(socket_handle fd, int timeout_ms) {
   return wait_socket(fd, poll_read, timeout_ms);
+}
+
+// ---------------------------------------------------------------------------
+// Dual-stack UDP
+// ---------------------------------------------------------------------------
+//
+// One UDP socket that both families can reach is what a peer-to-peer path
+// needs: the host advertises `192.168.1.7:p` and `240e:...:p` on the *same*
+// port, so a peer on the LAN uses v4 and a peer on a native IPv6 link uses v6
+// without a second listener or a second hole. Windows defaults to v6-only, so
+// the flag has to be cleared explicitly before bind; on Linux the default is
+// already dual-stack but relying on a sysctl is not a contract.
+
+struct dual_stack_udp {
+  socket_handle fd = invalid_socket;
+  std::uint16_t port = 0;
+  /// True when @p fd is AF_INET6 and accepts IPv4 peers as `::ffff:a.b.c.d`.
+  bool ipv6 = false;
+};
+
+/// Open a UDP socket bound to @p port (0 = ephemeral) on every interface.
+///
+/// Prefers an IPv6 socket with IPV6_V6ONLY=0. When the OS has no usable
+/// IPv6 (socket() fails or bind on `::` fails), falls back to an IPv4 socket
+/// and reports `ipv6 = false`, so a host without v6 keeps working exactly as
+/// before. The caller owns the descriptor and closes it with close_socket().
+inline dual_stack_udp bind_udp_dual_stack(std::uint16_t port) {
+  dual_stack_udp out;
+  if (!socket_system_ready()) return out;
+
+  auto make = [](int family) -> socket_handle {
+#if defined(_WIN32)
+    // libuv's uv_udp_open() needs an overlapped socket on Windows; a plain
+    // socket() handle fails the first WSARecv.
+    return ::WSASocketW(family, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0,
+                        WSA_FLAG_OVERLAPPED);
+#else
+    return ::socket(family, SOCK_DGRAM, 0);
+#endif
+  };
+
+  auto bind_any = [port](socket_handle fd, int family) -> std::uint16_t {
+    if (family == AF_INET6) {
+      sockaddr_in6 address{};
+      address.sin6_family = AF_INET6;
+      address.sin6_addr = in6addr_any;
+      address.sin6_port = htons(port);
+      if (::bind(fd, reinterpret_cast<const sockaddr*>(&address),
+                 sizeof(address)) != 0) {
+        return 0;
+      }
+    } else {
+      sockaddr_in address{};
+      address.sin_family = AF_INET;
+      address.sin_addr.s_addr = htonl(INADDR_ANY);
+      address.sin_port = htons(port);
+      if (::bind(fd, reinterpret_cast<const sockaddr*>(&address),
+                 sizeof(address)) != 0) {
+        return 0;
+      }
+    }
+    sockaddr_storage bound{};
+    socket_length length = sizeof(bound);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &length) != 0) {
+      return 0;
+    }
+    if (bound.ss_family == AF_INET6) {
+      return ntohs(reinterpret_cast<const sockaddr_in6*>(&bound)->sin6_port);
+    }
+    if (bound.ss_family == AF_INET) {
+      return ntohs(reinterpret_cast<const sockaddr_in*>(&bound)->sin_port);
+    }
+    return 0;
+  };
+
+  socket_handle fd = make(AF_INET6);
+  if (fd != invalid_socket) {
+    const int off = 0;  // accept IPv4 peers on the same descriptor
+    const bool flag_ok =
+        ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
+                     reinterpret_cast<const char*>(&off), sizeof(off)) == 0;
+    const std::uint16_t bound = flag_ok ? bind_any(fd, AF_INET6) : 0;
+    if (bound != 0) {
+      out.fd = fd;
+      out.port = bound;
+      out.ipv6 = true;
+      return out;
+    }
+    close_socket(fd);
+  }
+
+  fd = make(AF_INET);
+  if (fd == invalid_socket) return out;
+  const std::uint16_t bound = bind_any(fd, AF_INET);
+  if (bound == 0) {
+    close_socket(fd);
+    return out;
+  }
+  out.fd = fd;
+  out.port = bound;
+  return out;
+}
+
+/// Rewrite an IPv4 destination as its IPv4-mapped IPv6 form, which is how a
+/// dual-stack (AF_INET6) socket reaches a `192.0.2.1`-style peer. Returns
+/// false when @p dst is already IPv6 or the destination is not IPv4.
+inline bool map_v4_to_v6(const struct sockaddr* dst, sockaddr_storage& out,
+                         socket_length& out_length) {
+  if (dst == nullptr || dst->sa_family != AF_INET) return false;
+  const auto* v4 = reinterpret_cast<const sockaddr_in*>(dst);
+  sockaddr_in6 mapped{};
+  mapped.sin6_family = AF_INET6;
+  mapped.sin6_port = v4->sin_port;
+  mapped.sin6_addr.s6_addr[10] = 0xff;
+  mapped.sin6_addr.s6_addr[11] = 0xff;
+  std::memcpy(&mapped.sin6_addr.s6_addr[12], &v4->sin_addr, 4);
+  std::memcpy(&out, &mapped, sizeof(mapped));
+  out_length = sizeof(mapped);
+  return true;
+}
+
+/// Rewrite @p address in place when it is an IPv4-mapped IPv6 literal
+/// (`::ffff:192.0.2.1` → `192.0.2.1`). libjuice reports the peer of a
+/// dual-stack socket in the mapped form; every consumer above this layer
+/// (UI, allowlist, dialer) wants the plain IPv4 text it saw before.
+/// Returns true when the text was rewritten.
+inline bool unmap_v4_mapped(std::string& address) {
+  in6_addr parsed{};
+  if (::inet_pton(AF_INET6, address.c_str(), &parsed) != 1) return false;
+  if (!IN6_IS_ADDR_V4MAPPED(&parsed)) return false;
+  in_addr v4{};
+  std::memcpy(&v4, &parsed.s6_addr[12], 4);
+  char text[INET_ADDRSTRLEN] = {};
+  if (::inet_ntop(AF_INET, &v4, text, sizeof(text)) == nullptr) return false;
+  address = text;
+  return true;
+}
+
+/// True when @p address is an IPv6 literal a peer can dial: not loopback,
+/// unspecified, link-local or IPv4-mapped.
+inline bool ipv6_is_dialable(const std::string& address) {
+  in6_addr parsed{};
+  if (::inet_pton(AF_INET6, address.c_str(), &parsed) != 1) return false;
+  const auto* bytes = reinterpret_cast<const unsigned char*>(&parsed);
+  if (IN6_IS_ADDR_LOOPBACK(&parsed) || IN6_IS_ADDR_UNSPECIFIED(&parsed) ||
+      IN6_IS_ADDR_LINKLOCAL(&parsed) || IN6_IS_ADDR_V4MAPPED(&parsed)) {
+    return false;
+  }
+  return !(bytes[0] == 0xff);  // multicast
 }
 
 }  // namespace molink::platform

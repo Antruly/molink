@@ -37,6 +37,28 @@ lan peer: 2026-12-09 19:54:24.465 [INFO ] [WEBSOCKET] WS 升级成功 /ws/sessio
 `/api/device` 只对 loopback 放行，但回给本机的 session token 不是按对端绑定的：探针拿它
 连局域网地址同样能握手成功。远程真机第一次连还是要验证码。
 
+## 点对点（ICE）直连
+
+局域网发现之外，两台都装 moLink 的机器还会通过目录服务器交换 ICE 候选，走一对 UDP
+打洞。这条路径现在用**一个双栈 socket**：同一个 UDP 端口上同时广告 IPv4 地址
+（`192.168.2.112:54321`）和可拨的 IPv6 地址（`240e:…:54321`），两端谁先通就用谁，
+不需要为 v6 单独开监听、单独的防火墙规则或第二次打洞。
+
+- IPv6 候选不要 STUN：两端都有全局 IPv6 时，host 候选直接互通，`p2p.path=direct_ipv6`；
+- IPv4 对端仍然可用：v4 目标在双栈 socket 上按 `::ffff:a.b.c.d` 发送，对端看到的源地址
+  还是它认识的 v4 地址，日志仍是 `p2p.path=direct_ipv4`；
+- 没有可用 IPv6 的机器（内核关了 v6、只有 `fe80::`）行为不变：候选里只有 v4，
+  socket 退回 `AF_INET`。
+
+宿主 stderr 与 `MOLINK_P2P_LOG` 里能看到选中的那一条：
+
+```
+p2p: p2p.path=direct_ipv6 remote=240e:370:502:43c1::f3e:54321
+```
+
+回环地址不参与（libjuice 会过滤 loopback 和 `fe80::`），所以两台机器在同一台手机上
+自连也不会选出 `::1`。
+
 ## 另一台机器直连
 
 1. host 取全局 IPv6（不是 `fe80::`）：`ip -6 addr show scope global`。
