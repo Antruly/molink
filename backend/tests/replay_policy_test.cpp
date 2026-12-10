@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <initializer_list>
 #include <string>
 
 #include "capture/replay_policy.h"
@@ -173,6 +174,37 @@ void test_window_reference() {
          "a later ack replaces the first send");
 }
 
+void test_newest_keyframe() {
+  using molink::kReplayMaxFrames;
+  using molink::newest_keyframe_seq;
+  // The history is a set of sequence numbers; the predicate answers "is this
+  // sequence a keyframe still in it".
+  const auto in = [](std::initializer_list<uint32_t> keys) {
+    return [keys](uint32_t seq) {
+      for (const uint32_t key : keys) {
+        if (key == seq) return true;
+      }
+      return false;
+    };
+  };
+  expect(newest_keyframe_seq(10, 20, in({12, 16})) == 16,
+         "the newest keyframe wins over an older one");
+  expect(newest_keyframe_seq(10, 20, in({10})) == 10,
+         "a keyframe at the oldest frame is still usable");
+  expect(newest_keyframe_seq(10, 20, in({9})) == -1,
+         "a keyframe before the window is not a restart point");
+  expect(newest_keyframe_seq(15, 20, in({12})) == -1,
+         "a keyframe the viewer already has is not a restart point");
+  expect(newest_keyframe_seq(21, 20, in({20})) == -1,
+         "an empty window has no keyframe");
+  expect(newest_keyframe_seq(0, kReplayMaxFrames + 30, in({5})) == -1,
+         "the search stops at the replay history bound");
+  expect(newest_keyframe_seq(0, kReplayMaxFrames + 30,
+                             in({kReplayMaxFrames + 1})) ==
+             static_cast<int64_t>(kReplayMaxFrames + 1),
+         "a keyframe inside the bound is found");
+}
+
 }  // namespace
 
 int main() {
@@ -184,6 +216,7 @@ int main() {
   test_window_holds_send();
   test_ack_window_from_cadence();
   test_window_reference();
+  test_newest_keyframe();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
