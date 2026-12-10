@@ -1675,6 +1675,32 @@ void send_capture_frame(session_transport* transport,
       // 30 pictures a second in the first place.
       video_pipeline().note_dropped(latest->seq - first + 1);
       ask_keyframe();
+      // A viewer that never got the keyframe looks exactly like a host that
+      // sends nothing. Name the wait once a second so the stall is visible in
+      // the host log: the sequence it is stuck behind, how far capture has
+      // moved on, and whether the newest picture is the keyframe it needs.
+      static thread_local uint64_t last_wait_log_ms = 0;
+      const uint64_t wait_now = now_ms();
+      if (wait_now - last_wait_log_ms >= 1000) {
+        last_wait_log_ms = wait_now;
+        const std::vector<uint8_t>* payload =
+            stream_payload_for(session, *latest);
+        const bool payload_kf =
+            payload != nullptr &&
+            protocol::frame_payload_is_keyframe(payload->data(),
+                                                payload->size());
+        diag().log(diag_level::info, "video.push.wait",
+                   "waiting for a stream keyframe",
+                   {{"last", std::to_string(static_cast<long long>(last))},
+                    {"latest", std::to_string(latest->seq)},
+                    {"missing", std::to_string(latest->seq - first + 1)},
+                    {"keyframe", latest->keyframe ? "1" : "0"},
+                    {"payload_kf", payload_kf ? "1" : "0"},
+                    {"payload_bytes",
+                     std::to_string(payload != nullptr ? payload->size() : 0)},
+                    {"variants", std::to_string(latest->variants.size())},
+                    {"codec", std::to_string(latest->codec)}});
+      }
       if (!push) {
         send_empty_frame(transport, session, latest->width, latest->height,
                          false);
@@ -6831,6 +6857,19 @@ bool session_supervisor::av1_cpu_fast() {
   return av1_cpu_fast_enough(av1_speed_, target_fps);
 }
 
+/// Counters shared between the clock thread and the lambda it posts. A due
+/// tick that produced no picture is otherwise invisible: the capture keeps
+/// producing, the queue keeps growing, and only a probe attached to a viewer
+/// can tell what is missing. These counters let the clock name the reason.
+struct push_clock_tally {
+  std::atomic<uint64_t> due{0};
+  std::atomic<uint64_t> posted{0};
+  std::atomic<uint64_t> ran{0};
+  std::atomic<uint64_t> held{0};
+  std::atomic<uint64_t> sent{0};
+  std::atomic<uint64_t> declined{0};
+};
+
 /// The host side of the frame clock (Phase 2 of the media transport rebuild).
 ///
 /// Every tick offers each push session the newest capture; frames the viewer
@@ -6841,6 +6880,7 @@ bool session_supervisor::av1_cpu_fast() {
 void session_supervisor::run_push_clock() {
   video_push_clock clock(options_.capture ? options_.capture->target_fps()
                                           : video_push_clock::kDefaultFps);
+  auto tally = std::make_shared<push_clock_tally>();
   // Input priority: for this long after an input event the sender follows the
   // capture cadence instead of the (possibly 5 fps) target. The capture has
   // already skipped its own wait; holding the finished frame for the next slow
@@ -6870,12 +6910,14 @@ void session_supervisor::run_push_clock() {
     // ticks: the newest capture is already waiting in the history.
     const bool due = clock.due(now_ms);
     if (!due && !input_active) continue;
+    tally->due.fetch_add(1, std::memory_order_relaxed);
 
     // Read the viewer feedback here rather than inside the posted lambda: the
     // supervisor must not capture `this`, a post can outlive stop().
     double slowest = 0.0;
     bool dropping = false;
     bool any = false;
+    int viewers = 0;
     for (const session_info& peer : registry_->snapshot()) {
       if (!peer.authenticated || !peer.push_enabled ||
           peer.transport.expired()) {
@@ -6883,6 +6925,7 @@ void session_supervisor::run_push_clock() {
       }
       if (!intent_wants_video(peer.intent)) continue;
       any = true;
+      ++viewers;
       if (peer.viewer_stats_ms == 0 || now_ms - peer.viewer_stats_ms > 3000) {
         continue;
       }
@@ -6912,6 +6955,7 @@ void session_supervisor::run_push_clock() {
     int worst_inflight = -1;
     int worst_window = video_push_clock::kAckWindowFrames;
     int worst_over = 0;
+    uint64_t worst_ack_age_ms = 0;
     for (const session_info& peer : registry_->snapshot()) {
       if (!peer.authenticated || !peer.push_enabled || !peer.frame_ack) {
         continue;
@@ -6925,6 +6969,10 @@ void session_supervisor::run_push_clock() {
       const int frames = peer.unpainted_sent_frames < 0
                              ? 0
                              : peer.unpainted_sent_frames;
+      const uint64_t ack_age = now_ms >= peer.viewer_ack_ms
+                                   ? now_ms - peer.viewer_ack_ms
+                                   : 0;
+      if (ack_age > worst_ack_age_ms) worst_ack_age_ms = ack_age;
       const int window = viewer_ack_window(peer.viewer_ack_interval_ms,
                                            video_push_clock::kAckWindowFrames);
       const int over = frames - window;
@@ -6979,7 +7027,9 @@ void session_supervisor::run_push_clock() {
     auto registry_ref = registry_;
     auto post = options_.post;
     session_options options = options_;
-    post([registry_ref, options, now_ms] {
+    tally->posted.fetch_add(1, std::memory_order_relaxed);
+    post([registry_ref, options, now_ms, tally] {
+      tally->ran.fetch_add(1, std::memory_order_relaxed);
       for (const session_info& peer : registry_ref->snapshot()) {
         if (!peer.authenticated || !peer.push_enabled ||
             peer.transport.expired()) {
@@ -7025,10 +7075,17 @@ void session_supervisor::run_push_clock() {
         if (viewer_window_holds_send(live->unpainted_sent_frames,
                                      live->frame_ack, ack_ref_ms, now_ms,
                                      kViewerAckStaleMs, window)) {
+          tally->held.fetch_add(1, std::memory_order_relaxed);
           continue;
         }
         if (live->viewer_first_send_ms == 0) live->viewer_first_send_ms = now_ms;
+        const int64_t seq_before = live->last_capture_seq;
         send_capture_frame(transport.get(), live, options, /*push=*/true);
+        if (live->last_capture_seq != seq_before) {
+          tally->sent.fetch_add(1, std::memory_order_relaxed);
+        } else {
+          tally->declined.fetch_add(1, std::memory_order_relaxed);
+        }
         // These rode along with `request-frame` in the pull model. A pushed
         // session sends no requests, so the clock has to carry them or the
         // cursor freezes and the sequence map that names stale cells never
@@ -7037,6 +7094,46 @@ void session_supervisor::run_push_clock() {
         send_tile_seq(transport.get(), live, options);
       }
     });
+
+    // A due tick that produced no picture used to be silent: the capture kept
+    // publishing, the queue grew, and from the outside the stream simply
+    // stopped. Report it once every two seconds with the counters that say
+    // where the picture stopped -- held by the acknowledgement window, a post
+    // that never ran, or a send that found nothing new (a keyframe wait is one
+    // such decline; `video.push.wait` names it in that case).
+    const uint64_t sent_now = tally->sent.load(std::memory_order_relaxed);
+    const uint64_t due_now = tally->due.load(std::memory_order_relaxed);
+    const uint64_t posted_now = tally->posted.load(std::memory_order_relaxed);
+    const uint64_t ran_now = tally->ran.load(std::memory_order_relaxed);
+    if (push_tally_ms_ == 0) {
+      push_tally_ms_ = now_ms;
+      push_tally_due_ = due_now;
+      push_tally_posted_ = posted_now;
+      push_tally_ran_ = ran_now;
+      push_tally_sent_ = sent_now;
+    } else if (now_ms >= push_tally_ms_ + 2000) {
+      const uint64_t due_delta = due_now - push_tally_due_;
+      const uint64_t sent_delta = sent_now - push_tally_sent_;
+      if (due_delta > 0 && sent_delta == 0) {
+        diag().log(diag_level::info, "video.push",
+                   "clock due, no picture sent",
+                   {{"ticks", std::to_string(due_delta)},
+                    {"posted", std::to_string(posted_now - push_tally_posted_)},
+                    {"ran", std::to_string(ran_now - push_tally_ran_)},
+                    {"waiting", std::to_string(tally->held.load())},
+                    {"declined", std::to_string(tally->declined.load())},
+                    {"sessions", std::to_string(viewers)},
+                    {"inflight", std::to_string(worst_inflight)},
+                    {"window", std::to_string(worst_window)},
+                    {"ack_age_ms", std::to_string(worst_ack_age_ms)},
+                    {"fps", std::to_string(clock.fps())}});
+      }
+      push_tally_ms_ = now_ms;
+      push_tally_due_ = due_now;
+      push_tally_posted_ = posted_now;
+      push_tally_ran_ = ran_now;
+      push_tally_sent_ = sent_now;
+    }
   }
 }
 
