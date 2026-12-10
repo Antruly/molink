@@ -275,12 +275,16 @@ export class ApiError extends Error {
   /// Optional machine-readable detail (e.g. the `reason` on
   /// `bad_download_root`). Empty when the endpoint does not send one.
   readonly reason: string
+  /// 1-based position of the offending token for list-valued settings
+  /// (`invalid_ip_allowlist`). Zero when the failure is not entry-specific.
+  readonly entry: number
 
-  constructor(status: number, code: string, reason = '') {
+  constructor(status: number, code: string, reason = '', entry = 0) {
     super(code)
     this.status = status
     this.code = code
     this.reason = reason
+    this.entry = entry
   }
 }
 
@@ -337,14 +341,19 @@ async function request<T>(
   if (!response.ok) {
     let code = ''
     let reason = ''
+    let entry = 0
     try {
       const body = (await response.json()) as {
         code?: string
         error?: string
         reason?: string
+        entry?: number
       }
       code = body.code ?? body.error ?? ''
       reason = body.reason ?? ''
+      if (typeof body.entry === 'number' && Number.isInteger(body.entry)) {
+        entry = body.entry
+      }
     } catch {
       code = ''
     }
@@ -352,6 +361,7 @@ async function request<T>(
       response.status,
       code || `http_${response.status}`,
       reason,
+      entry > 0 ? entry : 0,
     )
   }
   if (response.status === 204) return undefined as T

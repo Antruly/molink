@@ -28,6 +28,7 @@ import {
   type ServerConfig,
 } from '../lib/api'
 import { useAppStore } from '../store/app'
+import { settingsFailureNoteKey } from '../lib/settings-failure'
 import { AboutPanel } from './AboutPanel'
 import { DiagLogPanel } from './DiagLogPanel'
 import { PortMapPanel } from './PortMapPanel'
@@ -130,6 +131,15 @@ function SecurityControls({
   const [name, setName] = useState(settings.device_name)
   const [stunServer, setStunServer] = useState(settings.stun_server ?? '')
   const [ipAllowlist, setIpAllowlist] = useState(settings.ip_allowlist ?? '')
+  /// Set while the user is editing the field after a refused save, so the
+  /// stale "entry N is not a valid CIDR" note does not follow their typing.
+  const [allowlistDirty, setAllowlistDirty] = useState(false)
+  /// The store keeps the reason a save was refused; only the allowlist is a
+  /// free-text list where "save failed" is not enough to fix the input.
+  const settingsFailure = useAppStore((state) => state.settingsFailure)
+  const allowlistRefused =
+    !allowlistDirty && settingsFailureNoteKey(settingsFailure) !== null
+  const allowlistEntry = settingsFailure?.entry ?? 0
   const [longTerm, setLongTerm] = useState('')
   const [showLongTerm, setShowLongTerm] = useState(false)
   const [customUses, setCustomUses] = useState('1')
@@ -385,14 +395,29 @@ function SecurityControls({
           <textarea
             className="field min-h-[72px] w-full px-2 py-1 font-mono text-[11px]"
             value={ipAllowlist}
-            onChange={(event) => setIpAllowlist(event.target.value)}
-            onBlur={() => void persist({ ipAllowlist })}
+            onChange={(event) => {
+              setIpAllowlist(event.target.value)
+              setAllowlistDirty(true)
+            }}
+            onBlur={() => {
+              setAllowlistDirty(false)
+              void persist({ ipAllowlist })
+            }}
             placeholder={'192.168.2.0/24 10.0.0.5/32 fd00::/8'}
             spellCheck={false}
           />
           <span className="mt-1 block text-[10px] leading-relaxed text-muted">
             {t('settings.ipAllowlistHint')}
           </span>
+          {allowlistRefused ? (
+            <span className="mt-1 block text-[10px] text-warn" role="alert">
+              {allowlistEntry > 0
+                ? t('settings.ipAllowlistInvalidEntry', {
+                    entry: allowlistEntry,
+                  })
+                : t('settings.ipAllowlistInvalid')}
+            </span>
+          ) : null}
         </label>
         <label className="block">
           <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-muted">
