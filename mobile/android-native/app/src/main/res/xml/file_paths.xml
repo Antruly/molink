@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's own external files folder holds every finished download
+     (`Download/moLink/<name>`); a file is shared only through a FileProvider
+     URI the panel hands to a viewer for that one tap. -->
+<paths>
+    <external-files-path name="downloads" path="Download/" />
+</paths>

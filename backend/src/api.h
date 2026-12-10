@@ -43,6 +43,10 @@ struct api_deps {
   bool clipboard_disabled = false;
   std::shared_ptr<lock_state> lock;
   std::shared_ptr<network_settings> network;
+  /// This machine's persisted identity, used only while the directory has not
+  /// assigned one. Prefer public_device_id() together with
+  /// deps.server->status(): that is the single place the UI, /api/device and
+  /// the logs take the ID from.
   std::string device_id;
   /// SHA-256 fingerprint of the host's self-signed transport certificate.
   std::string cert_fingerprint;

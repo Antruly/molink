@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MoLink" parent="@android:style/Theme.Material.NoActionBar">
+        <!-- The web client's canvas, so the frame between launch and the first
+             Compose draw is not a black flash. -->
+        <item name="android:windowBackground">@color/molink_canvas</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+    </style>
+</resources>

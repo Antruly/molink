@@ -22,6 +22,7 @@ import {
   fetchServerConfig,
   fetchTwoFactor,
   postServerConfig,
+  publicDeviceId,
   type AuthCode,
   type SecuritySettings,
   type ServerConfig,
@@ -785,7 +786,7 @@ function ServerControls() {
   }
 
   const copyId = async () => {
-    const value = status?.display_id || status?.device_id || ''
+    const value = publicDeviceId(status)
     if (!value) return
     try {
       await navigator.clipboard.writeText(value)
@@ -958,7 +959,7 @@ function ServerControls() {
             <div className="mt-2 flex items-center gap-2">
               <span className="text-muted">{t('settings.serverId')}</span>
               <span className="font-mono text-[12px] text-ink">
-                {status.display_id || status.device_id}
+                {publicDeviceId(status)}
               </span>
               <button
                 type="button"

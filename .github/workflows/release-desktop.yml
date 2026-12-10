@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.224' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.231' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -98,7 +98,35 @@ jobs:
           # but give the install a generous overall budget instead of killing
           # it mid-download.
           APT_OPTS="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=5"
-          sudo timeout 900 apt-get update $APT_OPTS
+
+          # The runner boots from a cloud image and its ubuntu.sources points at
+          # `mirror+file:/etc/apt/apt-mirrors.txt`. When cloud-init has not
+          # written that mirrorlist yet, apt-get update still exits 0 but only
+          # the Microsoft repository gets indexed: every archive package then
+          # looks uninstallable, and v0.12.222 shipped no assets because the AV1
+          # lookup below died exactly that way. So fetch, verify that the archive
+          # is really indexed, and name the archive source explicitly when it is
+          # not, instead of trusting the image's mirror selection.
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          apt_ready() {
+            apt-cache policy cmake 2>/dev/null | grep -q 'Candidate: [0-9]'
+          }
+          for attempt in 1 2 3; do
+            sudo timeout 900 apt-get update $APT_OPTS || true
+            if apt_ready; then
+              break
+            fi
+            echo "::warning title=apt-index::Ubuntu archive is not indexed (attempt $attempt); pinning ubuntu.sources to archive.ubuntu.com"
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$codename" "$codename" "$codename" \
+              | sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null
+            sleep 5
+          done
+          if ! apt_ready; then
+            echo "::error title=apt-index::apt-get update returned but no Ubuntu package has a candidate"
+            cat /etc/apt/sources.list.d/ubuntu.sources || true
+            exit 1
+          fi
 
           # Package names move between Ubuntu releases: 26.04 dropped the
           # 22.04-era libsvtav1-dev and carries libsvtav1enc-dev instead.

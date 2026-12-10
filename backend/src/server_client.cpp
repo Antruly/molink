@@ -72,6 +72,29 @@ server_client::server_client(std::shared_ptr<auth_state> auth,
       bound_port_(std::move(bound_port)),
       version_(std::move(version)) {}
 
+std::string format_device_display_id(const std::string& id) {
+  std::string raw;
+  raw.reserve(id.size());
+  for (unsigned char ch : id) {
+    if (std::isalnum(ch)) {
+      raw.push_back(static_cast<char>(std::toupper(ch)));
+    }
+  }
+  if (raw.size() != 9) return id;
+  return raw.substr(0, 3) + "-" + raw.substr(3, 3) + "-" + raw.substr(6);
+}
+
+std::string public_device_id(const std::string& local_device_id,
+                             const server_status& status) {
+  if (status.registered) {
+    if (!status.display_id.empty()) return status.display_id;
+    if (!status.device_id.empty()) {
+      return format_device_display_id(status.device_id);
+    }
+  }
+  return local_device_id;
+}
+
 server_client::~server_client() { stop(); }
 
 void server_client::set_data_ports(int quic_port, int tcp_port) {
@@ -203,10 +226,13 @@ bool server_client::load_credentials(const std::string& url) {
   if (document.value("url", std::string()) != url) return false;
   const std::string id = document.value("device_id", std::string());
   const std::string token = document.value("token", std::string());
-  const std::string display = document.value("display_id", std::string());
+  std::string display = document.value("display_id", std::string());
   const std::string domain = document.value("domain", std::string());
   const bool domain_valid = document.value("domain_valid", false);
   if (id.empty() || token.empty()) return false;
+  // A server.json written before display ids were persisted has none; derive
+  // it from the stored id instead of showing an empty or a stale value.
+  if (display.empty()) display = format_device_display_id(id);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     token_ = token;
@@ -982,6 +1008,9 @@ bool server_client::try_register(const std::string& url,
     record_failure(attempt);
     return false;
   }
+  // An older directory answers with `device_id` only. Store the shown form so
+  // every reader across restarts sees the same string the UI prints.
+  if (display.empty()) display = format_device_display_id(id);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     token_ = token;
@@ -992,10 +1021,13 @@ bool server_client::try_register(const std::string& url,
     status_.domain_valid = !domain.empty();
   }
   active_url_ = url;
+  // Persist the directory's answer before anything else observes it: this is
+  // the one place server.json learns the ID, and a restart reads it back.
   save_credentials(url);
   diagnostics_.succeed(id, http_status);
   apply_register_diagnostics(true, true);
-  std::fprintf(stderr, "molink-server: registered as %s\n", id.c_str());
+  std::fprintf(stderr, "molink-server: registered as %s (id %s)\n",
+               display.c_str(), id.c_str());
   return true;
 }
 
@@ -1051,13 +1083,40 @@ bool server_client::try_heartbeat() {
       const json response = json::parse(body);
       const std::string domain = response.value("domain", std::string());
       const bool valid = response.value("domain_valid", false);
+      // The directory may rotate the display form of an id (or, after a
+      // directory migration, the id itself). The heartbeat is authoritative:
+      // adopt and persist it so /api/device, the UI and server.json stay one.
       bool changed = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        changed = status_.domain != domain ||
-                  status_.domain_valid != (valid && !domain.empty());
-        status_.domain = domain;
-        status_.domain_valid = valid && !domain.empty();
+        if (response.contains("domain")) {
+          changed = status_.domain != domain ||
+                    status_.domain_valid != (valid && !domain.empty());
+          status_.domain = domain;
+          status_.domain_valid = valid && !domain.empty();
+        }
+        if (response.contains("device_id")) {
+          const std::string device_id =
+              response.value("device_id", std::string());
+          const std::string display_id = response.contains("display_id")
+                                             ? response.value("display_id",
+                                                              std::string())
+                                             : std::string();
+          if (!device_id.empty() && device_id != status_.device_id) {
+            status_.device_id = device_id;
+            changed = true;
+          }
+          if (display_id.empty() && !device_id.empty()) {
+            const std::string formatted = format_device_display_id(device_id);
+            if (formatted != status_.display_id) {
+              status_.display_id = formatted;
+              changed = true;
+            }
+          } else if (!display_id.empty() && display_id != status_.display_id) {
+            status_.display_id = display_id;
+            changed = true;
+          }
+        }
       }
       if (changed) save_credentials(active_url_);
     } catch (...) {

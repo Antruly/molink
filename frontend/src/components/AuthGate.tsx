@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { publicDeviceId } from '../lib/api'
 import { useAppStore } from '../store/app'
 import { Logo } from './Logo'
 
@@ -91,7 +92,7 @@ export function AuthGate() {
             <span className="text-[10px] uppercase tracking-[0.16em]">
               {t('auth.device')}
             </span>
-            <span className="text-ink">{server.device_id}</span>
+            <span className="text-ink">{publicDeviceId(server)}</span>
           </div>
         ) : null}
 

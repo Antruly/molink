@@ -64,6 +64,10 @@ export interface ServerInfo {
   domain_valid?: boolean
   device_id: string
   display_id: string
+  /// The one ID every screen shows and copies. The core derives it from the
+  /// directory status; absent on an older core, so readers fall back to
+  /// display_id, then device_id.
+  public_id?: string
   /// Structured registration failure, e.g.
   /// `id.register failed status=409 code=device_limit retry_in=30s attempt=3`.
   last_error: string
@@ -76,6 +80,21 @@ export interface ServerInfo {
 export interface ServerConfig extends ServerInfo {
   invite: string
   ca: string
+}
+
+/// The ID to show and copy. One function for every screen: the core's
+/// `public_id` wins, then the display form, then the raw device id. A screen
+/// that picked its own field is how the home page and the settings page came
+/// to show different IDs.
+///
+/// Any state that carries the three id fields qualifies -- `/api/state`
+/// answers `ServerState`, which carries the device id but not the directory
+/// fields, and the auth screen shows the same ID from it.
+export function publicDeviceId(
+  info?: { public_id?: string; display_id?: string; device_id?: string } | null,
+): string {
+  if (!info) return ''
+  return info.public_id || info.display_id || info.device_id || ''
 }
 
 export interface DeviceLookup {
