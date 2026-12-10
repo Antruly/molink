@@ -285,8 +285,14 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 ```
 
 平铺字段（`h264_stream`、`vp9_stream`、`vp8_stream`、`av1`、`av1_native`、
-`webrtc`、`seq_clock`、`tile_deflate`、`video_push`、`clipboard_stream`、
+`webrtc`、`seq_clock`、`tile_deflate`、`video_push`、`frame_ack`、`clipboard_stream`、
 `clipboard_pull`）继续有效，供 0.12.66 及更早的主机读取；本版客户端两种形状同时发送。
+
+`frame_ack` 表示页面会为每一张画到屏幕上的图回一条 `viewer-frames`。只声明 `video_push`
+的客户端仍按秒级 `viewer` 采样（`fps`/`dropped`/`rtt`）调速；声明了 `frame_ack` 的客户端
+让主机用“已发未画”的帧数直接约束推送时钟：窗口内（默认 3 帧）不降速，超窗立即减半，
+窗口空出一秒后逐级恢复。确认超过 3 秒不再到达（标签页隐藏、网络断开）时按“无信息”处理，
+不把时钟按在地板上。
 
 服务端的读取规则：
 
@@ -483,6 +489,7 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
 | `pong` | `t` | 回应服务端心跳 |
 | `request-frame` | — | 请求一帧。服务端返回自上次以来所有未送达的帧；无变化时返回 0 瓦片帧 |
 | `request-keyframe` | — | 请求下一个捕获帧标记为关键帧（客户端丢失基准时使用） |
+| `viewer-frames` | `acked` | 已画帧确认：本端最新**画到屏幕上**的捕获序号。需在 `hello` 里声明 `frame_ack`；主机据此把推送时钟限制在“已发未画”的帧窗口内（见 §4.1.2 与 §4.4.2）。每秒最多十条，序号只增不减 |
 | `capture-fps` | `fps` (1..60) | 调整主机的采集帧率（全局）；服务端回 `capture-fps` |
 | `quality` | `mode`（`smooth`/`balanced`/`quality`/`ultra`/`lossless`/`raw`/`game`），可选 `fps` | 切换主机的编码预设（全局）；`fps` 独立调整采集帧率（与画质无关）。服务端回 `quality`，带实际生效的 `mode`、`format` 与 `fps` |
 | `display` | `index` | 切换被控端显示器（全局）；服务端回 `display` 并发送新关键帧 |

@@ -340,6 +340,8 @@ class session_supervisor {
   /// Last `video.drop` line; a sustained egress backlog writes at most one
   /// per two seconds instead of one per discarded frame.
   uint64_t last_video_drop_log_ms_ = 0;
+  /// Last `video.ack` line: same throttle, for the frame-acknowledgement cap.
+  uint64_t last_video_ack_log_ms_ = 0;
   /// CPU AV1 speed sample for the screen it was taken on. Consulted only when
   /// the host has no hardware AV1 encoder.
   av1_speed_sample av1_speed_;

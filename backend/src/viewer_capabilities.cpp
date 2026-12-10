@@ -62,6 +62,7 @@ viewer_capabilities read_viewer_capabilities(const uvcpp_json& hello) {
   caps.tile_deflate =
       pick(video, "tile_deflate", {"tile_deflate", "tile-deflate"});
   caps.video_push = pick(video, "video_push", {"video_push"});
+  caps.frame_ack = pick(video, "frame_ack", {"frame_ack"});
   caps.clipboard_stream =
       pick(clipboard, "stream", {"clipboard_stream"});
   caps.clipboard_pull = pick(clipboard, "pull", {"clipboard_pull"});
@@ -79,6 +80,7 @@ uvcpp_json viewer_capabilities_json(const viewer_capabilities& caps) {
   out["av1"] = caps.av1;
   out["av1_stream"] = caps.av1_stream;
   out["webrtc"] = caps.webrtc;
+  out["frame_ack"] = caps.frame_ack;
   out["clipboard_stream"] = caps.clipboard_stream;
   out["clipboard_pull"] = caps.clipboard_pull;
   return out;

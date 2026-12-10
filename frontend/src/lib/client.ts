@@ -126,6 +126,8 @@ export interface Welcome {
   session_token?: string
   /** The host accepts per-second viewer health reports. */
   viewer_stats?: boolean
+  /** The host understands painted-frame acknowledgements (`viewer-frames`). */
+  frame_ack?: boolean
   /** The host resolves the "auto" quality preset itself. */
   auto_quality?: boolean
   /** Current toolbar slider values (qp 0 = preset, bitrate_kbps 0 = preset). */
@@ -710,6 +712,8 @@ export class MolinkClient {
   private iceServers: string[] = []
   /** The host offered to drive the frame clock for this session. */
   private pushSupported = false
+  /// The host said it understands `viewer-frames` in this session's welcome.
+  private frameAckSupported = false
   /// Renews the host's foreground lease while this page is visible.
   private foregroundTimer: number | null = null
   /** The clock is on right now: the page is visible and pulling is off. */
@@ -723,6 +727,10 @@ export class MolinkClient {
   /// When the unanswered frame request was sent, for the retry timeout.
   private pendingFrameAt = 0
   private latestFrameSeq = -1
+  /// Newest painted capture sequence waiting to be acknowledged, and the
+  /// throttle timer that sends it. -1 means nothing pending.
+  private pendingFrameAck = -1
+  private frameAckTimer: number | null = null
   /// Capture sequence this client has received for each 128 px cell. The
   /// host's per-block sequence map is compared with this to name the cells a
   /// lost or skipped frame left behind.
@@ -1045,6 +1053,7 @@ export class MolinkClient {
     this.videoProbeAt = 0
     this.stopWatchingVisibility()
     this.pushSupported = false
+    this.frameAckSupported = false
     this.pushVideo = false
     this.pendingFrame = false
     this.pendingFrameAt = 0
@@ -1230,6 +1239,7 @@ export class MolinkClient {
       this.stopHelloRetry()
       this.stopWatchingVisibility()
       this.pushSupported = false
+      this.frameAckSupported = false
       this.pushVideo = false
       this.resetFrameQueue()
       this.resetStreamSequence()
@@ -1478,18 +1488,46 @@ export class MolinkClient {
     this.connectWatchdog.clear()
   }
 
-  private noteFramePainted(): void {
+  private noteFramePainted(seq = -1): void {
     this.connectWatchdog.noteFrame()
+    if (seq >= 0) this.ackPaintedFrame(seq)
+  }
+
+  /// Tells the host which capture sequence is on screen. The push clock keeps
+  /// at most a few pictures in flight, so this is the only signal that tells
+  /// "the link is one frame behind" apart from "this page has a queue of
+  /// pictures it has not painted yet". Throttled to ten a second: one message
+  /// per painted frame would double the control traffic for no extra
+  /// resolution, and the newest sequence always goes out when the window
+  /// closes.
+  private ackPaintedFrame(seq: number): void {
+    if (!this.frameAckSupported) return
+    if (seq <= this.pendingFrameAck) return
+    this.pendingFrameAck = seq
+    if (this.frameAckTimer !== null) return
+    this.frameAckTimer = window.setTimeout(() => {
+      this.frameAckTimer = null
+      const acked = this.pendingFrameAck
+      this.pendingFrameAck = -1
+      if (acked < 0 || !this.isLive()) return
+      this.sendJson({ type: 'viewer-frames', acked })
+    }, 100)
   }
 
   disconnect(): void {
     this.closedByUser = true
     this.clearConnectWatchdogs()
+    if (this.frameAckTimer !== null) {
+      window.clearTimeout(this.frameAckTimer)
+      this.frameAckTimer = null
+    }
+    this.pendingFrameAck = -1
     this.stopRetryTimers()
     this.stopPing()
     this.stopHelloRetry()
     this.stopWatchingVisibility()
     this.pushSupported = false
+    this.frameAckSupported = false
     this.pushVideo = false
     this.resetFrameQueue()
     this.resetStreamSequence()
@@ -1667,6 +1705,10 @@ export class MolinkClient {
       seq_clock: true,
       tile_deflate: video && tileDeflateCapable(),
       video_push: this.wantsVideoPush(),
+      // This page acknowledges painted frames; the host may then hold the
+      // push clock to what is actually on screen instead of guessing from a
+      // one-second paint-rate sample.
+      frame_ack: video,
     }
     return {
       capabilities: {
@@ -1688,6 +1730,7 @@ export class MolinkClient {
         seq_clock: encoder.seq_clock,
         tile_deflate: encoder.tile_deflate,
         video_push: encoder.video_push,
+        frame_ack: encoder.frame_ack,
         clipboard_stream: true,
         clipboard_pull: true,
       },
@@ -2174,6 +2217,10 @@ export class MolinkClient {
         // while this page is the one being looked at; the pull loop stays
         // quiet meanwhile so frames are not sent twice.
         this.pushSupported = welcome.video_push === true
+        // An older core answers `viewer-frames` with `unknown_type`, and one
+        // error per painted frame would flood the session. Only acknowledge
+        // when the host said it understands the message.
+        this.frameAckSupported = welcome.frame_ack === true
         this.iceServers = welcome.ice_servers ?? []
         if (this.wtPending && this.wt !== null) {
           // This welcome came over the WebTransport session: it is up, and the
@@ -3254,7 +3301,7 @@ export class MolinkClient {
     const painted = tiles === frame.tiles ? frame : { ...frame, tiles }
 
     this.noteApplied(painted, tsUs)
-    this.noteFramePainted()
+    this.noteFramePainted(painted.frameSeq)
     this.handlers.onFrame?.(painted, byteLength)
   }
 
@@ -3846,7 +3893,7 @@ export class MolinkClient {
             this.noteFrameLuma(picture, streamCodecKey, keyframe)
             this.lastStreamPaintAt = performance.now()
             try {
-              this.noteFramePainted()
+              this.noteFramePainted(frame.frameSeq)
               this.handlers.onFrame?.(frame, bytes, [picture])
             } finally {
               picture.close()
