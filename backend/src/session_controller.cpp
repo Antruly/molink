@@ -1595,10 +1595,13 @@ void send_capture_frame(session_transport* transport,
       last_idle_log = idle_now;
       std::fprintf(stderr,
                    "host: send state viewer=%u last=%lld latest=%u has_image=%d "
-                   "target_fps=%d viewer_paint=%.0f dropped=%d\n",
+                   "target_fps=%d viewer_paint=%.0f dropped=%d ack=%lld "
+                   "frame_ack=%d\n",
                    session->id, static_cast<long long>(last), latest->seq,
                    session->has_image ? 1 : 0, opt.capture->target_fps(),
-                   session->viewer_paint_fps, session->viewer_dropped);
+                   session->viewer_paint_fps, session->viewer_dropped,
+                   static_cast<long long>(session->viewer_ack_seq),
+                   session->frame_ack ? 1 : 0);
     }
   }
   if (last >= 0 && static_cast<uint32_t>(last) >= latest->seq) {
@@ -1636,6 +1639,35 @@ void send_capture_frame(session_transport* transport,
   const bool viewer_behind = session->viewer_dropped >= 3;
   if (tiles && session->has_image && first + 1 <= latest->seq &&
       (viewer_behind || latest->seq - first > 8)) {
+    video_pipeline().note_dropped(latest->seq - first);
+    first = latest->seq;
+  }
+  // Issue #500: a pushed viewer that is still painting older pictures must not
+  // be handed the backlog. The push clock already lowers its rate, but this
+  // function replays every capture frame since the last send, so a viewer
+  // painting 1 fps on a 30 fps capture was still sent the whole 30 fps -- the
+  // bytes followed the capture rate, and the queue behind the viewer kept the
+  // link saturated (72 259 kbps on a 1280x800 host). Tiles jump to the newest
+  // delta; the tile clock repairs the cells in between. A stream delta
+  // references the picture before it, so the chain cannot resume mid-way: ask
+  // for a keyframe and restart from it at the rate the viewer can paint.
+  if (viewer_backlog_beyond_window(video_push_clock::kAckWindowFrames, push,
+                                   session->frame_ack,
+                                   latest->seq - first + 1)) {
+    if (latest->av1_only && !frame_is_keyframe_for(session, *latest)) {
+      // A stream delta references the picture before it, so the backlog
+      // cannot be resumed mid-way. Ask for a keyframe and send nothing this
+      // tick: restarting from an older keyframe would replay the same
+      // backlog again, which is the queue that made a 1 fps viewer receive
+      // 30 pictures a second in the first place.
+      video_pipeline().note_dropped(latest->seq - first + 1);
+      ask_keyframe();
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
+      return;
+    }
     video_pipeline().note_dropped(latest->seq - first);
     first = latest->seq;
   }
