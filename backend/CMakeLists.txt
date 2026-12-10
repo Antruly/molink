@@ -1508,6 +1508,17 @@ set_target_properties(molink-core-replay-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME replay_policy COMMAND molink-core-replay-policy-test)
 
+# video_push.h is included after <windows.h> in api.cpp, where min/max are
+# macros: this unit reproduces that order so the header cannot regress into a
+# Windows-only build failure.
+add_executable(molink-core-video-push-include-order-test
+  tests/video_push_include_order_test.cpp
+)
+target_include_directories(molink-core-video-push-include-order-test PRIVATE src)
+set_target_properties(molink-core-video-push-include-order-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME video_push_include_order COMMAND molink-core-video-push-include-order-test)
+
 # The frame-budget adaptation is pure arithmetic: no encoder required.
 add_executable(molink-core-frame-budget-test
   tests/frame_budget_test.cpp

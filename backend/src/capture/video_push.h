@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cstdint>
 
+// Some translation units include this header after <windows.h>, where min and
+// max are macros; every std::min/std::max below is parenthesised so the header
+// compiles from any translation unit regardless of include order (MSVC error
+// C2589).
+
 namespace molink {
 
 /// Fixed send clock for a session that asked the host to push video.
@@ -50,10 +55,10 @@ class video_push_clock {
   /// behind keeps its lower rate; otherwise the clock follows the ceiling.
   void set_target_fps(int target_fps) {
     base_fps_ = clamp_fps(target_fps);
-    fps_ = limited_ ? std::min(fps_, base_fps_) : base_fps_;
+    fps_ = limited_ ? (std::min)(fps_, base_fps_) : base_fps_;
     // A pressure episode keeps the cap it entered with: raising the capture
     // ceiling while a queue is still draining must not raise the tile rate.
-    if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
+    if (pressure_limited_) fps_ = (std::min)(fps_, pressure_fps_);
   }
 
   int target_fps() const { return base_fps_; }
@@ -90,17 +95,17 @@ class video_push_clock {
     if (paint_fps <= 0.0) return;
     if (paint_fps < fps_ * 0.6 && dropped > 0) {
       limited_ = true;
-      fps_ = std::max(kMinViewerFps, fps_ / 2);
+      fps_ = (std::max)(kMinViewerFps, fps_ / 2);
     } else if (paint_fps >= fps_ * 0.9 && fps_ < base_fps_) {
       // The recovery step is relative to the rate in force, not to the
       // capture ceiling. A quarter of the ceiling is seven frames at 30 fps,
       // so a viewer painting once a second was handed eight frames the moment
       // it looked healthy -- and the clock sat oscillating around whatever
       // that step landed on instead of following the viewer (issue #500).
-      fps_ = std::min(base_fps_, fps_ + std::max(1, fps_ / 4));
+      fps_ = (std::min)(base_fps_, fps_ + (std::max)(1, fps_ / 4));
       if (fps_ >= base_fps_) limited_ = false;
     }
-    if (pressure_limited_) fps_ = std::min(fps_, pressure_fps_);
+    if (pressure_limited_) fps_ = (std::min)(fps_, pressure_fps_);
   }
 
   /// Send-queue backlog / per-frame encode pressure from the app-loop send
@@ -112,7 +117,7 @@ class video_push_clock {
       last_pressure_ms_ = now_ms;
       pressure_fps_ = pressure_cap();
       pressure_limited_ = true;
-      fps_ = std::max(kMinFps, std::min(fps_, pressure_fps_));
+      fps_ = (std::max)(kMinFps, (std::min)(fps_, pressure_fps_));
       return;
     }
     if (!pressure_limited_) return;
@@ -121,12 +126,12 @@ class video_push_clock {
       return;
     }
     pressure_limited_ = false;
-    fps_ = limited_ ? std::max(kMinFps, base_fps_ / 2) : base_fps_;
+    fps_ = limited_ ? (std::max)(kMinFps, base_fps_ / 2) : base_fps_;
   }
 
   /// Milliseconds between frames at the current rate.
   uint64_t interval_ms() const {
-    return static_cast<uint64_t>(1000 / std::max(1, fps_));
+    return static_cast<uint64_t>(1000 / (std::max)(1, fps_));
   }
 
  private:
@@ -135,7 +140,7 @@ class video_push_clock {
   }
 
   /// Half the capture rate, floored at kMinFps: 10 fps -> 5 fps.
-  int pressure_cap() const { return std::max(kMinFps, base_fps_ / 2); }
+  int pressure_cap() const { return (std::max)(kMinFps, base_fps_ / 2); }
 
   int base_fps_;
   int fps_;

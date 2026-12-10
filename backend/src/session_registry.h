@@ -140,6 +140,12 @@ struct session_info {
   bool frame_ack = false;
   int64_t viewer_ack_seq = -1;
   uint64_t viewer_ack_ms = 0;
+  /// When the first picture went to this viewer, used as the acknowledgement
+  /// reference until its first ack arrives. Without it a viewer that
+  /// acknowledges once a second received the whole capture backlog while that
+  /// first ack was in flight -- 30 pictures in the first second of an 18 s
+  /// measurement, which is the overshoot the ack window exists to prevent.
+  uint64_t viewer_first_send_ms = 0;
   /// Identity the client reported in hello; lets a shared chat label who sent
   /// each message when several viewers are connected.
   std::string client_name;
@@ -241,6 +247,11 @@ struct session_info {
   /// need the count. Empty for a viewer that never acknowledged.
   std::deque<int64_t> unacked_sent;
   int unpainted_sent_frames = 0;
+  /// Interval between the viewer's frame acknowledgements (ms), folded over
+  /// the last few so one late paint does not move the send window. 0 until two
+  /// acknowledgements have arrived; `viewer_ack_window()` turns it into the
+  /// number of pictures this viewer may hold unpainted (issue #512).
+  uint64_t viewer_ack_interval_ms = 0;
   bool has_image = false;
   /// stream_epoch_id of the last mode the viewer was told about (0xffffffff
   /// forces the first frame to carry it). The client drops the previous

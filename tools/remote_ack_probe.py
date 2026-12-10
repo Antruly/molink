@@ -212,7 +212,8 @@ async def run(args: argparse.Namespace) -> int:
                 if k in welcome}
         print(f"welcome={json.dumps(keep, ensure_ascii=False)}")
     if samples:
-        keys = ("ack_seq", "inflight_frames", "ack_age_ms", "paint_fps", "dropped")
+        keys = ("ack_seq", "inflight_frames", "ack_interval_ms", "ack_window",
+                "ack_age_ms", "paint_fps", "dropped")
         print(f"stats samples={len(samples)}")
         for key in keys:
             track = [s.get(key) for s in samples]
