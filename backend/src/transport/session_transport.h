@@ -10,10 +10,18 @@ namespace molink {
 /// Close codes used by the session layer. WebSocket transports pass them
 /// through (1000/1001/1008); stream transports map them to their own close or
 /// reset semantics.
+///
+/// `ice_failed` sits in the application-private WebSocket range (4000-4999)
+/// so a viewer can tell "the P2P path died, reconnect through the relay" from
+/// every other reason by number alone. It used to be a `going_away` close with
+/// the English text "ICE path failed", and the web page compared that exact
+/// string: any wording change silently disabled the relay fallback. Keep the
+/// text for older viewers, but treat the code as the contract.
 namespace transport_close {
 inline constexpr int normal = 1000;
 inline constexpr int going_away = 1001;
 inline constexpr int policy = 1008;
+inline constexpr int ice_failed = 4001;
 }  // namespace transport_close
 
 /// Logical traffic classes. A transport implementation may map these classes

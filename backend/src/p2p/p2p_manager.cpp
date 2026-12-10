@@ -56,7 +56,9 @@ std::shared_ptr<juice_transport> make_live_ice(
   auto transport = std::make_shared<juice_transport>(agent, ip, port);
   agent->set_session_state_handler([weak = std::weak_ptr<juice_transport>(transport)](int) {
     if (auto live = weak.lock()) {
-      live->notify_closed(transport_close::going_away, "ICE path failed");
+      // The numeric code is the contract (web and native both branch on it);
+      // the text stays for viewers that predate it.
+      live->notify_closed(transport_close::ice_failed, "ICE path failed");
     }
   });
   return transport;

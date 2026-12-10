@@ -79,9 +79,10 @@ class fake_transport final : public session_transport {
   void receive_binary(const std::vector<uint8_t>& bytes) {
     if (binary_) binary_(bytes.data(), bytes.size());
   }
-  void receive_close() {
+  void receive_close() { receive_close(1001, "link closed"); }
+  void receive_close(int code, const std::string& reason) {
     open_ = false;
-    if (close_) close_(1001, "link closed");
+    if (close_) close_(code, reason);
   }
 
   fake_transport* peer = nullptr;
@@ -412,6 +413,36 @@ void test_relay_write_budget_reserves_control_space() {
          "a websocket frame above the video share waits for an empty queue");
 }
 
+// A dead ICE pair has to reach the viewer as its own close code. The viewer
+// reconnects through the relay only when it sees that number; the English
+// reason text is a compatibility fallback, not the signal. This pins the code
+// travelling unchanged from the ICE path through the switcher (which also has
+// to close the relay behind it).
+void test_ice_failure_close_code_reaches_viewer() {
+  auto relay = std::make_shared<fake_transport>("relay");
+  auto ice = std::make_shared<fake_transport>("ice");
+  auto switcher = std::make_shared<switchable_transport>(relay);
+
+  int close_code = 0;
+  std::string close_reason;
+  switcher->set_handlers(
+      [](const std::string&) {}, [](const uint8_t*, std::size_t) {},
+      [&close_code, &close_reason](int code, const std::string& reason) {
+        close_code = code;
+        close_reason = reason;
+      });
+  switcher->set_ice(ice);
+
+  ice->receive_close(transport_close::ice_failed, "ICE path failed");
+  expect(close_code == 4001, "ICE failure closes the viewer with code 4001");
+  expect(close_code != transport_close::going_away,
+         "ICE failure is no longer reported as a plain going-away");
+  expect(close_reason == "ICE path failed",
+         "the reason text survives for older viewers");
+  expect(!relay->is_open(), "the relay is closed behind the dead ICE path");
+  expect(switcher->is_open() == false, "the session is closed");
+}
+
 }  // namespace
 
 int main() {
@@ -420,6 +451,7 @@ int main() {
   test_relay_loss_does_not_send_files_on_ice();
   test_asymmetric_peer_switch_preserves_control_once();
   test_relay_write_budget_reserves_control_space();
+  test_ice_failure_close_code_reaches_viewer();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
