@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-totp-test.dir/link.d "CMakeFiles/molink-core-totp-test.dir/tests/totp_test.cpp.o" "CMakeFiles/molink-core-totp-test.dir/src/totp.cpp.o" -o molink-core-totp-test

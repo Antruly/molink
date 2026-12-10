@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/zwy/dev/molink-cc-capture/build3/cmake_install.cmake",
-		"/home/zwy/dev/molink-cc-capture/build3/libjuice/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
