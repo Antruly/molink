@@ -117,6 +117,23 @@ class video_push_clock {
     if (pressure_limited_) fps_ = (std::min)(fps_, pressure_fps_);
   }
 
+  /// No viewer reported a paint rate in the current window.
+  ///
+  /// The clock is host-wide, so a rate a previous viewer asked for survives it.
+  /// A 1 fps session left this clock at 1 fps, and the next viewer -- painting
+  /// every frame it received -- was handed 1.1 fps for its whole session
+  /// (issue #512). With no measured slow viewer there is no evidence to hold
+  /// the clock down, so it goes back to the capture ceiling. A real send-side
+  /// backlog still caps it: pressure is a separate limit and is kept.
+  void note_no_viewer(uint64_t now_ms) {
+    if (last_viewer_ms_ != 0 && now_ms - last_viewer_ms_ < 1000) return;
+    last_viewer_ms_ = now_ms;
+    if (!limited_) return;
+    limited_ = false;
+    fps_ = base_fps_;
+    if (pressure_limited_) fps_ = (std::min)(fps_, pressure_fps_);
+  }
+
   /// Send-queue backlog / per-frame encode pressure from the app-loop send
   /// path (issue #177). Enter immediately at half the capture rate; leave only
   /// after kPressureRecoverMs without pressure. Called from the push-clock
