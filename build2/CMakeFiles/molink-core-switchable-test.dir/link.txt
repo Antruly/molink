@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-switchable-test.dir/link.d "CMakeFiles/molink-core-switchable-test.dir/tests/switchable_transport_test.cpp.o" "CMakeFiles/molink-core-switchable-test.dir/src/transport/switchable_transport.cpp.o" "CMakeFiles/molink-core-switchable-test.dir/src/protocol/frame_packet.cpp.o" -o molink-core-switchable-test

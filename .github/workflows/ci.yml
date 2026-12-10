@@ -86,6 +86,17 @@ jobs:
         # regex that stopped matching; the fixtures bend each invariant.
         run: python3 tools/test-check-platform-branches.py
 
+      - name: No build output is tracked
+        # build2/… were committed by accident and rode along in every release
+        # source archive; .gitignore alone does not stop `git add -f`.
+        run: |
+          tracked=$(git ls-files | grep -E '(^|/)build[0-9]*/' || true)
+          if [ -n "$tracked" ]; then
+            echo "::error title=tracked-build-output::构建产物不能进版本库（$(echo "$tracked" | wc -l) 个文件）"
+            echo "$tracked" | head -10
+            exit 1
+          fi
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

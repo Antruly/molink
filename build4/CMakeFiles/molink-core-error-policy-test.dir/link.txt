@@ -1,1 +1,0 @@
-/usr/bin/c++ -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-error-policy-test.dir/link.d "CMakeFiles/molink-core-error-policy-test.dir/tests/error_policy_test.cpp.o" "CMakeFiles/molink-core-error-policy-test.dir/home/zwy/dev/molink-cc-capture/shell/windows/error_policy.cpp.o" -o molink-core-error-policy-test
