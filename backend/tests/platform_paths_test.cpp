@@ -354,6 +354,47 @@ void test_host_log_directory() {
             "the host log directory follows the pure rule");
 }
 
+/// A core under the other product's install directory belongs to that product.
+/// The helper refuses to adopt it even when it otherwise reuses any core.
+void test_foreign_product_core_paths() {
+  const std::string other = platform::product_path_names(
+                                os_family::windows, true)
+                                .data;
+  expect(other == "moLinkHost", "windows: host-only leaf is moLinkHost");
+  expect(platform::path_is_under_product_dir(
+             "C:\\Program Files (x86)\\moLinkHost\\molink-core.exe", other,
+             os_family::windows),
+         "windows: a core in the host-only install directory is foreign");
+  expect(platform::path_is_under_product_dir(
+             "c:/program files (x86)/MOLINKHOST/molink-core.exe", other,
+             os_family::windows),
+         "windows: separators and case do not hide a foreign core");
+  expect(!platform::path_is_under_product_dir(
+             "C:\\Program Files (x86)\\moLinkHost2\\molink-core.exe", other,
+             os_family::windows),
+         "windows: a longer directory name is not the product directory");
+  expect(!platform::path_is_under_product_dir(
+             "C:\\Program Files\\moLink\\molink-core.exe", other,
+             os_family::windows),
+         "windows: the full product's install directory is not foreign");
+  expect(!platform::path_is_under_product_dir(
+             "C:\\Program Files\\moLinkHostBackup\\x\\moLinkHost2.dll", other,
+             os_family::windows),
+         "windows: only whole path components count");
+  // POSIX is case-sensitive: a different spelling is a different directory.
+  expect(platform::path_is_under_product_dir(
+             "/opt/molink-host/bin/molink-core", "molink-host",
+             os_family::linux_),
+         "linux: the host-only install directory is foreign");
+  expect(!platform::path_is_under_product_dir(
+             "/opt/Molink-Host/bin/molink-core", "molink-host",
+             os_family::linux_),
+         "linux: names stay case-sensitive");
+  expect(!platform::path_is_under_product_dir(std::string(), other,
+                                              os_family::windows),
+         "an unknown path is never foreign");
+}
+
 void test_product_named_directories() {
   // The two products can be installed under one account; every per-user path
   // must name its product. These are the host-only spellings the core and the
@@ -531,6 +572,7 @@ int main() {
   test_log_directory_posix();
   test_host_log_directory();
   test_product_named_directories();
+  test_foreign_product_core_paths();
   test_utf16_home();
   test_host_identity();
   std::printf("%d checks, %d failures\n", checks, failures);

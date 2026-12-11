@@ -347,8 +347,13 @@ python3 tools/test-check-inno-script.py
   `QueryFullProcessImageNameW` 取进程完整路径，要求它等于
   `{安装目录}\molink-core.exe`（大小写不敏感）；拿不到路径或路径不属于
   `%ProgramData%\moLinkHost\service\core.path` 指向的安装目录时跳过接管、启动自己的
-  core。helper.log 里对应 `core.adopt pid=… path=… own=1|0 action=reuse|spawn`。
+  core。helper.log 里对应
+  `core.adopt pid=… path=… own=1|0 other=0|1 action=reuse|spawn`。
   因此全功能版的 core 不会被 host-only 服务接管。
+- **不跨产品接管**：全功能版 helper 保留「接管已在运行的 core」的历史行为，但路径落在
+  另一个产品安装目录（`…\moLinkHost\…`）的 core 一律不接管（`other=1 action=spawn`）。
+  0.12.252 及更早的全功能版会把 host-only 的 core 当成自己的，随后停掉自己原来的 core；
+  卸载 host-only 时那个 core 被结束，全功能版就此没有监听（#553）。
 - 仍需要注意：未安装服务时由 UI 自己拉起的 core 走 core 的默认/持久化端口；如果
   同一账号下全功能版正在运行，仍可能冲突。需要完全并存时，优先用服务托管 core。
 - 卸载 host-only 不会删除全功能版的服务、文件或 core；卸载全功能版也不会删除
@@ -364,9 +369,10 @@ python3 tools/test-check-inno-script.py
   `molink-core.exe not found`。`core.port` 是 helper 为服务 core 选中的网页端口，
   `core.pid` 是它守护的进程。
 - 判断某个 core 是否被本服务接管：helper.log 的
-  `core.adopt pid=… path=… own=… action=…`。`own=0` 表示路径不属于本服务安装目录，
-  已跳过；`own=1 action=reuse` 才是接管。两个服务并存时应各有一行 `own=1 action=reuse`，
-  且 path 分别指向各自的安装目录。
+  `core.adopt pid=… path=… own=… other=… action=…`。`own=0` 表示路径不属于本服务安装目录；
+  `other=1` 表示路径落在另一个产品的安装目录，本服务不会接管它。`own=1 action=reuse`
+  才是接管。两个服务并存时应各有一行 `own=1 action=reuse`（全功能版也可能
+  `own=0 other=0 action=reuse` 接管便携目录里的 core），且 path 分别指向各自的安装目录。
 - UI/核心日志：`%LOCALAPPDATA%\moLinkHost\logs`（如果 `%ProgramData%\moLinkHost`
   已存在，则 core 诊断日志在 `%ProgramData%\moLinkHost\logs`）。
 - 安装了服务但连不上：确认防火墙规则 `moLink Host` 存在、端口是

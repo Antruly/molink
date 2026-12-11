@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "diag_log.h"
+#include "platform/paths.h"
 #include "service_paths.h"
 
 namespace molink {
@@ -218,6 +219,23 @@ bool path_is_own_core(const std::wstring& path,
     if (molink::service_paths::is_core_path_in_dir(path, dir)) return true;
   }
   return false;
+}
+
+/// Install-directory leaf of the other moLink product (`moLinkHost` when this
+/// is the full product, `moLink` when this is host-only). Both products can be
+/// installed side by side; a core under the other leaf is never ours to adopt.
+std::string other_product_leaf() {
+  return molink::platform::product_path_names(
+             molink::platform::os_family::windows,
+             !molink::platform::host_only_product())
+      .data;
+}
+
+bool path_is_under_other_product(const std::wstring& path) {
+  if (path.empty()) return false;
+  return molink::platform::path_is_under_product_dir(
+      utf8_text(path), other_product_leaf(),
+      molink::platform::os_family::windows);
 }
 
 /// Where molink-core.exe lives. `core.path` is written by the service
@@ -443,7 +461,10 @@ struct core_candidate {
 /// <one of own_dirs>\molink-core.exe. When the path cannot be queried the
 /// candidate is skipped rather than assumed to be ours. The full product
 /// passes false to preserve its historical "reuse whatever core is running"
-/// behaviour.
+/// behaviour — but a core under the other product's install directory
+/// (`...\moLinkHost\...` for the full build) is still refused, because the two
+/// products share one machine and adopting each other's core means stopping
+/// one product kills the other's listener (#553).
 core_candidate find_existing_core(DWORD exclude_pid, DWORD only_session,
                                   const std::vector<std::wstring>& own_dirs,
                                   bool require_own, bool log_candidates) {
@@ -470,12 +491,18 @@ core_candidate find_existing_core(DWORD exclude_pid, DWORD only_session,
       }
       const std::wstring path = process_image_path(entry.th32ProcessID);
       const bool own = path_is_own_core(path, own_dirs);
-      const bool accepted = own || !require_own;
+      // A core under the other product's directory belongs to that product
+      // even when this service does not require ownership. Without this the
+      // full product's helper adopts the host-only core and stopping that
+      // product then stops this one's listener (#553).
+      const bool foreign = !own && path_is_under_other_product(path);
+      const bool accepted = own || (!require_own && !foreign);
       if (log_candidates) {
         write_helper_log("core.adopt pid=" +
                          std::to_string(entry.th32ProcessID) + " path=" +
                          (path.empty() ? std::string("?") : utf8_text(path)) +
-                         " own=" + (own ? "1" : "0") + " action=" +
+                         " own=" + (own ? "1" : "0") + " other=" +
+                         (foreign ? "1" : "0") + " action=" +
                          (accepted ? "reuse" : "spawn"));
       }
       if (!accepted) continue;

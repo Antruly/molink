@@ -52,6 +52,50 @@ inline std::string to_native_separators(std::string path, os_family os) {
   return path;
 }
 
+/// Whether `leaf` is one whole directory in `path`, not just a string prefix.
+///
+/// Both Windows and POSIX paths are accepted (`\\` and `/` both separate), so a
+/// path that came from Win32, from std::filesystem or from a URL compares the
+/// same. The comparison is case-insensitive on Windows, whose filesystems and
+/// product directory names are, and case-sensitive elsewhere.
+///
+/// Used to keep one moLink product from adopting a core that belongs to the
+/// other: `Program Files\\moLinkHost\\molink-core.exe` is under `moLinkHost`,
+/// while `Program Files\\moLinkHost2\\...` and `Program Files\\moLink\\...`
+/// are not. A prefix test would have accepted the first and last of those.
+inline bool path_is_under_product_dir(const std::string& path,
+                                      const std::string& leaf,
+                                      os_family os) {
+  if (path.empty() || leaf.empty()) return false;
+  const auto same = [os](char a, char b) {
+    if (a == b) return true;
+    if (os != os_family::windows) return false;
+    // ASCII only: a UTF-8 continuation byte must not be folded.
+    const auto lower = [](char c) {
+      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return lower(a) == lower(b);
+  };
+  std::size_t begin = 0;
+  while (begin <= path.size()) {
+    std::size_t end = path.find_first_of("\\/", begin);
+    if (end == std::string::npos) end = path.size();
+    if (end - begin == leaf.size()) {
+      bool equal = true;
+      for (std::size_t i = 0; i < leaf.size(); ++i) {
+        if (!same(path[begin + i], leaf[i])) {
+          equal = false;
+          break;
+        }
+      }
+      if (equal) return true;
+    }
+    if (end == path.size()) break;
+    begin = end + 1;
+  }
+  return false;
+}
+
 /// Environment lookup. Production passes `process_env()`; tests pass a map so
 /// no real variable has to be set or cleared.
 using env_lookup = std::function<std::string(const char*)>;
