@@ -216,8 +216,12 @@ def audit(args) -> int:
     if args.check_internal:
         checker = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "check-package-versions.py")
+        # Name the audited assets explicitly: `--dir` would also read whatever
+        # else the folder holds (a download log, a stale asset of another tag)
+        # and report it as a release problem.
         command = [sys.executable, checker, "--expected", version,
-                   "--dir", args.dir, "--require-set", "--name-version"]
+                   *[os.path.join(args.dir, asset["name"]) for asset in assets],
+                   "--require-set", "--name-version"]
         if args.skip_macos:
             command.append("--skip-macos")
         result = subprocess.run(command, check=False)
