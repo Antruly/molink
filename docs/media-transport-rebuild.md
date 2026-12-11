@@ -170,10 +170,18 @@ capture
       拿到 WebTransport 上的 welcome 后关闭原 WebSocket 并把收发切过去；任何一步失败
       都继续用 WebSocket。
 - [x] 浏览器能接受的证书：core 另外生成 `tls/webtransport.crt`（ECDSA P-256，13 天），
-      剩不到 2 天时自动轮换；它跑在独立端口 **28423**（`kDefaultWebTransportPort`），
-      不与 http3/quic 端口冲突。`welcome` 只在监听真的起来时才广播。
+      剩不到 2 天时自动轮换；它跑在独立端口 **28424**（`kDefaultWebTransportPort`，
+      `--webtransport-port` 可改、也会从 `settings` 的 `webtransport_port` 读），
+      不与 http3/quic 端口冲突，也不与发现信标的 UDP 28423 冲突（同端口时监听会以
+      `-98` 失败，浏览器端点永远不广播）。`welcome` 只在监听真的起来时才广播。
 - [ ] 浏览器实机验证未做：需要 Chrome 系浏览器（WebTransport + H3 datagram），
       而且本仓没法在这里跑浏览器。
+      2026-12-11 用 Chrome 158 实测：监听已在 28424 起来、`welcome` 带端口与
+      SHA-256，页面 `new WebTransport(..., {serverCertificateHashes})` 仍在
+      `ready` 上返回 `WebTransportError: Opening handshake failed`，core 侧没有任何
+      `webtransport` 日志。已排除端口冲突与证书名称（证书现在带
+      `SAN=DNS:localhost,IP:127.0.0.1,...` 与本机 LAN 地址），下一步查 H3/QUIC
+      握手本身（ALPN、extended CONNECT、datagram 扩展）。
 - [x] WebTransport 断开回退：会话或通道断开时页面用 resume token 重开原 WebSocket
       继续（不需要新的接入码），并在本次页面生命周期内不再尝试 WebTransport，
       避免在两种传输之间来回切换；WT 尚未接管时失败则直接沿用还开着的 socket。

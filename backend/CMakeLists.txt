@@ -2257,6 +2257,24 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND)
   add_test(NAME tls_pin_cache COMMAND molink-core-tls-pin-cache-test)
 endif()
 
+# The WebTransport identity: the browser pins this certificate by hash and
+# still checks the name, so the generated SAN list and its rotation are
+# asserted here instead of only in a browser.
+if(UNIX AND OpenSSL_FOUND)
+  add_executable(molink-core-tls-identity-test
+    tests/tls_identity_test.cpp
+    src/tls_identity.cpp
+  )
+  target_include_directories(molink-core-tls-identity-test PRIVATE src)
+  target_compile_definitions(molink-core-tls-identity-test PRIVATE
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-tls-identity-test PRIVATE
+    OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-tls-identity-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME tls_identity COMMAND molink-core-tls-identity-test)
+endif()
+
 # Per-OS home/cache/clipboard path policy: pure functions over an injected
 # environment, so the Windows and macOS layouts are asserted on every CI host.
 add_executable(molink-core-platform-paths-test
@@ -2272,6 +2290,26 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME platform_paths COMMAND molink-core-platform-paths-test)
+
+# Command-line parsing for the transport endpoints. `--webtransport-port` has
+# to be movable: the browser accepts WebTransport only through a short-lived
+# certificate on its own port, and another moLink product on the same machine
+# cannot share it.
+add_executable(molink-core-config-test
+  tests/config_test.cpp
+  src/config.cpp
+  src/util.cpp
+  src/net/endpoint.cpp
+)
+target_include_directories(molink-core-config-test PRIVATE src)
+set_target_properties(molink-core-config-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER ${uvp_config} uvp_config_upper)
+  set_target_properties(molink-core-config-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME config COMMAND molink-core-config-test)
 
 # UTC reading of broken-down time, shared by the diagnostic log and the
 # directory client's `Retry-After` parser. Header-inline, so the target adds no

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace molink {
 
@@ -32,7 +33,13 @@ tls_identity load_or_create_tls_identity(const std::string& config_dir,
 /// P-256 certificate whose validity is at most 14 days, so this identity is
 /// rotated rather than pinned: it is regenerated when fewer than two days are
 /// left. Clients learn its fingerprint from `welcome` each session.
+///
+/// @p subject_alt_names are the addresses the certificate must be valid for
+/// (`127.0.0.1`, `::1`, and this host's dialable addresses). Browsers still
+/// check the name on a pinned certificate, so a certificate with no
+/// subjectAltName is refused with "Opening handshake failed".
 tls_identity load_or_create_webtransport_identity(
-    const std::string& config_dir, const std::string& common_name);
+    const std::string& config_dir, const std::string& common_name,
+    const std::vector<std::string>& subject_alt_names);
 
 }  // namespace molink
