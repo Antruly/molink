@@ -12,6 +12,14 @@ channel exactly as a viewer does:
     carrier that actually carried the session (QUIC for this run), and that a
     WebSocket session on the same host is logged as the fallback with a reason.
 
+`--file-mib N` sizes that pass instead: the content comes from a seeded block,
+so a 2 GiB acceptance neither allocates 2 GiB nor needs a prepared file, and the
+upload is paced by the host's `file-ack` window (ignoring it stalls the pass at
+about 1 GiB, which reads as a host bug). `--file-progress-mib` prints one line
+per that many MiB so a stall is located instead of reported as a bare timeout.
+The 2 GiB result and what it proves about the browser save branches are in
+`docs/file-transfer-large.md`.
+
 `--terminal-lines N` adds the terminal channel on that same stream: the probe
 enables the host terminal, runs `seq 1 N` in a PTY, and checks every
 `terminal_data` (0x1a) packet — `seq` must equal the running byte count, the
@@ -699,10 +707,73 @@ async def run_quic_session(port: int, hello: dict, body=None,
     return welcome, ready_ms
 
 
+class PayloadSource:
+    """Deterministic file content that is never held in memory as a whole.
+
+    The 1 MiB pass fits in a bytes object, but a multi-gigabyte acceptance
+    would need two of those buffers (source plus receive) and would spend its
+    budget in `Random.randbytes`, which is pure Python. The pattern is one
+    seeded 1 MiB block repeated at every offset: the receive side asserts each
+    chunk's offset against the running byte count, so a duplicated, skipped or
+    reordered chunk still fails even though the content is periodic, and the
+    SHA-256 still covers the exact byte sequence the host stored.
+    """
+
+    def __init__(self, size: int, seed: int = 20261206) -> None:
+        self.size = size
+        self.block = random.Random(seed).randbytes(min(size, 1024 * 1024))
+
+    def read(self, offset: int, length: int) -> bytes:
+        block = self.block
+        start = offset % len(block)
+        first = block[start:start + length]
+        if len(first) >= length:
+            return first
+        whole, rest = divmod(length - len(first), len(block))
+        return first + block * whole + block[:rest]
+
+    def digest(self) -> str:
+        sha = hashlib.sha256()
+        offset = 0
+        step = len(self.block)
+        while offset < self.size:
+            want = min(step, self.size - offset)
+            sha.update(self.read(offset, want))
+            offset += want
+        return sha.hexdigest()
+
+
+def make_payload(mib: float, seed: int = 20261206) -> PayloadSource:
+    return PayloadSource(max(1, int(mib * 1024 * 1024)), seed)
+
+
+def sha256_of_file(path: str, block: int = 1024 * 1024) -> str:
+    """Hash a file the host wrote without loading it whole (multi-GiB pass)."""
+    sha = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            piece = f.read(block)
+            if not piece:
+                break
+            sha.update(piece)
+    return sha.hexdigest()
+
+
 async def exercise_file_channel(session: "QuicSession | WsSession",
                                 upload_dir: str,
-                                payload: bytes) -> tuple[str, str]:
-    """Browse, upload and download one file; return (host path, received sha)."""
+                                payload: "PayloadSource",
+                                progress_every: int = 0,
+                                stall_timeout: float = 30.0,
+                                label: str = "") -> tuple[str, str]:
+    """Browse, upload and download one file; return (host path, received sha).
+
+    `progress_every` prints one line per that many received bytes, so a stall
+    the size of a multi-gigabyte download is located instead of just reported
+    as "download stalled". `stall_timeout` is the silence budget per chunk, not
+    a budget for the whole file: a slow but live link must not be failed for
+    taking longer than one fixed number of seconds.
+    """
+    size = payload.size
     # 1. List the host's home folder.
     session.send_json({"type": "file", "action": "browse", "path": ""})
     listing = await session.recv_json(
@@ -711,10 +782,10 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
         raise RuntimeError(f"browse failed: {listing}")
     print(f"ok: browse listed {len(listing.get('entries', []))} entries")
 
-    # 2. Upload the 1 MiB payload.
+    # 2. Upload the payload.
     session.send_json({
         "type": "file", "action": "offer", "name": "probe.bin",
-        "size": len(payload), "dest": upload_dir,
+        "size": size, "dest": upload_dir,
     })
     accepted = await session.recv_json(
         "file", timeout=15.0,
@@ -723,19 +794,44 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
         raise RuntimeError(f"upload refused: {accepted}")
     transfer_id = int(accepted["id"])
     chunk = int(accepted.get("chunk") or 262144)
-    for offset in range(0, len(payload), chunk):
-        session.send_bytes(molk_file_data(transfer_id, offset,
-                                          payload[offset:offset + chunk]))
+    # The host only accepts chunks up to a fixed window ahead of the contiguous
+    # point (kMaxAheadBytes, 16 chunks) and reports progress with `file-ack`.
+    # A viewer that ignores that window — as this probe did before the
+    # multi-gigabyte pass — gets the excess answered with `file-nack` and the
+    # transfer never completes, which looked like a host stall at ~1 GiB.
+    ahead_limit = int(accepted.get("ahead") or 16 * chunk)
+    acked = 0
+    sent = 0
+    upload_started = time.perf_counter()
+    next_upload_report = progress_every
+    for offset in range(0, size, chunk):
+        data = payload.read(offset, min(chunk, size - offset))
+        session.send_bytes(molk_file_data(transfer_id, offset, data))
+        sent = offset + len(data)
+        while sent - acked >= ahead_limit:
+            message = await session.recv_json(
+                "file", timeout=stall_timeout,
+                where=lambda m: m.get("action") in ("file-ack", "file-nack",
+                                                    "cancel", "file-failed"))
+            action = message.get("action")
+            if action != "file-ack" or message.get("id") != transfer_id:
+                raise RuntimeError(f"upload stopped mid-flight: {message}")
+            acked = max(acked, int(message.get("received") or 0))
+        if progress_every and sent >= next_upload_report:
+            elapsed = max(time.perf_counter() - upload_started, 1e-6)
+            print(f"upload {sent / (1024 * 1024):.0f}/"
+                  f"{size / (1024 * 1024):.0f} MiB "
+                  f"({sent / (1024 * 1024) / elapsed:.0f} MiB/s)")
+            next_upload_report += progress_every
     session.send_json({"type": "file", "action": "complete",
                        "id": transfer_id})
     done = await session.recv_json(
-        "file", timeout=15.0,
+        "file", timeout=stall_timeout,
         where=lambda m: m.get("action") == "done" and m.get("id") == transfer_id)
     host_path = done["path"]
-    with open(host_path, "rb") as f:
-        host_digest = hashlib.sha256(f.read()).hexdigest()
+    host_digest = sha256_of_file(host_path)
     print(f"ok: upload stored {os.path.basename(host_path)} "
-          f"({len(payload)} bytes)")
+          f"({size} bytes, sha256 {host_digest[:16]}…)")
 
     # 3. Download it again, pull-driven exactly like the page.
     session.send_json({"type": "file", "action": "request",
@@ -743,21 +839,35 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
     sending = await session.recv_json(
         "file", timeout=15.0, where=lambda m: m.get("action") == "sending")
     download_id = int(sending["id"])
-    received = bytearray()
-    deadline = time.time() + 30.0
-    while len(received) < len(payload):
-        if time.time() > deadline:
-            raise TimeoutError("download stalled")
+    sha = hashlib.sha256()
+    received = 0
+    started = time.perf_counter()
+    next_report = progress_every
+    while received < size:
         session.send_json({"type": "file", "action": "pull",
                            "id": download_id})
-        kind, item = await session.wait_file_packet(timeout=15.0)
-        while kind != "file":
-            kind, item = await session.wait_file_packet(timeout=15.0)
+        try:
+            kind, item = await session.wait_file_packet(timeout=stall_timeout)
+            while kind != "file":
+                kind, item = await session.wait_file_packet(
+                    timeout=stall_timeout)
+        except (TimeoutError, asyncio.TimeoutError):
+            raise TimeoutError(
+                f"download stalled after {received} of {size} bytes "
+                f"({received / (1024 * 1024):.1f} MiB, "
+                f"{time.perf_counter() - started:.1f} s)")
         _id, offset, data = item
-        if offset != len(received):
+        if offset != received:
             raise RuntimeError(
-                f"file data out of order: got {offset}, expected {len(received)}")
-        received.extend(data)
+                f"file data out of order: got {offset}, expected {received}")
+        sha.update(data)
+        received += len(data)
+        if progress_every and received >= next_report:
+            elapsed = max(time.perf_counter() - started, 1e-6)
+            print(f"download {label}{received / (1024 * 1024):.0f}/"
+                  f"{size / (1024 * 1024):.0f} MiB "
+                  f"({received / (1024 * 1024) / elapsed:.0f} MiB/s)")
+            next_report += progress_every
     try:
         await session.recv_json(
             "file", timeout=15.0,
@@ -765,8 +875,10 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
     except TimeoutError:
         # The eof may already have been consumed alongside the last chunk.
         pass
-    print(f"ok: download reassembled {len(received)} bytes")
-    return host_path, hashlib.sha256(bytes(received)).hexdigest()
+    elapsed = max(time.perf_counter() - started, 1e-6)
+    print(f"ok: download reassembled {received} bytes in {elapsed:.1f} s "
+          f"({received / (1024 * 1024) / elapsed:.1f} MiB/s)")
+    return host_path, sha.hexdigest()
 
 
 async def exercise_terminal(session, lines: int,
@@ -868,7 +980,9 @@ async def wait_first_frame(session: QuicSession, timeout: float = 10.0,
 
 
 async def transfer_with_video(session: QuicSession, upload_dir: str,
-                              payload: bytes) -> tuple[str, str, dict]:
+                              payload: "PayloadSource",
+                              progress_every: int = 0
+                              ) -> tuple[str, str, dict]:
     """Upload and download while video frames keep arriving on the session.
 
     The file channel is pull-driven and reliable; video is newest-frame-wins.
@@ -882,7 +996,9 @@ async def transfer_with_video(session: QuicSession, upload_dir: str,
     # Measure stalls from this instant, not from the session's first frame:
     # an earlier idle period must not mask a stall caused by file traffic.
     session.reset_gap_window()
-    host_path, digest = await exercise_file_channel(session, upload_dir, payload)
+    host_path, digest = await exercise_file_channel(
+        session, upload_dir, payload, progress_every=progress_every,
+        label="concurrent ")
     elapsed = max(time.perf_counter() - started, 1e-6)
     frames = session.frames - frames_before
     stats = {
@@ -890,8 +1006,8 @@ async def transfer_with_video(session: QuicSession, upload_dir: str,
         "frames": frames,
         "frame_bytes": session.frame_bytes - bytes_before,
         "max_gap_ms": session.gap_window_ms,
-        "mib": len(payload) / (1024 * 1024),
-        "mib_per_s": len(payload) / (1024 * 1024) / elapsed,
+        "mib": payload.size / (1024 * 1024),
+        "mib_per_s": payload.size / (1024 * 1024) / elapsed,
         "fps": frames / elapsed,
     }
     print(f"concurrent: {stats['mib']:.1f} MiB file in {elapsed:.2f} s "
@@ -1467,9 +1583,10 @@ async def measure_relay_reconnects(viewer_port: int, target: str, resume: str,
 
 
 async def run_relay_session(viewer_port: int, target: str, token: str,
-                            upload_dir: str, payload: bytes,
+                            upload_dir: str, payload: "PayloadSource",
                             terminal_lines: int = 0,
-                            reconnect_samples: int = 0
+                            reconnect_samples: int = 0,
+                            progress_every: int = 0
                             ) -> tuple[str, str, dict | None, str, list[float]]:
     """Drive one relayed session through the viewer core's `/ws/connect`."""
     import websockets
@@ -1490,8 +1607,9 @@ async def run_relay_session(viewer_port: int, target: str, token: str,
         welcome = await session.recv_json("welcome", timeout=30.0)
         print(f"ok: welcome through the relay (session "
               f"{str(welcome.get('session', ''))[:8]}...)")
-        host_path, digest = await exercise_file_channel(session, upload_dir,
-                                                        payload)
+        host_path, digest = await exercise_file_channel(
+            session, upload_dir, payload, progress_every=progress_every,
+            label="relay ")
         terminal = None
         if terminal_lines > 0:
             # Terminal bytes on a relayed session share the control queue with
@@ -1529,8 +1647,8 @@ def run_relay(args, core: str) -> int:
     failures: list[str] = []
     terminal_stats: dict | None = None
     reconnects: list[float] = []
-    payload = random.Random(20261208).randbytes(1024 * 1024)
-    source_digest = hashlib.sha256(payload).hexdigest()
+    payload = make_payload(args.file_mib, 20261208)
+    source_digest = payload.digest()
     print(f"sha256 (source)   {source_digest}")
     try:
         server.start()
@@ -1572,9 +1690,9 @@ def run_relay(args, core: str) -> int:
         host_path, received_digest, terminal_stats, resume, reconnects = \
             asyncio.run(run_relay_session(
                 viewer.port, host_id, token, host.upload_dir, payload,
-                args.terminal_lines, args.reconnect_samples))
-        with open(host_path, "rb") as handle:
-            host_digest = hashlib.sha256(handle.read()).hexdigest()
+                args.terminal_lines, args.reconnect_samples,
+                int(args.file_progress_mib * 1024 * 1024)))
+        host_digest = sha256_of_file(host_path)
         print(f"sha256 (host copy) {host_digest}")
         print(f"sha256 (download)  {received_digest}")
         if host_digest != source_digest or received_digest != source_digest:
@@ -1741,6 +1859,14 @@ def main() -> int:
                         help="minimum frames that must arrive during the soak")
     parser.add_argument("--max-frame-gap-ms", type=float, default=1500.0,
                         help="longest allowed gap between two frames")
+    parser.add_argument("--file-mib", type=float, default=1.0,
+                        help="size of the upload/download file pass in MiB "
+                             "(default 1); the content is generated from a "
+                             "seed, so a multi-gigabyte run needs no buffer")
+    parser.add_argument("--file-progress-mib", type=float, default=0.0,
+                        help="print one download progress line per this many "
+                             "MiB, so a stall is located instead of reported "
+                             "as a bare timeout")
     parser.add_argument("--concurrent-file-mib", type=float, default=0.0,
                         help="transfer this many MiB while the video soak is "
                              "running instead of before it (needs --video-soak)")
@@ -1777,10 +1903,8 @@ def main() -> int:
     host = Host(core, args.workdir)
     host.start()
     failures: list[str] = []
-    payload_size = (int(args.concurrent_file_mib * 1024 * 1024)
-                    if args.concurrent_file_mib > 0 else 1024 * 1024)
-    payload = random.Random(20261206).randbytes(payload_size)
-    source_digest = hashlib.sha256(payload).hexdigest()
+    payload = make_payload(args.file_mib)
+    source_digest = payload.digest()
     print(f"sha256 (source)   {source_digest}")
     received_digest = ""
     reconnects: list[float] = []
@@ -1866,12 +1990,14 @@ def main() -> int:
     return 0
 
 
-async def _run_quic(host: Host, token: str, payload: bytes,
+async def _run_quic(host: Host, token: str, payload: "PayloadSource",
                     source_digest: str, port: int | None = None,
                     video_soak: float = 0.0,
                     video_codec: str = "", concurrent: bool = False,
                     terminal_lines: int = 0,
-                    terminal_under_video: bool = False):
+                    terminal_under_video: bool = False,
+                    concurrent_payload: "PayloadSource | None" = None,
+                    file_progress: int = 0):
     result = {"digest": "", "session_token": "", "video": None,
               "terminal": None}
 
@@ -1887,9 +2013,11 @@ async def _run_quic(host: Host, token: str, payload: bytes,
                 stats: dict = {}
                 if concurrent:
                     host_path, digest, stats = await transfer_with_video(
-                        session, host.upload_dir, payload)
+                        session, host.upload_dir,
+                        concurrent_payload if concurrent_payload is not None
+                        else payload, progress_every=file_progress)
                     print("sha256 (host copy) "
-                          f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
+                          f"{sha256_of_file(host_path)}")
                     print(f"sha256 (download)  {digest}")
                     result["digest"] = digest
                 if terminal_lines > 0:
@@ -1904,9 +2032,8 @@ async def _run_quic(host: Host, token: str, payload: bytes,
         if terminal_lines > 0:
             result["terminal"] = await exercise_terminal(session, terminal_lines)
         host_path, digest = await exercise_file_channel(
-            session, host.upload_dir, payload)
-        print("sha256 (host copy) "
-              f"{hashlib.sha256(open(host_path, 'rb').read()).hexdigest()}")
+            session, host.upload_dir, payload, progress_every=file_progress)
+        print("sha256 (host copy) " f"{sha256_of_file(host_path)}")
         print(f"sha256 (download)  {digest}")
         result["digest"] = digest
         if video_soak > 0:
@@ -1934,7 +2061,7 @@ async def _run_quic(host: Host, token: str, payload: bytes,
         result["terminal"]
 
 
-async def run_checks(host: Host, token: str, payload: bytes,
+async def run_checks(host: Host, token: str, payload: "PayloadSource",
                      source_digest: str, args) -> dict:
     """Run the session and its reconnects on one loop, behind the relay.
 
@@ -1959,7 +2086,11 @@ async def run_checks(host: Host, token: str, payload: bytes,
             host, token, payload, source_digest, port,
             args.video_soak, args.video_codec,
             args.concurrent_file_mib > 0, args.terminal_lines,
-            args.terminal_concurrent)
+            args.terminal_concurrent,
+            concurrent_payload=(
+                make_payload(args.concurrent_file_mib, 20261207)
+                if args.concurrent_file_mib > 0 else None),
+            file_progress=int(args.file_progress_mib * 1024 * 1024))
         if outcome["resume"] and args.reconnect_samples > 0:
             outcome["reconnects"] = await measure_reconnects(
                 host, outcome["resume"], args.reconnect_samples, port)
