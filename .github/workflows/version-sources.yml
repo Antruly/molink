@@ -26,5 +26,11 @@ jobs:
       - name: The gate itself rejects a stale copy
         run: python3 tools/test-check-version-sources.py
 
+      - name: The package-version gate itself rejects a stale package
+        # The version-source gate only sees the tree. This one reads the field
+        # a package actually carries, so a packaging script that defaulted
+        # VERSION= or a Gradle fallback is caught here as well as at release.
+        run: python3 tools/test-check-package-versions.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh

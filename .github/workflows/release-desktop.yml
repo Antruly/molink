@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.248' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.249' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -253,6 +253,10 @@ jobs:
           ./packaging/linux/build-deb.sh
           ./packaging/linux/build-appimage.sh
           ./packaging/linux/build-rpm.sh
+          # The packages are named from $VERSION too, so a defaulted variable
+          # would only show up after install. Read the embedded field instead.
+          python3 tools/check-package-versions.py --expected "$VERSION" \
+            build/package/*.deb build/package/*.rpm
 
       - uses: actions/upload-artifact@v4
         with:
@@ -1079,6 +1083,11 @@ jobs:
           mkdir -p "$(dirname "$out")"
           cp "$apk" "$out"
           "$ANDROID_HOME/build-tools/34.0.0/aapt2" dump badging "$out" | head -3
+          # `-PmolinkVersion` feeds a Gradle default; if it were ignored the
+          # APK would still be named correctly and only the manifest would
+          # disagree. versionCode is derived from the same number.
+          python3 "$GITHUB_WORKSPACE/tools/check-package-versions.py" \
+            --expected "$ver" "$out"
           ls -lh "$out"
 
       - uses: actions/upload-artifact@v4
@@ -1095,6 +1104,7 @@ jobs:
     needs: [linux, windows, macos, win7-x86, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           # Every release artifact is named moLink-*; the intermediate
@@ -1102,6 +1112,17 @@ jobs:
           pattern: moLink-*
           path: artifacts
           merge-multiple: true
+      - name: Check the release set before publishing
+        # A missing asset used to be discovered by hand after the release page
+        # was already public. Every builder must have produced its files, each
+        # must name the tag's version, and a package must carry that version
+        # inside (deb control / rpm header / APK manifest).
+        run: |
+          set -euo pipefail
+          python3 tools/check-package-versions.py \
+            --expected "${GITHUB_REF_NAME#v}" --dir artifacts \
+            --require-set --name-version
+
       - name: Classify the build channel
         id: channel
         shell: bash
