@@ -19,7 +19,7 @@
 ; keeps them in sync with packaging/windows/build-host-only.ps1 without Inno
 ; Setup (it cannot run on the Linux CI runner).
 #ifndef AppVersion
-  #define AppVersion "0.12.251"
+  #define AppVersion "0.12.252"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged host-only package directory
@@ -136,13 +136,16 @@ Filename: "{app}\moLink-host.exe"; Description: "{cm:LaunchProgram,{#AppName}}";
 
 [UninstallRun]
 ; Order matters: the UI goes first (so no new core is spawned), then the
-; service is stopped and removed, then any core the service supervised is
-; terminated via its isolated core.pid. The explicit wait gives a core spawned
+; service is stopped, then the core the service supervised is terminated via
+; its isolated core.pid -- before --uninstall removes the service directory
+; that holds core.pid. With the kill after --uninstall the type command found
+; no pid file (exit 1) and the core kept listening after "successful"
+; uninstall, leaving {app} files locked. The explicit wait gives a core spawned
 ; by the UI time to notice its --parent-pid is gone before files are removed.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM moLink-host.exe"; Flags: runhidden; RunOnceId: "KillHostShell"
 Filename: "{sys}\sc.exe"; Parameters: "stop moLinkHost"; Flags: runhidden; RunOnceId: "StopService"
-Filename: "{app}\molink-service.exe"; Parameters: "--uninstall --name moLinkHost"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallService"
 Filename: "{cmd}"; Parameters: "/c for /f ""tokens=1"" %p in ('type ""{commonappdata}\moLinkHost\service\core.pid""') do @taskkill /F /FI ""PID eq %p"" /FI ""IMAGENAME eq molink-core.exe"""; Flags: runhidden; RunOnceId: "KillServiceCore"
+Filename: "{app}\molink-service.exe"; Parameters: "--uninstall --name moLinkHost"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallService"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""moLink Host"""; Flags: runhidden; RunOnceId: "DeleteFirewall"
 Filename: "{cmd}"; Parameters: "/c ping -n 3 127.0.0.1 >nul"; Flags: runhidden; RunOnceId: "WaitCoreExit"
 

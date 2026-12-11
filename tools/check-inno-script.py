@@ -206,6 +206,17 @@ def check_uninstall(iss: str) -> None:
         raise Failure("[UninstallRun] must not taskkill the shared molink-core.exe image")
     if "core.pid" not in uninstall:
         raise Failure("[UninstallRun] does not terminate the supervised core via core.pid")
+    # --uninstall removes the service directory, and core.pid lives in it, so a
+    # kill entry placed after it finds no pid file and silently does nothing:
+    # the core keeps listening and {app} files stay locked after uninstall.
+    kill = uninstall.find("@taskkill")
+    if kill < 0:
+        raise Failure("[UninstallRun] does not kill the supervised core by pid")
+    if kill > remove:
+        raise Failure(
+            "[UninstallRun] must kill the supervised core before --uninstall "
+            "removes core.pid"
+        )
 
     if "{commonappdata}\\moLinkHost" not in iss:
         raise Failure("[Code] must name {commonappdata}\\moLinkHost when explaining data retention")

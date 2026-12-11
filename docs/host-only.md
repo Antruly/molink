@@ -137,7 +137,9 @@ core/shell/service/helper 和 web UI），区别是：
 
 限制：
 
-- **x86 包目前只做过交叉编译和 CI 构建验证，尚未在真机安装验证**；
+- **x86 包已在 Win10 x64 上按 32 位模式安装验证**（0.12.248：服务 `RUNNING`、
+  core 监听 28430、`/healthz` 返回 `version=0.12.248`）；**32 位 Windows 7 SP1
+  真机仍未验证**，不要把 WoW64 的结果当成 32 位系统结论；
 - x64 包仍然是 MSVC 构建，核心里有 Win8+ 的导入（如 `CreateFile2`），
   **x64 包不要在 Windows 7 上运行**；Win7 请用 x86 包；
 - x86 包与 x64 包使用同一个 `AppId`，同一台机器上只能装其中一个架构
@@ -248,11 +250,13 @@ python3 tools/test-check-inno-script.py
 
 1. 结束 `moLink-host.exe`（UI）；
 2. `sc stop moLinkHost`；
-3. `molink-service.exe --uninstall --name moLinkHost`
-   （内部会停止服务并删除服务注册、`molink-service.exe`、`molink-helper.exe`）；
-4. 从 `%ProgramData%\moLinkHost\service\core.pid` 读出服务托管的 core PID，
+3. 从 `%ProgramData%\moLinkHost\service\core.pid` 读出服务托管的 core PID，
    按 `PID + IMAGENAME=molink-core.exe` 精确结束它（**不会**按镜像名杀掉
-   全功能版的 core）；
+   全功能版的 core）。这一步必须在下一步之前：`--uninstall` 会删掉
+   `core.pid`，排在它后面的杀进程命令读不到 pid 文件，只会静默失败；
+4. `molink-service.exe --uninstall --name moLinkHost`
+   （内部也会再结束一次游离的托管 core，然后删除服务注册、
+   `molink-service.exe`、`molink-helper.exe` 与服务目录里的记录文件）；
 5. 删除防火墙规则 `moLink Host`；
 6. 等待约 2 秒，让 UI 自己拉起的 core 通过 `--parent-pid` 感知父进程退出，
    然后再删除安装目录文件。
@@ -262,6 +266,28 @@ python3 tools/test-check-inno-script.py
 卸载向导会明确提示这一点；如需彻底清除，卸载后手动删除该目录。
 `%APPDATA%\moLinkHost`（用户配置/身份: `settings`、`identity`、`2fa.key`、`tls`）
 不会被卸载器删除——重装沿用同一个设备 ID；全功能版的 `%APPDATA%\moLink` 同样不受影响。
+
+### 卸载残留的核心（0.12.248 及更早，0.12.250 修复）
+
+0.12.248 的 x86 包在 Win10 x64 上实测：服务停止和删除都返回 0，防火墙规则也删掉了，
+但 `--uninstall` **先**删除了 `%ProgramData%\moLinkHost\service`（里面有 `core.pid`），
+排在它后面的 `KillServiceCore` 执行 `type` 时找不到 pid 文件、退出码 1，托管的
+`molink-core.exe` 继续监听 28430，`C:\Program Files (x86)\moLinkHost` 里留下
+`molink-core.exe` 与 4 个运行时 DLL。
+
+另一层是服务自身：`--uninstall` 只停服务、删注册，不处理「helper 先死、core 还活着」
+的情况，而删除服务目录又发生在结束 core 之前。现在：
+
+- `molink-service.exe --uninstall` 在 `remove_service_dir_artifacts()` 之前调用
+  `terminate_stale_core()`：读 `core.pid`，校验镜像名 `molink-core.exe` 与创建时间，
+  再 `TerminateProcess` 并等待退出（服务从未注册、只剩游离 core 的 1060 情况也覆盖）；
+- `host-only.iss` 的 `[UninstallRun]` 把按 `core.pid` 结束 core 的条目移到
+  `--uninstall` 之前；
+- `check-inno-script.py` 要求该条目必须早于 `--uninstall`，
+  `test-check-inno-script.py` 用两条变异（目录先删、杀掉命令被移除）证明这条规则会响。
+
+两个修复都要等 0.12.250 的安装包在真机复测：卸载后 `sc query moLinkHost` 为 1060、
+`Get-Process molink-core` 只剩全功能版、安装目录被完全删除。
 
 ## 服务与自启
 
@@ -355,13 +381,31 @@ python3 tools/test-check-inno-script.py
 
 ## 验收清单
 
-- [ ] `python3 tools/check-native-build-lists.py` 通过
-- [ ] `python3 tools/check-inno-script.py packaging/windows/host-only.iss` 通过
-- [ ] CI `windows` job 产出 `moLinkHost-<ver>-x64.exe` 并上传
-      `moLink-windows-host-only`
-- [ ] CI `win7-x86` job 产出 `moLinkHost-<ver>-x86.exe` 并随
-      `moLink-win7-x86` 上传
-- [ ] x86 包在真机（Windows 7 SP1 32 位）安装、开机自启、可被远程
-      （**尚未验证**，等下次打 tag 后补测）
-- [ ] 安装后 `sc query moLinkHost` 为 `RUNNING`，未登录时可被远程
-- [ ] 卸载后服务消失、`%ProgramData%\moLinkHost` 保留
+2026-12-11 在一台 Win10 x64 测试机上用 `moLinkHost-0.12.248-x86.exe` 实测：
+
+- [x] `python3 tools/check-native-build-lists.py` 通过
+- [x] `python3 tools/check-inno-script.py packaging/windows/host-only.iss` 通过
+- [x] 安装器静默安装返回 0，`install.log` 里 `netsh add rule`、`--install`、
+      `sc config` 三步都是退出码 0（`sc start` 返回 1056 是因为 `--install`
+      已经启动，非失败）
+- [x] `sc query moLinkHost` 为 `STATE: 4 RUNNING`；`service.log` 有
+      `service started`、`helper launched … session=1`、`core started pid=2532`
+- [x] `sc qc moLinkHost`：`delayed-auto`、`LocalSystem`、
+      `%ProgramData%\moLinkHost\service\molink-service.exe --name moLinkHost`
+- [x] 服务 core 监听 28430（v4 `0.0.0.0` 与 v6 `[::]` 同时监听），
+      `/healthz` 返回 `version=0.12.248`、`capture=dxgi-duplication`、
+      `input=sendinput`、`clipboard=win32-clipboard`
+- [x] 防火墙规则 `moLink Host`：`Domain,Private,Public` + `LocalIP/RemoteIP Any`
+      + `Protocol Any` + `Program C:\Program Files (x86)\moLinkHost\molink-core.exe`
+- [x] 配置隔离：`%APPDATA%\moLinkHost` 在安装时刻创建；全功能版
+      `%APPDATA%\moLink` 的文件时间戳保持安装前（至多 12:07），
+      `moLinkSession` 与它的 core（pid 7960）不受影响
+- [x] 并存：两个服务同时 `RUNNING`，host-only 的 helper 日志为
+      `core.adopt pid=7960 path=…\moLink\molink-core.exe own=0 action=spawn`，
+      没有接管全功能版的 core
+- [ ] x86 包在 32 位 Windows 7 SP1 安装、开机自启、可被远程
+      （仍未验证；Win10 x64 的 WoW64 结果不能替代）
+- [x] 卸载后服务消失（`1060`）、防火墙规则删除、`%ProgramData%\moLinkHost`
+      与 `%APPDATA%\moLinkHost` 保留、全功能版继续 `RUNNING`
+- [ ] 卸载后不留运行中的 core（0.12.250 修复，待该版本安装包复测；
+      0.12.248 上实测会残留，见上一节）
