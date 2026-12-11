@@ -1158,7 +1158,7 @@ jobs:
 
             See the changelog: https://github.com/Antruly/molink/blob/main/CHANGELOG.md
 
-            本次资产：Linux（deb / rpm / AppImage）、Windows x64 / x86、Windows 7 x86、Android${{ needs.macos.result == 'success' && '、macOS（dmg）' || '（不含 macOS：本次未构建 macOS）' }}。
+            本次资产：Windows（x64 / x86 / 便携版 / 原生版）、Linux（deb / rpm / AppImage）、Android${{ needs.macos.result == 'success' && '、macOS（dmg）' || '；不含 macOS（本次未构建）' }}。
 
             Windows 7 (x86 and x64): use the **native-setup-x86.exe** package.
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
