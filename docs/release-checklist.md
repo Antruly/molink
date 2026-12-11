@@ -51,7 +51,7 @@ TLS、域组码和迁移在独立仓库验证。** 历史条目（0.6.14 及以�
    - Windows：Inno Setup 6（安装包）与 NSIS（免安装单文件），CI 自动安装
 2. **平台与后端**
    - Windows：DXGI 抓屏、SendInput、光标、剪贴板已实现，需真机回归
-   - macOS：CoreGraphics 抓屏、CGEvent、NSPasteboard、远端光标已实现，需真机回归；权限弹窗流程待补
+   - macOS：CoreGraphics 抓屏、CGEvent、NSPasteboard、远端光标、菜单栏托盘已实现，需真机回归；权限弹窗流程待补
    - Wayland：PipeWire + xdg-desktop-portal ScreenCast（需 `libpipewire-0.3-dev` 与 D-Bus 开发库）
    - AppImage 产物（当前只有 `.deb`）
 3. **发布产物**

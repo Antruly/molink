@@ -242,6 +242,7 @@ void fail(const char* message) {
                 WKScriptMessageHandler, NSWindowDelegate>
 @property(nonatomic, strong) NSWindow* window;
 @property(nonatomic, strong) WKWebView* webView;
+@property(nonatomic, strong) NSStatusItem* statusItem;
 @property(nonatomic, copy) NSString* url;
 - (void)showWindow;
 @end
@@ -285,6 +286,14 @@ static AppDelegate* g_app_delegate = nil;
   [self.window makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
 
+  // Secondary windows (`--url`, spawned from the page) are transient and get no
+  // tray icon; the first shell owns the menu bar item. The smoke run reuses the
+  // url path to serve a page, so it installs one too — that is the only place
+  // where a runner can prove NSStatusBar hands back a button.
+  if (!g_url_mode || g_smoke) {
+    [self installStatusItem];
+  }
+
   NSURL* url = [NSURL URLWithString:self.url];
   [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
 
@@ -301,6 +310,44 @@ static AppDelegate* g_app_delegate = nil;
           }
         });
   }
+}
+
+- (void)installStatusItem {
+  self.statusItem =
+      [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+  if (self.statusItem == nil) return;
+
+  NSStatusBarButton* button = self.statusItem.button;
+  button.toolTip = @"moLink";
+  // Template images let macOS invert the glyph for light and dark menu bars.
+  NSImage* icon = [NSImage imageWithSystemSymbolName:@"macwindow"
+                            accessibilityDescription:@"moLink"];
+  if (icon != nil) {
+    icon.template = YES;
+    button.image = icon;
+  } else {
+    button.title = @"moLink";
+  }
+
+  // Closing the window only hides it (applicationShouldTerminateAfterLastWindow
+  // Closed returns NO), so the menu bar item is the way back without a Dock
+  // relaunch.
+  NSMenu* menu = [[NSMenu alloc] init];
+  NSMenuItem* show = [menu addItemWithTitle:@"显示 moLink"
+                                     action:@selector(trayShow:)
+                              keyEquivalent:@""];
+  show.target = self;
+  [menu addItem:[NSMenuItem separatorItem]];
+  NSMenuItem* quit = [menu addItemWithTitle:@"退出 moLink"
+                                     action:@selector(terminate:)
+                              keyEquivalent:@"q"];
+  quit.target = NSApp;
+  self.statusItem.menu = menu;
+}
+
+- (void)trayShow:(id)sender {
+  (void)sender;
+  [self showWindow];
 }
 
 - (void)webView:(WKWebView*)webView
@@ -323,7 +370,13 @@ static AppDelegate* g_app_delegate = nil;
                            ? [[error localizedDescription] UTF8String]
                            : "no result");
          } else {
-           std::printf("SHELL_SMOKE_OK title=%s\n", title);
+           // tray=1 means NSStatusBar handed back a button, which is the part of
+           // the menu bar item a window-server-less runner can still reject.
+           const int tray = (self.statusItem != nil &&
+                            self.statusItem.button != nil)
+                               ? 1
+                               : 0;
+           std::printf("SHELL_SMOKE_OK title=%s tray=%d\n", title, tray);
          }
          std::fflush(stdout);
          g_smoke_done = true;

@@ -232,7 +232,7 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           sleep 1
           ./shell/macos/build/moLink --url http://127.0.0.1:8791/ --smoke-test | tee "$RUNNER_TEMP/shell-smoke.log"
-          grep -q 'SHELL_SMOKE_OK title=moLink shell smoke' "$RUNNER_TEMP/shell-smoke.log"
+          grep -q 'SHELL_SMOKE_OK title=moLink shell smoke tray=1' "$RUNNER_TEMP/shell-smoke.log"
 
   windows-core:
     # Builds molink-core with MSVC against the prebuilt libuvcpp release, so
@@ -290,8 +290,10 @@ jobs:
     # platform-neutral tests (protocol, keymap, clipboard staging) run here;
     # the rest of the matrix runs on the Linux and Windows jobs. The timeout
     # keeps a runaway build from occupying the runner until GitHub kills it.
+    # 60 minutes was not enough: two evidence runs were cancelled with "Build
+    # core" still going, which left a macOS-only change with no compile proof.
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
