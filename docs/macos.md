@@ -18,7 +18,9 @@ M3 的目标是让 macOS 作为**被控端**工作：采集、注入、剪贴板
 
 ## 2. 已有的门禁
 
-CI 的 `macos-core` job 在 `macos-latest` 上：
+CI 的 `macos-core` job 在 `macos-latest` 上（`ci.yml` 由 tag 发布与手动
+`workflow_dispatch` 触发；PR 上跑的是 Functional / Platform gates / Version sources，
+不含编译矩阵，这是为了不让每个 PR 排 20–40 分钟）：
 
 1. 从源码构建 libuvcpp（校验 `UVCPP_OPENSSL_ENABLE`），再装一份 libuv；
 2. 构建 `molink-core` 并 `--version`（平台层编译/链接的硬门槛）；
@@ -44,7 +46,9 @@ runner，而不是看整次 run 的结论——一次 push 的 macOS job 被取�
 
 它会替换剪贴板，所以和 Windows/X11 的剪贴板测试一样用环境变量把关：
 `MOLINK_CLIPBOARD_MACOS_TEST=1` 才执行，否则退出 77 由 ctest 记为 skip。CI 的
-`macos-core` job 设置这个变量，因此每个 PR 都会真跑一次。
+`macos-core` job 设置这个变量，所以每次 CI 运行（tag 发布或手动 dispatch）都会真跑一次。
+PR 上不跑这个 job，改动 `macos_clipboard` 或 macOS 平台的 PR 应手动
+`gh workflow run ci.yml --ref <分支>` 取一次 macOS 证据再合并。
 
 ## 4. 还没有门禁的部分
 
