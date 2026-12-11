@@ -167,6 +167,19 @@ relay attempt protocol=quic result=fail reason=timeout
 session transport=ws-relay path=relay protocol=websocket
 """
 
+# The diagnostic is capped at five session lines; a long reconnect history must
+# not bury the tail of the log under `session transport` noise.
+FAIL_MANY_SESSIONS = """\
+relay attempt protocol=quic result=fail reason=timeout
+session transport=ws-relay path=relay protocol=websocket
+session transport=tcp-relay path=relay protocol=tcp
+session transport=ws-relay path=relay protocol=websocket
+session transport=tcp-relay path=relay protocol=tcp
+session transport=ws-relay path=relay protocol=websocket
+session transport=tcp-relay path=relay protocol=tcp
+session transport=ws-relay path=relay protocol=websocket
+"""
+
 
 def selftest():
     """Run verdicts over inline logs; print each check and its outcome."""
@@ -208,13 +221,50 @@ def selftest():
               f"{missing_sections or 'none'}")
     else:
         print("PASS: a failing log prints both evidence sections and exits 1")
+
+    # ...and it must stop at five session lines, saying how many were hidden.
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        diagnostic = report(FAIL_MANY_SESSIONS.splitlines())
+    output = buffer.getvalue()
+    shown = [line for line in output.splitlines()
+             if line.startswith("line ") and "session transport=" in line]
+    total = len(session_transports(FAIL_MANY_SESSIONS.splitlines()))
+    problems = []
+    if diagnostic != 1:
+        problems.append(f"exit={diagnostic}")
+    if len(shown) != 5:
+        problems.append(f"showed {len(shown)} session lines, want 5")
+    if f"... {total - 5} more" not in output:
+        problems.append("no `... N more` tail")
+    if problems:
+        failures += 1
+        print(f"FAIL: session lines are not capped at 5: {', '.join(problems)}")
+    else:
+        print("PASS: a long log shows exactly 5 session lines plus a hidden count")
+
+    # `--log -` must read the captured log straight from a pipe.
+    buffer = io.StringIO()
+    saved_stdin = sys.stdin
+    sys.stdin = io.StringIO(PASS_RELAY)
+    try:
+        with contextlib.redirect_stdout(buffer):
+            piped = main(["--log", "-"])
+    finally:
+        sys.stdin = saved_stdin
+    if piped != 0:
+        failures += 1
+        print(f"FAIL: --log - exit={piped}, want 0 ({buffer.getvalue().strip()})")
+    else:
+        print("PASS: --log - reads a piped log")
     return 1 if failures else 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Assert a core log shows the session ran over QUIC.")
-    parser.add_argument("--log", help="core log file to check")
+    parser.add_argument("--log", metavar="FILE",
+                        help="core log file to check ('-' for stdin)")
     parser.add_argument("--selftest", action="store_true",
                         help="check the verdict against inline sample logs")
     args = parser.parse_args(argv)
@@ -228,8 +278,11 @@ def main(argv=None):
         parser.error("--log is required unless --selftest is given")
 
     try:
-        with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
+        if args.log == "-":
+            lines = sys.stdin.read().splitlines()
+        else:
+            with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.read().splitlines()
     except OSError as error:
         print(f"FAIL: cannot read {args.log}: {error}")
         return 1
