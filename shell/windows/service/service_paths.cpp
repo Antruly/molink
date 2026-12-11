@@ -64,6 +64,14 @@ std::wstring global_object_name(std::wstring_view service_name,
   return name;
 }
 
+std::wstring other_product_leaf(std::wstring_view service_name) {
+  // The legacy (full) service keeps its historical name, so its sibling is the
+  // host-only tree. Every other service is one of the isolated products, whose
+  // sibling is the full product.
+  return is_legacy_service(service_name) ? std::wstring(L"moLinkHost")
+                                         : std::wstring(L"moLink");
+}
+
 int default_port_for(std::wstring_view service_name) {
   if (is_legacy_service(service_name)) return kLegacyPort;
   // FNV-1a over the lower-cased service name. Only stability matters: the
