@@ -1484,8 +1484,10 @@ export class MolinkClient {
   }
 
   private armFirstFrameWatchdog(): void {
-    if (this.intent !== 'desktop') return
-    this.connectWatchdog.armFirstFrame()
+    // Every session gets its welcome; only a desktop tab then waits for a
+    // picture. File, chat and terminal tabs must still disarm the handshake
+    // half here -- leaving it armed closed them twelve seconds after connect.
+    this.connectWatchdog.noteWelcome(this.intent === 'desktop')
   }
 
   private clearConnectWatchdogs(): void {

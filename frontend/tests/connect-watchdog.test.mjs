@@ -51,11 +51,24 @@ test('a welcome cancels the handshake deadline', () => {
   const fired = []
   const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
   watchdog.armHandshake()
-  watchdog.armFirstFrame()
+  watchdog.noteWelcome(true)
   assert.equal(fired.length, 0)
   const ms = timers.fire()
   assert.equal(ms, kFirstFrameDeadlineMs)
   assert.deepEqual(fired, ['first-frame'])
+})
+
+test('a file/chat session retires the handshake deadline and arms nothing', () => {
+  // The files tab has no picture coming, so the welcome is all it can wait
+  // for. Leaving the handshake half armed here closed a healthy file session
+  // twelve seconds after it connected.
+  const timers = fakeTimers()
+  const fired = []
+  const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
+  watchdog.armHandshake()
+  watchdog.noteWelcome(false)
+  assert.equal(timers.size, 0)
+  assert.deepEqual(fired, [])
 })
 
 test('the first painted frame cancels the first-frame deadline', () => {
@@ -63,7 +76,7 @@ test('the first painted frame cancels the first-frame deadline', () => {
   const fired = []
   const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
   watchdog.armHandshake()
-  watchdog.armFirstFrame()
+  watchdog.noteWelcome(true)
   watchdog.noteFrame()
   assert.equal(timers.size, 0)
   assert.deepEqual(fired, [])
@@ -73,7 +86,7 @@ test('a stale first-frame timer cannot fire after a frame was painted', () => {
   const timers = fakeTimers()
   const fired = []
   const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
-  watchdog.armFirstFrame()
+  watchdog.noteWelcome(true)
   // Paint without the disarm: the callback must still refuse to report.
   watchdog['painted'] = true
   timers.fire()
