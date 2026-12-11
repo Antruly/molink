@@ -7,10 +7,12 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <system_error>
@@ -88,6 +90,7 @@ bool load_key(const std::string& path, EVP_PKEY** key) {
 
 bool generate_identity(const std::string& cert_path, const std::string& key_path,
                        const std::string& common_name, long validity_days,
+                       const std::vector<std::string>& subject_alt_names,
                        std::string& fingerprint, std::string& error) {
   EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
   if (ctx == nullptr) {
@@ -136,6 +139,34 @@ bool generate_identity(const std::string& cert_path, const std::string& key_path
     if (ok) ok = X509_set_issuer_name(cert, name) == 1;
   } else {
     ok = false;
+  }
+  // Extensions. A browser pinning `serverCertificateHashes` still checks that
+  // the certificate is valid for the origin host, so the name list has to
+  // include every address the page may use (loopback and the LAN addresses).
+  // Without it the QUIC handshake is rejected before any WebTransport request.
+  if (ok) {
+    X509V3_CTX v3;
+    X509V3_set_ctx_nodb(&v3);
+    X509V3_set_ctx(&v3, cert, cert, nullptr, nullptr, 0);
+    const auto add = [&](int nid, const std::string& value) {
+      X509_EXTENSION* ext =
+          X509V3_EXT_conf_nid(nullptr, &v3, nid, value.c_str());
+      if (ext == nullptr) return false;
+      const bool added = X509_add_ext(cert, ext, -1) == 1;
+      X509_EXTENSION_free(ext);
+      return added;
+    };
+    ok = add(NID_basic_constraints, "critical,CA:FALSE") &&
+         add(NID_key_usage, "critical,digitalSignature") &&
+         add(NID_ext_key_usage, "serverAuth");
+    if (ok && !subject_alt_names.empty()) {
+      std::string san = "DNS:localhost";
+      for (const std::string& address : subject_alt_names) {
+        if (address.empty()) continue;
+        san += ",IP:" + address;
+      }
+      ok = add(NID_subject_alt_name, san);
+    }
   }
   if (ok) ok = X509_sign(cert, key, EVP_sha256()) > 0;
   if (!ok) {
@@ -197,8 +228,8 @@ tls_identity load_or_create_tls_identity(const std::string& config_dir,
   fs::remove(identity.cert_path, ec);
   fs::remove(identity.key_path, ec);
   if (!generate_identity(identity.cert_path, identity.key_path, common_name,
-                         /*validity_days=*/3650, identity.fingerprint,
-                         identity.error)) {
+                         /*validity_days=*/3650, /*subject_alt_names=*/{},
+                         identity.fingerprint, identity.error)) {
     return identity;
   }
   return identity;
@@ -225,8 +256,34 @@ bool certificate_expires_within(const std::string& path, long seconds) {
   return expiring;
 }
 
+/// The name list a certificate was generated for, remembered next to it.
+///
+/// The certificate itself cannot be edited, and comparing its ASN.1 name list
+/// would mean parsing addresses back out of GENERAL_NAMES. A sidecar file says
+/// exactly which addresses went in, so a host whose LAN address changed (or a
+/// certificate generated before names were added at all) is regenerated
+/// instead of being reused with a name browsers reject.
+std::string alt_name_fingerprint(const std::vector<std::string>& names) {
+  std::string joined;
+  for (const std::string& name : names) {
+    if (name.empty()) continue;
+    joined += name;
+    joined.push_back('\n');
+  }
+  return joined;
+}
+
+std::string read_alt_name_file(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return std::string();
+  std::string out((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  return out;
+}
+
 tls_identity load_or_create_webtransport_identity(
-    const std::string& config_dir, const std::string& common_name) {
+    const std::string& config_dir, const std::string& common_name,
+    const std::vector<std::string>& subject_alt_names) {
   tls_identity identity;
   if (config_dir.empty()) {
     identity.error = "cannot resolve the configuration directory";
@@ -241,11 +298,14 @@ tls_identity load_or_create_webtransport_identity(
   }
   identity.cert_path = (dir / "webtransport.crt").string();
   identity.key_path = (dir / "webtransport.key").string();
+  const std::string names_path = (dir / "webtransport.san").string();
+  const std::string wanted_names = alt_name_fingerprint(subject_alt_names);
 
   X509* cert = nullptr;
   EVP_PKEY* key = nullptr;
   const bool usable =
       !certificate_expires_within(identity.cert_path, 2 * 24 * 3600) &&
+      read_alt_name_file(names_path) == wanted_names &&
       load_certificate(identity.cert_path, &cert) &&
       load_key(identity.key_path, &key) &&
       X509_check_private_key(cert, key) == 1 &&
@@ -254,14 +314,17 @@ tls_identity load_or_create_webtransport_identity(
   if (key != nullptr) EVP_PKEY_free(key);
   if (usable) return identity;
 
-  // Rotate two days before a browser would start refusing it.
+  // Rotate two days before a browser would start refusing it, or when the
+  // addresses this host answers on have changed.
   fs::remove(identity.cert_path, ec);
   fs::remove(identity.key_path, ec);
   if (!generate_identity(identity.cert_path, identity.key_path, common_name,
-                         /*validity_days=*/13, identity.fingerprint,
-                         identity.error)) {
+                         /*validity_days=*/13, subject_alt_names,
+                         identity.fingerprint, identity.error)) {
     return identity;
   }
+  std::ofstream names_out(names_path, std::ios::binary | std::ios::trunc);
+  if (names_out) names_out << wanted_names;
   return identity;
 }
 
@@ -277,8 +340,9 @@ tls_identity load_or_create_tls_identity(const std::string&, const std::string&)
   return identity;
 }
 
-tls_identity load_or_create_webtransport_identity(const std::string&,
-                                                  const std::string&) {
+tls_identity load_or_create_webtransport_identity(
+    const std::string&, const std::string&,
+    const std::vector<std::string>&) {
   tls_identity identity;
   identity.error = "this build has no OpenSSL; WebTransport is unavailable";
   return identity;

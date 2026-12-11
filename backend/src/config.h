@@ -21,6 +21,11 @@ struct core_config {
   bool http3_port_explicit = false;
   int quic_port = kDefaultQuicPort;
   bool quic_port_explicit = false;
+  /// HTTP/3 WebTransport endpoint. Its own port because the browser accepts it
+  /// through a short-lived certificate; another moLink product on the same
+  /// machine needs a different one.
+  int webtransport_port = kDefaultWebTransportPort;
+  bool webtransport_port_explicit = false;
   int tcp_data_port = kDefaultTcpDataPort;
   bool tcp_data_port_explicit = false;
   int udp_port = kDefaultUdpPort;

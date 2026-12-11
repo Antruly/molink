@@ -883,12 +883,15 @@ CORS 只对本地开发来源 `http://localhost:1420`、`http://127.0.0.1:1420` 
 
 ```
 molink-core [--host <addr>] [--port <n>] [--http3-port <n>] [--quic-port <n>]
-            [--tcp-data-port <n>] [--udp-port <n>] [--token <secret>]
-            [--allow-remote] [--parent-pid <pid>] [--print-ready]
+            [--webtransport-port <n>] [--tcp-data-port <n>] [--udp-port <n>]
+            [--token <secret>] [--allow-remote] [--parent-pid <pid>]
+            [--print-ready]
 ```
 
 `--host` 默认 `0.0.0.0`。端口段：`28418` 网页/API/WS、`28419` HTTP/3、
-`28420` QUIC 数据、`28421` TCP 数据、`28422` UDP 数据。命令行参数优先于
+`28420` QUIC 数据、`28421` TCP 数据、`28422` UDP 数据、`28424` WebTransport
+（浏览器端点，`--webtransport-port` 可改；`28423` 留给局域网发现信标，
+两者不能同端口，否则发现开启时 WebTransport 监听会绑定失败）。命令行参数优先于
 `/api/network` 与 `/api/lock-timeout` 写入配置目录的持久化值。
 
 `--print-ready` 在开始监听后向 stdout 输出一行 JSON，壳层据此得到端口与令牌：
@@ -900,7 +903,7 @@ molink-core [--host <addr>] [--port <n>] [--http3-port <n>] [--quic-port <n>]
  "transport":"websocket",
  "transports":["websocket"],
  "ports":{"web":28418,"http3":28419,"quic":28420,
-          "tcp_data":28421,"udp_data":28422},
+          "webtransport":28424,"tcp_data":28421,"udp_data":28422},
  "synthetic_frames":true}
 ```
 

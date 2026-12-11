@@ -81,6 +81,16 @@ bool parse_args(int argc, char** argv, core_config& cfg, std::string& err) {
       cfg.quic_port_explicit = true;
       continue;
     }
+    if (arg == "--webtransport-port") {
+      std::string v;
+      if (!value(v)) return false;
+      if (!parse_int(v, 1, 65535, cfg.webtransport_port)) {
+        err = "invalid --webtransport-port: " + v;
+        return false;
+      }
+      cfg.webtransport_port_explicit = true;
+      continue;
+    }
     if (arg == "--tcp-data-port") {
       std::string v;
       if (!value(v)) return false;

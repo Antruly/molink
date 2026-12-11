@@ -13,6 +13,8 @@ namespace molink {
 //   28420  QUIC direct data                [reserved]
 //   28421  TCP direct data                 [reserved]
 //   28422  UDP direct data                 [reserved]
+//   28423  LAN discovery beacon (multicast UDP; skips 28423 for everything else)
+//   28424  WebTransport (HTTP/3, browser endpoint)
 inline constexpr int kDefaultTcpPort = 28418;
 inline constexpr int kDefaultHttp3Port = 28419;
 inline constexpr int kDefaultQuicPort = 28420;
@@ -20,7 +22,10 @@ inline constexpr int kDefaultTcpDataPort = 28421;
 inline constexpr int kDefaultUdpPort = 28422;
 /// WebTransport has its own endpoint: its certificate is short-lived (browsers
 /// reject serverCertificateHashes otherwise) while the device identity is not.
-inline constexpr int kDefaultWebTransportPort = 28423;
+/// It must not share `discovery_service::kPort`: the discovery beacon binds
+/// that UDP port whenever LAN discovery is on, and the WebTransport listener
+/// would then fail to bind (`-98`) and never be advertised.
+inline constexpr int kDefaultWebTransportPort = 28424;
 
 struct network_settings {
   /// HTTP/1.1 + WebSocket + h2c listener.

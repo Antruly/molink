@@ -51,6 +51,7 @@
 #include "platform/executable.h"
 #include "platform/host.h"
 #include "platform/host_process.h"
+#include "platform/net_addresses.h"
 #include "platform/platform.h"
 #include "platform/process.h"
 #include "platform/secure_desktop_watch.h"
@@ -73,6 +74,13 @@
 #include "terminal/terminal_ws.h"
 #include "transport/web_ws_transport.h"
 #include "transport/ws_transport.h"
+
+// The discovery beacon binds its UDP port whenever LAN discovery is on, so a
+// WebTransport listener on the same number would fail to bind (`-98`) and the
+// browser endpoint would never be advertised. Keep them apart at compile time
+// rather than discovering it on a machine with discovery enabled.
+static_assert(molink::kDefaultWebTransportPort != molink::discovery_service::kPort,
+              "WebTransport must not share the discovery beacon port");
 
 namespace {
 
@@ -194,6 +202,10 @@ void print_usage() {
       << "  --port <n>           web/API/WS port (default 28418; 0 = ephemeral)\n"
       << "  --http3-port <n>     HTTP/3 QUIC web port (default 28419; reserved)\n"
       << "  --quic-port <n>      direct QUIC data port (default 28420; reserved)\n"
+      << "  --webtransport-port <n>\n"
+      << "                       HTTP/3 WebTransport port for browsers (default\n"
+      << "                       28424; adjust it when something else already\n"
+      << "                       owns that UDP port)\n"
       << "  --tcp-data-port <n>  direct TCP data port (default 28421; reserved)\n"
       << "  --udp-port <n>       direct UDP data port (default 28422; reserved)\n"
       << "  --token <secret>     shared token; generated if omitted\n"
@@ -261,6 +273,7 @@ void print_ready(const molink::core_config& cfg, int port,
   j["ports"]["web"] = port;
   j["ports"]["http3"] = cfg.http3_port;
   j["ports"]["quic"] = cfg.quic_port;
+  j["ports"]["webtransport"] = cfg.webtransport_port;
   j["ports"]["tcp_data"] = cfg.tcp_data_port;
   j["ports"]["udp_data"] = cfg.udp_port;
   j["device_id"] = molink::public_device_id(device_id, server);
@@ -704,6 +717,10 @@ int main(int argc, char** argv) {
     const int saved = load_port_setting("quic_port", -1);
     if (saved > 0) cfg.quic_port = saved;
   }
+  if (!cfg.webtransport_port_explicit) {
+    const int saved = load_port_setting("webtransport_port", -1);
+    if (saved > 0) cfg.webtransport_port = saved;
+  }
   if (!cfg.tcp_data_port_explicit) {
     const int saved = load_port_setting("tcp_data_port", -1);
     if (saved > 0) cfg.tcp_data_port = saved;
@@ -716,6 +733,7 @@ int main(int argc, char** argv) {
   network->tcp_port.store(cfg.port);
   network->http3_port.store(cfg.http3_port);
   network->quic_port.store(cfg.quic_port);
+  network->webtransport_port.store(cfg.webtransport_port);
   network->tcp_data_port.store(cfg.tcp_data_port);
   network->udp_port.store(cfg.udp_port);
 
@@ -925,8 +943,18 @@ int main(int argc, char** argv) {
   // serverCertificateHashes when it is valid for at most fourteen days.
 #if MOLINK_HAVE_WEBTRANSPORT
   auto webtransport_available = std::make_shared<std::atomic<bool>>(false);
+  // The certificate has to name every address a page may dial: the browser
+  // checks the name on a pinned certificate too, and a certificate without a
+  // subjectAltName is refused before any WebTransport request.
+  std::vector<std::string> wt_names = {"127.0.0.1", "::1"};
+  for (const std::string& address : platform::local_ipv4_addresses()) {
+    wt_names.push_back(address);
+  }
+  for (const std::string& address : platform::local_ipv6_addresses()) {
+    wt_names.push_back(address);
+  }
   const tls_identity wt_tls = load_or_create_webtransport_identity(
-      config_directory(), identity.device_id + "-webtransport");
+      config_directory(), identity.device_id + "-webtransport", wt_names);
   session_opts.webtransport_available = webtransport_available;
   if (wt_tls.ok()) {
     session_opts.webtransport_fingerprint = wt_tls.fingerprint;
@@ -1006,7 +1034,8 @@ int main(int argc, char** argv) {
                             network = session_opts.network,
                             bind_host = cfg.host,
                             quic_port = cfg.quic_port,
-                            http3_port = cfg.http3_port](bool allow_remote) {
+                            http3_port = cfg.http3_port,
+                            webtransport_port = cfg.webtransport_port](bool allow_remote) {
     if (!quic_supported->load()) return;
     quic_sessions->stop();
     const std::string ip =
@@ -1034,11 +1063,10 @@ int main(int argc, char** argv) {
       if (wt_ok) {
         std::string wt_error;
         // Its own port: the certificate is a different, short-lived one.
-        if (webtransport_sessions->start(ip, kDefaultWebTransportPort,
-                                         wt_error)) {
+        if (webtransport_sessions->start(ip, webtransport_port, wt_error)) {
           webtransport_available->store(true);
           if (network) {
-            network->webtransport_port.store(kDefaultWebTransportPort);
+            network->webtransport_port.store(webtransport_port);
           }
         } else {
           std::fprintf(stderr, "molink webtransport: %s\n",
@@ -1297,7 +1325,7 @@ int main(int argc, char** argv) {
     h3_ws_listener* listener = webtransport_sessions.get();
     std::string bind_host =
         auth->settings().allow_remote_access ? cfg.host : "127.0.0.1";
-    const int wt_port = kDefaultWebTransportPort;
+    const int wt_port = cfg.webtransport_port;
     app.post([listener, bind_host, wt_port, started] {
       std::string error;
       const bool ok = listener->start(bind_host, wt_port, error);
@@ -1403,6 +1431,12 @@ int main(int argc, char** argv) {
               << "  http3:   " << cfg.http3_port
               << (http3_available->load() ? " (sessions)" : " (unavailable)")
               << "\n"
+#if MOLINK_HAVE_WEBTRANSPORT
+              << "  webtransport: " << cfg.webtransport_port
+              << (webtransport_available->load() ? " (sessions)"
+                                                 : " (unavailable)")
+              << "\n"
+#endif
               << "  udp:     " << cfg.udp_port << " (reserved)\n"
               << "  input:   " << (input ? input->backend() : "disabled")
               << "\n"

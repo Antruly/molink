@@ -2291,6 +2291,7 @@ void send_welcome(session_transport* transport, const session_info& session,
   if (opt.network) {
     j["transport_ports"]["http3"] = opt.network->http3_port.load();
     j["transport_ports"]["quic"] = opt.network->quic_port.load();
+    j["transport_ports"]["webtransport"] = opt.network->webtransport_port.load();
     j["transport_ports"]["tcp_data"] = opt.network->tcp_data_port.load();
     j["transport_ports"]["udp_data"] = opt.network->udp_port.load();
   }
