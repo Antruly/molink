@@ -208,36 +208,44 @@ def truncated_container_is_an_error_not_a_pass(folder: str) -> list:
     return []
 
 
-@case
-def release_set_requires_every_asset(folder: str) -> list:
-    # Every name present: the gate's own version reads are exercised too.
-    names = [
-        "molink_0.12.248_amd64.deb", "molink-0.12.248-1.x86_64.rpm",
-        "moLink-0.12.248-x86_64.AppImage", "moLink-0.12.248-android.apk",
-        "moLink-0.12.248-native-setup-x64.exe",
-        "moLink-0.12.248-native-setup-x86.exe",
-        "moLink-0.12.248-native-portable-x64.exe",
-        "moLink-0.12.248-native-portable-x86.zip",
-        "moLink-0.12.248-setup-x64.exe",
-        "moLink-0.12.248-portable-x64.exe",
-        "moLinkHost-0.12.248-x64.exe",
-        "moLinkHost-0.12.248-x86.exe",
-    ]
-    complete = os.path.join(folder, "complete")
-    os.makedirs(complete, exist_ok=True)
+RELEASE_NAMES = [
+    "molink_0.12.248_amd64.deb", "molink-0.12.248-1.x86_64.rpm",
+    "moLink-0.12.248-x86_64.AppImage", "moLink-0.12.248-android.apk",
+    "moLink-0.12.248-native-setup-x64.exe",
+    "moLink-0.12.248-native-setup-x86.exe",
+    "moLink-0.12.248-native-portable-x64.exe",
+    "moLink-0.12.248-native-portable-x86.zip",
+    "moLink-0.12.248-setup-x64.exe",
+    "moLink-0.12.248-portable-x64.exe",
+    "moLinkHost-0.12.248-x64.exe",
+    "moLinkHost-0.12.248-x86.exe",
+]
+
+
+def make_release_set(folder: str, name: str, with_macos: bool) -> str:
+    """One release directory; the deb/rpm/apk carry a real embedded version."""
+    out = os.path.join(folder, name)
+    os.makedirs(out, exist_ok=True)
     source = os.path.join(folder, "source")
     os.makedirs(source, exist_ok=True)
-    shutil.copy(make_deb(source, "0.12.248"), os.path.join(
-        complete, names[0]))
-    shutil.copy(make_rpm(source, "0.12.248"), os.path.join(
-        complete, names[1]))
-    shutil.copy(make_apk(source, "0.12.248", 1448), os.path.join(
-        complete, names[3]))
-    for name in names:
-        target = os.path.join(complete, name)
+    shutil.copy(make_deb(source, "0.12.248"), os.path.join(out, RELEASE_NAMES[0]))
+    shutil.copy(make_rpm(source, "0.12.248"), os.path.join(out, RELEASE_NAMES[1]))
+    shutil.copy(make_apk(source, "0.12.248", 1448),
+                os.path.join(out, RELEASE_NAMES[3]))
+    names = list(RELEASE_NAMES)
+    if with_macos:
+        names.append("moLink-0.12.248-macos-arm64.dmg")
+    for asset in names:
+        target = os.path.join(out, asset)
         if not os.path.exists(target):
             with open(target, "wb") as handle:
                 handle.write(b"placeholder")
+    return out
+
+
+@case
+def release_set_requires_every_asset(folder: str) -> list:
+    complete = make_release_set(folder, "complete", with_macos=True)
     code, output = run_gate(["--expected", "0.12.248", "--dir", complete,
                              "--require-set", "--name-version"])
     assert code == 0, output
@@ -254,6 +262,31 @@ def release_set_requires_every_asset(folder: str) -> list:
                              "--require-set"])
     assert code == 1, output
     assert "missing a .AppImage asset" in output, output
+    return []
+
+
+@case
+def macos_dmg_is_required_unless_the_builder_was_skipped(folder: str) -> list:
+    # docs/release-policy.md §3 lists a dmg; a macOS job that produced nothing
+    # must be as red as a missing deb.
+    without = make_release_set(folder, "without-macos", with_macos=False)
+    code, output = run_gate(["--expected", "0.12.248", "--dir", without,
+                             "--require-set"])
+    assert code == 1, output
+    assert "missing a .dmg asset" in output, output
+
+    # SKIP_MACOS means the job never ran; the same directory is then complete,
+    # and the skip is printed so the run log says why no dmg is expected.
+    code, output = run_gate(["--expected", "0.12.248", "--dir", without,
+                             "--require-set", "--skip-macos"])
+    assert code == 0, output
+    assert "note: macOS assets not required" in output, output
+
+    # A dmg that is present while the builder is skipped is not an error.
+    with_dmg = make_release_set(folder, "with-macos", with_macos=True)
+    code, output = run_gate(["--expected", "0.12.248", "--dir", with_dmg,
+                             "--require-set", "--skip-macos"])
+    assert code == 0, output
     return []
 
 
