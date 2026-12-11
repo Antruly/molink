@@ -376,6 +376,29 @@ python3 tools/test-check-inno-script.py
   `…-moLinkHost` 后缀的名字，backend 的采集、输入与终端也按
   `host_only_product()` 取同一个名字；helper.log 的 `service.name=` 行同时打印
   `secure_pipe=` / `input_pipe=`，现场可直接核对。
+- **0.12.257 双产品并存真机复测（Windows 10 19045.2965 x64）**：先装
+  `moLink-0.12.257-setup-x64.exe`，再装 `moLinkHost-0.12.257-x64.exe`，全功能
+  core 监听 28418（pid 4520），host-only core 监听 28430（pid 3940）。逐项执行：
+
+  | 操作 | 期望 | 实测 |
+  | --- | --- | --- |
+  | `sc stop moLinkHost` | 只有 `moLinkHost` 变 STOPPED | `moLinkSession` 仍 `STATE : 4 RUNNING`，28418 仍由 pid 4520 监听 |
+  | `sc start moLinkHost` | 两个服务都 RUNNING | 均 `STATE : 4 RUNNING` |
+  | `sc stop moLinkSession` | 只有 `moLinkSession` 变 STOPPED | `moLinkHost` 仍 `STATE : 4 RUNNING`，28430 仍由 pid 3940 监听 |
+  | `sc start moLinkSession` | 两个服务都 RUNNING | 均 `STATE : 4 RUNNING` |
+  | 两次停止后再读 `/healthz` | 两个 core 都是 200、版本不变 | 28418 / 28430 均 `"status":"ok","version":"0.12.257"`，pid 4520 / 3940 与停止前相同 |
+
+  整段测试里两个 core 的日志都没有新增 `app.exit reason=signal`（即没有
+  Ctrl+Break），全功能 core 的 `uptime_ms` 持续增长。helper 日志的
+  `service.name=` 行给出各自的管道，host-only helper 对全功能 core 记
+  `core.adopt pid=4520 path=C:\Program Files\moLink\molink-core.exe own=0 other=1 action=spawn`，
+  对自己的 core 记 `own=1 other=0 action=reuse`：
+
+  ```
+  service.name=moLinkSession … secure_pipe=\\.\pipe\molink-secure input_pipe=\\.\pipe\molink-secure-input
+  service.name=moLinkHost    … secure_pipe=\\.\pipe\molink-secure-moLinkHost input_pipe=\\.\pipe\molink-secure-input-moLinkHost
+  ```
+
 - 仍需要注意：未安装服务时由 UI 自己拉起的 core 走 core 的默认/持久化端口；如果
   同一账号下全功能版正在运行，仍可能冲突。需要完全并存时，优先用服务托管 core。
 - 卸载 host-only 不会删除全功能版的服务、文件或 core；卸载全功能版也不会删除
