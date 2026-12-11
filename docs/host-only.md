@@ -267,7 +267,7 @@ python3 tools/test-check-inno-script.py
 `%APPDATA%\moLinkHost`（用户配置/身份: `settings`、`identity`、`2fa.key`、`tls`）
 不会被卸载器删除——重装沿用同一个设备 ID；全功能版的 `%APPDATA%\moLink` 同样不受影响。
 
-### 卸载残留的核心（0.12.248 及更早，0.12.250 修复）
+### 卸载残留的核心（0.12.248 及更早，0.12.252 修复）
 
 0.12.248 的 x86 包在 Win10 x64 上实测：服务停止和删除都返回 0，防火墙规则也删掉了，
 但 `--uninstall` **先**删除了 `%ProgramData%\moLinkHost\service`（里面有 `core.pid`），
@@ -286,8 +286,9 @@ python3 tools/test-check-inno-script.py
 - `check-inno-script.py` 要求该条目必须早于 `--uninstall`，
   `test-check-inno-script.py` 用两条变异（目录先删、杀掉命令被移除）证明这条规则会响。
 
-两个修复都要等 0.12.250 的安装包在真机复测：卸载后 `sc query moLinkHost` 为 1060、
-`Get-Process molink-core` 只剩全功能版、安装目录被完全删除。
+两个修复都要等在真机上用修复后的安装包复测：卸载后 `sc query moLinkHost` 为 1060、
+托管 core 不再存在、安装目录被完全删除。0.12.252 的 x86 包已在 Win10 x64 上按这个
+口径复测通过（见末节；全功能版 `moLinkSession` 保持 `RUNNING`）。
 
 ## 服务与自启
 
@@ -407,5 +408,40 @@ python3 tools/test-check-inno-script.py
       （仍未验证；Win10 x64 的 WoW64 结果不能替代）
 - [x] 卸载后服务消失（`1060`）、防火墙规则删除、`%ProgramData%\moLinkHost`
       与 `%APPDATA%\moLinkHost` 保留、全功能版继续 `RUNNING`
-- [ ] 卸载后不留运行中的 core（0.12.250 修复，待该版本安装包复测；
-      0.12.248 上实测会残留，见上一节）
+- [x] 卸载后不留运行中的 core（0.12.252 复测通过，见下节；0.12.248 上实测会残留）
+
+### 0.12.252 x86 卸载复测（2026-12-11，Win10 x64 测试机）
+
+用 release 上的 `moLinkHost-0.12.252-x86.exe`（9172750 字节，sha256
+`f39ca0e6abc993dc5ec7afbe4c2defd84e3c16135ef8b1d25a9d6acb7906883c`，与 GitHub
+记录的资产摘要一致）静默安装、卸载；脚本从 `\\host.lan\Data` 执行，输出保存在
+`v252_out.txt` 与 `v252final_out.txt`。
+
+安装后：
+
+```
+installer rc=0
+sc query moLinkHost        → STATE: 4 RUNNING
+sc qc moLinkHost           → AUTO_START (DELAYED), LocalSystem,
+                             %ProgramData%\moLinkHost\service\molink-service.exe --name moLinkHost
+core.port                  → 28430
+Get-Process molink-core    → C:\Program Files (x86)\moLinkHost\molink-core.exe pid=10180
+/healthz                   → 200 {"version":"0.12.252","capture":"dxgi-duplication",
+                             "input":"sendinput","clipboard":"win32-clipboard",…}
+```
+
+卸载后（`unins000.exe /VERYSILENT …`，rc=0）：
+
+```
+sc query moLinkHost                                    → 1060（服务已不存在）
+tasklist /FI "IMAGENAME eq molink-core.exe"            → No tasks are running…
+netstat -ano | findstr LISTENING | findstr ":28430 "   → 0 行
+netstat -ano | findstr LISTENING | findstr ":28418 "   → 0 行
+dir "C:\Program Files (x86)\moLinkHost"                → File Not Found
+```
+
+`%ProgramData%\moLinkHost\service` 里的 `molink-helper.exe` 与 3 个运行时 DLL、
+`logs`、以及 `%APPDATA%\moLinkHost` 的配置仍按设计保留（`host-only.iss` 的
+`CurUninstallStepChanged` 注释写明这是服务日志与卸载现场）；`moLinkSession`
+仍是 `STATE: 4 RUNNING`。0.12.248 上「卸载返回 0、托管 core 继续监听 28430」
+的症状没有复现。
