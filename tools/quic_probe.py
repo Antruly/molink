@@ -20,6 +20,13 @@ per that many MiB so a stall is located instead of reported as a bare timeout.
 The 2 GiB result and what it proves about the browser save branches are in
 `docs/file-transfer-large.md`.
 
+`--file-resume-mib N` splits that download: after N MiB the session is closed
+and a second one, authenticated with the first welcome's resume token, pulls
+the same file from that byte — the path `*.molink.part` takes after a drop.
+Both halves feed one SHA-256 (it must still equal the source) and the host's
+own `file.resume offset=` log line must name the same byte, so a viewer that
+silently restarts at zero fails instead of passing on the final digest.
+
 `--terminal-lines N` adds the terminal channel on that same stream: the probe
 enables the host terminal, runs `seq 1 N` in a PTY, and checks every
 `terminal_data` (0x1a) packet — `seq` must equal the running byte count, the
@@ -879,6 +886,67 @@ async def exercise_file_channel(session: "QuicSession | WsSession",
     print(f"ok: download reassembled {received} bytes in {elapsed:.1f} s "
           f"({received / (1024 * 1024) / elapsed:.1f} MiB/s)")
     return host_path, sha.hexdigest()
+
+
+async def pull_download_range(session, path: str, offset: int,
+                              stop_at: "int | None", hasher,
+                              payload: "PayloadSource",
+                              progress_every: int = 0,
+                              stall_timeout: float = 30.0,
+                              label: str = "") -> dict:
+    """Pull `path` from `offset`, checking every chunk against the payload.
+
+    `stop_at` bounds the pull (None reads to the end), which is how the resume
+    pass drops a session in the middle of a download. Each chunk is compared
+    with the deterministic source at its absolute offset, so a host that
+    ignores the requested `offset` and restarts at zero, or that repeats or
+    skips a chunk, fails here instead of surfacing as one hash mismatch at the
+    end of a multi-gigabyte transfer. The hasher is the caller's, because the
+    two halves of a resumed download are hashed by two sessions but must
+    compose into one digest.
+    """
+    session.send_json({"type": "file", "action": "request", "path": path})
+    sending = await session.recv_json(
+        "file", timeout=15.0,
+        where=lambda m: m.get("action") in ("sending", "error"))
+    if sending.get("action") != "sending":
+        raise RuntimeError(f"{label}download request failed: {sending}")
+    transfer_id = int(sending["id"])
+    size = int(sending["size"])
+    limit = size if stop_at is None else min(size, int(stop_at))
+    received = offset
+    started = time.perf_counter()
+    next_report = progress_every
+    while received < limit:
+        session.send_json({"type": "file", "action": "pull",
+                           "id": transfer_id, "offset": received})
+        while True:
+            kind, item = await session.wait_file_packet(timeout=stall_timeout)
+            if kind == "file":
+                break
+        chunk_id, chunk_offset, data = item
+        if chunk_id != transfer_id:
+            raise RuntimeError(
+                f"{label}download id {chunk_id} arrived while waiting for "
+                f"{transfer_id}")
+        if chunk_offset != received:
+            raise RuntimeError(
+                f"{label}download started at {chunk_offset}, expected "
+                f"{received}: the host ignored the pull offset")
+        if data != payload.read(chunk_offset, len(data)):
+            raise RuntimeError(
+                f"{label}download chunk at {chunk_offset} does not match the "
+                f"source")
+        hasher.update(data)
+        received += len(data)
+        if progress_every and received >= next_report:
+            elapsed = max(time.perf_counter() - started, 1e-6)
+            print(f"{label}download {received / (1024 * 1024):.0f}/"
+                  f"{size / (1024 * 1024):.0f} MiB "
+                  f"({(received - offset) / (1024 * 1024) / elapsed:.0f} MiB/s)")
+            next_report += progress_every
+    return {"id": transfer_id, "size": size, "received": received,
+            "seconds": time.perf_counter() - started}
 
 
 async def exercise_terminal(session, lines: int,
@@ -1867,6 +1935,11 @@ def main() -> int:
                         help="print one download progress line per this many "
                              "MiB, so a stall is located instead of reported "
                              "as a bare timeout")
+    parser.add_argument("--file-resume-mib", type=float, default=0.0,
+                        help="after this many MiB of the download, close the "
+                             "session and resume it from that byte in a new "
+                             "one with the resume token (0 disables); the "
+                             "composed SHA-256 must still match the source")
     parser.add_argument("--concurrent-file-mib", type=float, default=0.0,
                         help="transfer this many MiB while the video soak is "
                              "running instead of before it (needs --video-soak)")
@@ -1898,7 +1971,16 @@ def main() -> int:
         return 2
 
     if args.relay:
+        if args.file_resume_mib > 0:
+            print("FAIL: --file-resume-mib drives a direct session; the relay "
+                  "run does not carry it", file=sys.stderr)
+            return 2
         return run_relay(args, core)
+    if args.file_resume_mib > 0 and (args.concurrent_file_mib > 0
+                                     or args.terminal_concurrent):
+        print("FAIL: --file-resume-mib needs the plain single-session file "
+              "pass, not the concurrent video variants", file=sys.stderr)
+        return 2
 
     host = Host(core, args.workdir)
     host.start()
@@ -1908,6 +1990,7 @@ def main() -> int:
     print(f"sha256 (source)   {source_digest}")
     received_digest = ""
     reconnects: list[float] = []
+    resume_offset = 0
     try:
         device = host.wait_ready(args.timeout)
         token = device["code"]["value"]
@@ -1938,6 +2021,23 @@ def main() -> int:
         failures.extend(check_video(outcome["video"], args))
         failures.extend(check_concurrent(outcome["video"], args))
         failures.extend(check_terminal(outcome["terminal"], args))
+        resume_pass = outcome.get("resume_pass") or {}
+        if args.file_resume_mib > 0:
+            if not resume_pass:
+                failures.append(
+                    "--file-resume-mib was requested but the resume pass "
+                    "never ran")
+            else:
+                resume_offset = int(resume_pass["offset"])
+                if not 0 < resume_pass["offset"] < resume_pass["size"]:
+                    failures.append(
+                        f"the resume pass stopped at {resume_pass['offset']} "
+                        f"of {resume_pass['size']} bytes, not inside the "
+                        "file, so it never exercised a partial download")
+                if resume_pass["digest"] != source_digest:
+                    failures.append(
+                        "resumed download sha256 mismatch: "
+                        f"{resume_pass['digest']} != {source_digest}")
 
         # M1 budget: the resume token a viewer got in its welcome must bring it
         # back within 1.5 s, through QUIC, without spending another code.
@@ -1972,8 +2072,24 @@ def main() -> int:
         host.stop()
 
     print(f"sha256 (received) {received_digest or '<none>'}")
-    lines, log_failures = check_logs(host, len(reconnects))
+    expected_resumes = len(reconnects)
+    if resume_offset > 0:
+        # The resumed download is itself a resume-token authentication; require
+        # it to be logged as one, so the second session did not spend a code.
+        expected_resumes = max(expected_resumes, 1)
+    lines, log_failures = check_logs(host, expected_resumes)
     failures.extend(log_failures)
+    if resume_offset > 0:
+        # The pull offset is only a resume if the host actually seeked: its own
+        # diag log is the independent record (the `file.resume` line is not
+        # mirrored to stdout), so a viewer that silently restarted at zero
+        # cannot pass on the digest alone.
+        logged = re.findall(r"file\.resume\b[^\n]*\boffset=(\d+)",
+                            host.diag_text())
+        if str(resume_offset) not in logged:
+            failures.append(
+                "the host logged no file.resume at the pulled offset "
+                f"{resume_offset} (saw {logged or 'none'})")
 
     print("--- session transport lines ---")
     for label, path, protocol in lines:
@@ -1993,13 +2109,16 @@ def main() -> int:
 async def _run_quic(host: Host, token: str, payload: "PayloadSource",
                     source_digest: str, port: int | None = None,
                     video_soak: float = 0.0,
-                    video_codec: str = "", concurrent: bool = False,
+                    video_codec: str = "",
+                    concurrent: bool = False,
                     terminal_lines: int = 0,
                     terminal_under_video: bool = False,
                     concurrent_payload: "PayloadSource | None" = None,
-                    file_progress: int = 0):
+                    file_progress: int = 0,
+                    resume_after: int = 0):
     result = {"digest": "", "session_token": "", "video": None,
-              "terminal": None}
+              "terminal": None, "resume_pass": None}
+    resume_state: dict = {}
 
     async def body(session: QuicSession, welcome: dict) -> None:
         result["session_token"] = welcome.get("session_token", "")
@@ -2036,6 +2155,19 @@ async def _run_quic(host: Host, token: str, payload: "PayloadSource",
         print("sha256 (host copy) " f"{sha256_of_file(host_path)}")
         print(f"sha256 (download)  {digest}")
         result["digest"] = digest
+        if resume_after > 0:
+            # Phase one of the resume pass: pull the head of the same file and
+            # then return, which closes this session mid-download. A viewer
+            # does the same when the network drops while `*.molink.part` is
+            # still growing; the second session must continue, not restart.
+            hasher = hashlib.sha256()
+            part = await pull_download_range(
+                session, host_path, 0, resume_after, hasher, payload,
+                progress_every=file_progress, label="resume 1/2: ")
+            resume_state.update(path=host_path, hasher=hasher,
+                                offset=part["received"], size=part["size"])
+            print(f"ok: closed the session after {part['received']} of "
+                  f"{part['size']} downloaded bytes")
         if video_soak > 0:
             result["video"] = await soak_video(session, video_soak,
                                                video_codec)
@@ -2057,8 +2189,56 @@ async def _run_quic(host: Host, token: str, payload: "PayloadSource",
     }
     await run_quic_session(port if port is not None else host.quic_port,
                            hello, body, host.quic_host)
+    if resume_state:
+        # Phase two: a new connection presents the resume token and pulls the
+        # same file from the byte where phase one stopped, exactly like the
+        # page after a drop. The digest is composed from both phases, so a
+        # restart-from-zero or a skipped chunk changes it.
+        resume_token = result["session_token"]
+        if not resume_token:
+            raise RuntimeError(
+                "the first welcome carried no resume token, so the download "
+                "cannot be resumed")
+
+        async def resume_body(session: QuicSession, welcome: dict) -> None:
+            if welcome.get("session_token") != resume_token:
+                raise RuntimeError(
+                    "the resume welcome did not echo the presented session "
+                    "token, so the transfer would restart from zero")
+            if not (welcome.get("channels") or {}).get("files"):
+                raise RuntimeError(
+                    "the resume welcome dropped the files channel: "
+                    f"{welcome.get('channels')}")
+            part = await pull_download_range(
+                session, resume_state["path"], resume_state["offset"], None,
+                resume_state["hasher"], payload,
+                progress_every=file_progress, label="resume 2/2: ")
+            if part["received"] != part["size"]:
+                raise RuntimeError(
+                    f"the resumed download stopped at {part['received']} of "
+                    f"{part['size']} bytes")
+            resume_state["second"] = part
+
+        resume_hello = {
+            "type": "hello",
+            "session": resume_token,
+            "name": "quic-probe-resume",
+            "intent": "files",
+            "capabilities": {"channels": ["files"]},
+        }
+        await run_quic_session(
+            port if port is not None else host.quic_port, resume_hello,
+            resume_body, host.quic_host)
+        digest = resume_state["hasher"].hexdigest()
+        print(f"ok: resumed {resume_state['path'].rsplit('/', 1)[-1]} at "
+              f"{resume_state['offset']} bytes in a new session and pulled "
+              f"the rest in {resume_state['second']['seconds']:.1f} s")
+        print(f"sha256 (resumed)  {digest}")
+        result["resume_pass"] = {"offset": resume_state["offset"],
+                                 "size": resume_state["size"],
+                                 "digest": digest}
     return result["digest"], result["session_token"], result["video"], \
-        result["terminal"]
+        result["terminal"], result["resume_pass"]
 
 
 async def run_checks(host: Host, token: str, payload: "PayloadSource",
@@ -2079,10 +2259,12 @@ async def run_checks(host: Host, token: str, payload: "PayloadSource",
               f"(loss {args.loss:.1%}, reorder {args.reorder:.1%})")
     port = relay.port if relay is not None else host.quic_port
     outcome: dict = {"digest": "", "resume": "", "video": None,
-                     "terminal": None, "reconnects": [], "relay": None}
+                     "terminal": None, "reconnects": [], "relay": None,
+                     "resume_pass": None}
     try:
         (outcome["digest"], outcome["resume"], outcome["video"],
-         outcome["terminal"]) = await _run_quic(
+         outcome["terminal"],
+         outcome["resume_pass"]) = await _run_quic(
             host, token, payload, source_digest, port,
             args.video_soak, args.video_codec,
             args.concurrent_file_mib > 0, args.terminal_lines,
@@ -2090,7 +2272,8 @@ async def run_checks(host: Host, token: str, payload: "PayloadSource",
             concurrent_payload=(
                 make_payload(args.concurrent_file_mib, 20261207)
                 if args.concurrent_file_mib > 0 else None),
-            file_progress=int(args.file_progress_mib * 1024 * 1024))
+            file_progress=int(args.file_progress_mib * 1024 * 1024),
+            resume_after=int(args.file_resume_mib * 1024 * 1024))
         if outcome["resume"] and args.reconnect_samples > 0:
             outcome["reconnects"] = await measure_reconnects(
                 host, outcome["resume"], args.reconnect_samples, port)

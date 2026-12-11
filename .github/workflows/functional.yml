@@ -85,6 +85,19 @@ jobs:
             --loss 0.03 --reorder 0.01 \
             --video-soak 8 --min-frames 20
 
+      # A download that was cut mid-transfer has to continue where it stopped,
+      # not restart: the probe drops the session after 8 MiB and a second one
+      # resumes from that byte with the first welcome's token. Both halves feed
+      # one SHA-256 and the host's `file.resume` line must name the same offset.
+      - name: Download resume acceptance (session dropped mid-transfer)
+        run: |
+          python3 tools/quic_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/resume" \
+            --no-bootstrap \
+            --file-mib 32 --file-resume-mib 8 \
+            --reconnect-samples 0
+
       # The capture target is host-wide: a monitor switch from one viewer has to
       # reach every other viewer, and the first picture of the new monitor has
       # to be a keyframe. The synthetic source publishes two differently sized
