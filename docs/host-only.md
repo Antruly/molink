@@ -260,7 +260,8 @@ python3 tools/test-check-inno-script.py
 **保留** `%ProgramData%\moLinkHost`（服务/helper 日志、`core.pid`、`core.path`、
 `core.port` 等）。
 卸载向导会明确提示这一点；如需彻底清除，卸载后手动删除该目录。
-`%APPDATA%\moLink`（用户配置/身份）不属于 host-only 产品独占，不会被卸载器删除。
+`%APPDATA%\moLinkHost`（用户配置/身份: `settings`、`identity`、`2fa.key`、`tls`）
+不会被卸载器删除——重装沿用同一个设备 ID；全功能版的 `%APPDATA%\moLink` 同样不受影响。
 
 ## 服务与自启
 
@@ -339,8 +340,8 @@ python3 tools/test-check-inno-script.py
   `core.adopt pid=… path=… own=… action=…`。`own=0` 表示路径不属于本服务安装目录，
   已跳过；`own=1 action=reuse` 才是接管。两个服务并存时应各有一行 `own=1 action=reuse`，
   且 path 分别指向各自的安装目录。
-- UI/核心日志：`%LOCALAPPDATA%\moLink\logs`（如果 `%ProgramData%\moLink`
-  已存在，则 core 诊断日志在 `%ProgramData%\moLink\logs`）。
+- UI/核心日志：`%LOCALAPPDATA%\moLinkHost\logs`（如果 `%ProgramData%\moLinkHost`
+  已存在，则 core 诊断日志在 `%ProgramData%\moLinkHost\logs`）。
 - 安装了服务但连不上：确认防火墙规则 `moLink Host` 存在、端口是
   `sc query`/UI 显示的实际端口、并且服务处于 `RUNNING`。
 - 手动安装/卸载服务（管理员）：
