@@ -1,0 +1,59 @@
+# macOS 宿主（M3）
+
+M3 的目标是让 macOS 作为**被控端**工作：采集、注入、剪贴板、薄壳。本文记录实现落在哪、
+哪一部分有门禁、哪一部分只能在一台真正的 Mac 上验收。
+
+## 1. 实现位置
+
+| 能力 | 实现 | 后端名（`/healthz`） |
+| --- | --- | --- |
+| 采集 | `backend/src/capture/macos_capture.mm` | `screen`（无权限时回退 `synthetic`） |
+| 注入 | `backend/src/input/macos_input.cpp` | `cgevent` |
+| 剪贴板 | `backend/src/clipboard/macos_clipboard.mm` | `nspasteboard` |
+| 电源（连接期间保持亮屏） | `backend/src/platform/platform_display_awake.cpp` | — |
+| 薄壳 | `shell/macos/main.mm`（AppKit + 同一个 Web 前端） | — |
+
+这些文件全部由 `backend/CMakeLists.txt` 的 `if(APPLE)` 段编进 `molink-core`，共享代码里
+没有按平台分叉的运行时逻辑（平台门禁 `tools/check-platform-branches.py` 守着这条）。
+
+## 2. 已有的门禁
+
+CI 的 `macos-core` job 在 `macos-latest` 上：
+
+1. 从源码构建 libuvcpp（校验 `UVCPP_OPENSSL_ENABLE`），再装一份 libuv；
+2. 构建 `molink-core` 并 `--version`（平台层编译/链接的硬门槛）；
+3. 构建并运行平台中立的单测，外加 `macos_clipboard`（见下）。
+
+`macos-shell` job 构建 `shell/macos`。最近一次成功记录（`CI` run 48791340458，
+2026-12-11）：`macos-shell` 13:22:20Z→13:22:45Z 成功，`macos-core` 13:22:18Z→14:11:38Z 成功。
+
+宿主 runner 不是无限的：同一天的 run 48864112389 里 `macos-shell` 排队 15 分钟没拿到
+runner 就被取消，`macos-core` 1 分 48 秒跑完。判断「macOS 能不能构建」要看 job 有没有拿到
+runner，而不是看整次 run 的结论——一次 push 的 macOS job 被取消，其余六项照样可以绿。
+
+## 3. `macos_clipboard` 运行时冒烟
+
+`backend/tests/macos_clipboard_test.cpp` 走宿主编出来的同一个 `clipboard_service`：
+
+- `make_macos_clipboard()` 返回服务，`available()` 为真，`backend() == "nspasteboard"`；
+- 一段含中文和换行的 UTF-8 文本 `set_text` 后 `request_text` 原样读回；
+- 70 字节的 1x1 PNG `set_image` 后 `request_image` 读回的字节**完全一致**（直接走
+  `NSPasteboardTypePNG`，若落进 TIFF 转码分支字节会变），IHDR 仍是 1x1；
+- 之后文本仍能往返（图片和文本共用一个 change，编辑器粘贴文本不受影响）；
+- 结束时把开始前的文本写回去。
+
+它会替换剪贴板，所以和 Windows/X11 的剪贴板测试一样用环境变量把关：
+`MOLINK_CLIPBOARD_MACOS_TEST=1` 才执行，否则退出 77 由 ctest 记为 skip。CI 的
+`macos-core` job 设置这个变量，因此每个 PR 都会真跑一次。
+
+## 4. 还没有门禁的部分
+
+- **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
+  所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
+  `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `screen`。
+- **注入**：CGEvent 需要「辅助功能」授权。托管 runner 的会话没有可注入的桌面，注入成功
+  与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。
+- **薄壳**：`shell/macos` 在 CI 里只构建不启动（AppKit 需要 GUI 会话）。
+
+这三项的真机验收步骤记在 `docs/release-checklist.md`；在拿到真机结果之前，M3 只能算
+「平台层可构建、剪贴板运行时可验证」。

@@ -1819,6 +1819,28 @@ if(MOLINK_HAVE_X11)
     SKIP_RETURN_CODE 77)
 endif()
 
+# macOS clipboard runtime: NSPasteboard text and PNG image roundtrip through
+# the same service the host builds. The core build proves the backend compiles;
+# this is the only place it actually talks to a pasteboard. Gated on an
+# environment variable because it replaces the clipboard, and only linked on
+# macOS because NSPasteboard is the point.
+if(APPLE)
+  add_executable(molink-core-macos-clipboard-test
+    tests/macos_clipboard_test.cpp
+    src/clipboard/macos_clipboard.mm
+    src/clipboard/clipboard_image.cpp
+  )
+  target_include_directories(molink-core-macos-clipboard-test PRIVATE src)
+  target_link_libraries(molink-core-macos-clipboard-test PRIVATE
+    "-framework AppKit" "-framework Foundation")
+  set_target_properties(molink-core-macos-clipboard-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME macos_clipboard
+    COMMAND molink-core-macos-clipboard-test)
+  set_tests_properties(macos_clipboard PROPERTIES
+    SKIP_RETURN_CODE 77)
+endif()
+
 if(WIN32)
   add_executable(molink-core-windows-clipboard-stream-test
     tests/windows_clipboard_stream_test.cpp
