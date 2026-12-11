@@ -25,9 +25,13 @@ The guest script:
 The timeout must be changed in the guest: the guest's LAN address is behind
 user-mode networking and unreachable from this machine, while `vncdotool`'s
 `type` cannot press Shift, so quoted commands are not typed. A `.ps1` in the
-share is started with one quote-free line:
+share is started by opening `cmd` through Run and typing one quote-free line
+at the console prompt:
 
-    cmd /c powershell -NoProfile -ExecutionPolicy Bypass -File \\host.lan\Data\<file>
+    powershell -nop -ep bypass -f \\host.lan\Data\<file>
+
+Typing a path with backslashes into the Run dialog itself does not work on
+this guest (the dialog's autocomplete truncates the typed line).
 
 The share directory is cached by the guest for up to a few minutes, so the
 launch is retried until the script's start marker appears.
@@ -116,12 +120,14 @@ class Vnc:
                 f"({result.returncode}): {result.stderr.strip()}"
             )
 
-    def open_run(self, command_line: str) -> None:
-        # Run remembers the previous command; clear it before typing. Typing
-        # the whole line in one go loses characters on this guest, so send it
-        # in short chunks with a pause between them. Escape first: with a
-        # full-screen app in front, Win+R opens behind it and the keystrokes
-        # land in the app instead of the dialog.
+    def open_console(self, command_line: str) -> None:
+        # Open `cmd` through Run, then type the real command at the console
+        # prompt. Typing a path-with-backslashes into the Run dialog itself is
+        # unreliable: the dialog autocompletes and the typed line arrives
+        # truncated, so the guest never runs it (seen on the win10 guest).
+        # `cmd` is short and lowercase, so it survives `type`.
+        # Escape first: with a full-screen app in front, Win+R opens behind it
+        # and the keystrokes land in the app instead of the dialog.
         self.run("key", "esc")
         time.sleep(0.5)
         self.run("key", "super-r")
@@ -129,10 +135,25 @@ class Vnc:
         focus_run_field(self, self.run_field)
         self.run("key", "home", "key", "shift-end", "key", "del")
         time.sleep(0.5)
+        self.run("--delay", "100", "type", "cmd")
+        time.sleep(1.0)
+        self.run("key", "enter")
+        time.sleep(4.0)
+        # The guest caches the share's directory listing and drops a stale
+        # connection: a freshly written file can answer "path does not exist"
+        # for minutes. One `dir` of the share root re-establishes the
+        # connection and refreshes the cache before the real command runs.
+        self.run("--delay", "100", "type", "dir \\\\host.lan\\Data")
+        time.sleep(0.5)
+        self.run("key", "enter")
+        time.sleep(3.0)
+        # Typing the whole line in one go loses characters on this guest, so
+        # send it in short chunks with a pause between them. The command is
+        # lowercase on purpose: `type` does not press Shift.
         for start in range(0, len(command_line), 12):
             chunk = command_line[start:start + 12]
-            self.run("--delay", "100", "type", chunk)
-            time.sleep(0.3)
+            self.run("--delay", "120", "type", chunk)
+            time.sleep(0.35)
         time.sleep(0.5)
         self.run("key", "enter")
 
@@ -300,8 +321,8 @@ def print_plan(args: argparse.Namespace, prefix: str) -> None:
     print(f"plan: vnc={args.vnc}")
     print(f"  1. preflight: {args.vncdo} on PATH, VNC reachable, share writable")
     print(f"  2. write guest script {script}")
-    print("  3. VNC Run: cmd /c powershell -NoProfile -ExecutionPolicy Bypass "
-          f"-File \\\\host.lan\\Data\\{prefix}.ps1")
+    print("  3. VNC Run: open cmd, then type powershell -nop -ep bypass -f "
+          f"\\\\host.lan\\Data\\{prefix}.ps1 at the prompt")
     print(f"  4. guest: read original lock_timeout via http://127.0.0.1:"
           f"{args.guest_port}/api/state, POST /api/lock-timeout?seconds={args.seconds}")
     print("  5. guest: request http://<guest-lan-ip>:<port>/api/state once to "
@@ -349,7 +370,7 @@ def main() -> int:
                              "(default %(default)s)")
     parser.add_argument("--out", default="/tmp/windows_lock.png",
                         help="screenshot path (default %(default)s)")
-    parser.add_argument("--launch-timeout", type=int, default=180,
+    parser.add_argument("--launch-timeout", type=int, default=420,
                         help="how long to retry the launch through the share "
                              "cache (default %(default)s s)")
     parser.add_argument("--run-field", default="%d,%d" % DEFAULT_RUN_FIELD,
@@ -396,17 +417,17 @@ def main() -> int:
     vnc = Vnc(args.vncdo, args.vnc, run_field)
 
     command_line = (
-        "cmd /c powershell -NoProfile -ExecutionPolicy Bypass -File "
+        "powershell -nop -ep bypass -f "
         f"\\\\host.lan\\Data\\{os.path.basename(script_path)}"
     )
-    print(f"launch: {command_line}", flush=True)
+    print(f"launch: cmd -> {command_line}", flush=True)
     launch_deadline = time.time() + args.launch_timeout
     attempts = 0
     started = False
     while not started and time.time() < launch_deadline:
         attempts += 1
         try:
-            vnc.open_run(command_line)
+            vnc.open_console(command_line)
         except RuntimeError as error:
             print(f"warning: {error}", file=sys.stderr)
         started = wait_for([start_path], min(45.0, max(1.0, launch_deadline -
