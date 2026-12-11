@@ -336,11 +336,17 @@ jobs:
             molink-core-input-event-test \
             molink-core-clipboard-stage-test \
             molink-core-host-stats-test \
-            molink-core-process-prepare-test
+            molink-core-process-prepare-test \
+            molink-core-macos-clipboard-test
 
+      # Everything above is platform-neutral; macos_clipboard is the one test
+      # that needs this OS, because it round-trips text and a PNG through the
+      # real NSPasteboard the host uses.
       - name: Run platform-neutral tests
         shell: bash
+        env:
+          MOLINK_CLIPBOARD_MACOS_TEST: '1'
         run: |
           ctest --test-dir backend/build --output-on-failure \
-            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage|host_stats|process_prepare)$"
+            -R "^(protocol|hello_version|channel_set|terminal_frame|ip_allowlist|keymap|input_event|clipboard_stage|host_stats|process_prepare|macos_clipboard)$"
 
