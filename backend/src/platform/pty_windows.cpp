@@ -12,6 +12,7 @@
 
 #include "diag_log.h"
 #include "platform/helper_protocol.h"
+#include "platform/paths.h"
 
 #if defined(_WIN32)
 
@@ -150,10 +151,14 @@ bool running_as_console_user() {
 }
 
 HANDLE open_helper_pipe(DWORD wait_ms) {
+  // Per product, like the helper serves it: a host-only terminal must not open
+  // the full product's helper (#560).
+  static const std::wstring helper_pipe_name =
+      terminal_bridge::pipe_name(platform::host_only_product());
   if (wait_ms != 0) {
-    ::WaitNamedPipeW(terminal_bridge::kPipeName, wait_ms);
+    ::WaitNamedPipeW(helper_pipe_name.c_str(), wait_ms);
   }
-  HANDLE pipe = ::CreateFileW(terminal_bridge::kPipeName,
+  HANDLE pipe = ::CreateFileW(helper_pipe_name.c_str(),
                               GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                               OPEN_EXISTING, 0, nullptr);
   if (pipe == INVALID_HANDLE_VALUE) return nullptr;

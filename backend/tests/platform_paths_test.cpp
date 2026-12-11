@@ -8,6 +8,7 @@
 
 #include "platform/config_dir.h"
 #include "platform/executable.h"
+#include "platform/helper_protocol.h"
 #include "platform/paths.h"
 
 namespace {
@@ -490,6 +491,27 @@ void test_session_service_names() {
          "the two products never share one pipe name");
 }
 
+void test_helper_pipe_names() {
+  // Capture, input and the terminal all reach the helper through one pipe; the
+  // two products install the same helper build, so a shared name makes one
+  // product's `quit` stop the other product's core (#560). The full product
+  // must keep the historical name for old cores during an upgrade.
+  using molink::terminal_bridge::input_pipe_name;
+  using molink::terminal_bridge::pipe_name;
+  expect(pipe_name(false) == L"\\\\.\\pipe\\molink-secure",
+         "full product keeps the historical secure pipe");
+  expect(pipe_name(true) == L"\\\\.\\pipe\\molink-secure-moLinkHost",
+         "host-only secure pipe is product scoped");
+  expect(pipe_name(true) != pipe_name(false),
+         "the two products never share the secure pipe");
+  expect(input_pipe_name(false) == L"\\\\.\\pipe\\molink-secure-input",
+         "full product keeps the historical input pipe");
+  expect(input_pipe_name(true) == L"\\\\.\\pipe\\molink-secure-input-moLinkHost",
+         "host-only input pipe is product scoped");
+  expect(input_pipe_name(true) != input_pipe_name(false),
+         "the two products never share the input pipe");
+}
+
 void test_utf16_home() {
   // A zh-CN profile name is the case the narrow environment cannot express:
   // read through the ANSI code page it would arrive as question marks or
@@ -592,6 +614,7 @@ int main() {
   test_host_log_directory();
   test_product_named_directories();
   test_session_service_names();
+  test_helper_pipe_names();
   test_foreign_product_core_paths();
   test_utf16_home();
   test_host_identity();

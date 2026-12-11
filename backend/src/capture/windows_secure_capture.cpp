@@ -21,17 +21,26 @@
 #include <vector>
 
 #include "capture/frame_encode.h"
+#include "platform/helper_protocol.h"
+#include "platform/paths.h"
 #include "protocol/frame_packet.h"
 
 namespace molink {
 namespace {
 
-constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\molink-secure";
+/// The helper's pipe is per product: capture, input and the terminal all dial
+/// `\\.\pipe\molink-secure` for the full product and a suffixed name for
+/// host-only, matching what that product's helper serves (#560).
+const std::wstring& secure_pipe() {
+  static const std::wstring name =
+      terminal_bridge::pipe_name(platform::host_only_product());
+  return name;
+}
 
 HANDLE open_helper(DWORD wait_ms = 0) {
-  if (wait_ms != 0) WaitNamedPipeW(kPipeName, wait_ms);
-  HANDLE pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0,
-                            nullptr, OPEN_EXISTING, 0, nullptr);
+  if (wait_ms != 0) WaitNamedPipeW(secure_pipe().c_str(), wait_ms);
+  HANDLE pipe = CreateFileW(secure_pipe().c_str(), GENERIC_READ | GENERIC_WRITE,
+                            0, nullptr, OPEN_EXISTING, 0, nullptr);
   if (pipe == INVALID_HANDLE_VALUE) return pipe;
   DWORD mode = PIPE_READMODE_MESSAGE;
   SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);

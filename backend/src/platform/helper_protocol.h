@@ -15,12 +15,44 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace molink {
 namespace terminal_bridge {
 
-/// The helper's existing secure-desktop pipe, shared with capture/input.
+/// The full product's secure-desktop pipe, shared with capture, input and the
+/// terminal and unchanged since 0.9: an old core has to find a helper that was
+/// upgraded underneath it.
 inline constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\molink-secure";
+
+/// The input-only pipe, same historical name rule as @ref kPipeName.
+inline constexpr wchar_t kInputPipeName[] = L"\\\\.\\pipe\\molink-secure-input";
+
+/// Suffix that scopes either pipe to the host-only product.
+///
+/// The two products install the same helper build side by side, and Windows
+/// treats every `CreateNamedPipeW` of one name as another *instance of the same
+/// pipe*: two helpers listening on one name take connections at random. A
+/// helper that exits pokes its own pipes with `quit`, so a shared name let the
+/// host-only helper's shutdown reach the full product's helper, which then read
+/// `quit`, stopped its core with Ctrl+Break and took `moLinkSession` down with
+/// it (#560). The full product keeps the historical name, host-only gets its
+/// own.
+inline constexpr wchar_t kHostOnlySuffix[] = L"-moLinkHost";
+
+/// Secure-desktop pipe for the product built with @p host_only.
+inline std::wstring pipe_name(bool host_only) {
+  std::wstring name(kPipeName);
+  if (host_only) name += kHostOnlySuffix;
+  return name;
+}
+
+/// Input pipe for the product built with @p host_only.
+inline std::wstring input_pipe_name(bool host_only) {
+  std::wstring name(kInputPipeName);
+  if (host_only) name += kHostOnlySuffix;
+  return name;
+}
 
 /// Request line: "term-open <cols> <rows>[ <shell>]". Everything after the
 /// two numbers (minus the single separating space) is the UTF-8 command line;

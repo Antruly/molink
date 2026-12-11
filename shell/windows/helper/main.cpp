@@ -72,8 +72,13 @@ static_assert(kWTSLocked != kWTSUnlocked, "lock and unlock must differ");
 // the calling thread, and a shared handle made the input thread believe it had
 // already switched when the capture thread changed desktops.
 thread_local HDESK g_desktop = nullptr;
-const wchar_t* const kPipeName = molink::terminal_bridge::kPipeName;
-constexpr wchar_t kInputPipeName[] = L"\\\\.\\pipe\\molink-secure-input";
+
+/// Pipes this helper serves. Both products install the same helper build, and
+/// Windows treats two CreateNamedPipeW calls with one name as two instances of
+/// one pipe: a shared name lets one product's `quit` wake the other's helper,
+/// which then stops its own core (#560). Set from the service name in wmain.
+std::wstring g_secure_pipe(molink::terminal_bridge::kPipeName);
+std::wstring g_secure_input_pipe(molink::terminal_bridge::kInputPipeName);
 
 /// The service that launched us passes `--name <service>`; without it the
 /// helper behaves exactly like the pre-isolation full-product helper.
@@ -970,7 +975,7 @@ void pipe_loop(std::atomic<bool>& running) {
     // evict each other, and a failed capture fell back to a source that cannot
     // see the secure desktop.
     HANDLE pipe = CreateNamedPipeW(
-        kPipeName, PIPE_ACCESS_DUPLEX,
+        g_secure_pipe.c_str(), PIPE_ACCESS_DUPLEX,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 16,
         64 * 1024 * 1024, 64 * 1024 * 1024, 0, &attributes);
     if (pipe == INVALID_HANDLE_VALUE) {
@@ -1048,7 +1053,7 @@ void input_pipe_loop(std::atomic<bool>& running) {
   std::vector<uint8_t> frame;
   while (running.load()) {
     HANDLE pipe = CreateNamedPipeW(
-        kInputPipeName, PIPE_ACCESS_DUPLEX,
+        g_secure_input_pipe.c_str(), PIPE_ACCESS_DUPLEX,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 8, 64 * 1024,
         64 * 1024, 0, &attributes);
     if (pipe == INVALID_HANDLE_VALUE) {
@@ -1113,6 +1118,13 @@ int wmain(int argc, wchar_t** argv) {
           : std::wstring();
   g_paths = molink::service_paths::resolve(program_data_value, g_service_name);
   g_log_path = g_paths.helper_log;
+  // The service name is the only runtime discriminator between the products:
+  // this helper binary is shared, so a compile-time flag would name the
+  // host-only pipes even when serving the full product (and vice versa).
+  const bool host_only =
+      molink::service_paths::is_host_only_product(g_paths.service_name);
+  g_secure_pipe = molink::terminal_bridge::pipe_name(host_only);
+  g_secure_input_pipe = molink::terminal_bridge::input_pipe_name(host_only);
   enable_physical_pixels();
   std::string err;
   if (!open_input_desktop(err)) {
@@ -1123,7 +1135,9 @@ int wmain(int argc, wchar_t** argv) {
   log_line("helper started, desktop=" + desktop_json());
   log_line("service.name=" + utf8(g_service_name.c_str()) +
            " data_dir=" + utf8(g_paths.data_dir.c_str()) +
-           " supervisor=" + utf8(g_paths.supervisor_mutex.c_str()));
+           " supervisor=" + utf8(g_paths.supervisor_mutex.c_str()) +
+           " secure_pipe=" + utf8(g_secure_pipe.c_str()) +
+           " input_pipe=" + utf8(g_secure_input_pipe.c_str()));
   std::atomic<bool> running{true};
 
   // The helper hosts molink-core: wait for an existing core (the desktop shell
@@ -1142,8 +1156,8 @@ int wmain(int argc, wchar_t** argv) {
     // promptly instead of being terminated by the service's timeout.
     while (!core_backend->stopping()) Sleep(250);
     running.store(false);
-    poke_pipe(kPipeName);
-    poke_pipe(kInputPipeName);
+    poke_pipe(g_secure_pipe.c_str());
+    poke_pipe(g_secure_input_pipe.c_str());
   });
 
   std::thread input_thread(input_pipe_loop, std::ref(running));
@@ -1151,7 +1165,7 @@ int wmain(int argc, wchar_t** argv) {
   // A "quit" on the secure pipe only ends that server; wake the input pipe and
   // let the supervisor stop the core before this process goes away.
   running.store(false);
-  poke_pipe(kInputPipeName);
+  poke_pipe(g_secure_input_pipe.c_str());
   supervisor_thread.join();
   input_thread.join();
   if (g_desktop != nullptr) CloseDesktop(g_desktop);
