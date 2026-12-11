@@ -60,6 +60,7 @@ import {
 } from './session-intent'
 import { shellSession } from './shell-session'
 import { ConnectWatchdog, kWatchdogMessages } from './connect-watchdog'
+import { retryDelayMs } from './connect-retry'
 import { isSameOriginTarget } from './same-origin'
 
 export type ClientPhase = 'idle' | 'connecting' | 'live' | 'error' | 'disconnected'
@@ -1251,6 +1252,13 @@ export class MolinkClient {
       this.closeRtc()
       this.pendingFrame = false
       this.ws = null
+      // A closed attempt must not leave the handshake deadline running: the
+      // next `openSocket()` arms a fresh one, while the stale timer would
+      // otherwise fire 12 seconds after a quick retry that already failed and
+      // end a session that was only waiting for the host to come back. A
+      // transfer that is waiting for the link then resumes instead of dying
+      // on a terminal "host did not answer" banner.
+      this.clearConnectWatchdogs()
       // Wrong code / locked host / denied request: the host answered and
       // closed on purpose. Falling back to a direct socket or retrying would
       // just loop; surface the reason so the UI can ask for the code again.
@@ -1404,12 +1412,14 @@ export class MolinkClient {
     }
   }
 
-  /// One immediate retry, then up to two one-second retries. Only when those
-  /// all fail does the UI show a disconnect, followed by one attempt per
-  /// minute for as long as the tab stays open.
+  /// Retries follow a short backoff ladder (immediate, 1s, 2s, 5s, 8s,
+  /// 12s) so a host restart or a brief network blip is recovered without the
+  /// user doing anything. When the ladder is spent the UI shows the
+  /// disconnect, followed by one attempt per minute for as long as the tab
+  /// stays open.
   private scheduleRetry(code: number): void {
-    if (this.retryAttempts < 3) {
-      const delay = this.retryAttempts === 0 ? 0 : 1000
+    const delay = retryDelayMs(this.retryAttempts)
+    if (delay !== null) {
       this.retryAttempts += 1
       logDiag('warn', 'ws.retry', undefined, {
         code,

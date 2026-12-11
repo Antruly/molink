@@ -131,9 +131,57 @@ WS RESUME PASS
 ```
 
 第二个会话走 resume token 鉴权，字节从 8388608 起逐块对照源文件校验，拼起来的摘要
-与源一致。浏览器端仍未自动化：`.molink.part` 的落盘由本地 core 的 chunk 写完成，
-页面在 `waitingLive` 轮询里重发 `pull {offset}`，这一段要靠真人浏览器里断网才能
-观测到最终文件，本轮没有做界面自动化。
+与源一致。浏览器端当时未自动化：`.molink.part` 的落盘由本地 core 的 chunk 写完成，
+页面在 `waitingLive` 轮询里重发 `pull {offset}`；这一段后来用真 Chrome 做了真机验收，
+见下一节。
+
+## 浏览器端断点续传（0.12.261）
+
+浏览器里的 `chunk` 分支此前还有一处会话恢复缺陷：socket 掉线后客户端只做**三次**
+快速重连（0 秒、1 秒、1 秒），都失败就等一分钟；而最后一次尝试留下的握手看门狗
+在 12 秒后自行到期，把整条会话改成终止错误（`主机 12 秒没有响应`）。于是主机重启
+三秒这种小故障也会让已收到一半的文件永远停在 `.molink.part`：
+
+```text
+ws.close code=1006
+ws.retry attempt=3 delayMs=1000
+ws.retry "quick retries exhausted" nextMs=60000
+connect.failed 主机 12 秒没有响应…        ← 12 秒后，下载不再恢复
+```
+
+两处改动（`frontend/src/lib/connect-retry.ts` 与 `client.ts`）：
+
+- 快速重连改成退避阶梯 `0/1/2/5/8/12 秒`（合计 28 秒，落在文件面板 30 秒 stall
+  重新计时之前），主机重启后能自己接上；
+- socket 关闭时清掉握手看门狗；每次 `openSocket()` 会重新起算，避免一次失败尝试
+  留下的计时器在后台把会话判死。
+
+真机验收（本机 Linux，真 Chrome；页面由 viewer core 提供，宿主 core 在另一个端口，
+两者之间隔一个可切断的 TCP 中继，模拟宿主宕机；走的就是浏览器 `chunk` 写盘分支）：
+
+```text
+session.open  intent=files session_id=HH9-229-Y44
+file.request  path=…/src/probe.bin
+# 收到 19-28 MiB 时杀掉宿主 core，三秒后重启
+ws.open      attempt=3            ← 页面自动重连，没有人工点重试
+session.welcome proto=websocket path=direct
+session.open  intent=files session_id=N7E-474-5CV
+file.request  path=…/src/probe.bin
+file.resume   id=1 offset=28049408 session_id=N7E-474-5CV
+```
+
+续传完成后：
+
+```text
+536870912  dst/probe.bin
+a58ee122c3a81943a98fc8cef7849fcba68cbd2a8d29ce3b894e5578205a864f  dst/probe.bin
+a58ee122c3a81943a98fc8cef7849fcba68cbd2a8d29ce3b894e5578205a864f  src/probe.bin
+成功 1 · 失败 0 · 取消 0
+```
+
+宿主在**新会话**里按 `offset=28049408` 从同一字节继续，最终 512 MiB 文件的摘要与源
+一致；`.molink.part` 在续传完成后改名为目标文件。仍未覆盖：Windows 宿主 + 另一台
+电脑的浏览器（本机两端仍是 loopback）。
 
 ## 顺带修掉的探针缺陷
 
