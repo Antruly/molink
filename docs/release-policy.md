@@ -37,6 +37,17 @@
   平台产物一律随主 tag 发布，资产名里带平台后缀即可。
 - 开发构建与补丁包对应的 release 标记为 **pre-release**；正式版本不标记。
 - release 说明写清：本次包含的修复/特性、已知问题、验证方式。
+- **产物自检**：`tools/check-package-versions.py` 读的是包**内部**的版本字段
+  （deb control、rpm header、APK `AndroidManifest`），不是文件名。它跑在三处：
+  打包 job 里（deb/rpm、APK 各一次）、`release` job 发布前（整套资产 + 缺件检查 + sha256），
+  以及 `version-sources` 上对门禁自身做的反向测试。这样「打包脚本忽略了传入的
+  `VERSION`」或「Gradle 用了默认版本」会在工作流里变红，而不是等安装后才发现。
+  本地对已有 release 复核：
+
+  ```
+  gh release download v<版本> -p '*.deb' -p '*.rpm' -p '*.apk'
+  python3 tools/check-package-versions.py --expected <版本> --dir . --require-set
+  ```
 
 ## 4. 版本号副本
 
