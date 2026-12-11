@@ -45,9 +45,14 @@
   本地对已有 release 复核：
 
   ```
-  gh release download v<版本> -p '*.deb' -p '*.rpm' -p '*.apk'
-  python3 tools/check-package-versions.py --expected <版本> --dir . --require-set
+  tools/release_audit.py --version <版本> --check-internal --skip-macos
   ```
+
+  它按 GitHub 记录的每个资产 `size` 与 `sha256` 摘要核对字节，短包用 `Range` 续传，
+  已经一致的文件不重复下载；字节全对之后才用 `check-package-versions.py` 读包内版本。
+  不要用 `gh release download` 做这一步：慢链路上镜像会提前结束响应且退出码为 0，
+  留下的半截文件看起来像坏包（0.12.246 复核时踩到）。`--skip-macos` 只在本次
+  发布确实没有 dmg 时加；`--mirror ''` 走直连。
 - **macOS 是资产集合的一部分**：`--require-set` 默认要求一个 `.dmg`。只有 macOS 构建 job
   确实没有运行时（仓库变量 `SKIP_MACOS=true` 或 job 被跳过），发布 job 才按
   `needs.macos.result` 传 `--skip-macos` 放行，并在运行日志（`macos-not-in-this-build`）
