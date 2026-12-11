@@ -1111,6 +1111,12 @@ bool uninstall_service() {
     }
   }
   CloseServiceHandle(manager);
+  // The service directory is deleted below, and it holds core.pid. A helper
+  // that died before its core did leaves that core running; kill it while the
+  // pid record still exists, or uninstall reports success while a listener
+  // stays bound and {app} files can never be deleted. Runs for the 1060 case
+  // too: an earlier --uninstall can leave a core with no service registration.
+  terminate_stale_core();
   remove_service_dir_artifacts(program_data_service_dir());
   return ok;
 }
