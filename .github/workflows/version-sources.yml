@@ -32,5 +32,11 @@ jobs:
         # VERSION= or a Gradle fallback is caught here as well as at release.
         run: python3 tools/test-check-package-versions.py
 
+      - name: The release audit resumes a short body and rejects wrong bytes
+        # Fetching the published set is how a release is re-checked by hand;
+        # the download host on this network can end a body early without an
+        # error, so the resume path is exercised against a local server.
+        run: python3 tools/test-release-audit.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh
