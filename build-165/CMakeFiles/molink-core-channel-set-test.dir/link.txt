@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-channel-set-test.dir/link.d "CMakeFiles/molink-core-channel-set-test.dir/tests/channel_set_test.cpp.o" -o molink-core-channel-set-test

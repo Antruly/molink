@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-host-stats-test.dir/link.d "CMakeFiles/molink-core-host-stats-test.dir/tests/host_stats_test.cpp.o" "CMakeFiles/molink-core-host-stats-test.dir/src/stats/host_stats.cpp.o" "CMakeFiles/molink-core-host-stats-test.dir/src/capture/pipeline_stats.cpp.o" -o molink-core-host-stats-test

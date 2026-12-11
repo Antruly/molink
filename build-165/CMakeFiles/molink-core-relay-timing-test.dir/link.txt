@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-relay-timing-test.dir/link.d "CMakeFiles/molink-core-relay-timing-test.dir/tests/relay_timing_test.cpp.o" -o molink-core-relay-timing-test

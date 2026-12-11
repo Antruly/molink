@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-capability-test.dir/link.d "CMakeFiles/molink-core-capability-test.dir/tests/capability_test.cpp.o" -o molink-core-capability-test

@@ -1,0 +1,362 @@
+molink display: Wayland session uses xdg-desktop-portal for capture and input. The first start asks for screen sharing and remote control; if the dialog is denied, moLink falls back to XWayland applications.
+molink: audio pulse loopback 48000 Hz, 2 ch, quality balanced
+molink portal: session start failed: SelectSources failed: Unavailable cursor mode 1
+molink capture: wayland capture unavailable: SelectSources failed: Unavailable cursor mode 1; falling back to XWayland
+2026-12-09 21:44:28.807 [WARN ] [CORE] (tid:785495980141820068) UV_THREADPOOL_SIZE 未设置，libuv 线程池是默认的 4 个线程，所有异步文件 IO / DNS 都排在它后面（当前工作池在途上限 16）。进程内设它用 uvcpp_set_threadpool_size(n)（n <= 0 = 按 CPU 核数，本机 28），**要在本进程第一次往线程池投递之前调**：现在还没投过，这一调还来得及。  (uvcpp_web_app.cpp:2091)
+molink webtransport: could not listen on :::28423 (-98)
+p2p: signaling worker starting
+p2p: signaling worker entered
+2026-12-09 21:44:28.807 [INFO ] [STATIC] (tid:2268578352213453595) 静态服务文档根: /home/zwy/dev/molink-cc-window/frontend/dist  (uvcpp_web_static.cpp:2433)
+2026-12-09 21:44:28.807 [INFO ] [CORE] (tid:785495980141820068) 开始服务 http://:::35295  (uvcpp_web_app.cpp:1896)
+moLink Core 0.12.192 listening on [::]:35295
+  session: ws://[::]:35295/ws/session
+  health:  http://[::]:35295/healthz
+  capture: capture: x11-shm
+  tiles:   128 px (change threshold 4)
+  device:  PNC-8P5-YJ9
+  platform: linux
+  lock:    60 s idle
+  quic:    35296 (sessions)
+  tcp:     35297 (sessions)
+  http3:   35299 (sessions)
+  udp:     35298 (reserved)
+  input:   xtest
+  clipboard: x11-selection
+  audio:   pulse (48000 Hz, 2 ch, quality balanced)
+  web:     frontend/dist
+  code:    903531 (single, remaining 1)
+  security: long-term code in Preferences > Security; remote access on
+host: stream switch window=500ms enter=15% exit=9% enter_dwell=500ms exit_dwell=2500ms cooldown=1500ms inhibit=1500ms drag_hold=300ms
+host: no stream codec every viewer can decode
+id.register ok device=CBUMHU36M status=200 attempts=1
+molink-server: registered as CBUMHU36M
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: send state viewer=1 last=0 latest=1 has_image=0 target_fps=15 viewer_paint=0 dropped=0
+host: replay action=0 missing=1 oldest_age_us=335324 last=0 latest=1
+host: sent viewer=1 stream=0 tiles=1 last_bytes=40590
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=0 h264=0 vp9=0 vp8=0 secure=0)
+host: viewer 1 av1_stream=0 h264=0 vp9=0 vp8=0 push=1 image=1 transport=1 idle_ms=667
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=2 tile_in_bytes=81244 tile_out_bytes=81244 tile_frames=2
+p2p: session ended: fast pending poll window open
+p2p: pending poll: fast window, 250 ms
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: send state viewer=2 last=1 latest=3 has_image=0 target_fps=15 viewer_paint=0 dropped=0
+host: replay action=2 missing=2 oldest_age_us=1299245 last=1 latest=3
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: pending poll: idle, 1000 ms
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: session ended: fast pending poll window open
+p2p: pending poll: fast window, 250 ms
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 11 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 13 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stats viewer 15 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello (repeat) av1_stream=0 h264=0 vp9=0 vp8=0
+host: stats viewer 16 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=0 webrtc=0 video_push=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=0 webrtc=0 video_push=0 vp9=0 vp8=0
+p2p: session ended: fast pending poll window open
+2026-12-09 21:44:29.010 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:44:30.539 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:44:30.550 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/terminal (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:44:36.569 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.578 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.581 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.590 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.598 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.600 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.602 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.605 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:47:56.609 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:02.612 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:02.614 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:08.618 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:08.619 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:14.683 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:15.116 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:15.121 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:15.123 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:15.129 [INFO ] [WEBSOCKET] (tid:785495980141820068) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-09 21:48:15.416 [INFO ] [CORE] (tid:785495980141820068) 事件循环已退出  (uvcpp_web_app.cpp:1903)

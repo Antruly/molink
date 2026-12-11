@@ -1,0 +1,14 @@
+0.0 enc_fps= 0.0 inflight= None paint= None ack= None
+0.0 enc_fps= 5.508731339172589 inflight= None paint= 0.0 ack= None
+207.0 enc_fps= 26.412752076702635 inflight= 3 paint= 0.0 ack= 44
+51.6 enc_fps= 30.378685818051512 inflight= 0 paint= 0.0 ack= 54
+0.0 enc_fps= 30.56248062557032 inflight= 0 paint= 0.0 ack= 54
+0.0 enc_fps= 29.754643212073244 inflight= 0 paint= 0.0 ack= 54
+0.0 enc_fps= 29.618513545533528 inflight= 0 paint= 0.0 ack= 223
+0.0 enc_fps= 30.382399762444027 inflight= 0 paint= 0.0 ack= 223
+0.0 enc_fps= 30.771075819930818 inflight= 0 paint= 0.0 ack= 223
+0.0 enc_fps= 29.612045192916305 inflight= 0 paint= 0.0 ack= 223
+0.0 enc_fps= 28.887123564671047 inflight= 0 paint= 0.0 ack= 380
+0.0 enc_fps= 29.757950952520126 inflight= 0 paint= 0.0 ack= 380
+0.0 enc_fps= 11.991016612495486 inflight= None paint= None ack= None
+0.0 enc_fps= 0.0 inflight= None paint= None ack= None

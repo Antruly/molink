@@ -1,0 +1,1799 @@
+molink display: Wayland session uses xdg-desktop-portal for capture and input. The first start asks for screen sharing and remote control; if the dialog is denied, moLink falls back to XWayland applications.
+molink: audio pulse loopback 48000 Hz, 2 ch, quality balanced
+2026-12-11 00:47:23.511 [WARN ] [CORE] (tid:5035518064577543485) UV_THREADPOOL_SIZE 未设置，libuv 线程池是默认的 4 个线程，所有异步文件 IO / DNS 都排在它后面（当前工作池在途上限 16）。进程内设它用 uvcpp_set_threadpool_size(n)（n <= 0 = 按 CPU 核数，本机 28），**要在本进程第一次往线程池投递之前调**：现在还没投过，这一调还来得及。  (uvcpp_web_app.cpp:2091)
+host: stream switch window=500ms enter=15% exit=9% enter_dwell=500ms exit_dwell=2500ms cooldown=1500ms inhibit=1500ms drag_hold=300ms
+host: no stream codec every viewer can decode
+molink webtransport: could not listen on 127.0.0.1:28423 (-98)
+p2p: signaling worker starting
+p2p: signaling worker entered
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 27ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 23ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 35ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 20ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 20ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 36ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=1 h264=1 vp9=1 vp8=1 secure=0)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=1 webrtc=0 video_push=1 vp9=1 vp8=1
+host: send state viewer=1 last=-1 latest=0 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=2 missing=1 oldest_age_us=7480628 last=-1 latest=0
+directory: http_status=200 request_ok
+host: stream choice=3 primary=3 secondary=0 usable=1 (all av1=0 h264=1 vp9=1 vp8=1 secure=0)
+host: viewer 1 av1_stream=0 h264=1 vp9=1 vp8=1 push=1 image=0 transport=1 idle_ms=527
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: stream on t=+0ms epoch=1 reason=explicit_stream avg=100.0% enter=15.0% exit=9.0% dragging=0 congested=0 encoder_blocked=0 locked=0 in_cooldown=0 budget=-1kbps build_us=0 fps=30 viewers av1=0 h264=0 vp9=1 vp8=0
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=9750 (prev=0/0)
+host: sent viewer=1 stream=1 tiles=0 last_bytes=9782
+host: send state viewer=1 last=26 latest=27 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=26 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=23412 last=26 latest=27
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=46 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1111 (prev=0/2635)
+host: sent viewer=1 stream=31 tiles=0 last_bytes=1143
+host: send state viewer=1 last=56 latest=58 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=56 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=39389 last=56 latest=58
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=76 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=30 tiles=0 last_bytes=1225
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=287 (prev=0/1193)
+host: send state viewer=1 last=87 latest=88 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=87 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=22496 last=87 latest=88
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=106 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=31 tiles=0 last_bytes=487
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1512 (prev=0/455)
+host: send state viewer=1 last=117 latest=119 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=117 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=38450 last=117 latest=119
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=137 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=30 tiles=0 last_bytes=537
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=288 (prev=0/1138)
+host: send state viewer=1 last=148 latest=149 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=148 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=20880 last=148 latest=149
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=167 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=31 tiles=0 last_bytes=1509
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1389 (prev=0/567)
+host: send state viewer=1 last=178 latest=180 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=178 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=36942 last=178 latest=180
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=198 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=30 tiles=0 last_bytes=1337
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=322 (prev=0/1265)
+host: send state viewer=1 last=209 latest=210 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=209 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=18981 last=209 latest=210
+directory: http_status=200 request_ok
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=228 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=31 tiles=0 last_bytes=677
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1296 (prev=0/675)
+directory: http_status=200 request_ok
+host: send state viewer=1 last=239 latest=241 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=239 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=34165 last=239 latest=241
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=259 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=30 tiles=0 last_bytes=292
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=225 (prev=0/1313)
+directory: http_status=200 request_ok
+host: send state viewer=1 last=270 latest=271 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=270 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=18040 last=270 latest=271
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=288 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=31 tiles=0 last_bytes=1529
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1460 (prev=0/704)
+directory: http_status=200 request_ok
+host: send state viewer=1 last=300 latest=302 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=300 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=33786 last=300 latest=302
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=319 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=30 tiles=0 last_bytes=1294
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1578 (prev=0/1414)
+directory: http_status=200 request_ok
+host: send state viewer=1 last=331 latest=332 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=331 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=16576 last=331 latest=332
+host: stats viewer 1 paint=0.0 dropped=0 rx=0 image=1 seq=349 tile_in_bytes=192 tile_out_bytes=192 tile_frames=4
+host: sent viewer=1 stream=31 tiles=0 last_bytes=577
+host: capture mode streaming=1 epoch=1 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1218 (prev=0/2576)
+p2p: session ended: fast pending poll window open
+directory: http_status=200 request_ok
+p2p: pending poll: fast window, 250 ms
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=1 h264=1 vp9=1 vp8=1 secure=0)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=1 webrtc=0 video_push=1 vp9=1 vp8=1
+host: stream switch rollback (no decodable codec) epoch=2 budget=400kbps build_us=0 fps=30
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=3 primary=3 secondary=0 usable=1 (all av1=0 h264=1 vp9=1 vp8=1 secure=0)
+host: viewer 2 av1_stream=0 h264=1 vp9=1 vp8=1 push=1 image=0 transport=1 idle_ms=548
+host: stats viewer 2 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: stream on t=+16019ms epoch=3 reason=explicit_stream avg=100.0% enter=15.0% exit=9.0% dragging=0 congested=0 encoder_blocked=0 locked=0 in_cooldown=1 budget=400kbps build_us=0 fps=30 viewers av1=0 h264=0 vp9=1 vp8=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12146 (prev=0/308)
+host: send state viewer=2 last=374 latest=376 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=0 missing=2 oldest_age_us=33766 last=374 latest=376
+host: sent viewer=2 stream=9 tiles=0 last_bytes=12178
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=2.0 dropped=2 rx=27137 image=1 seq=396 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=19359 (prev=0/1258)
+host: send state viewer=2 last=396 latest=406 has_image=1 target_fps=30 viewer_paint=2 dropped=2 ack=396 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=29392 last=396 latest=406
+host: sent viewer=2 stream=9 tiles=0 last_bytes=19391
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=13 rx=45417 image=1 seq=429 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=21743 (prev=0/329)
+host: send state viewer=2 last=429 latest=438 has_image=1 target_fps=30 viewer_paint=4 dropped=13 ack=429 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=429 latest=438
+host: sent viewer=2 stream=15 tiles=0 last_bytes=21775
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=16 rx=54475 image=1 seq=461 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=250 (prev=0/2130)
+host: send state viewer=2 last=461 latest=469 has_image=1 target_fps=30 viewer_paint=4 dropped=16 ack=452 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=461 latest=469
+host: sent viewer=2 stream=10 tiles=0 last_bytes=33266
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=120259 image=1 seq=479 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12430 (prev=0/1269)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=491 latest=505 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=491 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=491 latest=505
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12462
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=3 rx=35618 image=1 seq=514 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12496 (prev=0/358)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=527 latest=536 has_image=1 target_fps=30 viewer_paint=4 dropped=3 ack=527 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=527 latest=536
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12528
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=49686 image=1 seq=545 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: ip=60.162.238.12 keepalive stale after 30013ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 19ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 21ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 38ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=595 (prev=1/11785)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=553 latest=567 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=553 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=553 latest=567
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11817
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47027 image=1 seq=575 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=813 (prev=1/12282)
+host: send state viewer=2 last=587 latest=597 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=587 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=587 latest=597
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12314
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47990 image=1 seq=606 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=205 (prev=0/764)
+host: send state viewer=2 last=614 latest=628 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=614 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=614 latest=628
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11952
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48145 image=1 seq=637 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=197 (prev=0/448)
+host: send state viewer=2 last=648 latest=658 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=648 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=648 latest=658
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11865
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=46175 image=1 seq=667 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1032 (prev=0/205)
+host: send state viewer=2 last=675 latest=689 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=675 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=675 latest=689
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12454
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47761 image=1 seq=698 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=841 (prev=0/192)
+host: send state viewer=2 last=709 latest=719 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=709 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=709 latest=719
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11908
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48621 image=1 seq=728 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=181 (prev=0/1280)
+host: send state viewer=2 last=736 latest=750 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=736 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=736 latest=750
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12492
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47706 image=1 seq=759 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=181 (prev=0/1002)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=769 latest=780 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=769 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=769 latest=780
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12397
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48360 image=1 seq=789 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1176 (prev=0/157)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=797 latest=811 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=797 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=797 latest=811
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11932
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47099 image=1 seq=820 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1952 (prev=0/215)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=827 latest=842 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=827 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=827 latest=842
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12508
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47333 image=1 seq=850 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=617 (prev=0/583)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=858 latest=872 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=858 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=858 latest=872
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12489
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48261 image=1 seq=881 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=291 (prev=0/556)
+directory: http_status=200 request_ok
+host: send state viewer=2 last=888 latest=903 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=888 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=888 latest=903
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11821
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=45660 image=1 seq=911 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1094 (prev=0/357)
+host: send state viewer=2 last=919 latest=933 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=919 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=919 latest=933
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12351
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=46875 image=1 seq=942 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=176 (prev=0/560)
+host: send state viewer=2 last=950 latest=964 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=950 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=950 latest=964
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12009
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=49271 image=1 seq=972 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=980 latest=994 has_image=1 target_fps=30 viewer_paint=4 dropped=3 ack=980 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=980 latest=994
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11859
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12421 (prev=0/214)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=3 rx=35317 image=1 seq=1003 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1011 latest=1025 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1011 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1011 latest=1025
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12472
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12452 (prev=0/794)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48211 image=1 seq=1033 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1041 latest=1055 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1033 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1041 latest=1055
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12000
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=11839 (prev=0/200)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47020 image=1 seq=1064 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1072 latest=1086 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1064 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1072 latest=1086
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11925
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=832 (prev=1/12347)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=45514 image=1 seq=1095 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1103 latest=1117 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1103 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1103 latest=1117
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12466
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=494 (prev=1/12504)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48577 image=1 seq=1118 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1133 latest=1147 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1133 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1133 latest=1147
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11828
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=4869 (prev=1/11880)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48432 image=1 seq=1149 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1164 latest=1178 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1164 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1164 latest=1178
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12472
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=156 (prev=0/362)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=45117 image=1 seq=1179 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1194 latest=1208 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1194 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1194 latest=1208
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12511
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=213 (prev=0/1002)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48262 image=1 seq=1210 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1225 latest=1239 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1225 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1225 latest=1239
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11804
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1941 (prev=0/186)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=46964 image=1 seq=1240 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1254 latest=1269 has_image=1 target_fps=30 viewer_paint=4 dropped=3 ack=1254 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1254 latest=1269
+host: sent viewer=2 stream=3 tiles=0 last_bytes=11136
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=598 (prev=0/981)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=3 rx=29823 image=1 seq=1270 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1286 latest=1300 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1286 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1286 latest=1300
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11941
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=927 (prev=0/1767)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48567 image=1 seq=1301 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1316 latest=1330 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1316 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1316 latest=1330
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11859
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=222 (prev=0/646)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=47194 image=1 seq=1331 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1347 latest=1361 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1347 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1347 latest=1361
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12476
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=311 (prev=0/962)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=41986 image=1 seq=1362 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1377 latest=1391 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1377 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1377 latest=1391
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11956
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1158 (prev=0/235)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=48286 image=1 seq=1393 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1408 latest=1422 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1408 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1408 latest=1422
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12452
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=261 (prev=0/1267)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=46247 image=1 seq=1423 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1438 latest=1452 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1438 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1438 latest=1452
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12454
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=141 (prev=0/598)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=41537 image=1 seq=1453 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30054ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 24ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 19ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 35ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1469 latest=1483 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1469 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1469 latest=1483
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11908
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=863 (prev=0/227)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=46228 image=1 seq=1484 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1499 latest=1513 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1499 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1499 latest=1513
+host: sent viewer=2 stream=4 tiles=0 last_bytes=12501
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12479 (prev=0/669)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=45908 image=1 seq=1514 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=2 last=1530 latest=1544 has_image=1 target_fps=30 viewer_paint=4 dropped=4 ack=1530 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1530 latest=1544
+host: sent viewer=2 stream=4 tiles=0 last_bytes=11797
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=3 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=11774 (prev=0/440)
+directory: http_status=200 request_ok
+host: stats viewer 2 paint=4.0 dropped=4 rx=43208 image=1 seq=1545 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+p2p: session ended: fast pending poll window open
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=1 h264=1 vp9=1 vp8=1 secure=0)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=1 webrtc=0 video_push=1 vp9=1 vp8=1
+host: send state viewer=3 last=1567 latest=1570 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=2 missing=3 oldest_age_us=4786664 last=1567 latest=1570
+directory: http_status=200 request_ok
+host: stream switch rollback (no decodable codec) epoch=4 budget=200kbps build_us=0 fps=30
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=3 primary=3 secondary=0 usable=1 (all av1=0 h264=1 vp9=1 vp8=1 secure=0)
+host: viewer 3 av1_stream=0 h264=1 vp9=1 vp8=1 push=1 image=0 transport=1 idle_ms=847
+host: stats viewer 3 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: stream on t=+61044ms epoch=5 reason=explicit_stream avg=100.0% enter=15.0% exit=9.0% dragging=0 congested=0 encoder_blocked=0 locked=0 in_cooldown=1 budget=200kbps build_us=0 fps=30 viewers av1=0 h264=0 vp9=1 vp8=0
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=7364 (prev=0/182)
+host: send state viewer=3 last=1593 latest=1598 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1593 latest=1598
+host: sent viewer=3 stream=4 tiles=0 last_bytes=7396
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=0 rx=47 image=1 seq=1594 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=370 (prev=0/1683)
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1594 latest=1636 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1594 frame_ack=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=1 oldest_age_us=0 last=1594 latest=1644
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11806
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=7084 image=1 seq=1637 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=323 (prev=0/385)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1637 latest=1674 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1637 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1637 latest=1674
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11924
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11289 image=1 seq=1645 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=604 (prev=0/282)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11398 image=1 seq=1645 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=218 (prev=0/1264)
+host: send state viewer=3 last=1645 latest=1720 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1645 frame_ack=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=0 rx=0 image=1 seq=1645 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=926 (prev=0/233)
+host: send state viewer=3 last=1645 latest=1750 has_image=1 target_fps=30 viewer_paint=1 dropped=0 ack=1645 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1645 latest=1750
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11964
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=0 rx=0 image=1 seq=1721 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=174 (prev=0/1002)
+host: send state viewer=3 last=1721 latest=1781 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1721 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1721 latest=1781
+host: sent viewer=3 stream=1 tiles=0 last_bytes=6932
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11991 image=1 seq=1776 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=891 (prev=0/204)
+host: send state viewer=3 last=1776 latest=1811 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1776 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1776 latest=1811
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11128
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=6958 image=1 seq=1782 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=195 (prev=0/1030)
+host: send state viewer=3 last=1782 latest=1842 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1782 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1782 latest=1842
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11786
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11146 image=1 seq=1813 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1813 latest=1872 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1813 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1813 latest=1872
+host: sent viewer=3 stream=1 tiles=0 last_bytes=7340
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=10552 (prev=0/600)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11802 image=1 seq=1867 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1867 latest=1903 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1867 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1867 latest=1903
+host: sent viewer=3 stream=1 tiles=0 last_bytes=10584
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=11778 (prev=0/203)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=7359 image=1 seq=1873 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1873 latest=1933 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1873 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1873 latest=1933
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11810
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=835 (prev=1/12519)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=10588 image=1 seq=1904 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1904 latest=1964 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1904 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1904 latest=1964
+host: sent viewer=3 stream=1 tiles=0 last_bytes=12551
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=700 (prev=1/11892)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=11805 image=1 seq=1934 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=3 last=1934 latest=1994 has_image=1 target_fps=30 viewer_paint=1 dropped=1 ack=1934 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1934 latest=1994
+host: sent viewer=3 stream=1 tiles=0 last_bytes=11924
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=395 (prev=0/451)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 3 paint=1.0 dropped=1 rx=12540 image=1 seq=1965 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+p2p: session ended: fast pending poll window open
+directory: http_status=200 request_ok
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=1 webrtc=0 video_push=1 vp9=1 vp8=1
+host: send state viewer=4 last=1994 latest=2022 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1994 latest=2022
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12305
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=12460 (prev=0/965)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=1995 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=1995 latest=2049 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=1995 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=1995 latest=2049
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12492
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=208 (prev=0/1251)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2023 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2023 latest=2080 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2023 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2023 latest=2080
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12523
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+directory: http_status=200 request_ok
+host: stream packet key=0 bytes=150 (prev=0/1368)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2050 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2050 latest=2110 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2050 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2050 latest=2110
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11802
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1004 (prev=0/235)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2081 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2081 latest=2141 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2081 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2081 latest=2141
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12360
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=2305 (prev=0/226)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2111 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2111 latest=2171 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2111 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2111 latest=2171
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12583
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=499 (prev=0/2493)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2142 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2142 latest=2202 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2142 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2142 latest=2202
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11831
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=254 (prev=0/533)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2172 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30012ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+host: send state viewer=4 last=2172 latest=2232 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2172 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2172 latest=2232
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12299
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 19ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 18ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 35ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1163 (prev=0/180)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2203 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2203 latest=2263 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2203 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2203 latest=2263
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11977
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=242 (prev=0/589)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2233 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2233 latest=2293 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2233 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2233 latest=2293
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11934
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=697 (prev=0/205)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2264 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2264 latest=2324 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2264 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2264 latest=2324
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12461
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=175 (prev=0/733)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2294 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2294 latest=2354 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2294 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2294 latest=2354
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11778
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=935 (prev=0/189)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2325 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2325 latest=2385 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2325 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2325 latest=2385
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11943
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=253 (prev=0/692)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2356 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2356 latest=2415 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2356 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2356 latest=2415
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12449
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1294 (prev=0/159)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2386 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2386 latest=2446 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2386 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2386 latest=2446
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11786
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=366 (prev=0/1170)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2416 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2416 latest=2476 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2416 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2416 latest=2476
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12346
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=403 (prev=0/475)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2447 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2447 latest=2507 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2447 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2447 latest=2507
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11935
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=415 (prev=0/943)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2477 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2477 latest=2537 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2477 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2477 latest=2537
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11895
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1294 (prev=0/168)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2508 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2508 latest=2568 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2508 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2508 latest=2568
+host: sent viewer=4 stream=1 tiles=0 last_bytes=12345
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=175 (prev=0/1030)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2539 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+host: send state viewer=4 last=2539 latest=2598 has_image=1 target_fps=30 viewer_paint=0 dropped=0 ack=2539 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2539 latest=2598
+host: sent viewer=4 stream=1 tiles=0 last_bytes=11957
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=5 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1290 (prev=0/241)
+directory: http_status=200 request_ok
+host: stats viewer 4 paint=0.0 dropped=0 rx=0 image=1 seq=2569 tile_in_bytes=0 tile_out_bytes=0 tile_frames=0
+directory: http_status=200 request_ok
+p2p: session ended: fast pending poll window open
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=1 h264=1 vp9=1 vp8=1 secure=0)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=peer-not-quic (QUIC is served but the peer connected over another protocol)
+host: hello av1=0 av1_stream=0 h264_stream=1 webrtc=0 video_push=1 vp9=1 vp8=1
+host: send state viewer=5 last=2598 latest=2625 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2598 latest=2625
+host: stream switch rollback (no decodable codec) epoch=6 budget=200kbps build_us=0 fps=30
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=3 primary=3 secondary=0 usable=1 (all av1=0 h264=1 vp9=1 vp8=1 secure=0)
+host: viewer 5 av1_stream=0 h264=1 vp9=1 vp8=1 push=1 image=0 transport=1 idle_ms=12
+host: stats viewer 5 paint=0.0 dropped=0 rx=0 image=0 seq=-1 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: stream on t=+103066ms epoch=7 reason=explicit_stream avg=100.0% enter=15.0% exit=9.0% dragging=0 congested=0 encoder_blocked=0 locked=0 in_cooldown=1 budget=200kbps build_us=0 fps=30 viewers av1=0 h264=0 vp9=1 vp8=0
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=1 bytes=7077 (prev=0/185)
+host: send state viewer=5 last=2648 latest=2655 has_image=0 target_fps=30 viewer_paint=0 dropped=0 ack=-1 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2648 latest=2655
+host: sent viewer=5 stream=1 tiles=0 last_bytes=7109
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=20.0 dropped=0 rx=48 image=1 seq=2649 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=415 (prev=0/2108)
+host: send state viewer=5 last=2649 latest=2686 has_image=1 target_fps=30 viewer_paint=20 dropped=0 ack=2649 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2649 latest=2686
+host: sent viewer=5 stream=1 tiles=0 last_bytes=10588
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=20.0 dropped=2 rx=17438 image=1 seq=2687 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=301 (prev=0/1002)
+host: send state viewer=5 last=2687 latest=2716 has_image=1 target_fps=30 viewer_paint=19 dropped=1 ack=2687 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2687 latest=2716
+host: sent viewer=5 stream=2 tiles=0 last_bytes=12517
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=19.0 dropped=1 rx=12096 image=1 seq=2727 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=936 (prev=0/146)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2727 latest=2747 has_image=1 target_fps=30 viewer_paint=19 dropped=3 ack=2727 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2727 latest=2747
+host: sent viewer=5 stream=3 tiles=0 last_bytes=12512
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=19.0 dropped=3 rx=35953 image=1 seq=2756 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=203 (prev=0/251)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2763 latest=2778 has_image=1 target_fps=30 viewer_paint=20 dropped=4 ack=2763 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2763 latest=2778
+host: sent viewer=5 stream=4 tiles=0 last_bytes=12472
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=20.0 dropped=4 rx=48211 image=1 seq=2791 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=456 (prev=1/12423)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2797 latest=2808 has_image=1 target_fps=30 viewer_paint=20 dropped=5 ack=2797 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2797 latest=2808
+host: sent viewer=5 stream=5 tiles=0 last_bytes=12455
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=20.0 dropped=5 rx=60118 image=1 seq=2820 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=188 (prev=0/688)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2831 latest=2839 has_image=1 target_fps=30 viewer_paint=19 dropped=4 ack=2831 frame_ack=1
+host: replay action=0 missing=1 oldest_age_us=0 last=2831 latest=2844
+host: sent viewer=5 stream=4 tiles=0 last_bytes=10611
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=19.0 dropped=4 rx=42782 image=1 seq=2850 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=733 (prev=0/188)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2858 latest=2871 has_image=1 target_fps=30 viewer_paint=20 dropped=3 ack=2858 frame_ack=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=1 oldest_age_us=0 last=2868 latest=2879
+host: sent viewer=5 stream=4 tiles=0 last_bytes=11853
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=20.0 dropped=3 rx=34310 image=1 seq=2884 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=651 (prev=0/159)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2892 latest=2903 has_image=1 target_fps=30 viewer_paint=18 dropped=4 ack=2892 frame_ack=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=1 oldest_age_us=0 last=2907 latest=2915
+host: sent viewer=5 stream=5 tiles=0 last_bytes=11785
+host: stats viewer 5 paint=18.0 dropped=4 rx=46431 image=1 seq=2913 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1093 (prev=0/175)
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30015ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 2ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+host: send state viewer=5 last=2925 latest=2933 has_image=1 target_fps=30 viewer_paint=20 dropped=5 ack=2925 frame_ack=1
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 24ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 18ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 34ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=1 oldest_age_us=0 last=2940 latest=2950
+host: sent viewer=5 stream=5 tiles=0 last_bytes=11928
+host: stats viewer 5 paint=20.0 dropped=5 rx=57919 image=1 seq=2948 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1104 (prev=0/197)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2956 latest=2966 has_image=1 target_fps=30 viewer_paint=19 dropped=4 ack=2956 frame_ack=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=55141 last=2979 latest=2981
+host: sent viewer=5 stream=17 tiles=0 last_bytes=1058
+host: stats viewer 5 paint=19.0 dropped=4 rx=47585 image=1 seq=2981 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+directory: http_status=200 request_ok
+host: stream packet key=0 bytes=1173 (prev=0/195)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=2996 latest=2998 has_image=1 target_fps=30 viewer_paint=15 dropped=24 ack=2996 frame_ack=1
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=15.0 dropped=24 rx=27019 image=1 seq=3011 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=57309 last=3011 latest=3013
+host: sent viewer=5 stream=32 tiles=0 last_bytes=592
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1028 (prev=0/834)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3028 latest=3030 has_image=1 target_fps=30 viewer_paint=15 dropped=29 ack=3028 frame_ack=1
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=15.0 dropped=29 rx=20799 image=1 seq=3041 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=59244 last=3043 latest=3045
+host: sent viewer=5 stream=32 tiles=0 last_bytes=1442
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=688 (prev=0/1473)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3060 latest=3062 has_image=1 target_fps=30 viewer_paint=15 dropped=30 ack=3060 frame_ack=1
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=15.0 dropped=30 rx=22183 image=1 seq=3071 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=57892 last=3075 latest=3077
+host: sent viewer=5 stream=32 tiles=0 last_bytes=915
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=245 (prev=0/590)
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3092 latest=3094 has_image=1 target_fps=30 viewer_paint=15 dropped=30 ack=3092 frame_ack=1
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=15.0 dropped=30 rx=21891 image=1 seq=3101 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=59572 last=3107 latest=3109
+host: sent viewer=5 stream=32 tiles=0 last_bytes=837
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1005 (prev=0/195)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3124 latest=3126 has_image=1 target_fps=30 viewer_paint=14 dropped=31 ack=3124 frame_ack=1
+host: stats viewer 5 paint=14.0 dropped=31 rx=23828 image=1 seq=3131 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=3 oldest_age_us=75455 last=3137 latest=3140
+host: sent viewer=5 stream=30 tiles=0 last_bytes=1154
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=228 (prev=0/783)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3155 latest=3158 has_image=1 target_fps=30 viewer_paint=14 dropped=30 ack=3155 frame_ack=1
+host: stats viewer 5 paint=14.0 dropped=30 rx=22704 image=1 seq=3162 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=57509 last=3169 latest=3171
+host: sent viewer=5 stream=32 tiles=0 last_bytes=1203
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=854 (prev=0/227)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3187 latest=3190 has_image=1 target_fps=30 viewer_paint=16 dropped=31 ack=3187 frame_ack=1
+host: stats viewer 5 paint=16.0 dropped=31 rx=21168 image=1 seq=3192 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=33402 last=3201 latest=3203
+host: sent viewer=5 stream=32 tiles=0 last_bytes=885
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=215 (prev=0/1042)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3220 latest=3222 has_image=1 target_fps=30 viewer_paint=13 dropped=30 ack=3220 frame_ack=1
+host: stats viewer 5 paint=13.0 dropped=30 rx=22317 image=1 seq=3222 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=51568 last=3232 latest=3234
+host: sent viewer=5 stream=31 tiles=0 last_bytes=270
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1123 (prev=0/177)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3251 latest=3254 has_image=1 target_fps=30 viewer_paint=14 dropped=30 ack=3251 frame_ack=1
+host: stats viewer 5 paint=14.0 dropped=30 rx=21226 image=1 seq=3254 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: replay action=0 missing=3 oldest_age_us=69804 last=3262 latest=3265
+host: sent viewer=5 stream=30 tiles=0 last_bytes=253
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=181 (prev=0/1106)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=16.0 dropped=31 rx=22764 image=1 seq=3283 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3283 latest=3285 has_image=1 target_fps=30 viewer_paint=16 dropped=31 ack=3283 frame_ack=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=49257 last=3294 latest=3296
+host: sent viewer=5 stream=32 tiles=0 last_bytes=262
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=702 (prev=0/262)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=15.0 dropped=30 rx=21904 image=1 seq=3313 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3315 latest=3317 has_image=1 target_fps=30 viewer_paint=15 dropped=30 ack=3315 frame_ack=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=44497 last=3326 latest=3328
+host: sent viewer=5 stream=32 tiles=0 last_bytes=226
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=1546 (prev=0/1045)
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=14.0 dropped=30 rx=21719 image=1 seq=3345 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3347 latest=3349 has_image=1 target_fps=30 viewer_paint=14 dropped=30 ack=3347 frame_ack=1
+directory: http_status=200 request_ok
+host: replay action=0 missing=2 oldest_age_us=68693 last=3356 latest=3358
+host: sent viewer=5 stream=30 tiles=0 last_bytes=275
+directory: http_status=200 request_ok
+host: capture mode streaming=1 epoch=7 avg=100.0% dragging=0 congested=0 blocked=0 secure=0 ladder=1 encoder=1 backend=synthetic
+host: stream packet key=0 bytes=651 (prev=0/918)
+directory: http_status=200 request_ok
+host: stats viewer 5 paint=14.0 dropped=30 rx=22166 image=1 seq=3374 tile_in_bytes=48 tile_out_bytes=48 tile_frames=1
+directory: http_status=200 request_ok
+host: send state viewer=5 last=3379 latest=3381 has_image=1 target_fps=30 viewer_paint=14 dropped=30 ack=3379 frame_ack=1
+p2p: session ended: fast pending poll window open
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+host: stream choice=0 primary=0 secondary=0 usable=0 (all av1=1 h264=1 vp9=1 vp8=1 secure=0)
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30018ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 19ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 22ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 38ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30011ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 19ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 19ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 36ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+p2p: pending poll: idle, 1000 ms
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30118ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 22ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 17ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 32ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30013ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 20ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 19ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 37ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30017ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 16ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 18ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 34ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30036ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 19ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 22ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 39ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30011ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 22ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 21ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 36ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30011ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 1ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 17ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 18ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 35ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30012ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 22ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 23ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 38ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: ip=60.162.238.12 keepalive stale after 30010ms, reconnecting
+directory: dns=molink.ssvr.top -> 2 address(es) in 0ms
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_begin sni=molink.ssvr.top attempt=1/2 fallback=next
+directory: stage=tcp dns=240e:390:9064:b582::e3c tcp_error=-111 21ms kind=refused (connection refused) attempt=1/2 fallback=next (no tcp)
+directory: stage=tcp dns=60.162.238.12 tcp_begin sni=molink.ssvr.top attempt=2/2
+directory: stage=tcp dns=60.162.238.12 tcp=ok 21ms sni=molink.ssvr.top tls_begin attempt=2/2
+directory: stage=tls dns=60.162.238.12 tls_ok 37ms alpn=http_1.1 sni=molink.ssvr.top attempt=2/2
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok
+directory: http_status=200 request_ok

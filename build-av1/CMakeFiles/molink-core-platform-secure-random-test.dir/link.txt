@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-secure-random-test.dir/link.d "CMakeFiles/molink-core-platform-secure-random-test.dir/tests/platform_secure_random_test.cpp.o" -o molink-core-platform-secure-random-test

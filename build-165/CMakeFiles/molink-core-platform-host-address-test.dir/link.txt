@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-host-address-test.dir/link.d "CMakeFiles/molink-core-platform-host-address-test.dir/tests/platform_host_address_test.cpp.o" "CMakeFiles/molink-core-platform-host-address-test.dir/src/platform/host_address.cpp.o" -o molink-core-platform-host-address-test

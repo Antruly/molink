@@ -1,0 +1,12 @@
+fix(host-only): 卸载时结束被服务托管的 core，不留监听与锁文件（0.12.251）
+
+0.12.248 的 x86 包在 Win10 x64 上实测：停止服务与 --uninstall 都返回 0，
+但 --uninstall 先删掉服务目录（含 core.pid），随后的 KillServiceCore 找不到
+pid 文件（退出码 1），托管的 molink-core.exe 继续监听 28430，
+C:\Program Files (x86)\moLinkHost 留下 core 与 4 个运行时 DLL。
+
+- molink-service --uninstall 在删除服务目录前调用 terminate_stale_core()：
+  按 core.pid 校验镜像名与创建时间后结束 core，服务未注册的游离情况也覆盖；
+- host-only.iss 把按 core.pid 结束 core 的条目移到 --uninstall 之前；
+- check-inno-script 增加顺序规则，test-check-inno-script 增加两条变异；
+- docs/host-only 记录实测证据、x86 包在 Win10 x64 的验证结果与待复测项。

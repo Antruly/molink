@@ -1,0 +1,59 @@
+[host] {"protocol":1,"protocol_max":1,"protocol_min":1,"service":"moLink Core","type":"hello_required","version":"0.12.235"}
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+[host] {"epoch":1,"mode":"video","type":"stream-epoch"}
+[paint] 3.98 fps dropped=2 rx=13277
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.85 fps dropped=12 rx=46206
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.90 fps dropped=3 rx=36829
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.96 fps dropped=2 rx=25185
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.96 fps dropped=2 rx=23973
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.91 fps dropped=2 rx=24305
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.89 fps dropped=2 rx=25024
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.86 fps dropped=3 rx=37236
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.84 fps dropped=2 rx=24340
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.99 fps dropped=3 rx=35818
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.97 fps dropped=2 rx=23883
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.94 fps dropped=3 rx=35668
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.92 fps dropped=2 rx=23865
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.90 fps dropped=3 rx=35667
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.86 fps dropped=2 rx=23757
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.84 fps dropped=3 rx=35812
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.81 fps dropped=2 rx=24435
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.94 fps dropped=3 rx=37567
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.92 fps dropped=2 rx=24823
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.89 fps dropped=3 rx=37219
+
+=== result ===
+seconds=20.0 frames=63 fps=3.1 acked=80 paint=4.0
+painted=80 fps=3.99 dropped=58 ack_gap_ms=250 rx_kib=580
+seq 0..591 unique=59
+codecs={'bgra': 5, 'vp9_stream': 58}
+screens={640x360: 63}
+frame bytes min/max=48/12653
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}
+stats samples=13
+  ack_seq=[20, 58, 110, 152, 195, 243, 292, 329, 372, 421, 469, 518, 555]
+  inflight_frames=[0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1]
+  ack_interval_ms=[0, 256, 399, 458, 484, 423, 368, 383, 382, 366, 412, 377, 403]
+  ack_window=[3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 2, 3, 2]
+  ack_age_ms=[17, 251, 52, 51, 51, 49, 102, 351, 353, 352, 103, 152, 404]
+  paint_fps=[4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+  dropped=[2, 12, 2, 2, 2, 3, 3, 2, 2, 3, 3, 2, 2]

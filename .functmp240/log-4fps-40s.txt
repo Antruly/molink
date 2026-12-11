@@ -1,0 +1,99 @@
+[host] {"protocol":1,"protocol_max":1,"protocol_min":1,"service":"moLink Core","type":"hello_required","version":"0.12.235"}
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+[paint] 0.99 fps dropped=0 rx=48
+[host] {"epoch":1,"mode":"video","type":"stream-epoch"}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=10480
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12222
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=14054
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=15974
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=19476
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=21789
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=25968
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=33359
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11942
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12429
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11869
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12335
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12582
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11971
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12406
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11985
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11951
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12517
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=11882
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12478
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12611
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11817
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12394
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11959
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11972
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12360
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=7464
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=10703
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12437
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=7123
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11244
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12659
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=7040
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11243
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11970
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=7449
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11170
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=11951
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=7510
+
+=== result ===
+seconds=40.0 frames=40 fps=1.0 acked=40 paint=4.0
+painted=40 fps=1.00 dropped=0 ack_gap_ms=1000 rx_kib=491
+seq 0..1182 unique=40
+codecs={'bgra': 1, 'vp9_stream': 39}
+screens={640x360: 40}
+frame bytes min/max=48/33359
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}
+stats samples=26
+  ack_seq=[None, 30, 92, 138, 181, 242, 260, 321, 363, 424, 443, 504, 535, 595, 626, 687, 717, 779, 818, 870, 909, 962, 1000, 1053, 1091, 1144]
+  inflight_frames=[1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0]
+  ack_interval_ms=[None, 0, 1381, 1123, 1094, 1045, 1035, 1022, 1018, 1013, 998, 1001, 1002, 1004, 1004, 994, 997, 1000, 1001, 1003, 991, 997, 999, 1002, 1002, 1003]
+  ack_window=[None, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  ack_age_ms=[None, 1255, 252, 250, 752, 301, 805, 302, 807, 302, 859, 351, 854, 352, 858, 403, 910, 401, 899, 401, 956, 452, 956, 451, 947, 452]
+  paint_fps=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  dropped=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-secure-desktop-watch-test.dir/link.d "CMakeFiles/molink-core-secure-desktop-watch-test.dir/tests/secure_desktop_watch_test.cpp.o" "CMakeFiles/molink-core-secure-desktop-watch-test.dir/src/platform/secure_desktop_watch.cpp.o" -o molink-core-secure-desktop-watch-test

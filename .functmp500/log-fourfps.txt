@@ -1,0 +1,747 @@
+2026-12-10T16:46:52.042+08:00 INFO app.start version=0.12.220 platform=linux device=26X-F3S-C6H
+2026-12-10T16:46:52.042+08:00 INFO display.session type=wayland capture=portal input=portal
+2026-12-10T16:46:52.042+08:00 INFO display.wayland :: Wayland session uses xdg-desktop-portal for capture and input. The first start asks for screen sharing and remote control; if the dialog is denied, moLink falls back to XWayland applications.
+2026-12-10T16:46:52.057+08:00 DEBUG video.frame seq=0 trigger=initial capture_us=1887 encode_us=1719 input_ms=0 bytes=165137
+2026-12-10T16:46:56.106+08:00 INFO session.connect peer=::ffff:127.0.0.1 port=60056 proto=websocket path=direct
+2026-12-10T16:46:56.106+08:00 INFO session.transport transport=ws protocol=websocket path=direct carrier=fallback reason=quic-unavailable
+2026-12-10T16:46:56.106+08:00 INFO session.transport.fallback reason=quic-unavailable transport=ws peer=::ffff:127.0.0.1 :: no QUIC listener is available on this host
+2026-12-10T16:46:56.106+08:00 INFO session.auth peer=::ffff:127.0.0.1 method=code ok=1 locked=0 :: hello accepted
+2026-12-10T16:46:56.106+08:00 INFO session.hello peer=::ffff:127.0.0.1 shape=object protocol=1 verdict=compatible h264=1 vp9=1 vp8=1 av1=0 av1_stream=0 webrtc=0 seq_clock=1 tile_deflate=1 video_push=1 clipboard_stream=0 clipboard_pull=0 channels=video channels_requested=video channels_refused=none channels_declared=1 channels_unknown=1 :: capabilities
+2026-12-10T16:46:56.106+08:00 INFO session.open peer=::ffff:127.0.0.1 intent=desktop session_id=2ME-UXZ-73X
+2026-12-10T16:46:56.106+08:00 INFO session.welcome peer=::ffff:127.0.0.1 session_id=2ME-UXZ-73X proto=websocket path=direct version=0.12.220
+2026-12-10T16:46:56.115+08:00 DEBUG video.ack.reject acked=0 sent=-1 :: acknowledgement outside the sent range
+2026-12-10T16:46:56.217+08:00 INFO video.pipeline frames_captured=0 frames_encoded=0 frames_sent=0 dropped=0 queue_depth=0 age_p95_ms=0 encode_p95_us=0 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=0 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:46:56.263+08:00 INFO video.mode mode=stream trigger=pinned-codec moving_pct=100 epoch=1 dragging=0 congested=0
+2026-12-10T16:46:56.263+08:00 INFO video.encoder codec=vp9-stream kbps=400 backend=synthetic :: built
+2026-12-10T16:46:56.304+08:00 DEBUG video.frame seq=1 trigger=timer capture_us=4295 encode_us=40612 input_ms=0 bytes=9823
+2026-12-10T16:46:56.307+08:00 DEBUG video.frame seq=2 trigger=timer capture_us=948 encode_us=2607 input_ms=0 bytes=2678
+2026-12-10T16:46:56.316+08:00 DEBUG video.send viewer=1 seq=1 age_ms=53 bytes=9855
+2026-12-10T16:46:56.316+08:00 DEBUG video.send viewer=1 seq=2 age_ms=11 bytes=2710
+2026-12-10T16:46:56.342+08:00 DEBUG video.frame seq=3 trigger=timer capture_us=3156 encode_us=2346 input_ms=0 bytes=440
+2026-12-10T16:46:56.357+08:00 DEBUG video.send viewer=1 seq=3 age_ms=16 bytes=472
+2026-12-10T16:46:56.383+08:00 DEBUG video.frame seq=4 trigger=timer capture_us=4174 encode_us=9688 input_ms=0 bytes=1385
+2026-12-10T16:46:56.397+08:00 DEBUG video.send viewer=1 seq=4 age_ms=23 bytes=1417
+2026-12-10T16:46:56.414+08:00 DEBUG video.frame seq=5 trigger=timer capture_us=4167 encode_us=7272 input_ms=0 bytes=267
+2026-12-10T16:46:56.437+08:00 DEBUG video.send viewer=1 seq=5 age_ms=30 bytes=299
+2026-12-10T16:46:56.448+08:00 DEBUG video.frame seq=6 trigger=timer capture_us=4168 encode_us=8544 input_ms=0 bytes=1578
+2026-12-10T16:46:56.478+08:00 DEBUG video.send viewer=1 seq=6 age_ms=38 bytes=1610
+2026-12-10T16:46:56.479+08:00 DEBUG video.frame seq=7 trigger=timer capture_us=4153 encode_us=6273 input_ms=0 bytes=549
+2026-12-10T16:46:56.513+08:00 DEBUG video.frame seq=8 trigger=timer capture_us=4408 encode_us=6495 input_ms=0 bytes=1441
+2026-12-10T16:46:56.518+08:00 DEBUG video.send viewer=1 seq=7 age_ms=45 bytes=581
+2026-12-10T16:46:56.518+08:00 DEBUG video.send viewer=1 seq=8 age_ms=12 bytes=1473
+2026-12-10T16:46:56.546+08:00 DEBUG video.frame seq=9 trigger=timer capture_us=4204 encode_us=6936 input_ms=0 bytes=503
+2026-12-10T16:46:56.558+08:00 INFO video.ack inflight=4 window=3 fps=15 :: holding the clock for unpainted frames
+2026-12-10T16:46:56.559+08:00 DEBUG video.send viewer=1 seq=9 age_ms=19 bytes=535
+2026-12-10T16:46:56.580+08:00 DEBUG video.frame seq=10 trigger=timer capture_us=4182 encode_us=8012 input_ms=0 bytes=1676
+2026-12-10T16:46:56.611+08:00 DEBUG video.frame seq=11 trigger=timer capture_us=4179 encode_us=6129 input_ms=0 bytes=708
+2026-12-10T16:46:56.629+08:00 DEBUG video.send viewer=1 seq=10 age_ms=57 bytes=1708
+2026-12-10T16:46:56.630+08:00 DEBUG video.send viewer=1 seq=11 age_ms=24 bytes=740
+2026-12-10T16:46:56.645+08:00 DEBUG video.frame seq=12 trigger=timer capture_us=4215 encode_us=7146 input_ms=0 bytes=1382
+2026-12-10T16:46:56.675+08:00 DEBUG video.frame seq=13 trigger=timer capture_us=2021 encode_us=6016 input_ms=0 bytes=1046
+2026-12-10T16:46:56.700+08:00 DEBUG video.send viewer=1 seq=12 age_ms=62 bytes=1414
+2026-12-10T16:46:56.700+08:00 DEBUG video.send viewer=1 seq=13 age_ms=31 bytes=1078
+2026-12-10T16:46:56.711+08:00 DEBUG video.frame seq=14 trigger=timer capture_us=4172 encode_us=7589 input_ms=0 bytes=1398
+2026-12-10T16:46:56.742+08:00 DEBUG video.frame seq=15 trigger=timer capture_us=4073 encode_us=5247 input_ms=0 bytes=791
+2026-12-10T16:46:56.770+08:00 DEBUG video.send viewer=1 seq=14 age_ms=66 bytes=1430
+2026-12-10T16:46:56.771+08:00 DEBUG video.send viewer=1 seq=15 age_ms=34 bytes=823
+2026-12-10T16:46:56.778+08:00 DEBUG video.frame seq=16 trigger=timer capture_us=4153 encode_us=8108 input_ms=0 bytes=1490
+2026-12-10T16:46:56.810+08:00 DEBUG video.frame seq=17 trigger=timer capture_us=4207 encode_us=6802 input_ms=0 bytes=689
+2026-12-10T16:46:56.841+08:00 DEBUG video.send viewer=1 seq=16 age_ms=71 bytes=1522
+2026-12-10T16:46:56.841+08:00 DEBUG video.frame seq=18 trigger=timer capture_us=5848 encode_us=3823 input_ms=0 bytes=1271
+2026-12-10T16:46:56.842+08:00 DEBUG video.send viewer=1 seq=17 age_ms=38 bytes=721
+2026-12-10T16:46:56.875+08:00 DEBUG video.frame seq=19 trigger=timer capture_us=4173 encode_us=5880 input_ms=0 bytes=800
+2026-12-10T16:46:56.910+08:00 DEBUG video.frame seq=20 trigger=timer capture_us=4261 encode_us=7799 input_ms=0 bytes=1226
+2026-12-10T16:46:56.912+08:00 DEBUG video.send viewer=1 seq=18 age_ms=74 bytes=1303
+2026-12-10T16:46:56.912+08:00 DEBUG video.send viewer=1 seq=19 age_ms=43 bytes=832
+2026-12-10T16:46:56.912+08:00 DEBUG video.send viewer=1 seq=20 age_ms=10 bytes=1258
+2026-12-10T16:46:56.943+08:00 DEBUG video.frame seq=21 trigger=timer capture_us=4234 encode_us=7921 input_ms=0 bytes=2396
+2026-12-10T16:46:56.975+08:00 DEBUG video.frame seq=22 trigger=timer capture_us=4447 encode_us=6944 input_ms=0 bytes=1184
+2026-12-10T16:46:56.982+08:00 DEBUG video.send viewer=1 seq=21 age_ms=46 bytes=2428
+2026-12-10T16:46:56.982+08:00 DEBUG video.send viewer=1 seq=22 age_ms=14 bytes=1216
+2026-12-10T16:46:57.009+08:00 DEBUG video.frame seq=23 trigger=timer capture_us=4317 encode_us=7582 input_ms=0 bytes=900
+2026-12-10T16:46:57.038+08:00 DEBUG video.frame seq=24 trigger=timer capture_us=3649 encode_us=4239 input_ms=0 bytes=1126
+2026-12-10T16:46:57.052+08:00 DEBUG video.send viewer=1 seq=23 age_ms=51 bytes=932
+2026-12-10T16:46:57.053+08:00 DEBUG video.send viewer=1 seq=24 age_ms=19 bytes=1158
+2026-12-10T16:46:57.079+08:00 DEBUG video.frame seq=25 trigger=timer capture_us=5002 encode_us=10937 input_ms=0 bytes=370
+2026-12-10T16:46:57.108+08:00 DEBUG video.frame seq=26 trigger=timer capture_us=4168 encode_us=8692 input_ms=0 bytes=1449
+2026-12-10T16:46:57.122+08:00 DEBUG video.send viewer=1 seq=25 age_ms=54 bytes=402
+2026-12-10T16:46:57.122+08:00 DEBUG video.send viewer=1 seq=26 age_ms=22 bytes=1481
+2026-12-10T16:46:57.131+08:00 DEBUG video.frame seq=27 trigger=timer capture_us=891 encode_us=1545 input_ms=0 bytes=575
+2026-12-10T16:46:57.165+08:00 DEBUG video.frame seq=28 trigger=timer capture_us=878 encode_us=2039 input_ms=0 bytes=1324
+2026-12-10T16:46:57.193+08:00 DEBUG video.send viewer=1 seq=27 age_ms=63 bytes=607
+2026-12-10T16:46:57.193+08:00 DEBUG video.send viewer=1 seq=28 age_ms=30 bytes=1356
+2026-12-10T16:46:57.204+08:00 DEBUG video.frame seq=29 trigger=timer capture_us=4070 encode_us=5325 input_ms=0 bytes=442
+2026-12-10T16:46:57.240+08:00 DEBUG video.frame seq=30 trigger=timer capture_us=4217 encode_us=8106 input_ms=0 bytes=1383
+2026-12-10T16:46:57.264+08:00 DEBUG video.send viewer=1 seq=29 age_ms=64 bytes=474
+2026-12-10T16:46:57.264+08:00 DEBUG video.send viewer=1 seq=30 age_ms=32 bytes=1415
+2026-12-10T16:46:57.273+08:00 DEBUG video.frame seq=31 trigger=timer capture_us=4265 encode_us=7986 input_ms=0 bytes=2758
+2026-12-10T16:46:57.302+08:00 DEBUG video.frame seq=32 trigger=timer capture_us=3086 encode_us=5240 input_ms=0 bytes=1082
+2026-12-10T16:46:57.335+08:00 DEBUG video.send viewer=1 seq=31 age_ms=69 bytes=2790
+2026-12-10T16:46:57.335+08:00 DEBUG video.send viewer=1 seq=32 age_ms=38 bytes=1114
+2026-12-10T16:46:57.336+08:00 DEBUG video.frame seq=33 trigger=timer capture_us=3389 encode_us=6001 input_ms=0 bytes=402
+2026-12-10T16:46:57.373+08:00 DEBUG video.frame seq=34 trigger=timer capture_us=4372 encode_us=9483 input_ms=0 bytes=1428
+2026-12-10T16:46:57.404+08:00 DEBUG video.frame seq=35 trigger=timer capture_us=4269 encode_us=7585 input_ms=0 bytes=659
+2026-12-10T16:46:57.405+08:00 DEBUG video.send viewer=1 seq=33 age_ms=74 bytes=434
+2026-12-10T16:46:57.405+08:00 DEBUG video.send viewer=1 seq=34 age_ms=41 bytes=1460
+2026-12-10T16:46:57.405+08:00 DEBUG video.send viewer=1 seq=35 age_ms=8 bytes=691
+2026-12-10T16:46:57.437+08:00 DEBUG video.frame seq=36 trigger=timer capture_us=4238 encode_us=6979 input_ms=0 bytes=1516
+2026-12-10T16:46:57.469+08:00 DEBUG video.frame seq=37 trigger=timer capture_us=4230 encode_us=6131 input_ms=0 bytes=526
+2026-12-10T16:46:57.476+08:00 DEBUG video.send viewer=1 seq=36 age_ms=45 bytes=1548
+2026-12-10T16:46:57.476+08:00 DEBUG video.send viewer=1 seq=37 age_ms=12 bytes=558
+2026-12-10T16:46:57.503+08:00 DEBUG video.frame seq=38 trigger=timer capture_us=4161 encode_us=7688 input_ms=0 bytes=1441
+2026-12-10T16:46:57.535+08:00 DEBUG video.frame seq=39 trigger=timer capture_us=4189 encode_us=6477 input_ms=0 bytes=536
+2026-12-10T16:46:57.546+08:00 DEBUG video.send viewer=1 seq=38 age_ms=50 bytes=1473
+2026-12-10T16:46:57.546+08:00 DEBUG video.send viewer=1 seq=39 age_ms=17 bytes=568
+2026-12-10T16:46:57.570+08:00 DEBUG video.frame seq=40 trigger=timer capture_us=4193 encode_us=7999 input_ms=0 bytes=1416
+2026-12-10T16:46:57.603+08:00 DEBUG video.frame seq=41 trigger=timer capture_us=4197 encode_us=8582 input_ms=0 bytes=1822
+2026-12-10T16:46:57.617+08:00 DEBUG video.send viewer=1 seq=40 age_ms=55 bytes=1448
+2026-12-10T16:46:57.617+08:00 DEBUG video.send viewer=1 seq=41 age_ms=22 bytes=1854
+2026-12-10T16:46:57.635+08:00 DEBUG video.frame seq=42 trigger=timer capture_us=4198 encode_us=7616 input_ms=0 bytes=1356
+2026-12-10T16:46:57.667+08:00 DEBUG video.frame seq=43 trigger=timer capture_us=4166 encode_us=6455 input_ms=0 bytes=635
+2026-12-10T16:46:57.694+08:00 DEBUG video.frame seq=44 trigger=timer capture_us=1072 encode_us=2979 input_ms=0 bytes=1493
+2026-12-10T16:46:57.734+08:00 DEBUG video.frame seq=45 trigger=timer capture_us=4198 encode_us=7004 input_ms=0 bytes=545
+2026-12-10T16:46:57.768+08:00 DEBUG video.frame seq=46 trigger=timer capture_us=4211 encode_us=7781 input_ms=0 bytes=1553
+2026-12-10T16:46:57.802+08:00 DEBUG video.frame seq=47 trigger=timer capture_us=4156 encode_us=8770 input_ms=0 bytes=12081
+2026-12-10T16:46:57.835+08:00 DEBUG video.frame seq=48 trigger=timer capture_us=4483 encode_us=8592 input_ms=0 bytes=1500
+2026-12-10T16:46:57.873+08:00 DEBUG video.frame seq=49 trigger=timer capture_us=6716 encode_us=11382 input_ms=0 bytes=284
+2026-12-10T16:46:57.899+08:00 DEBUG video.frame seq=50 trigger=timer capture_us=4351 encode_us=6590 input_ms=0 bytes=1747
+2026-12-10T16:46:57.931+08:00 DEBUG video.frame seq=51 trigger=timer capture_us=4197 encode_us=6570 input_ms=0 bytes=1003
+2026-12-10T16:46:57.965+08:00 DEBUG video.frame seq=52 trigger=timer capture_us=4331 encode_us=6852 input_ms=0 bytes=1328
+2026-12-10T16:46:57.997+08:00 DEBUG video.frame seq=53 trigger=timer capture_us=4222 encode_us=6034 input_ms=0 bytes=242
+2026-12-10T16:46:58.032+08:00 DEBUG video.frame seq=54 trigger=timer capture_us=4315 encode_us=7886 input_ms=0 bytes=1684
+2026-12-10T16:46:58.063+08:00 DEBUG video.frame seq=55 trigger=timer capture_us=4148 encode_us=6268 input_ms=0 bytes=283
+2026-12-10T16:46:58.099+08:00 DEBUG video.frame seq=56 trigger=timer capture_us=4201 encode_us=8696 input_ms=0 bytes=1529
+2026-12-10T16:46:58.123+08:00 DEBUG video.frame seq=57 trigger=timer capture_us=1685 encode_us=2373 input_ms=0 bytes=262
+2026-12-10T16:46:58.155+08:00 DEBUG video.frame seq=58 trigger=timer capture_us=1051 encode_us=2673 input_ms=0 bytes=1460
+2026-12-10T16:46:58.189+08:00 DEBUG video.frame seq=59 trigger=timer capture_us=1784 encode_us=2390 input_ms=0 bytes=364
+2026-12-10T16:46:58.218+08:00 INFO video.pipeline frames_captured=59 frames_encoded=59 frames_sent=41 dropped=27 queue_depth=14 age_p95_ms=71 encode_p95_us=10937 kbps=228.7 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=59 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:46:58.229+08:00 DEBUG video.frame seq=60 trigger=timer capture_us=4222 encode_us=7223 input_ms=0 bytes=1375
+2026-12-10T16:46:58.262+08:00 DEBUG video.frame seq=61 trigger=timer capture_us=4208 encode_us=6644 input_ms=0 bytes=774
+2026-12-10T16:46:58.295+08:00 DEBUG video.frame seq=62 trigger=timer capture_us=4235 encode_us=7342 input_ms=0 bytes=1516
+2026-12-10T16:46:58.328+08:00 DEBUG video.frame seq=63 trigger=timer capture_us=4239 encode_us=7180 input_ms=0 bytes=551
+2026-12-10T16:46:58.359+08:00 DEBUG video.frame seq=64 trigger=timer capture_us=3465 encode_us=6358 input_ms=0 bytes=1592
+2026-12-10T16:46:58.395+08:00 DEBUG video.frame seq=65 trigger=timer capture_us=4272 encode_us=8016 input_ms=0 bytes=574
+2026-12-10T16:46:58.429+08:00 DEBUG video.frame seq=66 trigger=timer capture_us=5383 encode_us=7598 input_ms=0 bytes=1503
+2026-12-10T16:46:58.460+08:00 DEBUG video.frame seq=67 trigger=timer capture_us=4177 encode_us=6936 input_ms=0 bytes=836
+2026-12-10T16:46:58.494+08:00 DEBUG video.frame seq=68 trigger=timer capture_us=4167 encode_us=7782 input_ms=0 bytes=1479
+2026-12-10T16:46:58.523+08:00 DEBUG video.frame seq=69 trigger=timer capture_us=4204 encode_us=4251 input_ms=0 bytes=676
+2026-12-10T16:46:58.560+08:00 DEBUG video.frame seq=70 trigger=timer capture_us=4195 encode_us=7870 input_ms=0 bytes=1333
+2026-12-10T16:46:58.593+08:00 DEBUG video.frame seq=71 trigger=timer capture_us=4175 encode_us=8218 input_ms=0 bytes=2787
+2026-12-10T16:46:58.625+08:00 DEBUG video.frame seq=72 trigger=timer capture_us=4199 encode_us=7600 input_ms=0 bytes=1130
+2026-12-10T16:46:58.657+08:00 DEBUG video.frame seq=73 trigger=timer capture_us=3477 encode_us=6763 input_ms=0 bytes=345
+2026-12-10T16:46:58.691+08:00 DEBUG video.frame seq=74 trigger=timer capture_us=3531 encode_us=7665 input_ms=0 bytes=1317
+2026-12-10T16:46:58.723+08:00 DEBUG video.frame seq=75 trigger=timer capture_us=4224 encode_us=6075 input_ms=0 bytes=348
+2026-12-10T16:46:58.757+08:00 DEBUG video.frame seq=76 trigger=timer capture_us=4204 encode_us=7564 input_ms=0 bytes=1248
+2026-12-10T16:46:58.787+08:00 DEBUG video.frame seq=77 trigger=timer capture_us=4209 encode_us=4472 input_ms=0 bytes=301
+2026-12-10T16:46:58.826+08:00 DEBUG video.frame seq=78 trigger=timer capture_us=3916 encode_us=10461 input_ms=0 bytes=14755
+2026-12-10T16:46:58.861+08:00 DEBUG video.frame seq=79 trigger=timer capture_us=4639 encode_us=11601 input_ms=0 bytes=1390
+2026-12-10T16:46:58.883+08:00 DEBUG video.frame seq=80 trigger=timer capture_us=2391 encode_us=3280 input_ms=0 bytes=272
+2026-12-10T16:46:58.924+08:00 DEBUG video.frame seq=81 trigger=timer capture_us=4214 encode_us=8759 input_ms=0 bytes=2246
+2026-12-10T16:46:58.956+08:00 DEBUG video.frame seq=82 trigger=timer capture_us=4179 encode_us=7826 input_ms=0 bytes=1350
+2026-12-10T16:46:58.989+08:00 DEBUG video.frame seq=83 trigger=timer capture_us=4253 encode_us=7709 input_ms=0 bytes=746
+2026-12-10T16:46:59.022+08:00 DEBUG video.frame seq=84 trigger=timer capture_us=4210 encode_us=8193 input_ms=0 bytes=1167
+2026-12-10T16:46:59.054+08:00 DEBUG video.frame seq=85 trigger=timer capture_us=4196 encode_us=6677 input_ms=0 bytes=333
+2026-12-10T16:46:59.088+08:00 DEBUG video.frame seq=86 trigger=timer capture_us=4189 encode_us=7942 input_ms=0 bytes=1110
+2026-12-10T16:46:59.120+08:00 DEBUG video.frame seq=87 trigger=timer capture_us=4196 encode_us=7029 input_ms=0 bytes=413
+2026-12-10T16:46:59.144+08:00 DEBUG video.frame seq=88 trigger=timer capture_us=959 encode_us=1714 input_ms=0 bytes=1345
+2026-12-10T16:46:59.177+08:00 DEBUG video.frame seq=89 trigger=timer capture_us=914 encode_us=1366 input_ms=0 bytes=422
+2026-12-10T16:46:59.220+08:00 DEBUG video.frame seq=90 trigger=timer capture_us=4208 encode_us=7976 input_ms=0 bytes=1134
+2026-12-10T16:46:59.253+08:00 DEBUG video.frame seq=91 trigger=timer capture_us=4228 encode_us=7955 input_ms=0 bytes=2526
+2026-12-10T16:46:59.282+08:00 DEBUG video.frame seq=92 trigger=timer capture_us=3965 encode_us=4641 input_ms=0 bytes=954
+2026-12-10T16:46:59.317+08:00 DEBUG video.frame seq=93 trigger=timer capture_us=4211 encode_us=6164 input_ms=0 bytes=383
+2026-12-10T16:46:59.345+08:00 DEBUG video.frame seq=94 trigger=timer capture_us=911 encode_us=4864 input_ms=0 bytes=1265
+2026-12-10T16:46:59.378+08:00 DEBUG video.frame seq=95 trigger=timer capture_us=2666 encode_us=2885 input_ms=0 bytes=281
+2026-12-10T16:46:59.418+08:00 DEBUG video.frame seq=96 trigger=timer capture_us=4190 encode_us=7737 input_ms=0 bytes=1239
+2026-12-10T16:46:59.449+08:00 DEBUG video.frame seq=97 trigger=timer capture_us=4198 encode_us=6376 input_ms=0 bytes=380
+2026-12-10T16:46:59.483+08:00 DEBUG video.frame seq=98 trigger=timer capture_us=4213 encode_us=7507 input_ms=0 bytes=1278
+2026-12-10T16:46:59.515+08:00 DEBUG video.frame seq=99 trigger=timer capture_us=4153 encode_us=6449 input_ms=0 bytes=442
+2026-12-10T16:46:59.550+08:00 DEBUG video.frame seq=100 trigger=timer capture_us=4151 encode_us=7765 input_ms=0 bytes=1214
+2026-12-10T16:46:59.582+08:00 DEBUG video.frame seq=101 trigger=timer capture_us=4193 encode_us=7673 input_ms=0 bytes=2362
+2026-12-10T16:46:59.615+08:00 DEBUG video.frame seq=102 trigger=timer capture_us=4198 encode_us=7309 input_ms=0 bytes=1099
+2026-12-10T16:46:59.648+08:00 DEBUG video.frame seq=103 trigger=timer capture_us=4146 encode_us=6889 input_ms=0 bytes=422
+2026-12-10T16:46:59.683+08:00 DEBUG video.frame seq=104 trigger=timer capture_us=4193 encode_us=9560 input_ms=0 bytes=1042
+2026-12-10T16:46:59.714+08:00 DEBUG video.frame seq=105 trigger=timer capture_us=4173 encode_us=7138 input_ms=0 bytes=359
+2026-12-10T16:46:59.747+08:00 DEBUG video.frame seq=106 trigger=timer capture_us=3972 encode_us=7143 input_ms=0 bytes=1111
+2026-12-10T16:46:59.779+08:00 DEBUG video.frame seq=107 trigger=timer capture_us=4210 encode_us=6051 input_ms=0 bytes=432
+2026-12-10T16:46:59.810+08:00 DEBUG video.frame seq=108 trigger=timer capture_us=3992 encode_us=4733 input_ms=0 bytes=1082
+2026-12-10T16:46:59.846+08:00 DEBUG video.frame seq=109 trigger=timer capture_us=4440 encode_us=7260 input_ms=0 bytes=381
+2026-12-10T16:46:59.876+08:00 DEBUG video.frame seq=110 trigger=timer capture_us=3728 encode_us=4380 input_ms=0 bytes=1330
+2026-12-10T16:46:59.914+08:00 DEBUG video.frame seq=111 trigger=timer capture_us=4199 encode_us=9307 input_ms=0 bytes=16610
+2026-12-10T16:46:59.945+08:00 DEBUG video.frame seq=112 trigger=timer capture_us=4199 encode_us=6736 input_ms=0 bytes=1251
+2026-12-10T16:46:59.977+08:00 DEBUG video.frame seq=113 trigger=timer capture_us=4217 encode_us=5721 input_ms=0 bytes=205
+2026-12-10T16:47:00.011+08:00 DEBUG video.frame seq=114 trigger=timer capture_us=4197 encode_us=7281 input_ms=0 bytes=1565
+2026-12-10T16:47:00.043+08:00 DEBUG video.frame seq=115 trigger=timer capture_us=4163 encode_us=6383 input_ms=0 bytes=332
+2026-12-10T16:47:00.078+08:00 DEBUG video.frame seq=116 trigger=timer capture_us=4227 encode_us=7758 input_ms=0 bytes=1472
+2026-12-10T16:47:00.109+08:00 DEBUG video.frame seq=117 trigger=timer capture_us=4191 encode_us=6116 input_ms=0 bytes=245
+2026-12-10T16:47:00.136+08:00 DEBUG video.frame seq=118 trigger=timer capture_us=2016 encode_us=2689 input_ms=0 bytes=1513
+2026-12-10T16:47:00.167+08:00 DEBUG video.frame seq=119 trigger=timer capture_us=890 encode_us=1263 input_ms=0 bytes=307
+2026-12-10T16:47:00.203+08:00 DEBUG video.frame seq=120 trigger=timer capture_us=1858 encode_us=3915 input_ms=0 bytes=1465
+2026-12-10T16:47:00.219+08:00 INFO video.pipeline frames_captured=61 frames_encoded=61 frames_sent=0 dropped=803 queue_depth=79 age_p95_ms=0 encode_p95_us=9307 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=61 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:00.240+08:00 DEBUG video.frame seq=121 trigger=timer capture_us=3415 encode_us=6229 input_ms=0 bytes=405
+2026-12-10T16:47:00.275+08:00 DEBUG video.frame seq=122 trigger=timer capture_us=4210 encode_us=7061 input_ms=0 bytes=1408
+2026-12-10T16:47:00.311+08:00 DEBUG video.frame seq=123 trigger=timer capture_us=4237 encode_us=9841 input_ms=0 bytes=709
+2026-12-10T16:47:00.345+08:00 DEBUG video.frame seq=124 trigger=timer capture_us=5337 encode_us=10482 input_ms=0 bytes=1296
+2026-12-10T16:47:00.376+08:00 DEBUG video.frame seq=125 trigger=timer capture_us=5560 encode_us=7538 input_ms=0 bytes=636
+2026-12-10T16:47:00.407+08:00 DEBUG video.frame seq=126 trigger=timer capture_us=4223 encode_us=7319 input_ms=0 bytes=1500
+2026-12-10T16:47:00.439+08:00 DEBUG video.frame seq=127 trigger=timer capture_us=4164 encode_us=6568 input_ms=0 bytes=666
+2026-12-10T16:47:00.473+08:00 DEBUG video.frame seq=128 trigger=timer capture_us=4172 encode_us=7502 input_ms=0 bytes=1370
+2026-12-10T16:47:00.502+08:00 DEBUG video.frame seq=129 trigger=timer capture_us=3221 encode_us=4046 input_ms=0 bytes=653
+2026-12-10T16:47:00.531+08:00 DEBUG video.frame seq=130 trigger=timer capture_us=950 encode_us=1976 input_ms=0 bytes=1371
+2026-12-10T16:47:00.564+08:00 DEBUG video.frame seq=131 trigger=timer capture_us=1063 encode_us=2343 input_ms=0 bytes=2936
+2026-12-10T16:47:00.596+08:00 DEBUG video.frame seq=132 trigger=timer capture_us=945 encode_us=1640 input_ms=0 bytes=1073
+2026-12-10T16:47:00.636+08:00 DEBUG video.frame seq=133 trigger=timer capture_us=4233 encode_us=5534 input_ms=0 bytes=364
+2026-12-10T16:47:00.668+08:00 DEBUG video.frame seq=134 trigger=timer capture_us=2566 encode_us=6263 input_ms=0 bytes=1304
+2026-12-10T16:47:00.703+08:00 DEBUG video.frame seq=135 trigger=timer capture_us=4168 encode_us=6613 input_ms=0 bytes=395
+2026-12-10T16:47:00.729+08:00 DEBUG video.frame seq=136 trigger=timer capture_us=1217 encode_us=2657 input_ms=0 bytes=1330
+2026-12-10T16:47:00.769+08:00 DEBUG video.frame seq=137 trigger=timer capture_us=4199 encode_us=6198 input_ms=0 bytes=340
+2026-12-10T16:47:00.803+08:00 DEBUG video.frame seq=138 trigger=timer capture_us=4168 encode_us=7340 input_ms=0 bytes=1234
+2026-12-10T16:47:00.831+08:00 DEBUG video.frame seq=139 trigger=timer capture_us=4182 encode_us=2174 input_ms=0 bytes=395
+2026-12-10T16:47:00.865+08:00 DEBUG video.frame seq=140 trigger=timer capture_us=2942 encode_us=4698 input_ms=0 bytes=1209
+2026-12-10T16:47:00.901+08:00 DEBUG video.frame seq=141 trigger=timer capture_us=4028 encode_us=6235 input_ms=0 bytes=2007
+2026-12-10T16:47:00.938+08:00 DEBUG video.frame seq=142 trigger=timer capture_us=4246 encode_us=10210 input_ms=0 bytes=19584
+2026-12-10T16:47:00.968+08:00 DEBUG video.frame seq=143 trigger=timer capture_us=4222 encode_us=6707 input_ms=0 bytes=988
+2026-12-10T16:47:01.000+08:00 DEBUG video.frame seq=144 trigger=timer capture_us=4243 encode_us=6271 input_ms=0 bytes=253
+2026-12-10T16:47:01.034+08:00 DEBUG video.frame seq=145 trigger=timer capture_us=4241 encode_us=7523 input_ms=0 bytes=1337
+2026-12-10T16:47:01.067+08:00 DEBUG video.frame seq=146 trigger=timer capture_us=4208 encode_us=7471 input_ms=0 bytes=303
+2026-12-10T16:47:01.101+08:00 DEBUG video.frame seq=147 trigger=timer capture_us=4231 encode_us=7708 input_ms=0 bytes=1407
+2026-12-10T16:47:01.133+08:00 DEBUG video.frame seq=148 trigger=timer capture_us=4197 encode_us=6717 input_ms=0 bytes=242
+2026-12-10T16:47:01.160+08:00 DEBUG video.frame seq=149 trigger=timer capture_us=2306 encode_us=3271 input_ms=0 bytes=1299
+2026-12-10T16:47:01.190+08:00 DEBUG video.frame seq=150 trigger=timer capture_us=907 encode_us=1512 input_ms=0 bytes=421
+2026-12-10T16:47:01.224+08:00 DEBUG video.frame seq=151 trigger=timer capture_us=1033 encode_us=1973 input_ms=0 bytes=2300
+2026-12-10T16:47:01.256+08:00 DEBUG video.frame seq=152 trigger=timer capture_us=1005 encode_us=1640 input_ms=0 bytes=1266
+2026-12-10T16:47:01.289+08:00 DEBUG video.frame seq=153 trigger=timer capture_us=892 encode_us=1401 input_ms=0 bytes=499
+2026-12-10T16:47:01.322+08:00 DEBUG video.frame seq=154 trigger=timer capture_us=1069 encode_us=1755 input_ms=0 bytes=1244
+2026-12-10T16:47:01.355+08:00 DEBUG video.frame seq=155 trigger=timer capture_us=984 encode_us=1526 input_ms=0 bytes=388
+2026-12-10T16:47:01.389+08:00 DEBUG video.frame seq=156 trigger=timer capture_us=1036 encode_us=1872 input_ms=0 bytes=1320
+2026-12-10T16:47:01.421+08:00 DEBUG video.frame seq=157 trigger=timer capture_us=998 encode_us=1517 input_ms=0 bytes=343
+2026-12-10T16:47:01.454+08:00 DEBUG video.frame seq=158 trigger=timer capture_us=994 encode_us=1793 input_ms=0 bytes=1221
+2026-12-10T16:47:01.487+08:00 DEBUG video.frame seq=159 trigger=timer capture_us=1010 encode_us=1479 input_ms=0 bytes=293
+2026-12-10T16:47:01.520+08:00 DEBUG video.frame seq=160 trigger=timer capture_us=1024 encode_us=1781 input_ms=0 bytes=1283
+2026-12-10T16:47:01.554+08:00 DEBUG video.frame seq=161 trigger=timer capture_us=1045 encode_us=1923 input_ms=0 bytes=2500
+2026-12-10T16:47:01.587+08:00 DEBUG video.frame seq=162 trigger=timer capture_us=1092 encode_us=2133 input_ms=0 bytes=896
+2026-12-10T16:47:01.619+08:00 DEBUG video.frame seq=163 trigger=timer capture_us=993 encode_us=1569 input_ms=0 bytes=268
+2026-12-10T16:47:01.652+08:00 DEBUG video.frame seq=164 trigger=timer capture_us=895 encode_us=1770 input_ms=0 bytes=1330
+2026-12-10T16:47:01.689+08:00 DEBUG video.frame seq=165 trigger=timer capture_us=4211 encode_us=1800 input_ms=0 bytes=292
+2026-12-10T16:47:01.727+08:00 DEBUG video.frame seq=166 trigger=timer capture_us=2578 encode_us=8417 input_ms=0 bytes=1422
+2026-12-10T16:47:01.759+08:00 DEBUG video.frame seq=167 trigger=timer capture_us=4213 encode_us=6133 input_ms=0 bytes=406
+2026-12-10T16:47:01.789+08:00 DEBUG video.frame seq=168 trigger=timer capture_us=2449 encode_us=5201 input_ms=0 bytes=1221
+2026-12-10T16:47:01.826+08:00 DEBUG video.frame seq=169 trigger=timer capture_us=4242 encode_us=7442 input_ms=0 bytes=282
+2026-12-10T16:47:01.859+08:00 DEBUG video.frame seq=170 trigger=timer capture_us=4218 encode_us=7402 input_ms=0 bytes=1396
+2026-12-10T16:47:01.887+08:00 DEBUG video.frame seq=171 trigger=timer capture_us=2430 encode_us=3741 input_ms=0 bytes=1890
+2026-12-10T16:47:01.927+08:00 DEBUG video.frame seq=172 trigger=timer capture_us=4343 encode_us=9029 input_ms=0 bytes=1377
+2026-12-10T16:47:01.962+08:00 DEBUG video.frame seq=173 trigger=timer capture_us=4191 encode_us=11529 input_ms=0 bytes=20382
+2026-12-10T16:47:01.992+08:00 DEBUG video.frame seq=174 trigger=timer capture_us=4251 encode_us=7659 input_ms=0 bytes=1595
+2026-12-10T16:47:02.023+08:00 DEBUG video.frame seq=175 trigger=timer capture_us=4193 encode_us=6109 input_ms=0 bytes=292
+2026-12-10T16:47:02.058+08:00 DEBUG video.frame seq=176 trigger=timer capture_us=4190 encode_us=7819 input_ms=0 bytes=1524
+2026-12-10T16:47:02.089+08:00 DEBUG video.frame seq=177 trigger=timer capture_us=4193 encode_us=6068 input_ms=0 bytes=336
+2026-12-10T16:47:02.123+08:00 DEBUG video.frame seq=178 trigger=timer capture_us=4245 encode_us=7433 input_ms=0 bytes=1516
+2026-12-10T16:47:02.150+08:00 DEBUG video.frame seq=179 trigger=timer capture_us=2653 encode_us=3194 input_ms=0 bytes=500
+2026-12-10T16:47:02.180+08:00 DEBUG video.frame seq=180 trigger=timer capture_us=967 encode_us=1677 input_ms=0 bytes=1573
+2026-12-10T16:47:02.216+08:00 DEBUG video.frame seq=181 trigger=timer capture_us=1673 encode_us=3227 input_ms=0 bytes=697
+2026-12-10T16:47:02.219+08:00 INFO video.pipeline frames_captured=61 frames_encoded=61 frames_sent=0 dropped=2329 queue_depth=138 age_p95_ms=0 encode_p95_us=9841 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=61 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:02.255+08:00 DEBUG video.frame seq=182 trigger=timer capture_us=4169 encode_us=7176 input_ms=0 bytes=1635
+2026-12-10T16:47:02.287+08:00 DEBUG video.frame seq=183 trigger=timer capture_us=4225 encode_us=6531 input_ms=0 bytes=293
+2026-12-10T16:47:02.314+08:00 DEBUG video.frame seq=184 trigger=timer capture_us=1425 encode_us=2969 input_ms=0 bytes=1468
+2026-12-10T16:47:02.354+08:00 DEBUG video.frame seq=185 trigger=timer capture_us=4231 encode_us=7126 input_ms=0 bytes=247
+2026-12-10T16:47:02.386+08:00 DEBUG video.frame seq=186 trigger=timer capture_us=4191 encode_us=6496 input_ms=0 bytes=1586
+2026-12-10T16:47:02.414+08:00 DEBUG video.frame seq=187 trigger=timer capture_us=2316 encode_us=2588 input_ms=0 bytes=380
+2026-12-10T16:47:02.453+08:00 DEBUG video.frame seq=188 trigger=timer capture_us=4211 encode_us=7653 input_ms=0 bytes=1314
+2026-12-10T16:47:02.487+08:00 DEBUG video.frame seq=189 trigger=timer capture_us=4167 encode_us=7758 input_ms=0 bytes=263
+2026-12-10T16:47:02.522+08:00 DEBUG video.frame seq=190 trigger=timer capture_us=4161 encode_us=10685 input_ms=0 bytes=1538
+2026-12-10T16:47:02.552+08:00 DEBUG video.frame seq=191 trigger=timer capture_us=4206 encode_us=7422 input_ms=0 bytes=698
+2026-12-10T16:47:02.588+08:00 DEBUG video.frame seq=192 trigger=timer capture_us=4258 encode_us=9783 input_ms=0 bytes=1403
+2026-12-10T16:47:02.619+08:00 DEBUG video.frame seq=193 trigger=timer capture_us=4224 encode_us=8074 input_ms=0 bytes=941
+2026-12-10T16:47:02.652+08:00 DEBUG video.frame seq=194 trigger=timer capture_us=4166 encode_us=8185 input_ms=0 bytes=1470
+2026-12-10T16:47:02.678+08:00 DEBUG video.frame seq=195 trigger=timer capture_us=1841 encode_us=3926 input_ms=0 bytes=846
+2026-12-10T16:47:02.715+08:00 DEBUG video.frame seq=196 trigger=timer capture_us=4191 encode_us=5559 input_ms=0 bytes=1391
+2026-12-10T16:47:02.751+08:00 DEBUG video.frame seq=197 trigger=timer capture_us=5482 encode_us=6954 input_ms=0 bytes=692
+2026-12-10T16:47:02.784+08:00 DEBUG video.frame seq=198 trigger=timer capture_us=4170 encode_us=8669 input_ms=0 bytes=1541
+2026-12-10T16:47:02.818+08:00 DEBUG video.frame seq=199 trigger=timer capture_us=4489 encode_us=8894 input_ms=0 bytes=798
+2026-12-10T16:47:02.852+08:00 DEBUG video.frame seq=200 trigger=timer capture_us=4261 encode_us=10529 input_ms=0 bytes=1397
+2026-12-10T16:47:02.884+08:00 DEBUG video.frame seq=201 trigger=timer capture_us=4204 encode_us=8980 input_ms=0 bytes=2706
+2026-12-10T16:47:02.916+08:00 DEBUG video.frame seq=202 trigger=timer capture_us=4227 encode_us=8272 input_ms=0 bytes=1123
+2026-12-10T16:47:02.946+08:00 DEBUG video.frame seq=203 trigger=timer capture_us=5504 encode_us=4187 input_ms=0 bytes=510
+2026-12-10T16:47:02.982+08:00 DEBUG video.frame seq=204 trigger=timer capture_us=4279 encode_us=8565 input_ms=0 bytes=21769
+2026-12-10T16:47:03.012+08:00 DEBUG video.frame seq=205 trigger=timer capture_us=4213 encode_us=5290 input_ms=0 bytes=1066
+2026-12-10T16:47:03.045+08:00 DEBUG video.frame seq=206 trigger=timer capture_us=4210 encode_us=5416 input_ms=0 bytes=275
+2026-12-10T16:47:03.079+08:00 DEBUG video.frame seq=207 trigger=timer capture_us=4288 encode_us=5727 input_ms=0 bytes=1542
+2026-12-10T16:47:03.111+08:00 DEBUG video.frame seq=208 trigger=timer capture_us=4216 encode_us=4618 input_ms=0 bytes=204
+2026-12-10T16:47:03.144+08:00 DEBUG video.frame seq=209 trigger=timer capture_us=4142 encode_us=5447 input_ms=0 bytes=1515
+2026-12-10T16:47:03.173+08:00 DEBUG video.frame seq=210 trigger=timer capture_us=2554 encode_us=2851 input_ms=0 bytes=250
+2026-12-10T16:47:03.203+08:00 DEBUG video.frame seq=211 trigger=timer capture_us=888 encode_us=1846 input_ms=0 bytes=2666
+2026-12-10T16:47:03.244+08:00 DEBUG video.frame seq=212 trigger=timer capture_us=3608 encode_us=7132 input_ms=0 bytes=1432
+2026-12-10T16:47:03.277+08:00 DEBUG video.frame seq=213 trigger=timer capture_us=4212 encode_us=6375 input_ms=0 bytes=545
+2026-12-10T16:47:03.311+08:00 DEBUG video.frame seq=214 trigger=timer capture_us=4189 encode_us=7199 input_ms=0 bytes=1475
+2026-12-10T16:47:03.340+08:00 DEBUG video.frame seq=215 trigger=timer capture_us=4563 encode_us=2811 input_ms=0 bytes=481
+2026-12-10T16:47:03.381+08:00 DEBUG video.frame seq=216 trigger=timer capture_us=6595 encode_us=8625 input_ms=0 bytes=987
+2026-12-10T16:47:03.410+08:00 DEBUG video.frame seq=217 trigger=timer capture_us=4273 encode_us=7133 input_ms=0 bytes=338
+2026-12-10T16:47:03.444+08:00 DEBUG video.frame seq=218 trigger=timer capture_us=4196 encode_us=8421 input_ms=0 bytes=1100
+2026-12-10T16:47:03.475+08:00 DEBUG video.frame seq=219 trigger=timer capture_us=4184 encode_us=6658 input_ms=0 bytes=465
+2026-12-10T16:47:03.510+08:00 DEBUG video.frame seq=220 trigger=timer capture_us=4319 encode_us=7729 input_ms=0 bytes=1088
+2026-12-10T16:47:03.543+08:00 DEBUG video.frame seq=221 trigger=timer capture_us=4176 encode_us=7785 input_ms=0 bytes=2400
+2026-12-10T16:47:03.575+08:00 DEBUG video.frame seq=222 trigger=timer capture_us=4215 encode_us=6870 input_ms=0 bytes=837
+2026-12-10T16:47:03.607+08:00 DEBUG video.frame seq=223 trigger=timer capture_us=4224 encode_us=6098 input_ms=0 bytes=277
+2026-12-10T16:47:03.643+08:00 DEBUG video.frame seq=224 trigger=timer capture_us=4456 encode_us=8898 input_ms=0 bytes=1251
+2026-12-10T16:47:03.667+08:00 DEBUG video.frame seq=225 trigger=timer capture_us=2300 encode_us=2573 input_ms=0 bytes=400
+2026-12-10T16:47:03.707+08:00 DEBUG video.frame seq=226 trigger=timer capture_us=4199 encode_us=7261 input_ms=0 bytes=1206
+2026-12-10T16:47:03.738+08:00 DEBUG video.frame seq=227 trigger=timer capture_us=1212 encode_us=7900 input_ms=0 bytes=494
+2026-12-10T16:47:03.773+08:00 DEBUG video.frame seq=228 trigger=timer capture_us=4195 encode_us=7349 input_ms=0 bytes=1105
+2026-12-10T16:47:03.804+08:00 DEBUG video.frame seq=229 trigger=timer capture_us=4230 encode_us=5397 input_ms=0 bytes=294
+2026-12-10T16:47:03.840+08:00 DEBUG video.frame seq=230 trigger=timer capture_us=6451 encode_us=5968 input_ms=0 bytes=1478
+2026-12-10T16:47:03.878+08:00 DEBUG video.frame seq=231 trigger=timer capture_us=5457 encode_us=11716 input_ms=0 bytes=1846
+2026-12-10T16:47:03.905+08:00 DEBUG video.frame seq=232 trigger=timer capture_us=4218 encode_us=6848 input_ms=0 bytes=1267
+2026-12-10T16:47:03.937+08:00 DEBUG video.frame seq=233 trigger=timer capture_us=4214 encode_us=6273 input_ms=0 bytes=572
+2026-12-10T16:47:03.972+08:00 DEBUG video.frame seq=234 trigger=timer capture_us=4164 encode_us=8705 input_ms=0 bytes=1509
+2026-12-10T16:47:03.996+08:00 DEBUG video.frame seq=235 trigger=timer capture_us=1790 encode_us=2055 input_ms=0 bytes=510
+2026-12-10T16:47:04.040+08:00 DEBUG video.frame seq=236 trigger=timer capture_us=4226 encode_us=10623 input_ms=0 bytes=24940
+2026-12-10T16:47:04.071+08:00 DEBUG video.frame seq=237 trigger=timer capture_us=4221 encode_us=8218 input_ms=0 bytes=1752
+2026-12-10T16:47:04.072+08:00 DEBUG video.send viewer=1 seq=236 age_ms=42 bytes=24972
+2026-12-10T16:47:04.103+08:00 DEBUG video.frame seq=238 trigger=timer capture_us=4208 encode_us=7429 input_ms=0 bytes=343
+2026-12-10T16:47:04.130+08:00 DEBUG video.send viewer=1 seq=237 age_ms=67 bytes=1784
+2026-12-10T16:47:04.131+08:00 DEBUG video.send viewer=1 seq=238 age_ms=34 bytes=375
+2026-12-10T16:47:04.138+08:00 DEBUG video.frame seq=239 trigger=timer capture_us=5599 encode_us=7775 input_ms=0 bytes=1699
+2026-12-10T16:47:04.163+08:00 DEBUG video.frame seq=240 trigger=timer capture_us=2301 encode_us=2642 input_ms=0 bytes=341
+2026-12-10T16:47:04.190+08:00 DEBUG video.send viewer=1 seq=239 age_ms=60 bytes=1731
+2026-12-10T16:47:04.191+08:00 DEBUG video.send viewer=1 seq=240 age_ms=30 bytes=373
+2026-12-10T16:47:04.193+08:00 DEBUG video.frame seq=241 trigger=timer capture_us=924 encode_us=1874 input_ms=0 bytes=2884
+2026-12-10T16:47:04.220+08:00 INFO video.pipeline frames_captured=60 frames_encoded=60 frames_sent=5 dropped=4898 queue_depth=195 age_p95_ms=67 encode_p95_us=10529 kbps=116.9 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=60 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:04.229+08:00 DEBUG video.frame seq=242 trigger=timer capture_us=2099 encode_us=3731 input_ms=0 bytes=1627
+2026-12-10T16:47:04.241+08:00 INFO video.ack inflight=4 window=3 fps=11 :: holding the clock for unpainted frames
+2026-12-10T16:47:04.241+08:00 DEBUG video.send viewer=1 seq=241 age_ms=49 bytes=2916
+2026-12-10T16:47:04.242+08:00 DEBUG video.send viewer=1 seq=242 age_ms=16 bytes=1659
+2026-12-10T16:47:04.268+08:00 DEBUG video.frame seq=243 trigger=timer capture_us=4208 encode_us=7488 input_ms=0 bytes=820
+2026-12-10T16:47:04.302+08:00 DEBUG video.frame seq=244 trigger=timer capture_us=4191 encode_us=7770 input_ms=0 bytes=1280
+2026-12-10T16:47:04.335+08:00 DEBUG video.send viewer=1 seq=243 age_ms=73 bytes=852
+2026-12-10T16:47:04.335+08:00 DEBUG video.send viewer=1 seq=244 age_ms=41 bytes=1312
+2026-12-10T16:47:04.337+08:00 DEBUG video.frame seq=245 trigger=timer capture_us=4422 encode_us=9523 input_ms=0 bytes=458
+2026-12-10T16:47:04.368+08:00 DEBUG video.frame seq=246 trigger=timer capture_us=4230 encode_us=8505 input_ms=0 bytes=1483
+2026-12-10T16:47:04.400+08:00 DEBUG video.frame seq=247 trigger=timer capture_us=4208 encode_us=6904 input_ms=0 bytes=382
+2026-12-10T16:47:04.423+08:00 DEBUG video.send viewer=1 seq=245 age_ms=95 bytes=490
+2026-12-10T16:47:04.423+08:00 DEBUG video.send viewer=1 seq=246 age_ms=63 bytes=1515
+2026-12-10T16:47:04.423+08:00 DEBUG video.send viewer=1 seq=247 age_ms=30 bytes=414
+2026-12-10T16:47:04.434+08:00 DEBUG video.frame seq=248 trigger=timer capture_us=4234 encode_us=7864 input_ms=0 bytes=1158
+2026-12-10T16:47:04.465+08:00 DEBUG video.frame seq=249 trigger=timer capture_us=4213 encode_us=6357 input_ms=0 bytes=278
+2026-12-10T16:47:04.499+08:00 DEBUG video.frame seq=250 trigger=timer capture_us=4166 encode_us=7660 input_ms=0 bytes=1482
+2026-12-10T16:47:04.513+08:00 DEBUG video.send viewer=1 seq=248 age_ms=87 bytes=1190
+2026-12-10T16:47:04.513+08:00 DEBUG video.send viewer=1 seq=249 age_ms=54 bytes=310
+2026-12-10T16:47:04.514+08:00 DEBUG video.send viewer=1 seq=250 age_ms=21 bytes=1514
+2026-12-10T16:47:04.528+08:00 DEBUG video.frame seq=251 trigger=timer capture_us=3039 encode_us=4109 input_ms=0 bytes=1721
+2026-12-10T16:47:04.565+08:00 DEBUG video.frame seq=252 trigger=timer capture_us=4321 encode_us=7360 input_ms=0 bytes=1329
+2026-12-10T16:47:04.598+08:00 DEBUG video.frame seq=253 trigger=timer capture_us=4249 encode_us=6704 input_ms=0 bytes=706
+2026-12-10T16:47:04.604+08:00 DEBUG video.send viewer=1 seq=251 age_ms=80 bytes=1753
+2026-12-10T16:47:04.604+08:00 DEBUG video.send viewer=1 seq=252 age_ms=46 bytes=1361
+2026-12-10T16:47:04.604+08:00 DEBUG video.send viewer=1 seq=253 age_ms=13 bytes=738
+2026-12-10T16:47:04.632+08:00 DEBUG video.frame seq=254 trigger=timer capture_us=4167 encode_us=7710 input_ms=0 bytes=1556
+2026-12-10T16:47:04.659+08:00 DEBUG video.frame seq=255 trigger=timer capture_us=3208 encode_us=3324 input_ms=0 bytes=552
+2026-12-10T16:47:04.694+08:00 DEBUG video.send viewer=1 seq=254 age_ms=70 bytes=1588
+2026-12-10T16:47:04.695+08:00 DEBUG video.send viewer=1 seq=255 age_ms=38 bytes=584
+2026-12-10T16:47:04.696+08:00 DEBUG video.frame seq=256 trigger=timer capture_us=4193 encode_us=6668 input_ms=0 bytes=1330
+2026-12-10T16:47:04.726+08:00 DEBUG video.frame seq=257 trigger=timer capture_us=3490 encode_us=4103 input_ms=0 bytes=567
+2026-12-10T16:47:04.762+08:00 DEBUG video.frame seq=258 trigger=timer capture_us=4201 encode_us=6158 input_ms=0 bytes=1647
+2026-12-10T16:47:04.785+08:00 DEBUG video.send viewer=1 seq=256 age_ms=95 bytes=1362
+2026-12-10T16:47:04.785+08:00 DEBUG video.send viewer=1 seq=257 age_ms=63 bytes=599
+2026-12-10T16:47:04.785+08:00 DEBUG video.send viewer=1 seq=258 age_ms=29 bytes=1679
+2026-12-10T16:47:04.796+08:00 DEBUG video.frame seq=259 trigger=timer capture_us=4216 encode_us=6718 input_ms=0 bytes=760
+2026-12-10T16:47:04.831+08:00 DEBUG video.frame seq=260 trigger=timer capture_us=4458 encode_us=9186 input_ms=0 bytes=1643
+2026-12-10T16:47:04.859+08:00 DEBUG video.frame seq=261 trigger=timer capture_us=4245 encode_us=4473 input_ms=0 bytes=2141
+2026-12-10T16:47:04.876+08:00 DEBUG video.send viewer=1 seq=259 age_ms=87 bytes=792
+2026-12-10T16:47:04.876+08:00 DEBUG video.send viewer=1 seq=260 age_ms=54 bytes=1675
+2026-12-10T16:47:04.877+08:00 DEBUG video.send viewer=1 seq=261 age_ms=22 bytes=2173
+2026-12-10T16:47:04.895+08:00 DEBUG video.frame seq=262 trigger=timer capture_us=4983 encode_us=6737 input_ms=0 bytes=1301
+2026-12-10T16:47:04.928+08:00 DEBUG video.frame seq=263 trigger=timer capture_us=4204 encode_us=6758 input_ms=0 bytes=636
+2026-12-10T16:47:04.960+08:00 DEBUG video.frame seq=264 trigger=timer capture_us=3107 encode_us=7610 input_ms=0 bytes=1539
+2026-12-10T16:47:04.966+08:00 DEBUG video.send viewer=1 seq=262 age_ms=77 bytes=1333
+2026-12-10T16:47:04.967+08:00 DEBUG video.send viewer=1 seq=263 age_ms=45 bytes=668
+2026-12-10T16:47:04.967+08:00 DEBUG video.send viewer=1 seq=264 age_ms=14 bytes=1571
+2026-12-10T16:47:04.993+08:00 DEBUG video.frame seq=265 trigger=timer capture_us=4187 encode_us=6559 input_ms=0 bytes=557
+2026-12-10T16:47:05.024+08:00 DEBUG video.frame seq=266 trigger=timer capture_us=4162 encode_us=4355 input_ms=0 bytes=1507
+2026-12-10T16:47:05.057+08:00 DEBUG video.send viewer=1 seq=265 age_ms=70 bytes=589
+2026-12-10T16:47:05.057+08:00 DEBUG video.send viewer=1 seq=266 age_ms=37 bytes=1539
+2026-12-10T16:47:05.060+08:00 DEBUG video.frame seq=267 trigger=timer capture_us=4236 encode_us=6566 input_ms=0 bytes=707
+2026-12-10T16:47:05.094+08:00 DEBUG video.frame seq=268 trigger=timer capture_us=4212 encode_us=7923 input_ms=0 bytes=1584
+2026-12-10T16:47:05.125+08:00 DEBUG video.frame seq=269 trigger=timer capture_us=4199 encode_us=6544 input_ms=0 bytes=576
+2026-12-10T16:47:05.148+08:00 DEBUG video.send viewer=1 seq=267 age_ms=94 bytes=739
+2026-12-10T16:47:05.148+08:00 DEBUG video.send viewer=1 seq=268 age_ms=62 bytes=1616
+2026-12-10T16:47:05.148+08:00 DEBUG video.send viewer=1 seq=269 age_ms=29 bytes=608
+2026-12-10T16:47:05.161+08:00 DEBUG video.frame seq=270 trigger=timer capture_us=5716 encode_us=7912 input_ms=0 bytes=1804
+2026-12-10T16:47:05.183+08:00 DEBUG video.frame seq=271 trigger=timer capture_us=876 encode_us=1565 input_ms=0 bytes=2571
+2026-12-10T16:47:05.216+08:00 DEBUG video.frame seq=272 trigger=timer capture_us=920 encode_us=1514 input_ms=0 bytes=1375
+2026-12-10T16:47:05.239+08:00 DEBUG video.send viewer=1 seq=270 age_ms=85 bytes=1836
+2026-12-10T16:47:05.239+08:00 DEBUG video.send viewer=1 seq=271 age_ms=57 bytes=2603
+2026-12-10T16:47:05.239+08:00 DEBUG video.send viewer=1 seq=272 age_ms=24 bytes=1407
+2026-12-10T16:47:05.256+08:00 DEBUG video.frame seq=273 trigger=timer capture_us=3167 encode_us=5909 input_ms=0 bytes=563
+2026-12-10T16:47:05.292+08:00 DEBUG video.frame seq=274 trigger=timer capture_us=4218 encode_us=7781 input_ms=0 bytes=1660
+2026-12-10T16:47:05.323+08:00 DEBUG video.frame seq=275 trigger=timer capture_us=2775 encode_us=7768 input_ms=0 bytes=649
+2026-12-10T16:47:05.329+08:00 DEBUG video.send viewer=1 seq=273 age_ms=79 bytes=595
+2026-12-10T16:47:05.329+08:00 DEBUG video.send viewer=1 seq=274 age_ms=45 bytes=1692
+2026-12-10T16:47:05.330+08:00 DEBUG video.send viewer=1 seq=275 age_ms=14 bytes=681
+2026-12-10T16:47:05.350+08:00 DEBUG video.frame seq=276 trigger=timer capture_us=1467 encode_us=2750 input_ms=0 bytes=1474
+2026-12-10T16:47:05.389+08:00 DEBUG video.frame seq=277 trigger=timer capture_us=4251 encode_us=6367 input_ms=0 bytes=526
+2026-12-10T16:47:05.424+08:00 DEBUG video.frame seq=278 trigger=timer capture_us=4257 encode_us=7868 input_ms=0 bytes=1737
+2026-12-10T16:47:05.455+08:00 DEBUG video.frame seq=279 trigger=timer capture_us=4288 encode_us=6465 input_ms=0 bytes=691
+2026-12-10T16:47:05.490+08:00 DEBUG video.frame seq=280 trigger=timer capture_us=4259 encode_us=8000 input_ms=0 bytes=1509
+2026-12-10T16:47:05.523+08:00 DEBUG video.frame seq=281 trigger=timer capture_us=4293 encode_us=7863 input_ms=0 bytes=2191
+2026-12-10T16:47:05.558+08:00 DEBUG video.frame seq=282 trigger=timer capture_us=4226 encode_us=10289 input_ms=0 bytes=28674
+2026-12-10T16:47:05.587+08:00 DEBUG video.frame seq=283 trigger=timer capture_us=2979 encode_us=7005 input_ms=0 bytes=2103
+2026-12-10T16:47:05.621+08:00 DEBUG video.frame seq=284 trigger=timer capture_us=4449 encode_us=6427 input_ms=0 bytes=261
+2026-12-10T16:47:05.656+08:00 DEBUG video.frame seq=285 trigger=timer capture_us=4242 encode_us=8666 input_ms=0 bytes=1732
+2026-12-10T16:47:05.687+08:00 DEBUG video.frame seq=286 trigger=timer capture_us=4286 encode_us=6637 input_ms=0 bytes=457
+2026-12-10T16:47:05.720+08:00 DEBUG video.frame seq=287 trigger=timer capture_us=4199 encode_us=7527 input_ms=0 bytes=1841
+2026-12-10T16:47:05.753+08:00 DEBUG video.frame seq=288 trigger=timer capture_us=4242 encode_us=7101 input_ms=0 bytes=277
+2026-12-10T16:47:05.787+08:00 DEBUG video.frame seq=289 trigger=timer capture_us=4205 encode_us=8511 input_ms=0 bytes=1640
+2026-12-10T16:47:05.819+08:00 DEBUG video.frame seq=290 trigger=timer capture_us=4225 encode_us=7010 input_ms=0 bytes=614
+2026-12-10T16:47:05.854+08:00 DEBUG video.frame seq=291 trigger=timer capture_us=4348 encode_us=8783 input_ms=0 bytes=3838
+2026-12-10T16:47:05.885+08:00 DEBUG video.frame seq=292 trigger=timer capture_us=4268 encode_us=7354 input_ms=0 bytes=1619
+2026-12-10T16:47:05.917+08:00 DEBUG video.frame seq=293 trigger=timer capture_us=4249 encode_us=6438 input_ms=0 bytes=457
+2026-12-10T16:47:05.952+08:00 DEBUG video.frame seq=294 trigger=timer capture_us=4273 encode_us=7672 input_ms=0 bytes=1560
+2026-12-10T16:47:05.984+08:00 DEBUG video.frame seq=295 trigger=timer capture_us=4219 encode_us=6567 input_ms=0 bytes=353
+2026-12-10T16:47:06.018+08:00 DEBUG video.frame seq=296 trigger=timer capture_us=4085 encode_us=7813 input_ms=0 bytes=1423
+2026-12-10T16:47:06.045+08:00 DEBUG video.frame seq=297 trigger=timer capture_us=2561 encode_us=3984 input_ms=0 bytes=366
+2026-12-10T16:47:06.084+08:00 DEBUG video.frame seq=298 trigger=timer capture_us=4191 encode_us=8308 input_ms=0 bytes=1541
+2026-12-10T16:47:06.115+08:00 DEBUG video.frame seq=299 trigger=timer capture_us=3610 encode_us=7057 input_ms=0 bytes=406
+2026-12-10T16:47:06.150+08:00 DEBUG video.frame seq=300 trigger=timer capture_us=4195 encode_us=8525 input_ms=0 bytes=1332
+2026-12-10T16:47:06.182+08:00 DEBUG video.frame seq=301 trigger=timer capture_us=4199 encode_us=6697 input_ms=0 bytes=830
+2026-12-10T16:47:06.206+08:00 DEBUG video.frame seq=302 trigger=timer capture_us=881 encode_us=1481 input_ms=0 bytes=1514
+2026-12-10T16:47:06.221+08:00 INFO video.pipeline frames_captured=61 frames_encoded=61 frames_sent=35 dropped=60 queue_depth=24 age_p95_ms=95 encode_p95_us=8783 kbps=175.8 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=61 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:06.239+08:00 DEBUG video.frame seq=303 trigger=timer capture_us=869 encode_us=1413 input_ms=0 bytes=811
+2026-12-10T16:47:06.282+08:00 DEBUG video.frame seq=304 trigger=timer capture_us=4192 encode_us=8416 input_ms=0 bytes=1464
+2026-12-10T16:47:06.314+08:00 DEBUG video.frame seq=305 trigger=timer capture_us=4171 encode_us=6862 input_ms=0 bytes=575
+2026-12-10T16:47:06.354+08:00 DEBUG video.frame seq=306 trigger=timer capture_us=4405 encode_us=14383 input_ms=0 bytes=1358
+2026-12-10T16:47:06.384+08:00 DEBUG video.frame seq=307 trigger=timer capture_us=6704 encode_us=8201 input_ms=0 bytes=713
+2026-12-10T16:47:06.413+08:00 DEBUG video.frame seq=308 trigger=timer capture_us=4204 encode_us=7585 input_ms=0 bytes=1499
+2026-12-10T16:47:06.446+08:00 DEBUG video.frame seq=309 trigger=timer capture_us=4217 encode_us=6814 input_ms=0 bytes=670
+2026-12-10T16:47:06.481+08:00 DEBUG video.frame seq=310 trigger=timer capture_us=4199 encode_us=8687 input_ms=0 bytes=1555
+2026-12-10T16:47:06.513+08:00 DEBUG video.frame seq=311 trigger=timer capture_us=3983 encode_us=7945 input_ms=0 bytes=3132
+2026-12-10T16:47:06.548+08:00 DEBUG video.frame seq=312 trigger=timer capture_us=4238 encode_us=10366 input_ms=0 bytes=32173
+2026-12-10T16:47:06.577+08:00 DEBUG video.frame seq=313 trigger=timer capture_us=4163 encode_us=6372 input_ms=0 bytes=1320
+2026-12-10T16:47:06.609+08:00 DEBUG video.frame seq=314 trigger=timer capture_us=4191 encode_us=5564 input_ms=0 bytes=221
+2026-12-10T16:47:06.644+08:00 DEBUG video.frame seq=315 trigger=timer capture_us=4196 encode_us=7160 input_ms=0 bytes=1533
+2026-12-10T16:47:06.670+08:00 DEBUG video.frame seq=316 trigger=timer capture_us=1529 encode_us=2948 input_ms=0 bytes=217
+2026-12-10T16:47:06.711+08:00 DEBUG video.frame seq=317 trigger=timer capture_us=4152 encode_us=7819 input_ms=0 bytes=1346
+2026-12-10T16:47:06.740+08:00 DEBUG video.frame seq=318 trigger=timer capture_us=1297 encode_us=7087 input_ms=0 bytes=330
+2026-12-10T16:47:06.777+08:00 DEBUG video.frame seq=319 trigger=timer capture_us=4297 encode_us=8551 input_ms=0 bytes=1382
+2026-12-10T16:47:06.809+08:00 DEBUG video.frame seq=320 trigger=timer capture_us=4161 encode_us=6824 input_ms=0 bytes=219
+2026-12-10T16:47:06.843+08:00 DEBUG video.frame seq=321 trigger=timer capture_us=4203 encode_us=8325 input_ms=0 bytes=2474
+2026-12-10T16:47:06.876+08:00 DEBUG video.frame seq=322 trigger=timer capture_us=4450 encode_us=7481 input_ms=0 bytes=1237
+2026-12-10T16:47:06.908+08:00 DEBUG video.frame seq=323 trigger=timer capture_us=4346 encode_us=6954 input_ms=0 bytes=872
+2026-12-10T16:47:06.942+08:00 DEBUG video.frame seq=324 trigger=timer capture_us=4229 encode_us=7649 input_ms=0 bytes=1379
+2026-12-10T16:47:06.973+08:00 DEBUG video.frame seq=325 trigger=timer capture_us=4232 encode_us=6258 input_ms=0 bytes=361
+2026-12-10T16:47:07.007+08:00 DEBUG video.frame seq=326 trigger=timer capture_us=4199 encode_us=7274 input_ms=0 bytes=1295
+2026-12-10T16:47:07.040+08:00 DEBUG video.frame seq=327 trigger=timer capture_us=4199 encode_us=6732 input_ms=0 bytes=479
+2026-12-10T16:47:07.073+08:00 DEBUG video.frame seq=328 trigger=timer capture_us=4223 encode_us=7399 input_ms=0 bytes=1168
+2026-12-10T16:47:07.106+08:00 DEBUG video.frame seq=329 trigger=timer capture_us=4284 encode_us=6590 input_ms=0 bytes=486
+2026-12-10T16:47:07.139+08:00 DEBUG video.frame seq=330 trigger=timer capture_us=4269 encode_us=7307 input_ms=0 bytes=1190
+2026-12-10T16:47:07.174+08:00 DEBUG video.frame seq=331 trigger=timer capture_us=4258 encode_us=8609 input_ms=0 bytes=1920
+2026-12-10T16:47:07.197+08:00 DEBUG video.frame seq=332 trigger=timer capture_us=1532 encode_us=2152 input_ms=0 bytes=1188
+2026-12-10T16:47:07.229+08:00 DEBUG video.frame seq=333 trigger=timer capture_us=883 encode_us=1565 input_ms=0 bytes=756
+2026-12-10T16:47:07.272+08:00 DEBUG video.frame seq=334 trigger=timer capture_us=4209 encode_us=8290 input_ms=0 bytes=1430
+2026-12-10T16:47:07.301+08:00 DEBUG video.frame seq=335 trigger=timer capture_us=3893 encode_us=4217 input_ms=0 bytes=565
+2026-12-10T16:47:07.329+08:00 DEBUG video.frame seq=336 trigger=timer capture_us=1212 encode_us=2305 input_ms=0 bytes=1384
+2026-12-10T16:47:07.361+08:00 DEBUG video.frame seq=337 trigger=timer capture_us=966 encode_us=1502 input_ms=0 bytes=695
+2026-12-10T16:47:07.395+08:00 DEBUG video.frame seq=338 trigger=timer capture_us=1010 encode_us=2052 input_ms=0 bytes=1530
+2026-12-10T16:47:07.427+08:00 DEBUG video.frame seq=339 trigger=timer capture_us=909 encode_us=1432 input_ms=0 bytes=714
+2026-12-10T16:47:07.460+08:00 DEBUG video.frame seq=340 trigger=timer capture_us=961 encode_us=1717 input_ms=0 bytes=1494
+2026-12-10T16:47:07.493+08:00 DEBUG video.frame seq=341 trigger=timer capture_us=1003 encode_us=1813 input_ms=0 bytes=3047
+2026-12-10T16:47:07.526+08:00 DEBUG video.frame seq=342 trigger=timer capture_us=942 encode_us=1509 input_ms=0 bytes=1077
+2026-12-10T16:47:07.559+08:00 DEBUG video.frame seq=343 trigger=timer capture_us=917 encode_us=1367 input_ms=0 bytes=377
+2026-12-10T16:47:07.594+08:00 DEBUG video.frame seq=344 trigger=timer capture_us=973 encode_us=2934 input_ms=0 bytes=37369
+2026-12-10T16:47:07.625+08:00 DEBUG video.frame seq=345 trigger=timer capture_us=907 encode_us=1566 input_ms=0 bytes=1467
+2026-12-10T16:47:07.658+08:00 DEBUG video.frame seq=346 trigger=timer capture_us=1368 encode_us=1356 input_ms=0 bytes=209
+2026-12-10T16:47:07.701+08:00 DEBUG video.frame seq=347 trigger=timer capture_us=4166 encode_us=7926 input_ms=0 bytes=1616
+2026-12-10T16:47:07.732+08:00 DEBUG video.frame seq=348 trigger=timer capture_us=4177 encode_us=5988 input_ms=0 bytes=215
+2026-12-10T16:47:07.767+08:00 DEBUG video.frame seq=349 trigger=timer capture_us=4183 encode_us=8024 input_ms=0 bytes=1532
+2026-12-10T16:47:07.801+08:00 DEBUG video.frame seq=350 trigger=timer capture_us=6559 encode_us=6341 input_ms=0 bytes=336
+2026-12-10T16:47:07.839+08:00 DEBUG video.frame seq=351 trigger=timer capture_us=5002 encode_us=13255 input_ms=0 bytes=2891
+2026-12-10T16:47:07.864+08:00 DEBUG video.frame seq=352 trigger=timer capture_us=4034 encode_us=6505 input_ms=0 bytes=1207
+2026-12-10T16:47:07.898+08:00 DEBUG video.frame seq=353 trigger=timer capture_us=4703 encode_us=6869 input_ms=0 bytes=635
+2026-12-10T16:47:07.923+08:00 DEBUG video.frame seq=354 trigger=timer capture_us=995 encode_us=2122 input_ms=0 bytes=1220
+2026-12-10T16:47:07.963+08:00 DEBUG video.frame seq=355 trigger=timer capture_us=4225 encode_us=6594 input_ms=0 bytes=452
+2026-12-10T16:47:07.997+08:00 DEBUG video.frame seq=356 trigger=timer capture_us=4180 encode_us=7531 input_ms=0 bytes=1233
+2026-12-10T16:47:08.029+08:00 DEBUG video.frame seq=357 trigger=timer capture_us=4206 encode_us=6287 input_ms=0 bytes=394
+2026-12-10T16:47:08.063+08:00 DEBUG video.frame seq=358 trigger=timer capture_us=4200 encode_us=7292 input_ms=0 bytes=1326
+2026-12-10T16:47:08.089+08:00 DEBUG video.frame seq=359 trigger=timer capture_us=1449 encode_us=2619 input_ms=0 bytes=360
+2026-12-10T16:47:08.129+08:00 DEBUG video.frame seq=360 trigger=timer capture_us=4179 encode_us=7241 input_ms=0 bytes=1179
+2026-12-10T16:47:08.163+08:00 DEBUG video.frame seq=361 trigger=timer capture_us=4192 encode_us=8158 input_ms=0 bytes=1597
+2026-12-10T16:47:08.187+08:00 DEBUG video.frame seq=362 trigger=timer capture_us=1247 encode_us=2437 input_ms=0 bytes=1326
+2026-12-10T16:47:08.219+08:00 DEBUG video.frame seq=363 trigger=timer capture_us=884 encode_us=1690 input_ms=0 bytes=533
+2026-12-10T16:47:08.221+08:00 INFO video.pipeline frames_captured=61 frames_encoded=61 frames_sent=0 dropped=709 queue_depth=86 age_p95_ms=0 encode_p95_us=8687 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=61 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:08.259+08:00 DEBUG video.frame seq=364 trigger=timer capture_us=2754 encode_us=6468 input_ms=0 bytes=1534
+2026-12-10T16:47:08.293+08:00 DEBUG video.frame seq=365 trigger=timer capture_us=4235 encode_us=6099 input_ms=0 bytes=483
+2026-12-10T16:47:08.328+08:00 DEBUG video.frame seq=366 trigger=timer capture_us=4187 encode_us=8095 input_ms=0 bytes=1420
+2026-12-10T16:47:08.365+08:00 DEBUG video.frame seq=367 trigger=timer capture_us=6727 encode_us=9736 input_ms=0 bytes=675
+2026-12-10T16:47:08.392+08:00 DEBUG video.frame seq=368 trigger=timer capture_us=4218 encode_us=6429 input_ms=0 bytes=1540
+2026-12-10T16:47:08.425+08:00 DEBUG video.frame seq=369 trigger=timer capture_us=4174 encode_us=6350 input_ms=0 bytes=607
+2026-12-10T16:47:08.459+08:00 DEBUG video.frame seq=370 trigger=timer capture_us=4190 encode_us=7359 input_ms=0 bytes=1511
+2026-12-10T16:47:08.494+08:00 DEBUG video.frame seq=371 trigger=timer capture_us=4193 encode_us=8929 input_ms=0 bytes=3496
+2026-12-10T16:47:08.525+08:00 DEBUG video.frame seq=372 trigger=timer capture_us=4169 encode_us=7676 input_ms=0 bytes=1226
+2026-12-10T16:47:08.558+08:00 DEBUG video.frame seq=373 trigger=timer capture_us=4166 encode_us=6770 input_ms=0 bytes=225
+2026-12-10T16:47:08.592+08:00 DEBUG video.frame seq=374 trigger=timer capture_us=4221 encode_us=8539 input_ms=0 bytes=1449
+2026-12-10T16:47:08.619+08:00 DEBUG video.frame seq=375 trigger=timer capture_us=3169 encode_us=3595 input_ms=0 bytes=430
+2026-12-10T16:47:08.663+08:00 DEBUG video.frame seq=376 trigger=timer capture_us=4170 encode_us=13540 input_ms=0 bytes=44208
+2026-12-10T16:47:08.689+08:00 DEBUG video.frame seq=377 trigger=timer capture_us=3540 encode_us=7079 input_ms=0 bytes=1576
+2026-12-10T16:47:08.721+08:00 DEBUG video.frame seq=378 trigger=timer capture_us=3606 encode_us=5431 input_ms=0 bytes=223
+2026-12-10T16:47:08.758+08:00 DEBUG video.frame seq=379 trigger=timer capture_us=4263 encode_us=9086 input_ms=0 bytes=1812
+2026-12-10T16:47:08.791+08:00 DEBUG video.frame seq=380 trigger=timer capture_us=6734 encode_us=6593 input_ms=0 bytes=200
+2026-12-10T16:47:08.826+08:00 DEBUG video.frame seq=381 trigger=timer capture_us=5663 encode_us=9177 input_ms=0 bytes=2273
+2026-12-10T16:47:08.858+08:00 DEBUG video.frame seq=382 trigger=timer capture_us=4192 encode_us=10086 input_ms=0 bytes=1383
+2026-12-10T16:47:08.888+08:00 DEBUG video.frame seq=383 trigger=timer capture_us=4559 encode_us=6315 input_ms=0 bytes=609
+2026-12-10T16:47:08.921+08:00 DEBUG video.frame seq=384 trigger=timer capture_us=4223 encode_us=7373 input_ms=0 bytes=1316
+2026-12-10T16:47:08.953+08:00 DEBUG video.frame seq=385 trigger=timer capture_us=4289 encode_us=6254 input_ms=0 bytes=379
+2026-12-10T16:47:08.987+08:00 DEBUG video.frame seq=386 trigger=timer capture_us=4201 encode_us=7179 input_ms=0 bytes=1239
+2026-12-10T16:47:09.019+08:00 DEBUG video.frame seq=387 trigger=timer capture_us=4192 encode_us=6327 input_ms=0 bytes=436
+2026-12-10T16:47:09.053+08:00 DEBUG video.frame seq=388 trigger=timer capture_us=4184 encode_us=7561 input_ms=0 bytes=1237
+2026-12-10T16:47:09.085+08:00 DEBUG video.frame seq=389 trigger=timer capture_us=4174 encode_us=6001 input_ms=0 bytes=326
+2026-12-10T16:47:09.119+08:00 DEBUG video.frame seq=390 trigger=timer capture_us=4237 encode_us=7360 input_ms=0 bytes=1282
+2026-12-10T16:47:09.149+08:00 DEBUG video.frame seq=391 trigger=timer capture_us=3858 encode_us=4552 input_ms=0 bytes=1889
+2026-12-10T16:47:09.184+08:00 DEBUG video.frame seq=392 trigger=timer capture_us=4188 encode_us=5970 input_ms=0 bytes=1159
+2026-12-10T16:47:09.209+08:00 DEBUG video.frame seq=393 trigger=timer capture_us=923 encode_us=1451 input_ms=0 bytes=700
+2026-12-10T16:47:09.242+08:00 DEBUG video.frame seq=394 trigger=timer capture_us=904 encode_us=1795 input_ms=0 bytes=1365
+2026-12-10T16:47:09.284+08:00 DEBUG video.frame seq=395 trigger=timer capture_us=4352 encode_us=6632 input_ms=0 bytes=567
+2026-12-10T16:47:09.318+08:00 DEBUG video.frame seq=396 trigger=timer capture_us=4192 encode_us=7811 input_ms=0 bytes=1412
+2026-12-10T16:47:09.353+08:00 DEBUG video.frame seq=397 trigger=timer capture_us=6600 encode_us=7298 input_ms=0 bytes=535
+2026-12-10T16:47:09.380+08:00 DEBUG video.frame seq=398 trigger=timer capture_us=4201 encode_us=4136 input_ms=0 bytes=1683
+2026-12-10T16:47:09.416+08:00 DEBUG video.frame seq=399 trigger=timer capture_us=4216 encode_us=6703 input_ms=0 bytes=693
+2026-12-10T16:47:09.450+08:00 DEBUG video.frame seq=400 trigger=timer capture_us=4213 encode_us=7839 input_ms=0 bytes=1541
+2026-12-10T16:47:09.482+08:00 DEBUG video.frame seq=401 trigger=timer capture_us=4209 encode_us=7460 input_ms=0 bytes=3048
+2026-12-10T16:47:09.515+08:00 DEBUG video.frame seq=402 trigger=timer capture_us=4205 encode_us=7072 input_ms=0 bytes=1071
+2026-12-10T16:47:09.548+08:00 DEBUG video.frame seq=403 trigger=timer capture_us=4184 encode_us=6932 input_ms=0 bytes=393
+2026-12-10T16:47:09.582+08:00 DEBUG video.frame seq=404 trigger=timer capture_us=4178 encode_us=7882 input_ms=0 bytes=1323
+2026-12-10T16:47:09.613+08:00 DEBUG video.frame seq=405 trigger=timer capture_us=4206 encode_us=6060 input_ms=0 bytes=352
+2026-12-10T16:47:09.647+08:00 DEBUG video.frame seq=406 trigger=timer capture_us=4220 encode_us=6942 input_ms=0 bytes=1272
+2026-12-10T16:47:09.677+08:00 DEBUG video.frame seq=407 trigger=timer capture_us=3315 encode_us=5112 input_ms=0 bytes=12491
+2026-12-10T16:47:09.712+08:00 DEBUG video.frame seq=408 trigger=timer capture_us=4205 encode_us=6288 input_ms=0 bytes=717
+2026-12-10T16:47:09.744+08:00 DEBUG video.frame seq=409 trigger=timer capture_us=4192 encode_us=4754 input_ms=0 bytes=228
+2026-12-10T16:47:09.780+08:00 DEBUG video.frame seq=410 trigger=timer capture_us=4412 encode_us=7464 input_ms=0 bytes=1529
+2026-12-10T16:47:09.807+08:00 DEBUG video.frame seq=411 trigger=timer capture_us=2061 encode_us=4194 input_ms=0 bytes=739
+2026-12-10T16:47:09.850+08:00 DEBUG video.frame seq=412 trigger=timer capture_us=5533 encode_us=11310 input_ms=0 bytes=1189
+2026-12-10T16:47:09.880+08:00 DEBUG video.frame seq=413 trigger=timer capture_us=6071 encode_us=7498 input_ms=0 bytes=342
+2026-12-10T16:47:09.912+08:00 DEBUG video.frame seq=414 trigger=timer capture_us=4212 encode_us=8052 input_ms=0 bytes=1266
+2026-12-10T16:47:09.943+08:00 DEBUG video.frame seq=415 trigger=timer capture_us=4165 encode_us=6306 input_ms=0 bytes=335
+2026-12-10T16:47:09.977+08:00 DEBUG video.frame seq=416 trigger=timer capture_us=4156 encode_us=7322 input_ms=0 bytes=1288
+2026-12-10T16:47:10.009+08:00 DEBUG video.frame seq=417 trigger=timer capture_us=4198 encode_us=5869 input_ms=0 bytes=392
+2026-12-10T16:47:10.043+08:00 DEBUG video.frame seq=418 trigger=timer capture_us=4225 encode_us=7297 input_ms=0 bytes=1269
+2026-12-10T16:47:10.075+08:00 DEBUG video.frame seq=419 trigger=timer capture_us=4225 encode_us=6110 input_ms=0 bytes=451
+2026-12-10T16:47:10.101+08:00 DEBUG video.frame seq=420 trigger=timer capture_us=880 encode_us=2283 input_ms=0 bytes=1067
+2026-12-10T16:47:10.135+08:00 DEBUG video.frame seq=421 trigger=timer capture_us=1356 encode_us=2711 input_ms=0 bytes=2425
+2026-12-10T16:47:10.168+08:00 DEBUG video.frame seq=422 trigger=timer capture_us=1368 encode_us=2488 input_ms=0 bytes=794
+2026-12-10T16:47:10.201+08:00 DEBUG video.frame seq=423 trigger=timer capture_us=1356 encode_us=3036 input_ms=0 bytes=489
+2026-12-10T16:47:10.222+08:00 INFO video.pipeline frames_captured=60 frames_encoded=60 frames_sent=0 dropped=1922 queue_depth=147 age_p95_ms=0 encode_p95_us=9736 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=60 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:10.232+08:00 DEBUG video.frame seq=424 trigger=timer capture_us=933 encode_us=1554 input_ms=0 bytes=802
+2026-12-10T16:47:10.265+08:00 DEBUG video.frame seq=425 trigger=timer capture_us=920 encode_us=1363 input_ms=0 bytes=269
+2026-12-10T16:47:10.302+08:00 DEBUG video.frame seq=426 trigger=timer capture_us=2629 encode_us=3744 input_ms=0 bytes=1178
+2026-12-10T16:47:10.346+08:00 DEBUG video.frame seq=427 trigger=timer capture_us=6200 encode_us=11454 input_ms=0 bytes=413
+2026-12-10T16:47:10.368+08:00 DEBUG video.frame seq=428 trigger=timer capture_us=2548 encode_us=3520 input_ms=0 bytes=1405
+2026-12-10T16:47:10.405+08:00 DEBUG video.frame seq=429 trigger=timer capture_us=4167 encode_us=6291 input_ms=0 bytes=354
+2026-12-10T16:47:10.440+08:00 DEBUG video.frame seq=430 trigger=timer capture_us=4179 encode_us=8628 input_ms=0 bytes=1217
+2026-12-10T16:47:10.473+08:00 DEBUG video.frame seq=431 trigger=timer capture_us=4210 encode_us=8242 input_ms=0 bytes=2899
+2026-12-10T16:47:10.504+08:00 DEBUG video.frame seq=432 trigger=timer capture_us=4170 encode_us=6582 input_ms=0 bytes=821
+2026-12-10T16:47:10.537+08:00 DEBUG video.frame seq=433 trigger=timer capture_us=4154 encode_us=6081 input_ms=0 bytes=329
+2026-12-10T16:47:10.571+08:00 DEBUG video.frame seq=434 trigger=timer capture_us=4208 encode_us=7300 input_ms=0 bytes=1322
+2026-12-10T16:47:10.603+08:00 DEBUG video.frame seq=435 trigger=timer capture_us=4202 encode_us=6278 input_ms=0 bytes=391
+2026-12-10T16:47:10.637+08:00 DEBUG video.frame seq=436 trigger=timer capture_us=4182 encode_us=7505 input_ms=0 bytes=1061
+2026-12-10T16:47:10.664+08:00 DEBUG video.frame seq=437 trigger=timer capture_us=2212 encode_us=2869 input_ms=0 bytes=329
+2026-12-10T16:47:10.705+08:00 DEBUG video.frame seq=438 trigger=timer capture_us=4195 encode_us=9540 input_ms=0 bytes=33330
+2026-12-10T16:47:10.729+08:00 DEBUG video.frame seq=439 trigger=timer capture_us=1448 encode_us=2770 input_ms=0 bytes=1508
+2026-12-10T16:47:10.768+08:00 DEBUG video.frame seq=440 trigger=timer capture_us=4191 encode_us=6000 input_ms=0 bytes=273
+2026-12-10T16:47:10.804+08:00 DEBUG video.frame seq=441 trigger=timer capture_us=4241 encode_us=8812 input_ms=0 bytes=2357
+2026-12-10T16:47:10.838+08:00 DEBUG video.frame seq=442 trigger=timer capture_us=4810 encode_us=9038 input_ms=0 bytes=1421
+2026-12-10T16:47:10.866+08:00 DEBUG video.frame seq=443 trigger=timer capture_us=4230 encode_us=4640 input_ms=0 bytes=643
+2026-12-10T16:47:10.901+08:00 DEBUG video.frame seq=444 trigger=timer capture_us=4208 encode_us=7547 input_ms=0 bytes=1147
+2026-12-10T16:47:10.930+08:00 DEBUG video.frame seq=445 trigger=timer capture_us=2403 encode_us=5232 input_ms=0 bytes=446
+2026-12-10T16:47:10.967+08:00 DEBUG video.frame seq=446 trigger=timer capture_us=4235 encode_us=7011 input_ms=0 bytes=1087
+2026-12-10T16:47:10.999+08:00 DEBUG video.frame seq=447 trigger=timer capture_us=4169 encode_us=6188 input_ms=0 bytes=410
+2026-12-10T16:47:11.034+08:00 DEBUG video.frame seq=448 trigger=timer capture_us=4224 encode_us=7835 input_ms=0 bytes=1263
+2026-12-10T16:47:11.065+08:00 DEBUG video.frame seq=449 trigger=timer capture_us=4232 encode_us=5693 input_ms=0 bytes=366
+2026-12-10T16:47:11.099+08:00 DEBUG video.frame seq=450 trigger=timer capture_us=4204 encode_us=7232 input_ms=0 bytes=1410
+2026-12-10T16:47:11.132+08:00 DEBUG video.frame seq=451 trigger=timer capture_us=4225 encode_us=7367 input_ms=0 bytes=2012
+2026-12-10T16:47:11.165+08:00 DEBUG video.frame seq=452 trigger=timer capture_us=4238 encode_us=6723 input_ms=0 bytes=1366
+2026-12-10T16:47:11.195+08:00 DEBUG video.frame seq=453 trigger=timer capture_us=4042 encode_us=4404 input_ms=0 bytes=593
+2026-12-10T16:47:11.223+08:00 DEBUG video.frame seq=454 trigger=timer capture_us=1100 encode_us=1883 input_ms=0 bytes=1367
+2026-12-10T16:47:11.255+08:00 DEBUG video.frame seq=455 trigger=timer capture_us=1081 encode_us=1572 input_ms=0 bytes=558
+2026-12-10T16:47:11.297+08:00 DEBUG video.frame seq=456 trigger=timer capture_us=4191 encode_us=6818 input_ms=0 bytes=1347
+2026-12-10T16:47:11.325+08:00 DEBUG video.frame seq=457 trigger=timer capture_us=4397 encode_us=2079 input_ms=0 bytes=684
+2026-12-10T16:47:11.362+08:00 DEBUG video.frame seq=458 trigger=timer capture_us=4216 encode_us=6415 input_ms=0 bytes=1397
+2026-12-10T16:47:11.397+08:00 DEBUG video.frame seq=459 trigger=timer capture_us=4207 encode_us=8347 input_ms=0 bytes=772
+2026-12-10T16:47:11.430+08:00 DEBUG video.frame seq=460 trigger=timer capture_us=4192 encode_us=8003 input_ms=0 bytes=1423
+2026-12-10T16:47:11.462+08:00 DEBUG video.frame seq=461 trigger=timer capture_us=4240 encode_us=7267 input_ms=0 bytes=2915
+2026-12-10T16:47:11.495+08:00 DEBUG video.frame seq=462 trigger=timer capture_us=4240 encode_us=6872 input_ms=0 bytes=1088
+2026-12-10T16:47:11.527+08:00 DEBUG video.frame seq=463 trigger=timer capture_us=4199 encode_us=6125 input_ms=0 bytes=304
+2026-12-10T16:47:11.562+08:00 DEBUG video.frame seq=464 trigger=timer capture_us=4166 encode_us=8310 input_ms=0 bytes=1261
+2026-12-10T16:47:11.593+08:00 DEBUG video.frame seq=465 trigger=timer capture_us=4178 encode_us=5755 input_ms=0 bytes=282
+2026-12-10T16:47:11.628+08:00 DEBUG video.frame seq=466 trigger=timer capture_us=4203 encode_us=8240 input_ms=0 bytes=1312
+2026-12-10T16:47:11.658+08:00 DEBUG video.frame seq=467 trigger=timer capture_us=5377 encode_us=3881 input_ms=0 bytes=370
+2026-12-10T16:47:11.694+08:00 DEBUG video.frame seq=468 trigger=timer capture_us=4215 encode_us=7832 input_ms=0 bytes=1274
+2026-12-10T16:47:11.717+08:00 DEBUG video.frame seq=469 trigger=timer capture_us=975 encode_us=1523 input_ms=0 bytes=364
+2026-12-10T16:47:11.758+08:00 DEBUG video.frame seq=470 trigger=timer capture_us=4216 encode_us=5980 input_ms=0 bytes=1276
+2026-12-10T16:47:11.795+08:00 DEBUG video.frame seq=471 trigger=timer capture_us=4338 encode_us=10484 input_ms=0 bytes=12440
+2026-12-10T16:47:11.827+08:00 DEBUG video.frame seq=472 trigger=timer capture_us=4161 encode_us=8782 input_ms=0 bytes=1318
+2026-12-10T16:47:11.859+08:00 DEBUG video.frame seq=473 trigger=timer capture_us=4126 encode_us=8145 input_ms=0 bytes=269
+2026-12-10T16:47:11.894+08:00 DEBUG video.frame seq=474 trigger=timer capture_us=5779 encode_us=8464 input_ms=0 bytes=1712
+2026-12-10T16:47:11.924+08:00 DEBUG video.frame seq=475 trigger=timer capture_us=4287 encode_us=7344 input_ms=0 bytes=412
+2026-12-10T16:47:11.958+08:00 DEBUG video.frame seq=476 trigger=timer capture_us=4341 encode_us=7779 input_ms=0 bytes=1448
+2026-12-10T16:47:11.989+08:00 DEBUG video.frame seq=477 trigger=timer capture_us=4190 encode_us=6472 input_ms=0 bytes=353
+2026-12-10T16:47:12.023+08:00 DEBUG video.frame seq=478 trigger=timer capture_us=4220 encode_us=7640 input_ms=0 bytes=1845
+2026-12-10T16:47:12.055+08:00 DEBUG video.frame seq=479 trigger=timer capture_us=4236 encode_us=6485 input_ms=0 bytes=371
+2026-12-10T16:47:12.090+08:00 DEBUG video.frame seq=480 trigger=timer capture_us=4176 encode_us=7827 input_ms=0 bytes=2005
+2026-12-10T16:47:12.121+08:00 DEBUG video.frame seq=481 trigger=timer capture_us=4238 encode_us=6142 input_ms=0 bytes=587
+2026-12-10T16:47:12.151+08:00 DEBUG video.frame seq=482 trigger=timer capture_us=2824 encode_us=4160 input_ms=0 bytes=1844
+2026-12-10T16:47:12.179+08:00 DEBUG video.frame seq=483 trigger=timer capture_us=893 encode_us=1562 input_ms=0 bytes=694
+2026-12-10T16:47:12.212+08:00 DEBUG video.frame seq=484 trigger=timer capture_us=889 encode_us=1766 input_ms=0 bytes=1647
+2026-12-10T16:47:12.223+08:00 INFO video.pipeline frames_captured=61 frames_encoded=61 frames_sent=0 dropped=4147 queue_depth=208 age_p95_ms=0 encode_p95_us=9038 kbps=0.0 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=61 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:12.245+08:00 DEBUG video.frame seq=485 trigger=timer capture_us=913 encode_us=1495 input_ms=0 bytes=637
+2026-12-10T16:47:12.278+08:00 DEBUG video.frame seq=486 trigger=timer capture_us=899 encode_us=1881 input_ms=0 bytes=1691
+2026-12-10T16:47:12.313+08:00 DEBUG video.frame seq=487 trigger=timer capture_us=1672 encode_us=2409 input_ms=0 bytes=732
+2026-12-10T16:47:12.345+08:00 DEBUG video.frame seq=488 trigger=timer capture_us=1013 encode_us=1923 input_ms=0 bytes=1466
+2026-12-10T16:47:12.385+08:00 DEBUG video.frame seq=489 trigger=timer capture_us=4246 encode_us=6318 input_ms=0 bytes=659
+2026-12-10T16:47:12.417+08:00 DEBUG video.frame seq=490 trigger=timer capture_us=3828 encode_us=5405 input_ms=0 bytes=1548
+2026-12-10T16:47:12.452+08:00 DEBUG video.frame seq=491 trigger=timer capture_us=4252 encode_us=7501 input_ms=0 bytes=3424
+2026-12-10T16:47:12.486+08:00 DEBUG video.frame seq=492 trigger=timer capture_us=4180 encode_us=7916 input_ms=0 bytes=1283
+2026-12-10T16:47:12.517+08:00 DEBUG video.frame seq=493 trigger=timer capture_us=4207 encode_us=6334 input_ms=0 bytes=429
+2026-12-10T16:47:12.551+08:00 DEBUG video.frame seq=494 trigger=timer capture_us=4203 encode_us=7369 input_ms=0 bytes=1504
+2026-12-10T16:47:12.583+08:00 DEBUG video.frame seq=495 trigger=timer capture_us=4212 encode_us=5845 input_ms=0 bytes=386
+2026-12-10T16:47:12.618+08:00 DEBUG video.frame seq=496 trigger=timer capture_us=4196 encode_us=8038 input_ms=0 bytes=1298
+2026-12-10T16:47:12.649+08:00 DEBUG video.frame seq=497 trigger=timer capture_us=4198 encode_us=6372 input_ms=0 bytes=289
+2026-12-10T16:47:12.680+08:00 DEBUG video.frame seq=498 trigger=timer capture_us=3642 encode_us=4784 input_ms=0 bytes=1428
+2026-12-10T16:47:12.715+08:00 DEBUG video.frame seq=499 trigger=timer capture_us=4199 encode_us=6225 input_ms=0 bytes=398
+2026-12-10T16:47:12.750+08:00 DEBUG video.frame seq=500 trigger=timer capture_us=4210 encode_us=7823 input_ms=0 bytes=1305
+2026-12-10T16:47:12.782+08:00 DEBUG video.frame seq=501 trigger=timer capture_us=4190 encode_us=7195 input_ms=0 bytes=740
+2026-12-10T16:47:12.814+08:00 DEBUG video.frame seq=502 trigger=timer capture_us=4496 encode_us=5691 input_ms=0 bytes=1231
+2026-12-10T16:47:12.856+08:00 DEBUG video.frame seq=503 trigger=timer capture_us=4036 encode_us=15671 input_ms=0 bytes=33190
+2026-12-10T16:47:12.873+08:00 DEBUG video.frame seq=504 trigger=timer capture_us=1232 encode_us=2311 input_ms=0 bytes=1758
+2026-12-10T16:47:12.913+08:00 DEBUG video.frame seq=505 trigger=timer capture_us=4214 encode_us=6151 input_ms=0 bytes=263
+2026-12-10T16:47:12.947+08:00 DEBUG video.frame seq=506 trigger=timer capture_us=4240 encode_us=6831 input_ms=0 bytes=1597
+2026-12-10T16:47:12.979+08:00 DEBUG video.frame seq=507 trigger=timer capture_us=4173 encode_us=5841 input_ms=0 bytes=402
+2026-12-10T16:47:13.013+08:00 DEBUG video.frame seq=508 trigger=timer capture_us=4235 encode_us=7259 input_ms=0 bytes=1426
+2026-12-10T16:47:13.045+08:00 DEBUG video.frame seq=509 trigger=timer capture_us=4208 encode_us=5929 input_ms=0 bytes=323
+2026-12-10T16:47:13.079+08:00 DEBUG video.frame seq=510 trigger=timer capture_us=4182 encode_us=6923 input_ms=0 bytes=1602
+2026-12-10T16:47:13.111+08:00 DEBUG video.frame seq=511 trigger=timer capture_us=4186 encode_us=5611 input_ms=0 bytes=875
+2026-12-10T16:47:13.138+08:00 DEBUG video.frame seq=512 trigger=timer capture_us=1708 encode_us=2385 input_ms=0 bytes=1600
+2026-12-10T16:47:13.177+08:00 DEBUG video.frame seq=513 trigger=timer capture_us=4238 encode_us=5657 input_ms=0 bytes=289
+2026-12-10T16:47:13.207+08:00 DEBUG video.frame seq=514 trigger=timer capture_us=3355 encode_us=4302 input_ms=0 bytes=1434
+2026-12-10T16:47:13.235+08:00 DEBUG video.frame seq=515 trigger=timer capture_us=894 encode_us=1593 input_ms=0 bytes=358
+2026-12-10T16:47:13.270+08:00 DEBUG video.frame seq=516 trigger=timer capture_us=1305 encode_us=2585 input_ms=0 bytes=1390
+2026-12-10T16:47:13.309+08:00 DEBUG video.frame seq=517 trigger=timer capture_us=4213 encode_us=5893 input_ms=0 bytes=341
+2026-12-10T16:47:13.346+08:00 DEBUG video.frame seq=518 trigger=timer capture_us=4135 encode_us=10150 input_ms=0 bytes=1398
+2026-12-10T16:47:13.375+08:00 DEBUG video.frame seq=519 trigger=timer capture_us=4201 encode_us=6052 input_ms=0 bytes=267
+2026-12-10T16:47:13.409+08:00 DEBUG video.frame seq=520 trigger=timer capture_us=3953 encode_us=7516 input_ms=0 bytes=1288
+2026-12-10T16:47:13.442+08:00 DEBUG video.frame seq=521 trigger=timer capture_us=4172 encode_us=7599 input_ms=0 bytes=816
+2026-12-10T16:47:13.475+08:00 DEBUG video.frame seq=522 trigger=timer capture_us=4240 encode_us=6615 input_ms=0 bytes=1150
+2026-12-10T16:47:13.507+08:00 DEBUG video.frame seq=523 trigger=timer capture_us=4197 encode_us=5927 input_ms=0 bytes=334
+2026-12-10T16:47:13.538+08:00 DEBUG video.frame seq=524 trigger=timer capture_us=4172 encode_us=3824 input_ms=0 bytes=1366
+2026-12-10T16:47:13.573+08:00 DEBUG video.frame seq=525 trigger=timer capture_us=4201 encode_us=6473 input_ms=0 bytes=450
+2026-12-10T16:47:13.607+08:00 DEBUG video.frame seq=526 trigger=timer capture_us=4166 encode_us=7362 input_ms=0 bytes=1346
+2026-12-10T16:47:13.639+08:00 DEBUG video.frame seq=527 trigger=timer capture_us=4164 encode_us=5904 input_ms=0 bytes=366
+2026-12-10T16:47:13.667+08:00 DEBUG video.frame seq=528 trigger=timer capture_us=2301 encode_us=3261 input_ms=0 bytes=1284
+2026-12-10T16:47:13.705+08:00 DEBUG video.frame seq=529 trigger=timer capture_us=4323 encode_us=6220 input_ms=0 bytes=348
+2026-12-10T16:47:13.738+08:00 DEBUG video.frame seq=530 trigger=timer capture_us=4197 encode_us=6519 input_ms=0 bytes=1273
+2026-12-10T16:47:13.769+08:00 DEBUG video.frame seq=531 trigger=timer capture_us=4202 encode_us=4521 input_ms=0 bytes=2798
+2026-12-10T16:47:13.804+08:00 DEBUG video.frame seq=532 trigger=timer capture_us=4161 encode_us=6696 input_ms=0 bytes=774
+2026-12-10T16:47:13.842+08:00 DEBUG video.frame seq=533 trigger=timer capture_us=4598 encode_us=10395 input_ms=0 bytes=290
+2026-12-10T16:47:13.868+08:00 DEBUG video.frame seq=534 trigger=timer capture_us=4132 encode_us=4274 input_ms=0 bytes=12532
+2026-12-10T16:47:13.900+08:00 DEBUG video.send viewer=1 seq=534 age_ms=36 bytes=12564
+2026-12-10T16:47:13.903+08:00 DEBUG video.frame seq=535 trigger=timer capture_us=4232 encode_us=5964 input_ms=0 bytes=1130
+2026-12-10T16:47:13.935+08:00 DEBUG video.frame seq=536 trigger=timer capture_us=3439 encode_us=6206 input_ms=0 bytes=284
+2026-12-10T16:47:13.950+08:00 DEBUG video.send viewer=1 seq=535 age_ms=53 bytes=1162
+2026-12-10T16:47:13.950+08:00 DEBUG video.send viewer=1 seq=536 age_ms=21 bytes=316
+2026-12-10T16:47:13.971+08:00 DEBUG video.frame seq=537 trigger=timer capture_us=4166 encode_us=8082 input_ms=0 bytes=1440
+2026-12-10T16:47:14.000+08:00 DEBUG video.send viewer=1 seq=537 age_ms=37 bytes=1472
+2026-12-10T16:47:14.002+08:00 DEBUG video.frame seq=538 trigger=timer capture_us=4172 encode_us=6594 input_ms=0 bytes=315
+2026-12-10T16:47:14.036+08:00 DEBUG video.frame seq=539 trigger=timer capture_us=4196 encode_us=7444 input_ms=0 bytes=1428
+2026-12-10T16:47:14.050+08:00 INFO video.ack inflight=3 window=3 fps=11 :: holding the clock for unpainted frames
+2026-12-10T16:47:14.050+08:00 DEBUG video.send viewer=1 seq=538 age_ms=54 bytes=347
+2026-12-10T16:47:14.051+08:00 DEBUG video.send viewer=1 seq=539 age_ms=21 bytes=1460
+2026-12-10T16:47:14.068+08:00 DEBUG video.frame seq=540 trigger=timer capture_us=4174 encode_us=5732 input_ms=0 bytes=288
+2026-12-10T16:47:14.103+08:00 DEBUG video.frame seq=541 trigger=timer capture_us=4178 encode_us=7952 input_ms=0 bytes=2836
+2026-12-10T16:47:14.136+08:00 DEBUG video.frame seq=542 trigger=timer capture_us=4187 encode_us=7737 input_ms=0 bytes=1355
+2026-12-10T16:47:14.141+08:00 DEBUG video.send viewer=1 seq=540 age_ms=79 bytes=320
+2026-12-10T16:47:14.142+08:00 DEBUG video.send viewer=1 seq=541 age_ms=47 bytes=2868
+2026-12-10T16:47:14.142+08:00 DEBUG video.send viewer=1 seq=542 age_ms=14 bytes=1387
+2026-12-10T16:47:14.167+08:00 DEBUG video.frame seq=543 trigger=timer capture_us=4196 encode_us=6652 input_ms=0 bytes=520
+2026-12-10T16:47:14.201+08:00 DEBUG video.frame seq=544 trigger=timer capture_us=4188 encode_us=7310 input_ms=0 bytes=1320
+2026-12-10T16:47:14.223+08:00 INFO video.pipeline frames_captured=60 frames_encoded=60 frames_sent=9 dropped=6355 queue_depth=259 age_p95_ms=79 encode_p95_us=8082 kbps=87.6 trigger_delay_p95_ms=0 input_delay_p95_ms=0 trig_initial=0 trig_timer=60 trig_change=0 trig_input=0 trig_keyframe=0 trig_stream=0 target_fps=30 window_ms=2000
+2026-12-10T16:47:14.225+08:00 DEBUG video.frame seq=545 trigger=timer capture_us=898 encode_us=1667 input_ms=0 bytes=430
+2026-12-10T16:47:14.231+08:00 DEBUG video.send viewer=1 seq=543 age_ms=70 bytes=552
+2026-12-10T16:47:14.231+08:00 DEBUG video.send viewer=1 seq=544 age_ms=37 bytes=1352
+2026-12-10T16:47:14.231+08:00 DEBUG video.send viewer=1 seq=545 age_ms=7 bytes=462
+2026-12-10T16:47:14.258+08:00 DEBUG video.frame seq=546 trigger=timer capture_us=905 encode_us=1840 input_ms=0 bytes=1388
+2026-12-10T16:47:14.297+08:00 DEBUG video.frame seq=547 trigger=timer capture_us=2875 encode_us=5782 input_ms=0 bytes=399
+2026-12-10T16:47:14.322+08:00 DEBUG video.send viewer=1 seq=546 age_ms=65 bytes=1420
+2026-12-10T16:47:14.323+08:00 DEBUG video.send viewer=1 seq=547 age_ms=31 bytes=431
+2026-12-10T16:47:14.335+08:00 DEBUG video.frame seq=548 trigger=timer capture_us=4362 encode_us=9263 input_ms=0 bytes=1055
+2026-12-10T16:47:14.362+08:00 DEBUG video.frame seq=549 trigger=timer capture_us=2867 encode_us=4717 input_ms=0 bytes=284
+2026-12-10T16:47:14.394+08:00 DEBUG video.frame seq=550 trigger=timer capture_us=1642 encode_us=4885 input_ms=0 bytes=1487
+2026-12-10T16:47:14.413+08:00 DEBUG video.send viewer=1 seq=548 age_ms=86 bytes=1087
+2026-12-10T16:47:14.413+08:00 DEBUG video.send viewer=1 seq=549 age_ms=55 bytes=316
+2026-12-10T16:47:14.413+08:00 DEBUG video.send viewer=1 seq=550 age_ms=24 bytes=1519
+2026-12-10T16:47:14.430+08:00 DEBUG video.frame seq=551 trigger=timer capture_us=4123 encode_us=5599 input_ms=0 bytes=2023
+2026-12-10T16:47:14.467+08:00 DEBUG video.frame seq=552 trigger=timer capture_us=4198 encode_us=8892 input_ms=0 bytes=1104
+2026-12-10T16:47:14.500+08:00 DEBUG video.frame seq=553 trigger=timer capture_us=5797 encode_us=8058 input_ms=0 bytes=510
+2026-12-10T16:47:14.504+08:00 DEBUG video.send viewer=1 seq=551 age_ms=78 bytes=2055
+2026-12-10T16:47:14.504+08:00 DEBUG video.send viewer=1 seq=552 age_ms=46 bytes=1136
+2026-12-10T16:47:14.504+08:00 DEBUG video.send viewer=1 seq=553 age_ms=11 bytes=542
+2026-12-10T16:47:14.533+08:00 DEBUG video.frame seq=554 trigger=timer capture_us=4154 encode_us=9659 input_ms=0 bytes=1672
+2026-12-10T16:47:14.564+08:00 DEBUG video.frame seq=555 trigger=timer capture_us=4157 encode_us=7400 input_ms=0 bytes=541
+2026-12-10T16:47:14.594+08:00 DEBUG video.send viewer=1 seq=554 age_ms=70 bytes=1704
+2026-12-10T16:47:14.594+08:00 DEBUG video.send viewer=1 seq=555 age_ms=37 bytes=573
+2026-12-10T16:47:14.598+08:00 DEBUG video.frame seq=556 trigger=timer capture_us=4229 encode_us=8309 input_ms=0 bytes=1621
+2026-12-10T16:47:14.629+08:00 DEBUG video.frame seq=557 trigger=timer capture_us=4193 encode_us=6535 input_ms=0 bytes=595
+2026-12-10T16:47:14.663+08:00 DEBUG video.frame seq=558 trigger=timer capture_us=4213 encode_us=7656 input_ms=0 bytes=1688
+2026-12-10T16:47:14.685+08:00 DEBUG video.send viewer=1 seq=556 age_ms=94 bytes=1653
+2026-12-10T16:47:14.685+08:00 DEBUG video.send viewer=1 seq=557 age_ms=62 bytes=627
+2026-12-10T16:47:14.685+08:00 DEBUG video.send viewer=1 seq=558 age_ms=29 bytes=1720
+2026-12-10T16:47:14.697+08:00 DEBUG video.frame seq=559 trigger=timer capture_us=4290 encode_us=7681 input_ms=0 bytes=647
+2026-12-10T16:47:14.730+08:00 DEBUG video.frame seq=560 trigger=timer capture_us=4170 encode_us=7906 input_ms=0 bytes=1534
+2026-12-10T16:47:14.762+08:00 DEBUG video.frame seq=561 trigger=timer capture_us=4195 encode_us=7478 input_ms=0 bytes=2991
+2026-12-10T16:47:14.775+08:00 DEBUG video.send viewer=1 seq=559 age_ms=86 bytes=679
+2026-12-10T16:47:14.776+08:00 DEBUG video.send viewer=1 seq=560 age_ms=53 bytes=1566
+2026-12-10T16:47:14.776+08:00 DEBUG video.send viewer=1 seq=561 age_ms=21 bytes=3023
+2026-12-10T16:47:14.794+08:00 DEBUG video.frame seq=562 trigger=timer capture_us=4212 encode_us=6575 input_ms=0 bytes=1044
+2026-12-10T16:47:14.827+08:00 DEBUG video.frame seq=563 trigger=timer capture_us=4207 encode_us=6283 input_ms=0 bytes=454
+2026-12-10T16:47:14.865+08:00 DEBUG video.frame seq=564 trigger=timer capture_us=5938 encode_us=9638 input_ms=0 bytes=1133
+2026-12-10T16:47:14.866+08:00 DEBUG video.send viewer=1 seq=562 age_ms=78 bytes=1076
+2026-12-10T16:47:14.867+08:00 DEBUG video.send viewer=1 seq=563 age_ms=45 bytes=486
+2026-12-10T16:47:14.867+08:00 DEBUG video.send viewer=1 seq=564 age_ms=11 bytes=1165
+2026-12-10T16:47:14.896+08:00 DEBUG video.frame seq=565 trigger=timer capture_us=3969 encode_us=8971 input_ms=0 bytes=347
+2026-12-10T16:47:14.921+08:00 DEBUG video.frame seq=566 trigger=timer capture_us=3093 encode_us=2620 input_ms=0 bytes=1409
+2026-12-10T16:47:14.954+08:00 DEBUG video.frame seq=567 trigger=timer capture_us=2764 encode_us=2861 input_ms=0 bytes=315
+2026-12-10T16:47:14.956+08:00 DEBUG video.send viewer=1 seq=565 age_ms=69 bytes=379
+2026-12-10T16:47:14.957+08:00 DEBUG video.send viewer=1 seq=566 age_ms=37 bytes=1441
+2026-12-10T16:47:14.957+08:00 DEBUG video.send viewer=1 seq=567 age_ms=5 bytes=347
+2026-12-10T16:47:14.990+08:00 DEBUG video.frame seq=568 trigger=timer capture_us=3669 encode_us=4377 input_ms=0 bytes=1272
+2026-12-10T16:47:15.018+08:00 DEBUG video.frame seq=569 trigger=timer capture_us=1241 encode_us=2065 input_ms=0 bytes=332
+2026-12-10T16:47:15.048+08:00 DEBUG video.send viewer=1 seq=568 age_ms=62 bytes=1304
+2026-12-10T16:47:15.048+08:00 DEBUG video.send viewer=1 seq=569 age_ms=31 bytes=364
+2026-12-10T16:47:15.059+08:00 DEBUG video.frame seq=570 trigger=timer capture_us=4230 encode_us=7358 input_ms=0 bytes=1347
+2026-12-10T16:47:15.092+08:00 DEBUG video.frame seq=571 trigger=timer capture_us=4171 encode_us=7340 input_ms=0 bytes=1412
+2026-12-10T16:47:15.125+08:00 DEBUG video.frame seq=572 trigger=timer capture_us=4169 encode_us=6823 input_ms=0 bytes=1296
+2026-12-10T16:47:15.139+08:00 DEBUG video.send viewer=1 seq=570 age_ms=86 bytes=1379
+2026-12-10T16:47:15.140+08:00 DEBUG video.send viewer=1 seq=571 age_ms=54 bytes=1444
+2026-12-10T16:47:15.140+08:00 DEBUG video.send viewer=1 seq=572 age_ms=22 bytes=1328
+2026-12-10T16:47:15.158+08:00 DEBUG video.frame seq=573 trigger=timer capture_us=4199 encode_us=6706 input_ms=0 bytes=612
+2026-12-10T16:47:15.192+08:00 DEBUG video.frame seq=574 trigger=timer capture_us=4225 encode_us=7717 input_ms=0 bytes=1462
+2026-12-10T16:47:15.221+08:00 DEBUG video.frame seq=575 trigger=timer capture_us=3950 encode_us=4144 input_ms=0 bytes=739
+2026-12-10T16:47:15.248+08:00 DEBUG video.frame seq=576 trigger=timer capture_us=893 encode_us=1630 input_ms=0 bytes=1321
+2026-12-10T16:47:15.281+08:00 DEBUG video.frame seq=577 trigger=timer capture_us=1016 encode_us=1824 input_ms=0 bytes=613
+2026-12-10T16:47:15.321+08:00 DEBUG video.frame seq=578 trigger=timer capture_us=4195 encode_us=5163 input_ms=0 bytes=1513
+2026-12-10T16:47:15.359+08:00 DEBUG video.frame seq=579 trigger=timer capture_us=4277 encode_us=10298 input_ms=0 bytes=33195
+2026-12-10T16:47:15.389+08:00 DEBUG video.frame seq=580 trigger=timer capture_us=4208 encode_us=7050 input_ms=0 bytes=1947
+2026-12-10T16:47:15.422+08:00 DEBUG video.frame seq=581 trigger=timer capture_us=4225 encode_us=7347 input_ms=0 bytes=420
+2026-12-10T16:47:15.456+08:00 DEBUG video.frame seq=582 trigger=timer capture_us=3471 encode_us=8693 input_ms=0 bytes=1597
+2026-12-10T16:47:15.486+08:00 DEBUG video.frame seq=583 trigger=timer capture_us=2952 encode_us=6126 input_ms=0 bytes=578
+2026-12-10T16:47:15.522+08:00 DEBUG video.frame seq=584 trigger=timer capture_us=4216 encode_us=8171 input_ms=0 bytes=1383
+2026-12-10T16:47:15.553+08:00 DEBUG video.frame seq=585 trigger=timer capture_us=4192 encode_us=6569 input_ms=0 bytes=579
+2026-12-10T16:47:15.588+08:00 DEBUG video.frame seq=586 trigger=timer capture_us=4171 encode_us=7773 input_ms=0 bytes=1412
+2026-12-10T16:47:15.621+08:00 DEBUG video.frame seq=587 trigger=timer capture_us=4231 encode_us=8129 input_ms=0 bytes=3122
+2026-12-10T16:47:15.653+08:00 DEBUG video.frame seq=588 trigger=timer capture_us=4197 encode_us=7312 input_ms=0 bytes=820
+2026-12-10T16:47:15.682+08:00 DEBUG video.frame seq=589 trigger=timer capture_us=3709 encode_us=4057 input_ms=0 bytes=322
+2026-12-10T16:47:15.716+08:00 DEBUG video.frame seq=590 trigger=timer capture_us=4209 encode_us=3725 input_ms=0 bytes=1308
+2026-12-10T16:47:15.751+08:00 DEBUG video.frame seq=591 trigger=timer capture_us=4205 encode_us=6065 input_ms=0 bytes=387
+2026-12-10T16:47:15.785+08:00 DEBUG video.frame seq=592 trigger=timer capture_us=4217 encode_us=7277 input_ms=0 bytes=1124
+2026-12-10T16:47:15.817+08:00 DEBUG video.frame seq=593 trigger=timer capture_us=4205 encode_us=6577 input_ms=0 bytes=315
+2026-12-10T16:47:15.854+08:00 DEBUG video.frame seq=594 trigger=timer capture_us=4815 encode_us=9800 input_ms=0 bytes=1285
+2026-12-10T16:47:15.879+08:00 DEBUG video.frame seq=595 trigger=timer capture_us=2792 encode_us=3265 input_ms=0 bytes=416
+2026-12-10T16:47:15.918+08:00 DEBUG video.frame seq=596 trigger=timer capture_us=4210 encode_us=7778 input_ms=0 bytes=1459
+2026-12-10T16:47:15.950+08:00 DEBUG video.frame seq=597 trigger=timer capture_us=4147 encode_us=7163 input_ms=0 bytes=1332
+2026-12-10T16:47:15.983+08:00 DEBUG video.frame seq=598 trigger=timer capture_us=3990 encode_us=7482 input_ms=0 bytes=1185
+2026-12-10T16:47:16.009+08:00 DEBUG video.frame seq=599 trigger=timer capture_us=1867 encode_us=2937 input_ms=0 bytes=363
+2026-12-10T16:47:16.050+08:00 DEBUG video.frame seq=600 trigger=timer capture_us=4242 encode_us=8344 input_ms=0 bytes=1515
