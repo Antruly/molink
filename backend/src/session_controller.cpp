@@ -1921,6 +1921,17 @@ void send_capture_frame(session_transport* transport,
       epoch_msg["mode"] = frame->av1_only ? "video" : "tiles";
       send_json(transport, epoch_msg);
     }
+    // An encoder can hand back an AV1 frame whose payload is empty: the capture
+    // found nothing to encode, or the encoder declined while it rebuilt after a
+    // switch. Sending that as a frame makes the transport refuse it, which logs
+    // `stream refused ... codec=9 key=1 size=0` in a tight loop and, on the
+    // viewer side, looks like a session that connects and never paints.
+    // Treat it as "nothing to send"; only a viewer without a picture still
+    // needs a keyframe.
+    if (frame->av1_only && frame->av1_payload.empty()) {
+      if (!session->has_image) ask_keyframe();
+      return;
+    }
     const frame_send_outcome outcome =
         send_frame_with_av1(session, *frame, &opt);
     if (outcome == frame_send_outcome::bootstrap_keyframe) {
