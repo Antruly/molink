@@ -657,15 +657,38 @@ bool portal::select_devices(std::string& err) {
 }
 
 bool portal::select_sources(std::string& err) {
-  std::vector<call_option> options;
-  options.push_back(call_option::number_option("types", kSourceMonitor));
-  options.push_back(call_option::bool_option("multiple", false));
-  options.push_back(call_option::number_option(
-      "cursor_mode", embed_cursor_ ? kCursorEmbedded : kCursorHidden));
+  const auto build_options = [](uint32_t cursor_mode) {
+    std::vector<call_option> options;
+    options.push_back(call_option::number_option("types", kSourceMonitor));
+    options.push_back(call_option::bool_option("multiple", false));
+    options.push_back(
+        call_option::number_option("cursor_mode", cursor_mode));
+    return options;
+  };
   response result;
-  if (!invoke_request(kScreenCastIface, "SelectSources", options, result, err)) {
+  if (invoke_request(kScreenCastIface, "SelectSources",
+                     build_options(embed_cursor_ ? kCursorEmbedded
+                                                 : kCursorHidden),
+                     result, err)) {
+    return true;
+  }
+  // GNOME's portal implements EMBEDDED (2) and METADATA (4) but rejects HIDDEN
+  // (1) with "Unavailable cursor mode 1". That used to abort the whole portal
+  // session and fall back to XWayland, which on a native Wayland desktop
+  // captures nothing - the viewer gets frames of an empty screen. Ask for
+  // EMBEDDED instead: the pointer is painted into the frame, so the page must
+  // hide its own cursor while a remote viewer is attached.
+  if (embed_cursor_) return false;
+  const std::string hidden_error = err;
+  response retry_result;
+  if (!invoke_request(kScreenCastIface, "SelectSources",
+                      build_options(kCursorEmbedded), retry_result, err)) {
+    err = hidden_error + "；cursor mode 2 也不可用: " + err;
     return false;
   }
+  embed_cursor_ = true;
+  if (!retry_result.restore_token.empty()) restore_token_ = retry_result.restore_token;
+  err.clear();
   return true;
 }
 
@@ -723,8 +746,15 @@ bool portal::start(std::string& err) {
     return false;
   }
   load_restore_token();
-  const bool ok = create_session(err) && select_devices(err) &&
-                  select_sources(err) && start_session(err);
+  // Name the failing step: every portal request reports a bare "the portal
+  // rejected the request" when the Response code is not zero, which made the
+  // unattended fallback impossible to diagnose from the log alone.
+  const char* step = "CreateSession";
+  bool ok = create_session(err);
+  if (ok) step = "SelectDevices", ok = select_devices(err);
+  if (ok) step = "SelectSources", ok = select_sources(err);
+  if (ok) step = "Start", ok = start_session(err);
+  if (!ok) err = std::string(step) + " failed: " + err;
   if (!ok) {
     last_error_ = err;
     log("session start failed", err);
