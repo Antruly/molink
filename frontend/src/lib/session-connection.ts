@@ -1071,6 +1071,13 @@ export class SessionConnection {
     return this.client.isLive()
   }
 
+  /// Socket open *and* welcomed. Resuming a file transfer must wait for this:
+  /// a request sent between OPEN and the welcome is refused and closes the
+  /// session, which the page treats as final.
+  isSessionLive(): boolean {
+    return this.client.isSessionLive()
+  }
+
   /// The "host:port" this connection is pointed at. Resume bookkeeping keys
   /// its offsets by the target so two hosts never share one.
   targetAddress(): string {
