@@ -45,9 +45,11 @@ inline std::string config_directory() {
     }
     CoTaskMemFree(raw);
   }
-  return config_directory(os_family::windows, roaming, process_env());
+  return config_directory(os_family::windows, roaming, process_env(),
+                          host_only_product());
 #else
-  return config_directory(host_os(), std::string(), process_env());
+  return config_directory(host_os(), std::string(), process_env(),
+                          host_only_product());
 #endif
 }
 

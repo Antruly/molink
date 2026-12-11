@@ -2,7 +2,7 @@
 
 `moLink Host` 是只做“被控”的 Windows 安装包：装上之后本机就能被远程控制，
 界面上没有“去连接别人”的入口。它和全功能版 `moLink` 是两个独立产品，可以装在同一台机器上，
-但共享用户配置这一项目前还没有隔离（见 [与全功能版并存](#与全功能版并存)）。
+安装目录、服务、端口、用户配置与日志都各用各的（见 [与全功能版并存](#与全功能版并存)）。
 
 - 安装目录：`C:\Program Files\moLinkHost`（x86 包在 32 位系统上是
   `C:\Program Files\moLinkHost`，在 64 位系统上以 32 位模式安装到
@@ -290,6 +290,8 @@ python3 tools/test-check-inno-script.py
 | Inno `AppId` | 独立 GUID | `{B2D9F7D4-…}` |
 | 服务名 | `moLinkHost` | `moLinkSession` |
 | 服务数据/日志 | `%ProgramData%\moLinkHost\service` | `%ProgramData%\moLink\service` |
+| 用户配置 | `%APPDATA%\moLinkHost` | `%APPDATA%\moLink` |
+| 诊断日志 | `%ProgramData%\moLinkHost\logs`（回退 `%LOCALAPPDATA%\moLinkHost\logs`） | `%ProgramData%\moLink\logs` |
 | core 网页端口 | 28419–28430 中第一个可用端口，写入 `core.port` | 28418 |
 | 服务命名对象 | `Global\moLinkHost*` | `Global\moLink*` |
 | UI 单实例互斥量 | `moLinkHostShell` | 全功能壳自己的互斥量 |
@@ -297,9 +299,17 @@ python3 tools/test-check-inno-script.py
 
 需要注意的：
 
-- **用户配置目录目前仍共用** `%APPDATA%\moLink`（`config_directory()` 没有按产品名隔离）。
-  同一 Windows 账号下，两套产品会看到同一个 `identity`、`settings`。服务的 core
-  不再依赖共享的 `tcp_port`：下一条的端口由 helper 显式传入。
+- **用户配置目录按产品名隔离**：core 与壳的路径规则在 `platform/paths.h` 的
+  `product_path_names()` 里，`MOLINK_HOST_ONLY_BUILD=ON` 的构建取 `moLinkHost`
+  （Linux 上是 `molink-host`），全功能版保持 `moLink`。同一 Windows 账号下两套产品
+  各有自己的 `identity`、`settings`、`2fa.key`、`tls` 与 `lock_state`，互不覆盖；
+  诊断日志目录同样分开。基线由 `platform_paths` 单测的
+  `test_product_named_directories` 钉住：把构建选项从 `config_dir.h` 里去掉，
+  该用例立刻报 `the host configuration directory ends with this product's name`。
+- **升级说明**：早于此改动的 host-only 安装把配置写在 `%APPDATA%\moLink`，升级后
+  首次启动会使用新目录并生成新的设备 ID（旧目录原样保留，不会被另一个产品误读为
+  自己的状态）。需要保留旧 ID 时，手工把旧目录下的 `identity` 相关文件复制到
+  `%APPDATA%\moLinkHost` 后重启 core。
 - **端口已隔离**：`moLinkHost` 的服务 core 不再监听 28418。helper 从
   `service_paths::default_port_for("moLinkHost")` 给出的保留段端口（28419–28430）
   开始，用 `bind` 探测最多 5 个端口，把选中的端口通过 `--port` 传给 core，并写入

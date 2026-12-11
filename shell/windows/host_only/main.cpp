@@ -204,26 +204,30 @@ bool ensure_directory(const std::wstring& path) {
   return directory_exists(path);
 }
 
+/// The host-only product's own per-user directory. The full product keeps
+/// `%APPDATA%\moLink`; sharing it would let the two installs overwrite each
+/// other's identity, settings and lock state under one Windows account.
 std::wstring config_directory() {
   const std::wstring override_dir = environment(L"MOLINK_CONFIG_DIR");
   if (!override_dir.empty()) return override_dir;
   const std::wstring appdata = environment(L"APPDATA");
-  return appdata.empty() ? std::wstring() : appdata + L"\\moLink";
+  return appdata.empty() ? std::wstring() : appdata + L"\\moLinkHost";
 }
 
-/// The same per-user log directory the core's diag log uses.
+/// The same per-user log directory the core's diag log uses (the core is the
+/// host-only build, so it resolves `moLinkHost` too).
 std::wstring log_directory() {
   const std::wstring program_data = environment(L"ProgramData");
   if (!program_data.empty() &&
-      directory_exists(program_data + L"\\moLink")) {
-    return program_data + L"\\moLink\\logs";
+      directory_exists(program_data + L"\\moLinkHost")) {
+    return program_data + L"\\moLinkHost\\logs";
   }
   const std::wstring local = environment(L"LOCALAPPDATA");
-  if (!local.empty()) return local + L"\\moLink\\logs";
+  if (!local.empty()) return local + L"\\moLinkHost\\logs";
   const std::wstring roaming = environment(L"APPDATA");
-  if (!roaming.empty()) return roaming + L"\\moLink\\logs";
+  if (!roaming.empty()) return roaming + L"\\moLinkHost\\logs";
   return program_data.empty() ? std::wstring()
-                              : program_data + L"\\moLink\\logs";
+                              : program_data + L"\\moLinkHost\\logs";
 }
 
 /// tcp_port persisted by the core (written by POST /api/network).

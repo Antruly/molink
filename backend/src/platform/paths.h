@@ -163,29 +163,66 @@ inline std::string cache_root(os_family os, const env_lookup& env) {
   return base + "/molink";
 }
 
+/// Whether this build is the host-only product.
+///
+/// The two products can be installed side by side under one Windows account,
+/// so every per-user path has to name its product. The full build leaves the
+/// option off; the host-only core and shell are configured with
+/// `-DMOLINK_HOST_ONLY_BUILD=ON`, which is the only thing that flips this.
+/// A constant, not a runtime probe: an installed product never changes name.
+inline constexpr bool host_only_product() {
+#if defined(MOLINK_HOST_ONLY_BUILD) && MOLINK_HOST_ONLY_BUILD
+  return true;
+#else
+  return false;
+#endif
+}
+
+/// Directory names one product uses on one OS family.
+///
+/// Windows and macOS keep the camel-case spelling users see in `%APPDATA%` and
+/// `Application Support`; Linux uses the lower-case one. The host-only product
+/// gets its own name in every family, so identity, settings, TLS material,
+/// lock state and logs of the two installs never meet.
+struct product_names {
+  const char* config;  // leaf under the per-user configuration base
+  const char* data;    // leaf under ProgramData / XDG_DATA_HOME, logs below it
+};
+
+inline product_names product_path_names(os_family os, bool host_only) {
+  if (os == os_family::linux_)
+    return host_only ? product_names{"molink-host", "molink-host"}
+                     : product_names{"molink", "molink"};
+  return host_only ? product_names{"moLinkHost", "moLinkHost"}
+                   : product_names{"moLink", "moLink"};
+}
+
 /// Per-user configuration directory: `%APPDATA%\moLink`,
 /// `~/Library/Application Support/moLink`, or `$XDG_CONFIG_HOME/molink`
-/// (`~/.config/molink` when the variable is unset). Empty when the environment
-/// names no base at all, so callers ask instead of guessing. @p roaming is the
-/// Windows roaming-appdata path the platform layer resolved through the shell
-/// API (a redirected profile does not always match %APPDATA%); empty lets the
-/// rule fall back to the variable. Pure, so all three spellings are asserted
-/// on every host.
+/// (`~/.config/molink` when the variable is unset). The host-only product
+/// replaces the leaf with `moLinkHost` / `molink-host` (@p host_only). Empty
+/// when the environment names no base at all, so callers ask instead of
+/// guessing. @p roaming is the Windows roaming-appdata path the platform layer
+/// resolved through the shell API (a redirected profile does not always match
+/// %APPDATA%); empty lets the rule fall back to the variable. Pure, so all
+/// three spellings are asserted on every host.
 inline std::string config_directory(os_family os, const std::string& roaming,
-                                    const env_lookup& env) {
+                                    const env_lookup& env,
+                                    bool host_only = false) {
+  const std::string leaf = product_path_names(os, host_only).config;
   if (os == os_family::windows) {
     const std::string base = !roaming.empty() ? roaming : env("APPDATA");
-    return base.empty() ? std::string() : base + "\\moLink";
+    return base.empty() ? std::string() : base + "\\" + leaf;
   }
   if (os == os_family::macos) {
     const std::string home = env("HOME");
     return home.empty() ? std::string()
-                        : home + "/Library/Application Support/moLink";
+                        : home + "/Library/Application Support/" + leaf;
   }
   const std::string xdg = env("XDG_CONFIG_HOME");
-  if (!xdg.empty()) return xdg + "/molink";
+  if (!xdg.empty()) return xdg + "/" + leaf;
   const std::string home = env("HOME");
-  return home.empty() ? std::string() : home + "/.config/molink";
+  return home.empty() ? std::string() : home + "/.config/" + leaf;
 }
 
 /// Directory the host writes its diagnostic log files to.
@@ -198,32 +235,38 @@ inline std::string config_directory(os_family os, const std::string& roaming,
 /// the ProgramData spelling instead of an empty string. macOS uses
 /// `~/Library/Logs/moLink`, Linux `$XDG_DATA_HOME/molink/logs`
 /// (`~/.local/share/molink/logs` when the variable is unset), and both return
-/// empty when the environment names no home at all.
+/// empty when the environment names no home at all. @p host_only swaps the
+/// product leaf for `moLinkHost` / `molink-host`, matching the installer's
+/// own tree so the two products never interleave their logs.
 ///
 /// @p directory_exists probes the filesystem and is injected, so the Windows
 /// decision tree is asserted on every host instead of only where it runs.
 inline std::string log_directory(
     os_family os, const env_lookup& env,
-    const std::function<bool(const std::string&)>& directory_exists) {
+    const std::function<bool(const std::string&)>& directory_exists,
+    bool host_only = false) {
+  const product_names names = product_path_names(os, host_only);
   if (os == os_family::windows) {
     std::string base = env("ProgramData");
     if (base.empty()) base = "C:\\ProgramData";
-    const std::string product = base + "\\moLink";
+    const std::string product = base + "\\" + names.data;
     if (directory_exists(product)) return product + "\\logs";
     const std::string local = env("LOCALAPPDATA");
-    if (!local.empty()) return local + "\\moLink\\logs";
+    if (!local.empty()) return local + "\\" + names.data + "\\logs";
     const std::string appdata = env("APPDATA");
-    if (!appdata.empty()) return appdata + "\\moLink\\logs";
+    if (!appdata.empty()) return appdata + "\\" + names.data + "\\logs";
     return product + "\\logs";
   }
   if (os == os_family::macos) {
     const std::string home = env("HOME");
-    return home.empty() ? std::string() : home + "/Library/Logs/moLink";
+    return home.empty() ? std::string()
+                        : home + "/Library/Logs/" + names.config;
   }
   const std::string xdg = env("XDG_DATA_HOME");
-  if (!xdg.empty()) return xdg + "/molink/logs";
+  if (!xdg.empty()) return xdg + "/" + names.data + "/logs";
   const std::string home = env("HOME");
-  return home.empty() ? std::string() : home + "/.local/share/molink/logs";
+  return home.empty() ? std::string()
+                      : home + "/.local/share/" + names.data + "/logs";
 }
 
 /// Where files copied from a remote clipboard are materialised. They are cache
@@ -366,10 +409,13 @@ inline std::string download_root_directory() {
   return download_root_directory(host_os(), process_env());
 }
 inline std::string log_directory() {
-  return log_directory(host_os(), process_env(), [](const std::string& path) {
-    std::error_code ec;
-    return std::filesystem::is_directory(path, ec);
-  });
+  return log_directory(
+      host_os(), process_env(),
+      [](const std::string& path) {
+        std::error_code ec;
+        return std::filesystem::is_directory(path, ec);
+      },
+      host_only_product());
 }
 inline std::vector<std::string> system_roots() {
   return system_roots(host_os(), process_env());
