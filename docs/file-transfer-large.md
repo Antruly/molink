@@ -49,6 +49,55 @@ quic probe: PASS
 `file-nack`、无超时。结论：**2 GiB 文件通道在宿主侧是通的**，Issue #91 的失败点
 在浏览器保存分支（FS Access 选择器 / Blob 内存 / 本地 core 的 chunk 写盘），不在协议。
 
+## 浏览器保存分支（0.12.258）
+
+核心侧基线打通之后，剩下的就是浏览器这一端。这次在本机 loopback 上用真 Chrome
+把两条路都走了一遍（宿主与浏览器同一台机器，只为隔离保存分支，不测网络）：
+
+1. **文件会话活不过 12 秒**（本次修复）。文件页的连接意图是 `files`，没有画面可等；
+   welcome 到达时 `armFirstFrameWatchdog()` 对非桌面意图直接 `return`，手握手那一半的
+   12 秒计时器没被撤掉，于是会话刚连上就被自己以 `connect watchdog` 关掉：
+
+   ```text
+   session.open  intent=files session_id=6RZ-VGS-Y83
+   session.close session_id=6RZ-VGS-Y83 close_code=1000 reason="connect watchdog" ms=11998
+   ```
+
+   现在 welcome 一律先撤手握手计时器，只有桌面会话才挂「等一帧」。改动
+   `frontend/src/lib/connect-watchdog.ts`（`noteWelcome(expectFrame)`）与
+   `frontend/src/lib/client.ts`，用例在 `frontend/tests/connect-watchdog.test.mjs`：
+   去掉 `disarmHandshake()` 那一行，`a file/chat session retires the handshake deadline`
+   立刻变红（418 通过 / 3 失败），改回来 421 全绿。
+
+2. **保存分支**：自动化只能点得动局域网明文页这一条（局域网地址不是安全上下文，
+   FS Access 不可用，走「接收完再点保存」的 Blob 分支）；`127.0.0.1` 页面是安全上下文，
+   `showSaveFilePicker()` 存在，但那是一条系统对话框，本次没有自动化点击。
+
+   | 页面来源 | 安全上下文 | 保存分支 | 结果 |
+   | --- | --- | --- | --- |
+   | `http://192.168.2.112:28918` | 否（局域网明文） | 按钮 → Blob | 512 MiB、2 GiB 均完成并核对 sha256 |
+   | `http://127.0.0.1:28918` | 是 | `showSaveFilePicker` | 仅确认存在，未点击 |
+
+   局域网明文页面的证据（同一会话 `XHD-2TW-Y2N`，21:03:40 打开，21:07:28 仍
+   `open_sessions=1`）：
+
+   ```text
+   file.send id=1 bytes=536870912  name=probe-512.bin session_id=XHD-2TW-Y2N
+   file.send id=2 bytes=2147483648 name=probe-2g.bin  session_id=XHD-2TW-Y2N
+   ```
+
+   保存到 `~/下载` 之外的自定目录后逐字节核对：
+
+   ```text
+   33a04c36d5292868c95764e2cbba7fc03fa546bc7fee71c991868ad0e23f196d  probe-512.bin（源与下载一致）
+   12bd52083b77a7efbaeeaf30ea5411feb0ca4311c38a1493f6123d75b94bd204  probe-2g.bin（源与下载一致）
+   ```
+
+   结论：Issue #91 报告的「上传正常、传回来不行」，在浏览器侧至少有一半是
+   `files` 会话被 watchdog 掐死；修掉之后 2 GiB 在局域网明文页（Blob 分支）能完整
+   落地且 sha256 一致。尚缺的部分：真机 Windows 宿主 + 另一台电脑的浏览器，
+   以及断点续传（`.molink.part`）重连复验。
+
 ## 顺带修掉的探针缺陷
 
 旧探针上传时把所有 chunk 一次发完，忽略宿主的确认窗口。宿主只接受距离已确认位置

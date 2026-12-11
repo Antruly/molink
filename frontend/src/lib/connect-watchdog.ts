@@ -59,10 +59,15 @@ export class ConnectWatchdog {
     }, ms)
   }
 
-  /// Called once the welcome arrives: the handshake half is done.
-  armFirstFrame(ms: number = kFirstFrameDeadlineMs): void {
+  /// Called once the welcome arrives: the handshake half is done. A desktop
+  /// session then waits for one picture; a files/chat/terminal session has no
+  /// picture to wait for, so its first-frame half stays off -- otherwise the
+  /// handshake timer would still be armed and fail the session twelve seconds
+  /// after a perfectly good welcome.
+  noteWelcome(expectFrame: boolean, ms: number = kFirstFrameDeadlineMs): void {
     this.disarmHandshake()
     this.disarmFirstFrame()
+    if (!expectFrame) return
     this.firstFrameHandle = this.timers.set(() => {
       this.firstFrameHandle = null
       if (this.painted) return
