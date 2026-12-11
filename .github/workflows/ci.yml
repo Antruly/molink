@@ -214,6 +214,26 @@ jobs:
       - name: Build
         run: cmake --build shell/macos/build --parallel
 
+      # Compiling proves the AppKit/WebKit calls type-check; it does not prove
+      # the process can start a window and finish a page load. --smoke-test
+      # makes the shell print SHELL_SMOKE_OK (or SHELL_SMOKE_FAIL) and exit
+      # instead of waiting for a user, so a runner can tell the two apart.
+      # The page is served over loopback because WKWebView does not accept a
+      # file:// request; the bundle ships NSAllowsLocalNetworking for the same
+      # http://127.0.0.1 URL the shell builds for the core.
+      - name: Smoke-launch the shell
+        run: |
+          set -euo pipefail
+          page_dir="$RUNNER_TEMP/shell-smoke"
+          mkdir -p "$page_dir"
+          printf '<!doctype html><title>moLink shell smoke</title><p>ok</p>\n' > "$page_dir/index.html"
+          python3 -m http.server 8791 --bind 127.0.0.1 --directory "$page_dir" >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 1
+          ./shell/macos/build/moLink --url http://127.0.0.1:8791/ --smoke-test | tee "$RUNNER_TEMP/shell-smoke.log"
+          grep -q 'SHELL_SMOKE_OK title=moLink shell smoke' "$RUNNER_TEMP/shell-smoke.log"
+
   windows-core:
     # Builds molink-core with MSVC against the prebuilt libuvcpp release, so
     # the Windows capture, input, transport and session backends are compiled
