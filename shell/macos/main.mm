@@ -320,10 +320,12 @@ static AppDelegate* g_app_delegate = nil;
   NSStatusBarButton* button = self.statusItem.button;
   button.toolTip = @"moLink";
   // Template images let macOS invert the glyph for light and dark menu bars.
+  // `setTemplate:` in message form: `icon.template` does not parse in
+  // Objective-C++ because `template` is a C++ keyword.
   NSImage* icon = [NSImage imageWithSystemSymbolName:@"macwindow"
                             accessibilityDescription:@"moLink"];
   if (icon != nil) {
-    icon.template = YES;
+    [icon setTemplate:YES];
     button.image = icon;
   } else {
     button.title = @"moLink";
