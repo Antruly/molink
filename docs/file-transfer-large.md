@@ -95,8 +95,45 @@ quic probe: PASS
 
    结论：Issue #91 报告的「上传正常、传回来不行」，在浏览器侧至少有一半是
    `files` 会话被 watchdog 掐死；修掉之后 2 GiB 在局域网明文页（Blob 分支）能完整
-   落地且 sha256 一致。尚缺的部分：真机 Windows 宿主 + 另一台电脑的浏览器，
-   以及断点续传（`.molink.part`）重连复验。
+   落地且 sha256 一致。尚缺的部分：真机 Windows 宿主 + 另一台电脑的浏览器
+   （本机仍是 loopback）；断点续传已在协议级补上验收，见下一节。
+
+## 断点续传（`.molink.part` 重连）
+
+页面把收到的字节写进 `<目标>.molink.part`，重建会话后按已收字节请求
+`pull {id, offset}`；宿主侧 `file_transfer::pull_impl` 只在 offset 与已发位置不同时
+seek，并记一条 `file.resume`。这条链路此前只有单元测试（`test_download_pull_offset`），
+没有跨会话的端到端验收。
+
+`tools/quic_probe.py` 新增 `--file-resume-mib N`：上传后先正常下载一遍，然后从 0 拉到
+N MiB 就关掉会话，再用第一个 welcome 的 resume token 新开一个会话，从同一字节把余下
+部分拉完。两段共用一个 SHA-256（必须等于源文件），宿主自己的 `file.resume offset=`
+日志必须点名同一个字节——「悄悄从 0 重来」不会因为最终摘要正确而蒙混过关。
+`Functional` 工作流新增 `Download resume acceptance` 步骤跑
+`--file-mib 32 --file-resume-mib 8`。
+
+本机核心是无 TLS 构建，QUIC 探针停在 SKIP，所以本机用同一个 `pull_download_range`
+在宿主自己的 `/ws/session`（页面实际走的那条传输）上复验：
+
+```text
+ok: host ready on 33946
+sha256 (source)   f1887d34db8a007773dcad551cc65bf8b244e81ee1f79a6ffe6bf4baee81a849
+ok: welcome session_token=d284b3cb… channels={'files': True, ...}
+ok: upload stored probe.bin (33554432 bytes, sha256 f1887d34db8a0077…)
+ok: download reassembled 33554432 bytes in 0.7 s (43.9 MiB/s)
+sha256 (one-shot) f1887d34db8a007773dcad551cc65bf8b244e81ee1f79a6ffe6bf4baee81a849
+ok: phase one pulled 8388608 of 33554432 bytes, then the session closes
+ok: phase two pulled 33554432 of 33554432 bytes
+sha256 (resumed)  f1887d34db8a007773dcad551cc65bf8b244e81ee1f79a6ffe6bf4baee81a849
+file.resume lines:
+  file.resume id=1 offset=8388608 session_id=Q7F-MZ4-ZTK
+WS RESUME PASS
+```
+
+第二个会话走 resume token 鉴权，字节从 8388608 起逐块对照源文件校验，拼起来的摘要
+与源一致。浏览器端仍未自动化：`.molink.part` 的落盘由本地 core 的 chunk 写完成，
+页面在 `waitingLive` 轮询里重发 `pull {offset}`，这一段要靠真人浏览器里断网才能
+观测到最终文件，本轮没有做界面自动化。
 
 ## 顺带修掉的探针缺陷
 
