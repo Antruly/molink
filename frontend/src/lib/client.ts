@@ -869,6 +869,12 @@ export class MolinkClient {
   /// Session token from the last welcome. Reconnecting with it does not spend
   /// another use of the host's temporary verification code.
   private resumeToken = ''
+  /// True once the host welcomed the current socket. `isLive()` only says the
+  /// transport is open: the host refuses session messages that arrive before
+  /// the hello is authenticated, and closes the connection with 1008, which
+  /// the page treats as final. Anything that resumes work after a reconnect
+  /// must ask this instead.
+  private welcomed = false
   /// One in-flight diagnostics request each; a second request supersedes the
   /// first, which resolves as null instead of hanging.
   private pendingLogTail:
@@ -1050,6 +1056,7 @@ export class MolinkClient {
     } = args
     this.closedByUser = false
     this.hasImage = false
+    this.welcomed = false
     this.transportPath = ''
     this.lastFrameResponseAt = performance.now()
     this.videoProbeAt = 0
@@ -1577,6 +1584,14 @@ export class MolinkClient {
   isLive(): boolean {
     if (this.wt !== null && this.wt.isOpen) return true
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN
+  }
+
+  /// The socket is open *and* the host has welcomed this session. A resume
+  /// that fires on `isLive()` alone can send its first message before the
+  /// hello is authenticated; the host answers `unauthorized` and closes with
+  /// 1008, and the page treats that code as final, so the work never resumes.
+  isSessionLive(): boolean {
+    return this.welcomed && this.isLive()
   }
 
   /// Asks the host for its recent diagnostic lines. Resolves null when no
@@ -2225,6 +2240,7 @@ export class MolinkClient {
           }
         }
         this.stopHelloRetry()
+        this.welcomed = true
         this.armFirstFrameWatchdog()
         if (typeof welcome.transport_path === 'string' && this.transportPath === '') {
           this.transportPath = welcome.transport_path

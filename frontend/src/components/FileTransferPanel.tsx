@@ -86,6 +86,7 @@ import {
   type DownloadSink,
   type OffsetStore,
 } from '../lib/download-state'
+import { reissueDecision } from '../lib/download-resume'
 import { logDiag } from '../lib/diag-log'
 import {
   basename,
@@ -576,6 +577,12 @@ interface DownloadJob {
   /// The socket went away mid-transfer; keep the job and re-request it once
   /// the session is live instead of failing it.
   waitingLive: boolean
+  /// The link dropped while this job was in flight. Cleared once the host
+  /// answers the re-request, which is what stops the retry loop.
+  linkDropped: boolean
+  /// Re-requests sent since the link dropped, and when the last one went out.
+  resumeAttempts: number
+  requestedAt: number
   /// When the offset was last written to storage.
   lastPersist: number
   received: number
@@ -1205,11 +1212,13 @@ export function FileTransferPanel({
     const tick = () => {
       if (downloadSection.current !== job || job.finishing) return
       const connection = connectionRef.current
-      if (connection && !connection.isLive()) {
+      if (connection && !connection.isSessionLive()) {
         // The session is retrying the socket. The bytes already written stay
         // in place and the reconnect poll below re-requests the file, so do
         // not fail a transfer that is only waiting for the link.
         job.waitingLive = true
+        job.linkDropped = true
+        job.id = 0
         job.timer = window.setTimeout(tick, downloadStallTimeoutMs)
         return
       }
@@ -1710,8 +1719,14 @@ export function FileTransferPanel({
   })
 
   // A dropped session loses the host's download id, but the viewer still has
-  // the bytes already written. Once the socket is live again, ask for the same
-  // file and let `sending` continue at `job.received`.
+  // the bytes already written. Once the host has welcomed the new session, ask
+  // for the same file again and let `sending` continue at `job.received`.
+  //
+  // The gate is `isSessionLive()`, not `isLive()`: a request that lands before
+  // the hello is authenticated is refused and the host closes with 1008, which
+  // the page treats as final -- the transfer then sits until the stall timer.
+  // An unanswered request is retried a few times with a gap, because losing one
+  // frame used to cost the whole download.
   useEffect(() => {
     if (!open) return
     const timer = window.setInterval(() => {
@@ -1719,20 +1734,47 @@ export function FileTransferPanel({
       if (!job || job.finishing || job.cancelled) return
       const connection = connectionRef.current
       if (!connection) return
-      if (!connection.isLive()) {
+      if (!connection.isSessionLive()) {
         job.waitingLive = true
+        // Zero the id now: the reconnect path only re-requests when `id` is 0,
+        // and the old session's id can never be used again.
+        job.linkDropped = true
+        job.id = 0
         return
       }
-      if (!job.waitingLive) return
+      const decision = reissueDecision(job, true, Date.now())
+      if (decision === 'accepted') {
+        job.linkDropped = false
+        job.waitingLive = false
+        return
+      }
+      if (decision === 'give-up') {
+        job.linkDropped = false
+        job.waitingLive = false
+        return
+      }
+      if (decision !== 'send') return
       job.waitingLive = false
       job.id = 0
       job.requesting = true
+      job.requestedAt = Date.now()
+      job.resumeAttempts += 1
       // The new download gets its own end marker; an `eof` seen on the old
       // connection must not make the next chunk look late.
       job.eofSeen = false
       job.eofAt = 0
       window.clearTimeout(job.eofTimer)
       window.clearTimeout(job.timer)
+      logDiag(
+        'info',
+        'download.resume',
+        `attempt=${job.resumeAttempts} offset=${job.received}`,
+        {
+          attempt: job.resumeAttempts,
+          offset: job.received,
+          name: job.name.slice(0, 80),
+        },
+      )
       connection.sendFileAction('request', { path: job.path })
       armDownloadTimeout()
     }, 1000)
@@ -1789,6 +1831,9 @@ export function FileTransferPanel({
             mtime,
           ),
         waitingLive: false,
+        linkDropped: false,
+        resumeAttempts: 0,
+        requestedAt: 0,
         lastPersist: 0,
         received: 0,
         eofSeen: false,
@@ -2149,6 +2194,10 @@ export function FileTransferPanel({
           }
           job.id = message.id
           job.size = size
+          // The host accepted the (re)request; the retry loop stops here.
+          job.linkDropped = false
+          job.resumeAttempts = 0
+          job.requestedAt = 0
           job.resumeKey = downloadResumeKey(
             connectionRef.current?.targetAddress() ?? '',
             job.path,
