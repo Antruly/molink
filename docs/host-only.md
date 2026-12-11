@@ -322,6 +322,7 @@ python3 tools/test-check-inno-script.py
 | 诊断日志 | `%ProgramData%\moLinkHost\logs`（回退 `%LOCALAPPDATA%\moLinkHost\logs`） | `%ProgramData%\moLink\logs` |
 | core 网页端口 | 28419–28430 中第一个可用端口，写入 `core.port` | 28418 |
 | 服务命名对象 | `Global\moLinkHost*` | `Global\moLink*` |
+| 服务会话管道 | `\\.\pipe\molink-session-moLinkHost` | `\\.\pipe\molink-session` |
 | UI 单实例互斥量 | `moLinkHostShell` | 全功能壳自己的互斥量 |
 | Run 值 / 防火墙规则 | `moLinkHost` / `moLink Host` | 全功能版自己的名称 |
 
@@ -354,6 +355,15 @@ python3 tools/test-check-inno-script.py
   另一个产品安装目录（`…\moLinkHost\…`）的 core 一律不接管（`other=1 action=spawn`）。
   0.12.252 及更早的全功能版会把 host-only 的 core 当成自己的，随后停掉自己原来的 core；
   卸载 host-only 时那个 core 被结束，全功能版就此没有监听（#553）。
+- **服务名与管道按产品隔离**：backend 不再把 `moLinkSession` 和
+  `\\.\pipe\molink-session` 写死，而是按产品取值
+  （`platform::session_service_name()` / `session_pipe_name()`）：全功能版保持旧名字，
+  host-only 构建取 `moLinkHost` 和 `\\.\pipe\molink-session-moLinkHost`；
+  服务端从自己的服务名推出同一个管道名。0.12.253 的真机复测里，host-only 的 core
+  仍把 `service.release` 发给全功能版的服务（core 日志
+  `service.release reason="ControlService(stop) failed"`），停一次 host-only 服务就会让
+  `moLinkSession` 进入 STOPPED、28418 不再监听；0.12.254 起按上述规则隔离，
+  两个产品的「停止服务」和管道请求不会再落到对方身上。
 - 仍需要注意：未安装服务时由 UI 自己拉起的 core 走 core 的默认/持久化端口；如果
   同一账号下全功能版正在运行，仍可能冲突。需要完全并存时，优先用服务托管 core。
 - 卸载 host-only 不会删除全功能版的服务、文件或 core；卸载全功能版也不会删除

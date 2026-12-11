@@ -241,6 +241,28 @@ inline product_names product_path_names(os_family os, bool host_only) {
                    : product_names{"moLink", "moLink"};
 }
 
+/// Windows SCM name of this product's session service. The full product keeps
+/// the historical "moLinkSession" (installers, `service_control` and the
+/// uninstaller all name it); the host-only product registers "moLinkHost".
+///
+/// Every caller that used to spell "moLinkSession" in the backend must ask
+/// this instead: a host-only core that stops or queries "moLinkSession" is
+/// talking to the *other* product's service, and stopping it kills the full
+/// product's listener (host-only and full can run side by side).
+inline const char* session_service_name(bool host_only) {
+  return host_only ? "moLinkHost" : "moLinkSession";
+}
+
+/// Named pipe the session service listens on, same product rule as the service
+/// name: the full product keeps the historical `\\.\pipe\molink-session`;
+/// host-only gets its own so a connection can never reach the other product's
+/// service. Two services creating one pipe name also split connections
+/// unpredictably, so the name has to be unique per product.
+inline std::string session_pipe_name(bool host_only) {
+  return host_only ? "\\\\.\\pipe\\molink-session-moLinkHost"
+                   : "\\\\.\\pipe\\molink-session";
+}
+
 /// Per-user configuration directory: `%APPDATA%\moLink`,
 /// `~/Library/Application Support/moLink`, or `$XDG_CONFIG_HOME/molink`
 /// (`~/.config/molink` when the variable is unset). The host-only product

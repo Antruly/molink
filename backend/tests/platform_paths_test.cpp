@@ -471,6 +471,25 @@ void test_product_named_directories() {
 #endif
 }
 
+void test_session_service_names() {
+  // The backend's service name and session pipe are product-scoped. A
+  // host-only core that keeps the full product's name stops/starts the wrong
+  // service and connects to the wrong pipe; the host-only service registers
+  // "moLinkHost" and listens on its own pipe, which the same rule must yield.
+  expect_eq(std::string(platform::session_service_name(false)), "moLinkSession",
+            "full product keeps the historical service name");
+  expect_eq(std::string(platform::session_service_name(true)), "moLinkHost",
+            "host-only service name is moLinkHost");
+  expect_eq(platform::session_pipe_name(false),
+            "\\\\.\\pipe\\molink-session",
+            "full product keeps the historical session pipe");
+  expect_eq(platform::session_pipe_name(true),
+            "\\\\.\\pipe\\molink-session-moLinkHost",
+            "host-only session pipe is product scoped");
+  expect(platform::session_pipe_name(true) != platform::session_pipe_name(false),
+         "the two products never share one pipe name");
+}
+
 void test_utf16_home() {
   // A zh-CN profile name is the case the narrow environment cannot express:
   // read through the ANSI code page it would arrive as question marks or
@@ -572,6 +591,7 @@ int main() {
   test_log_directory_posix();
   test_host_log_directory();
   test_product_named_directories();
+  test_session_service_names();
   test_foreign_product_core_paths();
   test_utf16_home();
   test_host_identity();

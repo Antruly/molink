@@ -1,5 +1,7 @@
 #include "platform/host.h"
 
+#include "platform/paths.h"
+
 #include <cstdlib>
 #include <string>
 
@@ -59,7 +61,9 @@ std::uint32_t process_session_id() {
 
 std::string session_command(const std::string& command) {
 #if defined(_WIN32)
-  HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\molink-session",
+  const std::string pipe_name = session_pipe_name(host_only_product());
+  const std::wstring wide_pipe(pipe_name.begin(), pipe_name.end());
+  HANDLE pipe = CreateFileW(wide_pipe.c_str(),
                             GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                             OPEN_EXISTING, 0, nullptr);
   if (pipe == INVALID_HANDLE_VALUE) {
