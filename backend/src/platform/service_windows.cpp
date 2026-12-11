@@ -20,11 +20,27 @@
 #include <vector>
 
 #include "service_control.h"
+#include "platform/paths.h"
 
 namespace molink::platform {
 namespace {
 
-constexpr wchar_t kServiceName[] = L"moLinkSession";
+/// The service name is ASCII, so widening byte by byte is enough and avoids a
+/// code-page round trip that would change it under a non-Latin locale.
+std::wstring wide_ascii(const std::string& value) {
+  return std::wstring(value.begin(), value.end());
+}
+
+std::wstring service_name() {
+  return wide_ascii(session_service_name(host_only_product()));
+}
+
+/// `\\.\pipe\molink-session` for the full product, a product-scoped name for
+/// host-only: two services listening on one pipe name split connections and a
+/// command meant for one product can reach the other.
+std::wstring session_pipe() {
+  return wide_ascii(session_pipe_name(host_only_product()));
+}
 
 std::string utf8(const std::wstring& value) {
   if (value.empty()) return std::string();
@@ -49,7 +65,9 @@ std::wstring expected_service_executable() {
     path.pop_back();
   }
   if (path.empty()) return std::wstring();
-  return path + L"\\moLink\\service\\molink-service.exe";
+  const std::string leaf =
+      product_path_names(os_family::windows, host_only_product()).data;
+  return path + L"\\" + wide_ascii(leaf) + L"\\service\\molink-service.exe";
 }
 
 std::wstring registered_service_executable(SC_HANDLE service) {
@@ -156,8 +174,9 @@ service_status_info query_session_service() {
     info.error = "OpenSCManager failed";
     return info;
   }
-  SC_HANDLE service = OpenServiceW(
-      manager, kServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+  SC_HANDLE service =
+      OpenServiceW(manager, service_name().c_str(),
+                   SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
   if (service == nullptr) {
     const DWORD code = GetLastError();
     if (code != ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -191,7 +210,8 @@ bool start_session_service(std::string& err) {
     err = "OpenSCManager failed";
     return false;
   }
-  SC_HANDLE service = OpenServiceW(manager, kServiceName, SERVICE_START);
+  SC_HANDLE service =
+      OpenServiceW(manager, service_name().c_str(), SERVICE_START);
   if (service == nullptr) {
     err = "service is not installed";
     CloseServiceHandle(manager);
@@ -218,7 +238,8 @@ bool stop_session_service(std::string& err) {
     err = "OpenSCManager failed";
     return false;
   }
-  SC_HANDLE service = OpenServiceW(manager, kServiceName, SERVICE_STOP);
+  SC_HANDLE service =
+      OpenServiceW(manager, service_name().c_str(), SERVICE_STOP);
   if (service == nullptr) {
     err = "service is not installed";
     CloseServiceHandle(manager);
@@ -248,9 +269,9 @@ bool restart_session_service(std::string& err) {
 }
 
 bool send_secure_attention(std::string& err) {
-  HANDLE pipe = CreateFileW(L"\\\\.\\pipe\\molink-session",
-                            GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                            OPEN_EXISTING, 0, nullptr);
+  const std::wstring pipe_path = session_pipe();
+  HANDLE pipe = CreateFileW(pipe_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                            nullptr, OPEN_EXISTING, 0, nullptr);
   if (pipe == INVALID_HANDLE_VALUE) {
     err = "the session service is not running";
     return false;

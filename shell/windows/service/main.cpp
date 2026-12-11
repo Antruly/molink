@@ -30,6 +30,7 @@
 #include <ctime>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -92,7 +93,26 @@ const wchar_t* service_display_name() {
                                                : L"moLink host helper";
 }
 
-constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\molink-session";
+/// The session pipe is product-scoped. The full product keeps the historical
+/// name (`session_pipe_name(false)` in platform/paths.h); any other service
+/// name gets `...-<name>`, which is what the host-only core derives from
+/// `host_only_product()`. Two services must never listen on one pipe name:
+/// connections split between them and a command meant for one product reaches
+/// the other, including the stop that killed the full product's listener when
+/// host-only was stopped (#553).
+std::wstring session_pipe_name_for(std::wstring_view service_name) {
+  std::wstring name(L"\\\\.\\pipe\\molink-session");
+  if (service_name != kDefaultServiceName) {
+    name += L"-";
+    name.append(service_name.data(), service_name.size());
+  }
+  return name;
+}
+
+const std::wstring& pipe_name() {
+  static const std::wstring name = session_pipe_name_for(g_service_name);
+  return name;
+}
 
 void log_line(const std::string& message) {
   // ProgramData is unset in some service environments; there is no safe
@@ -580,7 +600,7 @@ void pipe_server() {
       nullptr);
   while (g_running.load()) {
     HANDLE pipe = CreateNamedPipeW(
-        kPipeName, PIPE_ACCESS_DUPLEX,
+        pipe_name().c_str(), PIPE_ACCESS_DUPLEX,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 64 * 1024,
         64 * 1024, 0, &attributes);
     if (pipe == INVALID_HANDLE_VALUE) {
@@ -704,7 +724,7 @@ void WINAPI service_main(DWORD, wchar_t**) {
   stop_helper(false);
   // ConnectNamedPipe blocks indefinitely; poke this service's pipe server so
   // it can observe running=false and the service can leave StopPending.
-  poke_pipe(kPipeName);
+  poke_pipe(pipe_name().c_str());
   pipe_thread.join();
   if (g_helper_detach_event != nullptr) CloseHandle(g_helper_detach_event);
   if (g_helper_stop_event != nullptr) CloseHandle(g_helper_stop_event);
