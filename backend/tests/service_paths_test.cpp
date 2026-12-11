@@ -13,6 +13,7 @@ using molink::service_paths::default_port_for;
 using molink::service_paths::global_object_name;
 using molink::service_paths::is_core_path_in_dir;
 using molink::service_paths::is_service_dir_artifact;
+using molink::service_paths::is_host_only_product;
 using molink::service_paths::is_legacy_service;
 using molink::service_paths::is_service_pending_delete;
 using molink::service_paths::kErrorServiceDoesNotExist;
@@ -171,6 +172,19 @@ int main() {
             "the service name is compared case-insensitively");
   expect_eq(other_product_leaf(L"moLinkAlpha"), L"moLink",
             "a custom service is treated as an isolated product, sibling full");
+
+  // 4c. The runtime discriminator for the per-product secure/input pipes: only
+  //     "moLinkHost" runs beside the full product and needs its own names.
+  expect(is_host_only_product(L"moLinkHost"),
+         "moLinkHost is the host-only product");
+  expect(is_host_only_product(L"molinkhost"),
+         "the service name is compared case-insensitively");
+  expect(!is_host_only_product(L"moLinkSession"),
+         "the default service is the full product");
+  expect(!is_host_only_product(L""),
+         "an empty name is the default (full) product");
+  expect(!is_host_only_product(L"moLinkHost2"),
+         "a longer name is not the host-only product");
 
   // 5. Inputs are normalised: trailing separators and an empty ProgramData.
   const paths trailing = resolve(L"C:\\ProgramData\\", L"moLinkHost");

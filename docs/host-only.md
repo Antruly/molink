@@ -323,6 +323,7 @@ python3 tools/test-check-inno-script.py
 | core 网页端口 | 28419–28430 中第一个可用端口，写入 `core.port` | 28418 |
 | 服务命名对象 | `Global\moLinkHost*` | `Global\moLink*` |
 | 服务会话管道 | `\\.\pipe\molink-session-moLinkHost` | `\\.\pipe\molink-session` |
+| helper secure/input 管道 | `\\.\pipe\molink-secure-moLinkHost`、`\\.\pipe\molink-secure-input-moLinkHost` | `\\.\pipe\molink-secure`、`\\.\pipe\molink-secure-input` |
 | UI 单实例互斥量 | `moLinkHostShell` | 全功能壳自己的互斥量 |
 | Run 值 / 防火墙规则 | `moLinkHost` / `moLink Host` | 全功能版自己的名称 |
 
@@ -364,6 +365,17 @@ python3 tools/test-check-inno-script.py
   `service.release reason="ControlService(stop) failed"`），停一次 host-only 服务就会让
   `moLinkSession` 进入 STOPPED、28418 不再监听；0.12.254 起按上述规则隔离，
   两个产品的「停止服务」和管道请求不会再落到对方身上。
+- **helper 的 secure/input 管道按产品隔离**：`\\.\pipe\molink-secure` 与
+  `\\.\pipe\molink-secure-input` 原来两个产品共用。Windows 把同名 `CreateNamedPipeW`
+  当成同一个管道的多个实例，客户端会连到任一产品的 helper；helper 退出时用
+  `quit` 探测自己的两条管道，这个 `quit` 于是可能落到另一个产品的 helper 上。
+  0.12.256 之前的真机现场（只执行 `sc stop moLinkHost`）：全功能 core 日志先记
+  `app.exit reason=signal code=1 signal=1`（Ctrl+Break），随后 helper 记
+  `app.exit reason=stop code=0 supervisor=helper`，全功能服务进入 STOP_PENDING 并最终
+  STOPPED，而 host-only core 仍在监听。0.12.257 起 host-only helper 服务
+  `…-moLinkHost` 后缀的名字，backend 的采集、输入与终端也按
+  `host_only_product()` 取同一个名字；helper.log 的 `service.name=` 行同时打印
+  `secure_pipe=` / `input_pipe=`，现场可直接核对。
 - 仍需要注意：未安装服务时由 UI 自己拉起的 core 走 core 的默认/持久化端口；如果
   同一账号下全功能版正在运行，仍可能冲突。需要完全并存时，优先用服务托管 core。
 - 卸载 host-only 不会删除全功能版的服务、文件或 core；卸载全功能版也不会删除

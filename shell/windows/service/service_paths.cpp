@@ -72,6 +72,10 @@ std::wstring other_product_leaf(std::wstring_view service_name) {
                                          : std::wstring(L"moLink");
 }
 
+bool is_host_only_product(std::wstring_view service_name) {
+  return equals_ignore_case(service_name, L"moLinkHost");
+}
+
 int default_port_for(std::wstring_view service_name) {
   if (is_legacy_service(service_name)) return kLegacyPort;
   // FNV-1a over the lower-cased service name. Only stability matters: the

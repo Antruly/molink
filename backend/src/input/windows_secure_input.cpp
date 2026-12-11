@@ -1,5 +1,7 @@
 #include "input/windows_secure_input.h"
 #include "input/keymap.h"
+#include "platform/helper_protocol.h"
+#include "platform/paths.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -21,12 +23,18 @@
 namespace molink {
 namespace {
 
-constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\molink-secure-input";
+/// Same per-product name as the helper serves and capture dials (#560).
+const std::wstring& secure_input_pipe() {
+  static const std::wstring name =
+      terminal_bridge::input_pipe_name(platform::host_only_product());
+  return name;
+}
 
 bool send_command(const std::string& command, std::string* reply = nullptr) {
   for (int attempt = 0; attempt < 4; ++attempt) {
-    WaitNamedPipeW(kPipeName, 100);
-    HANDLE pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0,
+    WaitNamedPipeW(secure_input_pipe().c_str(), 100);
+    HANDLE pipe = CreateFileW(secure_input_pipe().c_str(),
+                              GENERIC_READ | GENERIC_WRITE, 0,
                               nullptr, OPEN_EXISTING, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
       Sleep(30);

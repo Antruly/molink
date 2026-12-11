@@ -88,6 +88,15 @@ std::wstring global_object_name(std::wstring_view service_name,
 /// discriminator at runtime.
 std::wstring other_product_leaf(std::wstring_view service_name);
 
+/// True when `service_name` is the host-only product's service ("moLinkHost",
+/// case-insensitive): the one product that runs beside the full product and
+/// therefore needs its own secure-desktop and input pipes.
+///
+/// The service/helper binaries are one shared build, so the compile-time
+/// `platform::host_only_product()` is false inside the host-only helper; the
+/// service name is the only discriminator available at runtime (@see #560).
+bool is_host_only_product(std::wstring_view service_name);
+
 /// The default web port for `service_name`: 28418 for the legacy full
 /// product, otherwise a stable port in [kFirstIsolatedPort,
 /// kLastIsolatedPort]. The mapping is case-insensitive and deterministic, so
