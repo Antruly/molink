@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-stream-routing-test.dir/link.d "CMakeFiles/molink-core-stream-routing-test.dir/tests/stream_routing_test.cpp.o" -o molink-core-stream-routing-test

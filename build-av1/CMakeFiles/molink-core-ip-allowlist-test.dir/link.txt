@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-ip-allowlist-test.dir/link.d "CMakeFiles/molink-core-ip-allowlist-test.dir/tests/ip_allowlist_test.cpp.o" "CMakeFiles/molink-core-ip-allowlist-test.dir/src/net/ip_allowlist.cpp.o" "CMakeFiles/molink-core-ip-allowlist-test.dir/src/net/endpoint.cpp.o" -o molink-core-ip-allowlist-test

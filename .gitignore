@@ -50,3 +50,31 @@ backend/.cache/
 # 本地构建产物与自签证书（不随仓库分发）
 dist-*/
 cer/
+# 本地构建与测试临时目录
+.commit-msg-251.txt/
+.commit-msg-252.txt/
+.commit-msg-254.txt/
+.commit-msg-docs252.md/
+.functmp-m1/
+.functmp169/
+.functmp172/
+.functmp172.log/
+.functmp172b/
+.functmp172b.log/
+.functmp192/
+.functmp192b/
+.functmp222/
+.functmp230/
+.functmp235/
+.functmp238a/
+.functmp238b/
+.functmp238c/
+.functmp238d/
+.functmp238e/
+.functmp240/
+.functmp500/
+build-111/
+build-165/
+build-av1/
+build-disp/
+build-tg/

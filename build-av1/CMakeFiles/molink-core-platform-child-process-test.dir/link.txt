@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-child-process-test.dir/link.d "CMakeFiles/molink-core-platform-child-process-test.dir/tests/platform_child_process_test.cpp.o" "CMakeFiles/molink-core-platform-child-process-test.dir/src/platform/child_process.cpp.o" -o molink-core-platform-child-process-test

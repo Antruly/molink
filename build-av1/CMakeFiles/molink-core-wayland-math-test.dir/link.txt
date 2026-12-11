@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-wayland-math-test.dir/link.d "CMakeFiles/molink-core-wayland-math-test.dir/tests/wayland_math_test.cpp.o" -o molink-core-wayland-math-test

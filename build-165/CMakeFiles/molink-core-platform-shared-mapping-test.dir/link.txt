@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-shared-mapping-test.dir/link.d "CMakeFiles/molink-core-platform-shared-mapping-test.dir/tests/platform_shared_mapping_test.cpp.o" "CMakeFiles/molink-core-platform-shared-mapping-test.dir/src/platform/shared_mapping.cpp.o" -o molink-core-platform-shared-mapping-test
