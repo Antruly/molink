@@ -10,6 +10,7 @@ M3 的目标是让 macOS 作为**被控端**工作：采集、注入、剪贴板
 | 采集 | `backend/src/capture/macos_capture.mm` | `coregraphics`（无权限时回退 `synthetic`） |
 | 注入 | `backend/src/input/macos_input.cpp` | `cgevent` |
 | 剪贴板 | `backend/src/clipboard/macos_clipboard.mm` | `nspasteboard` |
+| 远端光标 | `backend/src/capture/macos_cursor.mm`（形状由 `NSCursor` 取，位置由 `CGEvent` 取） | — |
 | 电源（连接期间保持亮屏） | `backend/src/platform/platform_display_awake.cpp` | — |
 | 薄壳 | `shell/macos/main.mm`（AppKit + 同一个 Web 前端） | — |
 
@@ -53,7 +54,24 @@ runner，而不是看整次 run 的结论——一次 push 的 macOS job 被取�
 PR 上不跑这个 job，改动 `macos_clipboard` 或 macOS 平台的 PR 应手动
 `gh workflow run ci.yml --ref <分支>` 取一次 macOS 证据再合并。
 
-## 4. 还没有门禁的部分
+## 4. 远端光标
+
+macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的 `show_remote_cursor` 后，
+宿主把形状和位置作为 `cursor` / `cursor-position` 消息发给页面，由页面自己画——与 X11
+后端同一套路，页面因此没有一帧的滞后：
+
+- **形状**：`NSCursor.currentSystemCursor` 的 `image` 画进预乘 BGRA 的 `CGBitmapContext`，
+  再由 `backend/src/capture/cursor_pixels.cpp` 转成线上要的非预乘 RGBA（Windows DIB 走同
+  一个转换）；热点按 Retina 比例从点换算成像素。
+- **位置**：`CGEventGetLocation` 给全局点坐标，减去被采显示器的 `CGDisplayBounds` 原点，
+  再乘 `scale` 得到采集像素坐标。指针不在被采显示器上时 `valid=false`，页面隐藏远端光标。
+- **节流**：10 Hz，与 X11 相同；形状哈希（`cursor_shape_serial`）不变就不重发形状。
+
+门禁：`backend/tests/cursor_pixels_test.cpp` 是平台中立的，Linux/Windows/macOS 都跑；
+`backend/tests/macos_cursor_test.cpp` 在 macOS 上真读系统光标，没有窗口服务器的 runner
+返回 77 记为 skip 并在日志写明原因。真机上还要确认 Retina 缩放和热点在两次会话里一致。
+
+## 5. 还没有门禁的部分
 
 - **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
@@ -63,5 +81,5 @@ PR 上不跑这个 job，改动 `macos_clipboard` 或 macOS 平台的 PR 应手�
 - **薄壳**：CI 只证明它能启动窗口、加载一个本地页面；托盘、单实例、启动内嵌 core
   与真实前端仍需真机验收。
 
-这三项的真机验收步骤记在 `docs/release-checklist.md`；在拿到真机结果之前，M3 只能算
-「平台层可构建、剪贴板与薄壳启动可验证」。
+采集、注入、薄壳这三项的真机验收步骤记在 `docs/release-checklist.md`；在拿到真机结果之前，
+M3 只能算「平台层可构建、剪贴板、光标与薄壳启动可验证」。

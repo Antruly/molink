@@ -238,6 +238,7 @@ set(MOLINK_CORE_SOURCES
   src/audio/pulse_audio.cpp
   src/audio/windows_voice.cpp
   src/capture/capture.cpp
+  src/capture/cursor_pixels.cpp
   src/capture/quality_profile.cpp
   src/capture/synthetic_capture.cpp
   src/capture/x11_capture.cpp
@@ -405,6 +406,7 @@ if(APPLE)
   enable_language(OBJCXX)
   list(APPEND MOLINK_CORE_SOURCES
     src/capture/macos_capture.mm
+    src/capture/macos_cursor.mm
     src/clipboard/macos_clipboard.mm)
 endif()
 
@@ -1508,6 +1510,23 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME dirty_rects COMMAND molink-core-dirty-rects-test)
 
+# Cursor bitmaps arrive premultiplied (Windows DIB, CGBitmapContext) and the
+# wire wants straight RGBA; this pins the rounding, the row pitch and the shape
+# hash the host uses to decide whether to resend the cursor at all.
+add_executable(molink-core-cursor-pixels-test
+  tests/cursor_pixels_test.cpp
+  src/capture/cursor_pixels.cpp
+)
+target_include_directories(molink-core-cursor-pixels-test PRIVATE src)
+set_target_properties(molink-core-cursor-pixels-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-cursor-pixels-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME cursor_pixels COMMAND molink-core-cursor-pixels-test)
+
 # The display-awake request is pure bookkeeping that ends in an OS call; the
 # test pins the state contract the capture loop depends on.
 add_executable(molink-core-display-awake-test
@@ -1838,6 +1857,27 @@ if(APPLE)
   add_test(NAME macos_clipboard
     COMMAND molink-core-macos-clipboard-test)
   set_tests_properties(macos_clipboard PROPERTIES
+    SKIP_RETURN_CODE 77)
+endif()
+
+# macOS cursor runtime: NSCursor -> cursor_snapshot through the same code the
+# capture loop uses. The core build only proves it compiles; this reads the
+# real system cursor. A headless runner has no cursor image, which the test
+# reports as a skip so the job does not turn an environment fact into a red
+# build.
+if(APPLE)
+  add_executable(molink-core-macos-cursor-test
+    tests/macos_cursor_test.cpp
+    src/capture/macos_cursor.mm
+    src/capture/cursor_pixels.cpp
+  )
+  target_include_directories(molink-core-macos-cursor-test PRIVATE src)
+  target_link_libraries(molink-core-macos-cursor-test PRIVATE
+    "-framework AppKit" "-framework Foundation" "-framework CoreGraphics")
+  set_target_properties(molink-core-macos-cursor-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME macos_cursor COMMAND molink-core-macos-cursor-test)
+  set_tests_properties(macos_cursor PROPERTIES
     SKIP_RETURN_CODE 77)
 endif()
 

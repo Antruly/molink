@@ -51,7 +51,7 @@ TLS、域组码和迁移在独立仓库验证。** 历史条目（0.6.14 及以�
    - Windows：Inno Setup 6（安装包）与 NSIS（免安装单文件），CI 自动安装
 2. **平台与后端**
    - Windows：DXGI 抓屏、SendInput、光标、剪贴板已实现，需真机回归
-   - macOS：CoreGraphics 抓屏、CGEvent、NSPasteboard 已实现，需真机回归；权限与光标待补
+   - macOS：CoreGraphics 抓屏、CGEvent、NSPasteboard、远端光标已实现，需真机回归；权限弹窗流程待补
    - Wayland：PipeWire + xdg-desktop-portal ScreenCast（需 `libpipewire-0.3-dev` 与 D-Bus 开发库）
    - AppImage 产物（当前只有 `.deb`）
 3. **发布产物**
@@ -79,7 +79,8 @@ TLS、域组码和迁移在独立仓库验证。** 历史条目（0.6.14 及以�
 - 本机通过临时解包的 WebKitGTK 开发包编译了 Linux 壳层；正式构建环境仍需
   `libgtk-3-dev` 与 `libwebkit2gtk-4.1-dev`。
 - Windows/macOS 后端只能交叉编译（Windows）或交给 CI（macOS），尚未在真实平台运行。
-- macOS 未实现远端光标位图，正式发布前应补齐或接受只有本地光标。
+- macOS 远端光标位图已实现（`NSCursor` 形状 + `CGEvent` 位置，`show_remote_cursor` 控制），
+  CI 只验证编译与形状哈希；Retina 缩放、热点与多显示器坐标需真机确认。
 - 没有 PipeWire/D-Bus 开发头文件：Wayland 路径无法在本机构建。
 
 当前可交付：**Linux/X11 的 `.deb` 与 `.AppImage`**。三平台安装包在 CI 上可生成，
