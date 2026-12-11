@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-platform-trust-store-test.dir/link.d "CMakeFiles/molink-core-platform-trust-store-test.dir/tests/platform_trust_store_test.cpp.o" -o molink-core-platform-trust-store-test

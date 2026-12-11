@@ -1,3 +1,0 @@
-/home/zwy/dev/molink-cc-window/build-av1/_deps/libjuice-subbuild/CMakeFiles/libjuice-populate.dir
-/home/zwy/dev/molink-cc-window/build-av1/_deps/libjuice-subbuild/CMakeFiles/edit_cache.dir
-/home/zwy/dev/molink-cc-window/build-av1/_deps/libjuice-subbuild/CMakeFiles/rebuild_cache.dir

@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-dataplane-test.dir/link.d "CMakeFiles/molink-core-dataplane-test.dir/tests/dataplane_test.cpp.o" "CMakeFiles/molink-core-dataplane-test.dir/src/transport/dataplane.cpp.o" -o molink-core-dataplane-test

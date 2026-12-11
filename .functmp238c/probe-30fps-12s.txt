@@ -1,9 +1,0 @@
-[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
-
-=== result ===
-seconds=12.0 frames=23 fps=1.9 acked=23 paint=every-frame
-seq 0..1996 unique=23
-codecs={'bgra': 1, 'vp9_stream': 22}
-screens={640x360: 23}
-frame bytes min/max=48/12561
-welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}

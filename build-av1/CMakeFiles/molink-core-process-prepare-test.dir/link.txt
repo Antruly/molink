@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-process-prepare-test.dir/link.d "CMakeFiles/molink-core-process-prepare-test.dir/tests/process_prepare_test.cpp.o" "CMakeFiles/molink-core-process-prepare-test.dir/src/platform/platform_process.cpp.o" -o molink-core-process-prepare-test
