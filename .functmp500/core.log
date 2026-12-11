@@ -1,0 +1,41 @@
+molink display: Wayland session uses xdg-desktop-portal for capture and input. The first start asks for screen sharing and remote control; if the dialog is denied, moLink falls back to XWayland applications.
+molink tls: this build has no OpenSSL; encrypted transport is unavailable
+molink: audio pulse loopback 48000 Hz, 2 ch, quality balanced
+molink clipboard: no clipboard sync on this Wayland session (no native Wayland clipboard backend yet; the X11 selection needs XWayland): built without X11 clipboard support
+molink webtransport: this build has no OpenSSL; WebTransport is unavailable
+2026-12-10 16:51:21.322 [WARN ] [CORE] (tid:4060543842602738027) UV_THREADPOOL_SIZE 未设置，libuv 线程池是默认的 4 个线程，所有异步文件 IO / DNS 都排在它后面（当前工作池在途上限 16）。进程内设它用 uvcpp_set_threadpool_size(n)（n <= 0 = 按 CPU 核数，本机 28），**要在本进程第一次往线程池投递之前调**：现在还没投过，这一调还来得及。  (uvcpp_web_app.cpp:2091)
+host: stream switch window=500ms enter=15% exit=9% enter_dwell=500ms exit_dwell=2500ms cooldown=1500ms inhibit=1500ms drag_hold=300ms
+molink quic: could not load the device certificate
+molink http3: HTTP/3 needs TLS (no device certificate)
+molink tcp: TCP data sessions need the device certificate
+p2p: signaling worker starting
+p2p: signaling worker entered
+2026-12-10 16:51:21.322 [INFO ] [STATIC] (tid:8395754663431421711) 静态服务文档根: /home/zwy/dev/molink-cc-window/frontend/dist  (uvcpp_web_static.cpp:2433)
+2026-12-10 16:51:21.322 [INFO ] [CORE] (tid:4060543842602738027) 开始服务 http://:::28601  (uvcpp_web_app.cpp:1896)
+moLink Core 0.12.219 listening on [::]:28601
+  session: ws://[::]:28601/ws/session
+  health:  http://[::]:28601/healthz
+  capture: capture disabled by configuration; using synthetic frames
+  tiles:   128 px (change threshold 4)
+  device:  26X-F3S-C6H
+  platform: linux
+  lock:    60 s idle
+  quic:    28603 (unavailable)
+  tcp:     28604 (unavailable)
+  http3:   28602 (unavailable)
+  udp:     28605 (reserved)
+  input:   disabled
+  clipboard: none
+  audio:   pulse (48000 Hz, 2 ch, quality balanced)
+  web:     frontend/dist
+  code:    857003 (single, remaining 1)
+  security: long-term code in Preferences > Security; remote access on
+p2p: pending poll: not registered with the directory
+session transport=ws path=direct protocol=websocket
+session transport.fallback reason=quic-unavailable (no QUIC listener is available on this host)
+p2p: session ended: fast pending poll window open
+p2p: pending poll: fast window, 250 ms
+2026-12-10 16:51:25.375 [INFO ] [WEBSOCKET] (tid:4060543842602738027) WS 升级成功 /ws/session (::ffff:127.0.0.1)  (uvcpp_web_app.cpp:1735)
+2026-12-10 16:51:43.538 [INFO ] [CORE] (tid:4060543842602738027) 开始停机：先停监听，宽限 3000 ms 等在途请求（当前 0 个，活连接 0 条）  (uvcpp_web_app.cpp:4175)
+2026-12-10 16:51:43.558 [INFO ] [CORE] (tid:4060543842602738027) 停机完成，事件循环即将退出  (uvcpp_web_app.cpp:4446)
+2026-12-10 16:51:43.559 [INFO ] [CORE] (tid:4060543842602738027) 事件循环已退出  (uvcpp_web_app.cpp:1903)

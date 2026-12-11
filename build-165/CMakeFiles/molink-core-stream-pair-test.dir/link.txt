@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-stream-pair-test.dir/link.d "CMakeFiles/molink-core-stream-pair-test.dir/tests/stream_pair_test.cpp.o" "CMakeFiles/molink-core-stream-pair-test.dir/src/capture/vpx_stream_encoder.cpp.o" -o molink-core-stream-pair-test  /home/zwy/dev/molink-deps/vpx/usr/lib/x86_64-linux-gnu/libvpx.a

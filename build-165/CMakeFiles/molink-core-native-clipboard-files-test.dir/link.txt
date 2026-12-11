@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-native-clipboard-files-test.dir/link.d "CMakeFiles/molink-core-native-clipboard-files-test.dir/tests/native_clipboard_files_test.cpp.o" "CMakeFiles/molink-core-native-clipboard-files-test.dir/home/zwy/dev/molink-cc-window/shell/windows/clipboard_files.cpp.o" -o molink-core-native-clipboard-files-test

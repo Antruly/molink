@@ -1,0 +1,77 @@
+[host] {"protocol":1,"protocol_max":1,"protocol_min":1,"service":"moLink Core","type":"hello_required","version":"0.12.235"}
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+[host] {"epoch":1,"mode":"video","type":"stream-epoch"}
+[paint] 3.87 fps dropped=5 rx=50979
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[host] {"type":"capture-stats","fps":28.0,"target_fps":30,"build_ms":0.0}
+[paint] 3.99 fps dropped=8 rx=56208
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 3.96 fps dropped=6 rx=68270
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 2.90 fps dropped=0 rx=36486
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 2.88 fps dropped=0 rx=36858
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 2.88 fps dropped=1 rx=48713
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 1.97 fps dropped=0 rx=24288
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.91 fps dropped=0 rx=24491
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 0.98 fps dropped=0 rx=11937
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 1.91 fps dropped=0 rx=24357
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.00 fps dropped=0 rx=12522
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.95 fps dropped=0 rx=24353
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.99 fps dropped=0 rx=11911
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 0.96 fps dropped=0 rx=12508
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.98 fps dropped=0 rx=24539
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.97 fps dropped=0 rx=12484
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.91 fps dropped=0 rx=24126
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 0.99 fps dropped=0 rx=11940
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 1.93 fps dropped=0 rx=24581
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 0.98 fps dropped=0 rx=12467
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.97 fps dropped=0 rx=24814
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 0.98 fps dropped=0 rx=12461
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 1.93 fps dropped=0 rx=23920
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[stats] HTTP 401: {"code":"unauthorized","message":"missing or invalid bearer token","type":"error"}
+[paint] 0.96 fps dropped=0 rx=11949
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 1.98 fps dropped=0 rx=23715
+
+=== result ===
+seconds=25.0 frames=74 fps=3.0 acked=50 paint=4.0
+painted=50 fps=2.00 dropped=20 ack_gap_ms=505 rx_kib=635
+seq 0..741 unique=70
+codecs={'bgra': 5, 'vp9_stream': 69}
+screens={640x360: 74}
+frame bytes min/max=48/12583
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}

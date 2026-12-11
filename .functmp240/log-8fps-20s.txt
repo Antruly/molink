@@ -1,0 +1,60 @@
+[host] {"protocol":1,"protocol_max":1,"protocol_min":1,"service":"moLink Core","type":"hello_required","version":"0.12.235"}
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+[host] {"type":"capture-stats","fps":4.0,"target_fps":30,"build_ms":0.0}
+[host] {"epoch":3,"mode":"video","type":"stream-epoch"}
+[paint] 7.89 fps dropped=1 rx=12425
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.84 fps dropped=3 rx=37465
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.78 fps dropped=3 rx=36194
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.66 fps dropped=3 rx=36858
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.90 fps dropped=4 rx=49450
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.97 fps dropped=5 rx=61191
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.92 fps dropped=5 rx=60701
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.87 fps dropped=5 rx=60763
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.80 fps dropped=5 rx=61426
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.74 fps dropped=5 rx=60680
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.69 fps dropped=5 rx=61229
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.64 fps dropped=5 rx=61419
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.97 fps dropped=5 rx=55191
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.90 fps dropped=5 rx=60605
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.85 fps dropped=5 rx=61128
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.82 fps dropped=10 rx=47960
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.75 fps dropped=5 rx=59855
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.70 fps dropped=5 rx=61307
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.65 fps dropped=10 rx=47756
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[paint] 7.97 fps dropped=5 rx=59595
+
+=== result ===
+seconds=20.0 frames=100 fps=5.0 acked=160 paint=8.0
+painted=160 fps=8.00 dropped=99 ack_gap_ms=125 rx_kib=1028
+seq 0..1200 unique=100
+codecs={'bgra': 1, 'vp9_stream': 99}
+screens={640x360: 100}
+frame bytes min/max=48/12659
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}
+stats samples=13
+  ack_seq=[619, 663, 712, 761, 809, 852, 901, 944, 990, 1039, 1087, 1130, 1176]
+  inflight_frames=[1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0]
+  ack_interval_ms=[0, 420, 344, 265, 201, 194, 195, 183, 194, 180, 197, 189, 193]
+  ack_window=[3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+  ack_age_ms=[367, 241, 141, 151, 52, 150, 50, 200, 99, 116, 1, 147, 51]
+  paint_fps=[8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
+  dropped=[1, 3, 3, 4, 5, 5, 5, 5, 5, 5, 10, 5, 10]

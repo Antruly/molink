@@ -58,7 +58,14 @@ using steady_clock = std::chrono::steady_clock;
 /// most one request every few seconds per core, and a fresh TLS session costs
 /// one round trip. Reuse within the limit is kept for bursts (a session
 /// starting several calls in a row).
-constexpr std::chrono::seconds kIdleConnectionReuseLimit{4};
+// The directory closes an idle connection at 60 s (uvcpp_web_app slowloris
+// sweep) and the heartbeat sends every 30 s, so an idle age of 4 s retired a
+// perfectly good connection on every heartbeat: `keepalive stale after
+// 30010ms, reconnecting` and a fresh TLS handshake every 30 s, which the
+// directory saw as a handshake storm. Reuse until just below the server's
+// idle sweep instead; a genuinely dead socket still fails its first write and
+// is retried once on a fresh connection.
+constexpr std::chrono::seconds kIdleConnectionReuseLimit{50};
 
 struct parsed_url {
   std::string host;

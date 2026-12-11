@@ -1,0 +1,18 @@
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+
+=== result ===
+seconds=40.0 frames=125 fps=3.1 acked=160 paint=4.0
+painted=160 fps=4.00 dropped=120 ack_gap_ms=250 rx_kib=1229
+seq 0..1195 unique=121
+codecs={'bgra': 5, 'vp9_stream': 120}
+screens={640x360: 125}
+frame bytes min/max=48/12633
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}
+stats samples=26
+  ack_seq=[18, 66, 106, 151, 200, 243, 292, 328, 377, 426, 462, 511, 560, 609, 646, 695, 744, 780, 835, 872, 927, 976, 1018, 1071, 1116, 1162]
+  inflight_frames=[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 2, 0, 2, 0, 1, 0, 0, 0, 0]
+  ack_interval_ms=[252, 248, 298, 421, 386, 378, 366, 374, 414, 383, 406, 374, 406, 373, 385, 425, 385, 405, 407, 415, 400, 435, 356, 408, 383, 359]
+  ack_window=[3, 3, 3, 2, 3, 3, 3, 3, 2, 3, 2, 3, 2, 3, 3, 2, 3, 2, 2, 2, 2, 2, 3, 2, 3, 3]
+  ack_age_ms=[29, 10, 1, 52, 51, 66, 51, 354, 102, 101, 354, 350, 151, 152, 407, 177, 201, 452, 201, 453, 250, 1, 253, 1, 0, 51]
+  paint_fps=[4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+  dropped=[4, 12, 3, 2, 3, 3, 3, 2, 3, 2, 2, 3, 3, 2, 2, 3, 3, 2, 3, 2, 3, 2, 3, 2, 2, 3]

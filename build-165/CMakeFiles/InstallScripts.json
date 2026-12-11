@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/zwy/dev/molink-cc-window/build-165/cmake_install.cmake",
+		"/home/zwy/dev/molink-cc-window/build-165/libjuice/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

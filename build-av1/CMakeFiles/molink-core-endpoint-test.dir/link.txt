@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-endpoint-test.dir/link.d "CMakeFiles/molink-core-endpoint-test.dir/tests/endpoint_test.cpp.o" "CMakeFiles/molink-core-endpoint-test.dir/src/net/endpoint.cpp.o" -o molink-core-endpoint-test

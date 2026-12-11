@@ -1,0 +1,29 @@
+[host] {"protocol":1,"protocol_max":1,"protocol_min":1,"service":"moLink Core","type":"hello_required","version":"0.12.235"}
+[host] {"audio":true,"audio_format":{"bits":16,"channels":1,"rate":24000,"sample_rate":24000},"auto_quality":true,"avatar":"","call":false,"capabilities":{"audio":true,"chat":true,"clipboard_read":true,"clipboard_write":true,"files_read":true,"files_write":true,"input":true,"logs":true,"restart":true,"scre
+[host] {"epoch":3,"mode":"video","type":"stream-epoch"}
+[host] {"type":"capture-stats","fps":24.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":31.0,"target_fps":30,"build_ms":0.0}
+[host] {"type":"capture-stats","fps":30.0,"target_fps":30,"build_ms":0.0}
+
+=== result ===
+seconds=10.0 frames=101 fps=10.1 acked=101 paint=every-frame
+seq 1206..1504 unique=101
+codecs={'vp9_stream': 101}
+screens={640x360: 101}
+frame bytes min/max=230/12621
+welcome={"type": "welcome", "protocol": 1, "stream_codecs": ["vp9", "vp8", "tiles"], "codecs_refused": ["h264"], "frame_ack": true, "video_push": true, "intent": "desktop"}
+stats samples=6
+  ack_seq=[1232, 1278, 1321, 1363, 1412, 1461]
+  inflight_frames=[2, 0, 0, 1, 0, 0]
+  ack_interval_ms=[74, 112, 189, 199, 200, 201]
+  ack_window=[3, 3, 3, 3, 3, 3]
+  ack_age_ms=[9, 1, 102, 200, 102, 1]
+  paint_fps=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  dropped=[0, 0, 0, 0, 0, 0]

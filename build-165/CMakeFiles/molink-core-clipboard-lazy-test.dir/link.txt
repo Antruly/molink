@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-clipboard-lazy-test.dir/link.d "CMakeFiles/molink-core-clipboard-lazy-test.dir/tests/clipboard_lazy_test.cpp.o" "CMakeFiles/molink-core-clipboard-lazy-test.dir/src/clipboard_lazy.cpp.o" -o molink-core-clipboard-lazy-test

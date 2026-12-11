@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-stream-qos-test.dir/link.d "CMakeFiles/molink-core-stream-qos-test.dir/tests/stream_qos_test.cpp.o" -o molink-core-stream-qos-test

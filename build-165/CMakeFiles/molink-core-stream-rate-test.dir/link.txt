@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/molink-core-stream-rate-test.dir/link.d "CMakeFiles/molink-core-stream-rate-test.dir/tests/stream_rate_test.cpp.o" "CMakeFiles/molink-core-stream-rate-test.dir/src/stats/stream_rate.cpp.o" -o molink-core-stream-rate-test
