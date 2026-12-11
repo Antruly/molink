@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "capture/frame_encode.h"
+#include "capture/macos_cursor.h"
 #include "protocol/frame_packet.h"
 
 namespace molink {
@@ -58,6 +59,11 @@ class macos_capture final : public capture_base {
 
   std::string backend() const override { return "coregraphics"; }
   bool is_real() const override { return true; }
+
+  /// The host pointer is reported as a separate shape (never baked into the
+  /// frame), so the page paints it right at the controller's own pointer
+  /// position instead of one frame late. Off unless the setting asks for it.
+  bool remote_cursor() const override { return options_.show_remote_cursor; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -149,6 +155,7 @@ class macos_capture final : public capture_base {
         if (refresh_due) trigger_ = capture_trigger::keyframe;
         publish_frame(pixels, key || refresh_due);
         if (key || refresh_due) last_full = std::chrono::steady_clock::now();
+        if (options_.show_remote_cursor) update_cursor();
       } else if (!grab_error.empty()) {
         std::fprintf(stderr, "molink capture: %s\n", grab_error.c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -368,12 +375,55 @@ class macos_capture final : public capture_base {
     have_previous_ = true;
   }
 
+  /// Reports the pointer when the setting asks for it. Polling is capped at
+  /// 10 Hz like the X11 backend: the page interpolates the position from its
+  /// own pointer events, so the shape and the coarse position are all the
+  /// host has to supply. Reading NSCursor off the main thread needs an
+  /// autorelease pool; macos_cursor_shape owns one.
+  void update_cursor() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_cursor_query_ < std::chrono::milliseconds(100)) return;
+    last_cursor_query_ = now;
+
+    cursor_snapshot snapshot;
+    if (!macos_cursor_shape(snapshot)) return;
+    double global_x = 0;
+    double global_y = 0;
+    if (!macos_pointer_location(global_x, global_y)) return;
+
+    display_info info;
+    {
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      const int index = display_index_.load();
+      if (index < 0 || index >= static_cast<int>(displays_.size())) return;
+      info = displays_[index];
+    }
+    if (info.input_width <= 0 || info.input_height <= 0) return;
+
+    // CGDisplayBounds and CGEventGetLocation share one space: points, origin
+    // at the primary display's top-left. The frame is in capture pixels, so
+    // Retina scaling is applied here rather than per pixel on the page.
+    const double scale_x =
+        static_cast<double>(info.width) / static_cast<double>(info.input_width);
+    const double scale_y = static_cast<double>(info.height) /
+                           static_cast<double>(info.input_height);
+    snapshot.x = static_cast<int>(
+        std::lround((global_x - static_cast<double>(info.x)) * scale_x));
+    snapshot.y = static_cast<int>(
+        std::lround((global_y - static_cast<double>(info.y)) * scale_y));
+    snapshot.valid = snapshot.x >= 0 && snapshot.y >= 0 &&
+                     snapshot.x < static_cast<int>(width_) &&
+                     snapshot.y < static_cast<int>(height_);
+    set_cursor(std::move(snapshot));
+  }
+
   capture_options options_;
   uint64_t capture_start_us_ = 0;
   uint64_t capture_done_us_ = 0;
   uint64_t trigger_us_ = 0;
   capture_trigger trigger_ = capture_trigger::timer;
   std::chrono::steady_clock::time_point last_publish_{};
+  std::chrono::steady_clock::time_point last_cursor_query_{};
   uint16_t width_ = 0;
   uint16_t height_ = 0;
   CGDirectDisplayID display_id_ = CGMainDisplayID();
