@@ -48,6 +48,11 @@
   gh release download v<版本> -p '*.deb' -p '*.rpm' -p '*.apk'
   python3 tools/check-package-versions.py --expected <版本> --dir . --require-set
   ```
+- **macOS 是资产集合的一部分**：`--require-set` 默认要求一个 `.dmg`。只有 macOS 构建 job
+  确实没有运行时（仓库变量 `SKIP_MACOS=true` 或 job 被跳过），发布 job 才按
+  `needs.macos.result` 传 `--skip-macos` 放行，并在运行日志（`macos-not-in-this-build`）
+  与 release 说明里写明「本次不含 macOS」。手工复核旧 release 时缺 dmg 也要显式加这个
+  开关，否则就是红灯——不能靠「反正没构建」默认放行。
 
 ## 4. 版本号副本
 

@@ -22,6 +22,8 @@ from the same `VERSION` variable is what proves the value.
 Usage:
   tools/check-package-versions.py --expected 0.12.249 build/package/*.deb *.rpm
   tools/check-package-versions.py --expected 0.12.249 --dir artifacts --require-set
+  tools/check-package-versions.py --expected 0.12.249 --dir artifacts \
+      --require-set --skip-macos      # SKIP_MACOS: no dmg in this build
 """
 
 from __future__ import annotations
@@ -227,6 +229,14 @@ REQUIRED_ASSETS = [
     ("moLinkHost-", "-x86.exe"),
 ]
 
+# Assets of a platform whose builder this repository can switch off
+# (`SKIP_MACOS`). docs/release-policy.md §3 lists the dmg as part of a release,
+# so it is required unless the run says that builder did not run: a macOS job
+# that silently produced nothing must not look like a complete release.
+PLATFORM_ASSETS = {
+    "macos": [("*", ".dmg")],
+}
+
 
 def _asset_present(name: str, prefix: str, suffix: str) -> bool:
     if prefix == "*":
@@ -269,6 +279,9 @@ def main(argv: list) -> int:
     parser.add_argument("--dir", help="inspect every package in this folder")
     parser.add_argument("--require-set", action="store_true",
                         help="also require one of every release asset kind")
+    parser.add_argument("--skip-macos", action="store_true",
+                        help="the macOS builder did not run; its dmg is not "
+                             "required (SKIP_MACOS)")
     parser.add_argument("--name-version", action="store_true",
                         help="also require the version in every file name")
     parser.add_argument("--quiet", action="store_true",
@@ -303,7 +316,12 @@ def main(argv: list) -> int:
 
     if args.require_set:
         names = [os.path.basename(path) for path in files]
-        for prefix, suffix in REQUIRED_ASSETS:
+        required = list(REQUIRED_ASSETS)
+        if args.skip_macos:
+            print("note: macOS assets not required in this run (--skip-macos)")
+        else:
+            required += PLATFORM_ASSETS["macos"]
+        for prefix, suffix in required:
             if not any(_asset_present(name, prefix, suffix) for name in names):
                 label = suffix if prefix == "*" else f"{prefix}*{suffix}"
                 line = f"FAIL release set: missing a {label} asset"
