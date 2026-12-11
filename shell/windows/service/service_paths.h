@@ -75,6 +75,19 @@ std::wstring object_prefix(std::wstring_view service_name);
 std::wstring global_object_name(std::wstring_view service_name,
                                 std::wstring_view suffix);
 
+/// Install-directory leaf of the *other* moLink product for `service_name`:
+/// `moLinkHost` while this service is the full product, `moLink` otherwise.
+///
+/// molink-service.exe and molink-helper.exe are one build installed into both
+/// product trees, so `platform::host_only_product()` is false inside the
+/// host-only helper as well. Deriving the other leaf from that compile-time
+/// flag therefore names the host-only directory while the caller *is*
+/// host-only, and a core of the full product is not recognised as foreign
+/// (field log: `core.adopt … path=C:\Program Files\moLink\molink-core.exe
+/// own=0 other=0 action=spawn`). The service name is the only reliable
+/// discriminator at runtime.
+std::wstring other_product_leaf(std::wstring_view service_name);
+
 /// The default web port for `service_name`: 28418 for the legacy full
 /// product, otherwise a stable port in [kFirstIsolatedPort,
 /// kLastIsolatedPort]. The mapping is case-insensitive and deterministic, so

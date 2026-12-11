@@ -224,11 +224,14 @@ bool path_is_own_core(const std::wstring& path,
 /// Install-directory leaf of the other moLink product (`moLinkHost` when this
 /// is the full product, `moLink` when this is host-only). Both products can be
 /// installed side by side; a core under the other leaf is never ours to adopt.
+///
+/// The leaf comes from the service name, not from
+/// `platform::host_only_product()`: the service and helper binaries are one
+/// shared build installed into both trees, so the compile-time flag is false
+/// inside the host-only helper too and the other product's core then logged
+/// `own=0 other=0` in the field.
 std::string other_product_leaf() {
-  return molink::platform::product_path_names(
-             molink::platform::os_family::windows,
-             !molink::platform::host_only_product())
-      .data;
+  return utf8_text(molink::service_paths::other_product_leaf(g_paths.service_name));
 }
 
 bool path_is_under_other_product(const std::wstring& path) {

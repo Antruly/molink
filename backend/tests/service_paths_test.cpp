@@ -18,6 +18,7 @@ using molink::service_paths::is_service_pending_delete;
 using molink::service_paths::kErrorServiceDoesNotExist;
 using molink::service_paths::kErrorServiceExists;
 using molink::service_paths::kErrorServiceMarkedForDelete;
+using molink::service_paths::other_product_leaf;
 using molink::service_paths::kServiceDeleteRetryAttempts;
 using molink::service_paths::kServiceDeleteRetryDelayMs;
 using molink::service_paths::paths;
@@ -153,6 +154,23 @@ int main() {
   expect(global_object_name(L"moLinkSession", L"CoreSupervisor") ==
              L"Global\\moLinkCoreSupervisor",
          "the legacy prefix is derived from the default service name");
+
+  // 4b. The sibling install leaf comes from the service name, not from the
+  //     compile-time host-only flag: molink-service.exe and molink-helper.exe
+  //     are one build installed into both product trees, so the flag is false
+  //     inside the host-only helper as well. Field log of the regression this
+  //     pins: `core.adopt … path=C:\Program Files\moLink\molink-core.exe
+  //     own=0 other=0 action=spawn` from the host-only helper.
+  expect_eq(other_product_leaf(L"moLinkSession"), L"moLinkHost",
+            "the full product's sibling is the host-only tree");
+  expect_eq(other_product_leaf(L""), L"moLinkHost",
+            "an empty name is the default service, so its sibling is host-only");
+  expect_eq(other_product_leaf(L"moLinkHost"), L"moLink",
+            "the host-only product's sibling is the full tree");
+  expect_eq(other_product_leaf(L"molinkhost"), L"moLink",
+            "the service name is compared case-insensitively");
+  expect_eq(other_product_leaf(L"moLinkAlpha"), L"moLink",
+            "a custom service is treated as an isolated product, sibling full");
 
   // 5. Inputs are normalised: trailing separators and an empty ProgramData.
   const paths trailing = resolve(L"C:\\ProgramData\\", L"moLinkHost");
