@@ -95,8 +95,8 @@ quic probe: PASS
 
    结论：Issue #91 报告的「上传正常、传回来不行」，在浏览器侧至少有一半是
    `files` 会话被 watchdog 掐死；修掉之后 2 GiB 在局域网明文页（Blob 分支）能完整
-   落地且 sha256 一致。尚缺的部分：真机 Windows 宿主 + 另一台电脑的浏览器
-   （本机仍是 loopback）；断点续传已在协议级补上验收，见下一节。
+   落地且 sha256 一致。真机 Windows 宿主 + 另一台电脑的浏览器后来补测通过，
+   见「跨机验收」一节；断点续传已在协议级补上验收，见下一节。
 
 ## 断点续传（`.molink.part` 重连）
 
@@ -180,8 +180,54 @@ a58ee122c3a81943a98fc8cef7849fcba68cbd2a8d29ce3b894e5578205a864f  src/probe.bin
 ```
 
 宿主在**新会话**里按 `offset=28049408` 从同一字节继续，最终 512 MiB 文件的摘要与源
-一致；`.molink.part` 在续传完成后改名为目标文件。仍未覆盖：Windows 宿主 + 另一台
-电脑的浏览器（本机两端仍是 loopback）。
+一致；`.molink.part` 在续传完成后改名为目标文件。跨机（Windows 宿主 → Linux 浏览器）
+的普通下载已验收通过；同一场景下宿主重启后的 Blob 分支续传仍会卡住，见下一节与 #568。
+
+## 跨机验收（Windows 宿主 → 另一台电脑的浏览器，0.12.261）
+
+前面的浏览器验收两端都在同一台 Linux 上（viewer core 与宿主 core 只隔一个可切断的
+TCP 中继）。这次把宿主换成 Windows 10 虚拟机，浏览器留在 Linux 机器上，两端真的隔着
+虚拟网络：
+
+- 宿主：Windows 10（dockur 容器，KVM），core 0.12.258，设备 `DOCKERW-C3PC1JK`；
+  虚拟机只转发 3389，宿主内 `netsh interface portproxy` 把 3389 指到 core 的 40701。
+- 浏览器：Linux 上的 Chrome，页面由本机 viewer core 0.12.261 提供；为走到 Blob
+  保存分支，用局域网地址 `http://192.168.2.112:28918`（非安全上下文）。
+
+文件 `probe-256m.bin` 由 `fsutil file createnew` 在宿主上生成（256 MiB 零字节），
+宿主的 `certutil -hashfile` 与本机下载后的 `sha256sum` 逐字节一致：
+
+```text
+download.start mode=blob name=probe-256m.bin size=268435456
+download.progress mode=blob bytes=268435456 of 268435456
+download.done wrote=268435456 ms=2332
+```
+
+```text
+a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484  C:\molinkprobe\probe-256m.bin
+a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484  dl-win/probe-256m.bin（268435456 字节）
+```
+
+512 MiB 同样在 3.96 s 内完成，点「保存」后落盘。Issue #91 的「从远端下载到浏览器
+不可用」在 Windows 宿主 + 另一台电脑浏览器这条真实组合上不再复现。
+
+同一组合下再测宿主重启：2 GiB 文件下到 411 MiB 时杀掉宿主 core，4 秒后重启。
+页面按 0/1/2/5/8/12 秒阶梯重连，第二次尝试收到 welcome，但之后不再有进度，
+25 秒后以 `reason=stall` 失败：
+
+```text
+ws.close code=1006
+ws.retry attempt=1 delayMs=0
+ws.open attempt=1
+ws.close code=1006
+ws.retry attempt=2 delayMs=1000
+ws.open attempt=2
+session.welcome DOCKERW-C3PC1JK version=0.12.258 transport=websocket
+download.failed reason=stall wrote=490995712
+```
+
+也就是说：跨机重连本身成立，但 Blob 分支没有像 chunk 分支那样从 `received` 继续；
+这是 0.12.261 没覆盖到的分支，已单独记在 #568。
 
 ## 顺带修掉的探针缺陷
 
