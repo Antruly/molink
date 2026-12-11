@@ -247,7 +247,8 @@ void print_ready(const molink::core_config& cfg, int port,
                  bool http2_available,
                  bool quic_available, bool tcp_available,
                  bool http3_available, int tile_size, int change_threshold,
-                 bool tls_enabled, const std::string& cert_fingerprint) {
+                 bool tls_enabled, const std::string& cert_fingerprint,
+                 const std::string& capture_note) {
   uvcpp::uvcpp_json j;
   j["event"] = "ready";
   j["service"] = MOLINK_CORE_SERVICE;
@@ -278,6 +279,10 @@ void print_ready(const molink::core_config& cfg, int port,
   j["ports"]["udp_data"] = cfg.udp_port;
   j["device_id"] = molink::public_device_id(device_id, server);
   j["capture"] = capture_backend;
+  // Why the capture backend is what it is, in the same words the startup
+  // summary prints: a Wayland host that fell back to XWayland keeps the
+  // portal error instead of looking like a plain X11 host.
+  if (!capture_note.empty()) j["capture_note"] = capture_note;
   j["tile_size"] = tile_size;
   j["change_threshold"] = change_threshold;
   j["input"] = input_backend;
@@ -1406,7 +1411,7 @@ int main(int argc, char** argv) {
                 quic_available->load(), tcp_available->load(),
                 http3_available->load(), capture_opts.tile_size,
                 capture_opts.change_threshold, tls_enabled,
-                tls.fingerprint);
+                tls.fingerprint, capture_note);
   } else {
     std::cerr << MOLINK_CORE_SERVICE << " " MOLINK_VERSION << " listening on "
               << format_url_host(cfg.host) << ":" << port << "\n"
