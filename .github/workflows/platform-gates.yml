@@ -28,9 +28,16 @@ jobs:
         # interface, not in a file both platforms compile.
         run: python3 tools/check-platform-branches.py
 
+      - name: Test targets link Winsock with util.cpp
+        # util.cpp needs net/endpoint.cpp, whose inet_pton lives in ws2_32 on
+        # Windows. A test target that lists the source by hand links on Linux
+        # and fails the Functional `windows` job with LNK2019.
+        run: python3 tools/check-test-linkage.py
+
       - name: Check the gates themselves
         # One run against the clean tree cannot tell a working rule from a
         # regex that stopped matching; the fixtures bend each invariant.
         run: |
           python3 tools/test-check-platform-branches.py
+          python3 tools/test-check-test-linkage.py
           python3 tools/test-check-version-sources.py

@@ -2299,9 +2299,12 @@ add_executable(molink-core-config-test
   tests/config_test.cpp
   src/config.cpp
   src/util.cpp
-  src/net/endpoint.cpp
 )
 target_include_directories(molink-core-config-test PRIVATE src)
+# util.cpp classifies peer addresses through net/endpoint.cpp, which needs
+# Winsock on Windows (inet_pton). Going through the helper keeps this target
+# from linking on Linux and failing on MSVC with LNK2019 __imp_inet_pton.
+molink_link_endpoint_text(molink-core-config-test)
 set_target_properties(molink-core-config-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
