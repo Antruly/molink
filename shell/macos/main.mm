@@ -308,12 +308,28 @@ static AppDelegate* g_app_delegate = nil;
   (void)webView;
   (void)navigation;
   if (!g_smoke) return;
-  const char* title = [[self.webView title] UTF8String];
-  std::printf("SHELL_SMOKE_OK title=%s\n", title != nullptr ? title : "");
-  std::fflush(stdout);
-  g_smoke_done = true;
-  stop_core();
-  [NSApp terminate:nil];
+  // webView.title is still empty at didFinishNavigation on current WebKit;
+  // ask the page itself so the smoke line carries the document title and a
+  // blank page cannot look like a successful load.
+  [self.webView
+      evaluateJavaScript:@"document.title"
+       completionHandler:^(id result, NSError* error) {
+         const char* title =
+             [result isKindOfClass:[NSString class]] ? [result UTF8String]
+                                                     : nullptr;
+         if (title == nullptr) {
+           std::printf("SHELL_SMOKE_FAIL title-unreadable %s\n",
+                       error != nil
+                           ? [[error localizedDescription] UTF8String]
+                           : "no result");
+         } else {
+           std::printf("SHELL_SMOKE_OK title=%s\n", title);
+         }
+         std::fflush(stdout);
+         g_smoke_done = true;
+         stop_core();
+         [NSApp terminate:nil];
+       }];
 }
 
 - (void)webView:(WKWebView*)webView

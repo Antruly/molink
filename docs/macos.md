@@ -7,7 +7,7 @@ M3 的目标是让 macOS 作为**被控端**工作：采集、注入、剪贴板
 
 | 能力 | 实现 | 后端名（`/healthz`） |
 | --- | --- | --- |
-| 采集 | `backend/src/capture/macos_capture.mm` | `screen`（无权限时回退 `synthetic`） |
+| 采集 | `backend/src/capture/macos_capture.mm` | `coregraphics`（无权限时回退 `synthetic`） |
 | 注入 | `backend/src/input/macos_input.cpp` | `cgevent` |
 | 剪贴板 | `backend/src/clipboard/macos_clipboard.mm` | `nspasteboard` |
 | 电源（连接期间保持亮屏） | `backend/src/platform/platform_display_awake.cpp` | — |
@@ -26,8 +26,11 @@ CI 的 `macos-core` job 在 `macos-latest` 上（`ci.yml` 由 tag 发布与手�
 2. 构建 `molink-core` 并 `--version`（平台层编译/链接的硬门槛）；
 3. 构建并运行平台中立的单测，外加 `macos_clipboard`（见下）。
 
-`macos-shell` job 构建 `shell/macos`。最近一次成功记录（`CI` run 48791340458，
+`macos-shell` job 构建 `shell/macos` 并用 `--smoke-test` 真启动一次：进程建窗口、
+WKWebView 加载本地页面，导航完成后打印 `SHELL_SMOKE_OK title=...` 并以 0 退出，
+超时或导航失败则打印 `SHELL_SMOKE_FAIL` 以 1 退出。最近一次成功记录（`CI` run 48791340458，
 2026-12-11）：`macos-shell` 13:22:20Z→13:22:45Z 成功，`macos-core` 13:22:18Z→14:11:38Z 成功。
+（启动冒烟随本次 CI 改动加入，下一次 tag/dispatch 的 CI 给出这一步的结论。）
 
 宿主 runner 不是无限的：同一天的 run 48864112389 里 `macos-shell` 排队 15 分钟没拿到
 runner 就被取消，`macos-core` 1 分 48 秒跑完。判断「macOS 能不能构建」要看 job 有没有拿到
@@ -54,10 +57,11 @@ PR 上不跑这个 job，改动 `macos_clipboard` 或 macOS 平台的 PR 应手�
 
 - **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
-  `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `screen`。
+  `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `coregraphics`。
 - **注入**：CGEvent 需要「辅助功能」授权。托管 runner 的会话没有可注入的桌面，注入成功
   与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。
-- **薄壳**：`shell/macos` 在 CI 里只构建不启动（AppKit 需要 GUI 会话）。
+- **薄壳**：CI 只证明它能启动窗口、加载一个本地页面；托盘、单实例、启动内嵌 core
+  与真实前端仍需真机验收。
 
 这三项的真机验收步骤记在 `docs/release-checklist.md`；在拿到真机结果之前，M3 只能算
-「平台层可构建、剪贴板运行时可验证」。
+「平台层可构建、剪贴板与薄壳启动可验证」。
