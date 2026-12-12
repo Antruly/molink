@@ -525,9 +525,14 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
             "seconds": (end_ms - start_ms) / 1000.0, "why": why}
 
 
-def worst_gaps(starts, ends, moves, page_ms: list[float],
-               dispatch_ms: list[float], limit: int = 3) -> list[dict]:
-    """The widest host gaps with their attribution, widest first."""
+def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
+                     dispatch_ms: list[float]) -> list[dict]:
+    """Every drag window with its attribution, widest first.
+
+    The single entry point for both the report and the self-test, so a change
+    to how windows are built or how the cadence is derived cannot land on one
+    path and be invisible on the other.
+    """
     host_ms = [t * 1000.0 for t, _ in moves]
     cadence = move_cadence(dispatch_ms, host_ms)
     found = []
@@ -538,7 +543,13 @@ def worst_gaps(starts, ends, moves, page_ms: list[float],
                                 host_ms, cadence)
         found.append(verdict)
     found.sort(key=lambda v: v["seconds"], reverse=True)
-    return found[:limit]
+    return found
+
+
+def worst_gaps(starts, ends, moves, page_ms: list[float],
+               dispatch_ms: list[float], limit: int = 3) -> list[dict]:
+    """The widest host gaps with their attribution, widest first."""
+    return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms)[:limit]
 
 
 def _diag_line(when_s: float, session: str, phase: str) -> str:
@@ -873,9 +884,7 @@ async def run(args: argparse.Namespace) -> int:
         host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
-        verdicts = [attribute_gap(a, b, page_moves, dispatch_ms, host_ms)
-                    for a, b in drag_windows(starts, ends, moves) if b > a]
-        verdicts.sort(key=lambda v: v["seconds"], reverse=True)
+        verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
