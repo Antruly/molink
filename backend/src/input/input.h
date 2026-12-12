@@ -19,6 +19,13 @@ class input_injector {
   virtual bool available() const = 0;
   virtual std::string backend() const = 0;
 
+  /// One sentence a host or monitor needs to explain why injection may reach
+  /// nothing, or nullptr when the backend has nothing to add. macOS reports a
+  /// missing Accessibility grant here: CGEventPost is dropped silently in that
+  /// state, which otherwise reads as a bug in the injection path. Read live,
+  /// not cached, so granting or revoking permission shows up without a restart.
+  virtual const char* note() const { return nullptr; }
+
   /// Tells the injector which monitor the remote view shows. Coordinates are
   /// in the platform's input units (desktop pixels on X11/Windows, points on
   /// macOS). The default is the whole screen.

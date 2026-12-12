@@ -868,6 +868,12 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
             session_type_from_name(deps.session_type))) {
       services["clipboard_note"] = note;
     }
+    // Same idea for input: on macOS the backend name says nothing about
+    // whether the Accessibility grant exists, and without it every event is
+    // dropped before it reaches an application.
+    if (const char* note = deps.input ? deps.input->note() : nullptr) {
+      services["input_note"] = note;
+    }
     services["audio"] = deps.audio ? deps.audio->backend() : "none";
     j["services"] = std::move(services);
     resp.set_header("Cache-Control", "no-store").json(j);
