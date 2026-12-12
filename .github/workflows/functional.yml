@@ -32,6 +32,7 @@ jobs:
 
       - name: Install build and test dependencies
         run: |
+          sudo tools/ci-apt-prune.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
@@ -151,6 +152,7 @@ jobs:
 
       - name: Install build and test dependencies
         run: |
+          sudo tools/ci-apt-prune.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
@@ -374,6 +376,7 @@ jobs:
 
       - name: Install build and test dependencies
         run: |
+          sudo tools/ci-apt-prune.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
