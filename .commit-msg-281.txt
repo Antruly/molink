@@ -1,0 +1,9 @@
+feat(session): welcome 带上采集回退原因，首帧横幅不再猜
+
+- session_options 增加 capture_note，启动时把 --no-capture、缺屏幕录制授权、
+  portal 拒绝等原因随 welcome 下发；/healthz 的 services.capture_note 与它同源。
+- 页面读 welcome.capture_note：首帧看门狗到期时用它替换「可能已锁屏、未允许
+  采集，或正忙」的猜测；没有该字段（原生采集或旧 core）时保留原文。
+- functional_suite：no-capture 宿主的 welcome 必须带原因，真实宿主的 welcome
+  必须与 /healthz 的 capture_note 一致。
+- docs/protocol.md 补字段说明；版本 0.12.281。
