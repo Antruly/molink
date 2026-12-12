@@ -575,7 +575,34 @@ std::shared_ptr<relay_session> p2p_manager::make_relay(
   std::vector<relay_ladder::factory> factories;
   uvcpp::uvcpp_loop* loop = loop_;
   post_fn post = post_;
+  // The directory can advertise relay endpoints by its IPv6 literal while it
+  // only listens on IPv4 (`relay_connect_failed_-111` on every family-specific
+  // attempt). `info.url` is the endpoint that actually answered the relay
+  // create call, so its host is known-good: use it whenever an advertised
+  // endpoint is an IPv6 literal.
+  std::string reachable_host;
+  {
+    std::string url = info.url;
+    const std::size_t scheme = url.find("://");
+    if (scheme != std::string::npos) url.erase(0, scheme + 3);
+    const std::size_t slash = url.find('/');
+    if (slash != std::string::npos) url.erase(slash);
+    const std::size_t at = url.rfind('@');
+    if (at != std::string::npos) url.erase(0, at + 1);
+    if (!url.empty() && url.front() == '[') {
+      const std::size_t close = url.find(']');
+      if (close != std::string::npos) url = url.substr(1, close - 1);
+    } else {
+      const std::size_t colon = url.rfind(':');
+      if (colon != std::string::npos) url.erase(colon);
+    }
+    reachable_host = url;
+  }
   for (server_client::relay_endpoint& endpoint : endpoints) {
+    if (endpoint.host.find(':') != std::string::npos &&
+        !reachable_host.empty() && reachable_host.find(':') == std::string::npos) {
+      endpoint.host = reachable_host;
+    }
     endpoint.host = prefer_ipv4_literal(endpoint.host);
     if (endpoint.protocol == "quic" && endpoint.port > 0 &&
         !endpoint.host.empty()) {
