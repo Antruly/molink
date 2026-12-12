@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.292' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.293' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -270,6 +270,13 @@ jobs:
   windows:
     needs: versions
     runs-on: windows-latest
+    # A job that never finishes holds a Windows runner until the 6 h default and
+    # leaves its release without assets. The native-shell step below installs
+    # MSYS2 with the per-read download timeout disabled (a partial transaction
+    # used to leave a half-installed toolchain), so a mirror that stops
+    # answering hangs that step instead of failing it. Bound the job, then the
+    # step itself, so the release goes red in minutes and can be re-run.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -512,6 +519,11 @@ jobs:
       # with the same installer/launcher scripts (AppExeName=moLink-native.exe).
       - name: Build the native shell (x64)
         shell: pwsh
+        # MSYS2 comes from Chocolatey and the toolchain from pacman, which runs
+        # with --disable-download-timeout: a mirror that stops answering then
+        # waits forever (0.12.290/0.12.291 sat here for over an hour). Failing
+        # the step is what lets the release retry instead of hanging.
+        timeout-minutes: 25
         run: |
           choco install msys2 -y --no-progress
           # Chocolatey deploys MSYS2 to C:\tools\msys64, while some runner
