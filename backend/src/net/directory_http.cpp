@@ -250,6 +250,14 @@ bool resolve_host(const std::string& host, int port, int timeout_ms,
         }
         freeaddrinfo(result);
       }
+      // getaddrinfo returns IPv6 first on dual-stack hosts. When the directory
+      // only listens on IPv4 the IPv6 attempt burns the full connect timeout
+      // (`stage=tcp tcp_error=-110 kind=timeout`) before the next address is
+      // tried, which shows up as "TLS handshake timeouts" in the UI. Trying the
+      // IPv4 addresses first keeps the reachable family out of the penalty box;
+      // IPv6 still runs afterwards when nothing answered.
+      std::stable_partition(found.begin(), found.end(),
+                            [](const std::string& a) { return a.find(':') == std::string::npos; });
       {
         std::lock_guard<std::mutex> lock(job->mutex);
         job->addresses = std::move(found);
