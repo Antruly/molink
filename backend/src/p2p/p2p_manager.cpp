@@ -4,6 +4,7 @@
 
 #include "net/endpoint.h"
 #include "net/directory_stage.h"
+#include "platform/socket.h"
 
 #include <algorithm>
 #include <chrono>
@@ -11,10 +12,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <netdb.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <fstream>
 #include <future>
 #include <memory>
@@ -533,37 +530,6 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
 }
 
 
-namespace {
-
-/// A relay endpoint whose host is a name may resolve to both families, and the
-/// ladder gives each endpoint exactly one try. A directory that is IPv4-only
-/// but whose name carries an AAAA record then fails every attempt on an address
-/// the server never bound (`relay_connect_failed_-111`), which reads as "the
-/// relay is broken" when only the address family was wrong. Prefer the IPv4
-/// literal for names so the first attempt uses the family the directory itself
-/// was reached over; literals are left untouched.
-std::string prefer_ipv4_literal(const std::string& host) {
-  if (host.empty()) return host;
-  if (host.front() == '[' || host.find(':') != std::string::npos) return host;
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  addrinfo* result = nullptr;
-  if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || result == nullptr)
-    return host;
-  char text[INET_ADDRSTRLEN] = {0};
-  std::string out = host;
-  if (result->ai_addr != nullptr &&
-      inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr,
-                text, sizeof(text)) != nullptr) {
-    out = text;
-  }
-  freeaddrinfo(result);
-  return out;
-}
-
-}  // namespace
-
 std::shared_ptr<relay_session> p2p_manager::make_relay(
     const server_client::relay_info& info) {
   // One factory per advertised endpoint. The directory's relative order is
@@ -576,7 +542,7 @@ std::shared_ptr<relay_session> p2p_manager::make_relay(
   uvcpp::uvcpp_loop* loop = loop_;
   post_fn post = post_;
   for (server_client::relay_endpoint& endpoint : endpoints) {
-    endpoint.host = prefer_ipv4_literal(endpoint.host);
+    endpoint.host = platform::prefer_ipv4_literal(endpoint.host);
     if (endpoint.protocol == "quic" && endpoint.port > 0 &&
         !endpoint.host.empty()) {
       plog("relay endpoint quic " + endpoint.host + ":" +
