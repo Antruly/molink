@@ -205,14 +205,19 @@ capture
       `--webtransport-port` 可改、也会从 `settings` 的 `webtransport_port` 读），
       不与 http3/quic 端口冲突，也不与发现信标的 UDP 28423 冲突（同端口时监听会以
       `-98` 失败，浏览器端点永远不广播）。`welcome` 只在监听真的起来时才广播。
-- [ ] 浏览器实机验证未做：需要 Chrome 系浏览器（WebTransport + H3 datagram），
-      而且本仓没法在这里跑浏览器。
-      2026-12-11 用 Chrome 158 实测：监听已在 28424 起来、`welcome` 带端口与
-      SHA-256，页面 `new WebTransport(..., {serverCertificateHashes})` 仍在
-      `ready` 上返回 `WebTransportError: Opening handshake failed`，core 侧没有任何
-      `webtransport` 日志。已排除端口冲突与证书名称（证书现在带
-      `SAN=DNS:localhost,IP:127.0.0.1,...` 与本机 LAN 地址），下一步查 H3/QUIC
-      握手本身（ALPN、extended CONNECT、datagram 扩展）。
+- [ ] 浏览器实机验证：`tools/webtransport_probe.py` 把这一格做成可复跑的检查——起真宿主
+      core、确认 UDP 端口真的绑上、驱动真 Chrome 用 `serverCertificateHashes` 开会话，
+      判据分两腿（页面 `ready` + 双向流 + datagram；宿主自己的
+      `session transport=webtransport`）。本机 Chrome 157 实测仍是 FAIL，但这次把原因
+      定位到了宿主侧的 QUIC 端点：Chrome 首个 Initial 带 **0 长度的 source connection ID**
+      （抓包解码 `scid_len=0`），而 libuvcpp `quic_session::accept_new()` 要求
+      `hd.scid.datalen != 0`，于是这条 datagram 被静默丢弃——core 连连接都不会建，
+      这正是 12-11 那条「core 侧什么都没有」的由来，与端口、证书名、ALPN 都无关。
+      对照实验用同一份客户端（aioquic）只改 `connection_id_length`：8 字节时 CONNECT
+      拿到 `:status 200`，0 字节时服务端毫无反应，两条都是同一台 core、同一个端口。
+      放宽这条限制属于 libuvcpp（零长度 SCID 在 RFC 9000 里合法），落地后这个探针就是
+      Phase 5 的验收门禁；在那之前它不进 CI——一条必然红的门禁等于没有门禁。
+      抓包与对照实验的原始数字见 §5 的 2026-12-13 条目。
 - [x] WebTransport 断开回退：会话或通道断开时页面用 resume token 重开原 WebSocket
       继续（不需要新的接入码），并在本次页面生命周期内不再尝试 WebTransport，
       避免在两种传输之间来回切换；WT 尚未接管时失败则直接沿用还开着的 socket。
@@ -228,6 +233,44 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（WebTransport 浏览器验收：零长度 SCID 是那道门）
+
+- `tools/webtransport_probe.py`：真宿主 core + 真 Chrome。先确认
+  `--webtransport-port` 真的在 `/proc/net/udp{,6}` 里绑上（否则后面所有失败都会被误读成
+  「浏览器连不上」），再用页面的 `new WebTransport(url, {serverCertificateHashes})`
+  开会话，判据分两腿——页面 `ready` + 双向流 + datagram、宿主自己的
+  `session transport=webtransport`；失败按腿报原因，不合并成一句「握手失败」。
+  `--self-test` 5 个用例覆盖分类本身。
+- 本机（Xvfb/Chrome 157，core 0.12.300）实测输出：
+
+  ```text
+  core ready  port=54793  version=0.12.300
+  host endpoint bound: udp/40968
+  page leg: {"transport": "function", "secure": true,
+             "error": "WebTransportError: Opening handshake failed.", "errorMs": 4003}
+  WEBTRANSPORT PROBE: FAIL
+    - page: the browser refused the session (… after 4003 ms)
+    - host: no `session transport=webtransport` line, …
+  ```
+
+- 根因（这次拿到证据，不再是「下一步查握手」）：把 Chrome 的前四个 datagram 从旁路
+  UDP 口捞下来解码，长包头是 `len=1250 type=Initial version=0x1 dcid_len=8 scid_len=0`；
+  同一台 core、同一端口换成 aioquic 客户端，包头是 `scid_len=8`。
+  libuvcpp `src/quic/uvcpp_quic_session.cpp` 的 `accept_new()`：
+
+  ```cpp
+  if (hd.scid.datalen == 0 || hd.dcid.datalen == 0) return false;
+  ```
+
+  于是 Chrome 的 Initial 在 `uvcpp_quic_server::on_recv()` 第二步被判「不是新连接」，
+  静默丢弃（该分支按设计不报错、不计数），core 侧连 QUIC 层日志都没有——这就是
+  12-11 记录的现象。RFC 9000 §5.1 允许 0 长度 SCID，Chrome 正是这么发的。
+- 对照实验（同一个 aioquic 客户端，只改 `QuicConfiguration.connection_id_length`）：
+  `8` → 服务端 `:status 200`，CONNECT 生效；`0` → 6 个 datagram 发出、服务端零反应。
+  与 Chrome 的行为完全一致，确认判据就是 SCID 长度，不是端口、证书名、ALPN 或地址族。
+- 探针暂不接进 Functional：libuvcpp 侧放宽之前它必然红，红着的门禁比没有更糟；放宽后
+  把它加进 `drag` job 即可（同一份 xvfb + Chrome 依赖已经在了）。
 
 ### 2026-12-13（WebRTC：没有 H.264 编码器就不再承诺轨道）
 
