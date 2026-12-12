@@ -156,7 +156,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
-            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev
+            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev \
+            ffmpeg
           python3 -m pip install --user websockets
 
       - name: Fetch prebuilt libuvcpp
@@ -226,6 +227,32 @@ jobs:
           path: |
             ${{ runner.temp }}/scroll-report.json
             /tmp/molink-scroll-*/molink-*.log
+          if-no-files-found: ignore
+
+      # The third row of the same acceptance: the host plays a real film and
+      # the page must keep up with it. The verdict is built from the host's own
+      # presentation callbacks (the film really played) and the page's
+      # capture->picture ages (the picture is recent), so a film that never
+      # started and a transport that stopped are different red lines.
+      - name: Video playback acceptance self-test
+        run: python3 tools/video_probe.py --self-test
+
+      - name: Video playback acceptance (10 s, real client, playing film)
+        run: |
+          xvfb-run -a python3 tools/video_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --seconds 10 --json "$RUNNER_TEMP/video-report.json"
+
+      - name: Upload the video report and host log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-report-linux
+          path: |
+            ${{ runner.temp }}/video-report.json
+            /tmp/molink-video-*/molink-*.log
           if-no-files-found: ignore
 
   windows:
