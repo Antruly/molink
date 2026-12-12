@@ -64,6 +64,59 @@ Portal 流的逻辑尺寸缩放；键盘事件、指针按下/抬起与移动都
 - 用户拒绝或超时（`MOLINK_WAYLAND_TIMEOUT_MS`，默认 90000 ms）时本次运行回落
   XWayland；下一次 core 启动会再试。
 
+## 残留会话
+
+症状：上一次 core 被 `kill -9`、崩溃或被强制结束，没来得及对 Portal 调
+`Close`；之后每次启动都打印
+
+```
+molink portal: session start failed: CreateSession failed: the portal rejected the request
+```
+
+随后 `/healthz` 的 `services.capture` 变成 `x11-shm`（`capture_note` 里带
+`wayland capture unavailable: …`），在原生 Wayland 桌面上 XWayland 看不到
+合成器画面，观众拿到的是空白页。GNOME 后端会把旧会话一直登记在
+`xdg-desktop-portal-gnome` 里，直到它自己退出重建。
+
+判据（三条同时成立才按残留会话处理，否则先查其他原因）：
+
+1. `journalctl --user -u <core 单元> -o cat | grep 'molink portal:'` 里是
+   `CreateSession failed: the portal rejected the request`，而不是用户取消
+   （`cancelled` / `cancel`）或超时。
+2. `/healthz` 的 `services.capture` 是 `x11-shm`，且 `capture_note` 以
+   `wayland capture unavailable:` 开头。
+3. 连续重启 core 仍不恢复。0.12.278 起 `CreateSession` 被拒会用新 token 再试
+   一次（间隔 300 ms），所以单次失败不再等于残留；两次都被拒说明旧会话还在。
+
+一次正常 `systemctl --user restart` 走 SIGTERM，core 的退出路径会自己
+`Close`，通常不会制造残留；用 `kill -9` 或崩溃才容易留下。
+
+手动恢复（任选其一，都不需要重装）：
+
+```sh
+# 推荐：只重启 GNOME 的门户后端，旧会话随之清掉
+systemctl --user restart xdg-desktop-portal-gnome
+
+# 或重启整个门户栈（GNOME 会按需拉起后端）
+systemctl --user restart xdg-desktop-portal
+
+# 然后再重启 core，确认 /healthz 回到 wayland-portal
+systemctl --user restart <core 单元>
+curl -fsS http://127.0.0.1:<端口>/healthz | jq -r '.services.capture'
+```
+
+回归检查用 `tools/portal_restart_check.sh`：连续重启三次，每次等 8 秒读
+`/healthz`，要求每次都是 `capture=wayland-portal`；不一致时打印实际值与那
+次启动的 `portal:` 日志行。默认单元是 `molink-dev.service`，端口从单元
+`ExecStart` 的 `--port` 推导，`--unit` / `--runs` / `--url` 可覆盖。
+
+```sh
+tools/portal_restart_check.sh
+# capture=wayland-portal
+# capture=wayland-portal
+# capture=wayland-portal
+```
+
 ## 能力边界
 
 - 一次只抓一个显示器（Portal `multiple=false`）；多显示器请在对话框里选一个。
