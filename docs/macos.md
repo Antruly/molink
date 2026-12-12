@@ -106,7 +106,12 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
 
 - **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
-  `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `coregraphics`。
+  `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `coregraphics`。回退原因也走
+  `/healthz`：`services.capture_note` 在采集不是原生的那一层写明理由（缺授权时是
+  `screen recording permission is not granted (…)`，`--no-capture` 时是
+  `capture disabled by configuration`，Wayland 回退保留 portal 的错误），字段只在有理由时
+  出现，真机授权到位后消失。`tools/functional_suite.py` 卡住「`*_note` 只能是解释、
+  不能是空串」，并用一个 `--no-capture` 宿主验证该字段确实带理由。
 - **注入**：CGEvent 需要「辅助功能」授权。托管 runner 的会话没有可注入的桌面，注入成功
   与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。为了让宿主自己先说清
   这件事，`cgevent` 后端在缺授权时把原因写进 `/healthz` 的 `services.input_note`

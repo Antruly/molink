@@ -900,6 +900,7 @@ int main(int argc, char** argv) {
   deps.serve_web = !web_root.empty();
   deps.registry = registry;
   deps.capture = capture;
+  deps.capture_note = capture_note;
   deps.input = input;
   deps.clipboard = clipboard;
   deps.clipboard_disabled = cfg.no_clipboard;

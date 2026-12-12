@@ -856,6 +856,14 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     // distinguishable from a disabled one.
     uvcpp_json services;
     services["capture"] = deps.capture ? deps.capture->backend() : "none";
+    // The backend name alone cannot say *why* capture is what it is: a macOS
+    // host without the screen-recording grant and a host started with
+    // --no-capture both answer "synthetic". The startup summary and the ready
+    // line already carry the reason; a monitor should not have to read the
+    // host's stderr to get it.
+    if (!deps.capture_note.empty()) {
+      services["capture_note"] = deps.capture_note;
+    }
     services["input"] = deps.input ? deps.input->backend() : "none";
     services["clipboard"] = deps.clipboard
                                 ? deps.clipboard->backend()
