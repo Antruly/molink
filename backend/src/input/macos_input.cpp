@@ -26,6 +26,16 @@ class macos_input final : public input_injector {
   bool available() const override { return true; }
   std::string backend() const override { return "cgevent"; }
 
+  // Accessibility (TCC) decides whether CGEventPost is delivered at all. Read
+  // it per call so a grant made while moLink runs clears the note, and a
+  // revoked one shows up before the next session.
+  const char* note() const override {
+    if (AXIsProcessTrusted()) return nullptr;
+    return "macOS discards synthetic events until this app is enabled in "
+           "System Settings > Privacy & Security > Accessibility; keystrokes "
+           "and clicks reach nothing while the grant is missing.";
+  }
+
   void set_display_rect(int x, int y, int width, int height) override {
     if (width <= 0 || height <= 0) {
       has_display_ = false;

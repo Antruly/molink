@@ -95,7 +95,11 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
   `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `coregraphics`。
 - **注入**：CGEvent 需要「辅助功能」授权。托管 runner 的会话没有可注入的桌面，注入成功
-  与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。
+  与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。为了让宿主自己先说清
+  这件事，`cgevent` 后端在缺授权时把原因写进 `/healthz` 的 `services.input_note`
+  （启动时同时打一行 `molink input: ...` 和一条 `input.permission` 诊断日志）；授权到位
+  后该字段消失。判断依据是 `AXIsProcessTrusted()`，每次请求实时读取，运行中授权/撤销都
+  不需要重启。真机验收时先确认没有 `input_note`，再做一次点击与按键。
 - **薄壳**：CI 只证明它能启动窗口、加载一个本地页面，并拿到一块菜单栏按钮（`tray=1`）；
   托盘的点击/隐藏交互、单实例聚焦，以及启动内嵌 core 与真实前端仍需真机验收。
 

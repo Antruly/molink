@@ -779,6 +779,15 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "molink input: %s\n", input_error.c_str());
     }
   }
+  if (input) {
+    // A backend that cannot reach the desktop says so once here and in
+    // /healthz, so "injection does nothing" is not read as a code fault.
+    if (const char* note = input->note()) {
+      diag().log(diag_level::warn, "input.permission", note,
+                 {{"backend", input->backend()}});
+      std::fprintf(stderr, "molink input: %s\n", note);
+    }
+  }
   session_opts.input = input;
   // Shared by every session and by the Windows clipboard backend: at most one
   // viewer's delayed file offer owns the host clipboard.
