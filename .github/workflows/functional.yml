@@ -245,14 +245,15 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --seconds 10 --json "$RUNNER_TEMP/video-report.json"
 
-      - name: Upload the video report and host log
+      - name: Upload the video report, host log and crash dump
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: video-report-linux
           path: |
             ${{ runner.temp }}/video-report.json
-            /tmp/molink-video-*/molink-*.log
+            /tmp/molink-video-*/logs/molink-*.log
+            /tmp/molink-video-*/config/crashdumps/*.txt
           if-no-files-found: ignore
 
   windows:
