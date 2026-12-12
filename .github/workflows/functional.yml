@@ -191,6 +191,9 @@ jobs:
       - name: Drag gap attribution self-test
         run: python3 tools/drag_probe.py --self-test
 
+      - name: Drag report compare self-test
+        run: python3 tools/drag_compare.py --self-test
+
       - name: Drag acceptance (30 s, real client, real host)
         run: |
           xvfb-run -a python3 tools/drag_probe.py \
