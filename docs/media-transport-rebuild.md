@@ -171,6 +171,11 @@ capture
 - [x] PLI/FIR：视频轨上挂了 `rtc::PliHandler`，收到就调 `capture->request_keyframe()`；
       NACK/REMB 由 libdatachannel 自己处理。浏览器侧表现仍需真机验证。
 - [x] WebSocket 保留兼容回退：没有 `webrtc` 能力、或 offer/answer 失败时，一切照旧走 MOLK。
+- [x] `welcome.webrtc` 只在**真能出画面**时为真：构建带媒体栈**且**本机有可用的
+      H.264 流编码器（`rtc_track_usable()`，`video_mode.h`）。没有编码器时
+      `webrtc=false`、主机不发 `rtc-offer`、`codecs_refused` 点名 `h264`，页面留在
+      tiles，而不是建一条连上就黑的轨道；`start_rtc()` 里同一判定再兜一次，旧页面
+      即使不读这个字段也拿不到空轨道。`tools/smoke_webrtc_offer.py` 正反两向都断言。
 
 验收：浏览器能在 P2P、TURN 和 WebSocket 回退之间自动选择，并显示当前路径。
 
@@ -223,6 +228,20 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（WebRTC：没有 H.264 编码器就不再承诺轨道）
+
+- 本机（无 NVENC、AV1/VPX 均关）修复前实测：`welcome.webrtc=True`、
+  `stream_codecs=['tiles']`、`codecs_refused=['h264']`，主机仍然发出 828 字节
+  `rtc-offer`。浏览器会建 peer、`connected=true`，然后永远没有画面——用户看到黑屏，
+  而退回 tiles 本来是好的。
+- 现在 `welcome.webrtc` 的语义是「会给出有画面的轨道」，由
+  `rtc_track_usable(media_stack, host_h264_stream)`（`video_mode.h`，有单测）决定；
+  `start_rtc()` 里同一判定再兜一次。修复后同一台机器：
+  `welcome.webrtc=False`、`rtc-offer` 没有、`codecs_refused=['h264']`。
+- `tools/smoke_webrtc_offer.py` 改成双向断言：有编码器就必须有 offer（含 video /
+  data / H264），没有编码器就必须没有 offer 且 `h264` 出现在 `codecs_refused`。
+  本机 `SMOKE PASS`；`ctest` 126 项全绿，`functional_suite.py` 全绿。
 
 ### 2026-12-13（Phase 2 最后一行：视频播放验收）
 

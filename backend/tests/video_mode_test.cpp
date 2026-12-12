@@ -231,6 +231,19 @@ void test_refused_codecs_name_the_downgrade() {
          "a viewer that asks for nothing is refused nothing");
 }
 
+void test_rtc_track_needs_an_h264_encoder() {
+  using molink::rtc_track_usable;
+  // The RTP track is H.264-only. A build with libdatachannel but no H.264
+  // stream encoder used to advertise the track anyway; the browser built the
+  // peer, it connected, and the canvas stayed black with no reason.
+  expect(!rtc_track_usable(false, true),
+         "a build without the media stack offers no track");
+  expect(!rtc_track_usable(true, false),
+         "a media stack without an H.264 encoder offers no track");
+  expect(rtc_track_usable(true, true),
+         "media stack plus H.264 encoder offers the track");
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +253,7 @@ int main() {
   test_stream_always_preference_overrides_mode();
   test_explicit_codec_locks_the_stream();
   test_auto_releases_stream_always();
+  test_rtc_track_needs_an_h264_encoder();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
