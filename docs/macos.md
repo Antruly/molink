@@ -12,7 +12,7 @@ M3 的目标是让 macOS 作为**被控端**工作：采集、注入、剪贴板
 | 剪贴板 | `backend/src/clipboard/macos_clipboard.mm` | `nspasteboard` |
 | 远端光标 | `backend/src/capture/macos_cursor.mm`（形状由 `NSCursor` 取，位置由 `CGEvent` 取） | — |
 | 电源（连接期间保持亮屏） | `backend/src/platform/platform_display_awake.cpp` | — |
-| 薄壳 | `shell/macos/main.mm`（AppKit + 同一个 Web 前端） | — |
+| 薄壳 | `shell/macos/main.mm`（AppKit + 菜单栏图标 + 同一个 Web 前端） | — |
 
 这些文件全部由 `backend/CMakeLists.txt` 的 `if(APPLE)` 段编进 `molink-core`，共享代码里
 没有按平台分叉的运行时逻辑（平台门禁 `tools/check-platform-branches.py` 守着这条）。
@@ -71,15 +71,33 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
 `backend/tests/macos_cursor_test.cpp` 在 macOS 上真读系统光标，没有窗口服务器的 runner
 返回 77 记为 skip 并在日志写明原因。真机上还要确认 Retina 缩放和热点在两次会话里一致。
 
-## 5. 还没有门禁的部分
+## 5. 薄壳托盘与单实例
+
+关闭窗口只是把它藏起来（`applicationShouldTerminateAfterLastWindowClosed` 在正常启动时
+返回 NO），菜单栏图标就是把它找回来的入口：
+
+- 首个实例在启动时创建 `NSStatusItem`，图标用 SF Symbol `macwindow`（模板图像，跟随
+  明暗菜单栏），取不到时退回文字 `moLink`；
+- 菜单两项：「显示 moLink」（把窗口重新置前）与「退出 moLink」；
+- 通过 `--url` 打开的第二窗口（页面里 `window.open` 出来的）不再创建图标，避免一次
+  会话挂出一排菜单栏项；
+- 单实例 socket 仍在：后来的进程发 `show` 后退出，由首个实例处理（启动冒烟不做这一步，
+  真机验收见 `docs/release-checklist.md`）。
+
+门禁：`macos-shell` job 的 `--smoke-test` 走的是 url 路径，这里也创建一次图标，并在成功行
+里带 `tray=1`（`NSStatusBar` 给出按钮才算 1）；CI 用
+`grep 'SHELL_SMOKE_OK title=... tray=1'` 卡住这条。它证明的是「菜单栏项能被创建」，
+不证明点击行为与真机 Dock/菜单栏布局。
+
+## 6. 还没有门禁的部分
 
 - **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
   `/healthz` 的 `services.capture` 应从 `synthetic` 变为 `coregraphics`。
 - **注入**：CGEvent 需要「辅助功能」授权。托管 runner 的会话没有可注入的桌面，注入成功
   与否无法在 CI 里区分「权限缺失」和「代码错误」，因此不做假通过。
-- **薄壳**：CI 只证明它能启动窗口、加载一个本地页面；托盘、单实例、启动内嵌 core
-  与真实前端仍需真机验收。
+- **薄壳**：CI 只证明它能启动窗口、加载一个本地页面，并拿到一块菜单栏按钮（`tray=1`）；
+  托盘的点击/隐藏交互、单实例聚焦，以及启动内嵌 core 与真实前端仍需真机验收。
 
 采集、注入、薄壳这三项的真机验收步骤记在 `docs/release-checklist.md`；在拿到真机结果之前，
 M3 只能算「平台层可构建、剪贴板、光标与薄壳启动可验证」。
