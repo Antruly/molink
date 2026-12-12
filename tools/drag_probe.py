@@ -15,7 +15,10 @@ configurable time (default 30 s). The pass/fail decision is made from the
 A gap that does exceed --max-gap is attributed, not just counted: the page
 records when it actually received each move and the probe records each CDP
 dispatch, so the report says whether the browser never delivered the motion,
-the client never sent what it received, or the host did not apply it.
+the probe itself stalled, the moves reached the host only after the gap
+(`delay`, with the milliseconds), or the client sent moves the host never
+applied (`client`). Each window is also measured in move ticks, because a
+75 ms gap is a defect at 60 Hz and one late tick at 30 Hz.
 
 That is the regression the owner could not reproduce by hand: a drag that
 silently ends, or a picture that freezes because the client stopped sending
@@ -424,6 +427,30 @@ def parse_drag(lines: list[str], session_id: str) -> dict:
 BURST_MS = 120.0
 
 
+def _median(values) -> float:
+    ordered = sorted(values)
+    if not ordered:
+        return 0.0
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def move_cadence(dispatch_ms: list[float], host_ms: list[float]) -> float:
+    """The interval the moves were meant to arrive at, in milliseconds.
+
+    Taken from what the probe dispatched (its own pacing) and only falling
+    back to the host's spacing when the probe sent too few samples. A gap is
+    only a defect relative to this number: 75 ms between moves paced at 20 ms
+    is a stall, at 33 ms it is one late tick.
+    """
+    for source in (dispatch_ms, host_ms):
+        if len(source) >= 3:
+            return _median([b - a for a, b in zip(source, source[1:])])
+    return 0.0
+
+
 def drag_windows(starts, ends, moves) -> list[tuple[float, float]]:
     """Every stretch in which the host was holding the button but logged
     nothing, as `(start_ms, end_ms)` epoch milliseconds: press -> first move,
@@ -439,7 +466,8 @@ def drag_windows(starts, ends, moves) -> list[tuple[float, float]]:
 
 
 def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
-                  dispatch_ms: list[float], host_ms: list[float]) -> dict:
+                  dispatch_ms: list[float], host_ms: list[float],
+                  cadence_ms: float = 0.0) -> dict:
     """Says which side lost the moves the host did not log in a window.
 
     Three clocks, all in epoch milliseconds on the probe machine:
@@ -450,14 +478,32 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
 
     An empty dispatch means the probe itself stalled. Moves dispatched but
     never seen by the page are the browser's doing. Moves the page saw but the
-    host never applied went into the client's send path or the transport. That
-    is the difference between "the client never sent it" and "the host never
-    applied it", which the pass/fail message used to leave open.
+    host never applied went into the client's send path or the transport --
+    and there they split again:
+
+      delay  every move the page saw came out of the host just after the
+             window (the last one `late_ms` past it); nothing was lost, the
+             move was simply late;
+      client some of them never came out at all -- sent and dropped.
+
+    Without per-move sequence numbers the host count is an upper bound, so a
+    window only counts as a loss when the host produced fewer applies than the
+    page saw moves. `ticks` puts the window against the move cadence: a 75 ms
+    gap at 60 Hz is a stall, at 30 Hz one tick was late. `burst` (page events
+    in the BURST_MS after the window) is printed against `expected`, the
+    number the cadence would produce on its own, because a raw count of 4 at
+    30 Hz means nothing was held back.
     """
     dispatched = sum(1 for t in dispatch_ms if start_ms < t < end_ms)
-    seen = sum(1 for t in page_ms if start_ms < t < end_ms)
+    seen_times = [t for t in page_ms if start_ms < t < end_ms]
+    seen = len(seen_times)
     burst = sum(1 for t in page_ms if end_ms <= t <= end_ms + BURST_MS)
-    applied_after = sum(1 for t in host_ms if end_ms <= t <= end_ms + BURST_MS)
+    after = [t for t in host_ms if end_ms <= t <= end_ms + BURST_MS]
+    late_ms = None
+    if seen_times and after:
+        matched = min(seen, len(after))
+        late_ms = max(0.0, after[matched - 1] - seen_times[-1])
+    expected = BURST_MS / cadence_ms if cadence_ms > 0 else 0.0
     if dispatched == 0:
         side = "probe"
         why = "the probe dispatched no moves in this window"
@@ -465,27 +511,45 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
         side = "browser"
         why = (f"{dispatched} moves were dispatched but the page saw none of "
                f"them")
+    elif len(after) >= seen:
+        side = "delay"
+        why = (f"the page saw {seen} moves in this window and the host "
+               f"applied the last of them {late_ms:.0f}ms after it")
     else:
         side = "client"
-        why = (f"the page saw {seen} moves in this window but the host applied "
-               f"none of them")
+        why = (f"the page saw {seen} moves in this window but only "
+               f"{len(after)} came out of the host")
     return {"side": side, "dispatched": dispatched, "seen": seen,
-            "burst": burst, "applied_after": applied_after,
+            "burst": burst, "expected": expected, "late_ms": late_ms,
+            "ticks": (end_ms - start_ms) / cadence_ms if cadence_ms > 0 else 0.0,
             "seconds": (end_ms - start_ms) / 1000.0, "why": why}
+
+
+def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
+                     dispatch_ms: list[float]) -> list[dict]:
+    """Every drag window with its attribution, widest first.
+
+    The single entry point for both the report and the self-test, so a change
+    to how windows are built or how the cadence is derived cannot land on one
+    path and be invisible on the other.
+    """
+    host_ms = [t * 1000.0 for t, _ in moves]
+    cadence = move_cadence(dispatch_ms, host_ms)
+    found = []
+    for start_ms, end_ms in drag_windows(starts, ends, moves):
+        if end_ms <= start_ms:
+            continue
+        verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms,
+                                host_ms, cadence)
+        found.append(verdict)
+    found.sort(key=lambda v: v["seconds"], reverse=True)
+    return found
 
 
 def worst_gaps(starts, ends, moves, page_ms: list[float],
                dispatch_ms: list[float], limit: int = 3) -> list[dict]:
     """The widest host gaps with their attribution, widest first."""
-    host_ms = [t * 1000.0 for t, _ in moves]
-    found = []
-    for start_ms, end_ms in drag_windows(starts, ends, moves):
-        if end_ms <= start_ms:
-            continue
-        verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms, host_ms)
-        found.append(verdict)
-    found.sort(key=lambda v: v["seconds"], reverse=True)
-    return found[:limit]
+    return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms)[:limit]
 
 
 def _diag_line(when_s: float, session: str, phase: str) -> str:
@@ -518,11 +582,8 @@ def selftest() -> int:
         drag, host_ms = timeline(offset, release)
         page = [base * 1000.0 + off * 1000.0 for off in page_offsets]
         sent = [base * 1000.0 + off * 1000.0 for off in dispatch_offsets]
-        found = [attribute_gap(a, b, page, sent, host_ms)
-                 for a, b in drag_windows(drag["starts"], drag["ends"],
-                                          drag["moves"]) if b > a]
-        found.sort(key=lambda v: v["seconds"], reverse=True)
-        return found, drag
+        return worst_gaps(drag["starts"], drag["ends"], drag["moves"], page,
+                          sent, limit=99), drag
 
     failures: list[str] = []
 
@@ -545,17 +606,43 @@ def selftest() -> int:
                         f"{found[0]['dispatched']}, expected 4")
 
     # The page did see them and the host still logged nothing: the client's
-    # send path or the transport held the moves back.
+    # send path or the transport held the moves back. Only one of the three
+    # came out, so this stays a loss.
     found, _ = verdicts_of([0.02, 3.0], 3.02,
                            [0.02, 1.0, 1.02, 1.04, 3.0, 3.05],
                            [0.02, 1.0, 1.02, 1.04, 3.0])
     expect("client", found, "client", 2.98)
-    if found and found[0]["burst"] < 1:
-        failures.append("client: the post-gap burst was not counted")
+    if found and "only" not in found[0]["why"]:
+        failures.append("client: the why text does not say how many came out: "
+                        + found[0]["why"])
 
     # Nothing dispatched at all: the probe itself stalled.
     found, _ = verdicts_of([0.02, 3.0], 3.02, [0.02, 3.0], [0.02, 3.0])
     expect("probe", found, "probe", 2.98)
+
+    # A move the page saw 2 ms before the window closed and the host applied
+    # at the boundary is late, not lost: 0.12.275 called this "client: the
+    # host applied none of them" because the boundary move counted as lost.
+    found, _ = verdicts_of([0.02, 0.108], 0.12,
+                           [0.02, 0.106, 0.120, 0.153, 0.186, 0.219],
+                           [0.02, 0.106, 0.120, 0.153, 0.186])
+    expect("delay", found, "delay", 0.088)
+    if found:
+        worst = found[0]
+        if worst["late_ms"] is None or abs(worst["late_ms"] - 2.0) > 0.5:
+            failures.append(f"delay: late {worst['late_ms']} ms, expected 2")
+        if abs(worst["ticks"] - 88.0 / 33.0) > 0.1:
+            failures.append(f"delay: tick count {worst['ticks']:.2f}, expected "
+                            f"{88.0 / 33.0:.2f} at a 33 ms cadence")
+        # 4 page events in the 120 ms burst window is the normal 30 Hz rate,
+        # not a held-back flush: 120/33 ~ 3.6 expected.
+        if worst["burst"] != 4 or not 3.5 < worst["expected"] < 3.7:
+            failures.append(f"delay: burst {worst['burst']} / expected "
+                            f"{worst['expected']:.2f}, expected 4 / 3.64")
+        rendered = gap_lines(found)[0]
+        for field in ("tick=2.7x", "late=2ms", "burst=4/3.6", "-> delay:"):
+            if field not in rendered:
+                failures.append(f"delay: {field!r} missing from {rendered!r}")
 
     # A clean 20 ms sweep has no window over the 800 ms budget, and the tail
     # window (last move -> release) is part of the set.
@@ -567,17 +654,44 @@ def selftest() -> int:
     if len(windows) != len(offsets) + 1:
         failures.append(f"clean: {len(windows)} windows for {len(offsets)} moves,"
                         " expected one more (press->first and last->release)")
+    if found and found[0]["ticks"] > 1.5:
+        failures.append(f"clean: a 20 ms sweep came out as {found[0]['ticks']:.1f}"
+                        " ticks per gap; the cadence is wrong")
 
     if failures:
         print("drag probe self-test: FAIL")
         for failure in failures:
             print("  - " + failure)
         return 1
-    print("drag probe self-test: PASS (browser / client / probe attribution, "
-          "clean sweep)")
+    print("drag probe self-test: PASS (browser / client / delay / probe "
+          "attribution, cadence and clean sweep)")
     return 0
 
 
+def gap_lines(verdicts) -> list[str]:
+    """The report lines for the widest gaps, widest first.
+
+    `tick` is the window against the move cadence (1.0 = one tick late),
+    `late` is how far past the window the last move the page saw came out of
+    the host, and `burst` is printed against the cadence's own expectation --
+    4 at 30 Hz is the normal rate, not a held-back flush.
+    """
+    lines = []
+    for verdict in verdicts[:3]:
+        detail = ""
+        if verdict["ticks"]:
+            detail += f" tick={verdict['ticks']:.1f}x"
+        if verdict["late_ms"] is not None:
+            detail += f" late={verdict['late_ms']:.0f}ms"
+        if verdict["expected"]:
+            detail += f" burst={verdict['burst']}/{verdict['expected']:.1f}"
+        else:
+            detail += f" burst={verdict['burst']}"
+        lines.append(f"  gap    {verdict['seconds'] * 1000:6.0f}ms{detail}"
+                     f"  page={verdict['seen']:4d}"
+                     f" probe={verdict['dispatched']:4d}"
+                     f" -> {verdict['side']}: {verdict['why']}")
+    return lines
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -770,9 +884,7 @@ async def run(args: argparse.Namespace) -> int:
         host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
-        verdicts = [attribute_gap(a, b, page_moves, dispatch_ms, host_ms)
-                    for a, b in drag_windows(starts, ends, moves) if b > a]
-        verdicts.sort(key=lambda v: v["seconds"], reverse=True)
+        verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -833,11 +945,8 @@ async def run(args: argparse.Namespace) -> int:
         # Which side lost the widest stretches: the page's own event count and
         # the probe's dispatch count decide it, so "client didn't send" and
         # "host didn't apply" stop being guesses.
-        for verdict in verdicts[:3]:
-            print(f"  gap    {verdict['seconds'] * 1000:6.0f}ms"
-                  f"  page={verdict['seen']:4d} probe={verdict['dispatched']:4d}"
-                  f" burst={verdict['burst']:4d} -> {verdict['side']}:"
-                  f" {verdict['why']}")
+        for line in gap_lines(verdicts):
+            print(line)
         if moves:
             print("  first  %s   last %s" % (moves[0][1], moves[-1][1]))
         print(f"  press  {args.start_x:.3f},{args.start_y:.3f}"
