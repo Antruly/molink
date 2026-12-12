@@ -1047,6 +1047,17 @@ def main() -> int:
               f"audio={services.get('audio')}")
         for key in sorted(notes):
             print(f"note: {key}={notes[key]}")
+        # A working backend is not a reason. The note explains a fallback, so a
+        # native host may have none, and one that has a note must not simply
+        # repeat the backend name: `capture_note: "x11-shm"` reads like a
+        # diagnosis and is what the page showed instead of a reason.
+        check(services.get("capture_note", "") != services.get("capture"),
+              f"capture_note is a reason, not the backend name "
+              f"({services.get('capture_note')!r})")
+        check(services.get("capture") != "synthetic" or
+              bool(services.get("capture_note", "")),
+              f"a synthetic host always says why "
+              f"({services.get('capture_note')!r})")
 
         # The reason capture is synthetic has to be machine-readable too: a host
         # started with --no-capture answers capture=synthetic, and without the

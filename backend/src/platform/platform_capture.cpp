@@ -60,7 +60,11 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
         std::string secure_error;
         if (secure->start(secure_error)) {
           if (secure->is_secure_desktop()) {
-            note = "secure-desktop";
+            // A working backend is not a reason: the note explains why capture
+            // is *not* the native path, and `/healthz` already names the backend
+            // in `services.capture`. Filling it here made a healthy host report
+            // `capture_note: "dxgi-duplication"`, which reads like a diagnosis
+            // and is what the page would have shown instead of a reason.
             return secure;
           }
           secure->stop();
@@ -71,7 +75,6 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
     if (windows) {
       std::string err;
       if (windows->start(err)) {
-        note = windows->backend();
         return windows;
       }
       note = "windows capture unavailable: " + err;
@@ -82,7 +85,6 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
     if (gdi) {
       std::string err;
       if (gdi->start(err)) {
-        note = gdi->backend();
         return gdi;
       }
       note += note.empty() ? "gdi capture unavailable: " + err
@@ -94,7 +96,6 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
     if (macos) {
       std::string err;
       if (macos->start(err)) {
-        note = macos->backend();
         return macos;
       }
       note = "macos capture unavailable: " + err + "; using synthetic frames";
@@ -105,7 +106,6 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
       if (wayland) {
         std::string err;
         if (wayland->start(err)) {
-          note = wayland->backend();
           return wayland;
         }
         note = "wayland capture unavailable: " + err +
@@ -118,12 +118,11 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
     if (x11) {
       std::string err;
       if (x11->start(err)) {
-        // Keep why the Wayland attempt failed. Overwriting the note with the
-        // X11 backend made a host that never got the portal grant look
-        // identical to one that chose XWayland: the ready summary and the
-        // support log then had no way to tell them apart.
-        note = note.empty() ? x11->backend()
-                            : x11->backend() + " (" + note + ")";
+        // A Wayland attempt that failed is the reason and stays verbatim, so
+        // the note still starts with `wayland capture unavailable:` (the
+        // diagnosis in docs/wayland.md matches on that prefix). A healthy
+        // X11 start on its own is not a reason: the backend name is already
+        // `services.capture`.
         return x11;
       }
       note = (note.empty() ? "" : note + "; ") +
@@ -143,7 +142,7 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
     note = "synthetic capture failed: " + err;
     return nullptr;
   }
-  if (note.empty()) note = "synthetic";
+  if (note.empty()) note = "no capture backend started; using synthetic frames";
   return synthetic;
 }
 
