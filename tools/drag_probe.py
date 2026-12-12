@@ -483,7 +483,7 @@ def parse_drag(lines: list[str], session_id: str) -> dict:
     """Extracts the drag timeline the host recorded for one session.
 
     `recvs` and `lags` run parallel to `moves`; both are `None` for a host that
-    did not stamp the move (an older build, or a line written before 0.12.284),
+    did not stamp the move (an older build, or a line written before 0.12.285),
     so a report never reads a missing number as zero.
     """
     starts, ends, moves, recvs, lags = [], [], [], [], []
@@ -649,19 +649,25 @@ def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
 def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
                   dispatch_ms: list[float], host_ms: list[float],
                   cadence_ms: float = 0.0, holds: dict | None = None,
-                  recv_ms: list[float] | None = None) -> dict:
+                  recv_ms: list[float] | None = None,
+                  waits_ms: list[float] | None = None) -> dict:
     """Says which side lost the moves the host did not log in a window.
 
-    Three clocks, all in epoch milliseconds on the probe machine:
+    Four clocks, all in epoch milliseconds on the probe machine:
 
       dispatch_ms  what the probe asked Chrome to do (CDP, Python clock);
+      waits_ms     how long each of those CDP calls took to come back (the
+                   renderer has to accept the event before it answers);
       page_ms      pointermoves the page actually received (Date.now());
       host_ms      moves the host applied (its own diagnostic log).
 
     An empty dispatch means the probe itself stalled. Moves dispatched but
-    never seen by the page are the browser's doing. Moves the page saw but the
-    host never applied went into the client's send path or the transport --
-    and there they split again:
+    never seen by the page are the browser's doing. A dispatch that took most
+    of the window is the browser holding the event, not a slow host: nothing
+    was on offer, so the window is reported as `browser` and neither the wire
+    nor the host queue is blamed for it. Moves the page saw but the host never
+    applied went into the client's send path or the transport -- and there
+    they split again:
 
       delay  every move the page saw came out of the host just after the
              window (the last one `late_ms` past it); nothing was lost, the
@@ -676,7 +682,21 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
     number the cadence would produce on its own, because a raw count of 4 at
     30 Hz means nothing was held back.
     """
+    window_ms = end_ms - start_ms
     dispatched = sum(1 for t in dispatch_ms if start_ms < t < end_ms)
+    # A CDP call that ends inside the window carried the whole stall: Chrome
+    # acknowledges Input.dispatchMouseEvent after its renderer took the event,
+    # so a blocked renderer shows up here and nowhere else. Two guards keep a
+    # slow-but-normal call (one cadence tick) from being called a stall.
+    stall_ms = None
+    if waits_ms:
+        pairs = [(d, w) for d, w in zip(dispatch_ms, waits_ms)
+                 if start_ms < d <= end_ms]
+        if pairs:
+            candidate = max(pairs, key=lambda pair: pair[1])[1]
+            if (cadence_ms > 0 and candidate >= 3.0 * cadence_ms
+                    and candidate >= 0.5 * window_ms):
+                stall_ms = candidate
     seen_times = [t for t in page_ms if start_ms < t < end_ms]
     seen = len(seen_times)
     burst = sum(1 for t in page_ms if end_ms <= t <= end_ms + BURST_MS)
@@ -691,7 +711,7 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
     # never a zero that would look like a fast host.
     arrive_ms = None
     host_hold_ms = None
-    if recv_ms and seen_times:
+    if recv_ms and seen_times and stall_ms is None:
         # Arrivals are filtered from the page's last move onward, not from the
         # window's end: a move the page saw just before the end is *received*
         # by the host before the host applies it, which is the end here.
@@ -711,6 +731,14 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
     if dispatched == 0:
         side = "probe"
         why = "the probe dispatched no moves in this window"
+    elif stall_ms is not None:
+        # The event never made it into the page's queue until the renderer was
+        # free again, so the host had nothing to apply and the wire had nothing
+        # to carry. Reporting this as `delay` used to put a multi-second number
+        # on the transport for a browser that was busy painting.
+        side = "browser"
+        why = (f"Chrome took {stall_ms:.0f}ms to accept one dispatched move, "
+               f"so no move was on offer for most of this window")
     elif seen == 0:
         side = "browser"
         why = (f"{dispatched} moves were dispatched but the page saw none of "
@@ -737,7 +765,7 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
     return {"side": side, "dispatched": dispatched, "seen": seen,
             "burst": burst, "expected": expected, "late_ms": late_ms,
             "hold_ms": hold_ms, "arrive_ms": arrive_ms,
-            "host_hold_ms": host_hold_ms,
+            "host_hold_ms": host_hold_ms, "stall_ms": stall_ms,
             "ticks": (end_ms - start_ms) / cadence_ms if cadence_ms > 0 else 0.0,
             "seconds": (end_ms - start_ms) / 1000.0, "why": why}
 
@@ -746,7 +774,8 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
                      dispatch_ms: list[float],
                      holds: dict | None = None,
                      cadence_ms: float | None = None,
-                     recvs: list | None = None) -> list[dict]:
+                     recvs: list | None = None,
+                     waits_ms: list[float] | None = None) -> list[dict]:
     """Every drag window with its attribution, widest first.
 
     The single entry point for both the report and the self-test, so a change
@@ -756,7 +785,8 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
     the tick counts should be read against instead of taking a median of both.
     @p recvs is the host arrival stamp of each move (parallel to @p moves);
     without it the verdict stops at "late" and never claims to know which side
-    spent the time.
+    spent the time. @p waits_ms (parallel to @p dispatch_ms) is how long each
+    CDP call took, which is the only place a blocked renderer is visible.
     """
     host_ms = [t * 1000.0 for t, _ in moves]
     host_recv_ms = [t for t in recvs if t is not None] if recvs else None
@@ -769,7 +799,8 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
         if end_ms <= start_ms:
             continue
         verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms,
-                                host_ms, cadence, holds, host_recv_ms)
+                                host_ms, cadence, holds, host_recv_ms,
+                                waits_ms)
         found.append(verdict)
     found.sort(key=lambda v: v["seconds"], reverse=True)
     return found
@@ -777,12 +808,12 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
 
 def worst_gaps(starts, ends, moves, page_ms: list[float],
                dispatch_ms: list[float], limit: int = 3,
-               holds: dict | None = None,
-               cadence_ms: float | None = None,
-               recvs: list | None = None) -> list[dict]:
+               holds: dict | None = None, cadence_ms: float | None = None,
+               recvs: list | None = None,
+               waits_ms: list[float] | None = None) -> list[dict]:
     """The widest host gaps with their attribution, widest first."""
     return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms,
-                            holds, cadence_ms, recvs)[:limit]
+                            holds, cadence_ms, recvs, waits_ms)[:limit]
 
 
 def _diag_line(when_s: float, session: str, phase: str,
@@ -790,7 +821,7 @@ def _diag_line(when_s: float, session: str, phase: str,
                lag_ms: int | None = None) -> str:
     """One host diagnostic line in the shape parse_drag() reads.
 
-    `recv_ms`/`lag_ms` are the two fields a 0.12.284+ host writes on a drag
+    `recv_ms`/`lag_ms` are the two fields a 0.12.285+ host writes on a drag
     move; leaving them out produces the line an older host wrote, which the
     self-test uses to prove a missing stamp is never read as a zero.
     """
@@ -824,7 +855,7 @@ def selftest() -> int:
         return drag, [t * 1000.0 for t, _ in drag["moves"]]
 
     def verdicts_of(offset, release, page_offsets, dispatch_offsets,
-                    send_offsets=None):
+                    send_offsets=None, wait_ms=None):
         drag, host_ms = timeline(offset, release)
         page = [base * 1000.0 + off * 1000.0 for off in page_offsets]
         sent = [base * 1000.0 + off * 1000.0 for off in dispatch_offsets]
@@ -834,7 +865,8 @@ def selftest() -> int:
                                        for off in send_offsets])
             holds = queue["holds"]
         return worst_gaps(drag["starts"], drag["ends"], drag["moves"], page,
-                          sent, limit=99, holds=holds), drag
+                          sent, limit=99, holds=holds,
+                          waits_ms=wait_ms), drag
 
     failures: list[str] = []
 
@@ -1023,14 +1055,35 @@ def selftest() -> int:
         failures.append(f"clean: a 20 ms sweep came out as {found[0]['ticks']:.1f}"
                         " ticks per gap; the cadence is wrong")
 
+    # A dispatch that Chrome held for the whole window: the page was offered
+    # nothing, so this must not come out as a slow wire. Same timeline as a
+    # plain late window, only the CDP wait differs -- without the wait the
+    # tiniest difference in exposure would decide the verdict.
+    stalled = [0.02, 0.05, 0.08, 2.98, 3.01]
+    seen_through = [0.02, 0.05, 0.08, 0.09, 2.98, 3.01]
+    dispatch = [0.02, 0.05, 0.08, 0.09, 2.979, 3.01]
+    waits = [1.0, 1.0, 1.0, 2800.0, 1.0, 1.0]
+    found, _ = verdicts_of(stalled, 3.02, seen_through, dispatch, wait_ms=waits)
+    expect("chrome", found, "browser", 2.90)
+    if found and not found[0].get("stall_ms"):
+        failures.append("chrome: the blocked dispatch was not recorded")
+    elif found and found[0].get("arrive_ms") is not None:
+        failures.append("chrome: a blocked renderer still produced a wire number")
+    found, _ = verdicts_of(stalled, 3.02, seen_through, dispatch,
+                           wait_ms=[1.0] * len(dispatch))
+    if not found or found[0]["side"] != "delay":
+        failures.append("chrome: the same timeline without a blocked dispatch "
+                        f"was {found[0]['side'] if found else 'empty'}, expected delay")
+
     if failures:
         print("drag probe self-test: FAIL")
         for failure in failures:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, page queue hold, host arrival-to-injection split, "
-          "cadence, clean sweep and the 4 ms coalescing pass)")
+          "attribution, blocked-dispatch split, page queue hold, host "
+          "arrival-to-injection split, cadence, clean sweep and the 4 ms "
+          "coalescing pass)")
     return 0
 
 
@@ -1055,6 +1108,8 @@ def gap_lines(verdicts) -> list[str]:
             detail += f" wire={verdict['arrive_ms']:.0f}ms"
         if verdict.get("host_hold_ms") is not None:
             detail += f" host={verdict['host_hold_ms']:.0f}ms"
+        if verdict.get("stall_ms") is not None:
+            detail += f" chrome={verdict['stall_ms']:.0f}ms"
         if verdict["expected"]:
             detail += f" burst={verdict['burst']}/{verdict['expected']:.1f}"
         else:
@@ -1208,17 +1263,25 @@ async def run(args: argparse.Namespace) -> int:
         x1 = rect["x"] + rect["w"] * args.end_x
         y1 = rect["y"] + rect["h"] * args.end_y
         dispatch_ms: list[float] = []
+        # How long each CDP call took to be acknowledged. Chrome answers a
+        # dispatched mouse event only after its renderer took it, so this is
+        # where a busy page shows up before anything reaches the host.
+        dispatch_wait_ms: list[float] = []
 
         async def move_to(x: float, y: float, buttons: int) -> None:
+            began = time.time()
             await cdp.mouse("mouseMoved", x, y, buttons)
             dispatch_ms.append(time.time() * 1000.0)
+            dispatch_wait_ms.append((time.time() - began) * 1000.0)
 
         await move_to(x0, y0, 0)
+        press_began = time.time()
         await cdp.mouse("mousePressed", x0, y0, 1)
         # The press counts as a dispatched event too: the gap before the first
         # move is measured from it, and an empty dispatch list there would
         # misreport the probe as the culprit.
         dispatch_ms.append(time.time() * 1000.0)
+        dispatch_wait_ms.append((time.time() - press_began) * 1000.0)
         print(f"hold started at ({x0:.1f},{y0:.1f}), {args.seconds}s sweep")
         started = time.time()
         steps = 0
@@ -1262,8 +1325,14 @@ async def run(args: argparse.Namespace) -> int:
                 # after its frame, which caps any pass at one move per frame
                 # (measured 60/s with a 4 ms sleep). Posting lets several
                 # moves land inside one frame, which is the whole point.
+                post_began = time.time()
                 await cdp.mouse_post("mouseMoved", bx0 + (bx1 - bx0) * tri, by, 1)
                 dispatch_ms.append(time.time() * 1000.0)
+                # A posted call is only a socket write, so a stall here is the
+                # probe or the CDP socket, not the renderer -- still worth
+                # measuring, because the window would otherwise blame the
+                # host for moves that were never sent.
+                dispatch_wait_ms.append((time.time() - post_began) * 1000.0)
                 burst_steps += 1
                 await asyncio.sleep(args.burst_interval_ms / 1000.0)
             burst_seconds = time.time() - burst_began
@@ -1307,8 +1376,12 @@ async def run(args: argparse.Namespace) -> int:
         host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
+        # Windows the probe could not put any move on offer for (Chrome held
+        # the dispatch). Printed in the report, never counted as a host fault.
+        skipped: list[dict] = []
         verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms,
-                                    hold["holds"], cadence_ms, recvs)
+                                    hold["holds"], cadence_ms, recvs,
+                                    dispatch_wait_ms)
         applied_host = host_queue(lags)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
@@ -1336,10 +1409,18 @@ async def run(args: argparse.Namespace) -> int:
                     )
                 if worst_gap > args.max_gap_ms / 1000.0:
                     worst = verdicts[0]
-                    problems.append(
-                        f"longest gap between host moves was "
-                        f"{worst_gap * 1000:.0f}ms ({worst['side']}: {worst['why']})"
-                    )
+                    if worst["side"] == "browser" and worst.get("stall_ms"):
+                        # Nothing was on offer: Chrome held the dispatched
+                        # move past its own frame for longer than the whole
+                        # budget, so the host could not have applied it. The
+                        # window says nothing about the drag path, but it is
+                        # printed so a stall cannot hide in a green run.
+                        skipped.append(worst)
+                    else:
+                        problems.append(
+                            f"longest gap between host moves was "
+                            f"{worst_gap * 1000:.0f}ms ({worst['side']}: {worst['why']})"
+                        )
                 jump = ((moves[0][1][0] - args.start_x) ** 2 +
                         (moves[0][1][1] - args.start_y) ** 2) ** 0.5
                 if jump > 0.1:
@@ -1377,6 +1458,10 @@ async def run(args: argparse.Namespace) -> int:
         # "host didn't apply" stop being guesses.
         for line in gap_lines(verdicts):
             print(line)
+        for window in skipped:
+            print(f"  note   skipped {window['seconds'] * 1000:.0f}ms window: "
+                  f"Chrome took {window['stall_ms']:.0f}ms to accept one "
+                  f"dispatched move, so the host had nothing to apply")
         if moves:
             print("  first  %s   last %s" % (moves[0][1], moves[-1][1]))
         print(f"  press  {args.start_x:.3f},{args.start_y:.3f}"
