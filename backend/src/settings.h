@@ -95,6 +95,14 @@ struct app_settings {
   std::string ip_allowlist;
   std::string device_name;
 
+  /// Optional `host[:port]` another device should dial to reach this core when
+  /// the one the directory would guess is wrong. A core inside a container or
+  /// behind a port mapping reports its own interface address (for example
+  /// 172.17.0.4), which no peer on the LAN can reach; the operator sets this to
+  /// the address that does work (192.168.2.112:28400) and peers dial straight
+  /// to it instead of falling back to a relay.
+  std::string advertise;
+
   /// Host-side AV1 encoding. When on, the capture thread encodes the changed
   /// picture as AV1 and the page paints the core's decode of it.
   bool av1_enabled = true;
