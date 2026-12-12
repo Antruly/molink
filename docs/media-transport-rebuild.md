@@ -111,7 +111,16 @@ capture
       作反向对照，40 个 notch 全到但 0 px，判 FAIL 退出 1，并同时报出「4.5 s 画面没动」。
       注意：Wayland 会话里 XTest 的注入到不了 X11 应用（实测点击/滚轮到页面 0 次），
       这条验收要在 Xvfb 这类真 X11 显示上跑。
-- [ ] 真机验收·视频播放：宿主播放视频时的端到端延迟与帧率尚未测。
+- [x] 真机验收·视频播放：`tools/video_probe.py` 在宿主桌面播一段真实影片（ffmpeg 生成
+      60 s VP9 `testsrc2`，kiosk Chrome 全屏播放），观众侧真实页面只收不看人；判据分两半：
+      宿主自己的 `requestVideoFrameCallback` 证明影片真的在放（呈现帧数、媒体时钟推进、
+      解码无长停），页面侧的 capture→picture 年龄与帧间隔证明画面跟得上且延迟有界。
+      本机（Xvfb :97，x11-shm/xtest，机器当时被 Oracle/SQL Server 换页压到只剩 0.5 fps）
+      实测：宿主 300 帧呈现、媒体时钟 10.0 s 全推进、最大呈现间隔 51 ms；观众侧捕获→画面
+      median 13 ms / p95 91 ms / max 91 ms，会话 1 次 → PASS；`--paused`（影片加载但不播）
+      作反向对照，宿主 0 帧、媒体时钟 0 s，判 FAIL 并指出「宿主没在放」，而不是怪传输。
+      帧率只记录不判定：2 vCPU 的 CI runner 满屏播片比桌面机慢一个量级，和滚动验收同一条理由。
+
 - [x] 后台标签页：页面在可见性变化时发 `{"type":"video-push","on":false/true}`，
       隐藏时把会话交还给自己的 1 Hz 拉取，回到前台再交回给主机时钟。
       不开新状态，复用同一个 `video_push` 标志；跳过的帧由序列图和 tile clock 修复。
@@ -214,6 +223,18 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（Phase 2 最后一行：视频播放验收）
+
+- `tools/video_probe.py`：宿主桌面放一段真实影片（ffmpeg 现场生成 60 s VP9 `testsrc2`，
+  kiosk Chrome 全屏循环播放），观众侧是真实页面；判定同时看两端——宿主的
+  `requestVideoFrameCallback` 呈现帧数与媒体时钟证明「影片真在放」，页面的
+  capture→picture 年龄（p95 / max）与帧间隔证明「画面跟得上、延迟有界」，会话不许重连。
+  帧率只记录：慢机器上编码器本来就跟不上，这条和滚动验收保持同一个口径。
+- `--paused` 是反向对照：同样的影片加载但不播，宿主呈现 0 帧，判 FAIL 并点名「宿主没在放」，
+  避免把「桌面本来就没动」误判成传输故障。
+- 接进 Functional 的 `drag` job：先跑自检，再在 `xvfb-run` 下真播 10 s，报告与宿主日志
+  在失败时上传。apt 依赖增加 ffmpeg（生成测试影片）。
 
 ### 2026-10-28
 
