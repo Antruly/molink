@@ -3,7 +3,7 @@
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.12.271"
+  !define VERSION "0.12.272"
 !endif
 !ifndef PKG_DIR
   !error "PKG_DIR must point at the staged package directory"

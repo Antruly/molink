@@ -1672,6 +1672,22 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME keymap COMMAND molink-core-keymap-test)
 
+# Which held button owns a drag. Header-only and platform-neutral: the macOS
+# injector asks it on every motion to choose between kCGEventMouseMoved and a
+# *MouseDragged class, and a regression here would silently stop drags on Macs.
+add_executable(molink-core-pointer-buttons-test
+  tests/pointer_buttons_test.cpp
+)
+target_include_directories(molink-core-pointer-buttons-test PRIVATE src)
+set_target_properties(molink-core-pointer-buttons-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-pointer-buttons-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME pointer_buttons COMMAND molink-core-pointer-buttons-test)
+
 # Box averaging for large tile strips: pure pixel arithmetic.
 # Clipboard staging for "remote file -> local clipboard": file naming, offset
 # rules and the apply call. No libuvcpp or clipboard backend is linked; the
