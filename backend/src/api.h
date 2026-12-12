@@ -37,6 +37,12 @@ struct api_deps {
   std::shared_ptr<capture_source> capture;
   std::shared_ptr<input_injector> input;
   std::shared_ptr<clipboard_service> clipboard;
+  /// Why capture ended up where it did, in the words the startup summary and
+  /// the ready line already use ("capture disabled by configuration", "screen
+  /// recording permission is not granted", the portal error a Wayland host
+  /// fell back from). /healthz reports it only when non-empty, so a monitor
+  /// can tell a synthetic host apart from a working one without parsing logs.
+  std::string capture_note;
   /// True when the host was started with clipboard sync switched off. Lets
   /// /healthz say "disabled" instead of "none", which is what a monitor needs
   /// to tell an operator decision from a backend that failed to start.

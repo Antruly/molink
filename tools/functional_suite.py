@@ -995,15 +995,53 @@ def main() -> int:
         # x11-shm here) and are printed for the run log.
         health = http_json(port, "/healthz")
         services = health.get("services", {})
-        check(isinstance(services, dict) and
-              set(services) == {"capture", "input", "clipboard", "audio"},
+        base = {"capture", "input", "clipboard", "audio"}
+        notes = {k: v for k, v in services.items() if k.endswith("_note")}
+        check(base <= set(services),
               f"/healthz reports the four platform services ({services})")
+        # A *_note is the only allowed extra key: it explains a service instead
+        # of adding one, and it must never be empty — a blank reason is a field
+        # a monitor cannot act on.
+        check(set(services) == base | set(notes) and
+              all(isinstance(v, str) and v for v in notes.values()),
+              f"/healthz explains services only through non-empty notes "
+              f"({sorted(set(services) - base)}, {notes})")
         check(services.get("capture") not in (None, "", "none"),
               f"capture backend is named ({services.get('capture')})")
         print(f"services: capture={services.get('capture')} "
               f"input={services.get('input')} "
               f"clipboard={services.get('clipboard')} "
               f"audio={services.get('audio')}")
+        for key in sorted(notes):
+            print(f"note: {key}={notes[key]}")
+
+        # The reason capture is synthetic has to be machine-readable too: a host
+        # started with --no-capture answers capture=synthetic, and without the
+        # note a monitor cannot tell that decision from a missing screen
+        # recording grant or a backend that failed to start.
+        nc_port = free_port()
+        nc_dir = os.path.join(workdir, "nocapture")
+        os.makedirs(nc_dir, exist_ok=True)
+        shutil.copyfile(os.path.join(workdir, "settings"),
+                        os.path.join(nc_dir, "settings"))
+        nc_core = start_core(args.core, nc_dir, nc_port, ["--no-capture"])
+        try:
+            if check(wait_for_host(nc_port, time.time() + 20),
+                     "no-capture core answers /healthz"):
+                nc_services = http_json(nc_port, "/healthz").get("services", {})
+                check(nc_services.get("capture") == "synthetic",
+                      f"no-capture host names the synthetic source "
+                      f"({nc_services.get('capture')})")
+                nc_note = nc_services.get("capture_note", "")
+                check("disabled by configuration" in nc_note,
+                      f"no-capture host explains why capture is synthetic "
+                      f"({nc_note!r})")
+        finally:
+            nc_core.terminate()
+            try:
+                nc_core.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                nc_core.kill()
 
         # The core's default bind is `::` with dual-stack on, so the same
         # listener must answer an IPv6 client while IPv4 keeps working. A
