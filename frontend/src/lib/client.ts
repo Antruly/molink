@@ -19,6 +19,7 @@ import {
   kBackpressureGapFreshMs,
 } from './p2p-video-health'
 import { logDiag } from './diag-log'
+import { noteFrameAge } from './frame-age'
 import {
   TERM_FRAME_OUTPUT,
   decodeControl,
@@ -3348,6 +3349,9 @@ export class MolinkClient {
 
     this.noteApplied(painted, tsUs)
     this.noteFramePainted(painted.frameSeq)
+    // The picture is ready: compare the host's capture stamp with this page's
+    // clock so a report can say how old the frame already was.
+    noteFrameAge(Date.now(), tsUs)
     this.handlers.onFrame?.(painted, byteLength)
   }
 
@@ -3938,6 +3942,9 @@ export class MolinkClient {
             }
             this.noteFrameLuma(picture, streamCodecKey, keyframe)
             this.lastStreamPaintAt = performance.now()
+            // Same measurement on the stream path: the decoder produced the
+            // picture, so the frame's remaining age is what the page can see.
+            noteFrameAge(Date.now(), item.tsUs)
             try {
               this.noteFramePainted(frame.frameSeq)
               this.handlers.onFrame?.(frame, bytes, [picture])
