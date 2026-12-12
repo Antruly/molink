@@ -12,6 +12,11 @@ configurable time (default 30 s). The pass/fail decision is made from the
   * the session never reconnects or closes during the drag;
   * the page reports one pointerdown/pointerup pair and no pointercancel.
 
+A gap that does exceed --max-gap is attributed, not just counted: the page
+records when it actually received each move and the probe records each CDP
+dispatch, so the report says whether the browser never delivered the motion,
+the client never sent what it received, or the host did not apply it.
+
 That is the regression the owner could not reproduce by hand: a drag that
 silently ends, or a picture that freezes because the client stopped sending
 moves while the button was still down.
@@ -19,10 +24,14 @@ moves while the button was still down.
 Requirements: the host must be able to inject pointer events. On a headless
 Linux runner that means `xvfb-run -a python3 tools/drag_probe.py ...`.
 
+`--self-test` checks the attribution on synthetic timelines (no host, no
+browser); the functional job runs it before the real drag.
+
 Usage:
   python3 tools/drag_probe.py --core backend/build/molink-core \
       --web-root frontend/dist --seconds 30
   python3 tools/drag_probe.py --core ... --chrome /path/to/chrome
+  python3 tools/drag_probe.py --self-test
 """
 
 from __future__ import annotations
@@ -348,7 +357,7 @@ CONNECT_JS = """
 PROBE_JS = """
 (() => {
   window.__dragProbe = { down: 0, move: 0, up: 0, cancel: 0, lost: 0,
-                         ends: [], started: performance.now() }
+                         ends: [], moves: [], started: performance.now() }
   const canvas = document.querySelector('canvas')
   if (!canvas) return 'no-canvas'
   const surface = canvas.closest('div[tabindex]')
@@ -362,6 +371,13 @@ PROBE_JS = """
                     pointerup: 'up', pointercancel: 'cancel',
                     lostpointercapture: 'lost' }[type]
       probe[key] += 1
+      // Wall-clock arrival of every move the page actually saw. A host-side
+      // gap can then be attributed: no page events in that window means the
+      // browser never delivered the motion, page events without host moves
+      // means the client's send path (or the transport) held them back.
+      if (type === 'pointermove' && probe.moves.length < 40000) {
+        probe.moves.push(Date.now())
+      }
       if (type !== 'pointermove' && type !== 'pointerdown') {
         probe.ends.push(type + '@' + Math.round(performance.now()) +
                         ' buttons=' + event.buttons)
@@ -400,6 +416,168 @@ def parse_drag(lines: list[str], session_id: str) -> dict:
             moves.append((stamp, point))
     return {"starts": starts, "ends": ends, "moves": moves,
             "opens": opens, "closes": closes}
+
+
+# How far past a gap the probe looks for a burst: moves the client held back
+# during the gap arrive together, which is what a frame-rate-throttled page
+# looks like, and nothing arrives after a genuine transport stall.
+BURST_MS = 120.0
+
+
+def drag_windows(starts, ends, moves) -> list[tuple[float, float]]:
+    """Every stretch in which the host was holding the button but logged
+    nothing, as `(start_ms, end_ms)` epoch milliseconds: press -> first move,
+    move -> move, and last move -> release."""
+    windows: list[tuple[float, float]] = []
+    if starts and moves:
+        windows.append((starts[0][0] * 1000.0, moves[0][0] * 1000.0))
+    for a, b in zip(moves, moves[1:]):
+        windows.append((a[0] * 1000.0, b[0] * 1000.0))
+    if ends and moves:
+        windows.append((moves[-1][0] * 1000.0, ends[-1][0] * 1000.0))
+    return windows
+
+
+def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
+                  dispatch_ms: list[float], host_ms: list[float]) -> dict:
+    """Says which side lost the moves the host did not log in a window.
+
+    Three clocks, all in epoch milliseconds on the probe machine:
+
+      dispatch_ms  what the probe asked Chrome to do (CDP, Python clock);
+      page_ms      pointermoves the page actually received (Date.now());
+      host_ms      moves the host applied (its own diagnostic log).
+
+    An empty dispatch means the probe itself stalled. Moves dispatched but
+    never seen by the page are the browser's doing. Moves the page saw but the
+    host never applied went into the client's send path or the transport. That
+    is the difference between "the client never sent it" and "the host never
+    applied it", which the pass/fail message used to leave open.
+    """
+    dispatched = sum(1 for t in dispatch_ms if start_ms < t < end_ms)
+    seen = sum(1 for t in page_ms if start_ms < t < end_ms)
+    burst = sum(1 for t in page_ms if end_ms <= t <= end_ms + BURST_MS)
+    applied_after = sum(1 for t in host_ms if end_ms <= t <= end_ms + BURST_MS)
+    if dispatched == 0:
+        side = "probe"
+        why = "the probe dispatched no moves in this window"
+    elif seen == 0:
+        side = "browser"
+        why = (f"{dispatched} moves were dispatched but the page saw none of "
+               f"them")
+    else:
+        side = "client"
+        why = (f"the page saw {seen} moves in this window but the host applied "
+               f"none of them")
+    return {"side": side, "dispatched": dispatched, "seen": seen,
+            "burst": burst, "applied_after": applied_after,
+            "seconds": (end_ms - start_ms) / 1000.0, "why": why}
+
+
+def worst_gaps(starts, ends, moves, page_ms: list[float],
+               dispatch_ms: list[float], limit: int = 3) -> list[dict]:
+    """The widest host gaps with their attribution, widest first."""
+    host_ms = [t * 1000.0 for t, _ in moves]
+    found = []
+    for start_ms, end_ms in drag_windows(starts, ends, moves):
+        if end_ms <= start_ms:
+            continue
+        verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms, host_ms)
+        found.append(verdict)
+    found.sort(key=lambda v: v["seconds"], reverse=True)
+    return found[:limit]
+
+
+def _diag_line(when_s: float, session: str, phase: str) -> str:
+    """One host diagnostic line in the shape parse_drag() reads."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(when_s))
+    millis = int(round((when_s - int(when_s)) * 1000)) % 1000
+    return (f"{stamp}.{millis:03d}+00:00 debug input.drag drag {phase} "
+            f"x=0.500 y=0.500 session_id={session}")
+
+
+def selftest() -> int:
+    """Runs the verdicts over synthetic timelines, without a browser.
+
+    The real probe needs a host, Chrome and an X display; this covers the
+    analysis half in isolation, including the two attributions that used to
+    be indistinguishable.
+    """
+    session = "SELFTEST0001"
+    base = time.mktime((2026, 12, 12, 10, 0, 0, 0, 0, -1))
+
+    def timeline(offset, release, session_id=session):
+        lines = [_diag_line(base, session_id, "phase=start")]
+        lines += [_diag_line(base + off, session_id, "phase=move")
+                  for off in offset]
+        lines.append(_diag_line(base + release, session_id, "phase=end"))
+        drag = parse_drag(lines, session_id)
+        return drag, [t * 1000.0 for t, _ in drag["moves"]]
+
+    def verdicts_of(offset, release, page_offsets, dispatch_offsets):
+        drag, host_ms = timeline(offset, release)
+        page = [base * 1000.0 + off * 1000.0 for off in page_offsets]
+        sent = [base * 1000.0 + off * 1000.0 for off in dispatch_offsets]
+        found = [attribute_gap(a, b, page, sent, host_ms)
+                 for a, b in drag_windows(drag["starts"], drag["ends"],
+                                          drag["moves"]) if b > a]
+        found.sort(key=lambda v: v["seconds"], reverse=True)
+        return found, drag
+
+    failures: list[str] = []
+
+    def expect(name, found, side, seconds):
+        worst = found[0] if found else None
+        if worst is None:
+            failures.append(f"{name}: no window found")
+        elif worst["side"] != side or abs(worst["seconds"] - seconds) > 0.01:
+            failures.append(f"{name}: got {worst['side']} {worst['seconds']:.2f}s,"
+                            f" expected {side} {seconds:.2f}s")
+
+    # The page never saw the motion the probe dispatched: the browser dropped
+    # it, not the client and not the host.
+    found, _ = verdicts_of([0.02, 3.0], 3.02,
+                           [0.02, 3.0],
+                           [0.02, 0.1, 1.0, 2.0, 2.9, 3.0])
+    expect("browser", found, "browser", 2.98)
+    if found and found[0]["dispatched"] != 4:
+        failures.append("browser: dispatched count inside the gap is "
+                        f"{found[0]['dispatched']}, expected 4")
+
+    # The page did see them and the host still logged nothing: the client's
+    # send path or the transport held the moves back.
+    found, _ = verdicts_of([0.02, 3.0], 3.02,
+                           [0.02, 1.0, 1.02, 1.04, 3.0, 3.05],
+                           [0.02, 1.0, 1.02, 1.04, 3.0])
+    expect("client", found, "client", 2.98)
+    if found and found[0]["burst"] < 1:
+        failures.append("client: the post-gap burst was not counted")
+
+    # Nothing dispatched at all: the probe itself stalled.
+    found, _ = verdicts_of([0.02, 3.0], 3.02, [0.02, 3.0], [0.02, 3.0])
+    expect("probe", found, "probe", 2.98)
+
+    # A clean 20 ms sweep has no window over the 800 ms budget, and the tail
+    # window (last move -> release) is part of the set.
+    offsets = [0.02 + 0.02 * i for i in range(25)]
+    found, drag = verdicts_of(offsets, offsets[-1] + 0.01, offsets, offsets)
+    if found and found[0]["seconds"] > 0.8:
+        failures.append(f"clean: worst gap {found[0]['seconds']:.2f}s is over budget")
+    windows = drag_windows(drag["starts"], drag["ends"], drag["moves"])
+    if len(windows) != len(offsets) + 1:
+        failures.append(f"clean: {len(windows)} windows for {len(offsets)} moves,"
+                        " expected one more (press->first and last->release)")
+
+    if failures:
+        print("drag probe self-test: FAIL")
+        for failure in failures:
+            print("  - " + failure)
+        return 1
+    print("drag probe self-test: PASS (browser / client / probe attribution, "
+          "clean sweep)")
+    return 0
+
+
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -543,8 +721,18 @@ async def run(args: argparse.Namespace) -> int:
         y0 = rect["y"] + rect["h"] * args.start_y
         x1 = rect["x"] + rect["w"] * args.end_x
         y1 = rect["y"] + rect["h"] * args.end_y
-        await cdp.mouse("mouseMoved", x0, y0, 0)
+        dispatch_ms: list[float] = []
+
+        async def move_to(x: float, y: float, buttons: int) -> None:
+            await cdp.mouse("mouseMoved", x, y, buttons)
+            dispatch_ms.append(time.time() * 1000.0)
+
+        await move_to(x0, y0, 0)
         await cdp.mouse("mousePressed", x0, y0, 1)
+        # The press counts as a dispatched event too: the gap before the first
+        # move is measured from it, and an empty dispatch list there would
+        # misreport the probe as the culprit.
+        dispatch_ms.append(time.time() * 1000.0)
         print(f"hold started at ({x0:.1f},{y0:.1f}), {args.seconds}s sweep")
         started = time.time()
         steps = 0
@@ -559,24 +747,33 @@ async def run(args: argparse.Namespace) -> int:
             wobble = 0.006 * math.sin(phase * 6.283 * 6)
             x = x0 + (x1 - x0) * phase + wobble * rect["w"]
             y = y0 + (y1 - y0) * phase - wobble * rect["h"]
-            await cdp.mouse("mouseMoved", x, y, 1)
+            await move_to(x, y, 1)
             steps += 1
             await asyncio.sleep(args.interval_ms / 1000.0)
-        await cdp.mouse("mouseMoved", x1, y1, 1)
+        await move_to(x1, y1, 1)
         await cdp.mouse("mouseReleased", x1, y1, 0)
         held = time.time() - started
         print(f"released after {held:.1f}s, {steps} moves dispatched")
+        # The page stamps its own moves with Date.now(); measuring the page
+        # clock against this one once at the end puts all three timelines on
+        # the same epoch (a same-machine run, so the offset is a few ms).
+        page_now_ms = await cdp.eval("Date.now()")
+        skew_ms = float(page_now_ms) - time.time() * 1000.0
         await asyncio.sleep(1.0)
 
         probe = await cdp.eval("window.__dragProbe")
+        # Page stamps -> this process's clock; the host log is already on it.
+        page_moves = [float(t) - skew_ms for t in probe.get("moves") or []]
         lines = core.diag_log().read_text(errors="replace").splitlines()
         drag = parse_drag(lines, session_id)
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
+        host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
-        worst_gap = 0.0
-        if len(moves) > 1:
-            worst_gap = max(b[0] - a[0] for a, b in zip(moves, moves[1:]))
+        verdicts = [attribute_gap(a, b, page_moves, dispatch_ms, host_ms)
+                    for a, b in drag_windows(starts, ends, moves) if b > a]
+        verdicts.sort(key=lambda v: v["seconds"], reverse=True)
+        worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
         if len(ends) != 1:
@@ -590,19 +787,22 @@ async def run(args: argparse.Namespace) -> int:
                 f"session opened {drag['opens']}x / closed {drag['closes']}x during the run"
             )
         if starts and ends:
-            gaps = [b[0] - a[0] for a, b in zip(moves, moves[1:])]
-            first_gap = moves[0][0] - starts[0][0] if moves else 0.0
-            if first_gap > args.max_gap_ms / 1000.0:
-                problems.append(
-                    f"the first move arrived {first_gap * 1000:.0f}ms after the press"
-                )
-            if gaps:
-                worst = max(gaps)
-                if worst > args.max_gap_ms / 1000.0:
-                    problems.append(
-                        f"longest gap between host moves was {worst * 1000:.0f}ms"
-                    )
             if moves:
+                first = next((v for v in verdicts
+                              if abs(v["seconds"] - (moves[0][0] - starts[0][0])) < 1e-3),
+                             None)
+                first_gap = moves[0][0] - starts[0][0]
+                if first_gap > args.max_gap_ms / 1000.0:
+                    detail = f" ({first['side']}: {first['why']})" if first else ""
+                    problems.append(
+                        f"the first move arrived {first_gap * 1000:.0f}ms after the press{detail}"
+                    )
+                if worst_gap > args.max_gap_ms / 1000.0:
+                    worst = verdicts[0]
+                    problems.append(
+                        f"longest gap between host moves was "
+                        f"{worst_gap * 1000:.0f}ms ({worst['side']}: {worst['why']})"
+                    )
                 jump = ((moves[0][1][0] - args.start_x) ** 2 +
                         (moves[0][1][1] - args.start_y) ** 2) ** 0.5
                 if jump > 0.1:
@@ -630,6 +830,14 @@ async def run(args: argparse.Namespace) -> int:
         if ends:
             print("  end    %s" % (ends[0][1],))
         print(f"  moves  {len(moves)}   worst gap {worst_gap * 1000:.0f}ms")
+        # Which side lost the widest stretches: the page's own event count and
+        # the probe's dispatch count decide it, so "client didn't send" and
+        # "host didn't apply" stop being guesses.
+        for verdict in verdicts[:3]:
+            print(f"  gap    {verdict['seconds'] * 1000:6.0f}ms"
+                  f"  page={verdict['seen']:4d} probe={verdict['dispatched']:4d}"
+                  f" burst={verdict['burst']:4d} -> {verdict['side']}:"
+                  f" {verdict['why']}")
         if moves:
             print("  first  %s   last %s" % (moves[0][1], moves[-1][1]))
         print(f"  press  {args.start_x:.3f},{args.start_y:.3f}"
@@ -651,7 +859,7 @@ async def run(args: argparse.Namespace) -> int:
         core.stop()
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default=str(REPO / "backend/build/molink-core"))
     parser.add_argument("--web-root", default=str(REPO / "frontend/dist"))
@@ -669,11 +877,16 @@ def main() -> None:
     parser.add_argument("--end-y", type=float, default=0.94)
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the gap attribution on synthetic timelines "
+                             "and exit (no host, no browser)")
     args = parser.parse_args()
+    if args.self_test:
+        return selftest()
     if not Path(args.web_root).is_dir():
         sys.exit(f"web root {args.web_root} is missing; build the frontend first")
-    raise SystemExit(asyncio.run(run(args)))
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

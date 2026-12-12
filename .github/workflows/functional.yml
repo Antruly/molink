@@ -188,6 +188,9 @@ jobs:
       # Issue #170: hold the left button for 30 s while sweeping the picture
       # and prove from the host's own input.drag timeline that the drag never
       # ends early, never stalls and never drops the session.
+      - name: Drag gap attribution self-test
+        run: python3 tools/drag_probe.py --self-test
+
       - name: Drag acceptance (30 s, real client, real host)
         run: |
           xvfb-run -a python3 tools/drag_probe.py \
