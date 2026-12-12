@@ -120,7 +120,10 @@ FILL_JS = r"""
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   };
+  const relay = (form || document).querySelector('input[type=checkbox]');
+  if (RELAY && relay && !relay.checked) relay.click();
   return {
+    relay: relay ? relay.checked : null,
     target: fill(target, TARGET),
     code: fill(code, CODE),
     inputs: inputs.length,
@@ -288,6 +291,8 @@ def main() -> int:
     parser.add_argument("--page-wait", type=float, default=30.0,
                         help="seconds to wait for the UI to render "
                              "(default 30)")
+    parser.add_argument("--relay", action="store_true",
+                        help="tick the force-relay checkbox before connecting")
     args = parser.parse_args()
 
     out = Path(args.out)
@@ -386,7 +391,8 @@ def main() -> int:
 
         filled = cdp.eval(
             FILL_JS.replace("TARGET", json.dumps(args.id))
-                   .replace("CODE", json.dumps(args.code)))
+                   .replace("CODE", json.dumps(args.code))
+                   .replace("RELAY", "true" if args.relay else "false"))
         if not (filled and filled.get("target") and filled.get("code")):
             print(f"error: connect fields not found: {filled}", file=sys.stderr)
             print("reason=not-connected")
