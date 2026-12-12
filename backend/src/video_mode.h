@@ -72,6 +72,17 @@ struct stream_codec_capabilities {
   bool h264 = false;
 };
 
+/// Whether the WebRTC video track can carry a picture at all.
+///
+/// The RTP track is H.264-only: `rtc_session` adds one H.264 codec to the SDP
+/// and packetizes NVENC's Annex-B output. A build that carries the media stack
+/// but has no H.264 stream encoder would offer a peer that connects and then
+/// stays black, so `welcome.webrtc` answers this question -- "a track with
+/// pictures will be offered" -- rather than "libdatachannel was linked in".
+inline bool rtc_track_usable(bool media_stack, bool host_h264_stream) {
+  return media_stack && host_h264_stream;
+}
+
 /// The `stream_codecs` list the welcome publishes. Every mode advertises
 /// "tiles": it is both the still-screen fallback in auto mode and the manual
 /// "平铺" choice the toolbar keeps offering even while the host defaults to

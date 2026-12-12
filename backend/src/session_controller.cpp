@@ -2064,6 +2064,19 @@ static void post_rtc_signal(std::function<void(std::function<void()>)> post,
 }
 #endif
 
+/// Whether this host can fill the WebRTC video track right now.
+///
+/// The track carries one H.264 codec (`rtc_session` adds it in the SDP), so a
+/// host without an H.264 stream encoder -- no NVENC, no software fallback --
+/// can connect the peer and then never send a picture. Saying so up front is
+/// what keeps the page on tiles instead of a black canvas it cannot explain.
+bool host_can_encode_h264_stream() {
+  for (const video_encoder_backend& backend : video_encoder_backends()) {
+    if (backend.available && backend.h264_stream) return true;
+  }
+  return false;
+}
+
 void send_welcome(session_transport* transport, const session_info& session,
                   const session_options& opt,
                   const std::string& resume_token) {
@@ -2245,8 +2258,12 @@ void send_welcome(session_transport* transport, const session_info& session,
   // viewer can show the same picture the directory does.
   j["avatar"] = opt.auth ? opt.auth->settings().avatar : std::string();
   // WebRTC (Phase 4): the host can offer an H.264 video track the browser
-  // decodes natively. Only advertised by builds that carry the media stack.
-  j["webrtc"] = MOLINK_HAVE_WEBRTC ? true : false;
+  // decodes natively. Only advertised when this build carries the media stack
+  // *and* an H.264 stream encoder exists: without the encoder the peer comes
+  // up and never receives a picture, which the page would show as a black
+  // canvas with no reason. Tiles stay the honest answer there.
+  j["webrtc"] = rtc_track_usable(MOLINK_HAVE_WEBRTC != 0,
+                                 host_can_encode_h264_stream());
 #if MOLINK_HAVE_WEBTRANSPORT
   // The browser opens a WebTransport session on its own port, pinning the
   // short-lived certificate by hash instead of trusting a CA.
@@ -3217,6 +3234,10 @@ void session_controller::send_voice(std::vector<uint8_t> pcm) {
 void session_controller::start_rtc(const std::shared_ptr<session_info>& session) {
 #if MOLINK_HAVE_WEBRTC
   if (!session || session->rtc) return;
+  // No H.264 stream encoder means no pictures on this track. The welcome
+  // already said `webrtc=false`; refusing here keeps an old page that ignores
+  // that field from building a peer that stays black.
+  if (!host_can_encode_h264_stream()) return;
   std::shared_ptr<session_transport> transport = transport_;
   if (!transport) return;
 
@@ -4369,8 +4390,18 @@ void session_controller::on_text(const std::string& text) {
     }
     send_welcome_message();
     // The peer is built after the welcome so the browser already knows the
-    // ICE servers and the host's capabilities when the offer arrives.
-    if (session->webrtc) start_rtc(session);
+    // ICE servers and the host's capabilities when the offer arrives. A viewer
+    // that asks for WebRTC on a host with no H.264 encoder gets the welcome's
+    // `webrtc=false` instead of an offer it cannot fill.
+    if (session->webrtc &&
+        rtc_track_usable(MOLINK_HAVE_WEBRTC != 0,
+                         host_can_encode_h264_stream())) {
+      start_rtc(session);
+    } else if (session->webrtc) {
+      diag().log(diag_level::info, "webrtc.skip", std::string(),
+                 {{"session", std::to_string(session->id)},
+                  {"reason", "no-h264-encoder"}});
+    }
     return;
   }
 

@@ -68,7 +68,7 @@
 
 | # | 缺口 | 证据 |
 |---|---|---|
-| G1 | **无 H.264 编码器时轨道静默无画面**。`welcome.webrtc=true` 但 `stream_codecs=[]`，浏览器照样建 PC、`connected=true`、`trackFrames=0`，用户看到黑屏且无原因 | 本机实测 §5.3；`welcome.webrtc` 的来源 `session_controller.cpp:2054` |
+| G1 | **无 H.264 编码器时轨道静默无画面** —— **已修（0.12.299）**：`welcome.webrtc` 现在表示"真的会给出有画面的轨道"，即构建带媒体栈**且**本机有可用的 H.264 流编码器；不满足时 `welcome.webrtc=false`、不发 `rtc-offer`、`codecs_refused` 里点名 `h264`，页面留在 tiles。判定 `rtc_track_usable()`（`video_mode.h`）有单测，`smoke_webrtc_offer.py` 正反两向都断言 | 修复前实测：`welcome.webrtc=True`、`stream_codecs=['tiles']`、`codecs_refused=['h264']`、仍然发 828 字节 offer；修复后：`webrtc=False`、无 offer、`codecs_refused=['h264']` |
 | G2 | **主机侧默认构建不编译 WebRTC**，仅 release 的 Linux/Windows 开了 `-DMOLINK_ENABLE_WEBRTC=ON` | 本地 4 个 `build*/CMakeCache.txt` 全 OFF；`release-desktop.yml:224,343,361` |
 | G3 | **macOS 与 Win7 x86 包不开 WebRTC** | `release-desktop.yml` 的 `macos`/`win7-x86` job 无该参数；macOS job 注释"暂时停用" |
 | G4 | **远端 `http://<LAN-IP>` 不是 secure context**。`file://` 与 loopback 可用，LAN 明文页受限 | §5.4 |
