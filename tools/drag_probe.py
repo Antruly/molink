@@ -40,6 +40,17 @@ fixed histogram -- the encode, transport and decode half of the latency that
 the move-level numbers stop short of. It is reported, never a verdict: a slow
 picture is an encoder or link question, not a drag fault.
 
+`--json <path>` writes every one of those numbers into a single object: the
+client hold, the host queue, the browser turnaround and the picture age as
+samples / median / p95 / max plus their histograms (a list of `bin`/`count`
+pairs, fast bin first), the page counters, the widest gap attributions, and
+the verdict with its problem list. Blocked dispatches carry their offset from
+the drag start, not a clock reading. Latencies are rounded to 0.1 ms and keys
+are sorted, so files from two builds diff cleanly: `jq -S .` on both says
+whether a change moved the chain, without a human reading four histogram
+lines per run. The file is written on failure too -- that is when the numbers
+matter most.
+
 The 16 ms pacing of the main sweep puts one move in each animation frame, so
 the queue never actually merges anything. After the sweep the probe adds a
 short 4 ms pass (`--burst-seconds`, `--burst-interval-ms`): moves are posted
@@ -65,6 +76,7 @@ Usage:
   python3 tools/drag_probe.py --core backend/build/molink-core \
       --web-root frontend/dist --seconds 30
   python3 tools/drag_probe.py --core ... --chrome /path/to/chrome
+  python3 tools/drag_probe.py --core ... --json /tmp/drag-0.12.292.json
   python3 tools/drag_probe.py --self-test
 """
 
@@ -773,6 +785,127 @@ def picture_lines(picture: dict) -> list[str]:
             f"max {picture['max_ms']:.0f}ms; bins {bins}"]
 
 
+def _num(value, digits: int = 1) -> float:
+    """A duration for the JSON report: fixed decimals so two runs diff cleanly."""
+    try:
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _bins(block: dict) -> list:
+    """A histogram as `[{"bin": label, "count": n}]`, keeping the bin order.
+
+    A list of pairs, not an object: the bins are ordered from fast to slow and
+    a sorted-keys object would print them as "1-4", "16-64", "4-16", which
+    reads as noise in a diff.
+    """
+    counts = list(block.get("counts") or [])
+    labels = list(block.get("labels") or [])
+    return [{"bin": str(label), "count": int(count)}
+            for label, count in zip(labels, counts)]
+
+
+def _latency(block: dict) -> dict:
+    """One timed block (hold, host queue, dispatch wait, picture) as JSON.
+
+    Every block the report prints has the same four numbers, and the ones that
+    bin their samples also carry the histogram; this keeps the JSON in that
+    shape instead of one hand-written object per section.
+    """
+    out = {"samples": int(block.get("samples") or 0),
+           "median_ms": _num(block.get("median_ms")),
+           "p95_ms": _num(block.get("p95_ms")),
+           "max_ms": _num(block.get("max_ms"))}
+    if block.get("counts") is not None:
+        out["bins"] = _bins(block)
+    return out
+
+
+def summary_json(*, verdict: str, problems: list, core: dict, run: dict,
+                 page: dict, client: dict | None = None,
+                 host: dict | None = None, chrome: dict | None = None,
+                 picture: dict | None = None, gaps: list | None = None,
+                 gap_limit: int = 10, burst: dict | None = None,
+                 applied_per_s: float | None = None,
+                 drag_start_ms: float = 0.0) -> dict:
+    """The whole run as one object: every number the report prints, keyed.
+
+    `run` carries the sweep's own settings and totals (`seconds`,
+    `interval_ms`, `moves`, `worst_gap_ms`), `core` the host's ready line
+    (version / platform / capture / input / clipboard). A section that has no
+    samples is left out rather than written as zeros: "no arrival stamps" and
+    "every stamp said 0 ms" are different facts, and the report's own lines
+    make the same distinction by not printing at all.
+
+    Gaps keep the report's order (widest first) and are capped, because every
+    inter-move window is a candidate and the tail is noise -- `gap_limit`
+    bounds the file, the widest windows are the ones with a conclusion in
+    them. Each gap carries `side`, the machine token the report's prose is
+    built from; the sentence itself stays in the terminal report so two runs
+    do not diff on wording.
+    """
+    entry = {
+        "verdict": verdict,
+        "problems": list(problems),
+        "core": {key: core[key] for key in
+                 ("version", "platform", "capture", "input", "clipboard")
+                 if core.get(key) is not None},
+        "run": {"seconds": _num(run.get("seconds")),
+                "interval_ms": _num(run.get("interval_ms")),
+                "moves": int(run.get("moves") or 0),
+                "worst_gap_ms": _num(run.get("worst_gap_ms")),
+                "gaps": [{"ms": _num(gap["seconds"] * 1000.0),
+                          "side": gap["side"],
+                          "page": int(gap["seen"]),
+                          "probe": int(gap["dispatched"])}
+                         for gap in sorted(gaps or [],
+                                           key=lambda g: g["seconds"],
+                                           reverse=True)[:gap_limit]]},
+        "page": {key: int(page.get(key) or 0) for key in
+                 ("down", "move", "up", "cancel", "lost")},
+    }
+    if client is not None:
+        entry["client"] = _latency(client)
+        entry["client"].update({"messages": int(client.get("messages") or 0),
+                                "page_moves": int(client.get("page") or 0),
+                                "replaced": int(client.get("replaced") or 0)})
+    if host is not None:
+        entry["host"] = _latency(host)
+    if chrome is not None:
+        entry["chrome"] = _latency(chrome)
+        entry["chrome"]["stall_ms"] = _num(chrome.get("stall_ms"))
+        # Offsets from the drag start, not page-clock epoch: the report prints
+        # "+12.23s" and a run diff should not change because the run happened
+        # at a different time of day.
+        entry["chrome"]["stalls"] = [
+            {"at_ms": _num(stall["at_ms"] - drag_start_ms),
+             "wait_ms": _num(stall["wait_ms"])}
+            for stall in chrome.get("stalls") or []]
+    if picture is not None:
+        entry["picture"] = _latency(picture)
+        entry["picture"]["min_ms"] = _num(picture.get("min_ms"))
+    if burst is not None:
+        entry["burst"] = _latency(burst)
+        entry["burst"].update({"dispatched": int(burst.get("dispatched") or 0),
+                               "page_moves": int(burst.get("page") or 0),
+                               "messages": int(burst.get("messages") or 0),
+                               "replaced": int(burst.get("replaced") or 0),
+                               "rate_per_s": _num(burst.get("rate"))})
+        if applied_per_s is not None:
+            entry["burst"]["host_per_s"] = _num(applied_per_s)
+    return entry
+
+
+def write_summary(path: str | Path, payload: dict) -> Path:
+    """Writes the JSON report, creating its parent directory if needed."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2,
+                                 sort_keys=True) + "\n", encoding="utf-8")
+    return target
+
+
 def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
                   budget_per_s: float = 90.0) -> str | None:
     """Says whether the high-frequency pass stayed at frame rate.
@@ -1289,6 +1422,77 @@ def selftest() -> int:
     if picture_lines(picture_age([])):
         failures.append("picture: a run with no frames printed a picture line")
 
+    # The JSON report: the same numbers as one object, sections that had no
+    # samples left out instead of zeroed, histograms keyed by label, gaps
+    # widest first and capped, and a file two runs can diff byte for byte.
+    report = summary_json(
+        verdict="pass", problems=[],
+        core={"version": "0.12.292", "platform": "linux", "capture": "x11-shm",
+              "input": "xtest", "clipboard": "x11"},
+        run={"seconds": 30.0, "interval_ms": 16.0, "moves": 1875,
+             "worst_gap_ms": 71.44},
+        page={"down": 1, "move": 1875, "up": 1, "cancel": 0, "lost": 0},
+        client={"samples": 1800, "page": 1875, "messages": 1800,
+                "median_ms": 3.24, "p95_ms": 12.0, "max_ms": 40.0,
+                "replaced": 75},
+        host={"samples": 1875, "median_ms": 0.0, "p95_ms": 1.0, "max_ms": 2.0},
+        chrome={"samples": 1875, "median_ms": 0.4, "p95_ms": 4.0,
+                "max_ms": 28.0, "counts": [1700, 150, 20, 5, 0, 0],
+                "labels": PAGE_WAIT_LABELS, "stall_ms": 50.0,
+                "stalls": [{"at_ms": 1032.0, "wait_ms": 2800.0}]},
+        picture={"samples": 67, "median_ms": 7.0, "p95_ms": 16.0,
+                 "max_ms": 64.0, "min_ms": 2.0,
+                 "counts": [41, 22, 3, 1, 0, 0], "labels": PICTURE_AGE_LABELS},
+        gaps=[{"seconds": 0.0714, "side": "client", "why": "coalesced",
+               "seen": 1, "dispatched": 4}],
+        burst={"samples": 900, "page": 1400, "messages": 900, "replaced": 500,
+               "median_ms": 4.0, "p95_ms": 8.0, "max_ms": 12.0,
+               "dispatched": 1400, "rate": 150.0},
+        applied_per_s=148.0, drag_start_ms=1_000.0)
+
+    def bin_count(block: dict, label: str) -> int:
+        return next((entry["count"] for entry in block["bins"]
+                     if entry["bin"] == label), -1)
+
+    if report["verdict"] != "pass" or report["run"]["worst_gap_ms"] != 71.4:
+        failures.append(f"json: verdict or worst gap wrong: {report['run']}")
+    if report["client"]["median_ms"] != 3.2 or report["client"]["replaced"] != 75:
+        failures.append(f"json: client block wrong: {report['client']}")
+    if bin_count(report["picture"], "<8") != 41 or "bins" in report["host"]:
+        failures.append(f"json: histogram wrong: {report['picture']}")
+    if [entry["bin"] for entry in report["chrome"]["bins"]] != list(PAGE_WAIT_LABELS):
+        failures.append("json: the histogram lost the bin order")
+    if report["chrome"]["stalls"][0]["wait_ms"] != 2800.0 or \
+            report["chrome"]["stalls"][0]["at_ms"] != 32.0:
+        failures.append(f"json: a blocked dispatch is wrong: {report['chrome']}")
+    if report["burst"]["host_per_s"] != 148.0 or \
+            report["burst"]["rate_per_s"] != 150.0:
+        failures.append(f"json: burst block wrong: {report['burst']}")
+    if report["run"]["gaps"][0]["ms"] != 71.4:
+        failures.append(f"json: gap in ms wrong: {report['run']['gaps']}")
+    # A section the run never measured is absent, not a row of zeros.
+    lean = summary_json(verdict="fail", problems=["no moves"], core={}, run={},
+                        page={})
+    if lean["verdict"] != "fail" or "client" in lean or "picture" in lean:
+        failures.append(f"json: an empty run invented sections: {sorted(lean)}")
+    if lean["core"] or lean["run"]["gaps"]:
+        failures.append("json: an empty run wrote an empty core/gap list")
+    # Gaps keep the widest windows, in the report's order.
+    many = [{"seconds": 0.01 * i, "side": "client", "seen": 1,
+             "dispatched": 2} for i in range(20)]
+    capped = summary_json(verdict="pass", problems=[], core={}, run={},
+                          page={}, gaps=many)["run"]["gaps"]
+    if len(capped) != 10 or capped[0]["ms"] != 190.0:
+        failures.append(f"json: gaps are not the widest ten: {capped[:2]}")
+    # The written file: round-trips, ends with a newline, creates its directory.
+    with tempfile.TemporaryDirectory() as tmp:
+        target = write_summary(Path(tmp) / "nested" / "drag.json", report)
+        text = target.read_text(encoding="utf-8")
+        if json.loads(text) != report:
+            failures.append("json: the written file does not round-trip")
+        if not text.endswith("}\n"):
+            failures.append("json: the file does not end with a newline")
+
     if failures:
         print("drag probe self-test: FAIL")
         for failure in failures:
@@ -1297,7 +1501,7 @@ def selftest() -> int:
     print("drag probe self-test: PASS (browser / client / delay / probe "
           "attribution, blocked-dispatch split, page wait histogram, picture "
           "age, page queue hold, host arrival-to-injection split, cadence, "
-          "clean sweep and the 4 ms coalescing pass)")
+          "clean sweep, the 4 ms coalescing pass, and the JSON report)")
     return 0
 
 
@@ -1680,6 +1884,29 @@ async def run(args: argparse.Namespace) -> int:
             if complaint:
                 problems.append(complaint)
 
+        # The high-frequency pass' applied rate, computed once: both the report
+        # line and the JSON carry it.
+        applied_per_s = None
+        if burst:
+            host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
+            applied_per_s = (len(host_burst) / burst_seconds
+                             if burst_seconds else 0.0)
+        summary_path = None
+        if args.json:
+            summary_path = write_summary(args.json, summary_json(
+                verdict="fail" if problems else "pass",
+                problems=problems,
+                core=core.ready,
+                run={"seconds": args.seconds, "interval_ms": args.interval_ms,
+                     "moves": len(moves), "worst_gap_ms": worst_gap * 1000.0},
+                page=probe or {},
+                client=hold if hold["samples"] else None,
+                host=applied_host if applied_host["samples"] else None,
+                chrome=waits if waits["samples"] else None,
+                picture=picture if picture["samples"] else None,
+                gaps=verdicts, burst=burst, applied_per_s=applied_per_s,
+                drag_start_ms=started * 1000.0))
+
         print()
         print("--- host timeline -------------------------------------------")
         if starts:
@@ -1721,8 +1948,6 @@ async def run(args: argparse.Namespace) -> int:
         for line in picture_lines(picture):
             print(line)
         if burst:
-            host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
-            applied = len(host_burst) / burst_seconds if burst_seconds else 0.0
             per_message = burst["page"] / max(1, burst["messages"])
             print(f"  burst  {burst['dispatched']} dispatched at "
                   f"{args.burst_interval_ms:.0f}ms, page saw {burst['page']}, "
@@ -1730,11 +1955,13 @@ async def run(args: argparse.Namespace) -> int:
                   f"{per_message:.1f} moves each, {burst['replaced']} replaced), "
                   f"hold median {burst['median_ms']:.0f}ms "
                   f"p95 {burst['p95_ms']:.0f}ms max {burst['max_ms']:.0f}ms; "
-                  f"host applied {applied:.0f}/s")
+                  f"host applied {applied_per_s or 0.0:.0f}/s")
             if burst["replaced"] == 0:
                 print("  note   the high-frequency pass never merged two moves "
                       "into one frame; the queue was not exercised")
         print(f"  log    {core.diag_log()}")
+        if summary_path:
+            print(f"  json   {summary_path}")
         print("-------------------------------------------------------------")
         if problems:
             print("\nDRAG PROBE: FAIL")
@@ -1771,6 +1998,10 @@ def main() -> int:
                              "during the high-frequency pass; above this it is "
                              "not coalescing moves per frame")
     parser.add_argument("--max-gap-ms", type=float, default=500.0)
+    parser.add_argument("--json", default=None,
+                        help="write the whole report as one JSON object to "
+                             "this path (also on failure), so two runs or two "
+                             "builds can be diffed instead of compared by eye")
     parser.add_argument("--start-x", type=float, default=0.06)
     parser.add_argument("--start-y", type=float, default=0.06)
     parser.add_argument("--end-x", type=float, default=0.94)
