@@ -68,6 +68,10 @@ using molink::net::dial_failure;
 using molink::net::dial_failure_name;
 using molink::net::dial_line;
 using molink::net::dial_order;
+using molink::net::dial_family;
+using molink::net::dial_probe_every;
+using molink::net::dial_tries_ipv6_first;
+using molink::net::note_dial_family;
 using molink::net::dial_plan;
 using molink::net::dial_next;
 using molink::net::dial_policy;
@@ -297,19 +301,39 @@ void test_fallback_order() {
   expect(ordered[1] == "60.162.238.12",
          "the resolver's second answer is the fallback");
 
-  // No reordering: an IPv4-first list stays that way.
-  const std::vector<std::string> v4_first = {"60.162.238.12",
-                                             "240e:390:9064:b582::e3c"};
-  expect(dial_order(v4_first)[0] == "60.162.238.12",
-         "an IPv4-first resolution is not reordered");
+  // The preferred family goes first, but the resolver's ranking is kept
+  // inside each family: an IPv4-first list is lifted to IPv6 while IPv6 is
+  // still trusted.
+  const std::vector<std::string> v4_first = {"60.162.238.12", "240e:390:9064:b582::e3c"};
+  expect(dial_order(v4_first)[0] == "240e:390:9064:b582::e3c",
+         "the preferred family is lifted to the front");
+  expect(dial_order(v4_first, false)[0] == "60.162.238.12",
+         "asking for IPv4 first keeps IPv4 at the front");
+  expect(dial_order(resolved, false)[0] == "60.162.238.12",
+         "an IPv6-first list can be reordered to IPv4 on request");
+
+  // Family memory: once IPv4 carries the dial, IPv6 only gets a periodic
+  // re-probe instead of the first attempt on every reconnect.
+  const int saved_family = dial_family().load();
+  note_dial_family(false);
+  expect(!dial_tries_ipv6_first(), "IPv4 wins the attempt right after it worked");
+  bool reprobe = false;
+  for (unsigned i = 0; i < dial_probe_every(); ++i) {
+    if (dial_tries_ipv6_first()) reprobe = true;
+  }
+  expect(reprobe, "IPv6 is re-probed while IPv4 is in use");
+  note_dial_family(true);
+  expect(dial_tries_ipv6_first(), "a working IPv6 takes the first attempt back");
+  dial_family().store(saved_family);
 
   // Duplicates and blanks are dropped; brackets are stripped.
   const std::vector<std::string> messy = {"", "1.2.3.4", "1.2.3.4",
                                           "[2001:db8::1]"};
   const std::vector<std::string> clean = dial_order(messy);
   expect(clean.size() == 2, "duplicates and empties are dropped");
-  expect(clean[0] == "1.2.3.4", "the first unique address is kept");
-  expect(clean[1] == "2001:db8::1", "brackets are stripped");
+  expect(clean[0] == "2001:db8::1",
+         "the preferred family is first and brackets are stripped");
+  expect(clean[1] == "1.2.3.4", "the other family follows");
 
   dial_plan plan;
   plan.addresses = ordered;
