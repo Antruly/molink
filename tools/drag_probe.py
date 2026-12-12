@@ -26,6 +26,13 @@ the host's own `recv`/`lag` stamps), so "the client is slow", "the wire is
 slow" and "the host was busy" stop being the same verdict. A host that does
 not write those stamps simply leaves that part unsaid.
 
+Every CDP dispatch is timed too: the `chrome` line gives median / p95 / max of
+how long the page took to accept a move, plus a fixed histogram (`<1`, `1-4`,
+`4-16`, `16-64`, `64-256`, `>=256` ms), so "the host injected in 0-1 ms and the
+rest was the browser" is one line of measurement instead of an inference. A
+dispatch that waits at least three move ticks (and 50 ms) also gets its own
+`note` line, so a stall cannot hide in a green summary.
+
 The 16 ms pacing of the main sweep puts one move in each animation frame, so
 the queue never actually merges anything. After the sweep the probe adds a
 short 4 ms pass (`--burst-seconds`, `--burst-interval-ms`): moves are posted
@@ -619,6 +626,79 @@ def host_queue(lags: list) -> dict:
             "p95_ms": p95, "max_ms": max(values) if values else 0.0}
 
 
+# Bins for the page-side dispatch wait, in milliseconds, upper bound of each
+# bin but the last. One animation frame at 60 Hz is 16 ms: a dispatch answered
+# inside ~16 ms was taken by the frame that was already due, anything above is
+# the renderer falling behind, and above a second the page stopped taking
+# events at all.
+PAGE_WAIT_EDGES = (1.0, 4.0, 16.0, 64.0, 256.0)
+PAGE_WAIT_LABELS = ("<1", "1-4", "4-16", "16-64", "64-256", ">=256")
+
+
+def page_wait(waits_ms: list[float], dispatch_ms: list[float] | None = None,
+              cadence_ms: float = 0.0) -> dict:
+    """How long Chrome took to accept each dispatched move, over the run.
+
+    One sample per CDP dispatch, timed on the probe's own clock: an awaited
+    `mouse` call returns after the renderer took the event, a posted one after
+    the socket write. This is the page side's own turnaround, and the number
+    that explains a gap the host could not have caused -- without it "the host
+    saw 0-1 ms, so the rest was the browser" was a claim, not a measurement.
+
+    A histogram, not just a maximum: one 3 s stall and a page that takes 40 ms
+    per move both push `max` up and mean different things. The bins are fixed
+    so two runs compare line by line. A `stall` is a dispatch that took three
+    move ticks *and* at least 50 ms -- the same bar the gap attribution uses
+    to call a window `browser` rather than `delay`.
+    """
+    values = [max(0.0, float(v)) for v in waits_ms]
+    counts = [0] * len(PAGE_WAIT_LABELS)
+    for value in values:
+        for index, edge in enumerate(PAGE_WAIT_EDGES):
+            if value < edge:
+                counts[index] += 1
+                break
+        else:
+            counts[-1] += 1
+    ordered = sorted(values)
+    p95 = (ordered[min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))]
+           if ordered else 0.0)
+    threshold = max(50.0, 3.0 * cadence_ms)
+    stalls = []
+    if dispatch_ms is not None:
+        stalls = [{"at_ms": float(t), "wait_ms": value}
+                  for t, value in zip(dispatch_ms, values) if value >= threshold]
+    return {"samples": len(values), "median_ms": _median(values), "p95_ms": p95,
+            "max_ms": max(values) if values else 0.0,
+            "counts": counts, "labels": PAGE_WAIT_LABELS,
+            "stall_ms": threshold, "stalls": stalls}
+
+
+def wait_lines(waits: dict, started_s: float) -> list[str]:
+    """The report lines for the page's dispatch waits.
+
+    One `chrome` line with the percentiles and the fixed bins, then a `note`
+    per dispatch that waited past the stall bar. They are printed, never
+    counted as a failure: a window in which the probe could not put a move on
+    offer says nothing about the drag path, but it must not disappear into a
+    green summary either.
+    """
+    if not waits["samples"]:
+        return []
+    bins = "  ".join(f"{label}:{count}" for label, count
+                     in zip(waits["labels"], waits["counts"]))
+    lines = [f"  chrome {waits['samples']} dispatches acknowledged, wait "
+             f"median {waits['median_ms']:.0f}ms "
+             f"p95 {waits['p95_ms']:.0f}ms max {waits['max_ms']:.0f}ms; "
+             f"bins {bins}"]
+    for stall in waits["stalls"]:
+        lines.append(f"  note   a dispatch waited {stall['wait_ms']:.0f}ms at "
+                     f"+{(stall['at_ms'] - started_s * 1000.0) / 1000.0:.2f}s: "
+                     f"the renderer had not taken the event, so the host had "
+                     f"nothing on offer")
+    return lines
+
+
 def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
                   budget_per_s: float = 90.0) -> str | None:
     """Says whether the high-frequency pass stayed at frame rate.
@@ -1075,15 +1155,44 @@ def selftest() -> int:
         failures.append("chrome: the same timeline without a blocked dispatch "
                         f"was {found[0]['side'] if found else 'empty'}, expected delay")
 
+    # The page-side histogram: every dispatch lands in exactly one bin, and the
+    # stall bar follows the cadence (three ticks) over a 50 ms floor, so the
+    # 4 ms pass does not flag ordinary frame turns as stalls.
+    dist = page_wait([0.4, 2.0, 9.0, 33.0, 100.0, 2800.0])
+    if sum(dist["counts"]) != 6 or dist["counts"] != [1, 1, 1, 1, 1, 1]:
+        failures.append(f"waits: bins {dist['counts']} for one sample per bin")
+    if abs(dist["max_ms"] - 2800.0) > 0.01:
+        failures.append(f"waits: max {dist['max_ms']} ms, expected 2800")
+    stalled_waits = page_wait([1.0, 60.0, 2800.0],
+                              [1000.0, 1016.0, 1032.0], cadence_ms=16.0)
+    if [s["at_ms"] for s in stalled_waits["stalls"]] != [1016.0, 1032.0]:
+        failures.append("waits: the stall bar did not follow the cadence: "
+                        f"{stalled_waits['stalls']}")
+    tight = page_wait([1.0, 20.0], [1000.0, 1004.0], cadence_ms=4.0)
+    if tight["stalls"]:
+        failures.append("waits: a 20 ms dispatch at 4 ms pacing was called a stall")
+    # The rendered lines: one `chrome` line with the bins, one `note` per
+    # blocked dispatch, and nothing at all when no dispatch was timed.
+    rendered = wait_lines({"samples": 3, "median_ms": 0.0, "p95_ms": 60.0,
+                           "max_ms": 2800.0, "labels": PAGE_WAIT_LABELS,
+                           "counts": [2, 0, 0, 1, 0, 0], "stall_ms": 48.0,
+                           "stalls": [{"at_ms": 1032.0, "wait_ms": 2800.0}]}, 1.0)
+    if len(rendered) != 2 or "bins <1:2" not in rendered[0]:
+        failures.append(f"waits: the report line is wrong: {rendered}")
+    elif "+0.03s" not in rendered[1] or "2800ms" not in rendered[1]:
+        failures.append(f"waits: the stall note is wrong: {rendered[1]}")
+    if wait_lines({"samples": 0, "stalls": []}, 0.0):
+        failures.append("waits: a run with no dispatch printed a chrome line")
+
     if failures:
         print("drag probe self-test: FAIL")
         for failure in failures:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, blocked-dispatch split, page queue hold, host "
-          "arrival-to-injection split, cadence, clean sweep and the 4 ms "
-          "coalescing pass)")
+          "attribution, blocked-dispatch split, page wait histogram, page "
+          "queue hold, host arrival-to-injection split, cadence, clean sweep "
+          "and the 4 ms coalescing pass)")
     return 0
 
 
@@ -1383,6 +1492,10 @@ async def run(args: argparse.Namespace) -> int:
                                     hold["holds"], cadence_ms, recvs,
                                     dispatch_wait_ms)
         applied_host = host_queue(lags)
+        # The page side's own turnaround, over every dispatch of the run. The
+        # host line above says how long a move that arrived took to inject;
+        # this says how often the page did not hand a move over at all.
+        waits = page_wait(dispatch_wait_ms, dispatch_ms, cadence_ms)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -1481,6 +1594,9 @@ async def run(args: argparse.Namespace) -> int:
         else:
             print("  host   no arrival stamps in the log; the host that wrote "
                   "it predates the recv/lag fields")
+        if waits["samples"]:
+            for line in wait_lines(waits, started):
+                print(line)
         if burst:
             host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
             applied = len(host_burst) / burst_seconds if burst_seconds else 0.0
