@@ -301,6 +301,26 @@ void test_readiness() {
             "the next read reports EOF");
 }
 
+// A relay endpoint given as a name may resolve to both families while the
+// directory is reachable over IPv4 only. The helper keeps the first attempt on
+// the family the directory was reached over, and must leave literals alone --
+// an IPv6 literal that got rewritten to an A record would be a bug of its own.
+void test_prefer_ipv4_literal() {
+  expect(molink::platform::prefer_ipv4_literal("") == "",
+         "an empty host stays empty");
+  expect(molink::platform::prefer_ipv4_literal("127.0.0.1") == "127.0.0.1",
+         "an IPv4 literal is returned unchanged");
+  expect(molink::platform::prefer_ipv4_literal("::1") == "::1",
+         "an IPv6 literal is returned unchanged");
+  expect(molink::platform::prefer_ipv4_literal("[::1]") == "[::1]",
+         "a bracketed IPv6 literal is returned unchanged");
+  expect(molink::platform::prefer_ipv4_literal("localhost") == "127.0.0.1",
+         "a name with an A record resolves to its IPv4 literal");
+  const std::string missing = "no-such-host.invalid";
+  expect(molink::platform::prefer_ipv4_literal(missing) == missing,
+         "a name without an A record is returned unchanged");
+}
+
 int main() {
   test_error_mapping();
   test_invalid_handle_is_harmless();
@@ -309,6 +329,7 @@ int main() {
   test_pending_socket_error();
   test_timeout_and_shutdown();
   test_readiness();
+  test_prefer_ipv4_literal();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
