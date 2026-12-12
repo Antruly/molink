@@ -111,6 +111,35 @@ def start_core(core: str, workdir: str, port: int,
     return subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
+async def welcome_of(port: int, token: str, timeout: float = 10.0) -> dict:
+    """Only the welcome: what a viewer is told before any picture arrives."""
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional",
+            "intent": "desktop",
+        }))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            try:
+                data = json.loads(message)
+            except Exception:
+                continue
+            if data.get("type") == "welcome":
+                return data
+            if data.get("type") == "error":
+                return {"error": f"{data.get('code')}: {data.get('message')}"}
+    return {}
+
+
 async def desktop_session(port: int, token: str, timeout: float,
                           api_token: str = "") -> dict:
     """A viewer session: welcome, then tiles, then an input round trip."""
@@ -118,7 +147,7 @@ async def desktop_session(port: int, token: str, timeout: float,
               "backend": "", "session_token": "", "channels": {},
               "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0,
               "egress_drops": None, "backlog_bytes": None,
-              "control_backlog_bytes": None}
+              "control_backlog_bytes": None, "welcome_capture_note": ""}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -150,6 +179,10 @@ async def desktop_session(port: int, token: str, timeout: float,
                 result["welcome"] = True
                 result["session_token"] = data.get("session_token", "")
                 result["channels"] = data.get("channels") or {}
+                # The same reason /healthz carries for a non-native capture
+                # path: the page's first-frame banner shows it, so the two
+                # sources must agree, field for field.
+                result["welcome_capture_note"] = data.get("capture_note", "")
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 break
@@ -1036,6 +1069,20 @@ def main() -> int:
                 check("disabled by configuration" in nc_note,
                       f"no-capture host explains why capture is synthetic "
                       f"({nc_note!r})")
+                # The viewer needs the same reason on the session itself: a
+                # page whose first frame never arrives only sees the welcome,
+                # and without the note it can only guess between "locked",
+                # "not allowed" and "busy". Same host, same fact, one wire.
+                nc_token = http_json(nc_port, "/api/device").get("code", {})
+                nc_token = nc_token.get("value", "") if isinstance(nc_token, dict) else ""
+                welcome = asyncio.run(welcome_of(nc_port, nc_token))
+                check(welcome.get("tiles", {}).get("backend") == "synthetic",
+                      f"no-capture welcome names the synthetic capture "
+                      f"({welcome.get('tiles', {}).get('backend')!r})")
+                check("disabled by configuration" in
+                      str(welcome.get("capture_note", "")),
+                      f"no-capture welcome carries the reason "
+                      f"({welcome.get('capture_note')!r})")
         finally:
             nc_core.terminate()
             try:
@@ -1063,6 +1110,12 @@ def main() -> int:
                                               api_token))
         check(desktop["error"] is None, f"desktop session has no host error ({desktop['error']})")
         check(desktop["welcome"], "desktop session received a welcome")
+        health_services = http_json(port, "/healthz").get("services", {})
+        check(desktop.get("welcome_capture_note", "") ==
+              health_services.get("capture_note", ""),
+              f"welcome repeats the capture reason /healthz gives "
+              f"({desktop.get('welcome_capture_note')!r} vs "
+              f"{health_services.get('capture_note')!r})")
         check(desktop["frames"] > 0,
               f"desktop session received frames ({desktop['frames']} frames, {desktop['bytes']} bytes)")
         backend = desktop.get("backend", "")

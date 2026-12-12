@@ -17,6 +17,18 @@ export const kWatchdogMessages: Record<WatchdogKind, string> = {
     '已连上主机但 12 秒没有画面：主机可能已锁屏、未允许采集，或正忙',
 }
 
+/// What to show when a deadline expires. For the first frame the host may know
+/// why no picture is coming -- capture turned off in the settings, a refused
+/// screen-recording grant, a portal that said no -- and it says so in the
+/// welcome. That reason replaces the guess; an empty note keeps it.
+export function watchdogMessage(kind: WatchdogKind, hostNote = ''): string {
+  const base = kWatchdogMessages[kind]
+  if (kind !== 'first-frame') return base
+  const note = hostNote.trim()
+  if (note === '') return base
+  return `已连上主机但 12 秒没有画面：${note}`
+}
+
 interface TimerApi {
   set: (callback: () => void, ms: number) => unknown
   clear: (handle: unknown) => void

@@ -59,7 +59,7 @@ import {
   type SessionIntent,
 } from './session-intent'
 import { shellSession } from './shell-session'
-import { ConnectWatchdog, kWatchdogMessages } from './connect-watchdog'
+import { ConnectWatchdog, watchdogMessage } from './connect-watchdog'
 import { retryDelayMs } from './connect-retry'
 import { isSameOriginTarget } from './same-origin'
 
@@ -126,6 +126,11 @@ export interface Welcome {
   }
   /** Reconnect credential; reused instead of spending another code use. */
   session_token?: string
+  /** Why the host's capture is not the native backend, in its own words
+   *  (`--no-capture`, a missing screen-recording grant, a portal refusal).
+   *  Absent when capture is native; the first-frame banner shows it when a
+   *  session never gets a picture. */
+  capture_note?: string
   /** The host accepts per-second viewer health reports. */
   viewer_stats?: boolean
   /** The host understands painted-frame acknowledgements (`viewer-frames`). */
@@ -910,8 +915,12 @@ export class MolinkClient {
   /// Connect watchdog: a socket with no welcome, or a session with no first
   /// picture, is reported instead of spinning forever.
   private readonly connectWatchdog = new ConnectWatchdog((kind) => {
-    this.failFast(kWatchdogMessages[kind])
+    this.failFast(watchdogMessage(kind, this.hostCaptureNote))
   })
+  /// The host's own reason for a non-native capture path
+  /// (`welcome.capture_note`). Empty when the host captures natively or is
+  /// too old to say; the first-frame banner then keeps its general wording.
+  private hostCaptureNote = ''
   /// Set by failFast() so the socket close handler does not overwrite the
   /// error with a neutral "idle" phase.
   private failFastReason = ''
@@ -1036,6 +1045,9 @@ export class MolinkClient {
     this.lastErrorCode = ''
     this.lastErrorMessage = ''
     this.failFastReason = ''
+    // A retry may land on a host that captures natively now; the note has to
+    // come from this handshake's welcome, not the previous one.
+    this.hostCaptureNote = ''
     this.clearConnectWatchdogs()
     this.handlers.onPhase?.('connecting')
     this.openSocket()
@@ -2241,6 +2253,8 @@ export class MolinkClient {
         }
         this.stopHelloRetry()
         this.welcomed = true
+        this.hostCaptureNote =
+          typeof welcome.capture_note === 'string' ? welcome.capture_note : ''
         this.armFirstFrameWatchdog()
         if (typeof welcome.transport_path === 'string' && this.transportPath === '') {
           this.transportPath = welcome.transport_path

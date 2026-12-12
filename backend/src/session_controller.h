@@ -101,6 +101,12 @@ struct session_options {
   bool tile_compress_allowed = true;
   std::string device_id;
   std::string device_name;
+  /// Why capture is not the native backend, in the host's own words
+  /// (`--no-capture`, a missing screen-recording grant, a portal refusal).
+  /// The startup summary and `/healthz` already carry it; the welcome repeats
+  /// it so a viewer whose first frame never arrives can name the reason
+  /// instead of guessing between "locked", "not allowed" and "busy".
+  std::string capture_note;
   /// Host certificate fingerprint advertised to clients for pinning.
   std::string cert_fingerprint;
   /// SHA-256 of the short-lived WebTransport certificate, when that endpoint
