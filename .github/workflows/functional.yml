@@ -194,6 +194,14 @@ jobs:
       - name: Drag report compare self-test
         run: python3 tools/drag_compare.py --self-test
 
+      # The other half of the same acceptance row: a wheel notch from the real
+      # page must move a real application on the host desktop. The probe puts a
+      # scrollable kiosk window on the Xvfb desktop and judges the scroll from
+      # what that window saw (scrollY + its own wheel counter), not from what
+      # the page sent.
+      - name: Scroll acceptance self-test
+        run: python3 tools/scroll_probe.py --self-test
+
       - name: Drag acceptance (30 s, real client, real host)
         run: |
           xvfb-run -a python3 tools/drag_probe.py \
@@ -201,6 +209,24 @@ jobs:
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --seconds 30 --interval-ms 20 --max-gap-ms 800
+
+      - name: Scroll acceptance (10 s, real client, scrollable window)
+        run: |
+          xvfb-run -a python3 tools/scroll_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --seconds 10 --json "$RUNNER_TEMP/scroll-report.json"
+
+      - name: Upload the scroll report and host log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scroll-report-linux
+          path: |
+            ${{ runner.temp }}/scroll-report.json
+            /tmp/molink-scroll-*/molink-*.log
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest

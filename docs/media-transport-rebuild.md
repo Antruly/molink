@@ -94,7 +94,24 @@ capture
       发送失败不再推进 `last_capture_seq`，而是回到“无图像”并请求关键帧；
       viewer 报告的绘制帧率持续低于时钟时时钟减半，恢复后逐级回升；编码超预算的
       QP 自适应沿用原有路径。
-- [ ] 真机验收（窗口拖动、滚动、视频播放下的端到端延迟与帧率）尚未做。
+- [x] 真机验收·窗口拖动：`tools/drag_probe.py` 在真实 Chrome 里按住左键扫过画面，
+      用宿主自己的 `input.drag` 时间线判「一次开始 / 一次结束 / 全程不断档」，再把
+      capture→picture 这一段的年龄单列一行；`tools/drag_compare.py` 把两次运行按
+      「相对 25% 且绝对 5 ms」双阈值比对，Functional 的 `drag` job 每次先跑自检再真拖。
+- [x] 真机验收·滚动：`tools/scroll_probe.py` 在宿主桌面放一个真正可滚动的窗口
+      （kiosk Chrome + 400 行长页，CDP 读 `scrollY` 与 wheel 计数），观众侧用真实页面
+      每 80 ms 发一个 100 px 滚轮（正好一个 notch）；判据是**应用侧**收到的 notch 数
+      （≥90%）、`scrollY` 真的前进、滚动窗口内画面不停（帧间间隔 ≤4 s，帧率本身只
+      记录不判定——2 vCPU 的 CI runner 满屏滚动时只有 0.5 fps，桌面机 25 fps，那是
+      机器不是代码）、会话不重连、
+      停手后 `scrollY` 不再漂移；停手 0.5 s 之后的静止画面不算停帧（否则每次都会
+      因空闲而红）。本机（Xvfb :99，x11-shm/xtest）实测：101 个 notch 全部到达，
+      滚动 12120 px（120 px/notch），capture→picture median 14 ms / p95 85 ms /
+      max 115 ms，最宽帧间隔 124 ms，会话 1 次 → PASS；`--rows 1`（窗口无内容可滚）
+      作反向对照，40 个 notch 全到但 0 px，判 FAIL 退出 1，并同时报出「4.5 s 画面没动」。
+      注意：Wayland 会话里 XTest 的注入到不了 X11 应用（实测点击/滚轮到页面 0 次），
+      这条验收要在 Xvfb 这类真 X11 显示上跑。
+- [ ] 真机验收·视频播放：宿主播放视频时的端到端延迟与帧率尚未测。
 - [x] 后台标签页：页面在可见性变化时发 `{"type":"video-push","on":false/true}`，
       隐藏时把会话交还给自己的 1 Hz 拉取，回到前台再交回给主机时钟。
       不开新状态，复用同一个 `video_push` 标志；跳过的帧由序列图和 tile clock 修复。
