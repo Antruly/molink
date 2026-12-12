@@ -407,6 +407,40 @@ inline bool unmap_v4_mapped(std::string& address) {
   return true;
 }
 
+/// Resolve @p host to an IPv4 literal when it has one.
+///
+/// A relay endpoint whose host is a name may resolve to both families, and the
+/// ladder gives each endpoint exactly one try; a directory that is IPv4-only
+/// but whose name also carries an AAAA record then fails every attempt on an
+/// address the server never bound. Preferring the IPv4 literal keeps the first
+/// attempt on the family the directory itself was reached over. Literals (IPv4
+/// as well as IPv6, with or without brackets) are returned unchanged, and so is
+/// a name without an A record.
+inline std::string prefer_ipv4_literal(const std::string& host) {
+  if (host.empty()) return host;
+  if (host.front() == '[' || host.find(':') != std::string::npos) return host;
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* result = nullptr;
+  if (::getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 ||
+      result == nullptr) {
+    return host;
+  }
+  std::string out = host;
+  if (result->ai_addr != nullptr) {
+    char text[INET_ADDRSTRLEN] = {};
+    if (::inet_ntop(AF_INET,
+                    &reinterpret_cast<const sockaddr_in*>(result->ai_addr)
+                         ->sin_addr,
+                    text, sizeof(text)) != nullptr) {
+      out = text;
+    }
+  }
+  ::freeaddrinfo(result);
+  return out;
+}
+
 /// True when @p address is an IPv6 literal a peer can dial: not loopback,
 /// unspecified, link-local or IPv4-mapped.
 inline bool ipv6_is_dialable(const std::string& address) {
