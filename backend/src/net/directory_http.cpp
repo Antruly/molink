@@ -250,14 +250,8 @@ bool resolve_host(const std::string& host, int port, int timeout_ms,
         }
         freeaddrinfo(result);
       }
-      // getaddrinfo returns IPv6 first on dual-stack hosts. When the directory
-      // only listens on IPv4 the IPv6 attempt burns the full connect timeout
-      // (`stage=tcp tcp_error=-110 kind=timeout`) before the next address is
-      // tried, which shows up as "TLS handshake timeouts" in the UI. Trying the
-      // IPv4 addresses first keeps the reachable family out of the penalty box;
-      // IPv6 still runs afterwards when nothing answered.
-      std::stable_partition(found.begin(), found.end(),
-                            [](const std::string& a) { return a.find(':') == std::string::npos; });
+      // The resolver's own ranking is kept here; family preference belongs to
+      // dial_order(), which knows whether IPv6 is currently trusted.
       {
         std::lock_guard<std::mutex> lock(job->mutex);
         job->addresses = std::move(found);
@@ -1042,7 +1036,13 @@ bool directory_http_execute(const directory_http_request& request,
       const net::dial_policy policy = net::dial_policy_from_env();
       const steady_clock::time_point deadline =
           steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-      const std::vector<std::string> ordered = net::dial_order(addresses);
+      const bool ipv6_first = net::dial_tries_ipv6_first();
+      const std::vector<std::string> ordered = net::dial_order(addresses, ipv6_first);
+      const bool both_families =
+          std::any_of(ordered.begin(), ordered.end(),
+                      [](const std::string& a) { return a.find(':') != std::string::npos; }) &&
+          std::any_of(ordered.begin(), ordered.end(),
+                      [](const std::string& a) { return a.find(':') == std::string::npos; });
       bool connected = false;
       net::dial_failure last_failure = net::dial_failure::none;
       for (std::size_t index = 0; index < ordered.size(); ++index) {
@@ -1054,12 +1054,27 @@ bool directory_http_execute(const directory_http_request& request,
           return false;
         }
         cached->address = address;
+        // A dead AAAA record must not eat the caller's whole budget: the first
+        // IPv6 attempt yields to the IPv4 address after the head start.
+        steady_clock::time_point attempt_deadline = deadline;
+        const bool address_is_v6 = address.find(':') != std::string::npos;
+        if (index == 0 && address_is_v6 && both_families &&
+            net::dial_ipv6_headstart_ms() > 0) {
+          const auto head_start = steady_clock::now() +
+              std::chrono::milliseconds(net::dial_ipv6_headstart_ms());
+          if (head_start < attempt_deadline) {
+            attempt_deadline = head_start;
+            tlog("ipv6 head start " + std::to_string(net::dial_ipv6_headstart_ms()) +
+                 "ms before falling back to ipv4");
+          }
+        }
         const int status =
-            connect_address(*cached, parsed, address, deadline, error, policy,
+            connect_address(*cached, parsed, address, attempt_deadline, error, policy,
                             static_cast<int>(index) + 1,
                             static_cast<int>(ordered.size()), !last);
         if (status == 0) {
           connected = true;
+          net::note_dial_family(address_is_v6);
           break;
         }
         // Classify before resetting: the TLS state (OpenSSL error, verify

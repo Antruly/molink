@@ -12,6 +12,9 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -174,7 +177,7 @@ inline std::string tls_error_line(const dial_line& line,
 /// IPv6/IPv4 preference is imposed here - falling back means "try the next
 /// entry", not "reorder the list".
 inline std::vector<std::string> dial_order(
-    const std::vector<std::string>& resolved) {
+    const std::vector<std::string>& resolved, bool ipv6_first = true) {
   std::vector<std::string> out;
   for (const std::string& raw : resolved) {
     std::string address = raw;
@@ -192,7 +195,68 @@ inline std::vector<std::string> dial_order(
     }
     if (!seen) out.push_back(std::move(address));
   }
+  // Keep the resolver's ranking inside each family, just move the preferred
+  // family to the front: same addresses, different first attempt.
+  std::stable_partition(out.begin(), out.end(),
+                        [ipv6_first](const std::string& a) {
+                          return (a.find(':') != std::string::npos) == ipv6_first;
+                        });
   return out;
+}
+
+/// Which family the directory currently lives on. `0` = no opinion (keep the
+/// resolver's order), `6` = the last successful dial was IPv6, `4` = it was
+/// IPv4. The value only decides who gets the first attempt.
+inline std::atomic<int>& dial_family() {
+  static std::atomic<int> family{0};
+  return family;
+}
+
+/// Dials since the family was last confirmed. Every `probe_every()`-th dial
+/// re-tries IPv6 first even while IPv4 is carrying the traffic, so a network
+/// that regains IPv6 is picked up again instead of being written off forever.
+inline std::atomic<unsigned>& dial_counter() {
+  static std::atomic<unsigned> counter{0};
+  return counter;
+}
+
+/// How often the IPv6 path is re-probed while IPv4 is in use (0 disables the
+/// re-probe: honour that by never preferring IPv6 again).
+inline unsigned dial_probe_every() {
+  static const unsigned every = [] {
+    const char* raw = std::getenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
+    if (raw == nullptr || *raw == '\0') return 10u;
+    const long parsed = std::strtol(raw, nullptr, 10);
+    return parsed <= 0 ? 0u : static_cast<unsigned>(parsed);
+  }();
+  return every;
+}
+
+/// Head start an IPv6 attempt gets when IPv4 is also available. A dial that
+/// has not connected by then yields to IPv4 instead of burning the caller's
+/// whole budget - a dead AAAA record must cost about a second, not five.
+inline int dial_ipv6_headstart_ms() {
+  static const int head_start = [] {
+    const char* raw = std::getenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
+    if (raw == nullptr || *raw == '\0') return 1000;
+    const long parsed = std::strtol(raw, nullptr, 10);
+    return parsed < 0 ? 0 : static_cast<int>(parsed);
+  }();
+  return head_start;
+}
+
+/// True when this dial should give IPv6 the first attempt.
+inline bool dial_tries_ipv6_first() {
+  if (dial_family().load() != 4) return true;
+  const unsigned every = dial_probe_every();
+  if (every == 0) return false;
+  return (dial_counter().fetch_add(1) + 1) % every == 0;
+}
+
+/// Record the family that actually carried a dial, so the next one starts
+/// where the network demonstrably works.
+inline void note_dial_family(bool ipv6) {
+  dial_family().store(ipv6 ? 6 : 4);
 }
 
 /// True when `text` is a dotted-quad IPv4 literal. Purely textual (no socket):
