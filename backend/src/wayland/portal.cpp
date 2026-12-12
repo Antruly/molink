@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "identity.h"
+#include "platform/x11_threads.h"
 
 namespace molink::wayland {
 namespace {
@@ -282,6 +283,7 @@ std::string create_x11_parent() {
                   static_cast<unsigned long>(holder.window));
     return buffer;
   }
+  platform::x11_init_threads();
   Display* display = XOpenDisplay(nullptr);
   if (display == nullptr) return "";
   holder.display = display;

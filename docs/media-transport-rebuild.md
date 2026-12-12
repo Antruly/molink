@@ -229,6 +229,24 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-13（X11 三条连接先上锁，宿主播片不再自己 abort）
+
+- `platform/x11_threads.h`：`XInitThreads()` 走 `std::call_once`，capture / clipboard /
+  input 三个 `XOpenDisplay` 与 Wayland portal 的 X11 父窗口之前各调一次。
+- 原因：三条 X11 连接各在自己的线程上跑（Damage 泵、选区轮询、XTest 注入）。libX11
+  没有上锁时任何一次跨线程调用都可能撞进 libxcb 的
+  `!xcb_xlib_unknown_req_in_deq` 断言，进程直接 SIGABRT。视频播放验收行在两核机器上
+  拍到的就是这一条：宿主播片 + 剪贴板同步，约 4 s 后 core 死在
+  `x11_capture::thread_main` 的 `XPending`（dump 里 `app.crash signal=6`），观众侧只看到
+  「画面停了」，报告里没有别的线索。
+- 验收：同一台机器、`taskset -c 0,1` + Xvfb 1280x1024、真 Chrome 两端，跑
+  `tools/video_probe.py`。修前：core 在 4 s 内 `signal=6`，观众 0 帧；修后：整段
+  10 s 无崩溃、`config/crashdumps/` 为空，宿主 300 帧呈现、观众侧继续收帧。
+- 顺带让探针说清楚是谁坏了：`app.crash` 行现在进判据首位（「the host crashed during
+  playback」），等首帧超时时附上 core 日志尾 12 行。
+- 遗留：两核机器上修后仍只有 0.2 fps——确认窗口 = 1 时 host 要等 3 s 确认才发下一帧，
+  这是确认回路自己的问题（另开一片），不是崩溃。
+
 ### 2026-12-13（WebRTC：没有 H.264 编码器就不再承诺轨道）
 
 - 本机（无 NVENC、AV1/VPX 均关）修复前实测：`welcome.webrtc=True`、

@@ -424,12 +424,19 @@ async def run(args: argparse.Namespace) -> int:
 
         # Frames must be flowing before the window opens, or the first keyframe
         # lands inside the measurement and reads as a slow start instead of a
-        # steady state.
-        await wait_for(
-            lambda: cdp.eval("(() => { const a = window.__molinkFrameAges;"
-                             "return !!(a && a.read && a.read().samples &&"
-                             " a.read().samples.length >= 2); })()"),
-            "first frames", timeout=30)
+        # steady state. A host that dies before the first frame is the one case
+        # where "no frames yet" is not a slow start: quote its log instead of
+        # letting the timeout say nothing.
+        try:
+            await wait_for(
+                lambda: cdp.eval("(() => { const a = window.__molinkFrameAges;"
+                                 "return !!(a && a.read && a.read().samples &&"
+                                 " a.read().samples.length >= 2); })()"),
+                "first frames", timeout=30)
+        except RuntimeError as error:
+            tail = core.diag_log().read_text(errors="replace").splitlines()[-12:]
+            raise RuntimeError(f"{error}\n--- core log tail ---\n"
+                               + "\n".join(tail)) from error
 
         started = time.time()
         started_ms = started * 1000.0
@@ -469,6 +476,13 @@ async def run(args: argparse.Namespace) -> int:
         # during playback would add another.
         sessions = sum(1 for line in lines if "session.open" in line)
 
+        # A host that died mid-run explains a picture that stopped arriving, and
+        # saying so is the difference between "the transport stalled" and "the
+        # core aborted". The core writes `app.crash signal=<n>` before exiting
+        # and leaves a dump in <config>/crashdumps.
+        crash = next((line.strip() for line in lines if "app.crash" in line),
+                     "")
+
         problems = video_verdict(
             seconds=seconds, played_s=played_s, presented=shown,
             max_present_gap_ms=present_gap, live_frames=len(live),
@@ -478,6 +492,8 @@ async def run(args: argparse.Namespace) -> int:
             max_present_gap=args.max_present_gap_ms,
             min_frames=args.min_frames, max_frame_gap=args.max_frame_gap_ms,
             max_p95=args.max_p95_ms, max_latency=args.max_latency_ms)
+        if crash:
+            problems.insert(0, "the host crashed during playback: " + crash)
 
         fps = len(live) / seconds if seconds > 0 else 0.0
         print(f"  host {shown} frames presented in {seconds:.1f}s, media clock "
