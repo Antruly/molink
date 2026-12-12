@@ -2343,6 +2343,14 @@ void send_welcome(session_transport* transport, const session_info& session,
   j["tiles"]["tile_size"] = opt.tile_size;
   j["tiles"]["backend"] = opt.capture ? opt.capture->backend() : "none";
   j["tiles"]["synthetic"] = opt.capture ? !opt.capture->is_real() : true;
+  // `synthetic` says the picture is not the real desktop but not why: a host
+  // started with --no-capture, a macOS host without the screen-recording grant
+  // and a Wayland portal that refused all answer the same name. The page's
+  // first-frame watchdog used to guess between those ("locked, not allowed, or
+  // busy"); the host's own reason travels with the welcome so it can say the
+  // right one. Absent when capture is native — the field explains a fallback,
+  // it is not a permanent status line.
+  if (!opt.capture_note.empty()) j["capture_note"] = opt.capture_note;
   // Wayland's portal composites the host pointer into the stream. The page
   // hides its own cursor then, otherwise two arrows would fight over the
   // same position.

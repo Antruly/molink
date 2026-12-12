@@ -420,7 +420,7 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 | type | 字段 | 说明 |
 |---|---|---|
 | `hello_required` | `protocol`, `protocol_min`, `protocol_max`, `service`, `version` | 等待鉴权；`protocol_min..protocol_max` 是主机能服务的版本区间 |
-| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合 |
+| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合；采集不是原生后端时另有 `capture_note`（原因，与 `/healthz` 同源） |
 | `ping` | `t` | 应用层心跳，每 15 秒 |
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
 | `access-requested` | `id` | 已登记免密请求，等待本机用户审批 |
@@ -466,6 +466,12 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 （`smooth`/`balanced`/`quality`/`raw`）；`input` 表示本机是否支持输入注入；
 `clipboard` 表示本机是否支持剪贴板同步；`can_set_display_mode` 表示该采集后端
 能否执行 `display-mode`（`secure-desktop`、`gdi`、X11 与合成帧均为 `false`）。
+
+`synthetic` 只说画面不是真实桌面，不说为什么。宿主自己在启动时就知道原因——`--no-capture`、
+macOS 缺「屏幕录制」授权、Wayland portal 拒绝——所以它把这句话随 `welcome.capture_note`
+一起下发：字段只在采集不是原生那一层出现，内容与 `/healthz` 的 `services.capture_note`
+同一份。页面在首帧看门狗到期时用它替换「可能已锁屏、未允许采集，或正忙」的猜测；
+没有这个字段（原生采集或旧 core）时保留原文。客户端忽略未知字段，旧页面不受影响。
 
 `transport` 与 `transport_path` 是两个正交的轴：前者是线路协议（`websocket`、
 `quic`、`udp`、`tcp`），后者是数据通路（`direct` = 对端直接连到本 core，
