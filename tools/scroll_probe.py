@@ -58,7 +58,6 @@ import argparse
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -440,7 +439,7 @@ async def run(args: argparse.Namespace) -> int:
         # keyframe lands inside the measured window and looks like a stall.
         await wait_for(
             lambda: cdp.eval("(() => { const p = window.__dragProbe;"
-                             "return p && p.moves !== undefined; })()"),
+                             "return !!(p && typeof p.down === 'number'); })()"),
             "probe state", timeout=10)
         before = await app_cdp.eval("window.__scrollRead()")
         print(f"scroll before: y={before['y']} page={before['height']}px "
