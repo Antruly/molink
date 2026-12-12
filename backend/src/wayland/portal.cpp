@@ -9,6 +9,7 @@
 #endif
 
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -621,21 +622,42 @@ bool portal::create_session(std::string& err) {
   // Request path, and the session handle arrives in its Response signal.
   // session_handle_token is mandatory; without it the portal aborts on an
   // assertion instead of rejecting the call.
-  const std::string token = next_token();
-  const std::vector<call_option> options = {
-      call_option::text_option("session_handle_token", token + "s"),
-  };
-  response result;
-  if (!invoke_request(kRemoteDesktopIface, "CreateSession", options, result,
-                      err, /*with_session=*/false)) {
-    return false;
+  //
+  // A rejection here is usually not about this call: the caller's previous
+  // session is still registered with the portal (a core that was killed or
+  // crashed never gets to Close it), and GNOME answers `the portal rejected
+  // the request` for every new CreateSession until that stale session goes
+  // away. Retrying once with a fresh token covers the case where the portal
+  // only needs a moment to reap the dead caller; when it does not, the error
+  // says so, because falling back to XWayland silently leaves the viewer with
+  // an empty picture and no hint about why.
+  std::string first_error;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const std::string token = next_token();
+    const std::vector<call_option> options = {
+        call_option::text_option("session_handle_token", token + "s"),
+    };
+    response result;
+    if (invoke_request(kRemoteDesktopIface, "CreateSession", options, result,
+                       err, /*with_session=*/false)) {
+      if (!result.session_handle.empty()) {
+        session_path_ = result.session_handle;
+        return true;
+      }
+      err = "CreateSession returned no session handle";
+    }
+    if (attempt == 0) {
+      first_error = err;
+      err.clear();
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
   }
-  if (result.session_handle.empty()) {
-    err = "CreateSession returned no session handle";
-    return false;
+  if (!first_error.empty()) {
+    err = first_error +
+          "（若持续失败：上一个 moLink 的门户会话未释放，"
+          "执行 systemctl --user restart xdg-desktop-portal-gnome 后重启 moLink）";
   }
-  session_path_ = result.session_handle;
-  return true;
+  return false;
 }
 
 bool portal::select_devices(std::string& err) {
