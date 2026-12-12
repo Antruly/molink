@@ -441,6 +441,7 @@ async def run(args: argparse.Namespace) -> int:
         read = await app_cdp.eval("window.__videoRead()") or {}
         ages = await cdp.eval(
             "window.__molinkFrameAges ? window.__molinkFrameAges.read() : null")
+        ignored = int((ages or {}).get("ignored") or 0)
         page_now_ms = float(await cdp.eval("Date.now()"))
         skew_ms = page_now_ms - time.time() * 1000.0
         samples = []
@@ -487,6 +488,8 @@ async def run(args: argparse.Namespace) -> int:
         print(f"  picture {len(live)} frames ({fps:.1f} fps), capture->picture "
               f"median {age_line['median_ms']:.0f}ms p95 {age_line['p95_ms']:.0f}ms "
               f"max {age_line['max_ms']:.0f}ms; widest frame gap {frame_gap:.0f}ms")
+        if ignored:
+            print(f"  frames without a usable timestamp: {ignored}")
         print(f"  session opened {sessions} time(s)")
 
         verdict = "FAIL" if problems else "PASS"
@@ -513,6 +516,7 @@ async def run(args: argparse.Namespace) -> int:
                          "paused": bool(read.get("paused"))},
                 "picture": {"frames": len(live), "fps": round(fps, 2),
                             "max_gap_ms": round(frame_gap, 1),
+                            "ignored": ignored,
                             "age": age_line},
                 "sessions": sessions,
             }

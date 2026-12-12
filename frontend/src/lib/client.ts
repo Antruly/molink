@@ -20,6 +20,7 @@ import {
 } from './p2p-video-health'
 import { logDiag } from './diag-log'
 import { noteFrameAge } from './frame-age'
+import { kNeverPainted, tilesHoldStream } from './stream-tiles'
 import {
   TERM_FRAME_OUTPUT,
   decodeControl,
@@ -806,7 +807,11 @@ export class MolinkClient {
   /// screen, UAC) restarts the host's encoder and it falls back to tiles for a
   /// few seconds; those tiles are ignored so the picture holds the last frame
   /// instead of flashing tiles and stuttering.
-  private lastStreamPaintAt = 0
+  ///
+  /// `kNeverPainted`, not 0: the page clock starts at 0, so a plain 0 read as
+  /// "a stream picture painted at page load" and swallowed every tile delta
+  /// for the first fifteen seconds of a tiles-only session.
+  private lastStreamPaintAt = kNeverPainted
   /// Consecutive decode failures per stream codec, to tell "this WebView
   /// cannot decode it at all" apart from a one-off broken frame.
   private streamDecodeFailures = new Map<VpxCodec, number>()
@@ -2642,7 +2647,7 @@ export class MolinkClient {
           // input kept working. Keep the current image until that keyframe
           // replaces every tile, and ask for one as a belt-and-braces repair
           // if the reordered/lost hand-over frame never arrives.
-          this.lastStreamPaintAt = 0
+          this.lastStreamPaintAt = kNeverPainted
           this.requestKeyframeThrottled()
         } else {
           // Video: nothing may paint before the epoch's keyframe, so drop the
@@ -3138,11 +3143,11 @@ export class MolinkClient {
         // leaves the stream), and ignoring it kept the page frozen for up to
         // fifteen seconds after the stream settled.
         const refreshKeyframe = (frame.flags & FrameFlag.keyframe) !== 0
-        if (this.preferredCodec !== 'tiles' && !refreshKeyframe &&
-            performance.now() - this.lastStreamPaintAt < 15000) {
+        if (tilesHoldStream(this.preferredCodec, refreshKeyframe,
+                            this.lastStreamPaintAt, performance.now())) {
           return
         }
-        if (refreshKeyframe) this.lastStreamPaintAt = 0
+        if (refreshKeyframe) this.lastStreamPaintAt = kNeverPainted
         this.forgetStreamPicture()
         if ((frame.flags & FrameFlag.keyframe) !== 0) this.hasImage = true
         if (!this.hasImage) {
@@ -3175,8 +3180,8 @@ export class MolinkClient {
       // hands the picture back to tiles, and dropping it froze the picture
       // until the suppression window expired.
       const tileKeyframe = (frame.flags & FrameFlag.keyframe) !== 0
-      if (this.preferredCodec !== 'tiles' && !tileKeyframe &&
-          performance.now() - this.lastStreamPaintAt < 15000) {
+      if (tilesHoldStream(this.preferredCodec, tileKeyframe,
+                          this.lastStreamPaintAt, performance.now())) {
         return
       }
       // Any picture that is not a stream frame resets the stream chain: the
@@ -3184,7 +3189,7 @@ export class MolinkClient {
       // as the one used before the tiles. Without this the page decoded the
       // first deltas on the old reference chain and smeared the picture until
       // a keyframe happened to arrive.
-      if (tileKeyframe) this.lastStreamPaintAt = 0
+      if (tileKeyframe) this.lastStreamPaintAt = kNeverPainted
       this.forgetStreamPicture()
       const keyframe = (frame.flags & FrameFlag.keyframe) !== 0
       // A frame that spent more than a second in flight is worse than a

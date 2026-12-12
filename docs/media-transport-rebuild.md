@@ -229,6 +229,23 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-13（画面起步的 15 秒：tiles 被自己的窗口吞掉）
+
+- 现象：`video_probe.py` 在 PR 上 0 帧（宿主呈现 300 帧、会话 1 次），本机复现 1 帧；
+  页面侧的 WebSocket 二进制帧一直在到（51→177），只是**没有一帧被应用**。
+- 定因：`client.ts` 里「流画面刚画过就别让 tiles 覆盖」的判断用 `lastStreamPaintAt = 0`
+  当“从未画过”的哨兵，而 `performance.now()` 正是从页面加载起算、也从 0 开始。于是
+  **没有流编码器的主机**（只有 tiles 的会话）在前 15 秒把每个 delta 都丢掉，只有每 60 帧
+  一个的关键帧能画出来——本机 7 秒后恢复，2 vCPU 的 CI runner 上整个 10 秒窗口都落在窗口里，
+  所以是 0 帧。代码里那两处 `= 0` 的注释写的是“解除抑制”，实际效果正好相反。
+- 修复：新增纯函数 `frontend/src/lib/stream-tiles.ts`（`kNeverPainted = -Infinity`、
+  `tilesHoldStream()`），两处判断改用它，三处重置改回 `kNeverPainted`；
+  `stream-tiles.test.mjs` 覆盖“从未画过流”“刚画过流”“窗口到期”“tile 关键帧豁免”“tiles 偏好不抑制”。
+- 本机实测（Xvfb :99，synthetic 采集，10 s 窗口）：修复前 `picture 1 frames (0.1 fps)`；
+  修复后 `picture 226 frames (22.6 fps), capture->picture median 32ms p95 86ms max 123ms,
+  widest frame gap 150ms` → `VIDEO PROBE: PASS`。
+- `video_probe.py` 报告里补了 `picture.ignored`（时间戳不可用的帧），这类帧以前只会计成“没收到”。
+
 ### 2026-12-13（WebRTC：没有 H.264 编码器就不再承诺轨道）
 
 - 本机（无 NVENC、AV1/VPX 均关）修复前实测：`welcome.webrtc=True`、
