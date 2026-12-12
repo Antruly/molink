@@ -33,6 +33,13 @@ rest was the browser" is one line of measurement instead of an inference. A
 dispatch that waits at least three move ticks (and 50 ms) also gets its own
 `note` line, so a stall cannot hide in a green summary.
 
+The last leg is the picture itself. Every frame packet carries the host's
+capture time, and the page records when it had each frame ready to show, so
+the `picture` line reports capture->picture as a median / p95 / max with a
+fixed histogram -- the encode, transport and decode half of the latency that
+the move-level numbers stop short of. It is reported, never a verdict: a slow
+picture is an encoder or link question, not a drag fault.
+
 The 16 ms pacing of the main sweep puts one move in each animation frame, so
 the queue never actually merges anything. After the sweep the probe adds a
 short 4 ms pass (`--burst-seconds`, `--burst-interval-ms`): moves are posted
@@ -699,6 +706,73 @@ def wait_lines(waits: dict, started_s: float) -> list[str]:
     return lines
 
 
+# Bins for capture-to-picture age, in milliseconds: the page's clock minus the
+# host's capture stamp for a frame it has just applied. 16 ms is one frame at
+# 60 Hz, 33 two, and 66 already means the picture is four frames behind the
+# screen it shows. Fixed borders so two runs compare bin by bin.
+PICTURE_AGE_EDGES = (8.0, 16.0, 33.0, 66.0, 133.0, 300.0)
+PICTURE_AGE_LABELS = ("<8", "8-16", "16-33", "33-66", "66-133", ">=133")
+
+
+def picture_age(samples: list, since_ms: float | None = None,
+                until_ms: float | None = None) -> dict:
+    """How old a frame already was when the page had it ready to show.
+
+    The host stamps every frame packet with its capture time, and the page
+    records that stamp against its own clock the moment inflate/decode is
+    done. That difference covers encode, transport, decode and any queue the
+    page held the frame in -- the rest of the chain the move-level numbers do
+    not reach. On one machine the two clocks are the same clock, so the value
+    is the end-to-end latency; across two machines it carries the skew, which
+    is why the line is labelled `capture->picture` rather than assumed.
+    """
+    values = []
+    for sample in samples or []:
+        try:
+            at_ms = float(sample["atMs"])
+            age_ms = float(sample["ageMs"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if since_ms is not None and at_ms < since_ms:
+            continue
+        if until_ms is not None and at_ms > until_ms:
+            continue
+        if not math.isfinite(age_ms):
+            continue
+        values.append(age_ms)
+    counts = [0] * len(PICTURE_AGE_LABELS)
+    for value in values:
+        for index, edge in enumerate(PICTURE_AGE_EDGES):
+            if value < edge:
+                counts[index] += 1
+                break
+        else:
+            counts[-1] += 1
+    ordered = sorted(values)
+    p95 = (ordered[min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))]
+           if ordered else 0.0)
+    return {"samples": len(values), "median_ms": _median(values), "p95_ms": p95,
+            "max_ms": max(values) if values else 0.0, "min_ms": min(values) if values else 0.0,
+            "counts": counts, "labels": PICTURE_AGE_LABELS}
+
+
+def picture_lines(picture: dict) -> list[str]:
+    """One `picture` line: how old the frames were when the page could show them.
+
+    Reported, never a verdict. A slow picture is a link or encoder question,
+    not a drag fault, and the run already judges the drag path on its own
+    evidence; this line exists so "the move arrived instantly and the picture
+    came 200 ms later" is a number in the same report instead of a guess.
+    """
+    if not picture["samples"]:
+        return []
+    bins = "  ".join(f"{label}:{count}" for label, count
+                     in zip(picture["labels"], picture["counts"]))
+    return [f"  picture {picture['samples']} frames applied, capture->picture "
+            f"median {picture['median_ms']:.0f}ms p95 {picture['p95_ms']:.0f}ms "
+            f"max {picture['max_ms']:.0f}ms; bins {bins}"]
+
+
 def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
                   budget_per_s: float = 90.0) -> str | None:
     """Says whether the high-frequency pass stayed at frame rate.
@@ -1184,15 +1258,46 @@ def selftest() -> int:
     if wait_lines({"samples": 0, "stalls": []}, 0.0):
         failures.append("waits: a run with no dispatch printed a chrome line")
 
+    # The picture leg: one sample per bin, the window keeps only the drag's
+    # frames, malformed samples are skipped instead of counted, and the line
+    # names what it measured.
+    frames = picture_age([
+        {"atMs": 1_000.0, "ageMs": 4.0},
+        {"atMs": 1_100.0, "ageMs": 12.0},
+        {"atMs": 1_200.0, "ageMs": 20.0},
+        {"atMs": 1_300.0, "ageMs": 50.0},
+        {"atMs": 1_400.0, "ageMs": 100.0},
+        {"atMs": 1_500.0, "ageMs": 400.0},
+    ])
+    if frames["counts"] != [1, 1, 1, 1, 1, 1]:
+        failures.append(f"picture: bins {frames['counts']} for one sample per bin")
+    if abs(frames["max_ms"] - 400.0) > 0.01 or abs(frames["median_ms"] - 35.0) > 0.01:
+        failures.append(f"picture: median/max {frames['median_ms']}/{frames['max_ms']}")
+    windowed = picture_age([
+        {"atMs": 900.0, "ageMs": 5.0},   # before the drag: a connect keyframe
+        {"atMs": 1_100.0, "ageMs": 30.0},
+        {"atMs": 1_200.0, "ageMs": None},
+        {"atMs": 1_300.0, "ageMs": 45.0},
+    ], since_ms=1_000.0)
+    if windowed["samples"] != 2 or abs(windowed["max_ms"] - 45.0) > 0.01:
+        failures.append(f"picture: the drag window kept {windowed['samples']} "
+                        f"samples, max {windowed['max_ms']}")
+    rendered = picture_lines(frames)
+    if len(rendered) != 1 or "capture->picture" not in rendered[0] or \
+            "bins <8:1" not in rendered[0] or "max 400ms" not in rendered[0]:
+        failures.append(f"picture: the report line is wrong: {rendered}")
+    if picture_lines(picture_age([])):
+        failures.append("picture: a run with no frames printed a picture line")
+
     if failures:
         print("drag probe self-test: FAIL")
         for failure in failures:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, blocked-dispatch split, page wait histogram, page "
-          "queue hold, host arrival-to-injection split, cadence, clean sweep "
-          "and the 4 ms coalescing pass)")
+          "attribution, blocked-dispatch split, page wait histogram, picture "
+          "age, page queue hold, host arrival-to-injection split, cadence, "
+          "clean sweep and the 4 ms coalescing pass)")
     return 0
 
 
@@ -1460,6 +1565,18 @@ async def run(args: argparse.Namespace) -> int:
         await asyncio.sleep(1.0)
 
         probe = await cdp.eval("window.__dragProbe")
+        # Frame ages: the page records, per applied frame, when it had it and
+        # how old the host's capture stamp already was. Both are page-clock, so
+        # the same skew correction puts them on the probe's clock.
+        ages = await cdp.eval(
+            "window.__molinkFrameAges ? window.__molinkFrameAges.read() : null")
+        picture_samples = []
+        for sample in (ages or {}).get("samples") or []:
+            try:
+                picture_samples.append({"atMs": float(sample["atMs"]) - skew_ms,
+                                        "ageMs": float(sample["ageMs"]) - skew_ms})
+            except (KeyError, TypeError, ValueError):
+                continue
         # Page stamps -> this process's clock; the host log is already on it.
         page_moves = [float(t) - skew_ms for t in probe.get("moves") or []]
         # Hold is measured page-clock against page-clock, so the skew does not
@@ -1496,6 +1613,10 @@ async def run(args: argparse.Namespace) -> int:
         # host line above says how long a move that arrived took to inject;
         # this says how often the page did not hand a move over at all.
         waits = page_wait(dispatch_wait_ms, dispatch_ms, cadence_ms)
+        # The picture leg: how old the frames were when the page could show
+        # them, limited to the drag itself so the connect-time keyframe does not
+        # drag the median down.
+        picture = picture_age(picture_samples, since_ms=started * 1000.0)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -1597,6 +1718,8 @@ async def run(args: argparse.Namespace) -> int:
         if waits["samples"]:
             for line in wait_lines(waits, started):
                 print(line)
+        for line in picture_lines(picture):
+            print(line)
         if burst:
             host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
             applied = len(host_burst) / burst_seconds if burst_seconds else 0.0
