@@ -23,6 +23,17 @@ report separates the page's own coalescing queue (`hold`, how long a move sat
 in the client before it left) from the transport, so "the client is slow" and
 "the wire is slow" stop being the same verdict.
 
+The 16 ms pacing of the main sweep puts one move in each animation frame, so
+the queue never actually merges anything. After the sweep the probe adds a
+short 4 ms pass (`--burst-seconds`, `--burst-interval-ms`): moves are posted
+without waiting for the dispatcher's acknowledgement -- an awaited dispatch is
+only acknowledged after the frame that consumed it, which caps any pass at one
+move per frame -- so several moves land inside a frame and the client should
+still write about one message per frame. Its report line gives that pass its
+own hold distribution and replaced count, plus the rate the host applied, and
+the run fails if the client starts writing one message per move instead of
+coalescing.
+
 That is the regression the owner could not reproduce by hand: a drag that
 silently ends, or a picture that freezes because the client stopped sending
 moves while the button was still down.
@@ -284,21 +295,43 @@ class Cdp:
         )
         return result.get("result", {}).get("value")
 
-    async def mouse(self, kind: str, x: float, y: float, buttons: int = 0) -> None:
+    async def post(self, method: str, params: dict | None = None) -> None:
+        """Sends a command without waiting for its reply.
+
+        Chrome acknowledges a dispatched mouse event only after the frame that
+        consumed it (measured: ~16.7 ms in headless), so awaiting every move
+        paces any sweep at one move per frame no matter what interval is asked
+        for. The high-frequency pass needs several moves inside one frame, so
+        it posts them and lets the page report how many it actually saw.
+        """
+        assert self.ws is not None
+        message_id = self.next_id
+        self.next_id += 1
+        await self.ws.send(json.dumps({"id": message_id, "method": method,
+                                       "params": params or {}}))
+
+    @staticmethod
+    def mouse_params(kind: str, x: float, y: float, buttons: int = 0) -> dict:
         # The `button` field names the button that changed state (left on
         # press and release); `buttons` is the mask still held. Sending
         # button:"none" on the release makes Chrome emit no pointerup at all.
-        await self.send(
-            "Input.dispatchMouseEvent",
-            {
-                "type": kind,
-                "x": x,
-                "y": y,
-                "button": "left" if kind in ("mousePressed", "mouseReleased") else "none",
-                "buttons": buttons,
-                "clickCount": 1 if kind in ("mousePressed", "mouseReleased") else 0,
-            },
-        )
+        return {
+            "type": kind,
+            "x": x,
+            "y": y,
+            "button": "left" if kind in ("mousePressed", "mouseReleased") else "none",
+            "buttons": buttons,
+            "clickCount": 1 if kind in ("mousePressed", "mouseReleased") else 0,
+        }
+
+    async def mouse(self, kind: str, x: float, y: float, buttons: int = 0) -> None:
+        await self.send("Input.dispatchMouseEvent",
+                        self.mouse_params(kind, x, y, buttons))
+
+    async def mouse_post(self, kind: str, x: float, y: float,
+                         buttons: int = 0) -> None:
+        await self.post("Input.dispatchMouseEvent",
+                        self.mouse_params(kind, x, y, buttons))
 
 
 async def wait_for(check, what: str, timeout: float = 20.0, interval: float = 0.15):
@@ -558,6 +591,33 @@ def client_hold(page_ms: list[float], sends: list[tuple[float, int]]) -> dict:
             "holds": held_at}
 
 
+def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
+                  budget_per_s: float = 90.0) -> str | None:
+    """Says whether the high-frequency pass stayed at frame rate.
+
+    The 4 ms pass posts moves as fast as that pacing allows (up to ~250/s).
+    The client is supposed to merge them per animation frame: one message per
+    frame is ~60/s at 60 Hz, and even a 120 Hz display stays near 120. A
+    client that writes every move as it arrives lands at the dispatch rate,
+    which is the flood the queue exists to prevent -- and the one a fast hand
+    drag would cause.
+
+    Delivering fewer moves to the page (a slow browser, a busy runner) is not
+    a failure: the rate it does send is still measured against the budget.
+    """
+    if seconds <= 0:
+        return None
+    if messages < min_messages:
+        return (f"the {seconds:.1f}s high-frequency pass produced only "
+                f"{messages} input messages; the send path stopped")
+    rate = messages / seconds
+    if rate > budget_per_s:
+        return (f"the client sent {rate:.0f} messages/s during the "
+                f"high-frequency pass (budget {budget_per_s:.0f}/s): moves are "
+                f"not coalesced per frame")
+    return None
+
+
 def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
                   dispatch_ms: list[float], host_ms: list[float],
                   cadence_ms: float = 0.0, holds: dict | None = None) -> dict:
@@ -630,15 +690,21 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
 
 def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
                      dispatch_ms: list[float],
-                     holds: dict | None = None) -> list[dict]:
+                     holds: dict | None = None,
+                     cadence_ms: float | None = None) -> list[dict]:
     """Every drag window with its attribution, widest first.
 
     The single entry point for both the report and the self-test, so a change
     to how windows are built or how the cadence is derived cannot land on one
-    path and be invisible on the other.
+    path and be invisible on the other. @p cadence_ms lets a run that mixes
+    two dispatch rates (the sweep and the high-frequency pass) state which one
+    the tick counts should be read against instead of taking a median of both.
     """
     host_ms = [t * 1000.0 for t, _ in moves]
-    cadence = move_cadence(dispatch_ms, host_ms)
+    if cadence_ms is None:
+        cadence = move_cadence(dispatch_ms, host_ms)
+    else:
+        cadence = cadence_ms
     found = []
     for start_ms, end_ms in drag_windows(starts, ends, moves):
         if end_ms <= start_ms:
@@ -652,10 +718,11 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
 
 def worst_gaps(starts, ends, moves, page_ms: list[float],
                dispatch_ms: list[float], limit: int = 3,
-               holds: dict | None = None) -> list[dict]:
+               holds: dict | None = None,
+               cadence_ms: float | None = None) -> list[dict]:
     """The widest host gaps with their attribution, widest first."""
     return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms,
-                            holds)[:limit]
+                            holds, cadence_ms)[:limit]
 
 
 def _diag_line(when_s: float, session: str, phase: str) -> str:
@@ -792,6 +859,35 @@ def selftest() -> int:
     if queue["samples"] != 3:
         failures.append(f"prompt: {queue['samples']} samples, expected 3")
 
+    # The high-frequency pass: 250 moves/s into the page, one message per
+    # animation frame out. Every move either leaves in a message or is
+    # replaced by the newer position of its frame, and no move waits longer
+    # than the pacing itself.
+    burst_page = [1000.0 + 4.0 * i for i in range(250)]
+    burst_sends = [(1003.0 + 17.0 * i, 4) for i in range(58)]
+    burst = client_hold(burst_page, burst_sends)
+    if burst["replaced"] < 150:
+        failures.append(f"burst: {burst['replaced']} moves replaced for "
+                        f"{burst['page']} page moves, expected the queue to merge them")
+    if burst["messages"] != len(burst_sends):
+        failures.append(f"burst: {burst['messages']} messages for "
+                        f"{len(burst_sends)} sends")
+    if not 0.0 <= burst["median_ms"] <= 4.01 or burst["max_ms"] > 4.01:
+        failures.append(f"burst: hold median {burst['median_ms']} / max "
+                        f"{burst['max_ms']} ms, expected 0..4 at 4 ms pacing")
+    problem = burst_verdict(burst["messages"], 1.0)
+    if problem:
+        failures.append("burst: coalesced pass rejected: " + problem)
+    # The same moves written one message each: 250/s, over the 90/s budget.
+    flood = client_hold(burst_page, [(t, 1) for t in burst_page])
+    problem = burst_verdict(flood["messages"], 1.0)
+    if not problem or "coalesced" not in problem:
+        failures.append(f"flood: {flood['messages']} messages/s was not "
+                        f"rejected (verdict {problem!r})")
+    empty = burst_verdict(0, 1.0)
+    if empty is None or "stopped" not in empty:
+        failures.append("burst: an empty pass was not rejected")
+
     # A clean 20 ms sweep has no window over the 800 ms budget, and the tail
     # window (last move -> release) is part of the set.
     offsets = [0.02 + 0.02 * i for i in range(25)]
@@ -812,7 +908,8 @@ def selftest() -> int:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, page queue hold, cadence and clean sweep)")
+          "attribution, page queue hold, cadence, clean sweep and the "
+          "4 ms coalescing pass)")
     return 0
 
 
@@ -1014,6 +1111,40 @@ async def run(args: argparse.Namespace) -> int:
             await move_to(x, y, 1)
             steps += 1
             await asyncio.sleep(args.interval_ms / 1000.0)
+        # The tick unit for the gap report is the sweep's pacing; the pass
+        # below runs 5x faster and would drag a shared median half way.
+        cadence_ms = move_cadence(dispatch_ms, [])
+        # The high-frequency pass: several moves per animation frame. A small
+        # box, because at 4 ms a full-width sweep would cross the picture in
+        # well under a second; the button stays down throughout, so this is
+        # still one gesture.
+        burst_start = None
+        burst_steps = 0
+        burst_seconds = 0.0
+        if args.burst_seconds > 0:
+            burst_start = time.time() * 1000.0
+            bx0 = rect["x"] + rect["w"] * 0.42
+            bx1 = rect["x"] + rect["w"] * 0.58
+            by = rect["y"] + rect["h"] * 0.5
+            burst_began = time.time()
+            while True:
+                phase = (time.time() - burst_began) / args.burst_seconds
+                if phase >= 1.0:
+                    break
+                # Two round trips per pass, so the pointer stays in the box.
+                tri = abs((phase * 4.0) % 2.0 - 1.0)
+                # Posted, not awaited: an awaited dispatch is acknowledged
+                # after its frame, which caps any pass at one move per frame
+                # (measured 60/s with a 4 ms sleep). Posting lets several
+                # moves land inside one frame, which is the whole point.
+                await cdp.mouse_post("mouseMoved", bx0 + (bx1 - bx0) * tri, by, 1)
+                dispatch_ms.append(time.time() * 1000.0)
+                burst_steps += 1
+                await asyncio.sleep(args.burst_interval_ms / 1000.0)
+            burst_seconds = time.time() - burst_began
+            rate = burst_steps / burst_seconds if burst_seconds else 0.0
+            print(f"high-frequency pass {burst_steps} moves in {burst_seconds:.1f}s "
+                  f"({rate:.0f}/s at {args.burst_interval_ms:.0f}ms)")
         await move_to(x1, y1, 1)
         await cdp.mouse("mouseReleased", x1, y1, 0)
         held = time.time() - started
@@ -1033,6 +1164,17 @@ async def run(args: argparse.Namespace) -> int:
         # printed next to the host numbers.
         raw_sends = [(float(t), int(n)) for t, n in (probe.get("sends") or [])]
         hold = client_hold(page_moves, [(t - skew_ms, n) for t, n in raw_sends])
+        # The high-frequency pass on its own: same measure, restricted to its
+        # window, because the 20 ms sweep never puts two moves in one frame.
+        burst = None
+        if burst_start is not None:
+            burst = client_hold(
+                [t for t in page_moves if t >= burst_start],
+                [(t - skew_ms, n) for t, n in raw_sends if t - skew_ms >= burst_start])
+            burst["seconds"] = burst_seconds
+            burst["dispatched"] = burst_steps
+            burst["rate"] = (burst["messages"] / burst_seconds
+                             if burst_seconds > 0 else 0.0)
         lines = core.diag_log().read_text(errors="replace").splitlines()
         drag = parse_drag(lines, session_id)
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
@@ -1040,7 +1182,7 @@ async def run(args: argparse.Namespace) -> int:
 
         problems: list[str] = []
         verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms,
-                                    hold["holds"])
+                                    hold["holds"], cadence_ms)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -1090,6 +1232,11 @@ async def run(args: argparse.Namespace) -> int:
                 )
             if probe["cancel"] != 0:
                 problems.append(f"page cancelled the gesture {probe['cancel']}x")
+        if burst:
+            complaint = burst_verdict(burst["messages"], burst_seconds,
+                                      budget_per_s=args.burst_rate_budget)
+            if complaint:
+                problems.append(complaint)
 
         print()
         print("--- host timeline -------------------------------------------")
@@ -1114,6 +1261,20 @@ async def run(args: argparse.Namespace) -> int:
                   f"messages, hold median {hold['median_ms']:.0f}ms "
                   f"p95 {hold['p95_ms']:.0f}ms max {hold['max_ms']:.0f}ms, "
                   f"{hold['replaced']} replaced by coalescing")
+        if burst:
+            host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
+            applied = len(host_burst) / burst_seconds if burst_seconds else 0.0
+            per_message = burst["page"] / max(1, burst["messages"])
+            print(f"  burst  {burst['dispatched']} dispatched at "
+                  f"{args.burst_interval_ms:.0f}ms, page saw {burst['page']}, "
+                  f"{burst['messages']} input messages ({burst['rate']:.0f}/s, "
+                  f"{per_message:.1f} moves each, {burst['replaced']} replaced), "
+                  f"hold median {burst['median_ms']:.0f}ms "
+                  f"p95 {burst['p95_ms']:.0f}ms max {burst['max_ms']:.0f}ms; "
+                  f"host applied {applied:.0f}/s")
+            if burst["replaced"] == 0:
+                print("  note   the high-frequency pass never merged two moves "
+                      "into one frame; the queue was not exercised")
         print(f"  log    {core.diag_log()}")
         print("-------------------------------------------------------------")
         if problems:
@@ -1140,6 +1301,16 @@ def main() -> int:
                         help="force the Chrome UI language (e.g. en-US)")
     parser.add_argument("--seconds", type=float, default=30.0)
     parser.add_argument("--interval-ms", type=float, default=16.0)
+    parser.add_argument("--burst-seconds", type=float, default=6.0,
+                        help="length of the high-frequency pass that makes the "
+                             "client's per-frame coalescing queue do work "
+                             "(0 disables it)")
+    parser.add_argument("--burst-interval-ms", type=float, default=4.0,
+                        help="pacing of the high-frequency pass")
+    parser.add_argument("--burst-rate-budget", type=float, default=90.0,
+                        help="input messages per second the client may write "
+                             "during the high-frequency pass; above this it is "
+                             "not coalescing moves per frame")
     parser.add_argument("--max-gap-ms", type=float, default=500.0)
     parser.add_argument("--start-x", type=float, default=0.06)
     parser.add_argument("--start-y", type=float, default=0.06)
