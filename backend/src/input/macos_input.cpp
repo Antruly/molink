@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "input/pointer_buttons.h"
 #include "util.h"
 
 namespace molink {
@@ -18,6 +19,44 @@ namespace {
 
 // The ANSI/ISO/JIS key-code table lives in keymap.cpp so the same data is
 // unit-tested on every platform.
+
+// CoreGraphics numbers the buttons it can address as left (0), right (1) and
+// "other" 2..31. The protocol's numbering is the browser's (1 left, 2 middle,
+// 3 right, 4/5 back/forward), so the side buttons land on "other" 3 and 4.
+CGMouseButton cg_button(int button) {
+  switch (button) {
+    case 1:
+      return kCGMouseButtonLeft;
+    case 2:
+      return kCGMouseButtonCenter;
+    case 3:
+      return kCGMouseButtonRight;
+    default:
+      return static_cast<CGMouseButton>(button - 1);
+  }
+}
+
+// A press/release is one event class per button; everything that is not the
+// left or right button is "other", including the side buttons.
+CGEventType button_event(int button, bool down) {
+  if (button == 1) {
+    return down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+  }
+  if (button == 3) {
+    return down ? kCGEventRightMouseDown : kCGEventRightMouseUp;
+  }
+  return down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
+}
+
+// Motion while a button is down must be a *dragged* event. Posting
+// kCGEventMouseMoved with a button logically down makes the window server
+// update the pointer, but the application never receives mouseDragged:, so
+// dragging a window, a selection or a scrollbar does nothing on macOS.
+CGEventType drag_event(int button) {
+  if (button == 1) return kCGEventLeftMouseDragged;
+  if (button == 3) return kCGEventRightMouseDragged;
+  return kCGEventOtherMouseDragged;
+}
 
 class macos_input final : public input_injector {
  public:
@@ -58,8 +97,12 @@ class macos_input final : public input_injector {
     const CGPoint point =
         CGPointMake(bounds.origin.x + nx * bounds.size.width,
                     bounds.origin.y + ny * bounds.size.height);
-    CGEventRef event = CGEventCreateMouseEvent(nullptr, kCGEventMouseMoved, point,
-                                               kCGMouseButtonLeft);
+    // Motion during a press is a drag, and the button that went down first
+    // owns it for the whole gesture (see pointer_buttons).
+    const int drag = held_buttons_.drag_button();
+    const CGEventType type = drag == 0 ? kCGEventMouseMoved : drag_event(drag);
+    CGEventRef event =
+        CGEventCreateMouseEvent(nullptr, type, point, cg_button(drag == 0 ? 1 : drag));
     if (event == nullptr) return status::unavailable;
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
@@ -68,30 +111,15 @@ class macos_input final : public input_injector {
 
   status button(int button_number, bool down) override {
     if (button_number < 1 || button_number > 5) return status::rejected;
-    CGEventType type = kCGEventLeftMouseDown;
-    CGMouseButton button = kCGMouseButtonLeft;
-    if (button_number == 2) {
-      type = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
-      button = kCGMouseButtonCenter;
-    } else if (button_number == 3) {
-      type = down ? kCGEventRightMouseDown : kCGEventRightMouseUp;
-      button = kCGMouseButtonRight;
-    } else if (button_number >= 4) {
-      // Side buttons: the protocol's 4/5 are back/forward, which CoreGraphics
-      // numbers 3/4 as "other" mouse buttons.
-      type = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
-      button = static_cast<CGMouseButton>(button_number - 1);
-    } else {
-      type = down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
-    }
     const CGPoint point = current_pointer();
-    CGEventRef event =
-        CGEventCreateMouseEvent(nullptr, type, point, button);
+    CGEventRef event = CGEventCreateMouseEvent(
+        nullptr, button_event(button_number, down), point,
+        cg_button(button_number));
     if (event == nullptr) return status::unavailable;
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
-    if (down) held_buttons_.insert(button_number);
-    else held_buttons_.erase(button_number);
+    if (down) held_buttons_.press(button_number);
+    else held_buttons_.release(button_number);
     return status::ok;
   }
 
@@ -159,18 +187,10 @@ class macos_input final : public input_injector {
   }
 
   void release_all() override {
-    for (const int button : held_buttons_) {
-      CGEventType type = kCGEventLeftMouseUp;
-      CGMouseButton kind = kCGMouseButtonLeft;
-      if (button == 2) {
-        type = kCGEventOtherMouseUp;
-        kind = kCGMouseButtonCenter;
-      } else if (button == 3) {
-        type = kCGEventRightMouseUp;
-        kind = kCGMouseButtonRight;
-      }
-      CGEventRef event =
-          CGEventCreateMouseEvent(nullptr, type, current_pointer(), kind);
+    for (const int button : held_buttons_.held_in_order()) {
+      CGEventRef event = CGEventCreateMouseEvent(
+          nullptr, button_event(button, false), current_pointer(),
+          cg_button(button));
       if (event != nullptr) {
         CGEventPost(kCGHIDEventTap, event);
         CFRelease(event);
@@ -196,7 +216,7 @@ class macos_input final : public input_injector {
     return point;
   }
 
-  std::set<int> held_buttons_;
+  pointer_buttons held_buttons_;
   std::set<CGKeyCode> held_keys_;
   CGRect display_bounds_{};
   bool has_display_ = false;

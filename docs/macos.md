@@ -71,7 +71,20 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
 `backend/tests/macos_cursor_test.cpp` 在 macOS 上真读系统光标，没有窗口服务器的 runner
 返回 77 记为 skip 并在日志写明原因。真机上还要确认 Retina 缩放和热点在两次会话里一致。
 
-## 5. 薄壳托盘与单实例
+## 5. 指针拖动
+
+按住键拖动时，指针移动必须发成 `kCGEventLeftMouseDragged` / `kCGEventRightMouseDragged` /
+`kCGEventOtherMouseDragged`。只发 `kCGEventMouseMoved` 时窗口服务器会移动指针，但应用收不到
+`mouseDragged:`，于是拖窗口、拖选区、拖滚动条在 macOS 上全部无效——这是 0.12.272 修掉的行为。
+
+- 事件类由「哪个键先按下」决定：`backend/src/input/pointer_buttons.h` 按按下顺序记录按键，
+  `drag_button()` 给出拖动归属的键；拖动中途松开第二个键不会把事件类换掉。
+- 协议的 1/2/3/4/5（左/中/右/后退/前进）映射到 CoreGraphics 的 left / center / right /
+  other 3 / other 4，按键、拖动、断开时的 `release_all` 共用同一张表。
+- 门禁：`backend/tests/pointer_buttons_test.cpp` 是平台中立的单测（Linux/Windows/macOS 都跑），
+  卡住「先按下的键一直拥有拖动」这条规则；真机上的拖动（窗口、文本选区、滚动条）仍需在 Mac 上验收。
+
+## 6. 薄壳托盘与单实例
 
 关闭窗口只是把它藏起来（`applicationShouldTerminateAfterLastWindowClosed` 在正常启动时
 返回 NO），菜单栏图标就是把它找回来的入口：
@@ -89,7 +102,7 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
 `grep 'SHELL_SMOKE_OK title=... tray=1'` 卡住这条。它证明的是「菜单栏项能被创建」，
 不证明点击行为与真机 Dock/菜单栏布局。
 
-## 6. 还没有门禁的部分
+## 7. 还没有门禁的部分
 
 - **采集**：ScreenCaptureKit 需要「屏幕录制」TCC 授权。托管 runner 没有、也无法授予，
   所以 CI 只能证明代码编译链接、合成帧回退可用。真实桌面采集要在真 Mac 上打开授权后验收：
@@ -99,7 +112,8 @@ macOS 上指针不画进画面（`embedded_cursor()` 为假）。打开设置的
   这件事，`cgevent` 后端在缺授权时把原因写进 `/healthz` 的 `services.input_note`
   （启动时同时打一行 `molink input: ...` 和一条 `input.permission` 诊断日志）；授权到位
   后该字段消失。判断依据是 `AXIsProcessTrusted()`，每次请求实时读取，运行中授权/撤销都
-  不需要重启。真机验收时先确认没有 `input_note`，再做一次点击与按键。
+  不需要重启。真机验收时先确认没有 `input_note`，再做一次点击与按键；拖动窗口和文本选区也在
+  这里验收，宿主的 `input.drag` 日志应为一次 started、连续 move、一次 ended，且画面不冻结。
 - **薄壳**：CI 只证明它能启动窗口、加载一个本地页面，并拿到一块菜单栏按钮（`tray=1`）；
   托盘的点击/隐藏交互、单实例聚焦，以及启动内嵌 core 与真实前端仍需真机验收。
 
