@@ -18,7 +18,10 @@ dispatch, so the report says whether the browser never delivered the motion,
 the probe itself stalled, the moves reached the host only after the gap
 (`delay`, with the milliseconds), or the client sent moves the host never
 applied (`client`). Each window is also measured in move ticks, because a
-75 ms gap is a defect at 60 Hz and one late tick at 30 Hz.
+75 ms gap is a defect at 60 Hz and one late tick at 30 Hz. Inside `delay` the
+report separates the page's own coalescing queue (`hold`, how long a move sat
+in the client before it left) from the transport, so "the client is slow" and
+"the wire is slow" stop being the same verdict.
 
 That is the regression the owner could not reproduce by hand: a drag that
 silently ends, or a picture that freezes because the client stopped sending
@@ -41,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 from collections import deque
 import inspect
 import json
@@ -360,7 +364,54 @@ CONNECT_JS = """
 PROBE_JS = """
 (() => {
   window.__dragProbe = { down: 0, move: 0, up: 0, cancel: 0, lost: 0,
-                         ends: [], moves: [], started: performance.now() }
+                         ends: [], moves: [], sends: [],
+                         started: performance.now() }
+  // Where the client's own queue sits: a move the page received may wait one
+  // frame in the coalescing queue before it leaves. Every transport the
+  // client can use is wrapped (JSON text on the socket and the data channel,
+  // a MOLK control packet on the WebTransport stream), so the second stamp
+  // is the moment the move actually left the page.
+  const noteSend = (data) => {
+    let text = null
+    if (typeof data === 'string') {
+      text = data
+    } else if (data instanceof Uint8Array && data.length < 4096) {
+      try { text = new TextDecoder().decode(data) } catch (e) { return }
+    }
+    if (text === null || text.indexOf('"input"') === -1) return
+    let message = null
+    try { message = JSON.parse(text.slice(text.indexOf('{'))) } catch (e) { return }
+    if (!message || message.type !== 'input') return
+    const events = message.events || [message]
+    let moves = 0
+    for (const event of events) if (event && event.k === 'move') moves += 1
+    if (moves > 0 && window.__dragProbe.sends.length < 40000) {
+      window.__dragProbe.sends.push([Date.now(), moves])
+    }
+  }
+  try {
+    const socketSend = WebSocket.prototype.send
+    WebSocket.prototype.send = function (data) {
+      noteSend(data)
+      return socketSend.call(this, data)
+    }
+    if (typeof RTCDataChannel !== 'undefined') {
+      const channelSend = RTCDataChannel.prototype.send
+      RTCDataChannel.prototype.send = function (data) {
+        noteSend(data)
+        return channelSend.call(this, data)
+      }
+    }
+    if (typeof WritableStreamDefaultWriter !== 'undefined') {
+      const streamWrite = WritableStreamDefaultWriter.prototype.write
+      WritableStreamDefaultWriter.prototype.write = function (chunk) {
+        noteSend(chunk)
+        return streamWrite.call(this, chunk)
+      }
+    }
+  } catch (error) {
+    return 'hook-failed: ' + error
+  }
   const canvas = document.querySelector('canvas')
   if (!canvas) return 'no-canvas'
   const surface = canvas.closest('div[tabindex]')
@@ -465,9 +516,51 @@ def drag_windows(starts, ends, moves) -> list[tuple[float, float]]:
     return windows
 
 
+def client_hold(page_ms: list[float], sends: list[tuple[float, int]]) -> dict:
+    """How long a move waited in the page before it left, in milliseconds.
+
+    The client coalesces moves per animation frame: a pointermove lands in a
+    queue and only the newest position of the frame is written to the socket,
+    data channel or stream. This measures that wait, one sample per input
+    message, by pairing each message with the newest pointermove that arrived
+    at or before it. Moves that arrived between two messages were replaced by
+    the newer position (that is what coalescing is for) and counted as
+    `replaced` rather than as held.
+
+    Both inputs are page `Date.now()` values, so the number is independent of
+    any clock skew against the probe.
+    """
+    arrivals = sorted(page_ms)
+    holds: list[float] = []
+    held_at: dict[float, float] = {}
+    messages = 0
+    replaced = 0
+    used = -1
+    for send_ms, _count in sorted(sends):
+        upto = bisect.bisect_right(arrivals, send_ms) - 1
+        if upto <= used:
+            # A message whose move the page never reported: not a hold sample.
+            continue
+        newest = arrivals[upto]
+        hold = max(0.0, send_ms - newest)
+        holds.append(hold)
+        held_at[newest] = hold
+        replaced += upto - used - 1
+        used = upto
+        messages += 1
+    ordered = sorted(holds)
+    p95 = (ordered[min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))]
+           if ordered else 0.0)
+    return {"samples": len(holds), "sends": len(sends), "messages": messages,
+            "median_ms": _median(holds), "p95_ms": p95,
+            "max_ms": max(holds) if holds else 0.0,
+            "replaced": replaced, "page": len(arrivals),
+            "holds": held_at}
+
+
 def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
                   dispatch_ms: list[float], host_ms: list[float],
-                  cadence_ms: float = 0.0) -> dict:
+                  cadence_ms: float = 0.0, holds: dict | None = None) -> dict:
     """Says which side lost the moves the host did not log in a window.
 
     Three clocks, all in epoch milliseconds on the probe machine:
@@ -504,6 +597,11 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
         matched = min(seen, len(after))
         late_ms = max(0.0, after[matched - 1] - seen_times[-1])
     expected = BURST_MS / cadence_ms if cadence_ms > 0 else 0.0
+    hold_ms = None
+    if holds:
+        seen_holds = [holds[t] for t in seen_times if t in holds]
+        if seen_holds:
+            hold_ms = max(seen_holds)
     if dispatched == 0:
         side = "probe"
         why = "the probe dispatched no moves in this window"
@@ -515,18 +613,24 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
         side = "delay"
         why = (f"the page saw {seen} moves in this window and the host "
                f"applied the last of them {late_ms:.0f}ms after it")
+        if hold_ms is not None:
+            why += f" ({hold_ms:.0f}ms of that was the page's own queue)"
     else:
         side = "client"
         why = (f"the page saw {seen} moves in this window but only "
                f"{len(after)} came out of the host")
+        if hold_ms is not None:
+            why += f" (the last one sat {hold_ms:.0f}ms in the page)"
     return {"side": side, "dispatched": dispatched, "seen": seen,
             "burst": burst, "expected": expected, "late_ms": late_ms,
+            "hold_ms": hold_ms,
             "ticks": (end_ms - start_ms) / cadence_ms if cadence_ms > 0 else 0.0,
             "seconds": (end_ms - start_ms) / 1000.0, "why": why}
 
 
 def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
-                     dispatch_ms: list[float]) -> list[dict]:
+                     dispatch_ms: list[float],
+                     holds: dict | None = None) -> list[dict]:
     """Every drag window with its attribution, widest first.
 
     The single entry point for both the report and the self-test, so a change
@@ -540,16 +644,18 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
         if end_ms <= start_ms:
             continue
         verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms,
-                                host_ms, cadence)
+                                host_ms, cadence, holds)
         found.append(verdict)
     found.sort(key=lambda v: v["seconds"], reverse=True)
     return found
 
 
 def worst_gaps(starts, ends, moves, page_ms: list[float],
-               dispatch_ms: list[float], limit: int = 3) -> list[dict]:
+               dispatch_ms: list[float], limit: int = 3,
+               holds: dict | None = None) -> list[dict]:
     """The widest host gaps with their attribution, widest first."""
-    return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms)[:limit]
+    return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms,
+                            holds)[:limit]
 
 
 def _diag_line(when_s: float, session: str, phase: str) -> str:
@@ -578,12 +684,18 @@ def selftest() -> int:
         drag = parse_drag(lines, session_id)
         return drag, [t * 1000.0 for t, _ in drag["moves"]]
 
-    def verdicts_of(offset, release, page_offsets, dispatch_offsets):
+    def verdicts_of(offset, release, page_offsets, dispatch_offsets,
+                    send_offsets=None):
         drag, host_ms = timeline(offset, release)
         page = [base * 1000.0 + off * 1000.0 for off in page_offsets]
         sent = [base * 1000.0 + off * 1000.0 for off in dispatch_offsets]
+        holds = None
+        if send_offsets is not None:
+            queue = client_hold(page, [(base * 1000.0 + off * 1000.0, 1)
+                                       for off in send_offsets])
+            holds = queue["holds"]
         return worst_gaps(drag["starts"], drag["ends"], drag["moves"], page,
-                          sent, limit=99), drag
+                          sent, limit=99, holds=holds), drag
 
     failures: list[str] = []
 
@@ -644,6 +756,42 @@ def selftest() -> int:
             if field not in rendered:
                 failures.append(f"delay: {field!r} missing from {rendered!r}")
 
+    # The third suspect: the page's own coalescing queue. A move the page saw
+    # 30 ms before the client wrote it is the client's delay, not the
+    # transport's -- and a fast client must not be blamed for a host gap.
+    found, _ = verdicts_of([0.02, 0.108], 0.12,
+                           [0.02, 0.106],
+                           [0.02, 0.106, 0.120, 0.153],
+                           send_offsets=[0.05, 0.136])
+    expect("hold", found, "delay", 0.088)
+    if found:
+        worst = found[0]
+        if worst["hold_ms"] is None or abs(worst["hold_ms"] - 30.0) > 0.5:
+            failures.append(f"hold: hold {worst['hold_ms']} ms, expected 30")
+        rendered = gap_lines(found)[0]
+        for field in ("hold=30ms", "page's own queue"):
+            if field not in rendered:
+                failures.append(f"hold: {field!r} missing from {rendered!r}")
+
+    # One input message per frame, several moves per frame: the queue keeps the
+    # newest and the earlier ones are replaced, not held.
+    queue = client_hold([1000.0, 1004.0, 1008.0, 1012.0], [(1016.0, 1)])
+    if (queue["messages"], queue["replaced"], queue["samples"]) != (1, 3, 1):
+        failures.append("coalesce: messages/replaced/samples "
+                        f"{queue['messages']}/{queue['replaced']}/"
+                        f"{queue['samples']}, expected 1/3/1")
+    if abs(queue["max_ms"] - 4.0) > 0.01:
+        failures.append(f"coalesce: hold {queue['max_ms']} ms, expected 4")
+    # A client that writes each move as it arrives holds it for nothing, and
+    # a message with no pointermove behind it is not a sample.
+    queue = client_hold([1000.0, 1016.0, 1032.0],
+                        [(1000.0, 1), (1016.0, 1), (1032.0, 1), (1100.0, 1)])
+    if queue["median_ms"] != 0.0 or queue["max_ms"] != 0.0:
+        failures.append(f"prompt: median {queue['median_ms']} / max "
+                        f"{queue['max_ms']} ms, expected 0/0")
+    if queue["samples"] != 3:
+        failures.append(f"prompt: {queue['samples']} samples, expected 3")
+
     # A clean 20 ms sweep has no window over the 800 ms budget, and the tail
     # window (last move -> release) is part of the set.
     offsets = [0.02 + 0.02 * i for i in range(25)]
@@ -664,7 +812,7 @@ def selftest() -> int:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, cadence and clean sweep)")
+          "attribution, page queue hold, cadence and clean sweep)")
     return 0
 
 
@@ -683,6 +831,8 @@ def gap_lines(verdicts) -> list[str]:
             detail += f" tick={verdict['ticks']:.1f}x"
         if verdict["late_ms"] is not None:
             detail += f" late={verdict['late_ms']:.0f}ms"
+        if verdict.get("hold_ms") is not None:
+            detail += f" hold={verdict['hold_ms']:.0f}ms"
         if verdict["expected"]:
             detail += f" burst={verdict['burst']}/{verdict['expected']:.1f}"
         else:
@@ -878,13 +1028,19 @@ async def run(args: argparse.Namespace) -> int:
         probe = await cdp.eval("window.__dragProbe")
         # Page stamps -> this process's clock; the host log is already on it.
         page_moves = [float(t) - skew_ms for t in probe.get("moves") or []]
+        # Hold is measured page-clock against page-clock, so the skew does not
+        # touch it; both sides are moved onto the probe clock only to be
+        # printed next to the host numbers.
+        raw_sends = [(float(t), int(n)) for t, n in (probe.get("sends") or [])]
+        hold = client_hold(page_moves, [(t - skew_ms, n) for t, n in raw_sends])
         lines = core.diag_log().read_text(errors="replace").splitlines()
         drag = parse_drag(lines, session_id)
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
         host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
-        verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms)
+        verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms,
+                                    hold["holds"])
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -953,6 +1109,11 @@ async def run(args: argparse.Namespace) -> int:
               f"   release {args.end_x:.3f},{args.end_y:.3f}")
         print(f"  page   down={probe['down']} move={probe['move']} up={probe['up']} "
               f"cancel={probe['cancel']} lost={probe['lost']}")
+        if hold["samples"]:
+            print(f"  client {hold['page']} page moves -> {hold['messages']} input "
+                  f"messages, hold median {hold['median_ms']:.0f}ms "
+                  f"p95 {hold['p95_ms']:.0f}ms max {hold['max_ms']:.0f}ms, "
+                  f"{hold['replaced']} replaced by coalescing")
         print(f"  log    {core.diag_log()}")
         print("-------------------------------------------------------------")
         if problems:
