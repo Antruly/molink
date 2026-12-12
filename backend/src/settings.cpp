@@ -232,6 +232,8 @@ app_settings load_settings() {
       }
     } else if (key == "device_name") {
       if (!value.empty()) settings.device_name = value;
+    } else if (key == "advertise") {
+      settings.advertise = value;
     } else if (key == "server_enabled") {
       settings.server_enabled = parse_bool(value, true);
     } else if (key == "avatar") {

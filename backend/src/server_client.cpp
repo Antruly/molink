@@ -934,9 +934,25 @@ bool server_client::try_register(const std::string& url,
   const app_settings settings = auth_->settings();
   const std::string name =
       settings.device_name.empty() ? std::string("moLink") : settings.device_name;
-  const std::string local_address = directory_address(url);
+  std::string local_address = directory_address(url);
+  // An explicit advertise value wins over the guess: it is the only address a
+  // peer on the LAN can actually dial when this core sits behind a container
+  // bridge or a port mapping.
+  int advertised_port = port;
+  if (!settings.advertise.empty()) {
+    std::string host = settings.advertise;
+    const std::size_t colon = host.rfind(':');
+    if (colon != std::string::npos && host.find(']') == std::string::npos) {
+      const unsigned long custom = std::strtoul(host.c_str() + colon + 1, nullptr, 10);
+      if (custom > 0 && custom <= 65535) {
+        advertised_port = static_cast<int>(custom);
+        host = host.substr(0, colon);
+      }
+    }
+    if (!host.empty()) local_address = host;
+  }
   std::string query = "name=" + url_encode(name) +
-                      "&port=" + std::to_string(port) +
+                      "&port=" + std::to_string(advertised_port) +
                       "&version=" + url_encode(version_);
   if (!local_address.empty()) {
     query += "&address=" + url_encode(local_address);
@@ -945,7 +961,7 @@ bool server_client::try_register(const std::string& url,
 
   json payload;
   payload["name"] = name;
-  payload["port"] = port;
+  payload["port"] = advertised_port;
   if (quic_port_ > 0) payload["quic_port"] = quic_port_;
   if (tcp_port_ > 0) payload["tcp_port"] = tcp_port_;
   if (!tls_fingerprint_.empty()) payload["tls_fingerprint"] = tls_fingerprint_;
