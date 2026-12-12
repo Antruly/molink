@@ -6179,6 +6179,12 @@ void session_controller::on_text(const std::string& text) {
     // `video-push` foreground signal (legacy clients), this is what makes the
     // clipboard route to the right session.
     const uint64_t input_now = now_ms();
+    // The per-move diagnostic splits the viewer's wait into "before the host
+    // saw it" and "the host was busy": `recv` is this message's arrival on the
+    // wall clock, which is the same clock the diagnostic lines are stamped
+    // with. Only collected while the per-event lines are actually written.
+    const uint64_t input_recv_ms =
+        diag().would_log(diag_level::debug) ? epoch_us() / 1000 : 0;
     session->last_input_ms = input_now;
     session->last_input_event_ms = input_now;
     // Record the arrival for the pipeline diagnostic before doing any work:
@@ -6254,10 +6260,18 @@ void session_controller::on_text(const std::string& text) {
             diag().would_log(diag_level::debug)) {
           // Per-event only with debug logging on: a drag can be hundreds of
           // moves, and this is the line a synthetic-drag test counts.
+          //
+          // `recv` (wall clock, same clock as the line stamp) and `lag`
+          // (arrival to injection) let the probe split a late move into the
+          // part before the host saw it and the part the host itself held:
+          // without both, "the wire is slow" and "the host is busy" are the
+          // same 40 ms in the report.
           diag().log(diag_level::debug, "input.drag", "drag move",
                      {{"phase", "move"},
                       {"x", coord_field(session->pointer_x)},
                       {"y", coord_field(session->pointer_y)},
+                      {"recv", std::to_string(input_recv_ms)},
+                      {"lag", std::to_string(now_ms() - input_now)},
                       {"session_id", session->public_id}});
         }
         options_.capture->note_pointer(false, true, now_ms());

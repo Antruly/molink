@@ -20,8 +20,11 @@ the probe itself stalled, the moves reached the host only after the gap
 applied (`client`). Each window is also measured in move ticks, because a
 75 ms gap is a defect at 60 Hz and one late tick at 30 Hz. Inside `delay` the
 report separates the page's own coalescing queue (`hold`, how long a move sat
-in the client before it left) from the transport, so "the client is slow" and
-"the wire is slow" stop being the same verdict.
+in the client before it left), the time before the host had the move at all
+(`wire`), and the time the host itself held it before injecting (`host`, from
+the host's own `recv`/`lag` stamps), so "the client is slow", "the wire is
+slow" and "the host was busy" stop being the same verdict. A host that does
+not write those stamps simply leaves that part unsaid.
 
 The 16 ms pacing of the main sweep puts one move in each animation frame, so
 the queue never actually merges anything. After the sweep the probe adds a
@@ -477,8 +480,13 @@ PROBE_JS = """
 
 
 def parse_drag(lines: list[str], session_id: str) -> dict:
-    """Extracts the drag timeline the host recorded for one session."""
-    starts, ends, moves = [], [], []
+    """Extracts the drag timeline the host recorded for one session.
+
+    `recvs` and `lags` run parallel to `moves`; both are `None` for a host that
+    did not stamp the move (an older build, or a line written before 0.12.284),
+    so a report never reads a missing number as zero.
+    """
+    starts, ends, moves, recvs, lags = [], [], [], [], []
     opens = 0
     closes = 0
     for line in lines:
@@ -501,7 +509,12 @@ def parse_drag(lines: list[str], session_id: str) -> dict:
             ends.append((stamp, point))
         elif "phase=move" in line:
             moves.append((stamp, point))
+            recv = re.search(r"\brecv=(\d+)", line)
+            lag = re.search(r"\blag=(\d+)", line)
+            recvs.append(float(recv.group(1)) if recv else None)
+            lags.append(float(lag.group(1)) if lag else None)
     return {"starts": starts, "ends": ends, "moves": moves,
+            "recvs": recvs, "lags": lags,
             "opens": opens, "closes": closes}
 
 
@@ -591,6 +604,21 @@ def client_hold(page_ms: list[float], sends: list[tuple[float, int]]) -> dict:
             "holds": held_at}
 
 
+def host_queue(lags: list) -> dict:
+    """How long the host held a move between reading it and injecting it.
+
+    Straight from the host's own `lag` field: a duration, so no clock skew and
+    no matching against the page. `samples` is how many moves carried the
+    stamp; a host that predates it reports none rather than a zero.
+    """
+    values = [float(v) for v in lags if v is not None]
+    ordered = sorted(values)
+    p95 = (ordered[min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))]
+           if ordered else 0.0)
+    return {"samples": len(values), "median_ms": _median(values),
+            "p95_ms": p95, "max_ms": max(values) if values else 0.0}
+
+
 def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
                   budget_per_s: float = 90.0) -> str | None:
     """Says whether the high-frequency pass stayed at frame rate.
@@ -620,7 +648,8 @@ def burst_verdict(messages: int, seconds: float, min_messages: int = 10,
 
 def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
                   dispatch_ms: list[float], host_ms: list[float],
-                  cadence_ms: float = 0.0, holds: dict | None = None) -> dict:
+                  cadence_ms: float = 0.0, holds: dict | None = None,
+                  recv_ms: list[float] | None = None) -> dict:
     """Says which side lost the moves the host did not log in a window.
 
     Three clocks, all in epoch milliseconds on the probe machine:
@@ -656,6 +685,23 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
     if seen_times and after:
         matched = min(seen, len(after))
         late_ms = max(0.0, after[matched - 1] - seen_times[-1])
+    # Same match against the host's arrival stamps: how much of `late_ms` was
+    # spent before the host had the move at all, and how much the host then
+    # held it. Both come from the same log line, so a missing stamp is None,
+    # never a zero that would look like a fast host.
+    arrive_ms = None
+    host_hold_ms = None
+    if recv_ms and seen_times:
+        # Arrivals are filtered from the page's last move onward, not from the
+        # window's end: a move the page saw just before the end is *received*
+        # by the host before the host applies it, which is the end here.
+        arrived = [t for t in recv_ms
+                   if seen_times[-1] <= t <= end_ms + BURST_MS]
+        if arrived:
+            matched = min(seen, len(arrived))
+            arrive_ms = max(0.0, arrived[matched - 1] - seen_times[-1])
+            if late_ms is not None:
+                host_hold_ms = max(0.0, late_ms - arrive_ms)
     expected = BURST_MS / cadence_ms if cadence_ms > 0 else 0.0
     hold_ms = None
     if holds:
@@ -673,8 +719,15 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
         side = "delay"
         why = (f"the page saw {seen} moves in this window and the host "
                f"applied the last of them {late_ms:.0f}ms after it")
+        spent = []
         if hold_ms is not None:
-            why += f" ({hold_ms:.0f}ms of that was the page's own queue)"
+            spent.append(f"{hold_ms:.0f}ms in the page's own queue")
+        if arrive_ms is not None:
+            spent.append(f"{arrive_ms:.0f}ms before the host saw it")
+        if host_hold_ms is not None:
+            spent.append(f"{host_hold_ms:.0f}ms in the host's queue")
+        if spent:
+            why += " (" + ", ".join(spent) + ")"
     else:
         side = "client"
         why = (f"the page saw {seen} moves in this window but only "
@@ -683,7 +736,8 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
             why += f" (the last one sat {hold_ms:.0f}ms in the page)"
     return {"side": side, "dispatched": dispatched, "seen": seen,
             "burst": burst, "expected": expected, "late_ms": late_ms,
-            "hold_ms": hold_ms,
+            "hold_ms": hold_ms, "arrive_ms": arrive_ms,
+            "host_hold_ms": host_hold_ms,
             "ticks": (end_ms - start_ms) / cadence_ms if cadence_ms > 0 else 0.0,
             "seconds": (end_ms - start_ms) / 1000.0, "why": why}
 
@@ -691,7 +745,8 @@ def attribute_gap(start_ms: float, end_ms: float, page_ms: list[float],
 def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
                      dispatch_ms: list[float],
                      holds: dict | None = None,
-                     cadence_ms: float | None = None) -> list[dict]:
+                     cadence_ms: float | None = None,
+                     recvs: list | None = None) -> list[dict]:
     """Every drag window with its attribution, widest first.
 
     The single entry point for both the report and the self-test, so a change
@@ -699,8 +754,12 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
     path and be invisible on the other. @p cadence_ms lets a run that mixes
     two dispatch rates (the sweep and the high-frequency pass) state which one
     the tick counts should be read against instead of taking a median of both.
+    @p recvs is the host arrival stamp of each move (parallel to @p moves);
+    without it the verdict stops at "late" and never claims to know which side
+    spent the time.
     """
     host_ms = [t * 1000.0 for t, _ in moves]
+    host_recv_ms = [t for t in recvs if t is not None] if recvs else None
     if cadence_ms is None:
         cadence = move_cadence(dispatch_ms, host_ms)
     else:
@@ -710,7 +769,7 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
         if end_ms <= start_ms:
             continue
         verdict = attribute_gap(start_ms, end_ms, page_ms, dispatch_ms,
-                                host_ms, cadence, holds)
+                                host_ms, cadence, holds, host_recv_ms)
         found.append(verdict)
     found.sort(key=lambda v: v["seconds"], reverse=True)
     return found
@@ -719,18 +778,31 @@ def all_gap_verdicts(starts, ends, moves, page_ms: list[float],
 def worst_gaps(starts, ends, moves, page_ms: list[float],
                dispatch_ms: list[float], limit: int = 3,
                holds: dict | None = None,
-               cadence_ms: float | None = None) -> list[dict]:
+               cadence_ms: float | None = None,
+               recvs: list | None = None) -> list[dict]:
     """The widest host gaps with their attribution, widest first."""
     return all_gap_verdicts(starts, ends, moves, page_ms, dispatch_ms,
-                            holds, cadence_ms)[:limit]
+                            holds, cadence_ms, recvs)[:limit]
 
 
-def _diag_line(when_s: float, session: str, phase: str) -> str:
-    """One host diagnostic line in the shape parse_drag() reads."""
+def _diag_line(when_s: float, session: str, phase: str,
+               recv_ms: int | None = None,
+               lag_ms: int | None = None) -> str:
+    """One host diagnostic line in the shape parse_drag() reads.
+
+    `recv_ms`/`lag_ms` are the two fields a 0.12.284+ host writes on a drag
+    move; leaving them out produces the line an older host wrote, which the
+    self-test uses to prove a missing stamp is never read as a zero.
+    """
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(when_s))
     millis = int(round((when_s - int(when_s)) * 1000)) % 1000
+    extra = ""
+    if recv_ms is not None:
+        extra += f" recv={recv_ms}"
+    if lag_ms is not None:
+        extra += f" lag={lag_ms}"
     return (f"{stamp}.{millis:03d}+00:00 debug input.drag drag {phase} "
-            f"x=0.500 y=0.500 session_id={session}")
+            f"x=0.500 y=0.500{extra} session_id={session}")
 
 
 def selftest() -> int:
@@ -840,6 +912,55 @@ def selftest() -> int:
             if field not in rendered:
                 failures.append(f"hold: {field!r} missing from {rendered!r}")
 
+    # The host's own share of a late move: it reached the host 2 ms after the
+    # page saw it and was injected 58 ms later. Without the recv/lag stamps
+    # this is just "late 60 ms", which reads as a slow wire.
+    base_ms = base * 1000.0
+    lines = [_diag_line(base + 0.020, session, "phase=start"),
+             _diag_line(base + 0.020, session, "phase=move",
+                        recv_ms=int(base_ms + 20), lag_ms=0),
+             _diag_line(base + 0.166, session, "phase=move",
+                        recv_ms=int(base_ms + 108), lag_ms=58),
+             _diag_line(base + 0.200, session, "phase=end")]
+    drag = parse_drag(lines, session)
+    page = [base_ms + 20.0, base_ms + 106.0]
+    sent = [base_ms + 20.0, base_ms + 106.0]
+    split = all_gap_verdicts(drag["starts"], drag["ends"], drag["moves"],
+                             page, sent, None, 33.0, drag["recvs"])[0]
+    if split["late_ms"] is None or abs(split["late_ms"] - 60.0) > 0.5:
+        failures.append(f"split: late {split['late_ms']} ms, expected 60")
+    if split["arrive_ms"] is None or abs(split["arrive_ms"] - 2.0) > 0.5:
+        failures.append(f"split: arrival {split['arrive_ms']} ms, expected 2")
+    if (split["host_hold_ms"] is None
+            or abs(split["host_hold_ms"] - 58.0) > 0.5):
+        failures.append(f"split: host hold {split['host_hold_ms']} ms, "
+                        "expected 58")
+    rendered = gap_lines([split])[0]
+    for field in ("wire=2ms", "host=58ms", "before the host saw it",
+                  "in the host's queue"):
+        if field not in rendered:
+            failures.append(f"split: {field!r} missing from {rendered!r}")
+
+    # A host that predates the stamps writes the same timeline without them:
+    # the report must stay quiet about which side spent the time rather than
+    # print two zeros.
+    plain = [_diag_line(base + 0.020, session, "phase=start"),
+             _diag_line(base + 0.020, session, "phase=move"),
+             _diag_line(base + 0.166, session, "phase=move"),
+             _diag_line(base + 0.200, session, "phase=end")]
+    drag = parse_drag(plain, session)
+    old = all_gap_verdicts(drag["starts"], drag["ends"], drag["moves"],
+                           page, sent, None, 33.0, drag["recvs"])[0]
+    if old["arrive_ms"] is not None or "before the host saw it" in old["why"]:
+        failures.append("nostamp: a line without recv/lag produced a split: "
+                        + old["why"])
+
+    stats = host_queue([0, 1, 2, None, 10])
+    if (stats["samples"], stats["max_ms"], stats["p95_ms"]) != (4, 10.0, 10.0):
+        failures.append("host queue: samples/max/p95 "
+                        f"{stats['samples']}/{stats['max_ms']}/{stats['p95_ms']},"
+                        " expected 4/10/10")
+
     # One input message per frame, several moves per frame: the queue keeps the
     # newest and the earlier ones are replaced, not held.
     queue = client_hold([1000.0, 1004.0, 1008.0, 1012.0], [(1016.0, 1)])
@@ -908,8 +1029,8 @@ def selftest() -> int:
             print("  - " + failure)
         return 1
     print("drag probe self-test: PASS (browser / client / delay / probe "
-          "attribution, page queue hold, cadence, clean sweep and the "
-          "4 ms coalescing pass)")
+          "attribution, page queue hold, host arrival-to-injection split, "
+          "cadence, clean sweep and the 4 ms coalescing pass)")
     return 0
 
 
@@ -930,6 +1051,10 @@ def gap_lines(verdicts) -> list[str]:
             detail += f" late={verdict['late_ms']:.0f}ms"
         if verdict.get("hold_ms") is not None:
             detail += f" hold={verdict['hold_ms']:.0f}ms"
+        if verdict.get("arrive_ms") is not None:
+            detail += f" wire={verdict['arrive_ms']:.0f}ms"
+        if verdict.get("host_hold_ms") is not None:
+            detail += f" host={verdict['host_hold_ms']:.0f}ms"
         if verdict["expected"]:
             detail += f" burst={verdict['burst']}/{verdict['expected']:.1f}"
         else:
@@ -1178,11 +1303,13 @@ async def run(args: argparse.Namespace) -> int:
         lines = core.diag_log().read_text(errors="replace").splitlines()
         drag = parse_drag(lines, session_id)
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
+        recvs, lags = drag["recvs"], drag["lags"]
         host_ms = [t * 1000.0 for t, _ in moves]
 
         problems: list[str] = []
         verdicts = all_gap_verdicts(starts, ends, moves, page_moves, dispatch_ms,
-                                    hold["holds"], cadence_ms)
+                                    hold["holds"], cadence_ms, recvs)
+        applied_host = host_queue(lags)
         worst_gap = verdicts[0]["seconds"] if verdicts else 0.0
         if len(starts) != 1:
             problems.append(f"host saw {len(starts)} drag starts, expected 1")
@@ -1261,6 +1388,14 @@ async def run(args: argparse.Namespace) -> int:
                   f"messages, hold median {hold['median_ms']:.0f}ms "
                   f"p95 {hold['p95_ms']:.0f}ms max {hold['max_ms']:.0f}ms, "
                   f"{hold['replaced']} replaced by coalescing")
+        if applied_host["samples"]:
+            print(f"  host   {applied_host['samples']} moves stamped, "
+                  f"arrival->injection median {applied_host['median_ms']:.0f}ms "
+                  f"p95 {applied_host['p95_ms']:.0f}ms max "
+                  f"{applied_host['max_ms']:.0f}ms")
+        else:
+            print("  host   no arrival stamps in the log; the host that wrote "
+                  "it predates the recv/lag fields")
         if burst:
             host_burst = [t for t, _ in moves if t * 1000.0 >= burst_start]
             applied = len(host_burst) / burst_seconds if burst_seconds else 0.0
