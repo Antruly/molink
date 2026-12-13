@@ -49,6 +49,11 @@ class capture_switch final : public capture_source {
   std::shared_ptr<const captured_frame> find(uint32_t seq) const override;
   void request_keyframe() override;
   void set_active(bool active) override;
+  /// Forwarded, not inferred: the proxy is the object the session holds on
+  /// the secure-desktop platforms, so a default here (`false`) would report a
+  /// sleeping capture thread while a viewer is watching. `capture.active`
+  /// feeds the liveness verdict, and `false` there reads as `paused`.
+  bool active() const override { return active_.load(); }
   void set_target_fps(int fps) override;
   int target_fps() const override;
   uint64_t build_time_us() const override;

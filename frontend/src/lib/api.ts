@@ -915,10 +915,20 @@ export interface HostStats {
     /// yet", and cores before 0.12.323 omit both.
     since_frame_ms?: number
     since_read_ms?: number
+    /// Verdict the host derives from the two ages above, so every surface
+    /// applies the same thresholds: `live` frames are flowing, `idle` reads
+    /// continue while the desktop is still, `paused` nobody watches so the
+    /// capture thread sleeps, `stalled` a viewer is waiting but reads stopped,
+    /// `unknown` no read yet. Cores before 0.12.324 omit it.
+    state?: 'live' | 'idle' | 'paused' | 'stalled' | 'unknown'
   }
   capture?: {
     backend: string
     running: boolean
+    /// Whether the host currently expects screen reads. False means the
+    /// capture thread is asleep because nobody watches, so `pipeline.state`
+    /// reports `paused` and no age should be read as a stall.
+    active?: boolean
     frames: number
     keyframes: number
     bytes: number

@@ -238,6 +238,80 @@ void test_capture_liveness() {
          "a published frame resets both ages");
 }
 
+void test_liveness_verdict() {
+  using molink::capture_liveness;
+  const auto verdict = [](bool sampled, uint64_t read_us, uint64_t frame_us,
+                          bool watching) {
+    return std::string(molink::capture_liveness_name(
+        molink::classify_capture_liveness(sampled, read_us, frame_us,
+                                          watching)));
+  };
+  const uint64_t stall = molink::kCaptureStallReadUs;
+  const uint64_t idle = molink::kCaptureIdleFrameUs;
+
+  expect(verdict(false, 0, 0, true) == "unknown",
+         "a watching host that never read says unknown, not live");
+  expect(verdict(false, 0, 0, false) == "paused",
+         "no viewer outranks a missing read");
+  expect(verdict(true, 0, 0, false) == "paused",
+         "a sleeping capture thread is paused, however fresh its ages are");
+  expect(verdict(true, 0, 0, true) == "live",
+         "a frame published this instant is live");
+  expect(verdict(true, stall - 1, 0, true) == "live",
+         "just under the stall threshold is still live");
+  expect(verdict(true, stall, 0, true) == "stalled",
+         "the stall threshold is inclusive");
+  expect(verdict(true, 400000, idle, true) == "idle",
+         "fresh reads with an old frame are a still desktop");
+  expect(verdict(true, stall, idle, true) == "stalled",
+         "a stale read outranks idle: it is the reason the frame is old");
+  // The names are part of the JSON and the log line, so a rename has to be a
+  // deliberate protocol change rather than a drive-by edit.
+  expect(std::string(molink::capture_liveness_name(
+             capture_liveness::live)) == "live" &&
+             std::string(molink::capture_liveness_name(
+                 capture_liveness::paused)) == "paused",
+         "liveness names are stable");
+}
+
+void test_resume_restarts_the_read_clock() {
+  using molink::capture_liveness;
+  // A real host stamps epoch microseconds; starting at 0 would collide with
+  // the "never sampled" sentinel.
+  g_now = 1000000;
+  molink::pipeline_monitor monitor([] { return g_now; }, 2000000);
+  expect(!monitor.peek().sampled, "a host that never read reports no sample");
+  monitor.note_capture(molink::capture_trigger::initial, 0, 0, 0, 0, 0, 0);
+  expect(monitor.peek().sampled, "a published frame counts as a read");
+
+  // A minute with nobody watching: the thread sleeps, so both ages grow. That
+  // is a pause, and the classifier must not turn it into a stall.
+  g_now += 60000000;
+  const molink::pipeline_snapshot paused = monitor.peek();
+  expect(paused.since_read_us == 60000000,
+         "the read age grows while the thread sleeps");
+  expect(molink::classify_capture_liveness(
+             paused.sampled, paused.since_read_us, paused.since_frame_us,
+             false) == capture_liveness::paused,
+         "a host with no viewer is paused, not stalled");
+
+  // The viewer attaches: the read clock starts over, the frame age does not,
+  // and nothing is counted as a read.
+  monitor.note_sampling_resumed();
+  const molink::pipeline_snapshot resumed = monitor.peek();
+  expect(resumed.since_read_us == 0,
+         "resuming restarts the read age");
+  expect(resumed.since_frame_us == 60000000,
+         "resuming leaves the frame age alone");
+  expect(resumed.captured == 1 && resumed.grabs == 0 &&
+             resumed.grab_skips == 0,
+         "resuming is not a read and counts no frame");
+  expect(molink::classify_capture_liveness(
+             resumed.sampled, resumed.since_read_us, resumed.since_frame_us,
+             true) == capture_liveness::idle,
+         "the first poll after a resume is idle, never stalled");
+}
+
 }  // namespace
 
 int main() {
@@ -248,6 +322,8 @@ int main() {
   test_grab_samples();
   test_grab_skips();
   test_capture_liveness();
+  test_liveness_verdict();
+  test_resume_restarts_the_read_clock();
   test_peek_does_not_reset();
   test_sample_cap_keeps_the_distribution();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

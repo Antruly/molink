@@ -71,6 +71,11 @@ struct pipeline_snapshot {
   /// both reads that published a frame and slots it ruled out before reading
   /// anything. 0 when the backend never sampled.
   uint64_t since_read_us = 0;
+  /// Whether @ref since_read_us describes a real read. An age of 0 is
+  /// ambiguous by itself -- a read that just happened and a backend that never
+  /// sampled look identical -- so liveness needs this bit to answer.
+  bool sampled = false;
+
   /// Sampling slots the backend ruled out before reading the screen because
   /// the server reported no change (X11 with the damage watch). Together with
   /// `grabs` it says how much of the timer the backend still pays for: a
@@ -89,6 +94,40 @@ struct pipeline_snapshot {
 /// Nearest-rank percentile. `samples` is copied and sorted; pass an empty
 /// vector and the result is 0.
 uint64_t percentile95(std::vector<uint64_t> samples);
+
+/// What the two liveness ages mean when read together. The host reports the
+/// name in `/api/stats` and in the `video.pipeline` line, so a panel, an
+/// operator reading the log and the acceptance suite all apply the same
+/// thresholds instead of each inventing their own from two numbers.
+enum class capture_liveness : uint8_t {
+  unknown = 0,  ///< no screen read has been recorded since startup
+  live,         ///< frames are still being published
+  idle,         ///< reads continue, the desktop simply is not changing
+  paused,       ///< nobody is watching, so the capture thread sleeps
+  stalled,      ///< a viewer wants pixels but the reads stopped
+  count,
+};
+
+/// A healthy loop with a viewer samples at least once a second (X11's static
+/// floor is 1 Hz), so five seconds without a read is no longer "nothing
+/// changed" -- the loop itself stopped. Kept well above the floor so a slow
+/// grab or a busy scheduler cannot fake a stall.
+inline constexpr uint64_t kCaptureStallReadUs = 5'000'000;
+/// Frame age that separates "a picture just went out" from a still desktop.
+inline constexpr uint64_t kCaptureIdleFrameUs = 2'000'000;
+
+const char* capture_liveness_name(capture_liveness state);
+
+/// Classify the ages a snapshot carries. @p sampled is whether the backend
+/// ever read the screen (0 is also the age of a read that just happened), and
+/// @p watching is whether the host currently expects reads -- the capture
+/// thread sleeps when nobody watches, so a long age there is by design rather
+/// than a stall. Order matters: paused outranks everything (no reader exists),
+/// a stall outranks idle (a stale read is the reason idle is idle).
+capture_liveness classify_capture_liveness(bool sampled,
+                                           uint64_t since_read_us,
+                                           uint64_t since_frame_us,
+                                           bool watching);
 
 /// Collects one capture/send window. Thread-safe: capture publishes, the
 /// session thread records sends and queue depth, and the supervisor takes the
@@ -115,6 +154,10 @@ class pipeline_monitor {
   /// One sampling slot the backend skipped before reading the screen because
   /// the server said nothing changed.
   void note_grab_skip();
+  /// The capture thread resumed sampling (a viewer attached). Restarts the
+  /// read-age clock without counting a read: the ages describe an interval
+  /// the loop was running, and the pause before it is not part of that.
+  void note_sampling_resumed();
   /// One packet handed to a transport. @p capture_done_us stamps the picture
   /// it carries, so the age is the time the viewer's copy spent in the host.
   void note_sent(uint64_t capture_done_us, uint64_t bytes);

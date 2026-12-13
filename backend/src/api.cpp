@@ -4452,7 +4452,8 @@ app.get("/api/state",
             for (const session_info& s : sessions) {
               if (s.authenticated) ++input.authenticated_sessions;
             }
-            input.pipeline = video_pipeline().peek();
+            const pipeline_snapshot pipe = video_pipeline().peek();
+            input.pipeline = pipe;
             input.rss_bytes = platform::process_rss_bytes();
             const auto sampled_at = std::chrono::steady_clock::now();
             const uint64_t now_us =
@@ -4501,11 +4502,24 @@ app.get("/api/state",
             // growing together means the capture loop is not running.
             pipeline["since_frame_ms"] = summary.since_frame_ms;
             pipeline["since_read_ms"] = summary.since_read_ms;
+            // The ages only become an answer once something applies
+            // thresholds to them. The host does it once, here, so the panel,
+            // the `video.pipeline` line and the acceptance suite read the same
+            // verdict: paused (nobody watching, the thread sleeps), unknown
+            // (no read yet), stalled (a viewer is waiting but reads stopped),
+            // idle (reads continue, the desktop is still) or live.
+            pipeline["state"] = capture_liveness_name(classify_capture_liveness(
+                pipe.sampled, pipe.since_read_us, pipe.since_frame_us,
+                deps.capture && deps.capture->active()));
             j["pipeline"] = std::move(pipeline);
             if (deps.capture) {
               const capture_stats stats = deps.capture->stats();
               j["capture"]["backend"] = deps.capture->backend();
               j["capture"]["running"] = deps.capture->running();
+              // The expectation behind `pipeline.state`: when this is false
+              // the thread is asleep on purpose, so no age can be read as a
+              // stall.
+              j["capture"]["active"] = deps.capture->active();
               j["capture"]["frames"] = stats.frames;
               j["capture"]["keyframes"] = stats.keyframes;
               j["capture"]["bytes"] = stats.bytes;

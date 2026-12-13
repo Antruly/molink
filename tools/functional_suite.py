@@ -219,6 +219,11 @@ async def desktop_session(port: int, token: str, timeout: float,
             # session is still live; /api/stats drops it once the socket closes.
             try:
                 stats = http_json(port, "/api/stats", token=api_token)
+                # The liveness verdict is most meaningful here: this session is
+                # a live desktop viewer, so the capture thread has to be awake
+                # and reading. Sampled from the same reply as the latency.
+                result["capture_state"] = (stats.get("pipeline") or {}).get("state")
+                result["capture_active"] = (stats.get("capture") or {}).get("active")
                 live = [s for s in stats.get("sessions", [])
                         if int(s.get("frames_sent", 0)) > 0]
                 if live:
@@ -1194,6 +1199,19 @@ def main() -> int:
               f"first frame reached the wire within 800 ms ({first_frame} ms)")
         print(f"note: host-side first frame {first_frame} ms (budget 800 ms)")
 
+        # The liveness verdict, read while that same desktop session was live.
+        # `paused` here would mean the wake-up never reached the capture thread,
+        # `stalled` that the reads stopped while a viewer waited; both are real
+        # failures rather than a still desktop (which reads `idle`).
+        check(desktop.get("capture_active") is True,
+              f"a live desktop viewer keeps capture awake "
+              f"(active={desktop.get('capture_active')})")
+        check(desktop.get("capture_state") in {"live", "idle"},
+              f"a live desktop session reports live or idle capture "
+              f"({desktop.get('capture_state')})")
+        print(f"note: capture state during the session "
+              f"{desktop.get('capture_state')}")
+
         # M2: the per-channel backlog must be observable per viewer, not only
         # as a host-wide aggregate. Both fields are answers even when idle
         # (0 drops, 0 bytes); a missing key means the panel cannot attribute
@@ -1261,6 +1279,37 @@ def main() -> int:
                   "exactly one monitor is marked current")
         print(f"note: {display_count} monitor(s), capturing #{current_display} "
               f"{display.get('width')}x{display.get('height')}")
+
+        # The host turns the two liveness ages into one verdict, so the panel,
+        # the `video.pipeline` line and this suite cannot disagree about what a
+        # still desktop looks like. `capture.active` is the expectation behind
+        # it: with no viewer the capture thread sleeps and a long age is by
+        # design, not a stall. `paused` and `active=false` are the same fact, so
+        # the two fields must never contradict each other.
+        try:
+            host_stats = http_json(port, "/api/stats", token=api_token)
+        except Exception:
+            host_stats = {}
+        pipeline = host_stats.get("pipeline") or {}
+        state = pipeline.get("state")
+        capture_active = (host_stats.get("capture") or {}).get("active")
+        check(state in {"live", "idle", "paused", "stalled", "unknown"},
+              f"/api/stats pipeline carries the capture verdict ({state})")
+        check(isinstance(capture_active, bool),
+              f"/api/stats capture says whether reads are expected "
+              f"({capture_active})")
+        if capture_active is False:
+            check(state == "paused",
+                  f"a host whose capture thread sleeps reports paused "
+                  f"({state})")
+        if state == "paused":
+            check(capture_active is False,
+                  f"paused implies the capture thread is asleep "
+                  f"(active={capture_active})")
+        print(f"note: capture state between sessions {state} "
+              f"(active={capture_active}, "
+              f"since_read_ms={pipeline.get('since_read_ms')}, "
+              f"since_frame_ms={pipeline.get('since_frame_ms')})")
 
         # The capture section carries the same read counters the pipeline line
         # logs. A panel (and this suite) can then tell partial reads from whole
