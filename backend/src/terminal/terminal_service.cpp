@@ -156,6 +156,12 @@ void terminal_service::release_viewer(uint64_t viewer) {
     entry& value = *it->second;
     value.viewers.erase(viewer);
     if (value.owner != viewer) {
+      // Nobody is watching any more: the idle clock starts now, not when the
+      // viewer attached, so a session watched for an hour still gets its full
+      // timeout to be picked up again.
+      if (value.viewers.empty()) {
+        value.last_active = std::chrono::steady_clock::now();
+      }
       ++it;
       continue;
     }
@@ -263,7 +269,13 @@ bool terminal_service::attach(uint64_t viewer, uint64_t id, uint64_t from_seq,
 
 void terminal_service::detach(uint64_t viewer, uint64_t id) {
   entry* value = find(id);
-  if (value != nullptr) value->viewers.erase(viewer);
+  if (value == nullptr) return;
+  value->viewers.erase(viewer);
+  // Only an unwatched session can be reaped; restart its clock here so it is
+  // not reaped the instant the last viewer leaves.
+  if (value->viewers.empty()) {
+    value->last_active = std::chrono::steady_clock::now();
+  }
 }
 
 bool terminal_service::write(uint64_t id, const uint8_t* data,
@@ -342,7 +354,10 @@ void terminal_service::poll() {
       }
     }
 
-    if (now - value.last_active >= idle_timeout_) {
+    // The idle sweep only exists for sessions nobody is watching: the shell a
+    // viewer still has attached may be quiet for hours (a compile, `sleep`,
+    // `tail -f` on an idle log) and must keep running.
+    if (value.viewers.empty() && now - value.last_active >= idle_timeout_) {
       if (!value.session->exited()) {
         pty_kill(value.session->handle());
         diag().log(diag_level::info, "term.idle_close",

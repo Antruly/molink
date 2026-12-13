@@ -411,7 +411,10 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 `kind=2`，客户端发输出帧、id 未 attach、未声明 `terminal` 或终端开关关闭都会收到
 `error`（`code` 分别为 `bad_packet`、`term_not_found`、`channel_off`、
 `terminal_disabled`），不会静默丢弃。连接断开时，该连接开的终端被回收
-（`term.reclaim`），别的连接开的只解除订阅并继续运行。
+（`term.reclaim`），别的连接开的只解除订阅并继续运行。空闲回收只看没有订阅者的
+终端：最后一个订阅者离开后开始计时，30 分钟无活动才杀掉（`term.idle_close`，
+`reason=idle`）。还有订阅者的终端不会因为长时间没有输出被回收——`sleep`、安静
+的编译、`tail -f` 一个暂时没写入的日志都不会在眼皮底下被关掉。
 
 ### 4.2 控制消息
 

@@ -275,6 +275,40 @@ void test_viewer_disconnect_keeps_attached_terminal() {
          "the owner's disconnect reclaims it");
 }
 
+/// The idle sweep exists to reap terminals nobody is looking at. A viewer
+/// watching a job that simply prints nothing (`sleep`, a quiet compile,
+/// `tail -f` on an idle log) must not have it killed under them.
+void test_idle_timeout_spares_watched_terminal() {
+  using namespace std::chrono;
+  molink::terminal_service service(molink::terminal_service::kDefaultRingBytes,
+                                   milliseconds(120));
+  const uint64_t viewer = service.register_viewer();
+  std::string error;
+  const uint64_t id =
+      service.open(viewer, "/bin/sh -c 'sleep 30'", 80, 24, error);
+  expect(id != 0, "viewer opens a silent terminal");
+  if (id == 0) {
+    std::fprintf(stderr, "  open error: %s\n", error.c_str());
+    return;
+  }
+
+  std::this_thread::sleep_for(milliseconds(300));
+  service.poll();
+  expect(service.has_session(id),
+         "a watched terminal survives the idle timeout");
+
+  service.detach(viewer, id);
+  std::this_thread::sleep_for(milliseconds(300));
+  service.poll();
+  expect(!service.has_session(id),
+         "the same terminal is reaped once nobody watches it");
+  const std::string log = molink::diag().tail(20);
+  expect(log.find("term.idle_close") != std::string::npos,
+         "the reap is logged as term.idle_close");
+  expect(log.find("reason=idle") != std::string::npos,
+         "the reap log carries reason=idle");
+}
+
 }  // namespace
 
 int main() {
@@ -287,6 +321,7 @@ int main() {
   test_ring_buffer();
   test_viewer_disconnect_reclaims();
   test_viewer_disconnect_keeps_attached_terminal();
+  test_idle_timeout_spares_watched_terminal();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
