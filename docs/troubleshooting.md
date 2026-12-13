@@ -86,6 +86,9 @@ libX11 的显示器锁与请求序号握手就在这些线程之间共享（issu
 决定要不要把 damage 事件接回来时看这两个数：`grab_p95_ms` 占到目标帧间隔一半以上，
 另起一条纯 xcb 连接才有明显收益。
 
+0.12.313 起宿主「运行统计」卡也显示「抓屏耗时 P95」，悬停能看到窗口内的次数与最慢一次，
+不用翻日志。
+
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
 验收会把它原样收进 `host_output` 并在 `problems` 第一行写成「aborted inside libX11」，

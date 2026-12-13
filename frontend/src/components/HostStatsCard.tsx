@@ -67,9 +67,17 @@ function audioFormat(
   return `${rate} · ${layout}`
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({
+  label,
+  value,
+  hint,
+}: {
+  label: string
+  value: string
+  hint?: string
+}) {
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" title={hint}>
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted">
         {label}
       </div>
@@ -214,6 +222,16 @@ export function HostStatsCard() {
           <Metric
             label={t('stats.encodeP95')}
             value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
+          />
+        ) : null}
+        {stats.pipeline.measured && (pipeline.grabs ?? 0) > 0 ? (
+          <Metric
+            label={t('stats.grabP95')}
+            value={`${((pipeline.grab_p95_us ?? 0) / 1000).toFixed(1)} ms`}
+            hint={t('stats.grabHint', {
+              value: pipeline.grabs ?? 0,
+              max: ((pipeline.grab_max_us ?? 0) / 1000).toFixed(1),
+            })}
           />
         ) : null}
       </div>

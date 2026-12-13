@@ -898,6 +898,12 @@ export interface HostStats {
     drop_ratio: number
     age_p95_us: number
     encode_p95_us: number
+    /// Cost of the host's own screen read over the window. Cores before
+    /// 0.12.312 omit these, and backends that do not time the read report 0;
+    /// both mean "not measured", not "free".
+    grabs?: number
+    grab_p95_us?: number
+    grab_max_us?: number
   }
   capture?: {
     backend: string
