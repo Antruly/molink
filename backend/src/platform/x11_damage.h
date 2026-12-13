@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include "platform/damage_region.h"
+
 namespace molink {
 
 /// Watches the root window for damage over a connection of its own.
@@ -37,10 +39,23 @@ class x11_damage_watch {
   /// True once open() has subscribed successfully.
   bool available() const { return connection_ != nullptr; }
 
+  /// Polls for damage. Returns true when the server reported a change since
+  /// the previous call, and in that case leaves the union of every notified
+  /// rectangle in @p region (screen coordinates, not yet clipped to the
+  /// screen). The subscription runs at the bounding-box level, so a change
+  /// carries the rectangle that covers it and the capture loop can read just
+  /// that. The server-side region is cleared before returning, so the caller
+  /// should read the screen right after this call: anything that changes
+  /// later arrives as a fresh event. Never blocks.
+  bool take_damage(damage_rect& region);
+
   /// True when the server reported damage since the previous call. Never
   /// blocks: one poll of the socket, then the region is cleared so the next
   /// change produces a fresh event.
-  bool take_dirty();
+  bool take_dirty() {
+    damage_rect ignored;
+    return take_damage(ignored);
+  }
 
  private:
   void* connection_ = nullptr;  ///< xcb_connection_t*, kept out of the header

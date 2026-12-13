@@ -71,8 +71,13 @@ bool x11_damage_watch::open(const char* display_name, uint32_t root,
   }
 
   const uint32_t damage = xcb_generate_id(connection);
+  // BOUNDING_BOX rather than NON_EMPTY: the empty/non-empty transition only
+  // says *that* something changed, and reports the whole window as the area,
+  // which leaves nothing for the capture loop to read partially. The bounding
+  // box level reports the smallest rectangle covering what changed, still as
+  // one event per change rather than one per drawing operation.
   const xcb_void_cookie_t cookie = xcb_damage_create_checked(
-      connection, damage, root, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+      connection, damage, root, XCB_DAMAGE_REPORT_LEVEL_BOUNDING_BOX);
   xcb_generic_error_t* error = xcb_request_check(connection, cookie);
   if (error != nullptr) {
     err = "the X server refused the damage subscription (error " +
@@ -98,7 +103,7 @@ void x11_damage_watch::close() {
   event_base_ = 0;
 }
 
-bool x11_damage_watch::take_dirty() {
+bool x11_damage_watch::take_damage(damage_rect& region) {
   if (connection_ == nullptr) return false;
   xcb_connection_t* connection = as_connection(connection_);
 
@@ -108,6 +113,14 @@ bool x11_damage_watch::take_dirty() {
     if ((event->response_type & 0x7f) ==
         static_cast<uint8_t>(event_base_ + XCB_DAMAGE_NOTIFY)) {
       dirty = true;
+      // The reported area is what moved in the root; the subscription runs at
+      // the bounding-box level, so the union of the events is exactly what has
+      // to be re-read.
+      const auto* notify =
+          reinterpret_cast<const xcb_damage_notify_event_t*>(event);
+      region = merge_damage(region, damage_rect{notify->area.x, notify->area.y,
+                                                notify->area.width,
+                                                notify->area.height});
     }
     std::free(event);
   }
@@ -142,7 +155,7 @@ bool x11_damage_watch::open(const char*, uint32_t, std::string& err) {
 
 void x11_damage_watch::close() {}
 
-bool x11_damage_watch::take_dirty() { return false; }
+bool x11_damage_watch::take_damage(damage_rect&) { return false; }
 
 }  // namespace molink
 

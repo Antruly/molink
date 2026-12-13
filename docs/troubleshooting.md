@@ -97,8 +97,31 @@ issue #628 那条断言没有新的进入路径。判定在抓屏线程里：「
 - 扩展缺失、版本不对或 socket 断掉时 `capture.damage=timer-only`（diag 日志带 `reason`），
   循环回到 0.12.311 的定时采样，不会因为「没人报变化」冻住画面。
 
-症状对照：静止画面 `grab_skips` 应远大于 `grabs`；如果 `grab_skips=0` 且 `grabs` 按目标帧率增长，
-先看 diag 里的 `capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
+0.12.315 起订阅级别从 `NON_EMPTY` 换成 `BOUNDING_BOX`：前者只回答「有没有变」，事件里的
+`area` 是整个 root（1920×1080），拿不到该读哪儿。改级别后事件带的是变化区域的最小外接矩形，
+抓屏线程就只读这一块（`capture_region`）再贴回上一帧，其余像素沿用旧值——画面内容与整屏读
+逐像素一致，代价按变化面积算。面积超过屏幕的 1/8（`kPartialGrabAreaDivisor`）时仍走共享内存
+整屏读，因为 `XShmGetImage` 需要与读取区域等大的段，为一个小矩形重新 attach 比重读更贵。
+
+- 统计：`video.pipeline` 与 `/api/stats` 多 `grab_p95_us`（亚毫秒读在毫秒列为 0）、
+  `rect_grabs`（只读矩形的次数，即 `/api/stats` 的 `capture.rect_grabs`）与
+  `grab_region`（最近一次矩形尺寸）。
+- 对照开关：`MOLINK_CAPTURE_DAMAGE=0` 强制回到定时整屏采样，同一个二进制就能 A/B；
+  diag 记 `capture.damage=timer-only reason="disabled by MOLINK_CAPTURE_DAMAGE=0"`。
+
+本机 1920×1080、Xvfb `:99`、一个 160×100 的窗口每 100 ms 换色、15 fps 目标，同一份桌面：
+
+```
+timer-only            grabs=30/2s grab_skips=0 grab_p95_us=2619 grab_max_ms=2 rect_grabs=0
+damage + partial      grabs=20/2s grab_skips=6 grab_p95_us=116  grab_max_ms=0 rect_grabs=168 grab_region=160x100
+```
+
+同一段画面两张图（viewer 按 tile 拼出的画布 vs X server 自己读的 `XGetImage`）：1920×1080、
+8 294 400 字节，sha256 相同，`IDENTICAL: every pixel matches the X server`。
+
+症状对照：静止画面 `grab_skips` 应远大于 `grabs`；`rect_grabs` 长期为 0 而 `grabs` 按目标帧率
+增长，说明变化区域一直超过 1/8，或者又是 `capture.damage=timer-only`。先看 diag 里的
+`capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
 `X11 damage subscription off`）。
 
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：

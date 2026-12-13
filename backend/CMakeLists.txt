@@ -1678,6 +1678,18 @@ set_target_properties(molink-core-pipeline-stats-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME pipeline_stats COMMAND molink-core-pipeline-stats-test)
 
+# Damage rectangles: the union of the notify events, the clip against the
+# screen, the threshold between a partial read and a full one, and the copy
+# that drops a patch into the frame. Header-only, so the test builds nothing
+# but itself.
+add_executable(molink-core-damage-region-test
+  tests/damage_region_test.cpp
+)
+target_include_directories(molink-core-damage-region-test PRIVATE src)
+set_target_properties(molink-core-damage-region-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME damage_region COMMAND molink-core-damage-region-test)
+
 # Input event validation and the legacy key aliases. Pure platform-neutral
 # code: a fake injector checks every rejected path still carries a message.
 add_executable(molink-core-input-event-test
