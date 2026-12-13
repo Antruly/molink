@@ -327,7 +327,13 @@ class capture_source {
   /// Whether capture is currently expected to sample. Liveness reporting uses
   /// it to tell "the thread is asleep because nobody watches" from "the thread
   /// stopped while a viewer is waiting".
-  virtual bool active() const { return false; }
+  ///
+  /// Pure on purpose: a default (`false`) made a proxy that simply forgot to
+  /// answer look like a sleeping host, and the only symptom was a Windows
+  /// viewer being told its capture was `paused` while frames were arriving.
+  /// Implementers are `capture_base` (the real sources) and `capture_switch`
+  /// (the secure-desktop proxy), and the compiler now names both.
+  virtual bool active() const = 0;
 
   /// Change the target capture rate (1..60). Used by the adaptive quality
   /// controller when a client reports high latency or low bandwidth. Sources
