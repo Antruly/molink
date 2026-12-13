@@ -93,6 +93,10 @@ struct api_deps {
   std::shared_ptr<std::atomic<bool>> tcp_available;
   /// Set once the HTTP/3 WebSocket listener is accepting.
   std::shared_ptr<std::atomic<bool>> http3_available;
+  /// Set once the browser-facing WebTransport endpoint is accepting. Whether a
+  /// browser can actually use it also depends on the build advertising
+  /// WebTransport in HTTP/3 SETTINGS; /api/transports keeps the two apart.
+  std::shared_ptr<std::atomic<bool>> webtransport_available;
   /// Called on the app loop after the remote-access switch changes, so the
   /// QUIC listener can move between loopback and the configured bind address.
   std::function<void(bool allow_remote)> on_access_changed;

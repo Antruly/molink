@@ -349,6 +349,7 @@ set(MOLINK_CORE_SOURCES
   src/transport/quic_relay_transport.cpp
   src/transport/udp_relay_transport.cpp
   src/transport/h3_relay_transport.cpp
+  src/transport/transport_catalogue.cpp
   src/transport/tls_pin.cpp
   src/transport/relay_ladder.cpp
   src/transport/switchable_transport.cpp
@@ -2959,6 +2960,19 @@ target_include_directories(molink-core-wt-framing-test PRIVATE src)
 set_target_properties(molink-core-wt-framing-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME wt_framing COMMAND molink-core-wt-framing-test)
+
+# What /api/transports may claim about the browser WebTransport endpoint: the
+# listener and the HTTP/3 SETTINGS advertisement are separate conditions, and
+# only both together make a browser handshake work.
+add_executable(molink-core-transport-catalogue-test
+  tests/transport_catalogue_test.cpp
+  src/transport/transport_catalogue.cpp
+)
+target_include_directories(molink-core-transport-catalogue-test PRIVATE src)
+set_target_properties(molink-core-transport-catalogue-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME transport_catalogue
+         COMMAND molink-core-transport-catalogue-test)
 
 # The unified encoder face is policy only: the ladder and the backend list.
 add_executable(molink-core-video-encoder-test

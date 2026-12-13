@@ -259,6 +259,16 @@ capture
       仍不接进 Functional 作业：它要真实 Chrome 与一个监听了 UDP 的端点，
       在 CI runner 上失败时最难分辨的是"环境没有浏览器"还是"协议退步" ——
       等 WT 有原生客户端覆盖再考虑，理由记在这里而不是靠记忆。
+- [x] `/api/transports` 把 WebTransport 端点的两半条件分开报：`available` 只有
+      「端点监听在」**且**「本构建在 HTTP/3 SETTINGS 里通告」同时成立才为真；
+      监听在但没通告时 `available:false`，note 直接点名缺的是 SETTINGS。
+      映射收在 `transport/transport_catalogue`（三态，单测 `transport_catalogue`
+      8 项），调用点只负责把运行时那一半传进去。装好的包（尤其 Windows 仍走
+      `UVCPP_VERSION=1.12.0` 归档，`MOLINK_HAVE_WT_SETTINGS=0`）现在一条
+      `/api/transports` 就能看出浏览器 WT 能不能用，不必再让 Chrome 去试。
+      本机实测两条腿：`build-wt116`（1.16.0，设置位=1）→ `available:true`；
+      `build`（默认前缀，设置位=0）→ `available:false` 且同端口 UDP 确实在
+      监听——正是过去会被误报成可用的那一半。
 - [x] WebTransport 断开回退：会话或通道断开时页面用 resume token 重开原 WebSocket
       继续（不需要新的接入码），并在本次页面生命周期内不再尝试 WebTransport，
       避免在两种传输之间来回切换；WT 尚未接管时失败则直接沿用还开着的 socket。
@@ -274,6 +284,31 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（/api/transports 分清「监听在」与「浏览器真能用」）
+
+- 浏览器互操作要两件事同时成立：h3 端点在监听（运行时），且本构建在 HTTP/3
+  SETTINGS 里通告 WebTransport（编译期）。以前 `/api/transports` 连 WebTransport
+  都不列，`webtransport_available` 这个原子量又只表示监听起来了 —— 0.12.3xx
+  那一周卡住的形状正是「监听为真、通告为假」：浏览器 `ready` 报
+  `ERR_METHOD_NOT_SUPPORTED`，宿主一条日志都没有。
+- `transport/transport_catalogue` 把这件事做成三态（`not_listening` /
+  `listening_without_settings` / `listening_with_settings`），`available` 只在
+  第三态为真，note 点出缺的那一半；`/api/transports` 增加 `webtransport`
+  条目与 `ports.webtransport`，`api_deps` 增加 `webtransport_available`。
+- 本机实测（Ubuntu 26.10）：
+  - `build-wt116`（libuvcpp 1.16.0，`MOLINK_HAVE_WT_SETTINGS=1`）→
+    `{"available":true,"name":"webtransport","port":52557,"role":"web",
+    "secure":true}`，同一 UDP 端口确认已监听；
+  - `build`（默认前缀，`MOLINK_HAVE_WT_SETTINGS=0`）→ `available:false`，
+    note 为「listener is up but this build does not advertise WebTransport in
+    HTTP/3 SETTINGS, so browsers refuse the handshake」，同一端口 UDP 同样在
+    监听（即过去会被误报成可用的那一半）。
+  - `ctest`（`build-wt116`，138 项）：新增 `transport_catalogue` 8 项通过；
+    `update_service` 在本机段错误，用未改动的 main 重编同一目标同样段错误，
+    与本改动无关，另案处理；其余全过（3 项 NVENC/网络用例照旧跳过）。
+- 现在装好的包（尤其 Windows 走 `UVCPP_VERSION=1.12.0` 归档）一条
+  `/api/transports` 就能看出浏览器 WebTransport 是否可用，不用再开 Chrome 试。
 
 ### 2026-12-13（装机包里的浏览器 WebTransport：UVCPP_REF 抬到 v1.16.0）
 

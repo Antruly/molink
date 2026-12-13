@@ -980,6 +980,7 @@ int main(int argc, char** argv) {
 #endif
   deps.quic_available = quic_available;
   deps.http3_available = http3_available;
+  deps.webtransport_available = webtransport_available;
   session_opts.quic_available = quic_available;
   session_opts.http3_available = http3_available;
   // Remote terminal. Created before the listeners below: their handler

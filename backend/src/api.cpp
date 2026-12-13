@@ -29,6 +29,12 @@
 #ifndef MOLINK_HAVE_NVENC
 #define MOLINK_HAVE_NVENC 0
 #endif
+// Set by CMake by probing libuvcpp for `set_webtransport_max_sessions()`. Only
+// molink-core sees this definition; a build that compiles api.cpp elsewhere
+// must still see the conservative value rather than fail on `#if`.
+#ifndef MOLINK_HAVE_WT_SETTINGS
+#define MOLINK_HAVE_WT_SETTINGS 0
+#endif
 #if MOLINK_HAVE_NVENC
 #include "capture/nvenc_av1_encoder.h"
 #endif
@@ -56,6 +62,7 @@
 #include "server_status_json.h"
 #include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
+#include "transport/transport_catalogue.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
@@ -1082,6 +1089,28 @@ app.get("/api/state",
             add("http3", "data",
                 deps.http3_available && deps.http3_available->load(), true,
                 http3_port, "WebSocket over HTTP/3 (RFC 9220)");
+            // The browser-facing h3 door has its own port and certificate, and
+            // two separate conditions decide whether a page can use it: the
+            // endpoint is listening (runtime) and this build advertises
+            // WebTransport in HTTP/3 SETTINGS (compile time). Reporting only
+            // the socket would advertise a handshake no browser completes --
+            // see transport_catalogue.h for why that stays two states.
+            const int wt_port = port_of(&network_settings::webtransport_port,
+                                        deps.config.webtransport_port);
+            const bool wt_listening =
+                deps.webtransport_available && deps.webtransport_available->load();
+            const transport_catalogue::webtransport_state wt_state =
+                !wt_listening
+                    ? transport_catalogue::webtransport_state::not_listening
+                    : (MOLINK_HAVE_WT_SETTINGS
+                           ? transport_catalogue::webtransport_state::
+                                 listening_with_settings
+                           : transport_catalogue::webtransport_state::
+                                 listening_without_settings);
+            add("webtransport", "web",
+                transport_catalogue::webtransport_available(wt_state), true,
+                wt_port, transport_catalogue::webtransport_note(wt_state));
+            j["ports"]["webtransport"] = wt_port;
             // While remote access is off the listener stays on loopback, so
             // only a loopback caller can actually reach it.
             const bool quic_reachable =
