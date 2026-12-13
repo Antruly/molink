@@ -62,6 +62,11 @@ x11.connection label=input fd=13 opener=8180 own=0
 这组行是唯一的判据：`own=1` 说明这条连接自己的队列里出现了它没发过的请求（套接字上有外来流量，或连接已被关掉、fd 被复用）；
 `own=0` 则说明有线程在读不属于它的连接。两条同 `fd` 的 `x11.connection` 行则是 fd 复用的直接证据。
 
+视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
+libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
+验收会把它原样收进 `host_output` 并在 `problems` 第一行写成「aborted inside libX11」，
+不用再靠栈和 `xcb_io.c` 行号去猜是哪一条断言。
+
 ### Windows：用 cdb / WinDbg 打开 minidump
 
 ```
