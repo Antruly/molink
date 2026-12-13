@@ -308,6 +308,7 @@ set(MOLINK_CORE_SOURCES
   src/platform/console_exit_windows.cpp
   src/platform/console_exit_posix.cpp
   src/platform/file_info.cpp
+  src/platform/x11_damage.cpp
   src/platform/net_addresses.cpp
   src/platform/host_address.cpp
   src/input/x11_input.cpp
@@ -743,6 +744,32 @@ if(MOLINK_BUILD_CORE)
   else()
     target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_X11=0)
     message(STATUS "molink: X11 screen capture unavailable; synthetic frames only")
+  endif()
+
+  # XDamage over a connection of its own (libxcb, platform/x11_damage.cpp).
+  # 0.12.311 removed the damage subscription together with the libX11 event
+  # loop that tripped issue #628; the subscription is what told the capture
+  # thread that the screen was static, so without it every sampling slot reads
+  # the whole screen. This puts the subscription back on a socket libX11 never
+  # touches. Optional: when the headers are missing the loop keeps sampling.
+  set(MOLINK_HAVE_XCB_DAMAGE 0)
+  if(MOLINK_HAVE_X11)
+    find_path(XCB_DAMAGE_INCLUDE_DIR xcb/damage.h)
+    find_library(XCB_DAMAGE_LIBRARY xcb-damage)
+    find_library(XCB_LIBRARY xcb)
+    if(XCB_DAMAGE_INCLUDE_DIR AND XCB_DAMAGE_LIBRARY AND XCB_LIBRARY)
+      set(MOLINK_HAVE_XCB_DAMAGE 1)
+    endif()
+  endif()
+  if(MOLINK_HAVE_XCB_DAMAGE)
+    target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_XCB_DAMAGE=1)
+    target_include_directories(molink-core PRIVATE ${XCB_DAMAGE_INCLUDE_DIR})
+    target_link_libraries(molink-core PRIVATE ${XCB_DAMAGE_LIBRARY}
+      ${XCB_LIBRARY})
+    message(STATUS "molink: X11 damage subscription enabled (libxcb)")
+  else()
+    target_compile_definitions(molink-core PRIVATE MOLINK_HAVE_XCB_DAMAGE=0)
+    message(STATUS "molink: X11 damage subscription off; the capture loop samples on its timer")
   endif()
 
   # Wayland capture and input go through xdg-desktop-portal: ScreenCast over

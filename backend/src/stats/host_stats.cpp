@@ -39,6 +39,7 @@ host_stats summarise(const host_stats_input& input) {
   out.grab_p95_us = p.grab_p95_us;
   out.grab_max_us = p.grab_max_us;
   out.grabs = p.grabs;
+  out.grab_skips = p.grab_skips;
   out.window_us = p.window_us;
   out.kbps = p.kbps;
   out.measured = p.window_us > 0;

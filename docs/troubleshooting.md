@@ -74,7 +74,7 @@ libX11 的显示器锁与请求序号握手就在这些线程之间共享（issu
 0.12.311 起抓屏连接不再读 X 事件队列：X11 采集去掉了 XDamage 订阅与 `XPending`/`XNextEvent` 循环，
 改成每个采样槽整屏 `XShmGetImage`、变化仍由瓦片差分判定（画面不动时降到 10 Hz 采样）；Wayland portal
 那条父窗口连接也补上了 `x11_call_guard`。断言因此没有触发路径，抓屏侧剩下的只有请求/应答型调用。
-代价是 X11 下不再按受损矩形做局部抓取，恢复事件驱动采集要另起一条纯 xcb 连接（见 issue #628 的后续项）。
+代价是 X11 下不再按受损矩形做局部抓取（整屏读取仍在，只是少了「没人动就不读」的判断）。
 如果再看到这个断言，按上面的转储行先定位是哪条连接；`capture` 标签的那条不应再出现。
 
 0.12.312 起这条代价有了实测值：`video.pipeline` 行与 `/api/stats` 的 `pipeline` 都有
@@ -83,11 +83,23 @@ libX11 的显示器锁与请求序号握手就在这些线程之间共享（issu
 `XDG_SESSION_TYPE=x11` 强制 X11 后端实测：静止桌面按 10 Hz 采样时 `grabs=20/2s`、
 `grab_p95_ms=2`、`grab_max_ms=3`，即空闲约占单核 2–3%；同一份整屏读取按 30 fps 跑约 6–9%、
 60 fps 约 12–18%（抓取耗时随分辨率线性增长，这里按同一读数折算，不是实测）。
-决定要不要把 damage 事件接回来时看这两个数：`grab_p95_ms` 占到目标帧间隔一半以上，
-另起一条纯 xcb 连接才有明显收益。
 
 0.12.313 起宿主「运行统计」卡也显示「抓屏耗时 P95」，悬停能看到窗口内的次数与最慢一次，
 不用翻日志。
+
+0.12.314 起 damage 订阅回来了，但走的是另一条连接：`platform/x11_damage.cpp` 用 libxcb 自己连一次
+服务器、只在这个 socket 上 `xcb_poll_for_event`，抓屏的 libX11 Display 依旧只做请求/应答，
+issue #628 那条断言没有新的进入路径。判定在抓屏线程里：「没有整帧请求、没有待处理的输入、
+服务器也没报变化」的槽位直接跳过整屏读取，`video.pipeline` 与 `/api/stats` 多一个
+`grab_skips` 计数——`grabs + grab_skips` 就是循环实际跑到采样率。两条兜底：
+
+- 最多连续 1 s 不读屏（`kStaticGrabGap`），漏事件、合成器不报变化时最多晚 1 s 就会补一帧；
+- 扩展缺失、版本不对或 socket 断掉时 `capture.damage=timer-only`（diag 日志带 `reason`），
+  循环回到 0.12.311 的定时采样，不会因为「没人报变化」冻住画面。
+
+症状对照：静止画面 `grab_skips` 应远大于 `grabs`；如果 `grab_skips=0` 且 `grabs` 按目标帧率增长，
+先看 diag 里的 `capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
+`X11 damage subscription off`）。
 
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），

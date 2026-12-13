@@ -57,6 +57,12 @@ struct pipeline_snapshot {
   uint64_t grab_p95_us = 0;
   uint64_t grab_max_us = 0;
   uint64_t grabs = 0;
+  /// Sampling slots the backend ruled out before reading the screen because
+  /// the server reported no change (X11 with the damage watch). Together with
+  /// `grabs` it says how much of the timer the backend still pays for: a
+  /// still desktop should show skips far above grabs, and backends that can
+  /// not answer the question report 0.
+  uint64_t grab_skips = 0;
   /// Time from the last input event to the start of the grab, for captures
   /// that happened while the viewer was active (at most 1 s after input).
   uint64_t input_delay_p95_us = 0;
@@ -92,6 +98,9 @@ class pipeline_monitor {
   /// wall time the screen read took; 0 means the backend did not measure it
   /// and adds no sample.
   void note_grab(uint64_t grab_us);
+  /// One sampling slot the backend skipped before reading the screen because
+  /// the server said nothing changed.
+  void note_grab_skip();
   /// One packet handed to a transport. @p capture_done_us stamps the picture
   /// it carries, so the age is the time the viewer's copy spent in the host.
   void note_sent(uint64_t capture_done_us, uint64_t bytes);
@@ -137,6 +146,7 @@ class pipeline_monitor {
   uint64_t bytes_ = 0;
   uint64_t grabs_ = 0;
   uint64_t grab_max_us_ = 0;
+  uint64_t grab_skips_ = 0;
   uint64_t triggers_[static_cast<std::size_t>(capture_trigger::count)] = {};
   std::vector<uint64_t> ages_us_;
   std::vector<uint64_t> encode_us_;

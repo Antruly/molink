@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "platform/display_layout.h"
+#include "platform/x11_damage.h"
 #include "platform/x11_threads.h"
 #include "platform/x11_ledger.h"
 #include "capture/frame_encode.h"
@@ -42,6 +43,13 @@ uint64_t epoch_us() {
 }
 
 int ignore_x_error(Display*, XErrorEvent*) { return 0; }
+
+/// How long a still desktop may go without a screen read even when the damage
+/// watch reports nothing. A missed event, a compositor that forgets to report
+/// or a cursor-only change then costs one second of staleness instead of a
+/// frozen picture; while a viewer is attached it doubles as the keepalive
+/// cadence for a stream with nothing new in it.
+constexpr std::chrono::milliseconds kStaticGrabGap(1000);
 
 uint32_t swap32(uint32_t v) {
   return (v >> 24) | ((v >> 8) & 0x0000ff00u) | ((v << 8) & 0x00ff0000u) |
@@ -251,6 +259,22 @@ class x11_capture final : public capture_base {
     }
     ready.set_value(std::string());
 
+    // Optional: the damage subscription that lets a still desktop cost no
+    // screen reads. It runs on its own xcb connection so the capture Display
+    // stays request/reply (issue #628). Failure only means the loop keeps
+    // sampling on its timer, so it is logged, not fatal.
+    {
+      std::string damage_error;
+      const char* requested_display = std::getenv("MOLINK_DISPLAY");
+      const bool watched = damage_watch_.open(
+          requested_display, static_cast<uint32_t>(root_), damage_error);
+      diag().log(diag_level::info, "capture.damage",
+                 watched ? "xcb" : "timer-only",
+                 watched ? std::vector<diag_field>{}
+                         : std::vector<diag_field>{
+                               {"reason", damage_error}});
+    }
+
     // Absolute-deadline pacing: the period is the target interval, not the
     // interval plus this frame's encode time.
     const auto now_us = [] {
@@ -354,10 +378,10 @@ class x11_capture final : public capture_base {
       trigger_ = trigger;
       trigger_us_ = trigger_us;
 
-      // The screen is read on every slot now, so "did anything change" is the
-      // tile diff inside publish_frame() rather than an X event: nothing in
-      // this thread reads libX11's event queue any more (issue #628 -- the
-      // request-sequence assert there killed the process during playback).
+      // The screen is read on every slot that has something to look for, so
+      // "did anything change" is the tile diff inside publish_frame(). The
+      // exception is a slot the damage watch can rule out before the read:
+      // nothing due, no input waiting, no damage from the server. See below.
       const bool key = keyframe_requested_.exchange(false) || !have_previous_;
       // Periodic full refresh: it hands late joiners a recent keyframe even
       // when the desktop never changes. The host can shorten it to 1 s from
@@ -367,6 +391,24 @@ class x11_capture final : public capture_base {
       const bool refresh_due = std::chrono::steady_clock::now() - last_full >
                                std::chrono::milliseconds(interval_ms);
       const bool whole = key || refresh_due;
+
+      // Skipping a read is only safe when the server says the screen has not
+      // changed since the last one. The damage watch lives on its own socket
+      // (platform/x11_damage.h), so polling it costs a non-blocking read and
+      // never touches libX11's event queue. One deadline-bounded read per
+      // kStaticGrabGap keeps a missed event from freezing the picture: it
+      // also hands the stream a keepalive frame while the desktop is still.
+      const bool damaged = damage_watch_.available() ? damage_watch_.take_dirty()
+                                                     : false;
+      const bool static_slot =
+          damage_watch_.available() && !whole && !input_ready && !damaged &&
+          std::chrono::steady_clock::now() - last_capture < kStaticGrabGap;
+      if (static_slot) {
+        video_pipeline().note_grab_skip();
+        schedule.note_capture(now_us(), false);
+        idle_sampling = true;
+        continue;
+      }
 
       std::string grab_error;
       produced = false;
@@ -774,6 +816,7 @@ class x11_capture final : public capture_base {
 
   void teardown() {
     platform::x11_call_guard xlib;
+    damage_watch_.close();
     teardown_image();
     // Xlib keeps extension close-down hooks inside the dlopen'd libraries.
     // Close the display before unloading any of them; doing it the other way
@@ -1051,6 +1094,11 @@ class x11_capture final : public capture_base {
   XShmSegmentInfo shminfo_{};
   bool shm_attached_ = false;
   std::atomic<bool> use_shm_{false};
+
+  /// Damage subscription on its own socket (platform/x11_damage.h). Owned by
+  /// the capture thread: opened in thread_main, polled in the loop, closed in
+  /// teardown.
+  x11_damage_watch damage_watch_;
 
   void* xfixes_lib_ = nullptr;
   xfixes_cursor_image* (*get_cursor_image_)(Display*) = nullptr;

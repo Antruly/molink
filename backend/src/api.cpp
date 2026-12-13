@@ -4494,6 +4494,7 @@ app.get("/api/state",
             pipeline["grab_p95_us"] = summary.grab_p95_us;
             pipeline["grab_max_us"] = summary.grab_max_us;
             pipeline["grabs"] = summary.grabs;
+            pipeline["grab_skips"] = summary.grab_skips;
             j["pipeline"] = std::move(pipeline);
             if (deps.capture) {
               const capture_stats stats = deps.capture->stats();

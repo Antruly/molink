@@ -904,6 +904,10 @@ export interface HostStats {
     grabs?: number
     grab_p95_us?: number
     grab_max_us?: number
+    /// Slots the host skipped before reading the screen because the server
+    /// reported no change (X11 damage watch). Absent or 0 means the backend
+    /// cannot answer, not that it never skips.
+    grab_skips?: number
   }
   capture?: {
     backend: string

@@ -231,6 +231,7 @@ export function HostStatsCard() {
             hint={t('stats.grabHint', {
               value: pipeline.grabs ?? 0,
               max: ((pipeline.grab_max_us ?? 0) / 1000).toFixed(1),
+              skipped: pipeline.grab_skips ?? 0,
             })}
           />
         ) : null}

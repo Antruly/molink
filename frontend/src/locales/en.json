@@ -661,7 +661,7 @@
     "stopped": "stopped",
     "encodeP95": "Encode P95",
     "grabP95": "Screen read P95",
-    "grabHint": "{{value}} grabs in the window, slowest {{max}} ms. Samples that found no change and published nothing still count; on X11 this is the cost of polling capture.",
+    "grabHint": "{{value}} grabs in the window, slowest {{max}} ms. {{skipped}} slots were skipped because the server reported no change; grabs that found no change and published nothing still count.",
     "pending": "unauthenticated",
     "rtt": "RTT {{value}} ms",
     "firstFrame": "First frame {{value}} ms",
