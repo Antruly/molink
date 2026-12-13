@@ -7906,6 +7906,15 @@ void session_supervisor::run() {
                 {"tile_scan", std::to_string(capture.last_tile_scan) + "/" +
                                   std::to_string(capture.last_tile_total)});
           }
+          // What the damage source reported: several rectangles whose union
+          // covers the screen is why a slot with two small changes still read
+          // everything (X11 reports one cumulative box per event).
+          if (capture.last_damage_rects > 0) {
+            fields.push_back(
+                {"damage_rects", std::to_string(capture.last_damage_rects)});
+            fields.push_back(
+                {"damage_area", std::to_string(capture.last_damage_area)});
+          }
         }
         fields.push_back(
             {"grab_max_ms", std::to_string(stats.grab_max_us / 1000)});

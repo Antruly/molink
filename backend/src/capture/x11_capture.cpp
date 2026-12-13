@@ -424,8 +424,9 @@ class x11_capture final : public capture_base {
       // kStaticGrabGap keeps a missed event from freezing the picture: it
       // also hands the stream a keepalive frame while the desktop is still.
       damage_rect damage;
+      uint32_t damage_rects = 0;
       const bool damaged = damage_watch_.available()
-                               ? damage_watch_.take_damage(damage)
+                               ? damage_watch_.take_damage(damage, &damage_rects)
                                : false;
       const bool static_slot =
           damage_watch_.available() && !whole && !input_ready && !damaged &&
@@ -455,6 +456,16 @@ class x11_capture final : public capture_base {
                   frame_.size() == static_cast<std::size_t>(width_) * height_ * 4
               ? clamp_damage(local, width_, height_)
               : damage_rect{};
+      // What the server reported, before the crossover decision: how many
+      // rectangles and how much of this monitor they cover. A slot that reads
+      // the whole screen because two far-apart changes were reported shows up
+      // here as rects>1 with an area near the whole screen, which is the
+      // difference between "damage is coarse" and "damage is missing".
+      if (damaged) {
+        note_damage(damage_rects, static_cast<uint64_t>(
+                                       clamp_damage(local, width_, height_)
+                                           .area()));
+      }
       std::string grab_error;
       produced = false;
       bool ok = false;

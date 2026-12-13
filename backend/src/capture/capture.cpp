@@ -975,7 +975,14 @@ capture_stats capture_base::stats() const {
   s.last_dirty_h = stat_dirty_h_.load();
   s.last_tile_scan = stat_tile_scan_.load();
   s.last_tile_total = stat_tile_total_.load();
+  s.last_damage_rects = stat_damage_rects_.load();
+  s.last_damage_area = stat_damage_area_.load();
   return s;
+}
+
+void capture_base::note_damage(uint32_t rects, uint64_t union_area) {
+  stat_damage_rects_.store(rects);
+  stat_damage_area_.store(union_area);
 }
 
 std::shared_ptr<capture_source> start_capture(const capture_options& options,

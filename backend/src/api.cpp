@@ -4510,6 +4510,11 @@ app.get("/api/state",
               j["capture"]["rect_grabs"] = stats.rect_grabs;
               j["capture"]["tile_scan"] = stats.last_tile_scan;
               j["capture"]["tile_total"] = stats.last_tile_total;
+              // What the damage source reported on the last slot that had any:
+              // one rectangle is a local change, several mean the union covers
+              // the gap between them and the read had to cover all of it.
+              j["capture"]["damage_rects"] = stats.last_damage_rects;
+              j["capture"]["damage_area"] = stats.last_damage_area;
               const std::string damage_mode = deps.capture->damage_mode();
               if (!damage_mode.empty()) {
                 j["capture"]["damage"] = damage_mode;

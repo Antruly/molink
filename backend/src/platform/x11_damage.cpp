@@ -103,7 +103,7 @@ void x11_damage_watch::close() {
   event_base_ = 0;
 }
 
-bool x11_damage_watch::take_damage(damage_rect& region) {
+bool x11_damage_watch::take_damage(damage_rect& region, uint32_t* reported) {
   if (connection_ == nullptr) return false;
   xcb_connection_t* connection = as_connection(connection_);
 
@@ -115,12 +115,16 @@ bool x11_damage_watch::take_damage(damage_rect& region) {
       dirty = true;
       // The reported area is what moved in the root; the subscription runs at
       // the bounding-box level, so the union of the events is exactly what has
-      // to be re-read.
+      // to be re-read. Each event carries the area damaged since the last
+      // subtract, so a second event in the same poll covers the first one too:
+      // the union is right, and the count says whether the gap between the
+      // changes is what forced the read to cover it.
       const auto* notify =
           reinterpret_cast<const xcb_damage_notify_event_t*>(event);
       region = merge_damage(region, damage_rect{notify->area.x, notify->area.y,
                                                 notify->area.width,
                                                 notify->area.height});
+      if (reported != nullptr) ++*reported;
     }
     std::free(event);
   }
@@ -155,7 +159,7 @@ bool x11_damage_watch::open(const char*, uint32_t, std::string& err) {
 
 void x11_damage_watch::close() {}
 
-bool x11_damage_watch::take_damage(damage_rect&) { return false; }
+bool x11_damage_watch::take_damage(damage_rect&, uint32_t*) { return false; }
 
 }  // namespace molink
 

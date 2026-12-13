@@ -662,6 +662,7 @@
     "damageWatch": "damage 订阅",
     "timerPoll": "定时采样",
     "capturePathHint": "整屏读 {{full}} 次，局部读 {{rect}} 次；上一帧比较了 {{scan}}/{{total}} 个 tile。显示「定时采样」说明 X 服务器没报变化，静止画面仍会照常读屏。",
+    "capturePathSpread": "最近一次变化由 {{rects}} 个矩形组成、并集覆盖 {{area}} 像素，读取只能覆盖它们的并集。",
     "dxgiRects": "DXGI 脏矩形",
     "capturePathHintDxgi": "整帧拷贝 {{full}} 次；上一帧比较了 {{scan}}/{{total}} 个 tile。DXGI 给出变化的矩形，其余 tile 不再比较；只有指针移动的帧不拷贝。",
     "stopped": "未运行",

@@ -212,12 +212,19 @@ export function HostStatsCard() {
                     total: capture.tile_total ?? 0,
                   })
                 : capture.damage === 'xcb' || capture.damage === 'timer-only'
-                  ? t('stats.capturePathHint', {
+                  ? `${t('stats.capturePathHint', {
                       full: capture.full_grabs ?? 0,
                       rect: capture.rect_grabs ?? 0,
                       scan: capture.tile_scan ?? 0,
                       total: capture.tile_total ?? 0,
-                    })
+                    })}${
+                      (capture.damage_rects ?? 0) > 1
+                        ? t('stats.capturePathSpread', {
+                            rects: capture.damage_rects,
+                            area: capture.damage_area ?? 0,
+                          })
+                        : ''
+                    }`
                   : undefined
             }
           />

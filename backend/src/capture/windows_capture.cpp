@@ -641,8 +641,9 @@ class windows_capture final : public capture_base {
   /// there does not describe the resulting pixels) -- the caller then compares
   /// the whole screen, exactly what this path did before.
   bool frame_damage(const DXGI_OUTDUPL_FRAME_INFO& info,
-                    damage_rect& changed) {
+                    damage_rect& changed, uint32_t* reported) {
     changed = damage_rect{};
+    if (reported != nullptr) *reported = 0;
     if (dup_ == nullptr || info.TotalMetadataBufferSize == 0) return false;
     // Move and dirty rects share one metadata buffer, so it has to hold
     // whichever list is the longer one. Kept between frames: it is rewritten
@@ -670,6 +671,7 @@ class windows_capture final : public capture_base {
                                          rects[i].right - rects[i].left,
                                          rects[i].bottom - rects[i].top});
     }
+    if (reported != nullptr) *reported = count;
     return !changed.empty();
   }
 
@@ -698,8 +700,15 @@ class windows_capture final : public capture_base {
     }
 
     // No usable rectangle means "compare the whole screen": frame_damage
-    // leaves `changed` empty in that case.
-    const bool have_change = frame_damage(info, changed);
+    // leaves `changed` empty in that case. The rectangle count is what the
+    // stats report as `damage_rects`: DXGI names every redrawn area, so one
+    // frame's list says whether the diff was given a small corner or a set of
+    // areas scattered across the screen.
+    uint32_t reported_rects = 0;
+    const bool have_change = frame_damage(info, changed, &reported_rects);
+    if (reported_rects > 0) {
+      note_damage(reported_rects, static_cast<uint64_t>(changed.area()));
+    }
 
     // Pointer-only frames: LastPresentTime is zero, which means Windows
     // redrew the cursor and nothing else. The pointer travels on its own

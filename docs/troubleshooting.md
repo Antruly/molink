@@ -120,6 +120,23 @@ issue #628 那条断言没有新的进入路径。判定在抓屏线程里：「
 - 对照开关：`MOLINK_CAPTURE_DAMAGE=0` 强制回到定时整屏采样，同一个二进制就能 A/B；
   diag 记 `capture.damage=timer-only reason="disabled by MOLINK_CAPTURE_DAMAGE=0"`。
 
+0.12.319 起统计里能直接看到「服务器报了几个矩形、并集多大」：`/api/stats` 的 `capture` 多
+`damage_rects` 与 `damage_area`，宿主「变化来源」的悬停说明里也带上这两个数。原因是 X11 的
+DAMAGE 事件给的是**自上次 `XDamageSubtract` 以来的累积外接矩形**，不是每个变化的独立矩形：
+同一采样槽里两个相距很远的变化，第二个事件的面积已经是两者的并集。实测（Xvfb `:99`
+1920×1080，根窗口两次填色）：
+
+```
+单独一个 400x300 变化        → rects=1 area=120000     rect_grabs+1
+两个 400x300 分别在左上/右下 → rects=2 area=2073600    整屏读（并集超过 1/8）
+```
+
+所以「变化很小却整屏读」有两种原因，现在能分开：`damage=xcb` 且有 `damage_rects>1`、
+`damage_area` 接近整屏，说明是并集把读取范围撑大了；`damage_rects=0` 而 `grab_skips` 不增长，
+才是订阅没生效。要把前者真正降下来，需要按区域取互不相交的矩形（`xfixes` 的
+`xcb_xfixes_fetch_region` + `XDamageSubtract` 的 parts 参数），本机 sysroot 与 CI 镜像都没有
+`libxcb-xfixes`，先记为后续工作，不在 0.12.x 里自行加依赖。
+
 本机 1920×1080、Xvfb `:99`、一个 160×100 的窗口每 100 ms 换色、15 fps 目标，同一份桌面：
 
 ```

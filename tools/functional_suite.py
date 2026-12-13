@@ -1259,9 +1259,22 @@ def main() -> int:
             # here rather than invent one a panel cannot render.
             check(damage in ("xcb", "timer-only", "dxgi"),
                   f"capture names a known change source ({damage!r})")
+        # What the damage source reported, in the same shape everywhere: how
+        # many rectangles and how much of the screen their union covers. A slot
+        # that read everything because two changes were far apart shows up here
+        # instead of looking like damage that never arrived.
+        check({"damage_rects", "damage_area"} <= set(capture_stats),
+              f"/api/stats capture reports what damage named "
+              f"({sorted(capture_stats)})")
+        damage_rects = int(capture_stats.get("damage_rects", 0))
+        damage_area = int(capture_stats.get("damage_area", 0))
+        check(damage_area >= 0 and (damage_rects == 0 or damage_area > 0),
+              f"damage area matches the rectangles it came from "
+              f"({damage_rects} rects, {damage_area} px)")
         print(f"note: capture damage={damage} full={capture_stats.get('full_grabs')} "
               f"rect={capture_stats.get('rect_grabs')} "
-              f"tile_scan={tile_scan}/{tile_total}")
+              f"tile_scan={tile_scan}/{tile_total} "
+              f"damage_rects={damage_rects} damage_area={damage_area}")
 
         # Host CPU is a cumulative counter divided by the wall-clock interval,
         # so the first poll after startup only primes the sampler. Poll until a
