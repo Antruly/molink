@@ -50,14 +50,13 @@ addr2line -f -C -e ./molink-core $(grep '^frame' crash-1045017-1795871038.txt | 
 只要进程里开过 X 连接（Linux 图形会话），转储末尾会多出一组行：
 
 ```
-x11.connection label=capture fd=12 opener=8201 queued=2 own=1
-x11.connection label=input fd=13 opener=8180 queued=0 own=0
+x11.connection label=capture fd=12 opener=8201 own=1
+x11.connection label=input fd=13 opener=8180 own=0
 ```
 
 - `label` 是这条连接的用途（`capture` / `clipboard` / `input` / `portal`），`fd` 是套接字；
 - `opener` 是开这条连接的线程号，转储头部的 `tid=` 是崩掉的线程号；
-- `own=1` 表示崩溃线程就是开这条连接的线程，`own=0` 表示是别的线程在用；
-- `queued` 是 libX11 自己数出来的待读事件数。
+- `own=1` 表示崩溃线程就是开这条连接的线程，`own=0` 表示是别的线程在用。
 
 崩在 `libX11 XPending` / `_XEventsQueued` 且日志里有 `[xcb] Unknown sequence number while processing queue` 时，
 这组行是唯一的判据：`own=1` 说明这条连接自己的队列里出现了它没发过的请求（套接字上有外来流量，或连接已被关掉、fd 被复用）；

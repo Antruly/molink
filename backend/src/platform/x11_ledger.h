@@ -20,15 +20,19 @@
 // Every `XOpenDisplay` in the core registers here. The fatal-signal handler
 // appends one `x11.connection` line per live connection --
 //
-//   x11.connection label=capture fd=12 opener=8201 queued=2 own=1
+//   x11.connection label=capture fd=12 opener=8201 own=1
 //
-// `own=1` marks the connection opened by the thread that is crashing, and
-// `queued` is `XEventsQueued(.., QueuedAlready)`, libX11's own count of events
-// waiting on it. A crash in `XPending` with `own=1` says this connection's
-// queue was being drained by its owner; `own=0` says another thread reached
-// into a connection it does not own; two live lines with the same fd say a
-// closed connection's descriptor was handed out again. Those are different
-// bugs and the line tells them apart.
+// `own=1` marks the connection opened by the thread that is crashing. A crash
+// in `XPending` with `own=1` says this connection's queue was being drained by
+// its owner; `own=0` says another thread reached into a connection it does not
+// own; two live lines with the same fd say a closed connection's descriptor
+// was handed out again. Those are different bugs and the line tells them apart.
+//
+// Nothing in the report calls Xlib: the first version read
+// `XEventsQueued(dpy, QueuedAlready)` and deadlocked, because the thread that
+// asserted was still holding that display's lock. The abort then hung instead
+// of dying, and the acceptance probe reported "the picture stopped arriving"
+// with the host still alive. The report now reads only this file's own table.
 //
 // Registration happens once per connection, under a mutex. The report is read
 // only from the signal handler and takes no locks: entries change only when a
@@ -107,11 +111,7 @@ inline void x11_write_report(int fd) {
   char line[224] = {};
   for (int i = 0; i < kMaxX11Connections; ++i) {
     const x11_connection& connection = slots[i];
-    Display* display = connection.display;
-    if (!connection.live || display == nullptr) continue;
-    // XEventsQueued/QueuedAlready is a plain look at the connection's queue:
-    // no request goes out, which matters while the process is crashed.
-    const int queued = XEventsQueued(display, QueuedAlready);
+    if (!connection.live || connection.display == nullptr) continue;
     char* cursor = line;
     char* end = line + sizeof(line) - 1;
     ledger_append(cursor, end, "x11.connection label=");
@@ -121,8 +121,6 @@ inline void x11_write_report(int fd) {
     ledger_number(cursor, end, connection.fd);
     ledger_append(cursor, end, " opener=");
     ledger_number(cursor, end, connection.opener);
-    ledger_append(cursor, end, " queued=");
-    ledger_number(cursor, end, queued);
     ledger_append(cursor, end, " own=");
     ledger_number(cursor, end, connection.opener == me ? 1 : 0);
     if (cursor < end) *cursor++ = '\n';
