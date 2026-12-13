@@ -50,6 +50,7 @@ class x11_input final : public input_injector {
 
   ~x11_input() override {
     release_all();
+    platform::x11_call_guard xlib;
     if (display_ != nullptr) {
       platform::x11_forget_display(display_);
       XCloseDisplay(display_);
