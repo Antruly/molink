@@ -660,6 +660,8 @@
     "backend": "采集后端",
     "stopped": "未运行",
     "encodeP95": "编码耗时 P95",
+    "grabP95": "抓屏耗时 P95",
+    "grabHint": "窗口内抓屏 {{value}} 次，最慢 {{max}} ms。没有变化、没有发布帧的采样也计入；X11 下这就是轮询采集的代价。",
     "pending": "未认证",
     "rtt": "RTT {{value}} ms",
     "firstFrame": "首帧 {{value}} ms",
