@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.304' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.305' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -191,7 +191,7 @@ jobs:
           fi | grep -qE ' [TW] SSL_set_quic_tls_cbs($|@)' || {
             echo "::error title=quic-openssl::libssl has no SSL_set_quic_tls_cbs"; exit 1; }
 
-      - name: Build libuvcpp (1.9 line, WebTransport)
+      - name: Build libuvcpp (WebTransport)
         shell: bash
         env:
           UVCPP_REF: ${{ vars.UVCPP_REF }}
@@ -210,6 +210,17 @@ jobs:
           cmake --install "$RUNNER_TEMP/libuvcpp/build"
           test -f "$RUNNER_TEMP/uvcpp/include/http3/uvcpp_h3_wt_session.h" || {
             echo "::error title=webtransport::libuvcpp has no WebTransport header"; exit 1; }
+          # ...and it has to advertise WebTransport in its HTTP/3 SETTINGS: a
+          # browser will not send the `:protocol = webtransport` extended CONNECT
+          # before it sees that (draft-ietf-webtrans-http3 §3.1), which is what
+          # `new WebTransport()` reported as ERR_METHOD_NOT_SUPPORTED while the
+          # host never saw a CONNECT at all. libuvcpp before 1.16.0 has neither
+          # the setting nor this setter, so a UVCPP_REF downgrade would quietly
+          # ship packages whose browser path cannot connect; fail the build
+          # instead, where the reason is one line.
+          grep -q "set_webtransport_max_sessions" \
+            "$RUNNER_TEMP/uvcpp/include/http3/uvcpp_h3_connection.h" || {
+            echo "::error title=webtransport-settings::libuvcpp ${UVCPP_REF} does not advertise WebTransport in HTTP/3 SETTINGS (needs v1.16.0 or newer)"; exit 1; }
 
       - name: Build libdatachannel (WebRTC)
         shell: bash

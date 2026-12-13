@@ -239,12 +239,14 @@ capture
          `tools/webtransport_probe.py` 判 PASS：页面 `ready` 8–16 ms、双向流可开、
          datagram 可用，宿主日志 `session transport=webtransport path=direct
          protocol=webtransport`。
-      5. **发布口径**：`release-desktop` 与 `ci` 都是按 `UVCPP_REF=v1.9.1` 从源码建
-         libuvcpp，那一版没有 `set_webtransport_max_sessions()`，于是
-         `MOLINK_HAVE_WT_SETTINGS=0`、通告不发 —— 装机包里浏览器互操作仍然不可用，
-         自家客户端之间的 WebTransport 不受影响。要让这一格进装机包，得先让
-         libuvcpp 带这组接口发一版，再把 `UVCPP_REF` 抬到那个 tag；这是下一步，
-         不随本次改动一起做。
+      5. **发布口径**：`UVCPP_REF` 从 `v1.9.1` 抬到 `v1.16.0`（该 tag 带
+         `set_webtransport_max_sessions()`），Linux 装机包因此
+         `MOLINK_HAVE_WT_SETTINGS=1`，浏览器互操作随包可用；`release-desktop`
+         的 libuvcpp 步骤加了硬门禁——装好的前缀里没有这个 setter 就以
+         `webtransport-settings` 失败，版本被降回去时不会再默默发出连不上的包。
+         仍按老口径的两处：Windows 走 `UVCPP_VERSION` 预编译归档（当前 1.12.0，
+         等 libuvcpp 发出 1.16.0 的 msvc 归档再抬），macOS 的 release 步骤只开
+         `WEB/WEBAPP/OPENSSL`、不开 HTTP3，本就不带 WT。
 - [x] 浏览器验收有了可自动判定的探针：`tools/webtransport_probe.py` 起宿主、
       确认 UDP 端点已绑、用 `serverCertificateHashes` 让真实 Chrome 开一条
       WebTransport 会话，并把结论拆成两腿（`page` 是否 `ready`、宿主是否写出
@@ -272,6 +274,24 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（装机包里的浏览器 WebTransport：UVCPP_REF 抬到 v1.16.0）
+
+- 前一轮把通告做进了源码，但发布路径仍按 `UVCPP_REF=v1.9.1` 建 libuvcpp，
+  装出来的包 `MOLINK_HAVE_WT_SETTINGS=0` —— 自家客户端不受影响，浏览器装完照样
+  连不上，而这件事在源码里看不出来。
+- 本机按该 tag 实测（Ubuntu 26.10；`build-wt116`，`MOLINK_UVCPP_PREFIX` 指向用
+  `v1.16.0` 构建的前缀，header sha256 与该 tag 逐字节一致）：
+  - 配置摘要 `MOLINK_HAVE_WEBTRANSPORT=1`、`MOLINK_HAVE_WT_SETTINGS=1`，
+    core 与全部测试目标编译通过；
+  - `tools/webtransport_probe.py --self-test` → `PASS (5 cases)`；
+  - 真机 Chrome 157：`WEBTRANSPORT PROBE: PASS (page ready in 6 ms, 1 host session line)`；
+  - `ctest` 137 项 0 失败（3 项跳过：`update_network`、`nvenc`、`nvenc_stream`，
+    与本改动无关）。
+- `release-desktop` 的 libuvcpp 步骤新增门禁：前缀里的 `uvcpp_h3_connection.h`
+  必须带 `set_webtransport_max_sessions`，否则以 `webtransport-settings` 红在
+  构建阶段。门禁正反两向在本机验过：`v1.16.0` 前缀命中，`v1.15.1` 前缀不命中
+  （`grep` 退出码 2 → 步骤失败）。
 
 ### 2026-12-13（浏览器 WebTransport 真的建起来了）
 
