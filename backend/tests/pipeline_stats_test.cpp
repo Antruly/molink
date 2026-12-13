@@ -312,6 +312,47 @@ void test_resume_restarts_the_read_clock() {
          "the first poll after a resume is idle, never stalled");
 }
 
+// The `capture-stats` text every viewer receives: the rate fields a viewer
+// already used, plus the verdict so a frozen picture can name its cause. The
+// names must be the same closed set `/api/stats` prints.
+void test_capture_stats_message() {
+  const std::string idle =
+      molink::capture_stats_message(0.0, 30, 4.25, true,
+                                    molink::capture_liveness::idle);
+  expect(idle.find("\"type\":\"capture-stats\"") != std::string::npos,
+         "the message keeps its type so older viewers ignore it");
+  expect(idle.find("\"fps\":0.0") != std::string::npos,
+         "a still desktop reports 0.0 fps without inventing frames");
+  expect(idle.find("\"target_fps\":30") != std::string::npos,
+         "the requested rate rides along");
+  expect(idle.find("\"build_ms\":4.2") != std::string::npos ||
+             idle.find("\"build_ms\":4.3") != std::string::npos,
+         "the encode time keeps one decimal");
+  expect(idle.find("\"active\":true") != std::string::npos,
+         "an awake capture thread says so");
+  expect(idle.find("\"state\":\"idle\"") != std::string::npos,
+         "the verdict names the idle desktop");
+
+  const std::string stalled = molink::capture_stats_message(
+      12.5, 60, 8.0, true, molink::capture_liveness::stalled);
+  expect(stalled.find("\"state\":\"stalled\"") != std::string::npos,
+         "a stalled loop reaches the viewer by name");
+
+  // Every verdict the classifier can return has a name the message can carry,
+  // so a viewer never has to guess at an empty string.
+  for (int i = 0; i < static_cast<int>(molink::capture_liveness::count); ++i) {
+    const auto state = static_cast<molink::capture_liveness>(i);
+    const std::string name = molink::capture_liveness_name(state);
+    expect(!name.empty(), "every liveness state has a stable name");
+    const std::string text = molink::capture_stats_message(1.0, 15, 1.0, false,
+                                                           state);
+    expect(text.find("\"state\":\"" + name + "\"") != std::string::npos,
+           "the message prints the classifier's own name");
+    expect(text.find("\"active\":false") != std::string::npos,
+           "a sleeping thread is reported as inactive");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -324,6 +365,7 @@ int main() {
   test_capture_liveness();
   test_liveness_verdict();
   test_resume_restarts_the_read_clock();
+  test_capture_stats_message();
   test_peek_does_not_reset();
   test_sample_cap_keeps_the_distribution();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

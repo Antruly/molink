@@ -428,7 +428,7 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
 | `access-requested` | `id` | 已登记免密请求，等待本机用户审批 |
 | `quality` | `mode`, `format`, `fps` | 画质/帧率切换的确认 |
-| `capture-stats` | `fps`, `target_fps`, `build_ms` | 每秒一次：主机实际发布帧率、目标帧率、单帧构建+编码耗时（EMA，毫秒）。客户端据此区分“屏幕没变化”和“主机编码不过来” |
+| `capture-stats` | `fps`, `target_fps`, `build_ms`, `active`, `state` | 每秒一次：主机实际发布帧率、目标帧率、单帧构建+编码耗时（EMA，毫秒）。客户端据此区分“屏幕没变化”和“主机编码不过来”。0.12.325 起同一行带 `active`（采集线程是否在采样）与 `state`（`live`/`idle`/`paused`/`stalled`/`unknown`，与 `/api/stats` 的 `pipeline.state` 同一套阈值）：观看端据此把「冻结在最后一帧」与「静止桌面」分开，旧核心不带这两个字段 |
 | `codec` | `av1`, `wire`, `decoded`, `full`（可选） | 本地核心代理每秒最多一次的解码统计；`full=true` 表示线路只传 AV1 全帧 |
 | `logs` | `action`, `tail`, `size`, `lines`, `enabled`, `directory`, `retention_days`, `current_bytes`, `file` | 诊断日志回复：`action=tail` 带最近日志文本（上限 256 KiB，截断时首行注明）与字节数；`action=info` 带目录、保留天数、当前文件大小和开关；`action=state` 回应 enable/disable |
 | `error` | `code`, `message` | 错误 |

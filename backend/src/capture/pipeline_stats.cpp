@@ -1,6 +1,7 @@
 #include "capture/pipeline_stats.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace molink {
@@ -66,6 +67,20 @@ capture_liveness classify_capture_liveness(bool sampled,
   if (since_read_us >= kCaptureStallReadUs) return capture_liveness::stalled;
   if (since_frame_us >= kCaptureIdleFrameUs) return capture_liveness::idle;
   return capture_liveness::live;
+}
+
+std::string capture_stats_message(double fps, int target_fps, double build_ms,
+                                  bool active, capture_liveness state) {
+  // Fixed shape, one decimal for the rates: the page, the native shell and the
+  // probes all parse the same fields, and `state` is a closed set of names.
+  char text[192] = {};
+  std::snprintf(text, sizeof(text),
+                "{\"type\":\"capture-stats\",\"fps\":%.1f,"
+                "\"target_fps\":%d,\"build_ms\":%.1f,"
+                "\"active\":%s,\"state\":\"%s\"}",
+                fps, target_fps, build_ms, active ? "true" : "false",
+                capture_liveness_name(state));
+  return std::string(text);
 }
 
 void pipeline_monitor::add_sample(std::vector<uint64_t>& samples,

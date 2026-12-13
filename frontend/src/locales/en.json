@@ -377,6 +377,7 @@
     "startControl": "Control",
     "stopControl": "Stop control",
     "controlOn": "INPUT LIVE",
+    "captureStalled": "HOST CAPTURE STOPPED",
     "controlOnHint": "Keyboard and pointer events go to the remote machine",
     "controlHint": "Enable control to send keyboard and pointer input",
     "inputUnavailable": "Input injection unavailable",

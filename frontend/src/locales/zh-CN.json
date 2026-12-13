@@ -377,6 +377,7 @@
     "startControl": "控制",
     "stopControl": "停止控制",
     "controlOn": "控制中",
+    "captureStalled": "宿主采集已停止",
     "controlOnHint": "键盘与指针事件已发送到远端",
     "controlHint": "开启控制后可操作远端",
     "inputUnavailable": "输入注入不可用",

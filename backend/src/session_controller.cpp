@@ -7793,16 +7793,20 @@ void session_supervisor::run() {
         }
         last_capture_at_ = now;
         last_capture_frames_ = stats.frames;
-        char text[160] = {};
-        std::snprintf(text, sizeof(text),
-                      "{\"type\":\"capture-stats\",\"fps\":%.1f,"
-                      "\"target_fps\":%d,\"build_ms\":%.1f}",
-                      fps, options_.capture->target_fps(),
-                      static_cast<double>(options_.capture->build_time_us()) /
-                          1000.0);
+        // The verdict rides along with the rate: a viewer cannot poll
+        // `/api/stats`, and a frozen picture is the one case it has to explain
+        // (`state=stalled`, reads keep failing while it waits). Same
+        // thresholds as the stats page and the `video.pipeline` line.
+        const pipeline_snapshot pipe = video_pipeline().peek();
+        const std::string message = capture_stats_message(
+            fps, options_.capture->target_fps(),
+            static_cast<double>(options_.capture->build_time_us()) / 1000.0,
+            options_.capture->active(),
+            classify_capture_liveness(pipe.sampled, pipe.since_read_us,
+                                      pipe.since_frame_us,
+                                      options_.capture->active()));
         auto registry_ref = registry_;
         auto post = options_.post;
-        const std::string message(text);
         post([registry_ref, message] {
           for (const session_info& peer : registry_ref->snapshot()) {
             if (!peer.authenticated) continue;

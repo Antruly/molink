@@ -129,6 +129,14 @@ capture_liveness classify_capture_liveness(bool sampled,
                                            uint64_t since_frame_us,
                                            bool watching);
 
+/// The once-a-second `capture-stats` text every authenticated viewer receives.
+/// It carries the same verdict `/api/stats` and the `video.pipeline` line
+/// print, because a viewer cannot poll the host's stats page and a frozen
+/// picture needs a reason it can act on. Built here rather than in the session
+/// loop so the field set has one definition and a test.
+std::string capture_stats_message(double fps, int target_fps, double build_ms,
+                                  bool active, capture_liveness state);
+
 /// Collects one capture/send window. Thread-safe: capture publishes, the
 /// session thread records sends and queue depth, and the supervisor takes the
 /// summary. The clock is injected so the window boundary and ages are

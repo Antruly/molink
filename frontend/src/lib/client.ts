@@ -476,9 +476,17 @@ export interface ClientHandlers {
   onAccessRequested?: (id: number) => void
   /**
    * Host capture rate and encoder build time, once per second. The frame-rate
-   * controller uses the build time to detect a CPU-bound encoder.
+   * controller uses the build time to detect a CPU-bound encoder. `state` is
+   * the host's own liveness verdict (`live` / `idle` / `paused` / `stalled` /
+   * `unknown`), the same one `/api/stats` prints; cores before 0.12.325 omit
+   * it, so a missing value means "the host cannot say", not "healthy".
    */
-  onCaptureStats?: (info: { fps: number; buildMs: number }) => void
+  onCaptureStats?: (info: {
+    fps: number
+    buildMs: number
+    state?: string
+    active?: boolean
+  }) => void
   /** Every FRAME packet, including empty "nothing changed" responses. */
   onWireFrame?: () => void
   /** A live WebRTC video track arrived; the sink paints it into the session
@@ -539,9 +547,13 @@ interface ControlMessage {
   av1?: boolean
   wire?: number
   decoded?: number
-  /// Host capture rate and encoder build time in a `capture-stats` message.
+  /// Host capture rate and encoder build time in a `capture-stats` message,
+  /// plus the liveness verdict it now carries (`live`/`idle`/`paused`/
+  /// `stalled`/`unknown`) and whether the capture thread is expected to sample.
   fps?: number
   build_ms?: number
+  active?: boolean
+  state?: string
   /// `audio` resume marker: the PCM format of the packet that follows.
   rate?: number
   channels?: number
@@ -2565,6 +2577,12 @@ export class MolinkClient {
         this.handlers.onCaptureStats?.({
           fps: typeof message.fps === 'number' ? message.fps : 0,
           buildMs: typeof message.build_ms === 'number' ? message.build_ms : 0,
+          state:
+            typeof message.state === 'string' && message.state.length > 0
+              ? message.state
+              : undefined,
+          active:
+            typeof message.active === 'boolean' ? message.active : undefined,
         })
         break
       case 'quality':
