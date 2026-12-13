@@ -36,10 +36,14 @@ Usage:
   python3 tools/webtransport_probe.py --core ... --json /tmp/wt.json
   python3 tools/webtransport_probe.py --self-test
 
-The probe is not wired into the functional jobs yet: it fails until the host's
-HTTP/3 SETTINGS advertise WebTransport (0x2b603742) and the libuvcpp in use can
-send that setting -- see `docs/media-transport-rebuild.md` for the measured
-evidence -- and a red job would hide that behind "flaky".
+The probe passes on a host whose HTTP/3 SETTINGS advertise WebTransport
+(draft-ietf-webtrans-http3 §3.1) -- that advertisement landed with 0.12.303, so
+on a libuvcpp that provides `set_webtransport_max_sessions()` both legs hold
+(measured: page `ready` in 16 ms, host writes its `session transport=webtransport`
+line). It is still not wired into the functional jobs: it needs a real Chrome and
+a bound UDP endpoint, and on a CI runner a red run cannot be told apart from
+"this image has no browser". See `docs/media-transport-rebuild.md` for the
+measurements and for what would have to exist before that changes.
 """
 
 from __future__ import annotations

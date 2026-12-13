@@ -205,32 +205,39 @@ capture
       `--webtransport-port` 可改、也会从 `settings` 的 `webtransport_port` 读），
       不与 http3/quic 端口冲突，也不与发现信标的 UDP 28423 冲突（同端口时监听会以
       `-98` 失败，浏览器端点永远不广播）。`welcome` 只在监听真的起来时才广播。
-- [ ] 浏览器实机验证未做 —— 2026-12-13 定位到具体一层：**服务端的 HTTP/3 SETTINGS
-      没有通告 WebTransport**。实测证据：
+- [x] 浏览器实机验证通过（2026-12-13）。根因是**服务端的 HTTP/3 SETTINGS 没有
+      通告 WebTransport**，不是证书、端口或 QUIC 握手。定位过程与修复：
       1. Chrome 157（headless）与本机 core 之间 QUIC 握手**已经完成**
          （netlog `QUIC_SESSION_HANDSHAKE_DONE_FRAME_RECEIVED` 之后进入
          `ENCRYPTION_FORWARD_SECURE`），紧接着
          `QUIC_SESSION_WEBTRANSPORT_CLIENT_STATE_CHANGED {"error":
          {"details":"net::ERR_METHOD_NOT_SUPPORTED","net_error":-322}}`；
-      2. 同一时刻宿主侧一次 `on_connect_request` 都没进（`h3_ws_listener` 里临时
-         打印 `request.protocol` 后复跑，没有输出），说明浏览器根本没发那条
-         `:protocol = webtransport` 的 CONNECT；
-      3. 用 aioquic 直连 WebTransport 端口读服务端控制流，SETTINGS 只有
+         宿主侧一次 `on_connect_request` 都没进 —— 浏览器根本没发那条
+         `:protocol = webtransport` 的 CONNECT。
+      2. 用 aioquic 直连 WebTransport 端口读服务端控制流，SETTINGS 只有
          `0x1=4096`、`0x6=65536`、`0x7=100`、`0x33=1`(H3_DATAGRAM)、
-         `0x8=1`(ENABLE_CONNECT_PROTOCOL)，**没有 `0x2b603742`
-         (SETTINGS_ENABLE_WEBTRANSPORT)**。
-      draft-ietf-webtrans-http3 规定客户端在收到该设置之前不得发 WebTransport
-      请求；Chrome 对缺这一项的连接直接判 `ERR_METHOD_NOT_SUPPORTED`
-      （nghttp3 上游 issue #424 记录的是同一现象）。
-      0 长度 SCID 那条（libuvcpp #181）已经修好：本机用 1.15.2 源码重编
-      libuvcpp（`UVCPP_ENABLE_QUIC=ON UVCPP_ENABLE_HTTP3=ON`）后，失败点从
-      QUIC 层前移到 SETTINGS。
-      **下一步**：libuvcpp 的 h3 层要在 SETTINGS 里通告 WebTransport
-      （服务端 `0x2b603742=1`，并按草案给 `SETTINGS_WEBTRANSPORT_MAX_SESSIONS
-      0x3c48d522`）。nghttp3 1.18 既不解析也不发送这两个设置，所以要么在
-      libuvcpp 内部那份 nghttp3 副本上打补丁（仓库已有同样做法的先例：ngtcp2
-      的 `check` 目标就是复制后改的），要么等上游支持。验收用
-      `tools/webtransport_probe.py`（见下）。
+         `0x8=1`(ENABLE_CONNECT_PROTOCOL)。draft-ietf-webtrans-http3 §3.1 规定
+         客户端在收到该设置之前不得发 WebTransport 请求，Chrome 对缺这一项的
+         连接直接判 `ERR_METHOD_NOT_SUPPORTED`。
+      3. nghttp3 1.18 既不解析也不发送这几个标识（上游 issue #424 拒绝加），
+         所以在 libuvcpp 那份 nghttp3 副本上按上游自己的版本化机制补了一版
+         （`NGHTTP3_SETTINGS_V5`，一次发六个 codepoint 覆盖 draft-02 到
+         draft-17），对外是 `uvcpp_h3_connection::set_webtransport_max_sessions()`。
+         宿主在 `h3_ws_listener` 里与 `set_h3_datagram_enabled(true)` 并列打开，
+         CMake 按头文件探测（`MOLINK_HAVE_WT_SETTINGS`），老 libuvcpp 不带这一格
+         照旧能编。
+      4. 实测同一份 core：aioquic 读到 SETTINGS 里六个标识全部在位
+         （`0x2b603742=1`、`0x3c48d522=1`、`0xc671706a=1`、`0x14e9cd29=1`、
+         `0x2c7cf000=1`、`0x20b8933b=1`，SETTINGS 载荷 49 字节），
+         `tools/webtransport_probe.py` 判 PASS：页面 `ready` 8–16 ms、双向流可开、
+         datagram 可用，宿主日志 `session transport=webtransport path=direct
+         protocol=webtransport`。
+      5. **发布口径**：`release-desktop` 与 `ci` 都是按 `UVCPP_REF=v1.9.1` 从源码建
+         libuvcpp，那一版没有 `set_webtransport_max_sessions()`，于是
+         `MOLINK_HAVE_WT_SETTINGS=0`、通告不发 —— 装机包里浏览器互操作仍然不可用，
+         自家客户端之间的 WebTransport 不受影响。要让这一格进装机包，得先让
+         libuvcpp 带这组接口发一版，再把 `UVCPP_REF` 抬到那个 tag；这是下一步，
+         不随本次改动一起做。
 - [x] 浏览器验收有了可自动判定的探针：`tools/webtransport_probe.py` 起宿主、
       确认 UDP 端点已绑、用 `serverCertificateHashes` 让真实 Chrome 开一条
       WebTransport 会话，并把结论拆成两腿（`page` 是否 `ready`、宿主是否写出
@@ -238,13 +245,11 @@ capture
       `--self-test` 用合成页面/日志校验判定逻辑（5 个用例），不需要 core 和
       浏览器。跑法：
       `python3 tools/webtransport_probe.py --core <支持 WebTransport 的 core>
-       --web-root frontend/dist`。判定通过之前不接进 Functional 作业——一个
-      一直红的 job 只会把真问题藏进“抖动”里。
-      2026-12-11 用 Chrome 158 实测：监听已在 28424 起来、`welcome` 带端口与
-      SHA-256，页面 `new WebTransport(..., {serverCertificateHashes})` 仍在
-      `ready` 上返回 `WebTransportError: Opening handshake failed`，core 侧没有任何
-      `webtransport` 日志。已排除端口冲突与证书名称（证书现在带
-      `SAN=DNS:localhost,IP:127.0.0.1,...` 与本机 LAN 地址）。
+       --web-root frontend/dist`。2026-12-13 起它在本机判 PASS（`ready` 8 ms、
+      双向流与 datagram 都可用、宿主写出 `session transport=webtransport`）。
+      仍不接进 Functional 作业：它要真实 Chrome 与一个监听了 UDP 的端点，
+      在 CI runner 上失败时最难分辨的是"环境没有浏览器"还是"协议退步" ——
+      等 WT 有原生客户端覆盖再考虑，理由记在这里而不是靠记忆。
 - [x] WebTransport 断开回退：会话或通道断开时页面用 resume token 重开原 WebSocket
       继续（不需要新的接入码），并在本次页面生命周期内不再尝试 WebTransport，
       避免在两种传输之间来回切换；WT 尚未接管时失败则直接沿用还开着的 socket。
@@ -260,6 +265,26 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-13（浏览器 WebTransport 真的建起来了）
+
+- 根因：服务端 HTTP/3 SETTINGS 里没有 WebTransport 标识。Chrome 收到这样的
+  SETTINGS 后不再往下走，`new WebTransport()` 在 `ready` 上给
+  `ERR_METHOD_NOT_SUPPORTED`，宿主这边连 `on_connect_request` 都不进 ——
+  所以"宿主没有任何 webtransport 日志"不是会话层的问题，而是握手前的通告缺一格。
+- 修复：libuvcpp 在那份 nghttp3 副本上按上游的版本化机制补了 `NGHTTP3_SETTINGS_V5`
+  （一次发六个 codepoint，覆盖 draft-02…17），对外
+  `uvcpp_h3_connection::set_webtransport_max_sessions()`；本仓在 `h3_ws_listener`
+  里与 `SETTINGS_H3_DATAGRAM` 并列打开，CMake 按头文件探测，老 libuvcpp 照旧能编。
+- 证据（本机，同一份 core）：
+  - aioquic 读服务端控制流，SETTINGS 载荷 49 字节，六个 WebTransport 标识全部在位
+    （`0x2b603742` / `0x3c48d522` / `0xc671706a` / `0x14e9cd29` / `0x2c7cf000` /
+    `0x20b8933b` 均为 1），此前只有 5 条且没有一条与 WebTransport 有关；
+  - `tools/webtransport_probe.py` PASS：页面 `ready` 8 ms、可开双向流、
+    datagram 可用，宿主日志 `session transport=webtransport path=direct
+    protocol=webtransport`；
+  - libuvcpp `test_http3_webtransport_func` 加了三条断言（客户端从 SETTINGS 读回
+    通告、`peer_webtransport()` 为真、服务端不把客户端当 WT 对端），全绿。
 
 ### 2026-12-13（画面起步的 15 秒：tiles 被自己的窗口吞掉）
 

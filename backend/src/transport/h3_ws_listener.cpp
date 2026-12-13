@@ -126,6 +126,12 @@ bool h3_ws_listener::start(const std::string& ip, int port,
         // WebTransport carries video as H3 datagrams, so the connection has to
         // announce SETTINGS_H3_DATAGRAM before the session is created.
         state->h3->set_h3_datagram_enabled(true);
+#if MOLINK_HAVE_WT_SETTINGS
+        // ...and it has to advertise WebTransport itself: a browser is not
+        // allowed to send the `:protocol = webtransport` extended CONNECT
+        // before it sees this in our SETTINGS (draft-ietf-webtrans-http3 §3.1).
+        state->h3->set_webtransport_max_sessions(1);
+#endif
 #endif
         self->connections[connection] = state;
 
