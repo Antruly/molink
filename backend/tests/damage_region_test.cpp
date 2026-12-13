@@ -81,6 +81,12 @@ void test_clamp() {
 
   expect(clamp_damage(damage_rect{0, 0, 10, 10}, 0, 0).empty(),
          "a screen with no pixels clips everything away");
+
+  // The capture frame holds one monitor while damage arrives in root
+  // coordinates, so a change on the second monitor must clip away rather than
+  // be read from the wrong place.
+  expect(clamp_damage(damage_rect{2200, 300, 100, 100}, 1920, 1080).empty(),
+         "a change on another monitor clips away");
 }
 
 void test_threshold() {

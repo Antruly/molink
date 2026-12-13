@@ -427,10 +427,18 @@ class x11_capture final : public capture_base {
       // full-screen read. Keyframes and periodic refreshes still read
       // everything, and a region that grew past the crossover goes through
       // the shared-memory full read as before.
+      //
+      // Damage arrives in root coordinates while the frame holds one monitor,
+      // so the region is shifted into the monitor before it is clipped: a
+      // change on another monitor clips to nothing and falls back to the full
+      // read, which is the same read the loop did before.
+      damage_rect local = damage;
+      local.x -= display_x_;
+      local.y -= display_y_;
       const damage_rect region =
           damaged && !whole && have_previous_ &&
                   frame_.size() == static_cast<std::size_t>(width_) * height_ * 4
-              ? clamp_damage(damage, width_, height_)
+              ? clamp_damage(local, width_, height_)
               : damage_rect{};
       std::string grab_error;
       produced = false;
