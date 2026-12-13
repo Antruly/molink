@@ -207,6 +207,15 @@ struct capture_stats {  uint64_t frames = 0;
   /// the pair measures the diff scan a partial read actually paid for.
   uint32_t last_tile_scan = 0;
   uint32_t last_tile_total = 0;
+  /// What the damage source reported for the last slot that had damage: how
+  /// many rectangles it named, and the area of their union. X11's DAMAGE
+  /// extension answers with one cumulative bounding box per event, so a
+  /// scattered update shows up as rects=2 with the union covering the screen
+  /// -- which is exactly why that slot reads the screen instead of a
+  /// rectangle. A source that reports true regions would show the real count,
+  /// and this is the field that says whether the split would pay off.
+  uint32_t last_damage_rects = 0;
+  uint64_t last_damage_area = 0;
 };
 
 struct capture_options {
@@ -968,6 +977,10 @@ class capture_base : public capture_source {
   /// Updates the per-cell freshness grid from a published frame's tiles.
   void update_cell_clock(const captured_frame& frame);
   void note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h);
+  /// What the damage source reported for this slot: how many rectangles and
+  /// the area of their union. Backends without a damage source leave it at
+  /// zero, which the stats read as "no damage report".
+  void note_damage(uint32_t rects, uint64_t union_area);
   /// Tiles compared on the last published frame and the screen's tile count;
   /// a damage-limited frame compares only the overlapping ones.
   void note_tile_scan(uint32_t scanned, uint32_t total);
@@ -1140,6 +1153,8 @@ class capture_base : public capture_source {
   std::atomic<uint16_t> stat_dirty_h_{0};
   std::atomic<uint32_t> stat_tile_scan_{0};
   std::atomic<uint32_t> stat_tile_total_{0};
+  std::atomic<uint32_t> stat_damage_rects_{0};
+  std::atomic<uint64_t> stat_damage_area_{0};
 };
 
 /// Returns nullptr when the build has no X11 support.

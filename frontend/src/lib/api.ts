@@ -926,6 +926,12 @@ export interface HostStats {
     /// How the source notices change: "xcb" (damage watch) or "timer-only"
     /// (sampling on the frame clock). Absent on backends without the split.
     damage?: string
+    /// What the damage source reported on the last slot that had any: the
+    /// rectangle count and the area of their union. Several rectangles whose
+    /// union nearly covers the screen is why that slot read everything, since
+    /// X11 answers with one cumulative box per event.
+    damage_rects?: number
+    damage_area?: number
   }
   /// Monitors the host exposes, same list a welcome carries. `count: 0` means
   /// the backend cannot enumerate displays, not that the host has one screen.

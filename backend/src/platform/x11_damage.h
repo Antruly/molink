@@ -44,10 +44,13 @@ class x11_damage_watch {
   /// rectangle in @p region (screen coordinates, not yet clipped to the
   /// screen). The subscription runs at the bounding-box level, so a change
   /// carries the rectangle that covers it and the capture loop can read just
-  /// that. The server-side region is cleared before returning, so the caller
-  /// should read the screen right after this call: anything that changes
-  /// later arrives as a fresh event. Never blocks.
-  bool take_damage(damage_rect& region);
+  /// that. When @p reported is not null it receives how many rectangles the
+  /// server named -- X11 answers with one cumulative box per event, so the
+  /// count says whether the union is one change or several changes far apart
+  /// whose box covers the gap between them. The server-side region is cleared
+  /// before returning, so the caller should read the screen right after this
+  /// call: anything that changes later arrives as a fresh event. Never blocks.
+  bool take_damage(damage_rect& region, uint32_t* reported = nullptr);
 
   /// True when the server reported damage since the previous call. Never
   /// blocks: one poll of the socket, then the region is cleared so the next
