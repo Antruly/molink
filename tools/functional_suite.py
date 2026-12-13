@@ -1233,16 +1233,24 @@ def main() -> int:
               f"({sorted(capture_stats)})")
         tile_total = int(capture_stats.get("tile_total", 0))
         tile_scan = int(capture_stats.get("tile_scan", 0))
-        check(0 < tile_total,
-              f"capture reports the screen's tile count ({tile_total})")
+        frames = int(capture_stats.get("frames", 0))
         # A keyframe marks every tile dirty without comparing any, so 0 is a
-        # valid reading; what must never happen is a scan wider than the screen.
+        # valid scan; what must never happen is a scan wider than the screen.
         check(0 <= tile_scan <= tile_total,
               f"tile scan is within the screen's tiles ({tile_scan}/{tile_total})")
         damage = capture_stats.get("damage")
         reads = int(capture_stats.get("full_grabs", 0)) + int(
             capture_stats.get("rect_grabs", 0))
-        check(reads > 0, f"capture counted its screen reads ({reads})")
+        if frames > 0:
+            # A published frame means the source read the screen at least
+            # once, so the counters must agree with it.
+            check(tile_total > 0 and reads > 0,
+                  f"capture counted the reads behind {frames} frame(s) "
+                  f"({reads} reads, {tile_total} tiles)")
+        else:
+            # Windows tears the capture down with the session, so a host polled
+            # between sessions has nothing to count. Saying so is the point.
+            print("note: capture has no frame yet; read counters are 0")
         if str(capture_stats.get("backend", "")).startswith("x11"):
             check(damage in ("xcb", "timer-only"),
                   f"X11 capture names its change source ({damage!r})")
