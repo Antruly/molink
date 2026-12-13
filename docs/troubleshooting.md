@@ -71,6 +71,12 @@ x11.connection label=input fd=13 opener=8180 own=0
 libX11 的显示器锁与请求序号握手就在这些线程之间共享（issue #628）。抓屏侧已经把这些调用串行化
 （`platform/x11_threads.h` 的 `x11_call_guard`），避免自己的线程互相踩。
 
+0.12.311 起抓屏连接不再读 X 事件队列：X11 采集去掉了 XDamage 订阅与 `XPending`/`XNextEvent` 循环，
+改成每个采样槽整屏 `XShmGetImage`、变化仍由瓦片差分判定（画面不动时降到 10 Hz 采样）；Wayland portal
+那条父窗口连接也补上了 `x11_call_guard`。断言因此没有触发路径，抓屏侧剩下的只有请求/应答型调用。
+代价是 X11 下不再按受损矩形做局部抓取，恢复事件驱动采集要另起一条纯 xcb 连接（见 issue #628 的后续项）。
+如果再看到这个断言，按上面的转储行先定位是哪条连接；`capture` 标签的那条不应再出现。
+
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
 验收会把它原样收进 `host_output` 并在 `problems` 第一行写成「aborted inside libX11」，
