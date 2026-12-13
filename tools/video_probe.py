@@ -163,10 +163,47 @@ APP_JS = """
 """
 
 
+# Installed before the page loads: counts what actually reaches it. A core
+# log that says "sent 80 frames" plus a page that received none splits a
+# frozen picture into a transport loss; a page that received them and applied
+# none is the client's own filter. Both look identical from `picture 0 frames`.
+RX_JS = """
+(() => {
+  const state = window.__molinkRx = { messages: 0, bytes: 0,
+                                      big: 0, bigBytes: 0 };
+  const count = (data) => {
+    let n = 0;
+    if (typeof data === 'string') n = data.length;
+    else if (data && typeof data.byteLength === 'number') n = data.byteLength;
+    state.messages += 1;
+    state.bytes += n;
+    if (n > 4096) { state.big += 1; state.bigBytes += n; }
+  };
+  const Native = window.WebSocket;
+  if (!Native) return;
+  const hook = (ws) => {
+    if (!ws || ws.__molinkRxHooked) return ws;
+    ws.__molinkRxHooked = true;
+    Native.prototype.addEventListener.call(ws, 'message',
+                                           (event) => count(event.data));
+    return ws;
+  };
+  const Wrapped = function (url, protocols) {
+    return hook(protocols === undefined ? new Native(url)
+                                        : new Native(url, protocols));
+  };
+  Object.setPrototypeOf(Wrapped, Native);
+  Wrapped.prototype = Native.prototype;
+  window.WebSocket = Wrapped;
+})()
+"""
+
+
 def video_verdict(*, seconds: float, played_s: float, presented: int,
                   max_present_gap_ms: float, live_frames: int,
                   max_frame_gap_ms: float, latency_p95_ms: float,
                   latency_max_ms: float, sessions: int,
+                  host_sent: int | None = None,
                   min_played_ratio: float = 0.85,
                   max_present_gap: float = 2000.0, min_frames: int = 3,
                   max_frame_gap: float = 6000.0, max_p95: float = 800.0,
@@ -191,9 +228,15 @@ def video_verdict(*, seconds: float, played_s: float, presented: int,
         problems.append(
             f"the host film itself froze for {max_present_gap_ms:.0f}ms "
             f"(limit {max_present_gap:.0f}ms)")
-    if live_frames < min_frames:
+    if live_frames < min_frames and host_sent == 0:
         problems.append(
-            f"the picture stopped arriving ({live_frames} frame(s) in the window)")
+            f"the host never sent a frame ({live_frames} applied): capture or "
+            f"encoder produced nothing")
+    elif live_frames < min_frames:
+        extra = "" if host_sent is None else f", host sent {host_sent}"
+        problems.append(
+            f"the picture stopped arriving ({live_frames} frame(s) in the "
+            f"window{extra})")
     if max_frame_gap_ms > max_frame_gap:
         problems.append(
             f"the picture stalled {max_frame_gap_ms:.0f}ms mid-playback "
@@ -238,6 +281,38 @@ def p95(values: list[float]) -> float:
     if not ordered:
         return 0.0
     return ordered[min(len(ordered) - 1, max(0, -(-95 * len(ordered) // 100) - 1))]
+
+
+def host_send_digest(lines: list[str]) -> tuple[int, dict[str, int]]:
+    """Count the frames the host actually sent, and why it held the rest.
+
+    The core logs every frame it hands to a viewer (`video.send viewer=1
+    seq=... age_ms=...`) and, once a second, why the push loop chose not to
+    (`video.push ... :: <reason>`). When the page applies nothing, those two
+    counts say which half is broken: a host that never sends is a capture or
+    encoder problem, a host that sends while the page stays frozen is a client
+    or transport problem. Without them the report only says "0 frames" and
+    every reader has to guess.
+    """
+    sent = 0
+    reasons: dict[str, int] = {}
+    for line in lines:
+        if "video.send " in line:
+            sent += 1
+        elif "video.push " in line and "::" in line:
+            reason = line.split("::", 1)[1].strip()
+            if reason:
+                reasons[reason] = reasons.get(reason, 0) + 1
+    return sent, reasons
+
+
+def log_tail(lines: list[str], limit: int = 12) -> list[str]:
+    """The few lines that name a stall, old first: pushes, errors, sessions."""
+    picked = [line for line in lines
+              if any(key in line for key in ("video.push", "ERROR", "WARN",
+                                             "session.open", "session.close",
+                                             "capture."))]
+    return picked[-limit:]
 
 
 def summarize(evals: list[float]) -> dict:
@@ -376,6 +451,7 @@ async def run(args: argparse.Namespace) -> int:
         await cdp.open()
         await cdp.send("Runtime.enable")
         await cdp.send("Page.enable")
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": RX_JS})
         await cdp.send("Page.navigate", {"url": core.ui_url})
         await wait_for(
             lambda: cdp.eval("location.href.includes('?client=') &&"
@@ -469,12 +545,15 @@ async def run(args: argparse.Namespace) -> int:
         # so every `session.open` line belongs to this probe and a reconnect
         # during playback would add another.
         sessions = sum(1 for line in lines if "session.open" in line)
+        sent, reasons = host_send_digest(lines)
+        rx = await cdp.eval("window.__molinkRx || null") or {}
 
         problems = video_verdict(
             seconds=seconds, played_s=played_s, presented=shown,
             max_present_gap_ms=present_gap, live_frames=len(live),
             max_frame_gap_ms=frame_gap, latency_p95_ms=age_line["p95_ms"],
             latency_max_ms=age_line["max_ms"], sessions=sessions,
+            host_sent=sent,
             min_played_ratio=args.min_played_ratio,
             max_present_gap=args.max_present_gap_ms,
             min_frames=args.min_frames, max_frame_gap=args.max_frame_gap_ms,
@@ -491,10 +570,23 @@ async def run(args: argparse.Namespace) -> int:
         if ignored:
             print(f"  frames without a usable timestamp: {ignored}")
         print(f"  session opened {sessions} time(s)")
+        print(f"  host sent {sent} frame(s)" +
+              ("; push held it: " + ", ".join(
+                  f"{reason} x{count}" for reason, count in
+                  sorted(reasons.items(), key=lambda item: -item[1]))
+               if reasons else ""))
+        print(f"  page received {int(rx.get('messages') or 0)} message(s), "
+              f"{int(rx.get('bytes') or 0)} bytes; "
+              f"{int(rx.get('big') or 0)} tile-sized "
+              f"({int(rx.get('bigBytes') or 0)} bytes)")
 
         verdict = "FAIL" if problems else "PASS"
         for problem in problems:
             print(f"  problem: {problem}")
+        if problems:
+            print(f"  core log: {core.diag_log()}")
+            for line in log_tail(lines):
+                print(f"  | {line}")
         print(f"VIDEO PROBE: {verdict}")
 
         if args.json:
@@ -519,6 +611,10 @@ async def run(args: argparse.Namespace) -> int:
                             "ignored": ignored,
                             "age": age_line},
                 "sessions": sessions,
+                "host_sent": sent,
+                "push_reasons": reasons,
+                "page_rx": rx,
+                "core_log": str(core.diag_log()),
             }
             target = Path(args.json)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -560,6 +656,33 @@ def selftest() -> int:
                             latency_max_ms=0, sessions=1)
     check(any("picture stopped arriving" in p for p in starved),
           "a viewer that applies no frame fails")
+
+    unsent = video_verdict(seconds=10, played_s=9.9, presented=300,
+                           max_present_gap_ms=40, live_frames=0,
+                           max_frame_gap_ms=0, latency_p95_ms=0,
+                           latency_max_ms=0, sessions=1, host_sent=0)
+    check(any("host never sent a frame" in p for p in unsent),
+          "a host that sends nothing is named at the host, not the viewer")
+
+    lost = video_verdict(seconds=10, played_s=9.9, presented=300,
+                         max_present_gap_ms=40, live_frames=0,
+                         max_frame_gap_ms=0, latency_p95_ms=0,
+                         latency_max_ms=0, sessions=1, host_sent=48)
+    check(any("host sent 48" in p for p in lost),
+          "a host that sent frames but a viewer that applied none says both")
+
+    sent, reasons = host_send_digest([
+        "2026-12-13T08:11:14.745+08:00 DEBUG video.send viewer=1 seq=223 age_ms=91 bytes=18671",
+        "2026-12-13T08:11:14.815+08:00 DEBUG video.send viewer=1 seq=224 age_ms=101 bytes=493",
+        "2026-12-13T08:11:14.393+08:00 INFO video.push ticks=31 posted=31 ran=31 :: clock due, no picture sent",
+        "2026-12-13T08:11:15.393+08:00 INFO video.push ticks=32 posted=32 ran=32 :: clock due, no picture sent",
+        "2026-12-13T08:11:16.393+08:00 INFO video.push ticks=33 posted=33 ran=33 :: waiting for a stream keyframe",
+        "2026-12-13T08:11:16.400+08:00 DEBUG video.frame seq=230 trigger=stream capture_us=2224 encode_us=9159 bytes=3375",
+    ])
+    check(sent == 2, "send digest counts video.send lines only")
+    check(reasons == {"clock due, no picture sent": 2,
+                      "waiting for a stream keyframe": 1},
+          "send digest groups the push reasons")
 
     stalled = video_verdict(seconds=10, played_s=9.9, presented=300,
                             max_present_gap_ms=40, live_frames=120,
