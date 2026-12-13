@@ -172,6 +172,10 @@ export interface SessionTab {
   /// slow encoder.
   hostFps?: number
   hostBuildMs?: number
+  /// The host's own capture verdict from the same message (`live` / `idle` /
+  /// `paused` / `stalled` / `unknown`). Absent on cores before 0.12.325, which
+  /// is why a missing value must not read as healthy or as a fault.
+  hostCaptureState?: string
   /// Viewer-owned picture preset for this host:port. Never written back to
   /// the host's settings.
   preset: SessionPresetId

@@ -92,6 +92,8 @@ export interface TabPatch {
   /// Host-reported capture rate and encoder build time (EMA).
   hostFps?: number
   hostBuildMs?: number
+  /// The host's own capture verdict from the same once-a-second message.
+  hostCaptureState?: string
   /// The host applied the viewer-owned preset; actual fps/codec/chroma.
   appliedPreset?: PresetApplied
   notice?: string | null
@@ -586,6 +588,7 @@ export class SessionConnection {
         this.sink.onPatch({
           hostFps: info.fps,
           hostBuildMs: info.buildMs,
+          hostCaptureState: info.state,
         }),
       onClipboard: (text) => {
         // The remote clipboard now holds text, so a virtual file mount (and

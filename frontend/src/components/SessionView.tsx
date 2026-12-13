@@ -79,6 +79,7 @@ import {
 import { keyToCode, normalizeKeyCode } from '../lib/key-code'
 import { splitImeText } from '../lib/ime-text'
 import { FADE_OPACITY_CLASS } from '../lib/proximity-fade'
+import { hostCaptureStalled } from '../lib/capture-liveness'
 import { useProximityFade } from '../lib/use-proximity-fade'
 import { Codec, codecName } from '../lib/protocol'
 import { needsReconnect, type SessionToast } from '../lib/session-alerts'
@@ -3046,6 +3047,18 @@ export function SessionView({
                 {tab.controlEnabled && inputAvailable ? (
                   <span className="rounded-md border border-accent/50 bg-accent-soft px-2 py-1 font-mono text-[10px] text-accent backdrop-blur">
                     {t('session.controlOn')}
+                  </span>
+                ) : null}
+                {hostCaptureStalled(tab.hostCaptureState) ? (
+                  // The host says a viewer is waiting but its screen reads
+                  // stopped: the picture will not change again. Placed with
+                  // the badges that do not depend on the quality watermark, so
+                  // a frozen session explains itself even with it switched off.
+                  <span
+                    data-capture-state="stalled"
+                    className="rounded-md border border-warn/50 bg-black/70 px-2 py-1 font-mono text-[10px] text-warn backdrop-blur"
+                  >
+                    {t('session.captureStalled')}
                   </span>
                 ) : null}
               </div>

@@ -292,6 +292,59 @@ async def desktop_session(port: int, token: str, timeout: float,
     return result
 
 
+async def capture_stats_probe(port: int, token: str, api_token: str,
+                              timeout: float = 8.0) -> dict:
+    """The once-a-second `capture-stats` a viewer receives, verdict included.
+
+    A viewer cannot poll `/api/stats`, so the liveness verdict has to reach it on
+    the socket it already holds. Before 0.12.325 the message named only the
+    rate, and a picture frozen at the last frame looked the same as a still
+    desktop. The host's own `/api/stats` answer is read while this socket is
+    still open, so the two surfaces can be compared instead of assumed equal.
+    """
+    result: dict[str, Any] = {"state": None, "active": None, "fps": None,
+                              "api_state": None, "error": None}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    try:
+        async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+            await ws.send(json.dumps({
+                "type": "hello",
+                "name": "functional-capture-stats",
+                "intent": "desktop",
+                "video_push": True,
+            }))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    message = await asyncio.wait_for(
+                        ws.recv(), timeout=max(0.2, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    continue
+                try:
+                    data = json.loads(message)
+                except Exception:
+                    continue
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    break
+                if data.get("type") != "capture-stats":
+                    continue
+                result["fps"] = data.get("fps")
+                result["active"] = data.get("active")
+                result["state"] = data.get("state")
+                break
+            try:
+                stats = http_json(port, "/api/stats", token=api_token)
+                result["api_state"] = (stats.get("pipeline") or {}).get("state")
+            except Exception:
+                result["api_state"] = None
+    except Exception as error:  # noqa: BLE001 - reported, not raised
+        result["error"] = str(error)
+    return result
+
+
 async def reconnect_session(port: int, resume: str, timeout: float) -> dict:
     """A viewer that dropped comes back with its resume token.
 
@@ -1211,6 +1264,32 @@ def main() -> int:
               f"({desktop.get('capture_state')})")
         print(f"note: capture state during the session "
               f"{desktop.get('capture_state')}")
+
+        # The verdict a viewer can see without the host's stats page: the same
+        # once-a-second message that already carries the rate now names the
+        # state, so a viewer frozen on the last frame can say why. Checked on a
+        # socket opened for this alone, because the desktop session above stops
+        # reading as soon as it has three frames.
+        token = http_json(port, "/api/device")["code"]["value"]
+        stats_msg = asyncio.run(capture_stats_probe(port, token, api_token))
+        check(stats_msg["error"] is None,
+              f"capture-stats probe has no host error ({stats_msg['error']})")
+        check(stats_msg["state"] in {"live", "idle", "paused", "stalled",
+                                     "unknown"},
+              f"a viewer is told the host's capture verdict "
+              f"({stats_msg['state']})")
+        check(stats_msg["state"] in {"live", "idle"},
+              f"a watching viewer is told the capture is running "
+              f"({stats_msg['state']})")
+        check(stats_msg["active"] is True,
+              f"capture-stats says the capture thread is awake "
+              f"(active={stats_msg['active']})")
+        check(stats_msg["api_state"] in {None, "live", "idle"},
+              f"the stats page agrees the capture is running "
+              f"({stats_msg['api_state']})")
+        print(f"note: viewer-facing capture-stats state={stats_msg['state']} "
+              f"active={stats_msg['active']} fps={stats_msg['fps']} "
+              f"(api {stats_msg['api_state']})")
 
         # M2: the per-channel backlog must be observable per viewer, not only
         # as a host-wide aggregate. Both fields are answers even when idle
