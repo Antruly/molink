@@ -7899,6 +7899,13 @@ void session_supervisor::run() {
                                                  "x" +
                                                  std::to_string(capture.last_dirty_h)});
           }
+          // Tiles compared against tiles on the screen for the last published
+          // frame: after a partial read this is the diff cost that is left.
+          if (capture.last_tile_total > 0) {
+            fields.push_back(
+                {"tile_scan", std::to_string(capture.last_tile_scan) + "/" +
+                                  std::to_string(capture.last_tile_total)});
+          }
         }
         fields.push_back(
             {"grab_max_ms", std::to_string(stats.grab_max_us / 1000)});

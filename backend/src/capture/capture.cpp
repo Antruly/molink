@@ -927,6 +927,11 @@ void capture_base::note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h) {
   stat_dirty_h_.store(dirty_h);
 }
 
+void capture_base::note_tile_scan(uint32_t scanned, uint32_t total) {
+  stat_tile_scan_.store(scanned);
+  stat_tile_total_.store(total);
+}
+
 void capture_base::set_cursor(cursor_snapshot snapshot) {
   std::lock_guard<std::mutex> lock(cursor_mutex_);
   cursor_ = std::move(snapshot);
@@ -968,6 +973,8 @@ capture_stats capture_base::stats() const {
   s.bytes = stat_bytes_.load();
   s.last_dirty_w = stat_dirty_w_.load();
   s.last_dirty_h = stat_dirty_h_.load();
+  s.last_tile_scan = stat_tile_scan_.load();
+  s.last_tile_total = stat_tile_total_.load();
   return s;
 }
 

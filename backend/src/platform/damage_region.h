@@ -61,6 +61,32 @@ inline bool partial_grab_worthwhile(damage_rect r, int screen_w,
   return r.area() * kPartialGrabAreaDivisor <= screen;
 }
 
+/// Counts the tiles of @p tile pixels that overlap @p r on a
+/// screen_w x screen_h screen. These are exactly the tiles
+/// build_changed_tiles() compares when it is handed the same rectangle as its
+/// dirty limit, so the number says how much of the per-frame diff a
+/// damage-driven read actually paid for.
+inline uint32_t tiles_overlapping(damage_rect r, int screen_w, int screen_h,
+                                  int tile) {
+  if (tile <= 0) return 0;
+  const damage_rect c = clamp_damage(r, screen_w, screen_h);
+  if (c.empty()) return 0;
+  const uint32_t t = static_cast<uint32_t>(tile);
+  const uint32_t first_col = static_cast<uint32_t>(c.x) / t;
+  const uint32_t last_col = static_cast<uint32_t>(c.x + c.width - 1) / t;
+  const uint32_t first_row = static_cast<uint32_t>(c.y) / t;
+  const uint32_t last_row = static_cast<uint32_t>(c.y + c.height - 1) / t;
+  return (last_col - first_col + 1) * (last_row - first_row + 1);
+}
+
+/// Total tiles on a screen, i.e. what a frame with no damage limit compares.
+inline uint32_t total_tiles(int screen_w, int screen_h, int tile) {
+  if (screen_w <= 0 || screen_h <= 0 || tile <= 0) return 0;
+  const uint32_t t = static_cast<uint32_t>(tile);
+  return ((static_cast<uint32_t>(screen_w) + t - 1) / t) *
+         ((static_cast<uint32_t>(screen_h) + t - 1) / t);
+}
+
 /// Copies a tightly packed BGRA patch into the full BGRA frame at @p r. The
 /// patch holds `r.width` x `r.height` pixels; anything that would fall
 /// outside the frame is dropped, so a race with a screen resize cannot walk

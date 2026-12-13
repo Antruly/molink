@@ -202,6 +202,11 @@ struct capture_stats {  uint64_t frames = 0;
   uint64_t bytes = 0;
   uint16_t last_dirty_w = 0;
   uint16_t last_dirty_h = 0;
+  /// Tiles compared on the last published frame, against the tile count of
+  /// the screen. A damage-limited frame only diffs the overlapping tiles, so
+  /// the pair measures the diff scan a partial read actually paid for.
+  uint32_t last_tile_scan = 0;
+  uint32_t last_tile_total = 0;
 };
 
 struct capture_options {
@@ -956,6 +961,9 @@ class capture_base : public capture_source {
   /// Updates the per-cell freshness grid from a published frame's tiles.
   void update_cell_clock(const captured_frame& frame);
   void note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h);
+  /// Tiles compared on the last published frame and the screen's tile count;
+  /// a damage-limited frame compares only the overlapping ones.
+  void note_tile_scan(uint32_t scanned, uint32_t total);
   void set_cursor(cursor_snapshot snapshot);
   /// Records a layout change for the supervisor. A newer change replaces an
   /// older unread one.
@@ -1123,6 +1131,8 @@ class capture_base : public capture_source {
   std::atomic<uint64_t> stat_bytes_{0};
   std::atomic<uint16_t> stat_dirty_w_{0};
   std::atomic<uint16_t> stat_dirty_h_{0};
+  std::atomic<uint32_t> stat_tile_scan_{0};
+  std::atomic<uint32_t> stat_tile_total_{0};
 };
 
 /// Returns nullptr when the build has no X11 support.

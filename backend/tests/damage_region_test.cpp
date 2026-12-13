@@ -107,6 +107,45 @@ void test_threshold() {
          "no screen means no partial read");
 }
 
+void test_tile_scan() {
+  using molink::damage_rect;
+  using molink::tiles_overlapping;
+  using molink::total_tiles;
+  const int sw = 1920;
+  const int sh = 1080;
+  const int tile = 128;
+
+  expect(total_tiles(sw, sh, tile) == 15 * 9,
+         "1920x1080 at 128 px tiles is 15x9 tiles");
+  // A 160x100 change at (100,100) touches columns 0..2 and rows 0..1: the
+  // same set build_changed_tiles() looks at with this rectangle as its limit.
+  expect(tiles_overlapping(damage_rect{100, 100, 160, 100}, sw, sh, tile) == 6,
+         "a 160x100 change overlaps six tiles");
+  expect(tiles_overlapping(damage_rect{0, 0, 1, 1}, sw, sh, tile) == 1,
+         "a one-pixel change overlaps one tile");
+  expect(tiles_overlapping(damage_rect{0, 0, sw, sh}, sw, sh, tile) ==
+             static_cast<uint32_t>(15 * 9),
+         "a full-screen change overlaps every tile");
+  expect(tiles_overlapping(damage_rect{sw - 1, sh - 1, 1, 1}, sw, sh, tile) ==
+             1,
+         "the last pixel is still inside one tile");
+  expect(tiles_overlapping(damage_rect{sw, 0, 64, 64}, sw, sh, tile) == 0,
+         "a rectangle outside the screen overlaps nothing");
+  expect(tiles_overlapping(damage_rect{0, 0, 0, 0}, sw, sh, tile) == 0,
+         "an empty rectangle overlaps nothing");
+  expect(tiles_overlapping(damage_rect{-300, -300, 100, 100}, sw, sh, tile) ==
+             0,
+         "a rectangle entirely off the top left overlaps nothing");
+  expect(tiles_overlapping(damage_rect{-10, -10, 20, 20}, sw, sh, tile) == 1,
+         "the visible corner of a straddling rectangle overlaps one tile");
+  expect(tiles_overlapping(damage_rect{0, 0, 129, 1}, sw, sh, tile) == 2,
+         "a rectangle one pixel past a tile edge overlaps two tiles");
+  expect(total_tiles(0, sh, tile) == 0,
+         "a zero-width screen has no tiles");
+  expect(tiles_overlapping(damage_rect{0, 0, 8, 8}, sw, sh, 0) == 0,
+         "no tile size means no tiles");
+}
+
 std::vector<uint8_t> solid(int width, int height, uint8_t value) {
   std::vector<uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
   for (std::size_t i = 0; i < pixels.size(); ++i) {
@@ -171,6 +210,7 @@ int main() {
   test_merge();
   test_clamp();
   test_threshold();
+  test_tile_scan();
   test_compose();
   std::printf("damage_region: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
