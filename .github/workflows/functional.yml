@@ -252,7 +252,7 @@ jobs:
           name: video-report-linux
           path: |
             ${{ runner.temp }}/video-report.json
-            /tmp/molink-video-*/molink-*.log
+            /tmp/molink-video-*/logs/molink-*.log
           if-no-files-found: ignore
 
   windows:
