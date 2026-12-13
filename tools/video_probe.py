@@ -315,7 +315,8 @@ def log_tail(lines: list[str], limit: int = 12) -> list[str]:
     return picked[-limit:]
 
 
-def agent_tail(lines: list[str], limit: int = 12) -> list[str]:
+def agent_tail(lines: list[str], limit: int = 12,
+               host_died: bool = False) -> list[str]:
     """What the page and the host's own process said, not just the diag log.
 
     Two stalls look identical in the diagnostic file. A page that received
@@ -325,10 +326,20 @@ def agent_tail(lines: list[str], limit: int = 12) -> list[str]:
     crash handler straight to the process output). Neither reaches the diag
     log, and without them a red run reads "the picture stopped arriving" with
     no name for the reason.
+
+    An abort also prints the library's own explanation before the handler runs
+    (`[xcb] Unknown request in queue while dequeuing`, `Assertion ... failed`).
+    Those lines name the failure, and they were being filtered out; they are
+    kept here. When the host died and no known keyword matched, the last lines
+    are shown as they are -- the reason is by definition something the probe
+    did not predict.
     """
     picked = [line for line in lines
               if any(key in line for key in ("client-log", "app.crash",
-                                             "host: push", "host: replay"))]
+                                             "host: push", "host: replay",
+                                             "[xcb]", "Assertion", "Aborting"))]
+    if host_died and not picked:
+        picked = [line for line in lines if line.strip()]
     return picked[-limit:]
 
 
@@ -635,6 +646,7 @@ async def run(args: argparse.Namespace) -> int:
                   else f"exited with {host_exit['code']}")))
 
         verdict = "FAIL" if problems else "PASS"
+        host_died = not host_exit["alive"]
         for problem in problems:
             print(f"  problem: {problem}")
         if problems:
@@ -643,7 +655,7 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"  | {line}")
             # The page's own words and the host's last breath live on the
             # process output, not in the diagnostic file.
-            for line in agent_tail(list(core.recent)):
+            for line in agent_tail(list(core.recent), host_died=host_died):
                 print(f"  ~ {line}")
         print(f"VIDEO PROBE: {verdict}")
 
@@ -673,7 +685,7 @@ async def run(args: argparse.Namespace) -> int:
                 "push_reasons": reasons,
                 "page_rx": rx,
                 "host_exit": host_exit,
-                "host_output": agent_tail(list(core.recent)),
+                "host_output": agent_tail(list(core.recent), host_died=host_died),
                 "core_log": str(core.diag_log()),
             }
             target = Path(args.json)
@@ -753,6 +765,21 @@ def selftest() -> int:
           "the page's reports and the crash line survive the filter")
     check(agent_tail(["2026-12-13T03:12:33 DEBUG video.frame seq=48"]) == [],
           "ordinary frame lines are not repeated as evidence")
+    check(agent_tail([
+        "[xcb] Unknown request in queue while dequeuing",
+        "[xcb] Aborting, sorry about that.",
+        "molink-core: xcb_io.c:180: dequeue_pending_request: Assertion "
+        "`!xcb_xlib_unknown_req_in_deq' failed.",
+        "2026-12-13T03:12:33 DEBUG video.frame seq=48",
+    ]) == ["[xcb] Unknown request in queue while dequeuing",
+           "[xcb] Aborting, sorry about that.",
+           "molink-core: xcb_io.c:180: dequeue_pending_request: Assertion "
+           "`!xcb_xlib_unknown_req_in_deq' failed."],
+          "the abort explanation libX11 prints is kept")
+    check(agent_tail(["screen 1280x1024", "no useful keyword here"],
+                     host_died=True) == ["screen 1280x1024",
+                                         "no useful keyword here"],
+          "a dead host shows its last words even when no keyword matched")
 
     class _Dead:
         def __init__(self, code):
