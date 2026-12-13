@@ -34,7 +34,7 @@
 
 | 能力 | 我方 | 参考实现| 判定 |
 |---|---|---|---|
-| X11 采集 | XDamage + XShm | `libs/scrap` X11 | 对等 |
+| X11 采集 | XShm 整屏抓取 + 定时采样（不再订阅 XDamage，见 #628） | `libs/scrap` X11 | 抓取成本略高，变化仍在瓦片层过滤 |
 | Windows 采集 | DXGI Desktop Duplication + GDI 回退 | DXGI + GDI 回退 | 对等（HDR tonemap 仍缺） |
 | 脏区 | 128 px cell 网格 | 整帧 | **我方更好** |
 | 帧节奏 | 绝对 deadline 网格（#71） | `sleep(spf - elapsed)` | 对等 |

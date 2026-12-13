@@ -285,8 +285,10 @@ std::string create_x11_parent() {
     return buffer;
   }
   // A Wayland session still opens this X connection for the portal parent
-  // window, and capture/input run on their own threads; lock Xlib first.
+  // window, and capture/input run on their own threads; lock Xlib first, then
+  // hold the process-wide call lock for every request on it (issue #628).
   platform::x11_init_threads();
+  platform::x11_call_guard xlib;
   Display* display = XOpenDisplay(nullptr);
   if (display == nullptr) return "";
   holder.display = display;
@@ -316,6 +318,7 @@ void destroy_x11_parent() {
 #if MOLINK_HAVE_X11
   x11_parent& holder = parent_holder();
   if (holder.display != nullptr) {
+    platform::x11_call_guard xlib;
     if (holder.window != 0) XDestroyWindow(holder.display, holder.window);
     platform::x11_forget_display(holder.display);
     XCloseDisplay(holder.display);

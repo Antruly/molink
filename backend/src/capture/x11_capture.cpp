@@ -11,9 +11,6 @@
 
 #include <cerrno>
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -51,8 +48,8 @@ uint32_t swap32(uint32_t v) {
          (v << 24);
 }
 
-/// XFixesCursorImage. As with XDamage, the runtime library is present but the
-/// development headers often are not.
+/// XFixesCursorImage. As with the XRandR entry points, the runtime library is
+/// present on every desktop but the development headers often are not.
 struct xfixes_cursor_image {
   short x;
   short y;
@@ -173,71 +170,11 @@ bool convert_to_bgra(XImage* image, std::vector<uint8_t>& out,
   return true;
 }
 
-/// XDamageNotifyEvent layout. libXdamage ships as a runtime library without
-/// headers on many desktops, so the few pieces we need are declared here.
-struct damage_notify_event {
-  int type;
-  unsigned long serial;
-  int send_event;
-  Display* display;
-  Drawable drawable;
-  unsigned long damage;
-  int level;
-  int more;
-  unsigned long timestamp;
-  XRectangle area;
-  XRectangle geometry;
-};
-
-void union_rect(XRectangle& into, const XRectangle& r) {
-  if (r.width == 0 || r.height == 0) return;
-  if (into.width == 0 || into.height == 0) {
-    into = r;
-    return;
-  }
-  const int x0 = std::min<int>(into.x, r.x);
-  const int y0 = std::min<int>(into.y, r.y);
-  const int x1 = std::max<int>(into.x + into.width, r.x + r.width);
-  const int y1 = std::max<int>(into.y + into.height, r.y + r.height);
-  into.x = static_cast<short>(x0);
-  into.y = static_cast<short>(y0);
-  into.width = static_cast<unsigned short>(x1 - x0);
-  into.height = static_cast<unsigned short>(y1 - y0);
-}
-
 class x11_capture final : public capture_base {
  public:
-  explicit x11_capture(const capture_options& options) : capture_base(options.fps), options_(options) {
-    // A self-pipe wakes the capture thread out of poll() when a viewer sends
-    // input. Without it a key press that does not damage the screen waits out
-    // the 200 ms poll timeout -- exactly the "sudden action" stall.
-    if (::pipe(wake_fds_) == 0) {
-      for (int& fd : wake_fds_) {
-        const int flags = ::fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-      }
-    } else {
-      wake_fds_[0] = -1;
-      wake_fds_[1] = -1;
-    }
-  }
-  ~x11_capture() override {
-    stop();
-    for (int& fd : wake_fds_) {
-      if (fd >= 0) ::close(fd);
-      fd = -1;
-    }
-  }
-
-  void note_input(uint64_t input_us) override {
-    capture_base::note_input(input_us);
-    if (wake_fds_[1] < 0) return;
-    const char byte = 1;
-    // A full pipe already means "wake pending"; the byte is not data.
-    const ssize_t ignored = ::write(wake_fds_[1], &byte, 1);
-    (void)ignored;
-  }
+  explicit x11_capture(const capture_options& options)
+      : capture_base(options.fps), options_(options) {}
+  ~x11_capture() override { stop(); }
 
   bool start(std::string& err) override {
     if (running_.load()) return true;
@@ -314,9 +251,6 @@ class x11_capture final : public capture_base {
     }
     ready.set_value(std::string());
 
-    // Damage gives prompt updates; this tick keeps the stream alive if the
-    // extension is silent (a static screen, or a server that never reports).
-    const auto safety_interval = std::chrono::milliseconds(500);
     // Absolute-deadline pacing: the period is the target interval, not the
     // interval plus this frame's encode time.
     const auto now_us = [] {
@@ -328,17 +262,25 @@ class x11_capture final : public capture_base {
     const auto frame_interval_us = [this]() -> int64_t {
       return 1000000 / (std::max)(1, target_fps());
     };
+    // Cadence while the desktop is not changing. A viewer is attached (without
+    // one the loop sleeps below), so the screen still has to be sampled to
+    // notice when it starts moving; 10 Hz costs one grab and one tile diff,
+    // and the sample that finds a change puts the loop straight back on the
+    // target rate.
+    const auto idle_interval_us = [&frame_interval_us]() -> int64_t {
+      return (std::max)(frame_interval_us(), static_cast<int64_t>(100000));
+    };
     frame_schedule schedule;
-    bool damage_mode = damage_ != 0;
-    bool ever_damaged = false;
     std::string last_error;
+    bool idle_sampling = false;
 
     // Publish one keyframe immediately: it gives the welcome message and
     // /api/info a real screen size before any client asks for pixels.
     keyframe_requested_.store(true);
     trigger_ = capture_trigger::initial;
     trigger_us_ = epoch_us();
-    capture_full(true, last_error);
+    bool produced = false;
+    capture_full(true, last_error, produced);
     schedule.reset(now_us(), frame_interval_us());
     auto last_full = std::chrono::steady_clock::now();
     auto last_capture = std::chrono::steady_clock::now();
@@ -348,7 +290,7 @@ class x11_capture final : public capture_base {
       // XRandR reports hotplug, rotation and mode changes live, but the root
       // geometry only changes for some of them (a rearrangement can leave it
       // identical). Compare the monitor list once a second so the clients hear
-      // about every change, not only the ones that reach the damage path.
+      // about every change, not only the ones that reach the capture path.
       const auto poll_now = std::chrono::steady_clock::now();
       if (poll_now >= next_display_poll) {
         next_display_poll = poll_now + std::chrono::seconds(1);
@@ -357,6 +299,7 @@ class x11_capture final : public capture_base {
 
       if (!active_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        idle_sampling = false;
         schedule.reset(now_us(), frame_interval_us());
         last_capture = std::chrono::steady_clock::now();
         continue;
@@ -367,13 +310,11 @@ class x11_capture final : public capture_base {
           requested_display != display_index_.load()) {
         std::string switch_error;
         if (apply_display(requested_display, switch_error)) {
-          if (damage_ != 0 && damage_subtract_ != nullptr) {
-            damage_subtract_(display_, damage_, 0, 0);
-          }
           keyframe_requested_.store(true);
           last_full = std::chrono::steady_clock::now();
           last_capture = last_full;
-          capture_full(true, switch_error);
+          bool switched = false;
+          capture_full(true, switch_error, switched);
           if (!switch_error.empty()) {
             std::fprintf(stderr, "molink capture: display switch: %s\n",
                          switch_error.c_str());
@@ -381,128 +322,57 @@ class x11_capture final : public capture_base {
         }
       }
 
-      XRectangle dirty{};
-      bool have_dirty = false;
-      bool want_capture = false;
       // With the setting off the pointer is not reported at all, so the page
       // keeps its own immediate cursor instead of painting a delayed one.
       if (options_.show_remote_cursor) update_cursor();
 
-      capture_trigger trigger = capture_trigger::timer;
-      uint64_t trigger_us = epoch_us();
-      if (damage_mode) {
-        struct pollfd descriptors[2];
-        descriptors[0].fd = ConnectionNumber(display_);
-        descriptors[0].events = POLLIN;
-        descriptors[0].revents = 0;
-        descriptors[1].fd = wake_fds_[0];
-        descriptors[1].events = POLLIN;
-        descriptors[1].revents = 0;
-        // A static screen produces no damage event, and a 200 ms wait would
-        // cap the AV1 stream at five frames a second. Poll briefly while the
-        // stream is the active path so its cadence follows the frame rate.
-        const int timeout =
-            (stream_active() || input_priority_pending()) ? 5 : 200;
-        ::poll(descriptors, 2, timeout);
-        if (descriptors[1].revents & POLLIN) {
-          // Input arrived: drain the byte(s) and let the checks below decide
-          // whether the 30 ms gap allows a frame right now.
-          char buffer[64];
-          while (::read(wake_fds_[0], buffer, sizeof(buffer)) > 0) {
-          }
-        }
-        // The event, if any, is observed now. Starting the trigger clock here
-        // (before the rate limiter below) is what makes a capture that waits
-        // for the next allowed slot look as slow as it feels.
-        trigger_us = epoch_us();
-
-        if (drain_damage_events(dirty)) {
-          if (!ever_damaged) {
-            std::fprintf(stderr, "molink capture: damage tracking active\n");
-            ever_damaged = true;
-          }
-          have_dirty = true;
-          want_capture = true;
-          trigger = capture_trigger::change;
-        }
-        if (keyframe_requested_.load()) {
-          want_capture = true;
-          if (trigger != capture_trigger::change) {
-            trigger = capture_trigger::keyframe;
-          }
-        }
-        if (std::chrono::steady_clock::now() - last_capture >=
-            safety_interval) {
-          want_capture = true;
-        }
-        // The AV1 stream keeps a steady cadence; a static screen still has to
-        // produce its (tiny) P frame every tick.
-        if (stream_active()) {
-          want_capture = true;
-          if (trigger == capture_trigger::timer) trigger = capture_trigger::stream;
-        }
-      } else {
-        want_capture = true;
-      }
-      // Input may start a frame even when the desktop reported no damage (a
-      // key press that opens a menu, a click that only repaints later). The
-      // 30 ms gap keeps a continuous drag from ignoring the target rate
-      // entirely, and viewer/transport pressure vetoes it below.
-      const bool input_ready = input_capture_ready(last_capture);
-      if (input_ready) want_capture = true;
-      if (!want_capture) continue;
-
-      // A target-rate change re-anchors the grid; keeping the old deadline
-      // would otherwise mix two intervals on the same schedule.
-      const int64_t wanted_interval = frame_interval_us();
+      // Wait for the next sampling slot. Input wakes the wait; the minimum gap
+      // the base class enforces then decides whether this tick may grab, so a
+      // key press never waits out a whole 5 fps interval.
+      const int64_t wanted_interval =
+          idle_sampling ? idle_interval_us() : frame_interval_us();
       if (wanted_interval != schedule.interval()) {
         schedule.set_interval(now_us(), wanted_interval);
       }
-      // Rate limit, but let a pending input shorten the wait to the minimum
-      // gap instead of the full target interval (200 ms at 5 fps).
-      if (!input_ready) {
-        auto deadline = std::chrono::steady_clock::time_point(
-            std::chrono::microseconds(schedule.next()));
-        const auto input_deadline = last_capture + kInputCaptureGap;
-        if (pending_input_us() != 0 && input_deadline < deadline) {
-          deadline = input_deadline;
-        }
-        while (std::chrono::steady_clock::now() < deadline) {
-          wait_until(deadline);
-          if (input_capture_ready(last_capture)) break;
-        }
+      auto deadline = std::chrono::steady_clock::time_point(
+          std::chrono::microseconds(schedule.next()));
+      const auto input_deadline = last_capture + kInputCaptureGap;
+      if (pending_input_us() != 0 && input_deadline < deadline) {
+        deadline = input_deadline;
       }
-      // The grab is about to start; the gap from trigger_us is the scheduling
-      // delay this frame paid (rate limit, a blocked loop, a slow grab).
-      if (input_capture_ready(last_capture)) {
-        note_input_trigger(trigger_us, trigger);
+      while (std::chrono::steady_clock::now() < deadline) {
+        wait_until(deadline);
+        if (input_capture_ready(last_capture)) break;
       }
+      const bool input_ready = input_capture_ready(last_capture);
+
+      capture_trigger trigger = capture_trigger::timer;
+      if (stream_active()) trigger = capture_trigger::stream;
+      uint64_t trigger_us = epoch_us();
+      if (keyframe_requested_.load()) trigger = capture_trigger::keyframe;
+      if (input_ready) note_input_trigger(trigger_us, trigger);
       trigger_ = trigger;
       trigger_us_ = trigger_us;
 
-      std::string grab_error;
+      // The screen is read on every slot now, so "did anything change" is the
+      // tile diff inside publish_frame() rather than an X event: nothing in
+      // this thread reads libX11's event queue any more (issue #628 -- the
+      // request-sequence assert there killed the process during playback).
       const bool key = keyframe_requested_.exchange(false) || !have_previous_;
-      // Periodic full refresh: it bounds any drift caused by a damage event we
-      // did not see, and gives late joiners a recent keyframe. The host can
-      // shorten it to as little as 1 s from the display settings.
+      // Periodic full refresh: it hands late joiners a recent keyframe even
+      // when the desktop never changes. The host can shorten it to 1 s from
+      // the display settings.
       const int interval_ms =
           periodic_keyframe_ms() > 0 ? periodic_keyframe_ms() : 120000;
       const bool refresh_due = std::chrono::steady_clock::now() - last_full >
                                std::chrono::milliseconds(interval_ms);
-      const bool whole_screen =
-          key || refresh_due || !have_dirty ||
-          static_cast<long>(dirty.width) * dirty.height >
-              static_cast<long>(width_) * height_ / 2;
+      const bool whole = key || refresh_due;
 
-      bool ok = false;
-      if (whole_screen) {
-        ok = capture_full(key || refresh_due, grab_error);
-        if (ok) last_full = std::chrono::steady_clock::now();
-      } else {
-        ok = capture_rect(dirty, grab_error);
-      }
-
+      std::string grab_error;
+      produced = false;
+      const bool ok = capture_full(whole, grab_error, produced);
       if (ok) {
+        if (whole) last_full = std::chrono::steady_clock::now();
         if (!last_error.empty()) {
           std::fprintf(stderr, "molink capture: recovered\n");
           last_error.clear();
@@ -516,8 +386,11 @@ class x11_capture final : public capture_base {
       // Advance the absolute deadline by one interval. If this grab overran
       // more than a full interval, note_capture restarts the grid at "now"
       // instead of replaying the missed slots, so the backlog never grows.
-      schedule.note_capture(now_us(), /*reanchor=*/input_ready);
+      schedule.note_capture(now_us(), input_ready);
       last_capture = std::chrono::steady_clock::now();
+      // A sample that found nothing to send (and no stream to feed) drops the
+      // loop to the idle rate until something moves.
+      idle_sampling = ok && !produced && !input_ready && !stream_active();
     }
 
     teardown();
@@ -558,7 +431,6 @@ class x11_capture final : public capture_base {
             : 0;
     std::string apply_error;
     apply_display(wanted, apply_error);
-    setup_damage();  // best effort; fixed-rate capture works without it
     setup_cursor();
     return width_ > 0 && height_ > 0;
   }
@@ -706,9 +578,6 @@ class x11_capture final : public capture_base {
       err = apply_error.empty() ? "display change could not be applied"
                                 : apply_error;
     }
-    if (damage_ != 0 && damage_subtract_ != nullptr) {
-      damage_subtract_(display_, damage_, 0, 0);
-    }
     keyframe_requested_.store(true);
 
     const display_info& current = probe.displays[wanted];
@@ -769,51 +638,8 @@ class x11_capture final : public capture_base {
     return setup_image(err);
   }
 
-  /// libXdamage ships as a runtime library on most desktops but its headers
-  /// are in a -dev package. Resolve the three entry points dynamically so the
-  /// build does not depend on that package being installed.
-  bool setup_damage() {
-    platform::x11_call_guard xlib;
-    void* lib = dlopen("libXdamage.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (lib == nullptr) return false;
-
-    auto query = reinterpret_cast<int (*)(Display*, int*, int*)>(
-        dlsym(lib, "XDamageQueryExtension"));
-    auto create = reinterpret_cast<DamageCreateFn>(dlsym(lib, "XDamageCreate"));
-    auto destroy = reinterpret_cast<DamageDestroyFn>(dlsym(lib, "XDamageDestroy"));
-    auto subtract =
-        reinterpret_cast<DamageSubtractFn>(dlsym(lib, "XDamageSubtract"));
-    if (query == nullptr || create == nullptr || destroy == nullptr ||
-        subtract == nullptr) {
-      dlclose(lib);
-      return false;
-    }
-
-    int event_base = 0;
-    int error_base = 0;
-    if (!query(display_, &event_base, &error_base)) {
-      dlclose(lib);
-      return false;
-    }
-
-    // 2 == XDamageReportBoundingBox: each event carries a rectangle covering
-    // everything damaged since the last subtract.
-    const DamageId id = create(display_, root_, 2);
-    if (id == 0) {
-      dlclose(lib);
-      return false;
-    }
-
-    damage_lib_ = lib;
-    damage_create_ = create;
-    damage_destroy_ = destroy;
-    damage_subtract_ = subtract;
-    damage_ = id;
-    damage_event_base_ = event_base;
-    return true;
-  }
-
-  /// libXfixes, resolved dynamically for the same reason as libXdamage.
+  /// libXfixes, resolved dynamically for the same reason as the cursor API
+  /// below: the runtime library is everywhere, the headers are not.
   void setup_cursor() {
     platform::x11_call_guard xlib;
     void* lib = dlopen("libXfixes.so.3", RTLD_NOW | RTLD_LOCAL);
@@ -874,53 +700,6 @@ class x11_capture final : public capture_base {
     }
     XFree(image);
     set_cursor(std::move(snapshot));
-  }
-
-  bool drain_damage_events(XRectangle& dirty) {
-    platform::x11_call_guard xlib;
-    bool damaged = false;
-    while (XPending(display_) > 0) {
-      XEvent event;
-      XNextEvent(display_, &event);
-      if (event.type != damage_event_base_) continue;
-      auto* notify = reinterpret_cast<damage_notify_event*>(&event);
-      union_rect(dirty, notify->area);
-      damaged = true;
-    }
-    if (damaged) {
-      damage_subtract_(display_, damage_, 0, 0);
-      // A rectangle outside the screen means the layout changed under us;
-      // fall back to a full grab for this round.
-      if (dirty.x < 0 || dirty.y < 0 ||
-          static_cast<int>(dirty.x) + dirty.width > root_width_ ||
-          static_cast<int>(dirty.y) + dirty.height > root_height_ ||
-          dirty.width == 0 || dirty.height == 0) {
-        dirty.x = 0;
-        dirty.y = 0;
-        dirty.width = static_cast<unsigned short>(root_width_);
-        dirty.height = static_cast<unsigned short>(root_height_);
-      }
-    }
-    return damaged;
-  }
-
-  void destroy_damage_object() {
-    platform::x11_call_guard xlib;
-    if (damage_ != 0 && damage_destroy_ != nullptr && display_ != nullptr) {
-      damage_destroy_(display_, damage_);
-    }
-    damage_ = 0;
-  }
-
-  void unload_damage_library() {
-    if (damage_lib_ != nullptr) {
-      dlclose(damage_lib_);
-      damage_lib_ = nullptr;
-    }
-    damage_create_ = nullptr;
-    damage_destroy_ = nullptr;
-    damage_subtract_ = nullptr;
-    damage_event_base_ = -1;
   }
 
   bool setup_image(std::string& err) {
@@ -997,16 +776,13 @@ class x11_capture final : public capture_base {
     platform::x11_call_guard xlib;
     teardown_image();
     // Xlib keeps extension close-down hooks inside the dlopen'd libraries.
-    // Destroy the damage object and close the display before unloading any of
-    // them; doing it the other way round makes XCloseDisplay jump into an
-    // unmapped module at exit.
-    destroy_damage_object();
+    // Close the display before unloading any of them; doing it the other way
+    // round makes XCloseDisplay jump into an unmapped module at exit.
     if (display_ != nullptr) {
       platform::x11_forget_display(display_);
       XCloseDisplay(display_);
       display_ = nullptr;
     }
-    unload_damage_library();
     teardown_cursor();
     if (xrandr_lib_ != nullptr) {
       dlclose(xrandr_lib_);
@@ -1066,26 +842,8 @@ class x11_capture final : public capture_base {
     return ok;
   }
 
-  bool grab_rect(const XRectangle& rect, std::vector<uint8_t>& out,
-                 std::string& err) {
-    platform::x11_call_guard xlib;
-    if (rect.width == 0 || rect.height == 0) {
-      err = "empty damage rectangle";
-      return false;
-    }
-    XImage* image = XGetImage(display_, root_, display_x_ + rect.x,
-                              display_y_ + rect.y, rect.width, rect.height,
-                              AllPlanes, ZPixmap);
-    if (image == nullptr) {
-      err = "XGetImage(rect) failed";
-      return false;
-    }
-    const bool ok = convert_to_bgra(image, out, err);
-    XDestroyImage(image);
-    return ok;
-  }
-
-  bool capture_full(bool keyframe, std::string& err) {
+  bool capture_full(bool keyframe, std::string& err, bool& produced) {
+    produced = false;
     std::lock_guard<std::recursive_mutex> pixels_lock(pixels_mutex_);
     if (!refresh_geometry(err)) return false;
 
@@ -1105,51 +863,15 @@ class x11_capture final : public capture_base {
       previous_.assign(frame_.size(), 0);
       have_previous_ = false;  // every tile goes into the keyframe
     }
-    return publish_frame(keyframe || size_changed, nullptr, err);
+    return publish_frame(keyframe || size_changed, err, produced);
   }
 
-  bool capture_rect(const XRectangle& rect, std::string& err) {
-    std::lock_guard<std::recursive_mutex> pixels_lock(pixels_mutex_);
-    if (!refresh_geometry(err)) return false;
-    if (!have_previous_ ||
-        frame_.size() != static_cast<std::size_t>(width_) * height_ * 4) {
-      return capture_full(true, err);
-    }
-
-    // Damage rectangles are in root coordinates; translate them into the
-    // selected monitor and drop anything that falls outside it.
-    const int left = std::max<int>(rect.x, display_x_);
-    const int top = std::max<int>(rect.y, display_y_);
-    const int right =
-        std::min<int>(rect.x + rect.width, display_x_ + width_);
-    const int bottom =
-        std::min<int>(rect.y + rect.height, display_y_ + height_);
-    if (right <= left || bottom <= top) return true;
-    const XRectangle local{static_cast<short>(left - display_x_),
-                           static_cast<short>(top - display_y_),
-                           static_cast<unsigned short>(right - left),
-                           static_cast<unsigned short>(bottom - top)};
-
-    std::vector<uint8_t> pixels;
-    capture_start_us_ = epoch_us();
-    if (!grab_rect(local, pixels, err)) return false;
-    note_grab(false, local.width, local.height);
-
-    const std::size_t stride = static_cast<std::size_t>(width_) * 4;
-    for (uint16_t row = 0; row < local.height; ++row) {
-      const std::size_t dst =
-          static_cast<std::size_t>(local.y + row) * stride +
-          static_cast<std::size_t>(local.x) * 4;
-      std::memcpy(frame_.data() + dst,
-                  pixels.data() + static_cast<std::size_t>(row) *
-                                      local.width * 4,
-                  static_cast<std::size_t>(local.width) * 4);
-    }
-    capture_done_us_ = epoch_us();
-    return publish_frame(false, &local, err);
-  }
-
-  bool publish_frame(bool keyframe, const XRectangle* dirty, std::string& err) {
+  /// Publishes one grab. `produced` says a frame went out: a sample that found
+  /// no changed tile (and is not a keyframe, with no stream to feed) encodes
+  /// nothing and is not published -- that is also the signal the loop uses to
+  /// fall back to the idle sampling rate.
+  bool publish_frame(bool keyframe, std::string& err, bool& produced) {
+    produced = false;
     const uint16_t tile = std::max<uint16_t>(
         64, options_.tile_size == 0 ? 256 : options_.tile_size);
     const std::size_t stride = static_cast<std::size_t>(width_) * 4;
@@ -1157,6 +879,21 @@ class x11_capture final : public capture_base {
     if (previous_.size() != frame_.size()) {
       previous_.assign(frame_.size(), 0);
       have_previous_ = false;
+    }
+
+    std::vector<protocol::tile_blob> tiles;
+    build_changed_tiles(frame_.data(), stride, width_, height_, tile,
+                        previous_.data(), keyframe, /*dirty=*/nullptr,
+                        /*force_opaque=*/false,
+                        quality_change_threshold(options_.change_threshold),
+                        tiles);
+    if (!keyframe && tiles.empty() && !stream_active()) {
+      // The screen read after the pending input had nothing to send: clear it
+      // the way publish() would, or the input path keeps asking for captures
+      // at the minimum gap for an event the viewer already saw the result of.
+      note_input_served(capture_start_us_);
+      have_previous_ = true;
+      return true;
     }
 
     protocol::frame_header header;
@@ -1170,24 +907,8 @@ class x11_capture final : public capture_base {
     header.tile_w = tile;
     header.tile_h = tile;
 
-    tile_dirty_rect dirty_rect;
-    if (!keyframe && dirty != nullptr) {
-      dirty_rect.x = dirty->x;
-      dirty_rect.y = dirty->y;
-      dirty_rect.width = dirty->width;
-      dirty_rect.height = dirty->height;
-      dirty_rect.valid = true;
-    }
-
     const auto build_start = std::chrono::steady_clock::now();
     const uint64_t encode_start_us = epoch_us();
-    std::vector<protocol::tile_blob> tiles;
-    build_changed_tiles(frame_.data(), stride, width_, height_, tile,
-                        previous_.data(), keyframe,
-                        dirty_rect.valid ? &dirty_rect : nullptr,
-                        /*force_opaque=*/false,
-                        quality_change_threshold(options_.change_threshold),
-                        tiles);
 
     encode_options encoding;
     encoding.compress = options_.compress && quality_compress();
@@ -1280,6 +1001,7 @@ class x11_capture final : public capture_base {
     publish(std::move(frame));
 
     have_previous_ = true;
+    produced = true;
     return true;
   }
 
@@ -1289,7 +1011,6 @@ class x11_capture final : public capture_base {
   uint64_t capture_done_us_ = 0;
   uint64_t trigger_us_ = 0;
   capture_trigger trigger_ = capture_trigger::timer;
-  int wake_fds_[2] = {-1, -1};
 
   Display* display_ = nullptr;
   int screen_ = 0;
@@ -1320,19 +1041,6 @@ class x11_capture final : public capture_base {
   XShmSegmentInfo shminfo_{};
   bool shm_attached_ = false;
   std::atomic<bool> use_shm_{false};
-
-  using DamageId = unsigned long;
-  using DamageCreateFn = DamageId (*)(Display*, Drawable, int);
-  using DamageDestroyFn = void (*)(Display*, DamageId);
-  using DamageSubtractFn = void (*)(Display*, DamageId, unsigned long,
-                                    unsigned long);
-
-  void* damage_lib_ = nullptr;
-  DamageCreateFn damage_create_ = nullptr;
-  DamageDestroyFn damage_destroy_ = nullptr;
-  DamageSubtractFn damage_subtract_ = nullptr;
-  DamageId damage_ = 0;
-  int damage_event_base_ = -1;
 
   void* xfixes_lib_ = nullptr;
   xfixes_cursor_image* (*get_cursor_image_)(Display*) = nullptr;

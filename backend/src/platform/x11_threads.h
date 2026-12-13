@@ -5,7 +5,7 @@
 //
 // Xlib keeps its request queues unlocked until `XInitThreads()` has run, and
 // the call only takes effect before the first display is opened. The core
-// holds several X11 connections at once -- capture (Damage pump on its own
+// holds several X11 connections at once -- capture (XShm grabs on its own
 // thread), clipboard (selection loop on its own thread), input (XTest from the
 // session threads) and the Wayland portal's parent window -- and opens them
 // from different threads while the others are already busy. Without this call
