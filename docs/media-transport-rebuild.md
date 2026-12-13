@@ -229,9 +229,15 @@ capture
       4. 实测同一份 core：aioquic 读到 SETTINGS 里六个标识全部在位
          （`0x2b603742=1`、`0x3c48d522=1`、`0xc671706a=1`、`0x14e9cd29=1`、
          `0x2c7cf000=1`、`0x20b8933b=1`，SETTINGS 载荷 49 字节），
-         `tools/webtransport_probe.py` 判 PASS：页面 `ready` 8 ms、双向流可开、
+         `tools/webtransport_probe.py` 判 PASS：页面 `ready` 8–16 ms、双向流可开、
          datagram 可用，宿主日志 `session transport=webtransport path=direct
          protocol=webtransport`。
+      5. **发布口径**：`release-desktop` 与 `ci` 都是按 `UVCPP_REF=v1.9.1` 从源码建
+         libuvcpp，那一版没有 `set_webtransport_max_sessions()`，于是
+         `MOLINK_HAVE_WT_SETTINGS=0`、通告不发 —— 装机包里浏览器互操作仍然不可用，
+         自家客户端之间的 WebTransport 不受影响。要让这一格进装机包，得先让
+         libuvcpp 带这组接口发一版，再把 `UVCPP_REF` 抬到那个 tag；这是下一步，
+         不随本次改动一起做。
 - [x] 浏览器验收有了可自动判定的探针：`tools/webtransport_probe.py` 起宿主、
       确认 UDP 端点已绑、用 `serverCertificateHashes` 让真实 Chrome 开一条
       WebTransport 会话，并把结论拆成两腿（`page` 是否 `ready`、宿主是否写出
