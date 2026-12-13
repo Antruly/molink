@@ -599,8 +599,25 @@ if(MOLINK_BUILD_CORE)
      "${UVP_UVCPP_PREFIX}/include/http3/uvcpp_h3_ws_connection.h")
     set(MOLINK_HAVE_H3_WS 1)
   endif()
+  # WebTransport SETTINGS advertisement. Browsers only send the
+  # `:protocol = webtransport` extended CONNECT after they see this in our
+  # SETTINGS (draft-ietf-webtrans-http3 §3.1), so without it the page's
+  # `new WebTransport()` fails on `ready` with ERR_METHOD_NOT_SUPPORTED and the
+  # host never sees a CONNECT at all. Older libuvcpp builds have neither the
+  # field nor the setter: probe the header instead of assuming a version.
+  set(MOLINK_HAVE_WT_SETTINGS 0)
+  if(MOLINK_HAVE_WEBTRANSPORT AND UVP_UVCPP_PREFIX)
+    file(STRINGS
+         "${UVP_UVCPP_PREFIX}/include/http3/uvcpp_h3_connection.h"
+         _molink_wt_settings
+         REGEX "set_webtransport_max_sessions")
+    if(_molink_wt_settings)
+      set(MOLINK_HAVE_WT_SETTINGS 1)
+    endif()
+  endif()
   target_compile_definitions(molink-core PRIVATE
     MOLINK_HAVE_H3_WS=${MOLINK_HAVE_H3_WS}
+    MOLINK_HAVE_WT_SETTINGS=${MOLINK_HAVE_WT_SETTINGS}
     MOLINK_HAVE_WEBTRANSPORT=${MOLINK_HAVE_WEBTRANSPORT})
 
   # WebRTC video track + data channel (Phase 4). The library brings its own
