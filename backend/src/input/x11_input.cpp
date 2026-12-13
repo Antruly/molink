@@ -70,6 +70,7 @@ class x11_input final : public input_injector {
 
   status move(double nx, double ny) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return status::unavailable;
     if (nx < 0.0 || nx > 1.0 || ny < 0.0 || ny > 1.0) {
       return status::rejected;
@@ -90,6 +91,7 @@ class x11_input final : public input_injector {
 
   status button(int button_number, bool down) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return status::unavailable;
     if (button_number < 1 || button_number > 9) return status::rejected;
     // The protocol uses the Windows numbering for the side buttons (4 back,
@@ -107,6 +109,7 @@ class x11_input final : public input_injector {
 
   status wheel(int dx, int dy) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return status::unavailable;
     // X11 maps wheel notches to buttons 4/5 (vertical) and 6/7 (horizontal).
     const int vertical = std::clamp(dy, -10, 10);
@@ -127,6 +130,7 @@ class x11_input final : public input_injector {
 
   status key(const std::string& code, bool down) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return status::unavailable;
     const key_lookup mapping = lookup_key(keymap_platform::x11, code);
     // Unknown and explicitly unsupported codes both reject, so the host can
@@ -184,6 +188,7 @@ class x11_input final : public input_injector {
 
   status text(const std::string& utf8) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return status::unavailable;
     const std::vector<uint32_t> codepoints = utf8_codepoints(utf8);
     if (codepoints.empty()) return status::rejected;
@@ -221,6 +226,7 @@ class x11_input final : public input_injector {
 
   void release_all() override {
     std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
     if (display_ == nullptr) return;
     for (const int b : held_buttons_) {
       fake_button_(display_, static_cast<unsigned>(b), False, CurrentTime);
@@ -314,6 +320,7 @@ class x11_input final : public input_injector {
   }
 
   bool init(std::string& err) {
+    platform::x11_call_guard xlib;
     lib_ = dlopen("libXtst.so.6", RTLD_NOW | RTLD_LOCAL);
     if (lib_ == nullptr) {
       err = "libXtst.so.6 is not available";

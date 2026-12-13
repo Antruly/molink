@@ -524,6 +524,7 @@ class x11_capture final : public capture_base {
   }
 
   bool open_display(std::string& err) {
+    platform::x11_call_guard xlib;
     const char* requested = std::getenv("MOLINK_DISPLAY");
     // Several X11 connections live in this process on different threads and
     // open while the others are already busy; libX11 must lock first
@@ -588,6 +589,7 @@ class x11_capture final : public capture_base {
   /// Reads the monitor list without touching the published state, so a
   /// comparison can run cheaply and a failed probe leaves the old list alone.
   display_probe probe_displays() {
+    platform::x11_call_guard xlib;
     display_probe probe;
     std::vector<display_info>& list = probe.displays;
     if (get_monitors_ != nullptr && display_ != nullptr && root_ != 0) {
@@ -753,6 +755,7 @@ class x11_capture final : public capture_base {
 
   bool apply_display(int index, std::string& err) {
     std::lock_guard<std::mutex> lock(displays_mutex_);
+    platform::x11_call_guard xlib;
     if (index < 0 || index >= static_cast<int>(displays_.size())) return false;
     const display_info& info = displays_[index];
     display_index_.store(index);
@@ -770,6 +773,7 @@ class x11_capture final : public capture_base {
   /// are in a -dev package. Resolve the three entry points dynamically so the
   /// build does not depend on that package being installed.
   bool setup_damage() {
+    platform::x11_call_guard xlib;
     void* lib = dlopen("libXdamage.so.1", RTLD_NOW | RTLD_LOCAL);
     if (lib == nullptr) return false;
 
@@ -811,6 +815,7 @@ class x11_capture final : public capture_base {
 
   /// libXfixes, resolved dynamically for the same reason as libXdamage.
   void setup_cursor() {
+    platform::x11_call_guard xlib;
     void* lib = dlopen("libXfixes.so.3", RTLD_NOW | RTLD_LOCAL);
     if (lib == nullptr) return;
     auto query = reinterpret_cast<int (*)(Display*, int*, int*)>(
@@ -830,6 +835,7 @@ class x11_capture final : public capture_base {
   }
 
   void teardown_cursor() {
+    platform::x11_call_guard xlib;
     if (xfixes_lib_ != nullptr) {
       dlclose(xfixes_lib_);
       xfixes_lib_ = nullptr;
@@ -839,6 +845,7 @@ class x11_capture final : public capture_base {
   }
 
   void update_cursor() {
+    platform::x11_call_guard xlib;
     if (!xfixes_available_) return;
     const auto now = std::chrono::steady_clock::now();
     if (now - last_cursor_query_ < std::chrono::milliseconds(100)) return;
@@ -870,6 +877,7 @@ class x11_capture final : public capture_base {
   }
 
   bool drain_damage_events(XRectangle& dirty) {
+    platform::x11_call_guard xlib;
     bool damaged = false;
     while (XPending(display_) > 0) {
       XEvent event;
@@ -897,6 +905,7 @@ class x11_capture final : public capture_base {
   }
 
   void destroy_damage_object() {
+    platform::x11_call_guard xlib;
     if (damage_ != 0 && damage_destroy_ != nullptr && display_ != nullptr) {
       damage_destroy_(display_, damage_);
     }
@@ -915,6 +924,7 @@ class x11_capture final : public capture_base {
   }
 
   bool setup_image(std::string& err) {
+    platform::x11_call_guard xlib;
     teardown_image();
     have_previous_ = false;
     if (!use_shm_.load()) return true;
@@ -963,6 +973,7 @@ class x11_capture final : public capture_base {
   }
 
   void teardown_image() {
+    platform::x11_call_guard xlib;
     if (image_ != nullptr) {
       if (shm_attached_) {
         XShmDetach(display_, &shminfo_);
@@ -983,6 +994,7 @@ class x11_capture final : public capture_base {
   }
 
   void teardown() {
+    platform::x11_call_guard xlib;
     teardown_image();
     // Xlib keeps extension close-down hooks inside the dlopen'd libraries.
     // Destroy the damage object and close the display before unloading any of
@@ -1005,6 +1017,7 @@ class x11_capture final : public capture_base {
   }
 
   bool refresh_geometry(std::string& err) {
+    platform::x11_call_guard xlib;
     XWindowAttributes attrs;
     if (display_ == nullptr || !XGetWindowAttributes(display_, root_, &attrs)) {
       err = "XGetWindowAttributes failed";
@@ -1028,6 +1041,7 @@ class x11_capture final : public capture_base {
   }
 
   bool grab_full(std::vector<uint8_t>& out, std::string& err) {
+    platform::x11_call_guard xlib;
     if (use_shm_.load() && image_ != nullptr &&
         XShmGetImage(display_, root_, image_, display_x_, display_y_,
                      AllPlanes)) {
@@ -1054,6 +1068,7 @@ class x11_capture final : public capture_base {
 
   bool grab_rect(const XRectangle& rect, std::vector<uint8_t>& out,
                  std::string& err) {
+    platform::x11_call_guard xlib;
     if (rect.width == 0 || rect.height == 0) {
       err = "empty damage rectangle";
       return false;

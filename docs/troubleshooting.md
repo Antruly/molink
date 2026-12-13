@@ -59,8 +59,17 @@ x11.connection label=input fd=13 opener=8180 own=0
 - `own=1` 表示崩溃线程就是开这条连接的线程，`own=0` 表示是别的线程在用。
 
 崩在 `libX11 XPending` / `_XEventsQueued` 且日志里有 `[xcb] Unknown sequence number while processing queue` 时，
-这组行是唯一的判据：`own=1` 说明这条连接自己的队列里出现了它没发过的请求（套接字上有外来流量，或连接已被关掉、fd 被复用）；
-`own=0` 则说明有线程在读不属于它的连接。两条同 `fd` 的 `x11.connection` 行则是 fd 复用的直接证据。
+这组行先回答「哪条连接、谁在用」：
+
+- `own=1` 且这条连接只被它的 opener 使用（`capture` 就是这样：抓屏线程独占自己的 Display，进程里没有裸 xcb 调用），
+  说明不是「别的线程读了我的连接」这种用法错误，而是这条连接的请求计数落后于服务器回来的事件序号；
+- `own=0` 说明有线程在读不属于它的连接；两条同 `fd` 的 `x11.connection` 行则是 fd 复用的直接证据。
+
+这个断言在 CI 上是**间歇**的，不是必现：同一份视频验收在 0.12.309 有一轮通过，另有连续几轮在开局 3–5 s 崩掉；
+本机同样的验收（2 核 taskset + CPU 打满，libX11 1.8.13 与 1.8.7 各跑 3–4 轮）全部通过。复现不了时先按
+「libX11 在多连接、多线程下的共享状态」方向查：进程里同时有 capture / input / clipboard 三条连接、分布在不同线程上，
+libX11 的显示器锁与请求序号握手就在这些线程之间共享（issue #628）。抓屏侧已经把这些调用串行化
+（`platform/x11_threads.h` 的 `x11_call_guard`），避免自己的线程互相踩。
 
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
