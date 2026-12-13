@@ -171,6 +171,27 @@ void test_grab_samples() {
          "take resets the grab window");
 }
 
+void test_grab_skips() {
+  g_now = 0;
+  molink::pipeline_monitor monitor([] { return g_now; }, 2000000);
+  // A still desktop on X11: the damage watch rules the slot out before the
+  // read, which is neither a grab nor a frame.
+  monitor.note_grab_skip();
+  monitor.note_grab_skip();
+  monitor.note_grab(1500);
+  monitor.note_grab_skip();
+  const molink::pipeline_snapshot peeked = monitor.peek();
+  expect(peeked.grab_skips == 3, "every skipped slot is counted");
+  expect(peeked.grabs == 1, "skips never count as reads");
+  expect(peeked.captured == 0, "a skipped slot publishes no frame");
+  g_now += 2000000;
+  expect(monitor.due(), "skips alone make the window due");
+  const molink::pipeline_snapshot snapshot = monitor.take();
+  expect(snapshot.grab_skips == 3 && snapshot.grabs == 1,
+         "the window reports reads and skips separately");
+  expect(monitor.take().grab_skips == 0, "take resets the skip count");
+}
+
 }  // namespace
 
 int main() {
@@ -179,6 +200,7 @@ int main() {
   test_window_and_counters();
   test_input_delay();
   test_grab_samples();
+  test_grab_skips();
   test_peek_does_not_reset();
   test_sample_cap_keeps_the_distribution();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

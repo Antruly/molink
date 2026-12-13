@@ -7876,10 +7876,11 @@ void session_supervisor::run() {
             {"input_delay_p95_ms",
              std::to_string(stats.input_delay_p95_us / 1000)});
         // Screen-read cost of the capture thread over the same window. On X11
-        // this is the price of timer sampling (one full grab per slot), so it
-        // is the number to watch before deciding whether damage events have to
-        // come back.
+        // the reads that are still taken are the ones the damage watch could
+        // not rule out; `grab_skips` counts the slots it did rule out, so
+        // grabs + skips is the sampling rate the loop ran at.
         fields.push_back({"grabs", std::to_string(stats.grabs)});
+        fields.push_back({"grab_skips", std::to_string(stats.grab_skips)});
         fields.push_back(
             {"grab_p95_ms", std::to_string(stats.grab_p95_us / 1000)});
         fields.push_back(

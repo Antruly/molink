@@ -50,6 +50,9 @@ struct host_stats {
   uint64_t grab_p95_us = 0;
   uint64_t grab_max_us = 0;
   uint64_t grabs = 0;
+  /// Slots the backend ruled out before reading the screen (X11 damage
+  /// watch). 0 means the backend cannot answer, not that it never skips.
+  uint64_t grab_skips = 0;
   uint64_t window_us = 0;
   /// Captured frames per second over the window.
   double capture_fps = 0.0;

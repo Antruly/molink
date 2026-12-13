@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-VERSION=${VERSION:-0.12.313}
+VERSION=${VERSION:-0.12.314}
 WORK=${WORK_DIR:-$(mktemp -d /tmp/molink-rpm.XXXXXX)}
 RPMBUILD="$WORK/rpmbuild"
 OUT=${OUT_DIR:-$ROOT/build/package}
@@ -76,7 +76,7 @@ Release: 1
 Summary: Web-first remote desktop
 License: MIT
 BuildArch: x86_64
-Requires: gtk3, webkit2gtk4.1, libX11, libXtst, libXfixes, libXdamage, zlib, libuv, sqlite-libs, openssl-libs, fuse3-libs, fuse3, pipewire-libs, dbus-libs
+Requires: gtk3, webkit2gtk4.1, libX11, libXtst, libxcb-damage, libXfixes, libXdamage, zlib, libuv, sqlite-libs, openssl-libs, fuse3-libs, fuse3, pipewire-libs, dbus-libs
 
 %description
 moLink captures the screen, streams tiled frames over a local WebSocket and
