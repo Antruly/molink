@@ -29,6 +29,7 @@
 #include "clipboard/clipboard_files.h"
 #include "diag_log.h"
 #include "platform/x11_threads.h"
+#include "platform/x11_ledger.h"
 
 namespace molink {
 namespace {
@@ -450,6 +451,7 @@ class x11_clipboard final : public clipboard_service {
       err = "cannot open an X display for clipboard access";
       return false;
     }
+    platform::x11_note_display("clipboard", display_);
     // Xlib's default error handler exits the process. Selection traffic from
     // other clients must never be able to kill the core.
     XSetErrorHandler(&ignore_error);
@@ -503,6 +505,7 @@ class x11_clipboard final : public clipboard_service {
       fd = -1;
     }
     if (display_ != nullptr) {
+      platform::x11_forget_display(display_);
       XCloseDisplay(display_);
       display_ = nullptr;
     }

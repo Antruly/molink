@@ -14,6 +14,7 @@
 #include <csignal>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -41,6 +42,9 @@ char g_diag_paths[2][kPathMax] = {};
 volatile sig_atomic_t g_diag_active = 0;
 char g_started[64] = {};
 volatile sig_atomic_t g_in_handler = 0;
+/// Extra report section, e.g. the X11 connection table. Published once at
+/// startup; the handler reads it as a plain pointer.
+crash_section_writer volatile g_section = nullptr;
 
 void append_cstr(char*& cursor, char* end, const char* text) {
   while (*text != '\0' && cursor < end) *cursor++ = *text++;
@@ -172,6 +176,10 @@ void on_fatal_signal(int signal_number, siginfo_t* info, void*) {
     append_cstr(cursor, end, "pid=");
     append_int(cursor, end, pid);
     if (cursor < end) *cursor++ = '\n';
+    append_cstr(cursor, end, "tid=");
+    append_signed_int(cursor, end,
+                      static_cast<long long>(::syscall(SYS_gettid)));
+    if (cursor < end) *cursor++ = '\n';
     append_cstr(cursor, end, "started=");
     append_cstr(cursor, end, g_started);
     if (cursor < end) *cursor++ = '\n';
@@ -204,6 +212,10 @@ void on_fatal_signal(int signal_number, siginfo_t* info, void*) {
     }
     write_all(fd, "symbols:\n", 9);
     backtrace_symbols_fd(addresses, frame_count, fd);
+    // Platform state that names the object the crash came from (the X11
+    // connection table, for one). It writes to the same fd and must itself
+    // stay async-signal-safe; see crash_backend.h.
+    if (g_section != nullptr) g_section(fd);
     ::close(fd);
   }
 
@@ -291,6 +303,8 @@ void set_diag_file(const std::string& path) {
   g_diag_paths[next][copied] = '\0';
   g_diag_active = next;
 }
+
+void set_crash_section(crash_section_writer writer) { g_section = writer; }
 
 }  // namespace molink::platform::crash_backend
 

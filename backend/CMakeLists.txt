@@ -1856,6 +1856,9 @@ if(MOLINK_HAVE_X11)
     src/clipboard/clipboard_route.cpp
     src/diag_log.cpp
     src/util.cpp
+    # The X11 clipboard registers its connection with the crash report
+    # (platform/x11_ledger.h), so the POSIX crash backend has to be linked.
+    src/platform/crash_dump_posix.cpp
   )
   molink_link_endpoint_text(molink-core-x11-clipboard-files-test)
   target_include_directories(molink-core-x11-clipboard-files-test PRIVATE src)

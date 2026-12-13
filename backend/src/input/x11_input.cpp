@@ -21,6 +21,7 @@
 #include "input/keymap.h"
 #include "input/text_encoding.h"
 #include "platform/x11_threads.h"
+#include "platform/x11_ledger.h"
 
 namespace molink {
 namespace {
@@ -49,7 +50,10 @@ class x11_input final : public input_injector {
 
   ~x11_input() override {
     release_all();
-    if (display_ != nullptr) XCloseDisplay(display_);
+    if (display_ != nullptr) {
+      platform::x11_forget_display(display_);
+      XCloseDisplay(display_);
+    }
     if (lib_ != nullptr) dlclose(lib_);
   }
 
@@ -338,6 +342,7 @@ class x11_input final : public input_injector {
       err = "cannot open an X display for input injection";
       return false;
     }
+    platform::x11_note_display("input", display_);
     screen_ = DefaultScreen(display_);
 
     // The default path injects physical X key codes (evdev + 8), which do not

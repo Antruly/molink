@@ -28,6 +28,7 @@
 
 #include "platform/display_layout.h"
 #include "platform/x11_threads.h"
+#include "platform/x11_ledger.h"
 #include "capture/frame_encode.h"
 #include "capture/frame_schedule.h"
 #include "diag_log.h"
@@ -535,6 +536,7 @@ class x11_capture final : public capture_base {
                 : std::string("cannot open X display (DISPLAY is unset?)");
       return false;
     }
+    platform::x11_note_display("capture", display_);
     XSetErrorHandler(&ignore_x_error);
 
     screen_ = DefaultScreen(display_);
@@ -988,6 +990,7 @@ class x11_capture final : public capture_base {
     // unmapped module at exit.
     destroy_damage_object();
     if (display_ != nullptr) {
+      platform::x11_forget_display(display_);
       XCloseDisplay(display_);
       display_ = nullptr;
     }

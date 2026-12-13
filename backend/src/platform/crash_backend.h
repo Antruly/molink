@@ -18,4 +18,12 @@ void install(const std::string& config_dir, const std::string& diag_file);
 /// that line. Safe to call while other threads run.
 void set_diag_file(const std::string& path);
 
+/// Registers one extra section for the crash report, e.g. the X11 connection
+/// table. The writer runs inside the fatal-signal handler: it may only read
+/// preallocated state and use async-signal-safe calls (write/close/_exit), and
+/// it receives the already-open dump fd. Only the POSIX backend calls it;
+/// Windows keeps its Minidump and ignores the registration.
+using crash_section_writer = void (*)(int fd);
+void set_crash_section(crash_section_writer writer);
+
 }  // namespace molink::platform::crash_backend
