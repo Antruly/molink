@@ -972,7 +972,7 @@ class x11_capture final : public capture_base {
     compose_damage(frame_.data(), width_, height_, patch.data(), region);
     note_grab(false, static_cast<uint16_t>(region.width),
               static_cast<uint16_t>(region.height));
-    return publish_frame(false, err, produced);
+    return publish_frame(false, err, produced, &region);
   }
 
   bool capture_full(bool keyframe, std::string& err, bool& produced) {
@@ -1013,7 +1013,14 @@ class x11_capture final : public capture_base {
   /// no changed tile (and is not a keyframe, with no stream to feed) encodes
   /// nothing and is not published -- that is also the signal the loop uses to
   /// fall back to the idle sampling rate.
-  bool publish_frame(bool keyframe, std::string& err, bool& produced) {
+  ///
+  /// `region`, when set, limits the tile diff to the tiles it overlaps. A
+  /// partial read only replaced those pixels, so nothing else can have
+  /// changed; a full read passes nullptr and still compares every tile, which
+  /// keeps the periodic refresh as the safety net for a compositor that
+  /// forgets to report damage.
+  bool publish_frame(bool keyframe, std::string& err, bool& produced,
+                     const damage_rect* region = nullptr) {
     produced = false;
     const uint16_t tile = std::max<uint16_t>(
         64, options_.tile_size == 0 ? 256 : options_.tile_size);
@@ -1024,9 +1031,27 @@ class x11_capture final : public capture_base {
       have_previous_ = false;
     }
 
+    tile_dirty_rect dirty;
+    if (!keyframe && region != nullptr && !region->empty()) {
+      dirty.x = region->x;
+      dirty.y = region->y;
+      dirty.width = region->width;
+      dirty.height = region->height;
+      dirty.valid = true;
+    }
+    const uint32_t tiles_on_screen = total_tiles(width_, height_, tile);
+    uint32_t scanned = 0;
+    if (!keyframe) {
+      scanned = dirty.valid
+                    ? tiles_overlapping(*region, width_, height_, tile)
+                    : tiles_on_screen;
+    }
+    note_tile_scan(scanned, tiles_on_screen);
+
     std::vector<protocol::tile_blob> tiles;
     build_changed_tiles(frame_.data(), stride, width_, height_, tile,
-                        previous_.data(), keyframe, /*dirty=*/nullptr,
+                        previous_.data(), keyframe,
+                        dirty.valid ? &dirty : nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
                         tiles);
