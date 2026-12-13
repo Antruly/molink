@@ -1217,6 +1217,39 @@ def main() -> int:
         print(f"note: {display_count} monitor(s), capturing #{current_display} "
               f"{display.get('width')}x{display.get('height')}")
 
+        # The capture section carries the same read counters the pipeline line
+        # logs. A panel (and this suite) can then tell partial reads from whole
+        # screen reads without opening the log. Only X11 has the damage/timer
+        # split, so `damage` is asserted to be one of the two names there and
+        # left free on backends that hand over whole frames.
+        try:
+            capture_stats = http_json(port, "/api/stats",
+                                      token=api_token).get("capture") or {}
+        except Exception:
+            capture_stats = {}
+        check({"full_grabs", "rect_grabs", "tile_scan", "tile_total"} <=
+              set(capture_stats),
+              f"/api/stats capture carries the read counters "
+              f"({sorted(capture_stats)})")
+        tile_total = int(capture_stats.get("tile_total", 0))
+        tile_scan = int(capture_stats.get("tile_scan", 0))
+        check(0 < tile_total,
+              f"capture reports the screen's tile count ({tile_total})")
+        # A keyframe marks every tile dirty without comparing any, so 0 is a
+        # valid reading; what must never happen is a scan wider than the screen.
+        check(0 <= tile_scan <= tile_total,
+              f"tile scan is within the screen's tiles ({tile_scan}/{tile_total})")
+        damage = capture_stats.get("damage")
+        reads = int(capture_stats.get("full_grabs", 0)) + int(
+            capture_stats.get("rect_grabs", 0))
+        check(reads > 0, f"capture counted its screen reads ({reads})")
+        if str(capture_stats.get("backend", "")).startswith("x11"):
+            check(damage in ("xcb", "timer-only"),
+                  f"X11 capture names its change source ({damage!r})")
+        print(f"note: capture damage={damage} full={capture_stats.get('full_grabs')} "
+              f"rect={capture_stats.get('rect_grabs')} "
+              f"tile_scan={tile_scan}/{tile_total}")
+
         # Host CPU is a cumulative counter divided by the wall-clock interval,
         # so the first poll after startup only primes the sampler. Poll until a
         # real share appears, then bound it by the machine's core count: a

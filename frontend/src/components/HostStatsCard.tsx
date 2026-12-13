@@ -192,6 +192,28 @@ export function HostStatsCard() {
             value={`${capture.backend}${capture.running ? '' : ` (${t('stats.stopped')})`}`}
           />
         ) : null}
+        {capture ? (
+          <Metric
+            label={t('stats.capturePath')}
+            value={
+              capture.damage === 'xcb'
+                ? t('stats.damageWatch')
+                : capture.damage === 'timer-only'
+                  ? t('stats.timerPoll')
+                  : '—'
+            }
+            hint={
+              capture.damage === 'xcb' || capture.damage === 'timer-only'
+                ? t('stats.capturePathHint', {
+                    full: capture.full_grabs ?? 0,
+                    rect: capture.rect_grabs ?? 0,
+                    scan: capture.tile_scan ?? 0,
+                    total: capture.tile_total ?? 0,
+                  })
+                : undefined
+            }
+          />
+        ) : null}
         {stats.audio?.available ? (
           <>
             <Metric

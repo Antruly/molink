@@ -104,12 +104,19 @@ issue #628 那条断言没有新的进入路径。判定在抓屏线程里：「
 整屏读，因为 `XShmGetImage` 需要与读取区域等大的段，为一个小矩形重新 attach 比重读更贵。
 
 - 统计：`video.pipeline` 与 `/api/stats` 多 `grab_p95_us`（亚毫秒读在毫秒列为 0）、
-  `rect_grabs`（只读矩形的次数，即 `/api/stats` 的 `capture.rect_grabs`）与
-  `grab_region`（最近一次矩形尺寸）。
+  `rect_grabs`（只读矩形的次数，`/api/state` 与 0.12.317 起的 `/api/stats` 的
+  `capture.rect_grabs`）与 `grab_region`（最近一次矩形尺寸）。
 - 0.12.316 起 tile diff 也只用这块区域：变化的 tile 由 `build_changed_tiles` 的 `dirty`
   参数限定，`video.pipeline` 多 `tile_scan=已比较/全屏`。实测 1920×1080、128 px tile、
-  200×100 变化 → `tile_scan=6/135`，抓屏 `grab_p95_us` 101–145、`grab_max_ms=0`；
-  周期关键帧仍比较全部 135 个 tile，是「damage 少报了」时的兜底。
+  200×100 变化 → `tile_scan=6/135`，抓屏 `grab_p95_us` 101–145、`grab_max_ms=0`。
+  关键帧不比较：整块标脏，`tile_scan=0`（0.12.317 实测首帧 `keyframes=1` 时
+  `tile_scan=0 tile_total=135`）；整屏读但不是关键帧（damage 区域超过 1/8、
+  或落在别的显示器上）才比较全部 135 个 tile，周期刷新靠这一步兜住「damage 少报」。
+- 0.12.317 起 `/api/stats` 的 `capture` 段把这些直接给出：`damage`（`xcb` /
+  `timer-only`）、`full_grabs`、`rect_grabs`、`tile_scan` 与 `tile_total`。
+  宿主「运行统计」卡多一行「变化来源」：`damage watch` 表示服务器在报变化，
+  `timer poll` 表示退回了定时采样；悬停能看到整屏读/局部读次数与上一帧比较了多少
+  tile。判断「静止画面该不该读屏」不用再翻日志。
 - 对照开关：`MOLINK_CAPTURE_DAMAGE=0` 强制回到定时整屏采样，同一个二进制就能 A/B；
   diag 记 `capture.damage=timer-only reason="disabled by MOLINK_CAPTURE_DAMAGE=0"`。
 
