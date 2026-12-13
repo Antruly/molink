@@ -77,6 +77,15 @@ libX11 的显示器锁与请求序号握手就在这些线程之间共享（issu
 代价是 X11 下不再按受损矩形做局部抓取，恢复事件驱动采集要另起一条纯 xcb 连接（见 issue #628 的后续项）。
 如果再看到这个断言，按上面的转储行先定位是哪条连接；`capture` 标签的那条不应再出现。
 
+0.12.312 起这条代价有了实测值：`video.pipeline` 行与 `/api/stats` 的 `pipeline` 都有
+`grabs`（窗口内抓屏线程真正读屏的次数，含没有变化、没发布帧的采样）与
+`grab_p95_ms` / `grab_max_ms`（这些读取本身的耗时）。本机 1920×1080、XWayland `:0`、
+`XDG_SESSION_TYPE=x11` 强制 X11 后端实测：静止桌面按 10 Hz 采样时 `grabs=20/2s`、
+`grab_p95_ms=2`、`grab_max_ms=3`，即空闲约占单核 2–3%；同一份整屏读取按 30 fps 跑约 6–9%、
+60 fps 约 12–18%（抓取耗时随分辨率线性增长，这里按同一读数折算，不是实测）。
+决定要不要把 damage 事件接回来时看这两个数：`grab_p95_ms` 占到目标帧间隔一半以上，
+另起一条纯 xcb 连接才有明显收益。
+
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
 验收会把它原样收进 `host_output` 并在 `problems` 第一行写成「aborted inside libX11」，

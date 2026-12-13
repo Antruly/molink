@@ -83,6 +83,18 @@ void pipeline_monitor::note_capture(capture_trigger trigger,
   if (input_delay_us > 0) add_sample(input_delays_us_, input_delay_us);
 }
 
+void pipeline_monitor::note_grab(uint64_t grab_us) {
+  if (grab_us == 0) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!started_) {
+    started_ = true;
+    window_start_us_ = now_us();
+  }
+  ++grabs_;
+  if (grab_us > grab_max_us_) grab_max_us_ = grab_us;
+  add_sample(grab_us_, grab_us);
+}
+
 void pipeline_monitor::note_sent(uint64_t capture_done_us, uint64_t bytes) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!started_) {
@@ -136,6 +148,9 @@ pipeline_snapshot pipeline_monitor::take_locked(uint64_t now) {
   out.encode_p95_us = percentile95(std::move(encode_us_));
   out.trigger_delay_p95_us = percentile95(std::move(trigger_delays_us_));
   out.input_delay_p95_us = percentile95(std::move(input_delays_us_));
+  out.grabs = grabs_;
+  out.grab_max_us = grab_max_us_;
+  out.grab_p95_us = percentile95(std::move(grab_us_));
   for (std::size_t i = 0;
        i < static_cast<std::size_t>(capture_trigger::count); ++i) {
     out.triggers[i] = triggers_[i];
@@ -155,11 +170,14 @@ pipeline_snapshot pipeline_monitor::take_locked(uint64_t now) {
   dropped_ = 0;
   queue_depth_ = 0;
   bytes_ = 0;
+  grabs_ = 0;
+  grab_max_us_ = 0;
   for (uint64_t& count : triggers_) count = 0;
   ages_us_.clear();
   encode_us_.clear();
   trigger_delays_us_.clear();
   input_delays_us_.clear();
+  grab_us_.clear();
   started_ = true;
   window_start_us_ = now;
   return out;
@@ -183,6 +201,9 @@ pipeline_snapshot pipeline_monitor::peek() const {
   out.encode_p95_us = percentile95(encode_us_);
   out.trigger_delay_p95_us = percentile95(trigger_delays_us_);
   out.input_delay_p95_us = percentile95(input_delays_us_);
+  out.grabs = grabs_;
+  out.grab_max_us = grab_max_us_;
+  out.grab_p95_us = percentile95(grab_us_);
   for (std::size_t i = 0;
        i < static_cast<std::size_t>(capture_trigger::count); ++i) {
     out.triggers[i] = triggers_[i];

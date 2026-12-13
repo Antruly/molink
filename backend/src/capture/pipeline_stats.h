@@ -48,6 +48,15 @@ struct pipeline_snapshot {
   /// Time from the trigger (damage event, timer deadline, input arrival) to
   /// the start of the grab.
   uint64_t trigger_delay_p95_us = 0;
+  /// Time spent inside the backend's own screen read, over every grab the
+  /// backend took in the window -- including samples that found no changed
+  /// tile and published nothing. Backends that sample on a timer (X11 after
+  /// the damage subscription was removed, issue #628) pay this cost on every
+  /// slot, so it is the number that says what the timer costs. 0 when the
+  /// backend does not measure it.
+  uint64_t grab_p95_us = 0;
+  uint64_t grab_max_us = 0;
+  uint64_t grabs = 0;
   /// Time from the last input event to the start of the grab, for captures
   /// that happened while the viewer was active (at most 1 s after input).
   uint64_t input_delay_p95_us = 0;
@@ -79,6 +88,10 @@ class pipeline_monitor {
                     uint64_t capture_start_us, uint64_t capture_done_us,
                     uint64_t encode_start_us, uint64_t encode_end_us,
                     uint64_t input_delay_us);
+  /// One backend grab, whether or not it produced a frame. @p grab_us is the
+  /// wall time the screen read took; 0 means the backend did not measure it
+  /// and adds no sample.
+  void note_grab(uint64_t grab_us);
   /// One packet handed to a transport. @p capture_done_us stamps the picture
   /// it carries, so the age is the time the viewer's copy spent in the host.
   void note_sent(uint64_t capture_done_us, uint64_t bytes);
@@ -122,11 +135,14 @@ class pipeline_monitor {
   uint64_t dropped_ = 0;
   uint64_t queue_depth_ = 0;
   uint64_t bytes_ = 0;
+  uint64_t grabs_ = 0;
+  uint64_t grab_max_us_ = 0;
   uint64_t triggers_[static_cast<std::size_t>(capture_trigger::count)] = {};
   std::vector<uint64_t> ages_us_;
   std::vector<uint64_t> encode_us_;
   std::vector<uint64_t> trigger_delays_us_;
   std::vector<uint64_t> input_delays_us_;
+  std::vector<uint64_t> grab_us_;
 };
 
 /// The process-wide monitor. Created on first use with the wall clock.

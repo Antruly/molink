@@ -4491,6 +4491,9 @@ app.get("/api/state",
             pipeline["drop_ratio"] = summary.drop_ratio;
             pipeline["age_p95_us"] = summary.age_p95_us;
             pipeline["encode_p95_us"] = summary.encode_p95_us;
+            pipeline["grab_p95_us"] = summary.grab_p95_us;
+            pipeline["grab_max_us"] = summary.grab_max_us;
+            pipeline["grabs"] = summary.grabs;
             j["pipeline"] = std::move(pipeline);
             if (deps.capture) {
               const capture_stats stats = deps.capture->stats();
