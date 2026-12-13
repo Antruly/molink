@@ -33,6 +33,16 @@ double env_double(const char* name, double fallback) {
 
 }  // namespace
 
+void capture_base::set_active(bool active) {
+  const bool was_active = active_.exchange(active);
+  platform::keep_display_awake(active);
+  // The thread sleeps while nobody watches, so the read age measured across
+  // that gap describes the pause, not the loop. Restart it on the way back in
+  // or the first poll of a new session would report a stall that never
+  // happened.
+  if (active && !was_active) video_pipeline().note_sampling_resumed();
+}
+
 quality_mode capture_base::auto_ladder_mode(int level) {
   static const quality_mode kLadder[kAutoLevels] = {
       quality_mode::smooth, quality_mode::balanced, quality_mode::quality,

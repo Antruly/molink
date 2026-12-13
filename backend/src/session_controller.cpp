@@ -7888,6 +7888,14 @@ void session_supervisor::run() {
             {"since_frame_ms", std::to_string(stats.since_frame_us / 1000)});
         fields.push_back(
             {"since_read_ms", std::to_string(stats.since_read_us / 1000)});
+        // The same thresholds `/api/stats` applies: a still desktop reads
+        // `idle`, a host with no viewer reads `paused`, and `stalled` is the
+        // one an operator has to act on.
+        fields.push_back(
+            {"state", capture_liveness_name(classify_capture_liveness(
+                          stats.sampled, stats.since_read_us,
+                          stats.since_frame_us,
+                          options_.capture->active()))});
         fields.push_back(
             {"grab_p95_ms", std::to_string(stats.grab_p95_us / 1000)});
         // A partial read of a small damaged rectangle lands under a

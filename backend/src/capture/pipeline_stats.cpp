@@ -36,6 +36,38 @@ uint64_t percentile95(std::vector<uint64_t> samples) {
   return samples[rank - 1];
 }
 
+const char* capture_liveness_name(capture_liveness state) {
+  switch (state) {
+    case capture_liveness::unknown:
+      return "unknown";
+    case capture_liveness::live:
+      return "live";
+    case capture_liveness::idle:
+      return "idle";
+    case capture_liveness::paused:
+      return "paused";
+    case capture_liveness::stalled:
+      return "stalled";
+    case capture_liveness::count:
+      break;
+  }
+  return "unknown";
+}
+
+capture_liveness classify_capture_liveness(bool sampled,
+                                           uint64_t since_read_us,
+                                           uint64_t since_frame_us,
+                                           bool watching) {
+  // Nobody is watching, so the thread is asleep on purpose: a long age here
+  // says nothing about the capture loop.
+  if (!watching) return capture_liveness::paused;
+  // The first read has not happened yet; this is startup, not a stall.
+  if (!sampled) return capture_liveness::unknown;
+  if (since_read_us >= kCaptureStallReadUs) return capture_liveness::stalled;
+  if (since_frame_us >= kCaptureIdleFrameUs) return capture_liveness::idle;
+  return capture_liveness::live;
+}
+
 void pipeline_monitor::add_sample(std::vector<uint64_t>& samples,
                                   uint64_t value) {
   if (samples.size() < kMaxSamples) {
@@ -113,6 +145,19 @@ void pipeline_monitor::note_grab_skip() {
   ++grab_skips_;
 }
 
+void pipeline_monitor::note_sampling_resumed() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const uint64_t now = now_us();
+  if (!started_) {
+    started_ = true;
+    window_start_us_ = now;
+  }
+  // Only the read clock restarts: the frame age still describes the picture
+  // the viewer is about to receive (or the lack of one), and no counter is
+  // touched because no read happened.
+  last_read_us_ = now;
+}
+
 void pipeline_monitor::note_sent(uint64_t capture_done_us, uint64_t bytes) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!started_) {
@@ -182,6 +227,7 @@ pipeline_snapshot pipeline_monitor::take_locked(uint64_t now) {
   if (last_read_us_ > 0 && now >= last_read_us_) {
     out.since_read_us = now - last_read_us_;
   }
+  out.sampled = last_read_us_ > 0;
   out.window_us = started_ && now >= window_start_us_
                       ? now - window_start_us_
                       : window_us_;
@@ -244,6 +290,7 @@ pipeline_snapshot pipeline_monitor::peek() const {
   if (last_read_us_ > 0 && now >= last_read_us_) {
     out.since_read_us = now - last_read_us_;
   }
+  out.sampled = last_read_us_ > 0;
   out.window_us = started_ && now >= window_start_us_
                       ? now - window_start_us_
                       : window_us_;

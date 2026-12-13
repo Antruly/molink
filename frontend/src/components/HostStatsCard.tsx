@@ -180,6 +180,15 @@ export function HostStatsCard() {
             })}
           />
         ) : null}
+        {pipeline.state ? (
+          // The ages need thresholds to become an answer; the host applies
+          // them once and every surface prints the same verdict.
+          <Metric
+            label={t('stats.liveness')}
+            value={t(`stats.livenessState.${pipeline.state}`)}
+            hint={t('stats.livenessHint')}
+          />
+        ) : null}
         <Metric label={t('stats.bitrate')} value={formatKbps(pipeline.kbps)} />
         <Metric
           label={t('stats.dropped')}

@@ -324,6 +324,11 @@ class capture_source {
   /// no viewers should not cost a core.
   virtual void set_active(bool active) = 0;
 
+  /// Whether capture is currently expected to sample. Liveness reporting uses
+  /// it to tell "the thread is asleep because nobody watches" from "the thread
+  /// stopped while a viewer is waiting".
+  virtual bool active() const { return false; }
+
   /// Change the target capture rate (1..60). Used by the adaptive quality
   /// controller when a client reports high latency or low bandwidth. Sources
   /// that cannot pace themselves may ignore this.
@@ -566,10 +571,8 @@ class capture_base : public capture_source {
     // stream has to restart from a keyframe.
     stream_keyframe_pending_.store(true);
   }
-  void set_active(bool active) override {
-    active_.store(active);
-    platform::keep_display_awake(active);
-  }
+  void set_active(bool active) override;
+  bool active() const override { return active_.load(); }
   void set_target_fps(int fps) override { target_fps_.store(clamp_fps(fps)); }
   int target_fps() const override { return target_fps_.load(); }
   void set_quality(quality_mode mode) override {
