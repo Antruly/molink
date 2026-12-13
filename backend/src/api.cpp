@@ -4496,6 +4496,11 @@ app.get("/api/state",
             pipeline["grab_max_us"] = summary.grab_max_us;
             pipeline["grabs"] = summary.grabs;
             pipeline["grab_skips"] = summary.grab_skips;
+            // Liveness, not throughput: a still desktop produces no frames.
+            // Frame age growing while read age stays small is idle; both
+            // growing together means the capture loop is not running.
+            pipeline["since_frame_ms"] = summary.since_frame_ms;
+            pipeline["since_read_ms"] = summary.since_read_ms;
             j["pipeline"] = std::move(pipeline);
             if (deps.capture) {
               const capture_stats stats = deps.capture->stats();

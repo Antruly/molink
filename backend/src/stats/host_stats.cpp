@@ -40,6 +40,8 @@ host_stats summarise(const host_stats_input& input) {
   out.grab_max_us = p.grab_max_us;
   out.grabs = p.grabs;
   out.grab_skips = p.grab_skips;
+  out.since_frame_ms = p.since_frame_us / 1000;
+  out.since_read_ms = p.since_read_us / 1000;
   out.window_us = p.window_us;
   out.kbps = p.kbps;
   out.measured = p.window_us > 0;

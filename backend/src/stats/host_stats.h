@@ -53,6 +53,14 @@ struct host_stats {
   /// Slots the backend ruled out before reading the screen (X11 damage
   /// watch). 0 means the backend cannot answer, not that it never skips.
   uint64_t grab_skips = 0;
+  /// Age of the newest published frame over the window, in milliseconds. 0
+  /// means no frame has been published since the host started. A still desktop
+  /// grows this without being broken; `since_read_ms` is the other half.
+  uint64_t since_frame_ms = 0;
+  /// Age of the last screen read the backend attempted (published frame or
+  /// ruled-out slot), in milliseconds. On X11 the 1 s floor keeps it under a
+  /// second while the loop is alive.
+  uint64_t since_read_ms = 0;
   uint64_t window_us = 0;
   /// Captured frames per second over the window.
   double capture_fps = 0.0;

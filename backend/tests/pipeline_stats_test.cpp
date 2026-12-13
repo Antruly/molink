@@ -192,6 +192,52 @@ void test_grab_skips() {
   expect(monitor.take().grab_skips == 0, "take resets the skip count");
 }
 
+void test_capture_liveness() {
+  g_now = 1000000;
+  molink::pipeline_monitor monitor([] { return g_now; }, 2000000);
+  // Nothing has been published or read yet: 0 means "never", not "just now".
+  const molink::pipeline_snapshot fresh = monitor.peek();
+  expect(fresh.since_frame_us == 0 && fresh.since_read_us == 0,
+         "no frame and no read report zero age");
+
+  // One frame, then three seconds of nothing. Publishing a frame implies a
+  // read, so both ages point at the same instant.
+  monitor.note_capture(molink::capture_trigger::change, 0, 0, 0, 0, 0, 0);
+  g_now += 3000000;  // past the window boundary
+  const molink::pipeline_snapshot idle = monitor.peek();
+  expect(idle.since_frame_us == 3000000,
+         "the frame age counts from the last published frame");
+  expect(idle.since_read_us == 3000000,
+         "a published frame also stamps the read");
+
+  // A still desktop on X11: the damage watch keeps ruling slots out without
+  // publishing anything, so the frame age grows while the read age stays
+  // short. That pair is what separates "nothing changed" from "loop stopped".
+  monitor.note_grab_skip();
+  g_now += 2000000;
+  const molink::pipeline_snapshot still = monitor.take();
+  expect(still.since_frame_us == 5000000,
+         "the frame age survives a window boundary");
+  expect(still.since_read_us == 2000000,
+         "a skipped slot refreshes the read age");
+
+  // A read that publishes nothing -- a full grab that found no changed tile --
+  // still refreshes the read age, even when the backend does not time it.
+  monitor.note_grab(0);
+  g_now += 500000;
+  const molink::pipeline_snapshot read_only = monitor.peek();
+  expect(read_only.since_read_us == 500000,
+         "an untimed read refreshes the read age");
+  expect(read_only.since_frame_us == 5500000,
+         "a read alone does not move the frame age");
+
+  // A new frame resets both, so the pair never disagrees for long.
+  monitor.note_capture(molink::capture_trigger::input, 0, 0, 0, 0, 0, 0);
+  const molink::pipeline_snapshot moved = monitor.peek();
+  expect(moved.since_frame_us == 0 && moved.since_read_us == 0,
+         "a published frame resets both ages");
+}
+
 }  // namespace
 
 int main() {
@@ -201,6 +247,7 @@ int main() {
   test_input_delay();
   test_grab_samples();
   test_grab_skips();
+  test_capture_liveness();
   test_peek_does_not_reset();
   test_sample_cap_keeps_the_distribution();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

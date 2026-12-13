@@ -908,6 +908,13 @@ export interface HostStats {
     /// reported no change (X11 damage watch). Absent or 0 means the backend
     /// cannot answer, not that it never skips.
     grab_skips?: number
+    /// Age of the newest published frame and of the last screen read (a frame
+    /// or a ruled-out slot) when the host took this window. A still desktop
+    /// grows the frame age while the read age stays at the sampling floor;
+    /// both growing together means the capture loop stopped. 0 means "never
+    /// yet", and cores before 0.12.323 omit both.
+    since_frame_ms?: number
+    since_read_ms?: number
   }
   capture?: {
     backend: string

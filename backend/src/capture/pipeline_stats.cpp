@@ -69,6 +69,10 @@ void pipeline_monitor::note_capture(capture_trigger trigger,
     window_start_us_ = now_us();
   }
   ++captured_;
+  last_frame_us_ = now_us();
+  // Publishing a frame means the screen was read, so the read age can never
+  // be older than the frame age on a backend that reports both.
+  last_read_us_ = last_frame_us_;
   const std::size_t index = static_cast<std::size_t>(trigger);
   if (index < static_cast<std::size_t>(capture_trigger::count)) {
     ++triggers_[index];
@@ -84,12 +88,16 @@ void pipeline_monitor::note_capture(capture_trigger trigger,
 }
 
 void pipeline_monitor::note_grab(uint64_t grab_us) {
-  if (grab_us == 0) return;
   std::lock_guard<std::mutex> lock(mutex_);
   if (!started_) {
     started_ = true;
     window_start_us_ = now_us();
   }
+  // A call means the backend read the screen, even when it does not time the
+  // read: the liveness stamp is taken either way, only the cost sample needs a
+  // duration.
+  last_read_us_ = now_us();
+  if (grab_us == 0) return;
   ++grabs_;
   if (grab_us > grab_max_us_) grab_max_us_ = grab_us;
   add_sample(grab_us_, grab_us);
@@ -101,6 +109,7 @@ void pipeline_monitor::note_grab_skip() {
     started_ = true;
     window_start_us_ = now_us();
   }
+  last_read_us_ = now_us();
   ++grab_skips_;
 }
 
@@ -165,6 +174,14 @@ pipeline_snapshot pipeline_monitor::take_locked(uint64_t now) {
        i < static_cast<std::size_t>(capture_trigger::count); ++i) {
     out.triggers[i] = triggers_[i];
   }
+  // Absolute ages, not per-window: they keep counting across boundaries so
+  // the number answers "how long ago", not "how far into this window".
+  if (last_frame_us_ > 0 && now >= last_frame_us_) {
+    out.since_frame_us = now - last_frame_us_;
+  }
+  if (last_read_us_ > 0 && now >= last_read_us_) {
+    out.since_read_us = now - last_read_us_;
+  }
   out.window_us = started_ && now >= window_start_us_
                       ? now - window_start_us_
                       : window_us_;
@@ -221,6 +238,12 @@ pipeline_snapshot pipeline_monitor::peek() const {
     out.triggers[i] = triggers_[i];
   }
   const uint64_t now = now_us();
+  if (last_frame_us_ > 0 && now >= last_frame_us_) {
+    out.since_frame_us = now - last_frame_us_;
+  }
+  if (last_read_us_ > 0 && now >= last_read_us_) {
+    out.since_read_us = now - last_read_us_;
+  }
   out.window_us = started_ && now >= window_start_us_
                       ? now - window_start_us_
                       : window_us_;
