@@ -20,6 +20,7 @@
 #include "util.h"
 #include "input/keymap.h"
 #include "input/text_encoding.h"
+#include "platform/x11_threads.h"
 
 namespace molink {
 namespace {
@@ -329,6 +330,9 @@ class x11_input final : public input_injector {
     }
 
     const char* requested = std::getenv("MOLINK_DISPLAY");
+    // XTest writes on the session threads while capture and clipboard own their
+    // own connections; libX11 must lock first (platform/x11_threads.h).
+    platform::x11_init_threads();
     display_ = XOpenDisplay(requested);
     if (display_ == nullptr) {
       err = "cannot open an X display for input injection";

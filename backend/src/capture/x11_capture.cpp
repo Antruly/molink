@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "platform/display_layout.h"
+#include "platform/x11_threads.h"
 #include "capture/frame_encode.h"
 #include "capture/frame_schedule.h"
 #include "diag_log.h"
@@ -523,6 +524,10 @@ class x11_capture final : public capture_base {
 
   bool open_display(std::string& err) {
     const char* requested = std::getenv("MOLINK_DISPLAY");
+    // Several X11 connections live in this process on different threads and
+    // open while the others are already busy; libX11 must lock first
+    // (platform/x11_threads.h).
+    platform::x11_init_threads();
     display_ = XOpenDisplay(requested);
     if (display_ == nullptr) {
       err = requested != nullptr

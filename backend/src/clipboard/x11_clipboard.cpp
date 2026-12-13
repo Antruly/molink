@@ -28,6 +28,7 @@
 
 #include "clipboard/clipboard_files.h"
 #include "diag_log.h"
+#include "platform/x11_threads.h"
 
 namespace molink {
 namespace {
@@ -440,6 +441,10 @@ class x11_clipboard final : public clipboard_service {
 
   bool init(std::string& err) {
     const char* requested = std::getenv("MOLINK_DISPLAY");
+    // The selection loop owns this connection from its own thread while
+    // capture and input run on theirs; libX11 has to lock before the first
+    // display exists (platform/x11_threads.h).
+    platform::x11_init_threads();
     display_ = XOpenDisplay(requested);
     if (display_ == nullptr) {
       err = "cannot open an X display for clipboard access";
