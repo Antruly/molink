@@ -24,6 +24,7 @@
 // point calls this before opening its display.
 
 #include <atomic>
+#include <mutex>
 
 #if MOLINK_HAVE_X11
 #include <X11/Xlib.h>
@@ -42,18 +43,31 @@ inline std::atomic<bool>& x11_threads_state() {
 
 /// Enables Xlib's per-connection locking. Call before `XOpenDisplay()`.
 ///
-/// Idempotent and safe to call concurrently: the first caller runs
-/// `XInitThreads()` and the rest see the result. A no-op on builds without X11.
+/// Blocking, not just one-shot: `std::call_once` makes every *other* caller
+/// wait until `XInitThreads()` has returned. A flag-and-run version is wrong
+/// here -- the loser of that race proceeds to `XOpenDisplay()` while Xlib is
+/// still initialising, and a display created in that window gets no
+/// per-connection lock even though `XInitThreads` was called. The core then
+/// aborts later with
+///
+///   [xcb] Unknown sequence number while processing queue
+///   [xcb] You called XInitThreads, this is not your fault
+///   molink-core: xcb_io.c:287: poll_for_event: Assertion
+///                `!xcb_xlib_threads_sequence_lost' failed.
+///
+/// which is exactly what the video acceptance produced: capture, clipboard and
+/// input start on different threads at the same time.
 inline void x11_init_threads() {
 #if MOLINK_HAVE_X11
-  bool expected = false;
-  if (detail::x11_threads_state().compare_exchange_strong(expected, true)) {
+  static std::once_flag once;
+  std::call_once(once, [] {
     XInitThreads();
+    detail::x11_threads_state().store(true);
     // One line per process, before the first display exists: later crash
     // reports can be read against "Xlib was locked" instead of guessed at.
     diag().log(diag_level::info, "x11.threads", std::string(),
                {{"xlib", "per-connection-locking"}, {"order", "before-first-display"}});
-  }
+  });
 #endif
 }
 
