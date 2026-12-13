@@ -40,6 +40,13 @@
 - W5 写本地 chunk 失败要**明确报错并保留已下载字节**，不要静默停在半途。
 - W6 复现并修：目标 2 GB 文件在 Chrome/Edge 上成功率 100%，断点续传可用。
 - **验收**：2.20 上选一个大目录下载到 Linux 主控端，逐个文件 sha256 一致。
+- **2026-12-13 状态**：W4/W5 已在 0.12.264 前后落地（`download.start` / `download.progress` /
+  `download.chunk-error` 与失败上报）。局域网 http 直连（非安全上下文，走 Blob 保存）实测
+  400 MB 与 2 GB 单文件 sha256 与源一致，2 GB 用时 56 s（约 38 MB/s），见
+  `docs/browser-download.md`。同一次验收也确认了边界：**Blob 路径刷新后不能续传**
+  （字节在页面内存里），跨刷新续传只对 `fs`（安全上下文）与 `chunk`（本地 core）成立；
+  W6 的「断点续传可用」应理解为这两条路径，局域网 http 直连不具备。Windows 宿主那道
+  原始场景仍未在真机复测。
 
 ### 1.3 Web 端的传输协议：WebSocket → WebRTC
 
