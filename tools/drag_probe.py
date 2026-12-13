@@ -163,11 +163,15 @@ def write_settings(directory: Path, code: str) -> None:
 
 class Core:
     def __init__(self, binary: str, web_root: str, workdir: Path,
-                 code: str = DEFAULT_CODE) -> None:
+                 code: str = DEFAULT_CODE,
+                 extra_args: list[str] | None = None) -> None:
         self.binary = binary
         self.web_root = web_root
         self.workdir = workdir
         self.code = code
+        # Endpoints a probe wants on a fixed port (the WebTransport listener),
+        # appended after the ports this class already picks.
+        self.extra_args = list(extra_args or [])
         self.port = free_port()
         self.proc: subprocess.Popen[str] | None = None
         self.ready: dict = {}
@@ -205,6 +209,7 @@ class Core:
             self.web_root,
             "--print-ready",
         ]
+        cmd.extend(self.extra_args)
         self.proc = subprocess.Popen(
             cmd,
             cwd=str(REPO),
