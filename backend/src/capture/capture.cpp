@@ -927,6 +927,10 @@ void capture_base::note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h) {
   stat_dirty_h_.store(dirty_h);
 }
 
+void capture_base::note_grab_skip() {
+  stat_grab_skips_.fetch_add(1);
+}
+
 void capture_base::note_tile_scan(uint32_t scanned, uint32_t total) {
   stat_tile_scan_.store(scanned);
   stat_tile_total_.store(total);
@@ -970,6 +974,7 @@ capture_stats capture_base::stats() const {
   s.keyframes = stat_keyframes_.load();
   s.full_grabs = stat_full_grabs_.load();
   s.rect_grabs = stat_rect_grabs_.load();
+  s.grab_skips = stat_grab_skips_.load();
   s.bytes = stat_bytes_.load();
   s.last_dirty_w = stat_dirty_w_.load();
   s.last_dirty_h = stat_dirty_h_.load();

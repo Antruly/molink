@@ -919,6 +919,10 @@ export interface HostStats {
     /// rectangle. Cores before 0.12.317 omit them.
     full_grabs?: number
     rect_grabs?: number
+    /// Slots the source ruled out before reading anything (X11 damage watch).
+    /// Cumulative, so `full_grabs + rect_grabs + grab_skips` is the sampling
+    /// rate the capture thread ran at since start.
+    grab_skips?: number
     /// Tiles compared on the last published frame and the screen's tile
     /// count, so `6/135` says a partial read really skipped the rest.
     tile_scan?: number

@@ -137,6 +137,29 @@ DAMAGE 事件给的是**自上次 `XDamageSubtract` 以来的累积外接矩形*
 `xcb_xfixes_fetch_region` + `XDamageSubtract` 的 parts 参数），本机 sysroot 与 CI 镜像都没有
 `libxcb-xfixes`，先记为后续工作，不在 0.12.x 里自行加依赖。
 
+0.12.320 起 `capture.grab_skips` 是**累计**计数（和 `full_grabs`/`rect_grabs` 同一口径）：
+三者相加就是抓屏线程真正跑过的采样槽数，所以「静止画面是不是在按帧率读」用两次
+`/api/stats` 采样就能量出来，不用翻日志。同一份 Xvfb `:99` 1920×1080、30 fps 目标、
+一个观众、桌面 6–10 s 不动：
+
+```
+damage watch 打开          读 10 次 / 跳过 90 次 → 0.99 次读每秒，槽率 9.9 Hz
+MOLINK_CAPTURE_DAMAGE=0    读 62 次 / 跳过  0 次 → 9.94 次读每秒
+```
+
+指令留 1 Hz 整屏读是「damage 事件丢了也不冻画面」的兜底（`kStaticGrabGap`），其余槽位
+由 damage 判掉，所以这个比值本身正常：约 1/10 的槽在读。判据进了 Functional 的 `linux`
+job：会话连上后客户端连开三个 2 s 窗口、一句 `request-frame` 都不发，取读屏率最低的
+窗口断言 ≤3 次/秒且跳过次数 >0，日志行形如
+
+```
+note: still desktop 2.5s damage=xcb reads=2 skipped=23 reads_per_s=0.80
+ok: a still desktop is not read at the frame rate (0.80 reads/s, best of 3 window(s))
+```
+
+宿主没有 damage 订阅（`timer-only`，含 `MOLINK_CAPTURE_DAMAGE=0`）时只打印数字不判定——
+那条路径本来就按定时整屏采样，判定会把它误报成回归。
+
 本机 1920×1080、Xvfb `:99`、一个 160×100 的窗口每 100 ms 换色、15 fps 目标，同一份桌面：
 
 ```

@@ -199,6 +199,11 @@ struct capture_stats {  uint64_t frames = 0;
   uint64_t keyframes = 0;
   uint64_t full_grabs = 0;
   uint64_t rect_grabs = 0;
+  /// Slots the damage source let the loop rule out before reading anything.
+  /// `full_grabs + rect_grabs + grab_skips` is the sampling rate the capture
+  /// thread actually ran at, so a still desktop that keeps reading at the
+  /// frame rate shows up as reads without skips instead of looking healthy.
+  uint64_t grab_skips = 0;
   uint64_t bytes = 0;
   uint16_t last_dirty_w = 0;
   uint16_t last_dirty_h = 0;
@@ -977,6 +982,8 @@ class capture_base : public capture_source {
   /// Updates the per-cell freshness grid from a published frame's tiles.
   void update_cell_clock(const captured_frame& frame);
   void note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h);
+  /// Count a slot the source ruled out without reading the screen.
+  void note_grab_skip();
   /// What the damage source reported for this slot: how many rectangles and
   /// the area of their union. Backends without a damage source leave it at
   /// zero, which the stats read as "no damage report".
@@ -1148,6 +1155,7 @@ class capture_base : public capture_source {
   std::atomic<uint64_t> stat_keyframes_{0};
   std::atomic<uint64_t> stat_full_grabs_{0};
   std::atomic<uint64_t> stat_rect_grabs_{0};
+  std::atomic<uint64_t> stat_grab_skips_{0};
   std::atomic<uint64_t> stat_bytes_{0};
   std::atomic<uint16_t> stat_dirty_w_{0};
   std::atomic<uint16_t> stat_dirty_h_{0};

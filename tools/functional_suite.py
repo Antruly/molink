@@ -140,6 +140,27 @@ async def welcome_of(port: int, token: str, timeout: float = 10.0) -> dict:
     return {}
 
 
+def idle_counters(port: int, api_token: str):
+    """Cumulative screen reads and skipped slots from /api/stats.
+
+    Both come from the capture source, so they only grow: the delta across a
+    window is the sampling the thread actually did, however the session's own
+    window counters got reset in between.
+    """
+    try:
+        stats = http_json(port, "/api/stats", token=api_token)
+    except Exception:
+        return None
+    capture = stats.get("capture") or {}
+    return {
+        "reads": int(capture.get("full_grabs", 0)) +
+                 int(capture.get("rect_grabs", 0)),
+        "skips": int(capture.get("grab_skips", 0)),
+        "damage": str(capture.get("damage", "")),
+        "backend": str(capture.get("backend", "")),
+    }
+
+
 async def desktop_session(port: int, token: str, timeout: float,
                           api_token: str = "") -> dict:
     """A viewer session: welcome, then tiles, then an input round trip."""
@@ -147,7 +168,8 @@ async def desktop_session(port: int, token: str, timeout: float,
               "backend": "", "session_token": "", "channels": {},
               "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0,
               "egress_drops": None, "backlog_bytes": None,
-              "control_backlog_bytes": None, "welcome_capture_note": ""}
+              "control_backlog_bytes": None, "welcome_capture_note": "",
+              "idle_windows": []}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
@@ -239,6 +261,29 @@ async def desktop_session(port: int, token: str, timeout: float,
                     result["input_age_ms"] = int(live[-1].get("input_age_ms", 0))
             except Exception:
                 pass
+            # What a still desktop costs. Two seconds of asking for nothing is
+            # long enough for the loop to settle onto its idle cadence and
+            # short enough that three windows still fit a CI budget; the worst
+            # window is reported, the best one decides, so a single repaint on
+            # the runner's own desktop does not fail the job.
+            for _ in range(3):
+                before = idle_counters(port, api_token)
+                started = time.monotonic()
+                while time.monotonic() - started < 2.0:
+                    try:
+                        await asyncio.wait_for(ws.recv(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        pass
+                elapsed = time.monotonic() - started
+                after = idle_counters(port, api_token)
+                if before and after:
+                    result["idle_windows"].append({
+                        "seconds": elapsed,
+                        "reads": after["reads"] - before["reads"],
+                        "skips": after["skips"] - before["skips"],
+                        "damage": after["damage"],
+                        "backend": after["backend"],
+                    })
     return result
 
 
@@ -1231,6 +1276,12 @@ def main() -> int:
               set(capture_stats),
               f"/api/stats capture carries the read counters "
               f"({sorted(capture_stats)})")
+        # The third half of the same story: slots the damage source ruled out
+        # before reading anything. Without it a still desktop that keeps
+        # reading at the frame rate looks identical to a healthy one.
+        check("grab_skips" in capture_stats,
+              f"/api/stats capture counts the slots it skipped "
+              f"({sorted(capture_stats)})")
         tile_total = int(capture_stats.get("tile_total", 0))
         tile_scan = int(capture_stats.get("tile_scan", 0))
         frames = int(capture_stats.get("frames", 0))
@@ -1275,6 +1326,38 @@ def main() -> int:
               f"rect={capture_stats.get('rect_grabs')} "
               f"tile_scan={tile_scan}/{tile_total} "
               f"damage_rects={damage_rects} damage_area={damage_area}")
+
+        # M1 acceptance for the capture path: a desktop nobody is touching must
+        # not be read at the frame rate. The damage watch is what makes that
+        # possible, so the windows say which way the host was watching and the
+        # read rate decides; the healthiest window is the one judged, because
+        # the runner's own desktop can repaint once.
+        windows = [w for w in desktop.get("idle_windows", [])
+                   if w.get("seconds", 0) > 0]
+        if windows:
+            for w in windows:
+                print(f"note: still desktop {w['seconds']:.1f}s "
+                      f"damage={w['damage'] or 'none'} reads={w['reads']} "
+                      f"skipped={w['skips']} "
+                      f"reads_per_s={w['reads'] / w['seconds']:.2f}")
+            watch = windows[-1].get("damage")
+            best = min(windows, key=lambda w: w["reads"] / w["seconds"])
+            rate = best["reads"] / best["seconds"]
+            if watch == "xcb":
+                # One read per second is the keepalive that keeps a missed
+                # DAMAGE event from freezing the picture; every other slot is
+                # skipped. 3/s leaves room for a keyframe or a repaint landing
+                # in the window and still fails a loop that reads per frame.
+                check(rate <= 3.0,
+                      f"a still desktop is not read at the frame rate "
+                      f"({rate:.2f} reads/s, best of {len(windows)} window(s))")
+                check(best["skips"] > 0 or best["reads"] <= 2,
+                      f"the damage watch lets a still desktop skip reads "
+                      f"({best['skips']} slot(s) skipped in "
+                      f"{best['seconds']:.1f}s)")
+            else:
+                print("note: no damage watch on this host; idle read rate "
+                      "is not judged")
 
         # Host CPU is a cumulative counter divided by the wall-clock interval,
         # so the first poll after startup only primes the sampler. Poll until a
