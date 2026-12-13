@@ -24,8 +24,10 @@
 #include <utility>
 #include <vector>
 
+#include "platform/damage_region.h"
 #include "platform/display_layout.h"
 #include "capture/frame_encode.h"
+#include "capture/pipeline_stats.h"
 #include "diag_log.h"
 #include "protocol/frame_packet.h"
 
@@ -80,6 +82,9 @@ class windows_capture final : public capture_base {
   }
 
   std::string backend() const override { return "dxgi-duplication"; }
+  /// DXGI hands over whole frames; what it does report is the rectangle that
+  /// changed, so the tile diff only compares the tiles it touches.
+  std::string damage_mode() const override { return "dxgi"; }
   bool is_real() const override { return true; }
 
   std::vector<display_info> displays() const override {
@@ -194,13 +199,16 @@ class windows_capture final : public capture_base {
       }
 
       std::string grab_error;
+      // The rectangle DXGI says changed on this frame; empty means "no
+      // rectangle for this one", which the diff treats as a whole screen.
+      damage_rect changed;
       const bool input_ready = input_capture_ready(last_publish_);
       const uint64_t loop_start_us = epoch_us();
       capture_start_us_ = loop_start_us;
       trigger_us_ = input_ready ? pending_input_us() : loop_start_us;
       trigger_ = input_ready ? capture_trigger::input
                              : capture_trigger::change;
-      const bool got = grab(pixels, grab_error);
+      const bool got = grab(pixels, changed, grab_error);
       capture_done_us_ = epoch_us();
       update_cursor();
       if (got) {
@@ -214,7 +222,8 @@ class windows_capture final : public capture_base {
             std::chrono::steady_clock::now() - last_full >
             std::chrono::milliseconds(interval_ms);
         if (refresh_due) trigger_ = capture_trigger::keyframe;
-        publish_frame(pixels, key || refresh_due);
+        publish_frame(pixels, key || refresh_due,
+                      (key || refresh_due) ? nullptr : &changed);
         last_publish_ = std::chrono::steady_clock::now();
         if (key || refresh_due) last_full = std::chrono::steady_clock::now();
       } else if (grab_error == "access_lost") {
@@ -245,7 +254,7 @@ class windows_capture final : public capture_base {
           trigger_us_ = epoch_us();
           capture_start_us_ = trigger_us_;
           capture_done_us_ = trigger_us_;
-          publish_frame(pixels, true);
+          publish_frame(pixels, true, nullptr);
           last_publish_ = std::chrono::steady_clock::now();
           last_full = now;
         } else if (pixels_valid && stream_active()) {
@@ -624,7 +633,49 @@ class windows_capture final : public capture_base {
     return true;
   }
 
-  bool grab(std::vector<uint8_t>& pixels, std::string& err) {
+  /// Reads the frame's own account of what changed. DXGI reports the rectangle
+  /// that was redrawn, which is the Windows counterpart of X11 damage: the
+  /// copy is still the whole texture, but the tile diff can skip everything
+  /// outside it. Returns false when the frame carries no usable rectangle (a
+  /// scroll reports moved rectangles instead, and the union of dirty rects
+  /// there does not describe the resulting pixels) -- the caller then compares
+  /// the whole screen, exactly what this path did before.
+  bool frame_damage(const DXGI_OUTDUPL_FRAME_INFO& info,
+                    damage_rect& changed) {
+    changed = damage_rect{};
+    if (dup_ == nullptr || info.TotalMetadataBufferSize == 0) return false;
+    // Move and dirty rects share one metadata buffer, so it has to hold
+    // whichever list is the longer one. Kept between frames: it is rewritten
+    // on every call and reallocating it per frame is pure churn.
+    metadata_.resize(info.TotalMetadataBufferSize);
+    UINT moved_bytes = 0;
+    if (FAILED(dup_->GetFrameMoveRects(
+            static_cast<UINT>(metadata_.size()),
+            reinterpret_cast<DXGI_OUTDUPL_MOVE_RECT*>(metadata_.data()),
+            &moved_bytes))) {
+      return false;
+    }
+    if (moved_bytes > 0) return false;
+    UINT dirty_bytes = 0;
+    if (FAILED(dup_->GetFrameDirtyRects(
+            static_cast<UINT>(metadata_.size()),
+            reinterpret_cast<RECT*>(metadata_.data()), &dirty_bytes))) {
+      return false;
+    }
+    const UINT count = dirty_bytes / static_cast<UINT>(sizeof(RECT));
+    const RECT* rects = reinterpret_cast<const RECT*>(metadata_.data());
+    for (UINT i = 0; i < count; ++i) {
+      changed = merge_damage(changed,
+                             damage_rect{rects[i].left, rects[i].top,
+                                         rects[i].right - rects[i].left,
+                                         rects[i].bottom - rects[i].top});
+    }
+    return !changed.empty();
+  }
+
+  bool grab(std::vector<uint8_t>& pixels, damage_rect& changed,
+            std::string& err) {
+    changed = damage_rect{};
     if (dup_ == nullptr || staging_ == nullptr) {
       err = "access_lost";
       return false;
@@ -643,6 +694,23 @@ class windows_capture final : public capture_base {
     }
     if (FAILED(result) || resource == nullptr) {
       err = "AcquireNextFrame failed";
+      return false;
+    }
+
+    // No usable rectangle means "compare the whole screen": frame_damage
+    // leaves `changed` empty in that case.
+    const bool have_change = frame_damage(info, changed);
+
+    // Pointer-only frames: LastPresentTime is zero, which means Windows
+    // redrew the cursor and nothing else. The pointer travels on its own
+    // channel, so copying and converting the desktop here would be work for
+    // pixels nobody asked for. A frame that claims "no present" but still
+    // carries a dirty rectangle is treated as a real change.
+    if (info.LastPresentTime.QuadPart == 0 && info.AccumulatedFrames == 0 &&
+        !have_change) {
+      resource->Release();
+      dup_->ReleaseFrame();
+      err.clear();
       return false;
     }
 
@@ -674,6 +742,7 @@ class windows_capture final : public capture_base {
       }
     }
 
+    const auto grab_start = std::chrono::steady_clock::now();
     context_->CopyResource(staging_, texture);
     texture->Release();
     dup_->ReleaseFrame();
@@ -686,23 +755,33 @@ class windows_capture final : public capture_base {
 
     const std::size_t width = width_;
     const std::size_t height = height_;
+    const std::size_t row_bytes = width * 4;
     pixels.resize(width * height * 4);
     const uint8_t* source = static_cast<const uint8_t*>(mapped.pData);
     for (std::size_t y = 0; y < height; ++y) {
       const uint8_t* row = source + y * mapped.RowPitch;
-      uint8_t* out = pixels.data() + y * width * 4;
-      for (std::size_t x = 0; x < width; ++x) {
-        out[x * 4 + 0] = row[x * 4 + 0];
-        out[x * 4 + 1] = row[x * 4 + 1];
-        out[x * 4 + 2] = row[x * 4 + 2];
-        out[x * 4 + 3] = 255;
-      }
+      uint8_t* out = pixels.data() + y * row_bytes;
+      // One row copy instead of four byte stores per pixel; the pitch is at
+      // least a row wide, so the copy never reads past the mapped texture.
+      std::memcpy(out, row, row_bytes);
+      // DXGI leaves alpha undefined (and the tiles are not forced opaque
+      // here), so set it per pixel after the copy.
+      for (std::size_t at = 3; at < row_bytes; at += 4) out[at] = 255;
     }
     context_->Unmap(staging_, 0);
+
+    const auto grab_end = std::chrono::steady_clock::now();
+    const uint64_t grab_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(grab_end -
+                                                              grab_start)
+            .count());
+    video_pipeline().note_grab(grab_us);
+    note_grab(true, width_, height_);
     return true;
   }
 
-  void publish_frame(std::vector<uint8_t>& pixels, bool keyframe) {
+  void publish_frame(std::vector<uint8_t>& pixels, bool keyframe,
+                     const damage_rect* changed) {
     const uint16_t tile =
         options_.tile_size == 0 ? 256 : options_.tile_size;
     const std::size_t stride = static_cast<std::size_t>(width_) * 4;
@@ -713,6 +792,24 @@ class windows_capture final : public capture_base {
       have_previous_ = false;
       keyframe = true;
     }
+
+    // The diff only compares the tiles DXGI says changed; a keyframe marks
+    // every tile dirty without comparing any, so its scan is 0.
+    tile_dirty_rect dirty;
+    if (!keyframe && changed != nullptr && !changed->empty()) {
+      dirty.x = changed->x;
+      dirty.y = changed->y;
+      dirty.width = changed->width;
+      dirty.height = changed->height;
+      dirty.valid = true;
+    }
+    const uint32_t tiles_on_screen = total_tiles(width_, height_, tile);
+    uint32_t scanned = 0;
+    if (!keyframe) {
+      scanned = dirty.valid ? tiles_overlapping(*changed, width_, height_, tile)
+                            : tiles_on_screen;
+    }
+    note_tile_scan(scanned, tiles_on_screen);
 
     protocol::frame_header header;
     const uint32_t frame_seq = next_capture_seq();
@@ -728,7 +825,8 @@ class windows_capture final : public capture_base {
     const uint64_t encode_start_us = epoch_us();
     std::vector<protocol::tile_blob> tiles;
     build_changed_tiles(pixels.data(), stride, width_, height_, tile,
-                        previous_.data(), keyframe, nullptr,
+                        previous_.data(), keyframe,
+                        dirty.valid ? &dirty : nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
                         tiles);
@@ -904,6 +1002,9 @@ class windows_capture final : public capture_base {
   IDXGIOutput1* output1_ = nullptr;
   IDXGIOutputDuplication* dup_ = nullptr;
   ID3D11Texture2D* staging_ = nullptr;
+  /// Frame metadata (move + dirty rectangles) for the frame being read. Grown
+  /// to the size the duplication reports and reused across frames.
+  std::vector<uint8_t> metadata_;
 
   uint16_t width_ = 0;
   uint16_t height_ = 0;

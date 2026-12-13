@@ -200,17 +200,25 @@ export function HostStatsCard() {
                 ? t('stats.damageWatch')
                 : capture.damage === 'timer-only'
                   ? t('stats.timerPoll')
-                  : '—'
+                  : capture.damage === 'dxgi'
+                    ? t('stats.dxgiRects')
+                    : '—'
             }
             hint={
-              capture.damage === 'xcb' || capture.damage === 'timer-only'
-                ? t('stats.capturePathHint', {
+              capture.damage === 'dxgi'
+                ? t('stats.capturePathHintDxgi', {
                     full: capture.full_grabs ?? 0,
-                    rect: capture.rect_grabs ?? 0,
                     scan: capture.tile_scan ?? 0,
                     total: capture.tile_total ?? 0,
                   })
-                : undefined
+                : capture.damage === 'xcb' || capture.damage === 'timer-only'
+                  ? t('stats.capturePathHint', {
+                      full: capture.full_grabs ?? 0,
+                      rect: capture.rect_grabs ?? 0,
+                      scan: capture.tile_scan ?? 0,
+                      total: capture.tile_total ?? 0,
+                    })
+                  : undefined
             }
           />
         ) : null}

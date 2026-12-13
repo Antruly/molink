@@ -1219,9 +1219,9 @@ def main() -> int:
 
         # The capture section carries the same read counters the pipeline line
         # logs. A panel (and this suite) can then tell partial reads from whole
-        # screen reads without opening the log. Only X11 has the damage/timer
-        # split, so `damage` is asserted to be one of the two names there and
-        # left free on backends that hand over whole frames.
+        # screen reads without opening the log. Which names are valid depends
+        # on the backend: X11 reports damage, Windows reports DXGI dirty rects,
+        # and a host that only samples on the frame clock says timer-only.
         try:
             capture_stats = http_json(port, "/api/stats",
                                       token=api_token).get("capture") or {}
@@ -1254,6 +1254,11 @@ def main() -> int:
         if str(capture_stats.get("backend", "")).startswith("x11"):
             check(damage in ("xcb", "timer-only"),
                   f"X11 capture names its change source ({damage!r})")
+        if damage is not None:
+            # One vocabulary across platforms: a new backend must add its name
+            # here rather than invent one a panel cannot render.
+            check(damage in ("xcb", "timer-only", "dxgi"),
+                  f"capture names a known change source ({damage!r})")
         print(f"note: capture damage={damage} full={capture_stats.get('full_grabs')} "
               f"rect={capture_stats.get('rect_grabs')} "
               f"tile_scan={tile_scan}/{tile_total}")

@@ -662,6 +662,8 @@
     "damageWatch": "damage watch",
     "timerPoll": "timer poll",
     "capturePathHint": "{{full}} full-screen reads, {{rect}} rectangle reads; the last frame compared {{scan}}/{{total}} tiles. \"Timer poll\" means the X server reports no damage, so a still desktop still pays for reads.",
+    "dxgiRects": "DXGI dirty rects",
+    "capturePathHintDxgi": "{{full}} whole frames copied, last frame compared {{scan}}/{{total}} tiles. DXGI names the changed rectangle, so the diff skips the rest; pointer-only frames are not copied at all.",
     "stopped": "stopped",
     "encodeP95": "Encode P95",
     "grabP95": "Screen read P95",

@@ -135,6 +135,26 @@ damage + partial      grabs=20/2s grab_skips=6 grab_p95_us=116  grab_max_ms=0 re
 `capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
 `X11 damage subscription off`）。
 
+### Windows：DXGI 的变化矩形
+
+0.12.318 起 Windows 侧报同一组字段：`capture.damage=dxgi` 表示整帧拷贝之后只比较 DXGI 报出的
+变化矩形里的 tile；`full_grabs` 是整帧拷贝次数（DXGI 只有整帧拷贝，`rect_grabs` 恒为 0），
+`tile_scan/tile_total` 是上一帧真正比较的 tile 数。同一份 `/api/stats` 在本机 X11 与 Windows
+宿主上因此能并排看。
+
+- 只有指针移动的帧（`DXGI_OUTDUPL_FRAME_INFO::LastPresentTime` 为 0 且 `AccumulatedFrames`
+  为 0）不再整帧拷贝。此前鼠标一动就是一次整帧拷贝加逐像素转换，而指针本来走独立通道。
+- `Map` 之后按行 `memcpy` 再补 alpha，取代每像素四次读四次写；行列不变，颜色通道仍在
+  platform 层归一化为 BGRA。
+- 带滚动（`MoveRects` 非空）或没有矩形可用的帧仍比较整屏，与 0.12.317 的行为一致。
+
+GDI 回退（没有 D3D11 的宿主，或 DXGI 初始化失败）报 `capture.damage=timer-only`，`tile_scan`
+等于 `tile_total`：它每帧都比整屏，这是实情而不是没上报。
+
+症状对照：Windows 宿主 `full_grabs` 按帧率增长而 `tile_scan` 一直等于 `tile_total`，说明 DXGI
+每帧都给出整屏矩形（全屏播放视频就是这样，属正常）；`tile_scan` 明显小于 `tile_total` 才是
+局部重绘。
+
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），
 验收会把它原样收进 `host_output` 并在 `problems` 第一行写成「aborted inside libX11」，
