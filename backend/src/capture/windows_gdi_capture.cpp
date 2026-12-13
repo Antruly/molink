@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "capture/frame_encode.h"
+#include "platform/damage_region.h"
 #include "protocol/frame_packet.h"
 
 namespace molink {
@@ -94,6 +95,10 @@ class gdi_capture final : public capture_base {
   }
 
   std::string backend() const override { return "gdi"; }
+  /// GDI reads the same bitmap on every frame and rediscovers changes with
+  /// the tile diff, so there is no change source to name beyond the timer.
+  /// /api/stats still reports it so a panel shows one vocabulary per host.
+  std::string damage_mode() const override { return "timer-only"; }
   bool is_real() const override { return true; }
 
   std::vector<display_info> displays() const override {
@@ -295,6 +300,15 @@ class gdi_capture final : public capture_base {
                           /*force_opaque=*/true,
                           quality_change_threshold(options_.change_threshold),
                           tiles);
+    }
+    // Same counters as the DXGI path: this backend reads the whole bitmap and
+    // compares every tile, so the scan equals the screen unless the frame is
+    // a keyframe (which marks tiles dirty without comparing) or came from the
+    // stream encoder (which skips the diff).
+    {
+      const uint32_t tiles_on_screen = total_tiles(width_, height_, tile);
+      const bool compared = !stream_pinned && !keyframe;
+      note_tile_scan(compared ? tiles_on_screen : 0, tiles_on_screen);
     }
     // A still desktop needs no frame: the previous payload still describes it
     // pixel for pixel, and publishing an empty delta every tick made the host

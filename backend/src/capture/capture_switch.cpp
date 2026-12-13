@@ -101,6 +101,12 @@ std::string capture_switch::backend() const {
   return result;
 }
 
+std::string capture_switch::damage_mode() const {
+  std::string result;
+  with([&result](const capture_source& s) { result = s.damage_mode(); });
+  return result;
+}
+
 tile_format capture_switch::frame_format() const {
   tile_format result = tile_format::bgra;
   with([&result](const capture_source& s) { result = s.frame_format(); });

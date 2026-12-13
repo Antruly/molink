@@ -104,12 +104,19 @@ issue #628 那条断言没有新的进入路径。判定在抓屏线程里：「
 整屏读，因为 `XShmGetImage` 需要与读取区域等大的段，为一个小矩形重新 attach 比重读更贵。
 
 - 统计：`video.pipeline` 与 `/api/stats` 多 `grab_p95_us`（亚毫秒读在毫秒列为 0）、
-  `rect_grabs`（只读矩形的次数，即 `/api/stats` 的 `capture.rect_grabs`）与
-  `grab_region`（最近一次矩形尺寸）。
+  `rect_grabs`（只读矩形的次数，`/api/state` 与 0.12.317 起的 `/api/stats` 的
+  `capture.rect_grabs`）与 `grab_region`（最近一次矩形尺寸）。
 - 0.12.316 起 tile diff 也只用这块区域：变化的 tile 由 `build_changed_tiles` 的 `dirty`
   参数限定，`video.pipeline` 多 `tile_scan=已比较/全屏`。实测 1920×1080、128 px tile、
-  200×100 变化 → `tile_scan=6/135`，抓屏 `grab_p95_us` 101–145、`grab_max_ms=0`；
-  周期关键帧仍比较全部 135 个 tile，是「damage 少报了」时的兜底。
+  200×100 变化 → `tile_scan=6/135`，抓屏 `grab_p95_us` 101–145、`grab_max_ms=0`。
+  关键帧不比较：整块标脏，`tile_scan=0`（0.12.317 实测首帧 `keyframes=1` 时
+  `tile_scan=0 tile_total=135`）；整屏读但不是关键帧（damage 区域超过 1/8、
+  或落在别的显示器上）才比较全部 135 个 tile，周期刷新靠这一步兜住「damage 少报」。
+- 0.12.317 起 `/api/stats` 的 `capture` 段把这些直接给出：`damage`（`xcb` /
+  `timer-only`）、`full_grabs`、`rect_grabs`、`tile_scan` 与 `tile_total`。
+  宿主「运行统计」卡多一行「变化来源」：`damage watch` 表示服务器在报变化，
+  `timer poll` 表示退回了定时采样；悬停能看到整屏读/局部读次数与上一帧比较了多少
+  tile。判断「静止画面该不该读屏」不用再翻日志。
 - 对照开关：`MOLINK_CAPTURE_DAMAGE=0` 强制回到定时整屏采样，同一个二进制就能 A/B；
   diag 记 `capture.damage=timer-only reason="disabled by MOLINK_CAPTURE_DAMAGE=0"`。
 
@@ -127,6 +134,26 @@ damage + partial      grabs=20/2s grab_skips=6 grab_p95_us=116  grab_max_ms=0 re
 增长，说明变化区域一直超过 1/8，或者又是 `capture.damage=timer-only`。先看 diag 里的
 `capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
 `X11 damage subscription off`）。
+
+### Windows：DXGI 的变化矩形
+
+0.12.318 起 Windows 侧报同一组字段：`capture.damage=dxgi` 表示整帧拷贝之后只比较 DXGI 报出的
+变化矩形里的 tile；`full_grabs` 是整帧拷贝次数（DXGI 只有整帧拷贝，`rect_grabs` 恒为 0），
+`tile_scan/tile_total` 是上一帧真正比较的 tile 数。同一份 `/api/stats` 在本机 X11 与 Windows
+宿主上因此能并排看。
+
+- 只有指针移动的帧（`DXGI_OUTDUPL_FRAME_INFO::LastPresentTime` 为 0 且 `AccumulatedFrames`
+  为 0）不再整帧拷贝。此前鼠标一动就是一次整帧拷贝加逐像素转换，而指针本来走独立通道。
+- `Map` 之后按行 `memcpy` 再补 alpha，取代每像素四次读四次写；行列不变，颜色通道仍在
+  platform 层归一化为 BGRA。
+- 带滚动（`MoveRects` 非空）或没有矩形可用的帧仍比较整屏，与 0.12.317 的行为一致。
+
+GDI 回退（没有 D3D11 的宿主，或 DXGI 初始化失败）报 `capture.damage=timer-only`，`tile_scan`
+等于 `tile_total`：它每帧都比整屏，这是实情而不是没上报。
+
+症状对照：Windows 宿主 `full_grabs` 按帧率增长而 `tile_scan` 一直等于 `tile_total`，说明 DXGI
+每帧都给出整屏矩形（全屏播放视频就是这样，属正常）；`tile_scan` 明显小于 `tile_total` 才是
+局部重绘。
 
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），

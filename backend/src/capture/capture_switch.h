@@ -43,6 +43,7 @@ class capture_switch final : public capture_source {
   void stop() override;
   bool running() const override;
   std::string backend() const override;
+  std::string damage_mode() const override;
   tile_format frame_format() const override;
   std::shared_ptr<const captured_frame> latest() const override;
   std::shared_ptr<const captured_frame> find(uint32_t seq) const override;

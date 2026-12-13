@@ -213,6 +213,20 @@ class x11_capture final : public capture_base {
   std::string backend() const override {
     return use_shm_.load() ? "x11-shm" : "x11";
   }
+
+  /// Which way this source notices change, mirrored to /api/stats. Unknown
+  /// until the thread has tried to open the damage watch.
+  std::string damage_mode() const override {
+    switch (damage_mode_.load()) {
+      case 2:
+        return "xcb";
+      case 1:
+        return "timer-only";
+      default:
+        return std::string();
+    }
+  }
+
   bool is_real() const override { return true; }
   bool remote_cursor() const override { return options_.show_remote_cursor; }
 
@@ -278,6 +292,7 @@ class x11_capture final : public capture_base {
           damage_watch_.open(requested_display, static_cast<uint32_t>(root_),
                              damage_error);
       if (disabled) damage_error = "disabled by MOLINK_CAPTURE_DAMAGE=0";
+      damage_mode_.store(watched ? 2 : 1);
       diag().log(diag_level::info, "capture.damage",
                  watched ? "xcb" : "timer-only",
                  watched ? std::vector<diag_field>{}
@@ -1214,6 +1229,9 @@ class x11_capture final : public capture_base {
   /// the capture thread: opened in thread_main, polled in the loop, closed in
   /// teardown.
   x11_damage_watch damage_watch_;
+  /// 0 = not decided yet, 1 = timer-only, 2 = xcb damage watch. Written once
+  /// from the capture thread after the open attempt, read by /api/stats.
+  std::atomic<int> damage_mode_{0};
 
   void* xfixes_lib_ = nullptr;
   xfixes_cursor_image* (*get_cursor_image_)(Display*) = nullptr;

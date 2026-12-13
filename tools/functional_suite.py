@@ -1217,6 +1217,52 @@ def main() -> int:
         print(f"note: {display_count} monitor(s), capturing #{current_display} "
               f"{display.get('width')}x{display.get('height')}")
 
+        # The capture section carries the same read counters the pipeline line
+        # logs. A panel (and this suite) can then tell partial reads from whole
+        # screen reads without opening the log. Which names are valid depends
+        # on the backend: X11 reports damage, Windows reports DXGI dirty rects,
+        # and a host that only samples on the frame clock says timer-only.
+        try:
+            capture_stats = http_json(port, "/api/stats",
+                                      token=api_token).get("capture") or {}
+        except Exception:
+            capture_stats = {}
+        check({"full_grabs", "rect_grabs", "tile_scan", "tile_total"} <=
+              set(capture_stats),
+              f"/api/stats capture carries the read counters "
+              f"({sorted(capture_stats)})")
+        tile_total = int(capture_stats.get("tile_total", 0))
+        tile_scan = int(capture_stats.get("tile_scan", 0))
+        frames = int(capture_stats.get("frames", 0))
+        # A keyframe marks every tile dirty without comparing any, so 0 is a
+        # valid scan; what must never happen is a scan wider than the screen.
+        check(0 <= tile_scan <= tile_total,
+              f"tile scan is within the screen's tiles ({tile_scan}/{tile_total})")
+        damage = capture_stats.get("damage")
+        reads = int(capture_stats.get("full_grabs", 0)) + int(
+            capture_stats.get("rect_grabs", 0))
+        if frames > 0:
+            # A published frame means the source read the screen at least
+            # once, so the counters must agree with it.
+            check(tile_total > 0 and reads > 0,
+                  f"capture counted the reads behind {frames} frame(s) "
+                  f"({reads} reads, {tile_total} tiles)")
+        else:
+            # Windows tears the capture down with the session, so a host polled
+            # between sessions has nothing to count. Saying so is the point.
+            print("note: capture has no frame yet; read counters are 0")
+        if str(capture_stats.get("backend", "")).startswith("x11"):
+            check(damage in ("xcb", "timer-only"),
+                  f"X11 capture names its change source ({damage!r})")
+        if damage is not None:
+            # One vocabulary across platforms: a new backend must add its name
+            # here rather than invent one a panel cannot render.
+            check(damage in ("xcb", "timer-only", "dxgi"),
+                  f"capture names a known change source ({damage!r})")
+        print(f"note: capture damage={damage} full={capture_stats.get('full_grabs')} "
+              f"rect={capture_stats.get('rect_grabs')} "
+              f"tile_scan={tile_scan}/{tile_total}")
+
         # Host CPU is a cumulative counter divided by the wall-clock interval,
         # so the first poll after startup only primes the sampler. Poll until a
         # real share appears, then bound it by the machine's core count: a

@@ -915,6 +915,17 @@ export interface HostStats {
     frames: number
     keyframes: number
     bytes: number
+    /// Screen reads that covered the whole display / only the damaged
+    /// rectangle. Cores before 0.12.317 omit them.
+    full_grabs?: number
+    rect_grabs?: number
+    /// Tiles compared on the last published frame and the screen's tile
+    /// count, so `6/135` says a partial read really skipped the rest.
+    tile_scan?: number
+    tile_total?: number
+    /// How the source notices change: "xcb" (damage watch) or "timer-only"
+    /// (sampling on the frame clock). Absent on backends without the split.
+    damage?: string
   }
   /// Monitors the host exposes, same list a welcome carries. `count: 0` means
   /// the backend cannot enumerate displays, not that the host has one screen.

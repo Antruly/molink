@@ -274,6 +274,13 @@ class capture_source {
   /// Short identifier: "x11-shm", "x11", "synthetic".
   virtual std::string backend() const = 0;
 
+  /// How the loop learns that the screen changed: "xcb" when the server
+  /// reports damaged rectangles, "timer-only" when it samples on the frame
+  /// clock. Empty when the backend has no such split (DXGI hands over whole
+  /// frames, the Wayland portal pushes them). Reported by /api/stats so a
+  /// panel can say which path a host is on without reading the log.
+  virtual std::string damage_mode() const { return std::string(); }
+
   /// True when the captured pixels already contain the host pointer (the
   /// Wayland portal composites it into the stream). The page then hides its
   /// own cursor instead of drawing a second one.

@@ -4503,6 +4503,17 @@ app.get("/api/state",
               j["capture"]["frames"] = stats.frames;
               j["capture"]["keyframes"] = stats.keyframes;
               j["capture"]["bytes"] = stats.bytes;
+              // The same counters /api/state already carries, plus the path
+              // and the last tile scan: a panel can then explain why an idle
+              // host still pays for reads without opening the log.
+              j["capture"]["full_grabs"] = stats.full_grabs;
+              j["capture"]["rect_grabs"] = stats.rect_grabs;
+              j["capture"]["tile_scan"] = stats.last_tile_scan;
+              j["capture"]["tile_total"] = stats.last_tile_total;
+              const std::string damage_mode = deps.capture->damage_mode();
+              if (!damage_mode.empty()) {
+                j["capture"]["damage"] = damage_mode;
+              }
 
               // Monitors are host-wide: switching one moves every viewer on
               // this host, so the panel shows the same list a welcome carries.
