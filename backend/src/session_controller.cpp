@@ -7883,6 +7883,23 @@ void session_supervisor::run() {
         fields.push_back({"grab_skips", std::to_string(stats.grab_skips)});
         fields.push_back(
             {"grab_p95_ms", std::to_string(stats.grab_p95_us / 1000)});
+        // A partial read of a small damaged rectangle lands under a
+        // millisecond, where the millisecond column reads 0. The microsecond
+        // value is what separates "cheap" from "free".
+        fields.push_back(
+            {"grab_p95_us", std::to_string(stats.grab_p95_us)});
+        // Partial reads answer the other half of "what does the timer cost":
+        // how many of those grabs read only a damaged rectangle, and how big
+        // the last one was. Zero on backends that always read the screen.
+        if (options_.capture) {
+          const capture_stats capture = options_.capture->stats();
+          fields.push_back({"rect_grabs", std::to_string(capture.rect_grabs)});
+          if (capture.rect_grabs > 0) {
+            fields.push_back({"grab_region", std::to_string(capture.last_dirty_w) +
+                                                 "x" +
+                                                 std::to_string(capture.last_dirty_h)});
+          }
+        }
         fields.push_back(
             {"grab_max_ms", std::to_string(stats.grab_max_us / 1000)});
         for (std::size_t i = 0;

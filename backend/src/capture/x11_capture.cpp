@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "platform/damage_region.h"
 #include "platform/display_layout.h"
 #include "platform/x11_damage.h"
 #include "platform/x11_threads.h"
@@ -264,10 +265,19 @@ class x11_capture final : public capture_base {
     // stays request/reply (issue #628). Failure only means the loop keeps
     // sampling on its timer, so it is logged, not fatal.
     {
+      // `MOLINK_CAPTURE_DAMAGE=0` forces the timer path. It exists so the two
+      // behaviours can be compared on one binary (and so a machine with a
+      // compositor that reports damage badly has a way out).
+      const char* requested = std::getenv("MOLINK_CAPTURE_DAMAGE");
+      const bool disabled =
+          requested != nullptr && std::string(requested) == "0";
       std::string damage_error;
       const char* requested_display = std::getenv("MOLINK_DISPLAY");
-      const bool watched = damage_watch_.open(
-          requested_display, static_cast<uint32_t>(root_), damage_error);
+      const bool watched =
+          !disabled &&
+          damage_watch_.open(requested_display, static_cast<uint32_t>(root_),
+                             damage_error);
+      if (disabled) damage_error = "disabled by MOLINK_CAPTURE_DAMAGE=0";
       diag().log(diag_level::info, "capture.damage",
                  watched ? "xcb" : "timer-only",
                  watched ? std::vector<diag_field>{}
@@ -398,8 +408,10 @@ class x11_capture final : public capture_base {
       // never touches libX11's event queue. One deadline-bounded read per
       // kStaticGrabGap keeps a missed event from freezing the picture: it
       // also hands the stream a keepalive frame while the desktop is still.
-      const bool damaged = damage_watch_.available() ? damage_watch_.take_dirty()
-                                                     : false;
+      damage_rect damage;
+      const bool damaged = damage_watch_.available()
+                               ? damage_watch_.take_damage(damage)
+                               : false;
       const bool static_slot =
           damage_watch_.available() && !whole && !input_ready && !damaged &&
           std::chrono::steady_clock::now() - last_capture < kStaticGrabGap;
@@ -410,9 +422,29 @@ class x11_capture final : public capture_base {
         continue;
       }
 
+      // The read itself: when the server named a small region, reading that
+      // region and dropping it into the last frame costs a fraction of a
+      // full-screen read. Keyframes and periodic refreshes still read
+      // everything, and a region that grew past the crossover goes through
+      // the shared-memory full read as before.
+      const damage_rect region =
+          damaged && !whole && have_previous_ &&
+                  frame_.size() == static_cast<std::size_t>(width_) * height_ * 4
+              ? clamp_damage(damage, width_, height_)
+              : damage_rect{};
       std::string grab_error;
       produced = false;
-      const bool ok = capture_full(whole, grab_error, produced);
+      bool ok = false;
+      if (partial_grab_worthwhile(region, width_, height_)) {
+        ok = capture_region(region, grab_error, produced);
+        if (!ok && !grab_error.empty()) {
+          // A failed partial read must not end the stream: fall back to the
+          // full read this slot and let the next one try again.
+          ok = capture_full(whole, grab_error, produced);
+        }
+      } else {
+        ok = capture_full(whole, grab_error, produced);
+      }
       if (ok) {
         if (whole) last_full = std::chrono::steady_clock::now();
         if (!last_error.empty()) {
@@ -883,6 +915,56 @@ class x11_capture final : public capture_base {
     const bool ok = convert_to_bgra(image, out, err);
     XDestroyImage(image);
     return ok;
+  }
+
+  /// Reads one damaged rectangle and drops it into the frame the previous
+  /// grab left behind, then publishes the usual tile diff. Only the region
+  /// the server named is re-read, so the cost is proportional to what moved
+  /// rather than to the screen.
+  ///
+  /// The shared-memory image cannot help here: XShmGetImage needs a segment
+  /// the size of the read, and re-attaching one per region would cost more
+  /// than the read. A plain XGetImage over the rectangle is fine while the
+  /// region stays small, which is what the caller's threshold guarantees.
+  bool capture_region(const damage_rect& region, std::string& err,
+                      bool& produced) {
+    produced = false;
+    std::lock_guard<std::recursive_mutex> pixels_lock(pixels_mutex_);
+    if (!refresh_geometry(err)) return false;
+    if (frame_.size() != static_cast<std::size_t>(width_) * height_ * 4 ||
+        !have_previous_) {
+      err = "no full frame to compose a partial read into";
+      return false;
+    }
+
+    platform::x11_call_guard xlib;
+    capture_start_us_ = epoch_us();
+    XImage* image = XGetImage(display_, root_, display_x_ + region.x,
+                              display_y_ + region.y, region.width,
+                              region.height, AllPlanes, ZPixmap);
+    if (image == nullptr) {
+      video_pipeline().note_grab(epoch_us() - capture_start_us_);
+      err = "XGetImage failed for a damaged region";
+      return false;
+    }
+    std::vector<uint8_t> patch;
+    const bool converted = convert_to_bgra(image, patch, err);
+    XDestroyImage(image);
+    capture_done_us_ = epoch_us();
+    video_pipeline().note_grab(capture_done_us_ - capture_start_us_);
+    if (!converted) return false;
+
+    // A geometry change between the refresh above and this read would show up
+    // as a size mismatch rather than a truncated copy.
+    if (patch.size() != static_cast<std::size_t>(region.width) * region.height *
+                             4) {
+      err = "partial read returned an unexpected size";
+      return false;
+    }
+    compose_damage(frame_.data(), width_, height_, patch.data(), region);
+    note_grab(false, static_cast<uint16_t>(region.width),
+              static_cast<uint16_t>(region.height));
+    return publish_frame(false, err, produced);
   }
 
   bool capture_full(bool keyframe, std::string& err, bool& produced) {
