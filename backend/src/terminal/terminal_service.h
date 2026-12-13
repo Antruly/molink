@@ -71,6 +71,8 @@ class terminal_service {
   static constexpr std::size_t kMaxViewerTerminals = 4;
   static constexpr std::size_t kDefaultRingBytes = 1024u * 1024u;
 
+  /// `idle_timeout` only applies to sessions no viewer is attached to; a
+  /// terminal someone is watching is never reaped for being quiet.
   explicit terminal_service(
       std::size_t ring_bytes = kDefaultRingBytes,
       std::chrono::milliseconds idle_timeout = std::chrono::minutes(30));
@@ -108,8 +110,8 @@ class terminal_service {
   /// Kill the process (if it is still alive) and forget the session.
   bool close(uint64_t id, const char* reason);
 
-  /// Drain PTY output, notice child exits and reap idle sessions. Call from a
-  /// short-period timer on the event loop.
+  /// Drain PTY output, notice child exits and reap unwatched idle sessions.
+  /// Call from a short-period timer on the event loop.
   void poll();
 
   /// Listener callbacks receive output and exits for every session; the
