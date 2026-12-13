@@ -315,6 +315,42 @@ def log_tail(lines: list[str], limit: int = 12) -> list[str]:
     return picked[-limit:]
 
 
+def agent_tail(lines: list[str], limit: int = 12) -> list[str]:
+    """What the page and the host's own process said, not just the diag log.
+
+    Two stalls look identical in the diagnostic file. A page that received
+    the tiles and refused them says so only on its own channel (`client-log`
+    forwards the page's warnings, e.g. a tile that failed to inflate), and a
+    host that aborted says so only on its way out (`app.crash`, written by the
+    crash handler straight to the process output). Neither reaches the diag
+    log, and without them a red run reads "the picture stopped arriving" with
+    no name for the reason.
+    """
+    picked = [line for line in lines
+              if any(key in line for key in ("client-log", "app.crash",
+                                             "host: push", "host: replay"))]
+    return picked[-limit:]
+
+
+def core_exit(core) -> dict:
+    """How the host process ended, if it ended on its own.
+
+    The probe stops the core itself at the end of a run, so anything already
+    exited before that is a death the picture cannot survive. `poll()` is read
+    here, not after cleanup, because the cleanup would make a crash look like
+    an ordinary stop.
+    """
+    proc = getattr(core, "proc", None)
+    if proc is None:
+        return {"alive": False, "code": None, "signal": None}
+    code = proc.poll()
+    if code is None:
+        return {"alive": True, "code": None, "signal": None}
+    # A process killed by a signal reports a negative return code.
+    signal = -code if code < 0 else None
+    return {"alive": False, "code": code, "signal": signal}
+
+
 def summarize(evals: list[float]) -> dict:
     return {"samples": len(evals), "median_ms": round(median(evals), 1),
             "p95_ms": round(p95(evals), 1),
@@ -541,6 +577,10 @@ async def run(args: argparse.Namespace) -> int:
         frame_gap = max((b - a for a, b in zip(times, times[1:])), default=0.0)
         age_line = picture_age(samples, since_ms=started_ms, until_ms=until_ms)
         lines = core.diag_log().read_text(errors="replace").splitlines()
+        # Read the process state before the cleanup below turns a crash into
+        # an ordinary stop. A host that died took the picture with it; saying
+        # "0 frames" without that fact sends the reader after the transport.
+        host_exit = core_exit(core)
         # One session for this run: the core's log lives in a fresh temp dir,
         # so every `session.open` line belongs to this probe and a reconnect
         # during playback would add another.
@@ -558,6 +598,15 @@ async def run(args: argparse.Namespace) -> int:
             max_present_gap=args.max_present_gap_ms,
             min_frames=args.min_frames, max_frame_gap=args.max_frame_gap_ms,
             max_p95=args.max_p95_ms, max_latency=args.max_latency_ms)
+        if not host_exit["alive"]:
+            # A dead host is not a slow one: no transport repair brings the
+            # picture back, and the count of frames sent stops at the moment
+            # of death. Name it before any frame-count phrasing can be read
+            # as a network symptom.
+            how = (f"signal {host_exit['signal']}"
+                   if host_exit["signal"] is not None
+                   else f"exit {host_exit['code']}")
+            problems.insert(0, f"the host core died mid-run ({how})")
 
         fps = len(live) / seconds if seconds > 0 else 0.0
         print(f"  host {shown} frames presented in {seconds:.1f}s, media clock "
@@ -579,6 +628,11 @@ async def run(args: argparse.Namespace) -> int:
               f"{int(rx.get('bytes') or 0)} bytes; "
               f"{int(rx.get('big') or 0)} tile-sized "
               f"({int(rx.get('bigBytes') or 0)} bytes)")
+        print("  host process: " + (
+            "alive" if host_exit["alive"]
+            else (f"died on signal {host_exit['signal']}"
+                  if host_exit["signal"] is not None
+                  else f"exited with {host_exit['code']}")))
 
         verdict = "FAIL" if problems else "PASS"
         for problem in problems:
@@ -587,6 +641,10 @@ async def run(args: argparse.Namespace) -> int:
             print(f"  core log: {core.diag_log()}")
             for line in log_tail(lines):
                 print(f"  | {line}")
+            # The page's own words and the host's last breath live on the
+            # process output, not in the diagnostic file.
+            for line in agent_tail(list(core.recent)):
+                print(f"  ~ {line}")
         print(f"VIDEO PROBE: {verdict}")
 
         if args.json:
@@ -614,6 +672,8 @@ async def run(args: argparse.Namespace) -> int:
                 "host_sent": sent,
                 "push_reasons": reasons,
                 "page_rx": rx,
+                "host_exit": host_exit,
+                "host_output": agent_tail(list(core.recent)),
                 "core_log": str(core.diag_log()),
             }
             target = Path(args.json)
@@ -683,6 +743,32 @@ def selftest() -> int:
     check(reasons == {"clock due, no picture sent": 2,
                       "waiting for a stream keyframe": 1},
           "send digest groups the push reasons")
+
+    check(agent_tail([
+        "INFO session.open peer=::ffff:127.0.0.1 intent=desktop",
+        "host: client-log tile inflate failed codec=tiles seq=41",
+        "app.crash signal=6 addr=0x3e900002289 dump=/tmp/x/crash-1.txt",
+    ]) == ["host: client-log tile inflate failed codec=tiles seq=41",
+           "app.crash signal=6 addr=0x3e900002289 dump=/tmp/x/crash-1.txt"],
+          "the page's reports and the crash line survive the filter")
+    check(agent_tail(["2026-12-13T03:12:33 DEBUG video.frame seq=48"]) == [],
+          "ordinary frame lines are not repeated as evidence")
+
+    class _Dead:
+        def __init__(self, code):
+            class _Proc:
+                def poll(self):
+                    return code
+            self.proc = _Proc()
+
+    class _Live(_Dead):
+        def __init__(self):
+            super().__init__(None)
+
+    dead = core_exit(_Dead(-6))
+    check(dead == {"alive": False, "code": -6, "signal": 6},
+          "an aborted host reports its signal, not a bare frame count")
+    check(core_exit(_Live())["alive"], "a running host is not called dead")
 
     stalled = video_verdict(seconds=10, played_s=9.9, presented=300,
                             max_present_gap_ms=40, live_frames=120,

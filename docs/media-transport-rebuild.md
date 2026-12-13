@@ -120,6 +120,13 @@ capture
       median 13 ms / p95 91 ms / max 91 ms，会话 1 次 → PASS；`--paused`（影片加载但不播）
       作反向对照，宿主 0 帧、媒体时钟 0 s，判 FAIL 并指出「宿主没在放」，而不是怪传输。
       帧率只记录不判定：2 vCPU 的 CI runner 满屏播片比桌面机慢一个量级，和滚动验收同一条理由。
+      失败时探针另外打印**宿主进程自己的结局**（`host process: died on signal 6`）与进程输出里
+      的证据行（页面的 `client-log`、宿主的 `app.crash`、`host: push` 计数），报告里也存
+      `host_exit` / `host_output`；宿主中途死掉时第一条 problem 就是「the host core died」，
+      不再把「0 帧」读成传输问题。崩溃转储（`config/crashdumps/*.txt`，带返回栈）随
+      `video-report-linux` 一起上传。这条是 0.12.303 的首轮红字暴露出来的：那份日志里
+      `frames_captured=44 frames_encoded=44 frames_sent=4`，紧接着一行
+      `app.crash signal=6`，而报告只说了「画面停了」。
 
 - [x] 后台标签页：页面在可见性变化时发 `{"type":"video-push","on":false/true}`，
       隐藏时把会话交还给自己的 1 Hz 拉取，回到前台再交回给主机时钟。

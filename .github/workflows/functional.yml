@@ -253,6 +253,7 @@ jobs:
           path: |
             ${{ runner.temp }}/video-report.json
             /tmp/molink-video-*/logs/molink-*.log
+            /tmp/molink-video-*/config/crashdumps/*.txt
           if-no-files-found: ignore
 
   windows:
