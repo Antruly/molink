@@ -19,7 +19,7 @@
 |---|---|
 | `molink-core` HTTP/WS 后台、令牌鉴权、默认拒绝非回环连接（安全设置可热切换） | ✅ |
 | MOLK 瓦片帧包（C++ + TS）、增量帧、关键帧恢复 | ✅ 36 项协议测试 |
-| Linux 抓屏/输入/光标/剪贴板 | ✅ X11 + XShm + XDamage · XTEST · XFixes |
+| Linux 抓屏/输入/光标/剪贴板 | ✅ X11 + XShm · XTEST · XFixes |
 | Windows 抓屏/输入/剪贴板 | ✅ DXGI Desktop Duplication（Win8+）· GDI BitBlt 回退（Win7 x86）· SendInput · CF_UNICODETEXT |
 | Windows 7 x86 客户端 | ✅ GDI 采集 + SendInput 内核、Win32/WebView2 外壳、浏览器 UI；需 Win7 SP1，原生外壳需 WebView2 Runtime 109 |
 | macOS 抓屏/输入/剪贴板 | ✅ CoreGraphics · CGEvent · NSPasteboard |
