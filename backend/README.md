@@ -129,7 +129,7 @@ QUIC/HTTP3 数据面在验证通过前保持 `available=false`。
 
 `capture_source` 暴露 `displays()` / `current_display()` / `current_display_info()` / `select_display(index)`。切换后采集线程重建图像并发布关键帧；`input_injector::set_display_rect()` 按所选显示器重算输入坐标。
 
-- X11：动态加载 XRandR 的 `XRRGetMonitors`，按 monitor 矩形抓取并裁剪 Damage 事件；
+- X11：动态加载 XRandR 的 `XRRGetMonitors`，按 monitor 矩形抓取；
 - Windows：枚举 `IDXGIAdapter::EnumOutputs`，为每个输出重建 Duplication，SendInput 使用 `MOUSEEVENTF_VIRTUALDESK`；
 - macOS：`CGGetActiveDisplayList` 枚举，`CGDisplayCreateImage(displayID)` 抓取，CGEvent 使用该显示器的 `CGDisplayBounds`。
 
@@ -139,7 +139,7 @@ QUIC/HTTP3 数据面在验证通过前保持 `available=false`。
 
 | 平台 | 抓屏 | 输入 | 剪贴板 |
 |---|---|---|---|
-| Linux | X11 + XShm + XDamage（`capture/x11_capture.cpp`） | XTEST（`input/x11_input.cpp`） | X11 selection（`clipboard/x11_clipboard.cpp`） |
+| Linux | X11 + XShm（`capture/x11_capture.cpp`） | XTEST（`input/x11_input.cpp`） | X11 selection（`clipboard/x11_clipboard.cpp`） |
 | Windows | DXGI Desktop Duplication（`capture/windows_capture.cpp`） | SendInput（`input/windows_input.cpp`） | `CF_UNICODETEXT`（`clipboard/windows_clipboard.cpp`） |
 | macOS | CoreGraphics（`capture/macos_capture.mm`） | CGEvent（`input/macos_input.cpp`） | NSPasteboard（`clipboard/macos_clipboard.mm`） |
 
@@ -161,18 +161,20 @@ QUIC/HTTP3 数据面在验证通过前保持 `available=false`。
 src/capture/
 ├── capture.h              capture_source 接口 + 有界帧历史
 ├── capture.cpp            历史/replay、启动时选择后端
-├── x11_capture.cpp        Linux X11 / XShm / XDamage
+├── x11_capture.cpp        Linux X11 / XShm
 └── synthetic_capture.cpp  合成测试帧（回退）
 ```
 
 - **X11 + XShm**：整屏抓取走 `XShmGetImage`，共享内存避免一次拷贝。
-- **XDamage**：优先按受损矩形抓取；Cinnamon 等合成器通常把整屏标记为受损，
-  此时退化为整屏抓取，但仍只发送变化瓦片。
-- **兜底节奏**：即使没有 damage 事件，也每 500 ms 抓一次，保证画面不会冻结。
+- **定时采样 + 瓦片差分**：抓屏线程按目标帧率读整屏，只发送变化的瓦片；画面
+  长时间不动时降到 10 Hz 采样（上限 100 ms 发现变化），一有变化立刻回到目标
+  帧率。抓屏连接**不再订阅或读取 X 事件**——`XPending` 里 libX11 的请求序号
+  断言会在播放中把进程 abort（issue #628）。
 - **无会话暂停**：没有已鉴权会话时抓屏线程休眠，CPU 接近 0%。
 - **有界历史**：保留最近 120 帧 / 128 MiB，客户端落后时按序补发，避免反复
   请求 22 MB 关键帧。
-- **周期全量刷新**：每 30 秒一次，修正可能漏掉的 damage。
+- **周期全量刷新**：默认每 120 秒一次（显示设置里可缩到 1 秒），给后加入的
+  客户端一份新鲜关键帧。
 - **瓦片压缩**：zlib 级别 1；压缩后不比原始小就保持 `bgra`，帧头 `codec`
   如实标记 `deflate_bgra`(5)。
 - 仅处理 32 位 BGRA 最快路径；其它像素格式走通用掩码转换。
@@ -233,7 +235,7 @@ src/
 ├── transport/            session_transport 接口 + WebSocket 实现
 ├── identity.*            设备 ID、令牌与锁定设置的持久化
 ├── lock_state.*          本机免验证、远程登录与空闲锁定状态
-├── capture/              屏幕捕获（X11/XShm/XDamage、合成回退、帧编码）
+├── capture/              屏幕捕获（X11/XShm、合成回退、帧编码）
 ├── input/                指针/键盘注入（XTEST）
 ├── clipboard/            文本剪贴板（X11 selection）
 ├── compression.*         zlib 瓦片压缩

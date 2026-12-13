@@ -932,6 +932,17 @@ class capture_base : public capture_source {
   /// passed yet. Backends use this to poll briefly instead of sleeping out a
   /// full target-fps interval.
   bool input_priority_pending() const;
+  /// Answers a pending input from a sample that published nothing: the grab
+  /// started after the event and the screen had no change to send, so the
+  /// event has been served. publish() does this for a frame; a skipped frame
+  /// has to do it too, or the input path keeps asking for captures at the
+  /// minimum gap for an event the viewer has already seen the result of.
+  void note_input_served(uint64_t capture_start_us) {
+    const uint64_t input_us = pending_input_us_.load();
+    if (input_us == 0 || capture_start_us < input_us) return;
+    uint64_t expected = input_us;
+    pending_input_us_.compare_exchange_strong(expected, 0);
+  }
   /// Sets the flag and wakes a backend sleeping in wait_until().
   void notify_wake();
   /// Sleeps until @p deadline, or earlier when input arrives.
