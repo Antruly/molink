@@ -167,6 +167,19 @@ export function HostStatsCard() {
           label={t('stats.encode')}
           value={pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : '—'}
         />
+        {pipeline.since_frame_ms !== undefined ? (
+          // A still desktop produces no frames, so 0 fps is not a fault. The
+          // pair says which: the frame age grows while the host keeps reading
+          // (or ruling slots out), and both grow only when the loop stopped.
+          <Metric
+            label={t('stats.frameAge')}
+            value={inputAgo(pipeline.since_frame_ms)}
+            hint={t('stats.frameAgeHint', {
+              read: inputAgo(pipeline.since_read_ms ?? 0),
+              skipped: pipeline.grab_skips ?? 0,
+            })}
+          />
+        ) : null}
         <Metric label={t('stats.bitrate')} value={formatKbps(pipeline.kbps)} />
         <Metric
           label={t('stats.dropped')}

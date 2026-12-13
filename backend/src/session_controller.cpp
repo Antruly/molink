@@ -7881,6 +7881,13 @@ void session_supervisor::run() {
         // grabs + skips is the sampling rate the loop ran at.
         fields.push_back({"grabs", std::to_string(stats.grabs)});
         fields.push_back({"grab_skips", std::to_string(stats.grab_skips)});
+        // Liveness of the capture thread. A still desktop keeps `since_frame`
+        // growing while `since_read` stays at the sampling floor; a thread
+        // that stopped makes both grow. Zero means "no frame/read yet".
+        fields.push_back(
+            {"since_frame_ms", std::to_string(stats.since_frame_us / 1000)});
+        fields.push_back(
+            {"since_read_ms", std::to_string(stats.since_read_us / 1000)});
         fields.push_back(
             {"grab_p95_ms", std::to_string(stats.grab_p95_us / 1000)});
         // A partial read of a small damaged rectangle lands under a

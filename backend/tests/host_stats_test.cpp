@@ -37,7 +37,10 @@ void test_rates_over_a_window() {
   input.pipeline.bytes = 2500000;
   input.pipeline.queue_depth = 4;
   input.pipeline.age_p95_us = 21000;
+  input.pipeline.grab_p95_us = 20000;
   input.pipeline.encode_p95_us = 9000;
+  input.pipeline.since_frame_us = 4200000;
+  input.pipeline.since_read_us = 800000;
   input.pipeline.kbps = 10000.0;
 
   const molink::host_stats stats = molink::summarise(input);
@@ -58,6 +61,9 @@ void test_rates_over_a_window() {
   expect(stats.queue_depth == 4, "queue depth is reported");
   expect(stats.age_p95_us == 21000 && stats.encode_p95_us == 9000,
          "both p95 latencies are reported");
+  // Ages are µs on the wire and ms in the summary, rounded down.
+  expect(stats.since_frame_ms == 4200 && stats.since_read_ms == 800,
+         "frame and read ages are reported in whole milliseconds");
 }
 
 void test_empty_window() {

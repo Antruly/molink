@@ -175,6 +175,28 @@ damage + partial      grabs=20/2s grab_skips=6 grab_p95_us=116  grab_max_ms=0 re
 `capture.damage` 行，再看 `xcb/damage.h` 是否在构建机上有（缺头文件时 CMake 会打印
 `X11 damage subscription off`）。
 
+0.12.323 起 `video.pipeline` 与 `/api/stats` 的 `pipeline` 多两个**活跃度**字段，
+用来分开「桌面静止」和「采集线程停了」这两件在 0 fps 下长得一样的事：
+
+| 字段 | 含义 | 静止桌面上的应有值 |
+| --- | --- | --- |
+| `since_frame_ms` | 距最后一次发布帧多久 | 一直变大（没人动就没有新帧） |
+| `since_read_ms` | 距最后一次读屏多久（**含**被 damage 判掉的槽位） | 不超过 1 s 的兜底间隔 |
+
+两个都变大才说明抓屏线程停了（读屏不再发生）；只有前者变大是正常的静止。`0` 表示
+「还没有过」，不是「刚刚」。同一台 Xvfb `:99` 1920×1080、一个观众、9 s 不动：
+
+```
+04:31:31 since_frame_ms=4909 since_read_ms=54 grabs=2/2s grab_skips=18 frames_captured=0
+04:31:33 since_frame_ms=6910 since_read_ms=55 grabs=2/2s grab_skips=18 frames_captured=0
+xsetroot -solid '#随机色'
+04:31:37 since_frame_ms=1944 since_read_ms=78 grabs=2/2s grab_skips=18 frames_captured=1
+```
+
+`frames_captured=1` 那一行是兜底读屏补上的：根窗口换背景不属于 X11 damage 订阅报告的
+变化，1 s 的整屏读把画面补上，`since_frame_ms` 随之回到 2 s 以内。宿主「运行统计」卡
+相应多一项「最后一帧」，悬停显示最近读屏时间与窗口内的跳过次数。
+
 ### Windows：DXGI 的变化矩形
 
 0.12.318 起 Windows 侧报同一组字段：`capture.damage=dxgi` 表示整帧拷贝之后只比较 DXGI 报出的

@@ -57,6 +57,20 @@ struct pipeline_snapshot {
   uint64_t grab_p95_us = 0;
   uint64_t grab_max_us = 0;
   uint64_t grabs = 0;
+  /// Wall-clock age of the newest published frame at the moment this window
+  /// was taken: how long the desktop has been unchanged. 0 means no frame has
+  /// been published yet (startup, or no viewer has asked for a picture).
+  ///
+  /// On its own a growing value is normal -- a still desktop produces no
+  /// frames. What it separates is "nothing changed" from "the capture thread
+  /// stopped": combined with `since_read_us` below, a host that keeps reading
+  /// the screen (and skipping slots on X11) while `since_frame_us` grows is
+  /// idle, a host where both grow has a stuck loop.
+  uint64_t since_frame_us = 0;
+  /// Wall-clock age of the last screen read the backend attempted, counting
+  /// both reads that published a frame and slots it ruled out before reading
+  /// anything. 0 when the backend never sampled.
+  uint64_t since_read_us = 0;
   /// Sampling slots the backend ruled out before reading the screen because
   /// the server reported no change (X11 with the damage watch). Together with
   /// `grabs` it says how much of the timer the backend still pays for: a
@@ -147,6 +161,12 @@ class pipeline_monitor {
   uint64_t grabs_ = 0;
   uint64_t grab_max_us_ = 0;
   uint64_t grab_skips_ = 0;
+  /// Absolute wall-clock stamps of the newest published frame and the newest
+  /// screen read (frame or skip). They survive window boundaries so the age a
+  /// snapshot reports is measured from the real last event, not from the start
+  /// of the window.
+  uint64_t last_frame_us_ = 0;
+  uint64_t last_read_us_ = 0;
   uint64_t triggers_[static_cast<std::size_t>(capture_trigger::count)] = {};
   std::vector<uint64_t> ages_us_;
   std::vector<uint64_t> encode_us_;
