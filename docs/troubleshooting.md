@@ -187,13 +187,21 @@ damage + partial      grabs=20/2s grab_skips=6 grab_p95_us=116  grab_max_ms=0 re
 - `Map` 之后按行 `memcpy` 再补 alpha，取代每像素四次读四次写；行列不变，颜色通道仍在
   platform 层归一化为 BGRA。
 - 带滚动（`MoveRects` 非空）或没有矩形可用的帧仍比较整屏，与 0.12.317 的行为一致。
+- 没有新帧的槽位也算一次采样：`AcquireNextFrame` 的 100 ms 窗口超时、以及只有指针移动的帧
+  （指针走独立通道，不整帧拷贝）都计入 `capture.grab_skips`。DXGI 只在桌面变化时给帧，
+  静止桌面上这条路径以前既不读也不记，`skipped` 恒为 0，从统计上看像抓屏线程根本没在采样；
+  现在 `full_grabs + grab_skips` 就是循环跑过的槽率（100 ms 窗口 → 约 10 Hz），与 X11 的
+  `grabs + grab_skips` 同一口径。0.12.320 在 Windows 宿主上量到的静止桌面是
+  `damage=dxgi reads≈2/s skipped=0`，0.12.321 起按同一窗口推算应为 `reads≈2/s skipped≈8/s`；
+  0.12.321 的安装包在真机上复测后把实测两个数字补在这里。
 
 GDI 回退（没有 D3D11 的宿主，或 DXGI 初始化失败）报 `capture.damage=timer-only`，`tile_scan`
 等于 `tile_total`：它每帧都比整屏，这是实情而不是没上报。
 
 症状对照：Windows 宿主 `full_grabs` 按帧率增长而 `tile_scan` 一直等于 `tile_total`，说明 DXGI
 每帧都给出整屏矩形（全屏播放视频就是这样，属正常）；`tile_scan` 明显小于 `tile_total` 才是
-局部重绘。
+局部重绘。静止桌面反过来看 `grab_skips`：它应远大于 `full_grabs`，和 X11 的判据一致；两者
+都是 0 才说明抓屏线程没有在循环（`active=false`，没有观众）。
 
 视频验收（`tools/video_probe.py`）红的时候，报告里的 `host_exit.libx11_abort` 给出同一件事的另一种证据：
 libX11 在 `assert()` 之前自己打到 stderr 的那几行（`[xcb] ...` 加 `Assertion ... failed.`），

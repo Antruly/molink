@@ -238,6 +238,14 @@ class windows_capture final : public capture_base {
           std::this_thread::sleep_for(std::chrono::seconds(1));
         }
       } else if (grab_error.empty()) {
+        // No frame in this slot: DXGI hands one out only when the desktop
+        // changes, and a pointer-only frame travels on its own channel. The
+        // slot still ran, so it is counted like a read the loop ruled out --
+        // `full_grabs + rect_grabs + grab_skips` stays the slot rate on
+        // Windows too, and an idle desktop shows up as skips instead of
+        // looking like a capture loop that never samples.
+        video_pipeline().note_grab_skip();
+        note_grab_skip();
         // DXGI only hands out a frame when the desktop changes. A keyframe
         // request (new viewer, evicted history) or the periodic refresh would
         // otherwise wait forever on a static screen; the retained pixels are
