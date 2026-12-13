@@ -412,6 +412,7 @@ class x11_clipboard final : public clipboard_service {
   }
 
   void update_owner_state() {
+    platform::x11_call_guard xlib;
     const Window owner = XGetSelectionOwner(display_, clipboard_);
     int state = 0;
     if (owner == window_) {
@@ -441,6 +442,7 @@ class x11_clipboard final : public clipboard_service {
   x11_clipboard() = default;
 
   bool init(std::string& err) {
+    platform::x11_call_guard xlib;
     const char* requested = std::getenv("MOLINK_DISPLAY");
     // The selection loop owns this connection from its own thread while
     // capture and input run on theirs; libX11 has to lock before the first
@@ -505,6 +507,7 @@ class x11_clipboard final : public clipboard_service {
       fd = -1;
     }
     if (display_ != nullptr) {
+      platform::x11_call_guard xlib;
       platform::x11_forget_display(display_);
       XCloseDisplay(display_);
       display_ = nullptr;
@@ -535,6 +538,10 @@ class x11_clipboard final : public clipboard_service {
         }
       }
 
+      // The socket was polled just above, so nothing here blocks; the guard
+      // only keeps this thread's Xlib calls out of the grab thread's way.
+      {
+      platform::x11_call_guard xlib;
       while (XPending(display_) > 0) {
         XEvent event;
         XNextEvent(display_, &event);
@@ -568,6 +575,7 @@ class x11_clipboard final : public clipboard_service {
             break;
         }
       }
+      }
 
       if (getting_ && std::chrono::steady_clock::now() > get_deadline_) {
         finish_transfer(std::string());
@@ -576,6 +584,7 @@ class x11_clipboard final : public clipboard_service {
   }
 
   void pump_commands() {
+    platform::x11_call_guard xlib;
     std::deque<std::string> sets;
     std::deque<std::vector<std::string>> file_sets;
     std::deque<image_set> image_sets;

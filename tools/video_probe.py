@@ -315,7 +315,8 @@ def log_tail(lines: list[str], limit: int = 12) -> list[str]:
     return picked[-limit:]
 
 
-def agent_tail(lines: list[str], limit: int = 12) -> list[str]:
+def agent_tail(lines: list[str], limit: int = 12,
+               host_died: bool = False) -> list[str]:
     """What the page and the host's own process said, not just the diag log.
 
     Two stalls look identical in the diagnostic file. A page that received
@@ -325,11 +326,62 @@ def agent_tail(lines: list[str], limit: int = 12) -> list[str]:
     crash handler straight to the process output). Neither reaches the diag
     log, and without them a red run reads "the picture stopped arriving" with
     no name for the reason.
+
+    libX11 also explains an abort on stderr before the assert fires
+    ("[xcb] Unknown sequence number while processing queue", then
+    "molink-core: xcb_io.c:287: poll_for_event: Assertion ... failed.").
+    Those lines are kept here. When the host died and nothing matched a known
+    keyword, the last lines are returned as they are: the reason is by
+    definition something the probe did not predict.
     """
-    picked = [line for line in lines
-              if any(key in line for key in ("client-log", "app.crash",
-                                             "host: push", "host: replay"))]
-    return picked[-limit:]
+    marks = ("client-log", "app.crash", "host: push", "host: replay",
+             "[xcb]", "Assertion", "assertion failed", "Aborting")
+    picked = [line for line in lines if any(key in line for key in marks)]
+    if picked or not host_died:
+        return picked[-limit:]
+    return [line for line in lines if line.strip()][-limit:]
+
+
+def libx11_abort(lines: list[str]) -> str:
+    """The assertion libX11 printed just before aborting, if the host died there.
+
+    The library writes its own diagnosis to stderr before `assert()` fires:
+
+      [xcb] Unknown sequence number while processing queue
+      [xcb] You called XInitThreads, this is not your fault
+      molink-core: xcb_io.c:287: poll_for_event: Assertion
+                   `!xcb_xlib_threads_sequence_lost' failed.
+
+    The crash dump carries the stack, not those words. Without them a red run
+    says "aborted inside XPending" and leaves which assertion open, and the
+    three `xcb` asserts have different fixes. The assertion line wins because
+    it is the exact one; the first `[xcb]` line is the fallback for an abort
+    that never reached an assert.
+    """
+    assertion = ""
+    breadcrumb = ""
+    for line in lines or []:
+        text = line.strip()
+        if not text:
+            continue
+        if "Assertion" in text or "assertion" in text:
+            assertion = text
+        elif "[xcb]" in text and not breadcrumb:
+            breadcrumb = text
+    return assertion or breadcrumb
+
+
+def host_death_problem(host_exit: dict, lines: list[str]) -> str:
+    """One sentence naming how the host died; "" while it is still running."""
+    if host_exit.get("alive"):
+        return ""
+    how = (f"signal {host_exit['signal']}"
+           if host_exit.get("signal") is not None
+           else f"exit {host_exit.get('code')}")
+    abort = libx11_abort(lines)
+    if abort:
+        return f"the host core aborted inside libX11 ({how}): {abort}"
+    return f"the host core died mid-run ({how})"
 
 
 def core_exit(core) -> dict:
@@ -581,6 +633,10 @@ async def run(args: argparse.Namespace) -> int:
         # an ordinary stop. A host that died took the picture with it; saying
         # "0 frames" without that fact sends the reader after the transport.
         host_exit = core_exit(core)
+        # The library's own verdict on an abort lives on the process output,
+        # next to the crash line; read it before cleanup discards the buffer.
+        host_lines = list(core.recent)
+        abort_text = libx11_abort(host_lines) if not host_exit["alive"] else ""
         # One session for this run: the core's log lives in a fresh temp dir,
         # so every `session.open` line belongs to this probe and a reconnect
         # during playback would add another.
@@ -602,11 +658,9 @@ async def run(args: argparse.Namespace) -> int:
             # A dead host is not a slow one: no transport repair brings the
             # picture back, and the count of frames sent stops at the moment
             # of death. Name it before any frame-count phrasing can be read
-            # as a network symptom.
-            how = (f"signal {host_exit['signal']}"
-                   if host_exit["signal"] is not None
-                   else f"exit {host_exit['code']}")
-            problems.insert(0, f"the host core died mid-run ({how})")
+            # as a network symptom, and quote the assertion when the death was
+            # libX11's own abort.
+            problems.insert(0, host_death_problem(host_exit, host_lines))
 
         fps = len(live) / seconds if seconds > 0 else 0.0
         print(f"  host {shown} frames presented in {seconds:.1f}s, media clock "
@@ -643,7 +697,8 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"  | {line}")
             # The page's own words and the host's last breath live on the
             # process output, not in the diagnostic file.
-            for line in agent_tail(list(core.recent)):
+            for line in agent_tail(list(core.recent),
+                                   host_died=not host_exit["alive"]):
                 print(f"  ~ {line}")
         print(f"VIDEO PROBE: {verdict}")
 
@@ -672,8 +727,9 @@ async def run(args: argparse.Namespace) -> int:
                 "host_sent": sent,
                 "push_reasons": reasons,
                 "page_rx": rx,
-                "host_exit": host_exit,
-                "host_output": agent_tail(list(core.recent)),
+                "host_exit": {**host_exit, "libx11_abort": abort_text or None},
+                "host_output": agent_tail(list(core.recent),
+                                          host_died=not host_exit["alive"]),
                 "core_log": str(core.diag_log()),
             }
             target = Path(args.json)
@@ -753,6 +809,39 @@ def selftest() -> int:
           "the page's reports and the crash line survive the filter")
     check(agent_tail(["2026-12-13T03:12:33 DEBUG video.frame seq=48"]) == [],
           "ordinary frame lines are not repeated as evidence")
+
+    xcb_lines = [
+        "2026-12-13T09:10:17 INFO session.open peer=::ffff:127.0.0.1",
+        "[xcb] Unknown sequence number while processing queue",
+        "[xcb] You called XInitThreads, this is not your fault",
+        "molink-core: xcb_io.c:287: poll_for_event: Assertion "
+        "`!xcb_xlib_threads_sequence_lost' failed.",
+    ]
+    check(agent_tail(xcb_lines) == xcb_lines[1:],
+          "the library's own abort lines survive the filter")
+    check(agent_tail(["2026-12-13T03:12:33 DEBUG video.frame seq=48"],
+                     host_died=True)
+          == ["2026-12-13T03:12:33 DEBUG video.frame seq=48"],
+          "a dead host with no recognised line still shows its last words")
+    check(agent_tail(["2026-12-13T03:12:33 DEBUG video.frame seq=48"],
+                     host_died=False) == [],
+          "the raw fallback needs a death to justify it")
+    check(libx11_abort(xcb_lines) == xcb_lines[3],
+          "the failing assertion, not the breadcrumb, names an abort")
+    check(libx11_abort(["[xcb] Aborting, sorry about that."]) ==
+          "[xcb] Aborting, sorry about that.",
+          "an abort without an assertion line still reports what libX11 said")
+    check(libx11_abort([]) == "", "a host without abort lines has no verdict")
+    check(host_death_problem({"alive": False, "code": -6, "signal": 6},
+                             xcb_lines)
+          .startswith("the host core aborted inside libX11 (signal 6)"),
+          "an abort is named as libX11, with its assertion")
+    check(host_death_problem({"alive": False, "code": 134, "signal": None}, [])
+          == "the host core died mid-run (exit 134)",
+          "an ordinary death keeps the plain wording")
+    check(host_death_problem({"alive": True, "code": None, "signal": None},
+                             xcb_lines) == "",
+          "a live host has no death problem")
 
     class _Dead:
         def __init__(self, code):
