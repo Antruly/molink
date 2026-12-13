@@ -292,6 +292,13 @@ capture
   必须带 `set_webtransport_max_sessions`，否则以 `webtransport-settings` 红在
   构建阶段。门禁正反两向在本机验过：`v1.16.0` 前缀命中，`v1.15.1` 前缀不命中
   （`grep` 退出码 2 → 步骤失败）。
+- 装机包自身也验过（v0.12.305 发布资产，同一套 CI 配方从 `v1.16.0` 源码建
+  libuvcpp）：`molink_0.12.305_amd64.deb` 的 sha256 与 GitHub 记录的摘要一致，
+  `dpkg-deb -x` 后 `opt/molink/lib/libuvcpp.so` 导出
+  `set_webtransport_max_sessions`，用包里的 `bin/molink-core`（`--version` 报
+  0.12.305）与包里的 `web` 目录跑探针 → `WEBTRANSPORT PROBE: PASS (page ready in
+  11 ms, 1 host session line)`。也就是说「浏览器在装机包上连得上」这条不再是从源码
+  推断。
 
 ### 2026-12-13（浏览器 WebTransport 真的建起来了）
 
