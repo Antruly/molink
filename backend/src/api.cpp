@@ -4367,6 +4367,7 @@ app.get("/api/state",
               j["capture"]["keyframes"] = stats.keyframes;
               j["capture"]["full_grabs"] = stats.full_grabs;
               j["capture"]["rect_grabs"] = stats.rect_grabs;
+              j["capture"]["grab_skips"] = stats.grab_skips;
               j["capture"]["bytes"] = stats.bytes;
               j["capture"]["last_dirty_w"] = stats.last_dirty_w;
               j["capture"]["last_dirty_h"] = stats.last_dirty_h;
@@ -4508,6 +4509,11 @@ app.get("/api/state",
               // host still pays for reads without opening the log.
               j["capture"]["full_grabs"] = stats.full_grabs;
               j["capture"]["rect_grabs"] = stats.rect_grabs;
+              // Slots the damage source ruled out before reading: with the two
+              // read counters it gives the sampling rate the thread ran at, so
+              // "still screen, one read a second" is a number here rather than
+              // a claim in a comment.
+              j["capture"]["grab_skips"] = stats.grab_skips;
               j["capture"]["tile_scan"] = stats.last_tile_scan;
               j["capture"]["tile_total"] = stats.last_tile_total;
               // What the damage source reported on the last slot that had any:

@@ -433,6 +433,7 @@ class x11_capture final : public capture_base {
           std::chrono::steady_clock::now() - last_capture < kStaticGrabGap;
       if (static_slot) {
         video_pipeline().note_grab_skip();
+        note_grab_skip();
         schedule.note_capture(now_us(), false);
         idle_sampling = true;
         continue;
