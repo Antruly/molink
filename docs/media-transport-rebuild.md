@@ -205,14 +205,46 @@ capture
       `--webtransport-port` 可改、也会从 `settings` 的 `webtransport_port` 读），
       不与 http3/quic 端口冲突，也不与发现信标的 UDP 28423 冲突（同端口时监听会以
       `-98` 失败，浏览器端点永远不广播）。`welcome` 只在监听真的起来时才广播。
-- [ ] 浏览器实机验证未做：需要 Chrome 系浏览器（WebTransport + H3 datagram），
-      而且本仓没法在这里跑浏览器。
+- [ ] 浏览器实机验证未做 —— 2026-12-13 定位到具体一层：**服务端的 HTTP/3 SETTINGS
+      没有通告 WebTransport**。实测证据：
+      1. Chrome 157（headless）与本机 core 之间 QUIC 握手**已经完成**
+         （netlog `QUIC_SESSION_HANDSHAKE_DONE_FRAME_RECEIVED` 之后进入
+         `ENCRYPTION_FORWARD_SECURE`），紧接着
+         `QUIC_SESSION_WEBTRANSPORT_CLIENT_STATE_CHANGED {"error":
+         {"details":"net::ERR_METHOD_NOT_SUPPORTED","net_error":-322}}`；
+      2. 同一时刻宿主侧一次 `on_connect_request` 都没进（`h3_ws_listener` 里临时
+         打印 `request.protocol` 后复跑，没有输出），说明浏览器根本没发那条
+         `:protocol = webtransport` 的 CONNECT；
+      3. 用 aioquic 直连 WebTransport 端口读服务端控制流，SETTINGS 只有
+         `0x1=4096`、`0x6=65536`、`0x7=100`、`0x33=1`(H3_DATAGRAM)、
+         `0x8=1`(ENABLE_CONNECT_PROTOCOL)，**没有 `0x2b603742`
+         (SETTINGS_ENABLE_WEBTRANSPORT)**。
+      draft-ietf-webtrans-http3 规定客户端在收到该设置之前不得发 WebTransport
+      请求；Chrome 对缺这一项的连接直接判 `ERR_METHOD_NOT_SUPPORTED`
+      （nghttp3 上游 issue #424 记录的是同一现象）。
+      0 长度 SCID 那条（libuvcpp #181）已经修好：本机用 1.15.2 源码重编
+      libuvcpp（`UVCPP_ENABLE_QUIC=ON UVCPP_ENABLE_HTTP3=ON`）后，失败点从
+      QUIC 层前移到 SETTINGS。
+      **下一步**：libuvcpp 的 h3 层要在 SETTINGS 里通告 WebTransport
+      （服务端 `0x2b603742=1`，并按草案给 `SETTINGS_WEBTRANSPORT_MAX_SESSIONS
+      0x3c48d522`）。nghttp3 1.18 既不解析也不发送这两个设置，所以要么在
+      libuvcpp 内部那份 nghttp3 副本上打补丁（仓库已有同样做法的先例：ngtcp2
+      的 `check` 目标就是复制后改的），要么等上游支持。验收用
+      `tools/webtransport_probe.py`（见下）。
+- [x] 浏览器验收有了可自动判定的探针：`tools/webtransport_probe.py` 起宿主、
+      确认 UDP 端点已绑、用 `serverCertificateHashes` 让真实 Chrome 开一条
+      WebTransport 会话，并把结论拆成两腿（`page` 是否 `ready`、宿主是否写出
+      `session transport=webtransport`），失败时点名是哪一腿。
+      `--self-test` 用合成页面/日志校验判定逻辑（5 个用例），不需要 core 和
+      浏览器。跑法：
+      `python3 tools/webtransport_probe.py --core <支持 WebTransport 的 core>
+       --web-root frontend/dist`。判定通过之前不接进 Functional 作业——一个
+      一直红的 job 只会把真问题藏进“抖动”里。
       2026-12-11 用 Chrome 158 实测：监听已在 28424 起来、`welcome` 带端口与
       SHA-256，页面 `new WebTransport(..., {serverCertificateHashes})` 仍在
       `ready` 上返回 `WebTransportError: Opening handshake failed`，core 侧没有任何
       `webtransport` 日志。已排除端口冲突与证书名称（证书现在带
-      `SAN=DNS:localhost,IP:127.0.0.1,...` 与本机 LAN 地址），下一步查 H3/QUIC
-      握手本身（ALPN、extended CONNECT、datagram 扩展）。
+      `SAN=DNS:localhost,IP:127.0.0.1,...` 与本机 LAN 地址）。
 - [x] WebTransport 断开回退：会话或通道断开时页面用 resume token 重开原 WebSocket
       继续（不需要新的接入码），并在本次页面生命周期内不再尝试 WebTransport，
       避免在两种传输之间来回切换；WT 尚未接管时失败则直接沿用还开着的 socket。
