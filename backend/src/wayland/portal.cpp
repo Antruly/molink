@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 #include "identity.h"
+#include "platform/x11_threads.h"
+#include "platform/x11_ledger.h"
 
 namespace molink::wayland {
 namespace {
@@ -282,9 +284,13 @@ std::string create_x11_parent() {
                   static_cast<unsigned long>(holder.window));
     return buffer;
   }
+  // A Wayland session still opens this X connection for the portal parent
+  // window, and capture/input run on their own threads; lock Xlib first.
+  platform::x11_init_threads();
   Display* display = XOpenDisplay(nullptr);
   if (display == nullptr) return "";
   holder.display = display;
+  platform::x11_note_display("portal", display);
   const Window root = DefaultRootWindow(display);
   XSetWindowAttributes attributes;
   std::memset(&attributes, 0, sizeof(attributes));
@@ -311,6 +317,7 @@ void destroy_x11_parent() {
   x11_parent& holder = parent_holder();
   if (holder.display != nullptr) {
     if (holder.window != 0) XDestroyWindow(holder.display, holder.window);
+    platform::x11_forget_display(holder.display);
     XCloseDisplay(holder.display);
     holder.display = nullptr;
     holder.window = 0;

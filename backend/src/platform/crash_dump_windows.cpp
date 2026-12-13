@@ -323,6 +323,10 @@ void set_diag_file(const std::string& path) {
   g_diag_active = next;
 }
 
+/// Extra report sections are a POSIX-dump concept; on Windows the Minidump is
+/// the report and this registration is a no-op.
+void set_crash_section(crash_section_writer) {}
+
 }  // namespace molink::platform::crash_backend
 
 #endif  // _WIN32
