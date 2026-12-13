@@ -149,6 +149,28 @@ void test_sample_cap_keeps_the_distribution() {
          "the capped sample set still reflects the upper tail");
 }
 
+void test_grab_samples() {
+  g_now = 0;
+  molink::pipeline_monitor monitor([] { return g_now; }, 2000000);
+  // Four grabs, one of which the backend could not time. The untimed one is
+  // not a zero-cost sample: it is simply absent.
+  monitor.note_grab(1000);
+  monitor.note_grab(3000);
+  monitor.note_grab(0);
+  monitor.note_grab(2000);
+  const molink::pipeline_snapshot peeked = monitor.peek();
+  expect(peeked.grabs == 3, "an untimed grab adds no sample and no count");
+  expect(peeked.grab_max_us == 3000, "grab max is the slowest screen read");
+  expect(peeked.grab_p95_us == 3000, "grab p95 of three samples is the max");
+  g_now += 2000000;
+  expect(monitor.due(), "grab samples alone make the window due");
+  const molink::pipeline_snapshot snapshot = monitor.take();
+  expect(snapshot.grabs == 3, "the window reports how many grabs it saw");
+  const molink::pipeline_snapshot next = monitor.take();
+  expect(next.grabs == 0 && next.grab_p95_us == 0 && next.grab_max_us == 0,
+         "take resets the grab window");
+}
+
 }  // namespace
 
 int main() {
@@ -156,6 +178,7 @@ int main() {
   test_percentile();
   test_window_and_counters();
   test_input_delay();
+  test_grab_samples();
   test_peek_does_not_reset();
   test_sample_cap_keeps_the_distribution();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

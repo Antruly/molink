@@ -36,6 +36,9 @@ host_stats summarise(const host_stats_input& input) {
   out.queue_depth = p.queue_depth;
   out.age_p95_us = p.age_p95_us;
   out.encode_p95_us = p.encode_p95_us;
+  out.grab_p95_us = p.grab_p95_us;
+  out.grab_max_us = p.grab_max_us;
+  out.grabs = p.grabs;
   out.window_us = p.window_us;
   out.kbps = p.kbps;
   out.measured = p.window_us > 0;

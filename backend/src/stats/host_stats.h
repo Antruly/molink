@@ -44,6 +44,12 @@ struct host_stats {
   uint64_t queue_depth = 0;
   uint64_t age_p95_us = 0;
   uint64_t encode_p95_us = 0;
+  /// Backend screen-read time over the window, from the same samples the
+  /// `video.pipeline` line and the panel show. 0 when the backend does not
+  /// measure grabs.
+  uint64_t grab_p95_us = 0;
+  uint64_t grab_max_us = 0;
+  uint64_t grabs = 0;
   uint64_t window_us = 0;
   /// Captured frames per second over the window.
   double capture_fps = 0.0;

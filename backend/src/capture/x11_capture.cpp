@@ -849,7 +849,17 @@ class x11_capture final : public capture_base {
 
     capture_start_us_ = epoch_us();
     std::vector<uint8_t> pixels;
-    if (!grab_full(pixels, err)) return false;
+    if (!grab_full(pixels, err)) {
+      // A failed grab still took time; counting it keeps the window honest
+      // when the server stops answering.
+      video_pipeline().note_grab(epoch_us() - capture_start_us_);
+      return false;
+    }
+    capture_done_us_ = epoch_us();
+    // The timer samples every slot, so this is the cost of the polling loop
+    // itself (issue #628 removed damage events, which used to skip the grab
+    // when nothing changed).
+    video_pipeline().note_grab(capture_done_us_ - capture_start_us_);
     if (pixels.size() != static_cast<std::size_t>(width_) * height_ * 4) {
       err = "full grab returned an unexpected size";
       return false;

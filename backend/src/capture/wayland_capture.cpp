@@ -402,10 +402,18 @@ class wayland_capture final : public capture_base {
           if (self->frame_.size() != expected) self->frame_.resize(expected);
           const uint8_t* source =
               static_cast<const uint8_t*>(plane.data) + plane.chunk->offset;
+          const auto copy_start = std::chrono::steady_clock::now();
           copy_bgra_rows(source, stride, width, height, self->format_,
                          self->frame_.data());
+          const uint64_t grab_us =
+              static_cast<uint64_t>(std::chrono::duration_cast<
+                                        std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() -
+                                        copy_start)
+                                        .count());
           self->frame_ready_ = true;
           self->note_grab(true, self->width_, self->height_);
+          video_pipeline().note_grab(grab_us);
         }
       }
     }
