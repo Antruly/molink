@@ -22,6 +22,13 @@ struct audio_format {
 using audio_pcm = std::vector<int16_t>;
 using audio_pcm_ptr = std::shared_ptr<const audio_pcm>;
 
+/// One encoded Opus packet (20 ms), shared by every listener that asked for
+/// the compressed form. Small enough that the copy would not matter, but the
+/// listener list is built per dispatch anyway.
+using audio_opus_packet = std::shared_ptr<const std::vector<uint8_t>>;
+
+class opus_encoder;
+
 /// Platform loopback capture. On Windows this is WASAPI render loopback, so it
 /// carries whatever the machine is playing.
 class audio_source {
@@ -93,6 +100,12 @@ class audio_hub {
   /// The format listeners receive: the source format after the quality
   /// downmix, not necessarily the loopback device's format.
   audio_format format() const;
+  /// True when this host can hand a listener Opus packets for format(): the
+  /// library is present and the rate/channels are an Opus configuration.
+  /// A viewer that asks for Opus on a false answer gets PCM instead.
+  bool opus_available() const;
+  /// Bitrate the encoder uses for the current channel count (per listener).
+  int opus_bitrate() const;
   /// Backend name of the source this hub drives ("wasapi", "pulse").
   std::string backend() const;
 
@@ -111,10 +124,26 @@ class audio_hub {
   int subscribe(listener fn, std::string& err);
   void unsubscribe(int token);
 
+  /// Opus listeners get one packet per 20 ms frame instead of the shared PCM
+  /// buffer. The encoder runs once per dispatch no matter how many listeners
+  /// ask for it; a host with none pays nothing. @p resume is true on the first
+  /// packet after the silence gate reopens, on the quality-change tick, and on
+  /// a fresh subscription.
+  using opus_listener =
+      std::function<void(audio_opus_packet packet, bool resume)>;
+  /// Returns 0 and fills @p err when Opus is unavailable for this host.
+  int subscribe_opus(opus_listener fn, std::string& err);
+
  private:
   using gate_log_fn = std::function<void(const char* state, uint64_t silent_ms)>;
 
   void dispatch(std::vector<uint8_t> pcm);
+  /// Opens the encoder for the current output format when the first Opus
+  /// listener arrives (and again after a quality change). Called under mutex_.
+  bool ensure_encoder_locked(std::string& err);
+  /// Validates the source and starts capture when this is the first listener.
+  /// Returns the next token, or 0 with @p err filled. Called under mutex_.
+  int begin_locked(std::string& err);
   /// Effective output format for @p source under @p quality.
   static audio_format output_format(const audio_format& source,
                                     const std::string& quality);
@@ -128,6 +157,15 @@ class audio_hub {
   std::unique_ptr<audio_source> source_;
   mutable std::mutex mutex_;
   std::vector<std::pair<int, listener>> listeners_;
+  /// Opus subscribers, kept apart so a host can serve both forms at once: a
+  /// browser that decodes Opus and an older client that wants PCM share the
+  /// same capture and the same gate.
+  std::vector<std::pair<int, opus_listener>> opus_listeners_;
+  std::unique_ptr<opus_encoder> encoder_;
+  audio_format encoder_format_;
+  /// A resume that arrived on a dispatch which did not complete a 20 ms frame.
+  /// Carried to the packet that does, so the viewer resets exactly once.
+  bool opus_resume_pending_ = false;
   int next_token_ = 1;
   bool running_ = false;
 

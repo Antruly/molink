@@ -2108,6 +2108,7 @@ void send_welcome(session_transport* transport, const session_info& session,
   registered.webrtc = session.webrtc;
   registered.clipboard_stream = session.clipboard_stream;
   registered.clipboard_pull = session.clipboard_pull;
+  registered.audio_opus = session.audio_opus;
   j["viewer_capabilities"] = viewer_capabilities_json(registered);
   // The channel set this session may actually use, after intersecting the
   // viewer's hello with what this host serves. A viewer that sent no list gets
@@ -2388,6 +2389,10 @@ void send_welcome(session_transport* transport, const session_info& session,
   if (opt.audio && opt.audio->available() &&
       has_capability(session.capabilities, capability::audio)) {
     const audio_format format = opt.audio->format();
+    // The codec is per session: the same hub serves PCM to an older viewer and
+    // Opus to one that advertised a decoder. Naming it here means the page
+    // never has to sniff the first packet.
+    const bool opus = session.audio_opus && opt.audio->opus_available();
     j["audio"] = true;
     j["audio_format"]["sample_rate"] = format.sample_rate;
     // `rate` is the name the page reads first; sample_rate stays for older
@@ -2395,6 +2400,11 @@ void send_welcome(session_transport* transport, const session_info& session,
     j["audio_format"]["rate"] = format.sample_rate;
     j["audio_format"]["channels"] = format.channels;
     j["audio_format"]["bits"] = format.bits;
+    j["audio_format"]["codec"] = opus ? "opus" : "pcm";
+    if (opus) {
+      j["audio_format"]["bitrate"] = opt.audio->opus_bitrate();
+      j["audio_format"]["frame_ms"] = 20;
+    }
   } else {
     j["audio"] = false;
   }
@@ -3644,8 +3654,23 @@ void session_controller::send_clipboard_file_reply(uint32_t id,
 }
 
 void session_controller::send_audio(audio_pcm_ptr pcm, bool resume) {
+  if (!pcm || pcm->empty()) return;
+  send_audio_payload(reinterpret_cast<const uint8_t*>(pcm->data()),
+                     pcm->size() * sizeof(int16_t), "pcm", resume);
+}
+
+void session_controller::send_audio_opus(audio_opus_packet packet, bool resume) {
+  if (!packet || packet->empty()) return;
+  send_audio_payload(packet->data(), packet->size(), "opus", resume);
+}
+
+void session_controller::send_audio_payload(const uint8_t* bytes,
+                                            std::size_t size, const char* codec,
+                                            bool resume) {
   std::shared_ptr<session_transport> transport = transport_;
-  if (!transport || !transport->is_open() || !pcm || pcm->empty()) return;
+  if (!transport || !transport->is_open() || bytes == nullptr || size == 0) {
+    return;
+  }
   if (resume) {
     // Announce the new format before the first packet. The same packet also
     // carries the resume flag, so a WebRTC audio channel (which is unordered
@@ -3657,16 +3682,18 @@ void session_controller::send_audio(audio_pcm_ptr pcm, bool resume) {
     marker["action"] = "resume";
     marker["rate"] = format.sample_rate;
     marker["channels"] = format.channels;
+    // The codec can differ from the welcome when a viewer negotiated Opus and
+    // the hub later lost the library; naming it per stretch keeps a decoder
+    // from reading a PCM packet as Opus.
+    marker["codec"] = codec;
     send_json(transport.get(), marker);
   }
-  const uint16_t flags =
-      resume ? protocol::kPacketFlagAudioResume : 0;
+  const uint16_t flags = resume ? protocol::kPacketFlagAudioResume : 0;
   std::vector<uint8_t> out;
   std::string err;
   if (protocol::encode_packet_into(
-          out, static_cast<uint8_t>(protocol::packet_type::audio), flags, 0,
-          0, epoch_us(), reinterpret_cast<const uint8_t*>(pcm->data()),
-          pcm->size() * sizeof(int16_t), err)) {
+          out, static_cast<uint8_t>(protocol::packet_type::audio), flags, 0, 0,
+          epoch_us(), bytes, size, err)) {
     if (!send_realtime_audio(session_, out)) {
       transport->send_binary(transport_channel::audio, out.data(), out.size());
     }
@@ -4072,6 +4099,7 @@ void session_controller::on_text(const std::string& text) {
       const bool clipboard_carried = options_.clipboard != nullptr;
       session->clipboard_stream = clipboard_carried && clipboard_stream_capable(j);
       session->clipboard_pull = clipboard_carried && caps.clipboard_pull;
+      session->audio_opus = caps.audio_opus;
       if (!clipboard_carried) {
         session->channels &=
             ~protocol::channel_bit(protocol::session_channel::clipboard);
@@ -5483,25 +5511,46 @@ void session_controller::on_text(const std::string& text) {
     }
     if (action == "start") {
       if (audio_subscription_ != 0) return;
+      const bool opus =
+          session->audio_opus && options_.audio->opus_available();
       std::weak_ptr<session_controller> weak = weak_from_this();
       auto post = options_.post;
       std::string audio_error;
-      audio_subscription_ = options_.audio->subscribe(
-          [weak, post](audio_pcm_ptr pcm, bool resume) {
-            auto deliver = [weak, pcm = std::move(pcm), resume]() mutable {
-              if (auto self = weak.lock()) {
-                self->send_audio(std::move(pcm), resume);
+      if (opus) {
+        audio_subscription_ = options_.audio->subscribe_opus(
+            [weak, post](audio_opus_packet packet, bool resume) {
+              auto deliver = [weak, packet = std::move(packet), resume]() mutable {
+                if (auto self = weak.lock()) {
+                  self->send_audio_opus(std::move(packet), resume);
+                }
+              };
+              if (post) {
+                post(std::move(deliver));
+              } else {
+                deliver();
               }
-            };
-            if (post) {
-              post(std::move(deliver));
-            } else {
-              deliver();
-            }
-          },
-          audio_error);
+            },
+            audio_error);
+      } else {
+        audio_subscription_ = options_.audio->subscribe(
+            [weak, post](audio_pcm_ptr pcm, bool resume) {
+              auto deliver = [weak, pcm = std::move(pcm), resume]() mutable {
+                if (auto self = weak.lock()) {
+                  self->send_audio(std::move(pcm), resume);
+                }
+              };
+              if (post) {
+                post(std::move(deliver));
+              } else {
+                deliver();
+              }
+            },
+            audio_error);
+      }
       if (audio_subscription_ == 0) {
-        send_error(transport.get(), "audio_failed", audio_error);
+        send_error(transport.get(), "audio_failed",
+                   audio_error.empty() ? "audio subscription failed"
+                                       : audio_error);
         return;
       }
       const audio_format format = options_.audio->format();
@@ -5512,6 +5561,11 @@ void session_controller::on_text(const std::string& text) {
       reply["rate"] = format.sample_rate;
       reply["channels"] = format.channels;
       reply["bits"] = format.bits;
+      reply["codec"] = opus ? "opus" : "pcm";
+      if (opus) {
+        reply["bitrate"] = options_.audio->opus_bitrate();
+        reply["frame_ms"] = 20;
+      }
       send_json(transport.get(), reply);
     } else if (action == "stop") {
       if (audio_subscription_ != 0 && options_.audio) {

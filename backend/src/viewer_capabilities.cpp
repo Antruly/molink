@@ -36,10 +36,12 @@ viewer_capabilities read_viewer_capabilities(const uvcpp_json& hello) {
   viewer_capabilities caps;
   const uvcpp_json* video = nullptr;
   const uvcpp_json* clipboard = nullptr;
+  const uvcpp_json* audio = nullptr;
   if (const uvcpp_json* object = object_at(hello, "capabilities")) {
     caps.nested_object = true;
     video = object_at(*object, "video");
     clipboard = object_at(*object, "clipboard");
+    audio = object_at(*object, "audio");
   }
 
   const auto pick = [&](const uvcpp_json* group, const char* key,
@@ -66,6 +68,7 @@ viewer_capabilities read_viewer_capabilities(const uvcpp_json& hello) {
   caps.clipboard_stream =
       pick(clipboard, "stream", {"clipboard_stream"});
   caps.clipboard_pull = pick(clipboard, "pull", {"clipboard_pull"});
+  caps.audio_opus = pick(audio, "opus", {"audio_opus"});
   return caps;
 }
 
@@ -83,6 +86,7 @@ uvcpp_json viewer_capabilities_json(const viewer_capabilities& caps) {
   out["frame_ack"] = caps.frame_ack;
   out["clipboard_stream"] = caps.clipboard_stream;
   out["clipboard_pull"] = caps.clipboard_pull;
+  out["audio_opus"] = caps.audio_opus;
   return out;
 }
 

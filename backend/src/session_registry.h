@@ -91,6 +91,10 @@ struct session_info {
   /// Older clients only get the legacy path list, so a files-only
   /// `clipboard-sync` cannot clear their text clipboard.
   bool clipboard_pull = false;
+  /// The client advertised `audio.opus` in hello (nested) or `audio_opus`
+  /// (flat): it can decode Opus packets. The welcome then names the codec this
+  /// session will actually receive, so a client that cannot decode keeps PCM.
+  bool audio_opus = false;
   /// The file list last published to this session, used to validate a
   /// `clipboard-pull`. 1-based ids map to positions in this vector. Guarded by
   /// session_registry::mu_; use the registry accessors, not the field.

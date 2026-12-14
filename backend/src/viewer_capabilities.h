@@ -40,6 +40,9 @@ struct viewer_capabilities {
   bool frame_ack = false;
   bool clipboard_stream = false;
   bool clipboard_pull = false;
+  /// The viewer decodes Opus audio (`AudioDecoder`/libopus). A viewer that
+  /// stays quiet gets the PCM stream it has always received.
+  bool audio_opus = false;
   /// True when the hello carried a usable `capabilities` object, so the log
   /// can tell which shape the viewer used.
   bool nested_object = false;

@@ -235,6 +235,8 @@ set(MOLINK_CORE_SOURCES
   src/server_status_json.cpp
   src/audio/audio.cpp
   src/audio/windows_audio.cpp
+  src/audio/opus_encoder_posix.cpp
+  src/audio/opus_encoder_win32.cpp
   src/audio/pulse_audio.cpp
   src/audio/windows_voice.cpp
   src/capture/capture.cpp
@@ -1641,8 +1643,11 @@ add_test(NAME frame_schedule COMMAND molink-core-frame-schedule-test)
 add_executable(molink-core-audio-test
   tests/audio_test.cpp
   src/audio/audio.cpp
+  src/audio/opus_encoder_posix.cpp
+  src/audio/opus_encoder_win32.cpp
 )
 target_include_directories(molink-core-audio-test PRIVATE src)
+target_link_libraries(molink-core-audio-test PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(molink-core-audio-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
@@ -1651,6 +1656,25 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
     "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
 endforeach()
 add_test(NAME audio COMMAND molink-core-audio-test)
+
+# Opus encoder: framing, bitrate and a round trip through libopus itself.
+add_executable(molink-core-opus-test
+  tests/opus_test.cpp
+  src/audio/audio.cpp
+  src/audio/opus_encoder_posix.cpp
+  src/audio/opus_encoder_win32.cpp
+)
+target_include_directories(molink-core-opus-test PRIVATE src)
+target_link_libraries(molink-core-opus-test PRIVATE ${CMAKE_DL_LIBS})
+set_target_properties(molink-core-opus-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-opus-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME opus COMMAND molink-core-opus-test)
+set_tests_properties(opus PROPERTIES SKIP_RETURN_CODE 77)
 
 # Linux loopback capture: with a sound server present this records the monitor
 # of the default sink; without one it must report "not available" cleanly. The

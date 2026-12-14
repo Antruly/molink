@@ -232,7 +232,13 @@ class session_controller final
   /// @p resume marks the first audible packet after a muted stretch or a
   /// format change: the viewer resets its jitter buffer and adopts the
   /// rate/channels carried by the control marker.
+  /// PCM listeners get the hub's shared buffer; Opus listeners get one packet
+  /// per 20 ms frame. Both end up in the same audio channel, tagged with the
+  /// codec the welcome promised.
   void send_audio(audio_pcm_ptr pcm, bool resume);
+  void send_audio_opus(audio_opus_packet packet, bool resume);
+  void send_audio_payload(const uint8_t* bytes, std::size_t size,
+                          const char* codec, bool resume);
   /// Brings up the WebRTC peer for a session that asked for one (Phase 4).
   void start_rtc(const std::shared_ptr<session_info>& session);
   /// Called from the local approval dialog (through the request registry).

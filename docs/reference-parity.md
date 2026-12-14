@@ -116,7 +116,7 @@
 
 | 能力 | 我方 | 参考实现| 判定 |
 |---|---|---|---|
-| 音频编码 | 裸 PCM（默认 24 kHz 单声道 ≈384 kbps；可选 48k 立体声 / 16k 单声道） | Opus ~64 kbps | 部分追平（静音门已做，编码器仍未压缩） |
+| 音频编码 | 裸 PCM（默认 24 kHz 单声道 ≈384 kbps）；观众声明 `audio.opus` 时改发 20 ms Opus 包（单声道 32 kbps / 立体声 64 kbps，0.12.330） | Opus ~64 kbps | 追平（Windows 宿主待 bundle libopus，仍为 PCM） |
 | 静音门 | 有（-60 dBFS 连续 5 包停发，#88） | 有 | 对等 |
 | 语音通话 | 有（裸 PCM，无 AEC） | 有 | 对等 |
 | 聊天 | 有 | 有 | 对等 |
@@ -137,7 +137,7 @@
 ## 四、剩余差距的处理顺序
 
 1. 剪贴板图片（进行中） → macOS 虚拟文件 → 多格式（HTML/RTF）
-2. 音频 Opus + 静音门
+2. 音频 Opus + 静音门（Opus 已做，Windows 宿主待随包带库）
 3. 多显示器热插拔 + 主屏判定
 4. 前端 Worker + WebGL、VAAPI / VideoToolbox
 5. Wayland（uinput 或 portal）与运行时检测提示

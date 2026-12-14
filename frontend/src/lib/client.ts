@@ -13,6 +13,7 @@ import {
   type Frame,
 } from './protocol'
 import { formatHost } from './net'
+import { opusDecodingAvailable } from './audio'
 import { readProtocolWindow } from './protocol-window'
 import {
   assessP2pVideo,
@@ -202,6 +203,9 @@ export interface Welcome {
     rate?: number
     channels: number
     bits: number
+    /// "pcm" or "opus". Absent on hosts that predate Opus and therefore means
+    /// PCM. The page picks its player from this field.
+    codec?: string
   }
   call?: boolean
   device_name?: string
@@ -388,7 +392,7 @@ export type SessionEvent =
   /// The host's silence gate just reopened (or the audio format changed):
   /// flush scheduled silence and reset the jitter buffer. `rate`/`channels`
   /// are absent on the packet-flag path.
-  | { kind: 'audio-resume'; rate?: number; channels?: number }
+  | { kind: 'audio-resume'; rate?: number; channels?: number; codec?: string }
   | {
       kind: 'call'
       action: string
@@ -1775,6 +1779,9 @@ export class MolinkClient {
       capabilities: {
         video: { ...encoder },
         clipboard: { stream: true, pull: true },
+        // The host answers with PCM unless this is true, so a browser without
+        // WebCodecs' AudioDecoder is never sent a bitstream it cannot read.
+        audio: { opus: opusDecodingAvailable() },
         // The channels this page actually uses. The host answered an
         // undeclared hello with every channel, which left the clipboard and
         // file gates open for panel-only tabs (§4.1.3).
@@ -1794,6 +1801,7 @@ export class MolinkClient {
         frame_ack: encoder.frame_ack,
         clipboard_stream: true,
         clipboard_pull: true,
+        audio_opus: opusDecodingAvailable(),
       },
     }
   }
@@ -2569,6 +2577,12 @@ export class MolinkClient {
             channels:
               typeof message.channels === 'number' && message.channels > 0
                 ? message.channels
+                : undefined,
+            // The host names the codec of this stretch. Absent on hosts that
+            // predate Opus, so the page keeps whatever the welcome said.
+            codec:
+              typeof message.codec === 'string' && message.codec.length > 0
+                ? message.codec
                 : undefined,
           })
         }
