@@ -682,6 +682,27 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   `ClipboardItem`、或宿主壳只有单个文本槽（Android）时只写文本，粘贴不失败。
 - 旧观看端忽略未知字段，`html` 缺失或为空都照常按纯文本处理。
 
+**远端图片剪贴板（`clipboard-sync.image`）**
+
+```json
+{"type":"clipboard-sync","files":[{"id":3,"name":"clip.png","size":73412}],
+ "image":{"id":3,"name":"clip.png","size":73412,"hash":"9a1f…"}}
+```
+
+- `image` 是指向 `files` 之一的提示，不是独立载荷：`id`/`name`/`size` 必须与那一条完全
+  一致，客户端不认就对整条按普通文件列表处理（旧客户端本来就忽略这个字段）。图片
+  从不被挂载或当文件写入，观看端按 `clipboard-pull` 分块取回 PNG，再交给自己的
+  **图片**写入器；同一次复制里的文本随公告的 `text` 一起写进同一个剪贴板条目。
+- 有本机核心的页面（本地模式）：PNG 落在本机核心的暂存里，由
+  `/api/clipboard-image-apply` 写进系统图片剪贴板，核心自己记回声标记。
+- **没有本机核心的页面**（远程浏览器）：暂存接口属于宿主，用它只会写宿主的剪贴板，
+  所以 PNG 留在页面内存里，凑齐后用 `navigator.clipboard.write` 写 `image/png` +
+  `text/plain` 一个 `ClipboardItem`。这条路要求安全上下文（https 或 localhost）与
+  `ClipboardItem`；不满足时页面不启用这条通道（文件面板照常可存图），满足了但写入
+  被拒（Chrome 在标签页不在前台时拒绝）时报 `remote_clipboard_browser_denied`，不会
+  静默失败。字节顺序按偏移严格递增，出现空洞、重叠、超出公告大小或 PNG 头不对时整次
+  拉取失败，不会粘出一张坏图。
+
 **客户端 → 服务端（观看端本地复制上行）**
 
 ```json

@@ -785,6 +785,11 @@ export class SessionConnection {
       useVirtual?: () => boolean
       noteVirtualFallback?: () => boolean
       onPrompt?: (prompt: ClipboardOfferPrompt | null) => void
+      /// `memory` is for a viewer page served from *another* machine: there is
+      /// no local core to stage into, so a pulled image is written straight
+      /// into this browser's clipboard.
+      stage?: 'core' | 'memory'
+      writeImage?: (png: Uint8Array, text: string) => Promise<void>
     } = {},
   ): void {
     if (this.remoteClipboard !== null) {
@@ -811,6 +816,8 @@ export class SessionConnection {
         useVirtual: options.useVirtual,
         noteVirtualFallback: options.noteVirtualFallback,
         onPrompt: options.onPrompt,
+        stage: options.stage,
+        writeImage: options.writeImage,
       },
     )
     this.remoteClipboard.setEnabled(enabled)
