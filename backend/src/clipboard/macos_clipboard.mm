@@ -1,3 +1,4 @@
+#include "clipboard/cf_html.h"
 #include "clipboard/clipboard.h"
 #include "clipboard/clipboard_image.h"
 
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -35,13 +37,39 @@ class macos_clipboard final : public clipboard_service {
   std::string backend() const override { return "nspasteboard"; }
 
   void set_text(std::string text) override {
+    write_text(std::move(text), std::string());
+  }
+
+  /// Publish `text` and, when non-empty, the same copy as `public.html`, so a
+  /// paste into Pages, Word or a browser keeps the formatting. Both formats are
+  /// written after a single `clearContents`, exactly like the Windows and X11
+  /// backends: a paste can never pair the text of one copy with the html of
+  /// another.
+  void set_rich_text(std::string text, std::string html) override {
+    if (html.size() > kMaxClipboardHtmlBytes) html.clear();
+    write_text(std::move(text), std::move(html));
+  }
+
+  /// AppKit's rich-text slot. Safari, Chrome, Notes and Pages write the html
+  /// fragment itself there, so the host can both publish and read the formatted
+  /// half on this platform.
+  bool supports_rich_text() const override { return true; }
+
+  void write_text(std::string text, std::string html) {
     constexpr std::size_t kMaxText = 192 * 1024;
     if (text.size() > kMaxText) text.resize(kMaxText);
     NSString* value = [NSString stringWithUTF8String:text.c_str()];
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    // Everything declared after this clear belongs to one pasteboard change.
     [pasteboard clearContents];
     if (value != nil) {
       [pasteboard setString:value forType:NSPasteboardTypeString];
+    }
+    if (!html.empty()) {
+      NSData* data = [NSData dataWithBytes:html.data() length:html.size()];
+      if (data != nil) {
+        [pasteboard setData:data forType:NSPasteboardTypeHTML];
+      }
     }
     // NSPasteboard has no owner API. The change counter is the witness, just
     // as GetClipboardOwner is on Windows: the next counter value is ours.
@@ -52,6 +80,17 @@ class macos_clipboard final : public clipboard_service {
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
     NSString* value = [pasteboard stringForType:NSPasteboardTypeString];
     if (callback) callback(utf8(value));
+  }
+
+  /// Both flavours from one pasteboard read, so the text and the html always
+  /// describe the same copy.
+  void request_rich_text(rich_text_callback callback) override {
+    if (!callback) return;
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    clipboard_rich_text value;
+    value.text = utf8([pasteboard stringForType:NSPasteboardTypeString]);
+    value.html = read_html(pasteboard);
+    callback(std::move(value));
   }
 
   void request_files(files_callback callback) override {
@@ -230,6 +269,23 @@ class macos_clipboard final : public clipboard_service {
   }
 
  private:
+  /// The `public.html` slot as a fragment.
+  ///
+  /// macOS writers publish the fragment itself, UTF-8, sometimes behind a BOM
+  /// and with trailing NULs; a few cross-platform applications leave a CF_HTML
+  /// frame in the same slot. Both shapes go through the portable codec, so the
+  /// host always ships the fragment and the rules are tested on every OS.
+  static std::string read_html(NSPasteboard* pasteboard) {
+    NSData* data = [pasteboard dataForType:NSPasteboardTypeHTML];
+    if (data == nil) return std::string();
+    const NSUInteger length = [data length];
+    if (length == 0) return std::string();
+    return decode_html_slot(
+        std::string_view(static_cast<const char*>([data bytes]),
+                         static_cast<std::size_t>(length)),
+        kMaxClipboardHtmlBytes);
+  }
+
   /// Normalise whatever image representation the pasteboard owner provides to
   /// PNG. NSPasteboardTypePNG is used as-is; the common screenshot path is
   /// TIFF, which AppKit encodes to PNG without a third-party library.

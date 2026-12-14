@@ -39,12 +39,20 @@ runner，而不是看整次 run 的结论——一次 push 的 macOS job 被取�
 
 ## 3. `macos_clipboard` 运行时冒烟
 
-`backend/tests/macos_clipboard_test.cpp` 走宿主编出来的同一个 `clipboard_service`：
+`backend/tests/macos_clipboard_test.mm` 走宿主编出来的同一个 `clipboard_service`：
 
-- `make_macos_clipboard()` 返回服务，`available()` 为真，`backend() == "nspasteboard"`；
+- `make_macos_clipboard()` 返回服务，`available()` 为真，`backend() == "nspasteboard"`，
+  `supports_rich_text()` 为真（`welcome.clipboard_html` 因此为 `true`）；
 - 一段含中文和换行的 UTF-8 文本 `set_text` 后 `request_text` 原样读回；
 - 70 字节的 1x1 PNG `set_image` 后 `request_image` 读回的字节**完全一致**（直接走
   `NSPasteboardTypePNG`，若落进 TIFF 转码分支字节会变），IHDR 仍是 1x1；
+- 富文本：`set_rich_text` 后 `request_rich_text` 读回同样的 `text` 与 `html`，再用原生
+  AppKit（不经后端）读 `NSPasteboardTypeHTML`，字节与小写片段**完全一致**——这是别的应用
+  粘贴时会读的那一格；
+- 之后一次纯文本 `set_text` 必须把 `public.html` 清掉（粘贴得到纯文本，而不是上一次的格式）；
+- 超过 `kMaxClipboardHtmlBytes` 的 html 直接丢弃，文本照常发布；
+- 别的平台写进同一格子的 CF_HTML 帧（带 BOM、尾部 NUL）由可移植 `cf_html` 解码成片段，
+  宿主不会把 `Version:` 头部发给观看端；
 - 之后文本仍能往返（图片和文本共用一个 change，编辑器粘贴文本不受影响）；
 - 结束时把开始前的文本写回去。
 

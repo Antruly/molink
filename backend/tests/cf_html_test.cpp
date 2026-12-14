@@ -13,6 +13,7 @@ namespace {
 
 using molink::build_cf_html;
 using molink::cf_html_block;
+using molink::decode_html_slot;
 using molink::parse_cf_html;
 
 int checks = 0;
@@ -278,6 +279,42 @@ void test_utf8_bom_is_dropped() {
   expect_eq(parsed.fragment, "<p>bom</p>", "a BOM does not shift the fragment");
 }
 
+/// Whatever shape a platform's rich-text slot holds becomes the fragment the
+/// host ships: the fragment as-is, or a frame decoded through the same codec;
+/// BOM and trailing NULs never reach the wire, and over-cap html degrades to
+/// "no html" so the plain text still travels.
+void test_slot_decoding_covers_both_shapes() {
+  const std::string fragment = "<p>slot <b>html</b></p>";
+  // A small cap keeps the block under a few KiB; the rule under test is the
+  // comparison, not the production 512 KiB number.
+  const std::size_t cap = 4 * 1024;
+
+  expect_eq(decode_html_slot(fragment, cap), fragment,
+            "a raw fragment passes through unchanged");
+  expect_eq(decode_html_slot(std::string("\xEF\xBB\xBF", 3) + fragment, cap),
+            fragment, "a BOM is stripped from a raw fragment");
+  expect_eq(decode_html_slot(fragment + std::string("\0\0", 2), cap), fragment,
+            "trailing NULs are stripped from a raw fragment");
+  expect_eq(decode_html_slot(build_cf_html(fragment), cap), fragment,
+            "a framed slot decodes to its fragment");
+  expect_eq(decode_html_slot(std::string("\xEF\xBB\xBF", 3) +
+                                 build_cf_html(fragment) + std::string("\0\0", 2),
+                             cap),
+            fragment, "a framed slot survives a BOM and trailing NULs");
+  expect(decode_html_slot(std::string(), cap).empty(), "an empty slot is empty");
+  expect(decode_html_slot(std::string(cap + 1, 'x'), cap).empty(),
+         "an over-cap fragment is reported as no html");
+  // The frame's header is not counted against the fragment cap: a fragment
+  // exactly at the cap still arrives when it travels framed.
+  const std::string at_cap(cap, 'y');
+  expect_eq(decode_html_slot(build_cf_html(at_cap), cap), at_cap,
+            "a fragment at the cap survives framing");
+  expect(decode_html_slot(std::string(cap + molink::kHtmlSlotHeaderRoom + 1, 'z'),
+                          cap)
+             .empty(),
+         "a slot far over the cap is refused before decoding");
+}
+
 }  // namespace
 
 int main() {
@@ -293,6 +330,7 @@ int main() {
   test_offsets_relative_to_the_document_are_rejected();
   test_chrome_shaped_block_is_understood();
   test_utf8_bom_is_dropped();
+  test_slot_decoding_covers_both_shapes();
   std::printf("%d checks, %d failure(s)\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
