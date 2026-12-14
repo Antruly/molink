@@ -12,7 +12,7 @@ import type { Frame } from './protocol'
 import type { TerminalControl } from './terminal'
 import { FrameFlag } from './protocol'
 import { isDiagRecordingEnabled, logDiag } from './diag-log'
-import { PcmPlayer } from './audio'
+import { createAudioPlayer, type AudioPlayer } from './audio'
 import { ClipboardEcho } from './clipboard-echo'
 import { lazyCapability, type LazyCapability } from './clipboard-lazy'
 import { ClipboardFileSync } from './clipboard-sync'
@@ -150,12 +150,14 @@ export class SessionConnection {
   private wireRateAt = 0
   /// Audio playback lives with the connection so a background tab keeps
   /// playing; created from the format the welcome announced.
-  private player: PcmPlayer | null = null
+  private player: AudioPlayer | null = null
   /// When the last audio packet arrived, for the stall watchdog below.
   private lastAudioAt = 0
   private audioWatchdog: number | null = null
   private audioVolume = 0.8
-  private audioFormat: { sampleRate: number; channels: number } | null = null
+  private audioFormat:
+    | { sampleRate: number; channels: number; codec?: string }
+    | null = null
   /// Host accepts per-second viewer health reports (welcome.viewer_stats).
   private viewerStats = false
   /// Viewer-owned preset waiting for the welcome. Sending it before the first
@@ -330,6 +332,7 @@ export class SessionConnection {
                 // which is what those hosts always sent.
                 sampleRate: format.rate || format.sample_rate || 48000,
                 channels: format.channels || 2,
+                codec: format.codec,
               }
             : null
         this.viewerStats = welcome.viewer_stats === true
@@ -656,25 +659,28 @@ export class SessionConnection {
         }
         if (event.kind === 'audio-resume') {
           // The host stopped sending during a silent stretch and is about to
-          // resume. A new rate/channels means the audio quality setting
-          // changed, and the existing player would play the next packet at
-          // the wrong pitch: rebuild it with the advertised format.
+          // resume. A new rate/channels/codec means the audio settings (or the
+          // negotiated codec) changed, and the existing player would either
+          // play the next packet at the wrong pitch or hand an Opus packet to
+          // an AudioBuffer: rebuild it with the advertised format.
           if (event.rate !== undefined && event.channels !== undefined) {
             const current = this.audioFormat
+            const codec = event.codec ?? current?.codec
             if (
               current === null ||
               current.sampleRate !== event.rate ||
-              current.channels !== event.channels
+              current.channels !== event.channels ||
+              current.codec !== codec
             ) {
               this.audioFormat = {
                 sampleRate: event.rate,
                 channels: event.channels,
+                codec,
               }
               if (this.player !== null) {
                 this.player.stop()
-                this.player = new PcmPlayer(
-                  event.rate,
-                  event.channels,
+                this.player = createAudioPlayer(
+                  this.audioFormat,
                   this.audioVolume,
                 )
                 void this.player.start()
@@ -1263,8 +1269,7 @@ export class SessionConnection {
     if (this.player === null) {
       const format = this.audioFormat
       if (format === null) return
-      const player = new PcmPlayer(format.sampleRate, format.channels,
-                                   this.audioVolume)
+      const player = createAudioPlayer(format, this.audioVolume)
       this.player = player
     }
     // Always call start(): on an existing player it retries the resume, which
@@ -1306,8 +1311,7 @@ export class SessionConnection {
       if (format === null) return
       this.lastAudioAt = performance.now()
       this.player.stop()
-      this.player = new PcmPlayer(format.sampleRate, format.channels,
-                                  this.audioVolume)
+      this.player = createAudioPlayer(format, this.audioVolume)
       void this.player.start()
     }, 1000)
   }

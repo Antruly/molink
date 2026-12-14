@@ -123,3 +123,41 @@ note: audio stream 20 packets / 19200 bytes, 24000 Hz 1 ch
 - 只做输出回环，不做麦克风采集；语音通话仍走各自平台的 `voice_engine`。
 - 输出设备在会话中被删除时，最多 2 s 空档后重连到新的默认输出。
 - 采样率固定请求 48 kHz，由服务端重采样；不跟随声卡原生率。
+
+## 6. Opus 编码（0.12.330）
+
+裸 PCM 在 balanced 档是 24 kHz 单声道，线上约 384 kbps；桌面回环这种信号用
+Opus 64 kbps 以内就够，六倍以上的带宽差在弱网上就是能不能出声的区别。
+
+实现要点：
+
+- `audio/opus_encoder_posix.cpp` 用 `dlopen` 打开 `libopus.so.0`（macOS 上再退到
+  `libopus.0.dylib`），四个入口自己声明，构建机不需要 `libopus-dev`，运行时没有
+  库的宿主照旧发 PCM。Windows 侧 `opus_encoder_win32.cpp` 返回“不可用”，等库随
+  安装包分发后再接。
+- 编码器内部按 20 ms 攒帧（48k=960、24k=480、16k=320 样本/声道），采集后端给的
+  缓冲可以是任意长度；静音门关闭时丢掉未攒满的半帧，重开时不会把静音前后的半帧
+  拼接成一个包。resume 若落在没有攒满帧的那一拍，会挂起到下一个真正发出的包上。
+- 协商是逐会话的：viewer 在 hello 里声明 `capabilities.audio.opus`，宿主才给
+  它 `welcome.audio_format.codec=opus`；同一台宿主可以同时给老客户端发 PCM、给新
+  客户端发 Opus，采集和静音门只有一份。
+- 码率：立体声 64 kbps、单声道 32 kbps（`OPUS_SET_SIGNAL=MUSIC`，复杂度 5）。
+
+验收（本机 PipeWire，播放 440 Hz 正弦）：
+
+```
+$ python3 tools/audio_opus_probe.py --core build/molink-core
+welcome codec=opus bitrate=32000 rate=24000 channels=1
+opus: 193 packets, 14535 bytes (29.1 kbps), 92640 decoded samples @24 kHz, peak rms 5868
+pcm : 171 packets, 164160 bytes (328.3 kbps)
+PASS: opus 29 kbps vs pcm 328 kbps
+```
+
+同一次会话里 `welcome.codec` 与包大小都能对上：Opus 包 60–90 字节，PCM 包 960
+字节。单测 `ctest -R opus` 用 libopus 解码我们编出来的包，1 kHz 正弦的 RMS 误差
+在 1% 以内；`frontend/src/lib/audio-player.test.mjs` 固定「有 `AudioDecoder` 才
+选 Opus 播放器」这条规则。浏览器侧用无头 Chrome 的 WebCodecs 解同一批包，
+`configSupported=true`、12 包 → 11520 帧（= 12 × 20 ms × 24 kHz）。
+
+**还没验证**：真机上点开声音后扬声器实际出声。无头浏览器没有音频输出设备，
+这一层只能听到才算数。

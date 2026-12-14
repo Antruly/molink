@@ -771,10 +771,19 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 **音频**
 
 - 客户端 → 核心：`{"type":"audio","action":"start"}` / `{"type":"audio","action":"stop"}`；
-  start 回复 `{"type":"audio","action":"started","sample_rate":48000,"channels":2,"bits":16}`。
-- welcome 中 `audio` 表示能力，`audio_format` 给出 `sample_rate` / `channels` / `bits`。
-  核心用包类型 `0x13` 发送交错 16-bit PCM。当前实现为 Windows WASAPI 回环采集；其他平台
-  `audio=false`。
+  start 回复 `{"type":"audio","action":"started","sample_rate":48000,"channels":2,"bits":16,"codec":"opus"}`。
+- welcome 中 `audio` 表示能力，`audio_format` 给出 `sample_rate` / `channels` / `bits` / `codec`。
+  包类型 `0x13` 携带裸音频：`codec=pcm` 时是交错 16-bit PCM，`codec=opus` 时是
+  20 ms 一个的 Opus 包（`audio_format.frame_ms=20`，`bitrate` 为编码目标）。
+- **Opus 协商**：客户端在 hello 里声明 `capabilities.audio.opus=true`（或扁平
+  `audio_opus=true`）表示能用 WebCodecs `AudioDecoder` 解码；宿主只有在自己的
+  libopus 可用、且当前采样率/声道是 Opus 能表示的组合时才回 `codec=opus`，否则
+  照旧发 PCM。老客户端什么都不发，因此行为不变。
+- 静音门重开或音质档变化时，宿主先发一条 `{"type":"audio","action":"resume",
+  "rate":..,"channels":..,"codec":"opus"}` 再发第一个包；包上的 resume 标志与
+  这条消息等价。客户端按 `codec` 换播放器（PCM→AudioBuffer，Opus→`AudioDecoder`）。
+- 采集后端：Windows WASAPI 渲染回环、Linux PulseAudio/PipeWire monitor；macOS
+  仍是空实现（`audio=false`）。
 
 **语音通话（不含视频）**
 
