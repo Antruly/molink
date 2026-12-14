@@ -47,6 +47,7 @@ import {
 } from '../lib/combo-forward'
 import { logDiag } from '../lib/diag-log'
 import {
+  imageClipboardWritable,
   localClipboardWritable,
   writeLocalClipboardRichText,
 } from '../lib/shell-clipboard'
@@ -1967,6 +1968,17 @@ export const useAppStore = create<AppState>((set, get) => {
               get().device?.capabilities.clipboard_virtual !== true,
             onPrompt: (prompt) => patchTab(id, { clipboardOffer: prompt }),
           },
+        )
+      } else if (intent !== 'terminal' && imageClipboardWritable()) {
+        // A page served from another machine has no local core: the hosting
+        // machine's image clipboard is pulled into this page and written into
+        // the browser clipboard. Files stay in the files panel, and where the
+        // page cannot write (plain http on a LAN address, no ClipboardItem)
+        // nothing is enabled at all instead of toasting on every copy.
+        connection.enableRemoteClipboardSync(
+          () => get().token,
+          get().remoteClipboardFiles,
+          { stage: 'memory' },
         )
       }
 

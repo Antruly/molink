@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   CLIPBOARD_ERROR_BACKGROUND,
+  imageClipboardWritable,
   parseClipboardResponse,
   readLocalClipboardText,
+  writeLocalClipboardImage,
   writeLocalClipboardText,
 } from '../src/lib/shell-clipboard.ts'
 
@@ -98,6 +100,50 @@ test('a refused write returns false instead of throwing', async () => {
   }
   try {
     assert.equal(await writeLocalClipboardText('x'), false)
+  } finally {
+    delete globalThis.window
+  }
+})
+
+test('an image write needs a secure context and ClipboardItem', () => {
+  // `navigator` is a getter on the Node global: define it, do not assign.
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { write: () => Promise.resolve() } },
+      configurable: true,
+    })
+    globalThis.ClipboardItem = function ClipboardItem() {}
+    // Plain http on a LAN address: `navigator.clipboard` is not there in a real
+    // browser, and the page must not offer an image path either.
+    globalThis.window = { isSecureContext: false }
+    assert.equal(imageClipboardWritable(), false)
+    globalThis.window = { isSecureContext: true }
+    assert.equal(imageClipboardWritable(), true)
+    // The Android bridge has one text slot, so it never qualifies.
+    globalThis.window = {
+      isSecureContext: true,
+      MolinkClipboard: { getText: () => '{}', setText: () => '{}' },
+    }
+    assert.equal(imageClipboardWritable(), false)
+    delete globalThis.ClipboardItem
+    globalThis.window = { isSecureContext: true }
+    assert.equal(imageClipboardWritable(), false)
+  } finally {
+    if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+    else delete globalThis.navigator
+    delete globalThis.ClipboardItem
+    delete globalThis.window
+  }
+})
+
+test('an insecure page names the reason instead of throwing blind', async () => {
+  globalThis.window = { isSecureContext: false }
+  try {
+    await assert.rejects(
+      writeLocalClipboardImage(new Uint8Array([0x89, 0x50]), ''),
+      { message: 'remote_clipboard_browser_insecure' },
+    )
   } finally {
     delete globalThis.window
   }

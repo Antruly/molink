@@ -90,6 +90,58 @@ export function localClipboardWritable(): boolean {
   )
 }
 
+/// True when this page can put an image on its own clipboard.
+///
+/// The Android bridge has a single text slot, and a page served over plain
+/// `http://<lan-ip>` is not a secure context, so both answer false: there the
+/// host's image keeps the old behaviour (nothing lands locally) instead of a
+/// toast on every copy.
+export function imageClipboardWritable(): boolean {
+  if (typeof window !== 'undefined' && nativeClipboardBridge() !== null) {
+    return false
+  }
+  // A page served over plain http from a LAN address is not a secure context:
+  // `navigator.clipboard` is undefined there, so there is nothing to enable.
+  if (typeof window !== 'undefined' && window.isSecureContext !== true) {
+    return false
+  }
+  if (typeof navigator === 'undefined') return false
+  return (
+    typeof navigator.clipboard?.write === 'function' &&
+    typeof ClipboardItem === 'function'
+  )
+}
+
+/// Puts a PNG on this machine's clipboard together with the text the host
+/// copied beside it. Throws `remote_clipboard_browser_*` codes instead of
+/// returning false so the caller can name an insecure context or a missing
+/// API apart from a browser that refused the write.
+export async function writeLocalClipboardImage(
+  png: Uint8Array,
+  text: string,
+): Promise<void> {
+  if (typeof window !== 'undefined' && nativeClipboardBridge() !== null) {
+    throw new Error('remote_clipboard_browser_unsupported')
+  }
+  if (typeof window !== 'undefined' && window.isSecureContext !== true) {
+    throw new Error('remote_clipboard_browser_insecure')
+  }
+  if (!imageClipboardWritable()) {
+    throw new Error('remote_clipboard_browser_unsupported')
+  }
+  const flavours: Record<string, Blob> = {
+    // A fresh copy: the caller's view may sit in a larger buffer whose type
+    // TS cannot narrow to `ArrayBuffer`.
+    'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }),
+  }
+  if (text !== '') {
+    // Both flavours in one item: a paste into a text target still finds the
+    // text that was copied with the image.
+    flavours['text/plain'] = new Blob([text], { type: 'text/plain' })
+  }
+  await navigator.clipboard.write([new ClipboardItem(flavours)])
+}
+
 /// True when this page can publish two clipboard flavours at once.
 ///
 /// `navigator.clipboard.write` + `ClipboardItem` is what a browser uses to put

@@ -9,6 +9,12 @@ import {
   stageClipboardFile,
 } from './api'
 import { stageableClipboardFile } from './clipboard-local'
+import {
+  ImagePullBuffer,
+  imageWriteFailure,
+  looksLikePng,
+} from './clipboard-image-pull'
+import { writeLocalClipboardImage } from './shell-clipboard'
 import { ClipboardEcho } from './clipboard-echo'
 import {
   PULL_CONCURRENCY,
@@ -42,6 +48,12 @@ import { VirtualClipboardBridge } from './virtual-clipboard'
 export const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 export const MAX_FILE_BYTES = 256 * 1024 * 1024
 const TRANSFER_TIMEOUT_MS = 30_000
+
+/// Stage id placeholder for the in-memory path. A page served from another
+/// machine has no local core to stage into, so the ranges are kept in memory
+/// and this marker keeps them out of `abortStaged` (which would post a delete
+/// to the *host's* staging API).
+const MEMORY_STAGE = 'memory:image'
 
 /// What the over-limit banner shows. `phase` drives the button: an idle offer
 /// waits for an explicit click, `downloading` shows progress and a cancel
@@ -142,6 +154,13 @@ export class RemoteClipboardSync {
   // the local core's native image writer instead of the file applier.
   private imageApply: { text: string } | null = null
   private imageLastKey = ''
+  /// In-memory staging: only used when this page has no local core.
+  private readonly memoryStaging: boolean
+  private readonly writeImage: (
+    png: Uint8Array,
+    text: string,
+  ) => Promise<void>
+  private memoryBuffers: (ImagePullBuffer | undefined)[] = []
 
   // Virtual clipboard path: the local core publishes the host's files (FUSE
   // mount on Linux, an OLE data object on Windows) and this class relays the
@@ -180,12 +199,19 @@ export class RemoteClipboardSync {
       useVirtual?: () => boolean
       noteVirtualFallback?: () => boolean
       onPrompt?: (prompt: ClipboardOfferPrompt | null) => void
+      /// `memory` keeps a pulled image in this page instead of staging it on a
+      /// local core: the viewer is a remote page and the staging endpoints
+      /// belong to the host.
+      stage?: 'core' | 'memory'
+      writeImage?: (png: Uint8Array, text: string) => Promise<void>
     } = {},
   ) {
     this.usePull = options.usePull ?? (() => true)
     this.useVirtual = options.useVirtual ?? (() => false)
     this.noteVirtualFallback = options.noteVirtualFallback ?? (() => false)
     this.onPrompt = options.onPrompt
+    this.memoryStaging = options.stage === 'memory'
+    this.writeImage = options.writeImage ?? writeLocalClipboardImage
   }
 
   /// The settings switch. Turning it off abandons an in-flight batch; those
@@ -224,6 +250,9 @@ export class RemoteClipboardSync {
     // A host that advertises clipboard_pull sends the same selection through
     // `clipboard-sync.files`; downloading both would duplicate the traffic.
     if (this.usePull()) return
+    // A remote page has no staging folder to write into; its files panel
+    // downloads on demand instead.
+    if (this.memoryStaging) return
     if (!this.enabled || this.paused || this.busy || this.pendingCancel) return
     if (this.token() === '') return
     const usable = files.filter(
@@ -303,6 +332,19 @@ export class RemoteClipboardSync {
   ): void {
     if (!this.enabled || this.paused || this.pendingCancel) return
     if (this.token() === '') return
+    if (this.memoryStaging) {
+      // A remote page writes only images: files have no staging folder here,
+      // and the files panel already offers explicit downloads. Nothing else
+      // about the announcement is acted on, so no banner is raised either.
+      if (image === undefined) return
+      const plan = planVirtualFiles(rawFiles)
+      const entry = plan.files.find(
+        (file) => file.id === image.id && file.size === image.size,
+      )
+      if (entry === undefined) return
+      this.startImagePull(entry, image, hostOmitted)
+      return
+    }
     const plan = planVirtualFiles(rawFiles)
     if (plan.files.length === 0) {
       if (plan.omitted + hostOmitted > 0) {
@@ -524,6 +566,7 @@ export class RemoteClipboardSync {
     this.pullQueue = []
     this.pullStages = []
     this.pullPaths = []
+    this.memoryBuffers = []
     this.pullReceived = 0
     this.pullTotal = fresh.reduce((sum, file) => sum + file.size, 0)
     // Every download, including the automatic fallback when FUSE is not
@@ -699,6 +742,26 @@ export class RemoteClipboardSync {
     }
     window.clearTimeout(active.timer)
     active.timer = 0
+    if (this.memoryStaging) {
+      // No staging folder: the bytes stay in this page until the whole PNG is
+      // here. Same order rule as the file path, so a gap or a repeat fails the
+      // pull instead of producing a PNG the browser would paste as broken.
+      const buffer = this.memoryBuffers[active.index]
+      if (buffer === undefined || !buffer.append(offset, data)) {
+        this.failPull('remote_clipboard_incomplete')
+        return true
+      }
+      active.offset = buffer.bytes
+      active.received = buffer.bytes
+      this.pullReceived = buffer.bytes
+      this.emitDownloadProgress()
+      if (active.offset >= active.entry.size) {
+        this.finishPullFile(active)
+      } else {
+        this.requestPull(active)
+      }
+      return true
+    }
     active.appending = true
     // The event buffer belongs to the socket; copy before awaiting the write.
     const chunk = new Uint8Array(data)
@@ -758,6 +821,15 @@ export class RemoteClipboardSync {
     }
     // Reserve the concurrency slot before the awaited staging call.
     this.pullActive.set(item.file.id, active)
+    if (this.memoryStaging) {
+      this.memoryBuffers[item.index] = new ImagePullBuffer(item.file.size)
+      active.stageId = MEMORY_STAGE
+      this.pullStages[item.index] = MEMORY_STAGE
+      this.pullPaths[item.index] = ''
+      if (this.pullCancelled) return
+      this.requestPull(active)
+      return
+    }
     try {
       const staged = await stageClipboardFile(
         this.token(),
@@ -819,6 +891,36 @@ export class RemoteClipboardSync {
 
   private async applyPullAll(): Promise<void> {
     if (this.pullCancelled) return
+    if (this.memoryStaging) {
+      const buffer = this.memoryBuffers[0]
+      const png = buffer?.take() ?? null
+      if (png === null) {
+        this.failPull('remote_clipboard_incomplete')
+        return
+      }
+      if (!looksLikePng(png)) {
+        // Announced as an image but the bytes are not one: do not paste a
+        // broken picture, and do not blame the transport.
+        this.failPull('remote_clipboard_failed')
+        return
+      }
+      try {
+        await this.writeImage(png, this.imageApply?.text ?? '')
+        if (this.pullCancelled) return
+        this.imageApply = null
+        this.onApplied?.(1)
+        this.explicitOffer = null
+        this.setPrompt(null)
+        this.busy = false
+        this.pullStages = []
+        this.pullPaths = []
+        this.memoryBuffers = []
+        this.pullBatch = ''
+      } catch (error) {
+        this.failPull(imageWriteFailure(error))
+      }
+      return
+    }
     const ids = this.pullStages.filter(
       (id): id is string => typeof id === 'string' && id !== '',
     )
@@ -884,6 +986,7 @@ export class RemoteClipboardSync {
     this.pullQueue = []
     this.pullStages = []
     this.pullPaths = []
+    this.memoryBuffers = []
     this.pullStarting = false
     this.busy = false
     this.pullLastKey = ''
@@ -906,7 +1009,9 @@ export class RemoteClipboardSync {
   private abortStaged(ids: ReadonlyArray<string | undefined>): void {
     if (this.token() === '') return
     for (const id of ids) {
-      if (typeof id === 'string' && id !== '') {
+      // In-memory stages have nothing to delete, and the staging endpoint on
+      // this page's origin is the host's: leave it alone.
+      if (typeof id === 'string' && id !== '' && id !== MEMORY_STAGE) {
         void abortClipboardStage(this.token(), id).catch(() => undefined)
       }
     }
@@ -952,6 +1057,7 @@ export class RemoteClipboardSync {
     this.pullQueue = []
     this.pullStages = []
     this.pullPaths = []
+    this.memoryBuffers = []
     this.pullStarting = false
     this.pullLastKey = ''
   }
