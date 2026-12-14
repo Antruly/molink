@@ -2537,6 +2537,40 @@ def main() -> int:
                     check(unrouted_after - unrouted_before == 1,
                           f"/api/stats says one host copy had no viewer "
                           f"({unrouted_before} -> {unrouted_after})")
+                    # The same flow twice more: one host copy is one announce,
+                    # with its fragment. The watcher and the safety-net poll
+                    # read the same clipboard, so a second announce (or a
+                    # fragment-less one) is the regression this catches —
+                    # `announced` used to grow by three for two copies
+                    # (issue #670).
+                    for repeat in range(2):
+                        tag = f"FUNC-HOST-COPY-R{repeat}"
+                        before = http_json(port, "/api/stats",
+                                           token=api_token).get("clipboard") or {}
+                        again = asyncio.run(host_clipboard_announce_session(
+                            port, aux_port, tag, f"<p><b>{tag}</b></p>",
+                            tag + "-NOVIEWER", args.timeout))
+                        after = http_json(port, "/api/stats",
+                                          token=api_token).get("clipboard") or {}
+                        announced_step = (int(after.get("announced") or 0) -
+                                          int(before.get("announced") or 0))
+                        rich_step = (int(after.get("announced_rich") or 0) -
+                                     int(before.get("announced_rich") or 0))
+                        check(again["error"] is None and
+                              again["viewer_text"] == tag,
+                              f"host copy {repeat + 2} reaches the viewer "
+                              f"({again['viewer_text']!r}, {again['error']})")
+                        check(announced_step == 2,
+                              f"host copy {repeat + 2} is counted once per copy "
+                              f"(announced +{announced_step})")
+                        if clip.get("rich_text") is True:
+                            check(tag in again["viewer_html"],
+                                  f"host copy {repeat + 2} keeps its html "
+                                  f"({len(again['viewer_html'])} chars)")
+                            check(rich_step == 1,
+                                  f"host copy {repeat + 2} is counted as "
+                                  f"formatted once (announced_rich "
+                                  f"+{rich_step})")
             finally:
                 aux.terminate()
                 try:

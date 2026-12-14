@@ -84,6 +84,12 @@ struct clipboard_sync_state {
   /// Same guard for the periodic text poll.
   std::string last_text_key;
   bool has_last_text = false;
+  /// Which path claimed `last_text_key`, and when. One host copy must be
+  /// announced once even though both the watcher and the periodic poll read
+  /// the same clipboard; the claim is what lets the second path recognise the
+  /// same copy instead of sending it again (issue #670).
+  bool last_text_from_poll = false;
+  uint64_t last_text_ms = 0;
   /// The value this host itself just wrote to the local clipboard, and when.
   /// This is the only thing a *local* watcher event is compared against: an
   /// immediate read-back of our own write is an echo, but the same text
@@ -99,6 +105,14 @@ clipboard_sync_state g_clipboard_sync;
 /// platform watcher polls every 0.4-0.8 s, so two seconds comfortably covers
 /// our own write without swallowing a genuine re-copy.
 constexpr uint64_t kClipboardWriteEchoMs = 2000;
+
+/// How long one path's claim on a host copy keeps the *other* path quiet for
+/// the same value. The watcher polls the platform every 0.8 s and, on X11,
+/// needs a second round trip for the `text/html` half; the periodic poll reads
+/// both in one go and can therefore read the same copy first. Two seconds
+/// covers that hand-off and stays under the "a re-copy is a new copy" rule:
+/// outside it the value is announced again.
+constexpr uint64_t kClipboardSameCopyMs = 2000;
 
 void clipboard_note_local_write(const std::string& key) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
@@ -232,6 +246,48 @@ void clipboard_note_last_text(std::string key) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
   g_clipboard_sync.last_text_key = std::move(key);
   g_clipboard_sync.has_last_text = true;
+  // Neither path: a value handed to a session by the connect/switch snapshot
+  // says nothing about who noticed the copy, so it must not silence the
+  // watcher for the same value.
+  g_clipboard_sync.last_text_from_poll = false;
+  g_clipboard_sync.last_text_ms = 0;
+}
+
+/// Claim one host text copy for `watch` (the platform watcher) or `poll` (the
+/// periodic safety net). True when this path should announce it.
+///
+/// Both paths read the same clipboard, so one copy can be seen twice: the poll
+/// reads text and html in one request and can win against the watcher, which
+/// reports the change later and needs a second round trip for the fragment.
+/// The first claimer announces; the other path stays quiet for the same value
+/// inside `kClipboardSameCopyMs`, so one copy is one `clipboard.announce` line
+/// and one set of counters.
+///
+/// The watcher is *not* content-deduped against itself: a platform event is a
+/// new copy and travels even when the text repeats, which is why only a value
+/// the poll just claimed is dropped there.
+bool clipboard_claim_host_copy(const std::string& key, bool watch) {
+  if (key.empty()) return false;
+  std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
+  const uint64_t now = now_ms();
+  const bool same = g_clipboard_sync.has_last_text &&
+                    g_clipboard_sync.last_text_key == key;
+  if (same) {
+    const bool recent = g_clipboard_sync.last_text_ms != 0 && now >=
+                            g_clipboard_sync.last_text_ms &&
+                        now - g_clipboard_sync.last_text_ms <
+                            kClipboardSameCopyMs;
+    // The poll never announces a value twice.
+    if (!watch) return false;
+    // The watcher only stands down for the copy the poll just sent; a re-copy
+    // the user made later (even with the same text) is its own event.
+    if (recent && g_clipboard_sync.last_text_from_poll) return false;
+  }
+  g_clipboard_sync.last_text_key = key;
+  g_clipboard_sync.has_last_text = true;
+  g_clipboard_sync.last_text_from_poll = !watch;
+  g_clipboard_sync.last_text_ms = now;
+  return true;
 }
 
 /// Reads the host clipboard's `text/html` flavour that belongs to `text`.
@@ -834,12 +890,18 @@ void publish_host_text(const std::shared_ptr<session_registry>& registry,
                        std::string text, std::string hash, std::string key,
                        std::string device,
                        const std::shared_ptr<auth_state>& auth) {
+  // `request_matching_html` gets one copy of the text and the callback carries
+  // the other: the html read is only accepted when the owner still holds this
+  // text. Passing the same `text` to both would let the argument evaluation
+  // order move it away before the copy is made, and every host copy would lose
+  // its formatting (0.12.348).
+  std::string expected = text;
   request_matching_html(
-      clipboard, text,
-      [registry, post, text = std::move(text), hash = std::move(hash),
+      clipboard, std::move(text),
+      [registry, post, expected = std::move(expected), hash = std::move(hash),
        key = std::move(key), device = std::move(device), auth](
           std::string html) mutable {
-        deliver_host_text(registry, post, std::move(text), std::move(html),
+        deliver_host_text(registry, post, std::move(expected), std::move(html),
                           std::move(hash), std::move(key), std::move(device),
                           auth, "watch");
       });
@@ -7150,13 +7212,21 @@ void session_supervisor::start() {
           const std::string key = clipboard_text_key(hash, text.size());
           // Only our own immediate write is suppressed here. A second copy of
           // the same text is a new clipboard event and must reach the viewer,
-          // so the content hash is never a "nothing changed" test.
+          // so the content hash is never a "nothing changed" test. The one
+          // exception is a copy the periodic poll already announced a moment
+          // ago: this callback is that same copy, noticed twice.
           if (clipboard_take_local_write_echo(key)) {
             diag().log(diag_level::debug, "clipboard.announce", std::string(),
                        {{"direction", "echo"}, {"kind", "text"}});
             return;
           }
-          clipboard_note_last_text(key);
+          if (!clipboard_claim_host_copy(key, /*watch=*/true)) {
+            diag().log(diag_level::debug, "clipboard.announce", std::string(),
+                       {{"direction", "same-copy"},
+                        {"kind", "text"},
+                        {"source", "watch"}});
+            return;
+          }
           publish_host_text(registry, post, clipboard, text, hash, key, device,
                             auth);
         });
@@ -8330,7 +8400,10 @@ void session_supervisor::run() {
             const std::string key = clipboard_text_key(hash, text.size());
             if (clipboard_same_as_last_text(key)) return;
             clipboard_reset_files_signature();
-            clipboard_note_last_text(key);
+            // The watcher reads the same value on its own schedule; whichever
+            // path claims the copy first announces it, the other one sees the
+            // claim and stays quiet (issue #670).
+            if (!clipboard_claim_host_copy(key, /*watch=*/false)) return;
             // Same fan-out as the watcher, from the poll: one announce line,
             // one set of counters, `source=poll`. This path keeps the
             // delivered-echo check the watcher leaves out — the poll re-reads
