@@ -36,6 +36,24 @@ class input_injector {
     (void)height;
   }
 
+  /// Aligns the host's CapsLock/NumLock with the viewer's keyboard.
+  ///
+  /// A remote desktop has one keyboard state but two keyboards: the local one
+  /// the user is looking at, and the host's. Sending only key codes leaves the
+  /// two lock keys free to disagree, so a viewer with CapsLock on types
+  /// lowercase on the host, and a viewer with NumLock off still gets keypad
+  /// digits because the host's NumLock is on. The viewer reports its state
+  /// with the keys it sends; the backend flips the host's lock key when they
+  /// disagree and puts the original state back when the session ends.
+  ///
+  /// Each argument is 1 (on), 0 (off) or -1 (the client did not say, in which
+  /// case the backend keeps its old per-key compensation). Backends that have
+  /// no such state (macOS keypads always produce digits) ignore the call.
+  virtual void set_lock_state(int caps, int num) {
+    (void)caps;
+    (void)num;
+  }
+
   virtual status move(double nx, double ny) = 0;
   virtual status button(int button, bool down) = 0;
   /// dx/dy in wheel notches; positive y scrolls down.

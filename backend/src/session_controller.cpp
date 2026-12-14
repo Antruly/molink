@@ -925,6 +925,17 @@ bool decode_input_event(const uvcpp_json& j, input_event& out,
       return false;
     }
     out.down = bool_field(j, "down", true);
+    // The lock keys are optional: a viewer that cannot read its own keyboard
+    // state (or an older build) leaves both at -1 and the injector keeps its
+    // previous behaviour.
+    const auto caps = j.find("caps");
+    if (caps != j.end() && caps->is_boolean()) {
+      out.caps = caps->get<bool>() ? 1 : 0;
+    }
+    const auto num = j.find("num");
+    if (num != j.end() && num->is_boolean()) {
+      out.num = num->get<bool>() ? 1 : 0;
+    }
     return true;
   }
   if (kind == "text") {

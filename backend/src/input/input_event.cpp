@@ -162,6 +162,12 @@ input_injector::status inject_input_event(input_injector& input,
     }
     case input_event::kind::key:
       if (event.code.empty()) return reject(err, "key needs a code");
+      // Align the host's lock keys before the key itself: the first keystroke
+      // after a lock change may be the one whose case or keypad meaning
+      // depends on them, and an unknown (-1) side never taps anything.
+      if (event.caps >= 0 || event.num >= 0) {
+        input.set_lock_state(event.caps, event.num);
+      }
       return finish(input.key(event.code, event.down), err,
                     "unknown key code: " + event.code);
     case input_event::kind::text:

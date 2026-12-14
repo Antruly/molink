@@ -42,7 +42,7 @@
 | 硬件编码 | NVENC | NVENC / VAAPI / VT / MF | 落后 |
 | 码率原地调节 | `set_bitrate`（#71） | `set_quality` | 对等 |
 | 关键帧请求 | 会话 1 s 节流 + PLI 接入 | GOP 极大 + 解码失败重启 | **我方更稳** |
-| 多显示器热插拔 | 仅枚举一次 | 每秒检测并广播 | 落后 |
+| 多显示器热插拔 | X11/Windows 每秒重枚举并比对布局，变化即向所有会话广播 `display`（`reason=hotplug/resize/rotate`），被拔掉的采集目标回退主屏（`platform/display_layout.h`、`x11_capture.cpp` `sync_displays`） | 每秒检测并广播 | 对等（热插拔尚无自动化验收，`tools/display_probe.py` 只覆盖切屏） |
 | 光标 | 独立 shape + 位置；位置按 33 ms 轮询，shape 仍 100 ms（0.12.329，见 `tools/cursor_probe.py`） | 独立通道，33 ms | 对等 |
 
 ### 传输
@@ -62,8 +62,8 @@
 | 键位映射 | **物理位**（evdev+8 / scan code，#73） | Map / Translate / Legacy 三模式 | 对等（模式切换仍缺） |
 | 桌面 IME | 有（#73） | Unicode / 序列输入 | 对等 |
 | 修饰键对账 | 会话级 held + 10 s 超时释放（#75） | 每条事件修正 + 360 s 上限 | 对等 |
-| CapsLock/NumLock 同步 | 未上线 | 事件带锁状态 | 落后 |
-| 小键盘 NumLock | 强制出数字（语义不对） | 跟随客户端 | 落后 |
+| CapsLock/NumLock 同步 | 观看端在锁键变化后的首个按键上带 `caps`/`num`，宿主对齐并在会话结束时恢复（0.12.331，Web 端） | 事件带锁状态 | 对等（原生壳/Android 尚未发送，仍走旧行为） |
+| 小键盘 NumLock | 观看端报状态时跟随（NumLock 关注入导航键）；不报状态的老客户端仍强制出数字 | 跟随客户端 | 对等（新客户端） |
 | 滚轮 | float + 累积（#75） | WHEEL_DELTA 归一 | 对等 |
 | 侧键 | 支持（#75） | 支持 | 对等 |
 | 相对鼠标 / 指针锁定 | 仅虚拟触控板 | 完整 | 落后 |
@@ -96,7 +96,7 @@
 | 路径安全 | 穿越/保留名/symlink（+ 可选沙箱 #78） | 仅 `..` 与 symlink | **我方更严** |
 | 大文件 | 8 GiB 上限 | 无上限 | 落后（可配置化） |
 | 中文文件名（Windows） | UTF-8 统一（#70） | Rust 原生 | 对等 |
-| 目录结构 | 文件夹被展平、空目录丢失 | 保留 FILEDESCRIPTOR 属性 | 落后 |
+| 目录结构 | UTI 列表递归展开，保留目录条目（含空目录）与相对路径；粘贴端按相对路径落盘（`x11_clipboard.cpp` `parse_uri_list`、`windows_clipboard.cpp` 递归、`clipboard_stage.cpp`） | 保留 FILEDESCRIPTOR 属性 | 对等 |
 | 0 字节文件 | 保留：目录按 `is_dir` 排除，空文件照常同步（0.12.327） | 正常传输 | 对等 |
 | 8 文件上限 | 有 | 无 | 落后 |
 
@@ -109,7 +109,7 @@
 | 2FA | TOTP（#77） | TOTP | 对等 |
 | 按功能授权 | 10 项能力位 + 只读/协助预设（#77） | Keyboard/Clipboard/Audio/File/... | 对等 |
 | 连接上限 | 全局 64 / 单 IP 16（#77） | 64 / 16 | 对等 |
-| IP 白名单 | 无 | 有 | 落后 |
+| IP 白名单 | 有：CIDR（IPv4/IPv6，v4-mapped 互认），环回恒放行，非法列表对非环回 fail closed（`net/ip_allowlist.h`） | 有 | 对等 |
 | E2E | 无 | 有 | 落后 |
 
 ### 音频与其它
@@ -133,13 +133,14 @@
 - #75 会话级按键释放、批量不吞 key-up、滚轮精度、侧键、分辨率后坐标
 - #77 两步验证、按功能授权、连接上限
 - #78 断点续传、可选写入沙箱
+- 0.12.331：观看端 CapsLock/NumLock 跟随（`caps`/`num` 随键上报），宿主对齐并在会话结束时恢复
 
 ## 四、剩余差距的处理顺序
 
 1. 剪贴板图片（进行中） → macOS 虚拟文件 → 多格式（HTML/RTF）
 2. 音频 Opus + 静音门（Opus 已做，Windows 宿主待随包带库）
-3. 多显示器热插拔 + 主屏判定
+3. ~~多显示器热插拔 + 主屏判定~~（已落地，见上表；只差自动化验收）
 4. 前端 Worker + WebGL、VAAPI / VideoToolbox
 5. Wayland（uinput 或 portal）与运行时检测提示
-6. IP 白名单、E2E 会话密钥
+6. ~~IP 白名单~~（已落地）、E2E 会话密钥
 7. 远程打印 / 端口转发（按需）
