@@ -6,6 +6,7 @@ import {
   fetchClipboardImageInfo,
 } from './api'
 import { ClipboardEcho } from './clipboard-echo'
+import { syncableClipboardFiles } from './clipboard-local'
 import {
   LAZY_DEST,
   clipboardFileMode,
@@ -121,10 +122,9 @@ export class ClipboardFileSync {
         () => null,
       )
       // `echo` marks a file the local core just staged from the remote; the
-      // reverse sync must not offer its own files back.
-      const files = result.files.filter(
-        (file) => file.size > 0 && file.echo !== true,
-      )
+      // reverse sync must not offer its own files back. Empty files are real
+      // files and stay in the selection; only directories are skipped.
+      const files = syncableClipboardFiles(result.files)
       if (files.length === 0) {
         // Let the same files sync again after the clipboard was cleared.
         this.lastKey = ''

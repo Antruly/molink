@@ -5,6 +5,7 @@ import {
   isLocalCorePage,
   normalizeOrigin,
   stageableClipboardFile,
+  syncableClipboardFiles,
 } from '../src/lib/clipboard-local.ts'
 
 test('a remote page never counts as the local core', () => {
@@ -60,10 +61,36 @@ test('origins are compared after normalisation', () => {
   )
 })
 
-test('only non-empty, safe sizes are staged automatically', () => {
+test('an empty file is staged, a directory is not', () => {
   assert.equal(stageableClipboardFile({ size: 5 }), true)
-  assert.equal(stageableClipboardFile({ size: 0 }), false)
+  // `.gitkeep`, an empty log: size 0 but a real file the user copied.
+  assert.equal(stageableClipboardFile({ size: 0 }), true)
+  assert.equal(stageableClipboardFile({ size: 0, is_dir: true }), false)
+  // A directory must be refused even if the size is not 0.
+  assert.equal(stageableClipboardFile({ size: 5, is_dir: true }), false)
   assert.equal(stageableClipboardFile({ size: -1 }), false)
   assert.equal(stageableClipboardFile({ size: 1.5 }), false)
+  assert.equal(stageableClipboardFile({ size: '0' }), false)
   assert.equal(stageableClipboardFile({}), false)
+})
+
+test('the poll keeps empty files and drops echo entries and directories', () => {
+  const files = [
+    { id: 'notes', name: 'notes.txt', size: 12, echo: false },
+    { id: 'keep', name: '.gitkeep', size: 0, echo: false },
+    { id: 'echo', name: 'staged.txt', size: 3, echo: true },
+    { id: 'dir', name: 'folder', size: 0, is_dir: true },
+  ]
+  assert.deepEqual(
+    syncableClipboardFiles(files).map((file) => file.id),
+    ['notes', 'keep'],
+  )
+  // A selection made only of empty files still travels.
+  assert.equal(
+    syncableClipboardFiles([
+      { id: 'a', name: '.gitkeep', size: 0 },
+      { id: 'b', name: 'empty.log', size: 0 },
+    ]).length,
+    2,
+  )
 })

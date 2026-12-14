@@ -50,12 +50,30 @@ export function clipboardFilesMode(
   return autoEnabled ? 'auto' : 'manual'
 }
 
-/// True when a clipboard file is worth staging automatically. The size the
-/// host reported must be a safe, non-zero integer; zero-byte entries and
-/// directories (reported as size 0) are left to the manual panel.
+/// True when a clipboard file is worth staging automatically.
+///
+/// A zero-byte regular file is a real file (`.gitkeep`, an empty log, a
+/// placeholder config) and has to travel like any other. Only a directory has
+/// no bytes at all, and the host marks those with `is_dir` — the size alone
+/// cannot tell the two apart, which is why an empty file used to be dropped.
+/// The size still has to be a safe integer because it is the progress total.
 export function stageableClipboardFile(file: {
   size?: unknown
+  is_dir?: unknown
 }): boolean {
+  if (file.is_dir === true) return false
   return typeof file.size === 'number' && Number.isSafeInteger(file.size) &&
-    file.size > 0
+    file.size >= 0
+}
+
+/// The local selection as it should reach the remote clipboard: everything
+/// that has a real file behind it, minus the entries this core just staged
+/// from the remote (offering those back would make the two directions
+/// ping-pong). Directories are skipped by `stageableClipboardFile`.
+export function syncableClipboardFiles<
+  T extends { size?: unknown; is_dir?: unknown; echo?: unknown },
+>(files: readonly T[]): T[] {
+  return files.filter(
+    (file) => file.echo !== true && stageableClipboardFile(file),
+  )
 }
