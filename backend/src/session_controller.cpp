@@ -2238,6 +2238,7 @@ void send_welcome(session_transport* transport, const session_info& session,
   registered.webrtc = session.webrtc;
   registered.clipboard_stream = session.clipboard_stream;
   registered.clipboard_pull = session.clipboard_pull;
+  registered.clipboard_ack = session.clipboard_ack;
   registered.audio_opus = session.audio_opus;
   j["viewer_capabilities"] = viewer_capabilities_json(registered);
   // The channel set this session may actually use, after intersecting the
@@ -4241,6 +4242,10 @@ void session_controller::on_text(const std::string& text) {
       const bool clipboard_carried = options_.clipboard != nullptr;
       session->clipboard_stream = clipboard_carried && clipboard_stream_capable(j);
       session->clipboard_pull = clipboard_carried && caps.clipboard_pull;
+      // The receipt is a second field on a message type every client already
+      // parses, so it goes only to a viewer that said it understands the
+      // action: an older client would take `applied` for a remote copy.
+      session->clipboard_ack = clipboard_carried && caps.clipboard_ack;
       session->audio_opus = caps.audio_opus;
       if (!clipboard_carried) {
         session->channels &=
@@ -4488,6 +4493,7 @@ void session_controller::on_text(const std::string& text) {
                 {"video_push", session->push_enabled ? "1" : "0"},
                 {"clipboard_stream", session->clipboard_stream ? "1" : "0"},
                 {"clipboard_pull", session->clipboard_pull ? "1" : "0"},
+                {"clipboard_ack", session->clipboard_ack ? "1" : "0"},
                 {"channels", protocol::channel_list_string(session->channels)},
                 {"channels_requested",
                  protocol::channel_list_string(session->channels_requested)},
@@ -4634,6 +4640,7 @@ void session_controller::on_text(const std::string& text) {
     // capability the clipboard path needs.
     session->clipboard_stream = clipboard_stream_capable(j);
     session->clipboard_pull = bool_field(j, "clipboard_pull", false);
+    session->clipboard_ack = read_viewer_capabilities(j).clipboard_ack;
     const std::weak_ptr<session_controller> weak = weak_from_this();
     const uint32_t id = options_.access_requests->add(
         info,
@@ -5161,11 +5168,16 @@ void session_controller::on_text(const std::string& text) {
     // cannot publish rich text is dropped instead of failing the whole sync —
     // the text still arrives, exactly like a plain-text copy.
     std::string html = string_field(j, "html");
+    // Why a fragment the viewer sent did not reach the clipboard, as the
+    // receipt below reports it: "" when it landed, otherwise the same words
+    // the diag line and the counters use.
+    std::string html_dropped;
     const bool host_rich_text =
         options_.clipboard != nullptr && options_.clipboard->supports_rich_text();
     if (!html.empty() &&
         (html.size() > kMaxClipboardHtmlBytes || !host_rich_text)) {
       const bool too_large = html.size() > kMaxClipboardHtmlBytes;
+      html_dropped = too_large ? "too_large" : "no_rich_text";
       // Count it: the plain text still lands, so this is the difference between
       // "the copy arrived as plain text" and "the copy never arrived" when a
       // user reports lost formatting.
@@ -5240,6 +5252,27 @@ void session_controller::on_text(const std::string& text) {
       diag().log(diag_level::info, "clipboard.sync", std::string(), fields);
     }
 
+    // The receipt, for a viewer that said it understands it: one answer per
+    // copy, carrying what the aggregate counters in /api/stats can only show
+    // as totals. `html_dropped` names the cap that cost the formatting, so the
+    // page can tell the user instead of leaving them to notice a paste that
+    // lost its bold. Sent after the local write, never for an echo or a copy
+    // with no clipboard backend — those were not applied, and saying they were
+    // would be worse than saying nothing.
+    if (options_.clipboard != nullptr && session->clipboard_ack) {
+      uvcpp_json receipt;
+      receipt["type"] = "clipboard";
+      receipt["action"] = "applied";
+      receipt["text_bytes"] = static_cast<unsigned long long>(text.size());
+      receipt["html_bytes"] = static_cast<unsigned long long>(html.size());
+      if (!html_dropped.empty()) receipt["html_dropped"] = html_dropped;
+      send_json(transport.get(), receipt);
+      diag().log(diag_level::info, "clipboard.sync.ack", std::string(),
+                 {{"peer", peer_ip},
+                  {"text_bytes", std::to_string(text.size())},
+                  {"html_bytes", std::to_string(html.size())},
+                  {"html_dropped", html_dropped}});
+    }
     const clipboard_route route =
         clipboard_active_route(registry_, clipboard_allow_broadcast(options_.auth));
     log_clipboard_route(route, "relay", "kind", "text");

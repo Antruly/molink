@@ -382,6 +382,8 @@
     "controlHint": "Enable control to send keyboard and pointer input",
     "inputUnavailable": "Input injection unavailable",
     "inputRejected": "Input not delivered: {{message}}",
+    "clipboardHtmlTooLarge": "The other side got plain text only: this formatted copy is over 512 KiB, so it was sent as text",
+    "clipboardHtmlNoRichText": "The other side got plain text only: its clipboard cannot carry rich text",
     "clipboardOffer": "The remote clipboard has {{files}} file(s) ({{size}}); click to take them",
     "clipboardOfferProgress": "Taking remote files… {{received}} / {{total}}",
     "clipboardOfferFailed": "Could not take the remote files; nothing was put on the local clipboard",

@@ -91,6 +91,12 @@ struct session_info {
   /// Older clients only get the legacy path list, so a files-only
   /// `clipboard-sync` cannot clear their text clipboard.
   bool clipboard_pull = false;
+  /// The client advertised `clipboard.ack` in hello (nested) or `clipboard_ack`
+  /// (flat): it understands the `clipboard` action `applied` receipt the host
+  /// sends after a local copy lands, including why a fragment was dropped. A
+  /// client that stays quiet is never sent it, because an older client reads
+  /// every `clipboard` message as the remote value and would clear its own.
+  bool clipboard_ack = false;
   /// The client advertised `audio.opus` in hello (nested) or `audio_opus`
   /// (flat): it can decode Opus packets. The welcome then names the codec this
   /// session will actually receive, so a client that cannot decode keeps PCM.

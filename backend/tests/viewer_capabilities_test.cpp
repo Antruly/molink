@@ -37,7 +37,7 @@ void test_legacy_flat_hello() {
     "h264_stream":true,"vp9_stream":true,"vp8_stream":false,
     "av1":true,"av1_native":true,"webrtc":true,"seq_clock":true,
     "tile_deflate":true,"video_push":true,
-    "clipboard_stream":true,"clipboard_pull":true
+    "clipboard_stream":true,"clipboard_pull":true,"clipboard_ack":true
   })"));
   expect(!caps.nested_object, "flat hello has no object");
   expect(caps.h264, "flat h264_stream");
@@ -51,6 +51,7 @@ void test_legacy_flat_hello() {
   expect(caps.video_push, "flat video_push");
   expect(caps.clipboard_stream, "flat clipboard_stream");
   expect(caps.clipboard_pull, "flat clipboard_pull");
+  expect(caps.clipboard_ack, "flat clipboard_ack");
 }
 
 void test_object_hello() {
@@ -75,6 +76,7 @@ void test_object_hello() {
   expect(caps.video_push, "object video_push");
   expect(caps.clipboard_stream, "object clipboard.stream");
   expect(caps.clipboard_pull, "object clipboard.pull");
+  expect(!caps.clipboard_ack, "object without ack leaves the receipt off");
 }
 
 void test_object_wins_over_flat() {
@@ -133,13 +135,38 @@ void test_hyphenated_and_empty_hello() {
   expect(!array.nested_object, "non-object capabilities is ignored");
 }
 
+void test_clipboard_ack() {
+  // The per-copy receipt is opt-in: `clipboard.ack` in the object, or the flat
+  // `clipboard_ack` for hosts that only read the old shape. A viewer that says
+  // nothing must never be sent an `applied` message, because an older client
+  // reads every `clipboard` message as the remote value.
+  const viewer_capabilities object = read_viewer_capabilities(parse(R"({
+    "capabilities":{"clipboard":{"stream":true,"ack":true}}
+  })"));
+  expect(object.clipboard_ack, "object clipboard.ack");
+  const viewer_capabilities flat =
+      read_viewer_capabilities(parse(R"({"clipboard_ack":true})"));
+  expect(flat.clipboard_ack, "flat clipboard_ack");
+  // Both shapes at once: the object is the newer statement, so an explicit
+  // false wins over the flat true the page still sends for older hosts.
+  const viewer_capabilities off = read_viewer_capabilities(parse(R"({
+    "clipboard_ack":true,"capabilities":{"clipboard":{"ack":false}}
+  })"));
+  expect(!off.clipboard_ack, "object ack false overrides flat true");
+  const viewer_capabilities wrong = read_viewer_capabilities(
+      parse(R"({"capabilities":{"clipboard":{"ack":"yes"}}})"));
+  expect(!wrong.clipboard_ack, "string ack is not a boolean claim");
+}
+
 void test_json_shape() {
   viewer_capabilities caps;
   caps.h264 = true;
   caps.clipboard_pull = true;
+  caps.clipboard_ack = true;
   const uvcpp_json out = molink::viewer_capabilities_json(caps);
   expect(out["h264"].get<bool>(), "json carries h264");
   expect(out["clipboard_pull"].get<bool>(), "json carries clipboard_pull");
+  expect(out["clipboard_ack"].get<bool>(), "json carries clipboard_ack");
   expect(!out["vp9"].get<bool>(), "json carries the falses too");
   expect(out.contains("video_push"), "json names every field");
 }
@@ -153,6 +180,7 @@ int main() {
   test_partial_object_falls_back_per_field();
   test_unknown_and_wrong_types_are_ignored();
   test_hyphenated_and_empty_hello();
+  test_clipboard_ack();
   test_json_shape();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

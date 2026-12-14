@@ -382,6 +382,8 @@
     "controlHint": "开启控制后可操作远端",
     "inputUnavailable": "输入注入不可用",
     "inputRejected": "输入未送达：{{message}}",
+    "clipboardHtmlTooLarge": "对端只收到纯文本：这段格式内容超过 512 KiB，已按纯文本送达",
+    "clipboardHtmlNoRichText": "对端只收到纯文本：那台机器的剪贴板不支持富文本",
     "clipboardOffer": "远端剪贴板有 {{files}} 个文件（{{size}}），点此取出",
     "clipboardOfferProgress": "正在取出远端文件… {{received}} / {{total}}",
     "clipboardOfferFailed": "取出远端文件失败，未写入本机剪贴板",

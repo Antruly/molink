@@ -701,6 +701,25 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   `granted` 时读 `html`，否则只发文本；工具栏的“发送到远端”是一次真实点击，会直接
   尝试并可能在那时获得授权。读不到富文本时粘贴仍可用，只是没有格式。
 
+**服务端 → 客户端（观看端复制的回执）**
+
+```json
+{"type":"clipboard","action":"applied","text_bytes":5,"html_bytes":31}
+{"type":"clipboard","action":"applied","text_bytes":16,"html_bytes":0,"html_dropped":"too_large"}
+```
+
+- 只在观看端于 hello 里声明 `capabilities.clipboard.ack`（旧式平铺写法
+  `clipboard_ack`）时发送，每次成功的上行复制一条。原因是 `applied` 挂在 `clipboard`
+  这个消息类型上，而所有旧客户端都把它整条读成「远端剪贴板当前值」——不声明就收不到，
+  旧客户端的本机剪贴板不会被一条回执写成空串。
+- 字段是这次复制本身的结果，不是累计数：`text_bytes` 写进宿主剪贴板的文本字节数、
+  `html_bytes` 落地的格式字节数（被丢弃时为 0），`html_dropped` 只在格式被丢时出现，
+  取值与 `/api/stats` 的计数同一套词汇（`too_large` / `no_rich_text`）。回声被抑制的
+  复制、没有剪贴板后端的宿主都不发回执——那两种情况下本机剪贴板并没有被写。
+- `welcome.viewer_capabilities.clipboard_ack` 回报宿主实际登记的位，页面据此知道自己
+  会不会收到回执，而不是假设。日志 `clipboard.sync.ack` 记录同一条事实（`text_bytes`、
+  `html_bytes`、`html_dropped`），内容本身不进日志。
+
 ### 4.6 帧送达与关键帧
 
 - 帧包按会话独立编号（包头的 `seq`），每个响应至少包含一个帧包。
