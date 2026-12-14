@@ -625,15 +625,22 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 {"type":"clipboard","text":"hello from the remote machine","html":"<p>hello from the remote machine</p>"}
 ```
 
-- 支持文本（UTF8_STRING）与可选的富文本（`text/html`）：文本单条上限 192 KiB，
+- 支持文本与可选的富文本（`text/html`）：文本单条上限 192 KiB，
   `html` 上限 512 KiB。`html` 只在所有者同时提供了该格式时出现，客户端必须能只靠
   `text` 粘贴。
-- `set` 让服务端取得 X11 CLIPBOARD 所有权，本地应用随后粘贴即可得到该文本；带
-  `html` 时同一所有权同时提供 `text/html`，富文本编辑器粘贴保留格式，普通编辑器仍拿
+- `set` 让服务端接管宿主的本机剪贴板：X11 取得 CLIPBOARD 所有权，Windows 在
+  `EmptyClipboard` 之后写入 `CF_UNICODETEXT` 与（带 `html` 时）`HTML Format`，本地
+  应用随后粘贴即可得到该文本；带 `html` 时富文本编辑器粘贴保留格式，普通编辑器仍拿
   到纯文本。后端不支持富文本时丢弃 `html`、只保留文本。
-- `get` 异步请求当前所有者（X11 上先取 UTF8_STRING 再取 `text/html`，两次往返、同一
-  转移队列）；没有所有者或超时返回空字符串，`html` 为空时不下发该字段。宿主支持富文本
-  时 `welcome.clipboard_html` 为 `true`，页面据此决定是否请求/写入 HTML。
+- `get` 异步请求当前所有者：X11 上先取 UTF8_STRING 再取 `text/html`（两次往返、同一
+  转移队列），Windows 上打开一次剪贴板同时读 `CF_UNICODETEXT` 与 `HTML Format`，
+  两种格式必定属于同一次复制。没有所有者或超时返回空字符串，`html` 为空时不下发该
+  字段。宿主支持富文本时 `welcome.clipboard_html` 为 `true`，页面据此决定是否请求/
+  写入 HTML。
+- Windows 的 `HTML Format` 是带字节偏移头部的帧式文档（`Version` / `StartHTML` /
+  `EndHTML` / `StartFragment` / `EndFragment`），服务端负责组帧与解帧：写出的头部
+  用十位定点偏移（Word/Chrome 同款），读入时接受无补零、无 `Version` 行、偏移越界
+  等现实写法，取不到片段就退回整篇文档。macOS 的 `public.html` 尚未接线。
 - 剪贴板不可用时返回 `not_implemented`。
 
 **服务端 → 客户端（本地复制推送）**

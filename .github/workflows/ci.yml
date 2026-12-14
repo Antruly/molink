@@ -281,7 +281,7 @@ jobs:
       # cannot see.
       - name: Platform tests
         shell: bash
-        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process)$" --output-on-failure
+        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html)$" --output-on-failure
 
   macos-core:
     if: vars.UVCPP_REPO != ''

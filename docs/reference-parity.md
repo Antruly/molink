@@ -79,7 +79,7 @@
 |---|---|---|---|
 | 文本 | 双向（#74 按复制事件判定） | 双向 + owner 标记 | 对等 |
 | 图片 | PNG 双向（#79） | 支持 PNG/SVG | 对等 |
-| 富文本（HTML） | X11 后端能发布并读取 `text/html`；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.336）；观看端把两种格式写回本机剪贴板（`ClipboardItem`）。Windows/macOS 剪贴板后端、观看端读取本机 HTML 上行未接线 | 支持 HTML/RTF | 接近（宿主读写与观看端写回已通） |
+| 富文本（HTML） | X11 读写的 `text/html`，Windows 读写的 `HTML Format`（CF_HTML 帧，含偏移头部）；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.337）；观看端把两种格式写回本机剪贴板（`ClipboardItem`）。macOS `public.html` 与观看端读取本机 HTML 上行未接线 | 支持 HTML/RTF | 接近（Windows/Linux 宿主读写与观看端写回已通） |
 | RTF | 无 | 支持 | 落后 |
 | 文件（Windows） | OLE `FileContents` + `CF_HDROP` | `FILEDESCRIPTORW` + `FILECONTENTS` | 对等 |
 | 文件（Linux） | `text/uri-list` + FUSE 挂载 | `text/uri-list` | 对等 |

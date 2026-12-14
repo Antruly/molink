@@ -31,11 +31,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "clipboard/clipboard_files.h"
+#include "clipboard/cf_html.h"
 #include "clipboard/clipboard_image.h"
 #include "clipboard/clipboard_image_win.h"
 #include "clipboard/windows_data_object.h"
@@ -176,6 +178,15 @@ bool clipboard_may_hold_files() {
 /// private format. CF_DIB is the fallback every other application writes.
 UINT png_clipboard_format() {
   static const UINT format = RegisterClipboardFormatW(L"PNG");
+  return format;
+}
+
+/// Word, Chrome, LibreOffice and every other application that keeps
+/// formatting publish a CF_HTML-framed document under this name. The block is
+/// UTF-8; the framing itself lives in `clipboard/cf_html.h` so it is tested on
+/// every OS rather than only where a clipboard exists.
+UINT html_clipboard_format() {
+  static const UINT format = RegisterClipboardFormatW(L"HTML Format");
   return format;
 }
 
@@ -1626,6 +1637,23 @@ class windows_clipboard final : public clipboard_service {
   }
 
   void set_text(std::string text) override {
+    write_text(std::move(text), std::string());
+  }
+
+  /// Publishes the plain text and, when the caller supplied one, the CF_HTML
+  /// block describing the same copy. Both formats are written inside one
+  /// `EmptyClipboard`/`SetClipboardData` sequence, so a paste can never pick up
+  /// the text of one copy with the html of another.
+  void set_rich_text(std::string text, std::string html) override {
+    if (html.size() > kMaxClipboardHtmlBytes) html.clear();
+    write_text(std::move(text), std::move(html));
+  }
+
+  /// Word, Chrome and LibreOffice all read `HTML Format`, so the host can both
+  /// publish and read the formatted half here.
+  bool supports_rich_text() const override { return true; }
+
+  void write_text(std::string text, std::string html) {
     // A text copy replaces any delayed file offer this process owned. Clear
     // the source first so a render thread waiting on it wakes immediately.
     clear_lazy_registry("text clipboard replaced the file offer");
@@ -1633,6 +1661,10 @@ class windows_clipboard final : public clipboard_service {
     constexpr std::size_t kMaxText = 192 * 1024;
     if (text.size() > kMaxText) text.resize(kMaxText);
     const std::wstring wide = to_wide(text);
+    // Framed before the clipboard is held: the block is pure string work, and
+    // the clipboard is a shared resource other applications wait on.
+    const std::string block = html.empty() ? std::string() : build_cf_html(html);
+    const UINT html_format = block.empty() ? 0 : html_clipboard_format();
 
     for (int attempt = 0; attempt < 5; ++attempt) {
       // Name this process as the owner so the watcher (and another remote
@@ -1656,19 +1688,50 @@ class windows_clipboard final : public clipboard_service {
           GlobalFree(memory);
         }
       }
+      // CF_HTML block: UTF-8 bytes plus the terminator the format expects.
+      if (html_format != 0) {
+        const std::size_t html_bytes = block.size() + 1;
+        HGLOBAL html_memory = GlobalAlloc(GMEM_MOVEABLE, html_bytes);
+        if (html_memory != nullptr) {
+          void* target = GlobalLock(html_memory);
+          if (target != nullptr) {
+            std::memcpy(target, block.c_str(), html_bytes);
+            GlobalUnlock(html_memory);
+            if (SetClipboardData(html_format, html_memory) == nullptr) {
+              GlobalFree(html_memory);
+            }
+          } else {
+            GlobalFree(html_memory);
+          }
+        }
+      }
       CloseClipboard();
       return;
     }
   }
 
   void request_text(text_callback callback) override {
+    clipboard_rich_text value = read_rich_text();
+    if (callback) callback(std::move(value.text));
+  }
+
+  void request_rich_text(rich_text_callback callback) override {
+    if (!callback) return;
+    callback(read_rich_text());
+  }
+
+  /// Reads both flavours in one clipboard open.
+  ///
+  /// Windows hands a copy over as a unit, so unlike X11 there is no second
+  /// round trip and no window in which the text and the html could belong to
+  /// different copies. A block whose fragment is over the html cap, or that
+  /// does not parse, is reported as plain text.
+  clipboard_rich_text read_rich_text() {
+    clipboard_rich_text value;
     // Never force a delayed render: the host's own watcher runs four times a
     // second and would download the whole offer before anyone pastes.
-    if (lazy_hiding_or_lost()) {
-      if (callback) callback(std::string());
-      return;
-    }
-    std::string text;
+    if (lazy_hiding_or_lost()) return value;
+    const UINT html_format = html_clipboard_format();
     // Clipboard managers and other apps hold the clipboard for short bursts;
     // one failing OpenClipboard used to drop a whole sync round.
     for (int attempt = 0; attempt < 5; ++attempt) {
@@ -1681,7 +1744,28 @@ class windows_clipboard final : public clipboard_service {
         if (data != nullptr) {
           const wchar_t* wide = static_cast<const wchar_t*>(GlobalLock(data));
           if (wide != nullptr) {
-            text = to_utf8(wide);
+            value.text = to_utf8(wide);
+            GlobalUnlock(data);
+          }
+        }
+      }
+      if (html_format != 0 && IsClipboardFormatAvailable(html_format)) {
+        HANDLE data = GetClipboardData(html_format);
+        if (data != nullptr) {
+          const SIZE_T size = GlobalSize(data);
+          const void* bytes = GlobalLock(data);
+          if (bytes != nullptr) {
+            // The header is part of the block, so the read ceiling is the html
+            // cap plus room for a header and a long SourceURL.
+            if (size > 0 && size <= kMaxClipboardHtmlBytes + 16 * 1024) {
+              const cf_html_block parsed = parse_cf_html(
+                  std::string_view(static_cast<const char*>(bytes),
+                                   static_cast<std::size_t>(size)));
+              if (!parsed.fragment.empty() &&
+                  parsed.fragment.size() <= kMaxClipboardHtmlBytes) {
+                value.html = parsed.fragment;
+              }
+            }
             GlobalUnlock(data);
           }
         }
@@ -1689,7 +1773,7 @@ class windows_clipboard final : public clipboard_service {
       CloseClipboard();
       break;
     }
-    if (callback) callback(std::move(text));
+    return value;
   }
 
   /// Read the image currently on the clipboard, normalised to PNG.
