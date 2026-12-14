@@ -17,10 +17,19 @@ export interface KeyboardLocks {
 
 type ModifierSource = {
   getModifierState?: (key: string) => boolean
+  /// `false` marks an event the page built with `new KeyboardEvent()`. Only
+  /// missing on browsers too old to expose it, and those are treated as real.
+  isTrusted?: boolean
 } | null | undefined
 
 export function readKeyboardLocks(event: ModifierSource): KeyboardLocks | null {
   if (!event || typeof event.getModifierState !== 'function') return null
+  // A script-made event answers with the flags it was constructed with
+  // (`modifierCapsLock` defaults to false), not with the state of the keyboard
+  // in front of the user. Reporting that would tell the host both lock keys are
+  // off and flip them; the Android key strip builds its keys exactly this way,
+  // so its first press would clear the host's CapsLock.
+  if (event.isTrusted === false) return null
   try {
     return {
       caps: event.getModifierState('CapsLock'),
