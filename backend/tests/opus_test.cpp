@@ -6,9 +6,6 @@
 // libopus is opened with dlopen, exactly like the encoder does, so the test runs
 // on hosts where only the runtime package is installed.
 
-#include <dlfcn.h>
-
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +16,21 @@
 
 #include "audio/audio.h"
 #include "audio/opus_encoder.h"
+
+#if defined(_WIN32)
+
+// The Windows build has no libopus until the library ships with the installer;
+// opus_encoder_win32.cpp reports "unavailable" there. CTest reads 77 as skip.
+int main() {
+  std::printf("SKIP: the opus encoder is not bundled on this platform\n");
+  return 77;
+}
+
+#else
+
+#include <dlfcn.h>
+
+#include <algorithm>
 
 namespace {
 
@@ -357,3 +369,5 @@ int main() {
   std::printf("opus encoder: all checks passed\n");
   return 0;
 }
+
+#endif  // !defined(_WIN32)
