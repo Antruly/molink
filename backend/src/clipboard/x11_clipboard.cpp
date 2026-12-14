@@ -164,7 +164,30 @@ class x11_clipboard final : public clipboard_service {
   void set_text(std::string text) override {
     if (text.size() > kMaxClipboardBytes) text.resize(kMaxClipboardBytes);
     std::lock_guard<std::mutex> lock(queue_mutex_);
-    pending_sets_.push_back(std::move(text));
+    pending_text_sets_.push_back({std::move(text), std::string()});
+    wake();
+  }
+
+  /// Own CLIPBOARD for `text` plus an optional `text/html` flavour. Both
+  /// targets come from the same owner, which is how browsers and word
+  /// processors publish a formatted copy: an editor pastes UTF8_STRING, a rich
+  /// editor asks for text/html.
+  void set_rich_text(std::string text, std::string html) override {
+    if (text.size() > kMaxClipboardBytes) text.resize(kMaxClipboardBytes);
+    if (html.size() > kMaxClipboardHtmlBytes) html.clear();
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    pending_text_sets_.push_back({std::move(text), std::move(html)});
+    wake();
+  }
+
+  bool supports_rich_text() const override { return true; }
+
+  /// Text first, then text/html, on the same selection: an owner that has no
+  /// html answers the second request with `property = None`, which arrives
+  /// here as an empty string and is reported as "plain text only".
+  void request_rich_text(rich_text_callback callback) override {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    pending_rich_gets_.push_back(std::move(callback));
     wake();
   }
 
@@ -471,6 +494,7 @@ class x11_clipboard final : public clipboard_service {
     gnome_copied_ =
         XInternAtom(display_, "x-special/gnome-copied-files", False);
     png_ = XInternAtom(display_, "image/png", False);
+    html_ = XInternAtom(display_, "text/html", False);
     init_xfixes();
 
     // Clipboard commands are queued from other threads. Without a wakeup the
@@ -598,23 +622,27 @@ class x11_clipboard final : public clipboard_service {
 
   void pump_commands() {
     platform::x11_call_guard xlib;
-    std::deque<std::string> sets;
+    std::deque<text_set> sets;
     std::deque<std::vector<std::string>> file_sets;
     std::deque<image_set> image_sets;
     std::deque<text_callback> gets;
+    std::deque<rich_text_callback> rich_gets;
     std::deque<files_callback> file_gets;
     std::deque<image_callback> image_gets;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
-      sets.swap(pending_sets_);
+      sets.swap(pending_text_sets_);
       file_sets.swap(pending_file_sets_);
       image_sets.swap(pending_image_sets_);
       gets.swap(pending_gets_);
+      rich_gets.swap(pending_rich_gets_);
       file_gets.swap(pending_file_gets_);
       image_gets.swap(pending_image_gets_);
     }
 
-    for (std::string& text : sets) take_text_ownership(std::move(text));
+    for (text_set& set : sets) {
+      take_text_ownership(std::move(set.text), std::move(set.html));
+    }
     for (const std::vector<std::string>& paths : file_sets) {
       take_file_ownership(paths);
     }
@@ -641,6 +669,21 @@ class x11_clipboard final : public clipboard_service {
       while (!deferred_gets.empty()) {
         pending_gets_.push_front(std::move(deferred_gets.back()));
         deferred_gets.pop_back();
+      }
+    }
+    std::deque<rich_text_callback> deferred_rich_gets;
+    for (rich_text_callback& callback : rich_gets) {
+      if (getting_) {
+        deferred_rich_gets.push_back(std::move(callback));
+        continue;
+      }
+      start_rich_get(std::move(callback));
+    }
+    if (!deferred_rich_gets.empty()) {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      while (!deferred_rich_gets.empty()) {
+        pending_rich_gets_.push_front(std::move(deferred_rich_gets.back()));
+        deferred_rich_gets.pop_back();
       }
     }
     std::deque<files_callback> deferred_file_gets;
@@ -696,14 +739,16 @@ class x11_clipboard final : public clipboard_service {
     owner_state_.store(owns_ ? 1 : 0, std::memory_order_relaxed);
     if (!owns_) {
       owned_text_.clear();
+      owned_html_.clear();
       owned_png_.clear();
       owned_uri_list_.clear();
       owned_gnome_.clear();
     }
   }
 
-  void take_text_ownership(std::string text) {
+  void take_text_ownership(std::string text, std::string html) {
     owned_text_ = std::move(text);
+    owned_html_ = std::move(html);
     owned_png_.clear();
     owned_uri_list_.clear();
     owned_gnome_.clear();
@@ -713,6 +758,7 @@ class x11_clipboard final : public clipboard_service {
   void take_image_ownership(std::vector<uint8_t> png, std::string text) {
     owned_png_ = std::move(png);
     owned_text_ = std::move(text);
+    owned_html_.clear();
     owned_uri_list_.clear();
     owned_gnome_.clear();
     claim_ownership();
@@ -720,6 +766,7 @@ class x11_clipboard final : public clipboard_service {
 
   void take_file_ownership(const std::vector<std::string>& paths) {
     owned_text_.clear();
+    owned_html_.clear();
     owned_png_.clear();
     owned_uri_list_.clear();
     owned_gnome_.clear();
@@ -734,6 +781,41 @@ class x11_clipboard final : public clipboard_service {
     owned_uri_list_ = list + "\r\n";
     owned_gnome_ = "copy\n" + list + "\n";
     claim_ownership();
+  }
+
+  /// Start a rich-text read: the text half first, then `text/html` from the
+  /// same owner (see finish_get). Owners that publish only text answer the
+  /// second request with no property, which ends the sequence as plain text.
+  void start_rich_get(rich_text_callback callback) {
+    if (XGetSelectionOwner(display_, clipboard_) == None) {
+      if (callback) callback(clipboard_rich_text{});
+      return;
+    }
+    rich_get_callback_ = std::move(callback);
+    rich_html_phase_ = false;
+    rich_text_.clear();
+    begin_rich_transfer(utf8_, kMaxClipboardBytes, std::chrono::seconds(2));
+    XFlush(display_);
+  }
+
+  /// One half of a rich-text read. Kept separate from start_get because that
+  /// one installs the plain-text callback before the first conversion.
+  void begin_rich_transfer(Atom target, std::size_t max_bytes,
+                           std::chrono::milliseconds timeout) {
+    getting_ = true;
+    getting_files_ = false;
+    getting_image_ = false;
+    transfer_max_bytes_ = max_bytes;
+    transfer_total_bytes_ = 0;
+    transfer_overflow_ = false;
+    incremental_ = false;
+    get_buffer_.clear();
+    get_callback_ = nullptr;
+    file_get_callback_ = nullptr;
+    image_get_callback_ = nullptr;
+    get_deadline_ = std::chrono::steady_clock::now() + timeout;
+    XDeleteProperty(display_, window_, prop_);
+    XConvertSelection(display_, clipboard_, target, prop_, window_, CurrentTime);
   }
 
   void start_get(text_callback callback) {
@@ -811,6 +893,27 @@ class x11_clipboard final : public clipboard_service {
     getting_ = false;
     incremental_ = false;
     get_buffer_.clear();
+    if (rich_get_callback_) {
+      if (!rich_html_phase_ && !text.empty()) {
+        // The text arrived; now ask the same owner for the html half. This
+        // keeps the transfer one-at-a-time like every other request.
+        rich_text_ = std::move(text);
+        rich_html_phase_ = true;
+        begin_rich_transfer(html_, kMaxClipboardHtmlBytes,
+                            std::chrono::seconds(2));
+        XFlush(display_);
+        return;
+      }
+      rich_text_callback callback = std::move(rich_get_callback_);
+      rich_get_callback_ = nullptr;
+      clipboard_rich_text value;
+      value.text = std::move(rich_text_);
+      if (rich_html_phase_) value.html = std::move(text);
+      rich_text_.clear();
+      rich_html_phase_ = false;
+      if (callback) callback(std::move(value));
+      return;
+    }
     text_callback callback = std::move(get_callback_);
     get_callback_ = nullptr;
     if (callback) callback(std::move(text));
@@ -906,7 +1009,8 @@ class x11_clipboard final : public clipboard_service {
       if (request.target == targets_) {
         // An image and its text are published together; TARGETS lists both so
         // an editor still finds UTF8_STRING and a viewer finds image/png.
-        Atom supported[5];
+        // `text/html` rides next to UTF8_STRING for apps that keep formatting.
+        Atom supported[6];
         int count = 0;
         supported[count++] = targets_;
         if (has_files) {
@@ -916,6 +1020,9 @@ class x11_clipboard final : public clipboard_service {
           supported[count++] = utf8_;
           supported[count++] = text_;
           supported[count++] = XA_STRING;
+          if (!owned_html_.empty() && !text_only) {
+            supported[count++] = html_;
+          }
           if (!owned_png_.empty() && !text_only) supported[count++] = png_;
         }
         XChangeProperty(display_, request.requestor, property, XA_ATOM, 32,
@@ -934,6 +1041,13 @@ class x11_clipboard final : public clipboard_service {
             PropModeReplace,
             reinterpret_cast<const unsigned char*>(payload.data()),
             static_cast<int>(payload.size()));
+        notify.property = property;
+      } else if (!text_only && !has_files && request.target == html_ &&
+                 !owned_html_.empty()) {
+        XChangeProperty(
+            display_, request.requestor, property, html_, 8, PropModeReplace,
+            reinterpret_cast<const unsigned char*>(owned_html_.data()),
+            static_cast<int>(owned_html_.size()));
         notify.property = property;
       } else if (!text_only && !has_files && request.target == png_ &&
                  !owned_png_.empty()) {
@@ -1037,6 +1151,7 @@ class x11_clipboard final : public clipboard_service {
   Atom uri_list_ = None;
   Atom gnome_copied_ = None;
   Atom png_ = None;
+  Atom html_ = None;
 
   struct image_set {
     std::vector<uint8_t> png;
@@ -1067,15 +1182,24 @@ class x11_clipboard final : public clipboard_service {
   std::atomic<bool> running_{false};
   std::atomic<bool> available_{false};
 
+  struct text_set {
+    std::string text;
+    std::string html;
+  };
+
   std::mutex queue_mutex_;
-  std::deque<std::string> pending_sets_;
+  std::deque<text_set> pending_text_sets_;
   std::deque<std::vector<std::string>> pending_file_sets_;
   std::deque<image_set> pending_image_sets_;
   std::deque<text_callback> pending_gets_;
+  std::deque<rich_text_callback> pending_rich_gets_;
   std::deque<files_callback> pending_file_gets_;
   std::deque<image_callback> pending_image_gets_;
 
   std::string owned_text_;
+  /// `text/html` flavour published next to `owned_text_`; empty when the copy
+  /// had no rich half. Cleared by every other take_*_ownership.
+  std::string owned_html_;
   std::vector<uint8_t> owned_png_;
   std::string owned_uri_list_;
   std::string owned_gnome_;
@@ -1102,6 +1226,12 @@ class x11_clipboard final : public clipboard_service {
   text_callback get_callback_;
   files_callback file_get_callback_;
   image_callback image_get_callback_;
+  /// Rich-text read: the text half is delivered first, then the html half is
+  /// requested from the same owner. `rich_html_phase_` says which half is in
+  /// flight; `rich_text_` holds the text until both are done.
+  rich_text_callback rich_get_callback_;
+  bool rich_html_phase_ = false;
+  std::string rich_text_;
 };
 
 }  // namespace

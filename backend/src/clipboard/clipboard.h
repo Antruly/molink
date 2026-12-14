@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -54,6 +55,20 @@ inline std::string clipboard_file_relative(const clipboard_file& file) {
   return file.rel.empty() ? file.name : file.rel;
 }
 
+/// Text plus its rich flavour. `html` is the `text/html` fragment a browser or
+/// word processor publishes next to the plain text (same clipboard, two
+/// targets). Empty `html` means the clipboard carries plain text only.
+struct clipboard_rich_text {
+  std::string text;
+  std::string html;
+};
+
+/// Ceiling for the `text/html` flavour, on both the read and the write path.
+/// Inline styles make a fragment several times larger than the text it
+/// describes, so it gets its own (larger) cap; past it the html half is
+/// dropped and the plain text still goes through.
+constexpr std::size_t kMaxClipboardHtmlBytes = 512 * 1024;
+
 /// Text clipboard synchronization with the local display.
 ///
 /// Requests are asynchronous because X11 selection transfer involves a
@@ -75,6 +90,33 @@ class clipboard_service {
   /// Ask the current owner for text. Calls back with an empty string when the
   /// clipboard is empty or the owner does not answer.
   virtual void request_text(text_callback callback) = 0;
+
+  /// Ask for text plus its `text/html` flavour in one round trip. `html` is
+  /// empty when the owner publishes none. Same threading rules as
+  /// `request_text`: the callback runs on the backend's own thread.
+  using rich_text_callback = std::function<void(clipboard_rich_text)>;
+
+  /// Publish `text` and, when non-empty, the matching `text/html` flavour so
+  /// a paste into a word processor keeps the formatting. Backends without
+  /// rich text keep the text and drop `html`.
+  virtual void set_rich_text(std::string text, std::string html) {
+    (void)html;
+    set_text(std::move(text));
+  }
+
+  /// Ask the current owner for text and its html flavour.
+  virtual void request_rich_text(rich_text_callback callback) {
+    if (!callback) return;
+    request_text([callback = std::move(callback)](std::string text) {
+      clipboard_rich_text value;
+      value.text = std::move(text);
+      callback(std::move(value));
+    });
+  }
+
+  /// True when this backend can publish and read `text/html`, which is what
+  /// the welcome's `clipboard_html` announces to the viewer.
+  virtual bool supports_rich_text() const { return false; }
 
   /// File clipboard (Explorer Ctrl+C). Backends without it return an empty
   /// list and refuse set_files.

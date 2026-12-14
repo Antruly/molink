@@ -2426,6 +2426,10 @@ void send_welcome(session_transport* transport, const session_info& session,
                                opt.clipboard->available() && clipboard_allowed;
   j["clipboard"] = clipboard_ready;
   j["clipboard_backend"] = opt.clipboard ? opt.clipboard->backend() : "none";
+  // The host can publish and read `text/html` next to the plain text, so a
+  // `clipboard` get may come back with an `html` field. Old viewers ignore it.
+  j["clipboard_html"] = clipboard_ready && opt.clipboard != nullptr &&
+                        opt.clipboard->supports_rich_text();
   // The host can serve a viewer's `clipboard-pull` range requests: files the
   // host user copied can be pasted on the viewer's machine without staging
   // them there first.
@@ -5191,16 +5195,23 @@ void session_controller::on_text(const std::string& text) {
     }
     if (action == "set") {
       std::string text_value = string_field(j, "text");
+      std::string html_value = string_field(j, "html");
       constexpr std::size_t kMaxText = 192 * 1024;
       if (text_value.size() > kMaxText) {
         send_error(transport.get(), "clipboard_too_large",
                    "clipboard text exceeds 192 KiB");
         return;
       }
+      if (html_value.size() > kMaxClipboardHtmlBytes) {
+        send_error(transport.get(), "clipboard_too_large",
+                   "clipboard html exceeds 512 KiB");
+        return;
+      }
       diag().log(diag_level::info, "clipboard.set", std::string(),
                  {{"peer", peer_ip},
                   {"direction", "in"},
-                  {"bytes", std::to_string(text_value.size())}});
+                  {"bytes", std::to_string(text_value.size())},
+                  {"html_bytes", std::to_string(html_value.size())}});
       const std::string stored_hash = clipboard_hash(text_value);
       const std::string key =
           clipboard_text_key(stored_hash, text_value.size());
@@ -5208,7 +5219,12 @@ void session_controller::on_text(const std::string& text) {
                                   clipboard_echo_direction::received,
                                   now_ms());
       clipboard_note_last_text(key);
-      options_.clipboard->set_text(std::move(text_value));
+      if (html_value.empty()) {
+        options_.clipboard->set_text(std::move(text_value));
+      } else {
+        options_.clipboard->set_rich_text(std::move(text_value),
+                                          std::move(html_value));
+      }
       clipboard_reset_files_signature();
       return;
     }
@@ -5216,21 +5232,26 @@ void session_controller::on_text(const std::string& text) {
       auto registry_ref = registry_;
       auto post = options_.post;
       const uint32_t session_id = session->id;
-      options_.clipboard->request_text(
-          [registry_ref, post, session_id](std::string clipboard_text) {
+      options_.clipboard->request_rich_text(
+          [registry_ref, post, session_id](clipboard_rich_text value) {
             if (!post) return;
-            post([registry_ref, session_id,
-                  clipboard_text = std::move(clipboard_text)] {
+            post([registry_ref, session_id, value = std::move(value)] {
               const auto live = registry_ref->find(session_id);
               if (!live) return;
               const std::shared_ptr<session_transport> transport =
                   live->transport.lock();
               if (!transport) return;
               diag().log(diag_level::info, "clipboard.get", std::string(),
-                         {{"bytes", std::to_string(clipboard_text.size())}});
+                         {{"bytes", std::to_string(value.text.size())},
+                          {"html_bytes", std::to_string(value.html.size())}});
               uvcpp_json reply;
               reply["type"] = "clipboard";
-              reply["text"] = clipboard_text;
+              reply["text"] = value.text;
+              if (!value.html.empty()) {
+                // Only sent when the owner actually published the flavour, so
+                // an old viewer never has to test for an empty field.
+                reply["html"] = value.html;
+              }
               send_json(transport.get(), reply);
             });
           });

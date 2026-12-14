@@ -79,8 +79,8 @@
 |---|---|---|---|
 | 文本 | 双向（#74 按复制事件判定） | 双向 + owner 标记 | 对等 |
 | 图片 | PNG 双向（#79） | 支持 PNG/SVG | 对等 |
-| 富文本 | 后端已能发/写 HTML+RTF，**前端应用侧未接线** | 支持 HTML/RTF | 落后（半成品，未合入） |
-| HTML / RTF | 无 | 支持 | 落后 |
+| 富文本（HTML） | X11 后端能发布并读取 `text/html`，协议 `clipboard` 消息带可选的 `html` 字段、`welcome.clipboard_html` 宣告（0.12.335）；Windows/macOS 后端与观看端应用侧未接线 | 支持 HTML/RTF | 落后（宿主侧首段已通） |
+| RTF | 无 | 支持 | 落后 |
 | 文件（Windows） | OLE `FileContents` + `CF_HDROP` | `FILEDESCRIPTORW` + `FILECONTENTS` | 对等 |
 | 文件（Linux） | `text/uri-list` + FUSE 挂载 | `text/uri-list` | 对等 |
 | 文件（macOS） | 真实路径（无虚拟） | `NSPasteboardItemDataProvider` | 落后 |
