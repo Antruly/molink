@@ -5,20 +5,27 @@
 
 namespace molink {
 
-/// What happened to clipboard copies that arrived from a viewer and were
-/// applied to this machine's clipboard.
+/// What happened to clipboard copies, in both directions, as process totals.
 ///
-/// The log already says `clipboard.sync` per copy, but a log line has no total
-/// and a panel cannot read it. These counters let `/api/stats` answer the two
-/// questions a user actually asks — "did my copy land, and did the formatting
-/// survive?" — without parsing the log: an applied copy is one `applied`, and
-/// one that also published `text/html` is one `applied_rich`; the `dropped_*`
-/// pair explains a copy that arrived with formatting but landed as plain text.
+/// The log already says `clipboard.sync` per copy and `clipboard.announce` per
+/// host copy, but a log line has no total and a panel cannot read it. These
+/// counters answer the two questions a user actually asks — "did my copy land,
+/// and did the formatting survive?" — without parsing the log.
+///
+/// Viewer -> host: an applied copy is one `applied`, and one that also
+/// published `text/html` is one `applied_rich`; the `html_dropped_*` pair
+/// explains a copy that arrived with formatting but landed as plain text.
+///
+/// Host -> viewer: a copy made on this machine is one `announced`, one that
+/// carried formatting is one `announced_rich`, and one that had no viewer to
+/// route to (nobody connected, or the clipboard channel was off) is one
+/// `announced_unrouted`. That last number is the difference between "the other
+/// side never got it" and "the other side was not there to get it".
 ///
 /// Every counter is process-wide and monotonic (the host has exactly one
 /// clipboard). They are never reset by a session ending, so a value that keeps
 /// climbing after the viewer leaves is a real write, and a host that has never
-/// received a copy reports zeros rather than a missing field.
+/// seen a copy reports zeros rather than a missing field.
 struct clipboard_sync_counters {
   /// Copies written to the local clipboard (text and rich alike).
   std::atomic<uint64_t> applied{0};
@@ -30,12 +37,21 @@ struct clipboard_sync_counters {
   /// `text/html` halves dropped because this host's clipboard backend cannot
   /// publish rich text; the plain text still arrived.
   std::atomic<uint64_t> html_dropped_no_rich_text{0};
+  /// Copies made on this machine and offered to the viewers.
+  std::atomic<uint64_t> announced{0};
+  /// The subset of `announced` that carried a `text/html` flavour.
+  std::atomic<uint64_t> announced_rich{0};
+  /// The subset of `announced` that reached no viewer at all.
+  std::atomic<uint64_t> announced_unrouted{0};
 
   void reset() {
     applied.store(0, std::memory_order_relaxed);
     applied_rich.store(0, std::memory_order_relaxed);
     html_dropped_too_large.store(0, std::memory_order_relaxed);
     html_dropped_no_rich_text.store(0, std::memory_order_relaxed);
+    announced.store(0, std::memory_order_relaxed);
+    announced_rich.store(0, std::memory_order_relaxed);
+    announced_unrouted.store(0, std::memory_order_relaxed);
   }
 };
 

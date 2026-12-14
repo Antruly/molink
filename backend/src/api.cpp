@@ -4595,14 +4595,19 @@ app.get("/api/state",
             }
             j["audio"] = std::move(audio);
 
-            // Clipboard, viewer -> host: the totals a user's question needs
-            // ("did the copy land, did the formatting survive") as numbers
-            // instead of log lines. `applied` counts copies written to this
-            // machine's clipboard; `applied_rich` the subset that published
-            // `text/html`; the `html_dropped_*` pair counts fragments that
-            // arrived but could not be published while the plain text landed.
+            // Clipboard: the totals a user's question needs ("did the copy
+            // land, did the formatting survive") as numbers instead of log
+            // lines, in both directions. Viewer -> host: `applied` counts
+            // copies written to this machine's clipboard, `applied_rich` the
+            // subset that published `text/html`, and the `html_dropped_*` pair
+            // counts fragments that arrived but could not be published while
+            // the plain text landed. Host -> viewer: `announced` counts copies
+            // made here and offered to the viewers, `announced_rich` those that
+            // carried formatting, `announced_unrouted` those no viewer took —
+            // the difference between "the other side never got it" and "the
+            // other side was not there to get it".
             // Lifetime values, like every other total here: a host that has
-            // never received a copy reports zeros, which is not the same as an
+            // never seen a copy reports zeros, which is not the same as an
             // older core that omits the object.
             {
               const clipboard_sync_counters& counts = clipboard_counters();
@@ -4623,6 +4628,12 @@ app.get("/api/state",
               clipboard["html_dropped_no_rich_text"] =
                   counts.html_dropped_no_rich_text.load(
                       std::memory_order_relaxed);
+              clipboard["announced"] =
+                  counts.announced.load(std::memory_order_relaxed);
+              clipboard["announced_rich"] =
+                  counts.announced_rich.load(std::memory_order_relaxed);
+              clipboard["announced_unrouted"] =
+                  counts.announced_unrouted.load(std::memory_order_relaxed);
               j["clipboard"] = std::move(clipboard);
             }
 

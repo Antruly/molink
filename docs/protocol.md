@@ -656,6 +656,13 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   会话连接/切换标签快照、兜底轮询。所有者同时提供了 `text/html` 时一并带 `html`
   （上限 512 KiB，超限只发文本）；`html` 只描述同一个 `text`，两次读到的内容不一致
   （期间有人又复制了）时不带。
+- 下发这一侧也有可读的总数，在 `/api/stats` 的 `clipboard` 块里：`announced`（在这里
+  发生并向下发过的本机复制份数）、`announced_rich`（其中带 `html` 的份数）、
+  `announced_unrouted`（下发时没有任何观众可投的份数——没人连着，或通道被关掉）。
+  按份计不按观众计，广播给三个观众仍是一；`announced_unrouted` 是「对面没收到」和
+  「对面根本不在」的区别。日志 `clipboard.announce` 带同一组事实（`viewers`、
+  `active`、`reason`），并用 `source=watch|poll` 标出是哪条路径发现的这次复制——
+  变化监视与兜底轮询共用同一段下发代码，一次复制不会被数两次。
 - 观看端把两种格式写进同一个本机剪贴板条目（`ClipboardItem` 的 `text/html` +
   `text/plain`）：富文本编辑器粘贴保留格式，普通编辑器仍拿到纯文本。页面没有
   `ClipboardItem`、或宿主壳只有单个文本槽（Android）时只写文本，粘贴不失败。

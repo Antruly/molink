@@ -769,6 +769,105 @@ async def clipboard_rich_sync_session(port: int, text: str, html: str,
     return result
 
 
+async def host_clipboard_announce_session(port: int, aux_port: int, text: str,
+                                          html: str, text_after: str,
+                                          timeout: float) -> dict:
+    """A copy made on this machine by another app reaches the viewer.
+
+    Two cores share one X11 selection: the host under test, and a second core
+    that plays "some other application" by writing to the same clipboard from
+    its own viewer. That is the same path a real Ctrl+C takes — an external
+    owner appears — without needing xclip/xsel on the runner. The host's
+    watcher must hand the copy to its viewer (formatting included) and count it
+    in `/api/stats`; a second copy made after that viewer left must be counted
+    as unrouted, because nobody was there to take it.
+    """
+    result: dict[str, Any] = {"error": None, "viewer_text": "",
+                              "viewer_html": "", "aux_error": None,
+                              "asked_after": False}
+
+    async def open_viewer(target_port: int, name: str):
+        device = http_json(target_port, "/api/device")
+        token = device["code"]["value"]
+        url = f"ws://127.0.0.1:{target_port}/ws/session?token={token}"
+        ws = await websockets.connect(url, max_size=None, open_timeout=10)
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": name,
+            "intent": "desktop",
+            "capabilities": {"channels": ["video", "clipboard"]},
+        }))
+        while True:
+            message = await asyncio.wait_for(ws.recv(), timeout=10)
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "welcome":
+                return ws, data
+            if data.get("type") == "error":
+                await ws.close()
+                raise RuntimeError(f"{data.get('code')}: {data.get('message')}")
+
+    async def set_clipboard(ws, value: str, fragment: str) -> None:
+        # `clipboard` action=set is the viewer's way of putting a copy on this
+        # machine's clipboard; through the shared selection it is what the
+        # other core reads as an external copy.
+        await ws.send(json.dumps({"type": "clipboard", "action": "set",
+                                  "text": value, "html": fragment}))
+
+    subject, _ = await open_viewer(port, "functional-announce")
+    try:
+        # A viewer that just connected is first handed the current clipboard
+        # (the connect snapshot), and the watcher is registered on the same
+        # path. Let both settle before the copy under test, otherwise the
+        # snapshot can read the new value and the checks below would be
+        # reading the wrong sender.
+        await asyncio.sleep(1.5)
+        quiet_until = time.time() + 2.0
+        while time.time() < quiet_until:
+            try:
+                await asyncio.wait_for(subject.recv(), timeout=0.5)
+            except asyncio.TimeoutError:
+                break
+        aux, _ = await open_viewer(aux_port, "functional-other-app")
+        try:
+            await set_clipboard(aux, text, html)
+            deadline = time.time() + max(5.0, timeout / 2)
+            while time.time() < deadline:
+                try:
+                    message = await asyncio.wait_for(
+                        subject.recv(), timeout=max(0.2, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    continue
+                data = json.loads(message)
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    break
+                if (data.get("type") == "clipboard-sync"
+                        and data.get("text") == text):
+                    result["viewer_text"] = data.get("text", "")
+                    result["viewer_html"] = data.get("html", "")
+                    break
+        finally:
+            await aux.close()
+    finally:
+        await subject.close()
+
+    # Nobody is on the clipboard channel now: the same kind of copy has to be
+    # counted as unrouted rather than silently lost.
+    await asyncio.sleep(0.5)
+    grace, _ = await open_viewer(aux_port, "functional-other-app-2")
+    try:
+        await set_clipboard(grace, text_after, "")
+        await asyncio.sleep(1.0)
+        result["asked_after"] = True
+    finally:
+        await grace.close()
+    return result
+
+
 async def channel_gate_session(port: int, token: str, channels: list,
                                message: dict, timeout: float) -> dict:
     """Send one message on a declared channel set and collect the answers.
@@ -2092,6 +2191,71 @@ def main() -> int:
         check(int(clip.get("applied") or 0) > applied_before,
               f"/api/stats counts the over-cap copy as applied "
               f"({applied_before} -> {clip.get('applied')})")
+
+        # Host -> viewer, the other direction: a copy made on this machine has
+        # to reach the viewer with its formatting, and has to be countable.
+        # The copy comes from a second core writing the same X11 selection,
+        # which is the path an editor's Ctrl+C takes. Only a shared X11
+        # selection lets two processes hand a clipboard to each other; the
+        # Windows and macOS backends have their own unit tests.
+        if clip.get("backend") == "x11-selection":
+            aux_port = free_port()
+            aux_dir = os.path.join(workdir, "auxhost")
+            os.makedirs(aux_dir, exist_ok=True)
+            shutil.copyfile(os.path.join(workdir, "settings"),
+                            os.path.join(aux_dir, "settings"))
+            aux = start_core(args.core, aux_dir, aux_port, ["--no-capture"])
+            try:
+                if check(wait_for_host(aux_port, time.time() + 20),
+                         "the second host (another app on this desktop) "
+                         "answers /healthz"):
+                    host_text = "FUNC-HOST-COPY"
+                    host_html = "<p><b>FUNC-HOST-COPY</b> \u4e2d\u6587</p>"
+                    after_text = "FUNC-HOST-COPY-NOVIEWER"
+                    announced_before = int(clip.get("announced") or 0)
+                    rich_out_before = int(clip.get("announced_rich") or 0)
+                    unrouted_before = int(clip.get("announced_unrouted") or 0)
+                    ann = asyncio.run(host_clipboard_announce_session(
+                        port, aux_port, host_text, host_html, after_text,
+                        args.timeout))
+                    check(ann["error"] is None,
+                          f"the host copy does not error the viewer "
+                          f"({ann['error']})")
+                    if clip.get("rich_text") is True:
+                        check(ann["viewer_text"] == host_text,
+                              f"a copy made on the host reaches the viewer "
+                              f"({ann['viewer_text']!r})")
+                        check(host_html in ann["viewer_html"],
+                              f"the host copy keeps its html on the way out "
+                              f"({len(ann['viewer_html'])} chars)")
+                    else:
+                        print("note: host clipboard cannot publish html; "
+                              "rich host copy not exercised")
+                    stats = http_json(port, "/api/stats", token=api_token)
+                    clip_out = stats.get("clipboard") or {}
+                    announced_after = int(clip_out.get("announced") or 0)
+                    rich_out_after = int(clip_out.get("announced_rich") or 0)
+                    unrouted_after = int(clip_out.get("announced_unrouted") or 0)
+                    check(announced_after - announced_before == 2,
+                          f"/api/stats counts both host copies "
+                          f"({announced_before} -> {announced_after})")
+                    if clip.get("rich_text") is True:
+                        check(rich_out_after - rich_out_before >= 1,
+                              f"/api/stats counts the formatted host copy "
+                              f"({rich_out_before} -> {rich_out_after})")
+                    check(unrouted_after - unrouted_before == 1,
+                          f"/api/stats says one host copy had no viewer "
+                          f"({unrouted_before} -> {unrouted_after})")
+            finally:
+                aux.terminate()
+                try:
+                    aux.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    aux.kill()
+        else:
+            print(f"note: host clipboard backend {clip.get('backend')!r} "
+                  "cannot share a selection with a second process; "
+                  "host copy announce not exercised")
 
         check(core.poll() is None, "core is still running after the suite")
     finally:
