@@ -712,7 +712,7 @@ async def clipboard_rich_sync_session(port: int, text: str, html: str,
     tests.
     """
     result: dict[str, Any] = {"error": None, "host_text": "", "host_html": "",
-                              "asked": 0, "welcome": {}}
+                              "asked": 0, "welcome": {}, "receipts": []}
     token = http_json(port, "/api/device")["code"]["value"]
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
 
@@ -732,6 +732,13 @@ async def clipboard_rich_sync_session(port: int, text: str, html: str,
             if data.get("type") == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 return None
+            # The per-copy receipt arrives on the same socket and in its own
+            # turn; it is not the clipboard value, so it must not satisfy the
+            # `clipboard` read the caller is waiting for.
+            if data.get("type") == "clipboard" and \
+                    data.get("action") == "applied":
+                result["receipts"].append(data)
+                continue
             if data.get("type") == want:
                 return data
         return None
@@ -741,7 +748,12 @@ async def clipboard_rich_sync_session(port: int, text: str, html: str,
             "type": "hello",
             "name": "functional-rich-clip",
             "intent": "desktop",
-            "capabilities": {"channels": ["video", "clipboard"]},
+            "capabilities": {
+                "channels": ["video", "clipboard"],
+                # `ack` is what makes the host answer each copy with a
+                # receipt; a viewer that does not send it must never see one.
+                "clipboard": {"stream": True, "pull": True, "ack": True},
+            },
         }))
         welcome = await read_until(ws, "welcome", time.time() + 10)
         if welcome is None:
@@ -766,6 +778,52 @@ async def clipboard_rich_sync_session(port: int, text: str, html: str,
             if result["host_html"]:
                 break
             await asyncio.sleep(0.2)
+    return result
+
+
+async def clipboard_receipt_withheld_session(port: int, text: str,
+                                             timeout: float) -> dict:
+    """A viewer that did not ask for receipts must never be sent one.
+
+    `applied` rides on the `clipboard` message type, which every client reads
+    as the remote clipboard value. A host that sent it unconditionally would
+    make each older client write an empty string over its own clipboard on
+    every local copy, so the absence here is as important as the receipt.
+    """
+    result: dict[str, Any] = {"error": None, "receipts": 0, "sent": False}
+    token = http_json(port, "/api/device")["code"]["value"]
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-no-ack",
+            "intent": "desktop",
+            "capabilities": {"channels": ["video", "clipboard"]},
+        }))
+        deadline = time.time() + max(5.0, timeout / 4)
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "welcome" and not result["sent"]:
+                await ws.send(json.dumps({"type": "clipboard-sync",
+                                          "text": text}))
+                result["sent"] = True
+                # Give the host the same window it uses for the receipted
+                # viewer; anything it meant to send has landed by now.
+                await asyncio.sleep(1.5)
+                continue
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                break
+            if data.get("type") == "clipboard" and \
+                    data.get("action") == "applied":
+                result["receipts"] += 1
     return result
 
 
@@ -2149,6 +2207,33 @@ def main() -> int:
             print("note: host has no text/html clipboard backend; "
                   "rich clipboard sync not exercised")
 
+        # What the viewer is told about the copy it just made: one receipt per
+        # `clipboard-sync`, because the page asked for it in hello. Without it
+        # a user who pasted on the host and got plain text has only the totals
+        # in /api/stats to look at, and no way to know it was this copy.
+        receipts = rich.get("receipts") or []
+        check(len(receipts) >= 1,
+              f"the host acknowledges the copy it applied "
+              f"({len(receipts)} receipt(s))")
+        if receipts:
+            receipt = receipts[-1]
+            check(int(receipt.get("text_bytes") or 0) == len(rich_text.encode()),
+                  f"the receipt reports the text that landed "
+                  f"({receipt.get('text_bytes')} bytes, "
+                  f"sent {len(rich_text.encode())})")
+            if (rich.get("welcome") or {}).get("clipboard_html") is True:
+                check(int(receipt.get("html_bytes") or 0) ==
+                      len(rich_html.encode()),
+                      f"the receipt reports the fragment that landed "
+                      f"({receipt.get('html_bytes')} bytes, "
+                      f"sent {len(rich_html.encode())})")
+                check("html_dropped" not in receipt,
+                      f"a fragment that landed is not reported as dropped "
+                      f"({receipt.get('html_dropped')!r})")
+            print(f"note: copy receipt text={receipt.get('text_bytes')} B "
+                  f"html={receipt.get('html_bytes')} B "
+                  f"dropped={receipt.get('html_dropped') or 'none'}")
+
         # The same two outcomes as numbers on /api/stats: a copy that kept its
         # formatting, then one whose fragment is over the cap. The counters are
         # what a panel shows, so the suite proves they move for the paths it
@@ -2191,6 +2276,26 @@ def main() -> int:
         check(int(clip.get("applied") or 0) > applied_before,
               f"/api/stats counts the over-cap copy as applied "
               f"({applied_before} -> {clip.get('applied')})")
+
+        # The receipt has to name the cap, not just stay silent: "the text
+        # arrived, the bold did not" is only actionable when the reason is on
+        # the wire, and 0 fragment bytes says the host stored none of it.
+        oversize_receipts = oversize.get("receipts") or []
+        check(len(oversize_receipts) >= 1,
+              f"an over-cap copy is acknowledged too "
+              f"({len(oversize_receipts)} receipt(s))")
+        if oversize_receipts:
+            dropped = oversize_receipts[-1]
+            check(dropped.get("html_dropped") == "too_large",
+                  f"the receipt names the cap that dropped the fragment "
+                  f"({dropped.get('html_dropped')!r})")
+            check(int(dropped.get("html_bytes") or 0) == 0,
+                  f"the receipt reports no fragment bytes for a dropped one "
+                  f"({dropped.get('html_bytes')})")
+            check(int(dropped.get("text_bytes") or 0) ==
+                  len(oversize_text.encode()),
+                  f"the over-cap receipt still reports the text "
+                  f"({dropped.get('text_bytes')} bytes)")
 
         # Host -> viewer, the other direction: a copy made on this machine has
         # to reach the viewer with its formatting, and has to be countable.
@@ -2256,6 +2361,21 @@ def main() -> int:
             print(f"note: host clipboard backend {clip.get('backend')!r} "
                   "cannot share a selection with a second process; "
                   "host copy announce not exercised")
+
+        # Last of all, the other side of the receipt contract: a viewer that
+        # never declared `clipboard.ack` gets none, because every older client
+        # reads a `clipboard` message as the remote value. Kept after the
+        # announce checks because it leaves another value on the host
+        # clipboard, and those checks count a watcher window.
+        token = http_json(port, "/api/device")["code"]["value"]
+        withheld = asyncio.run(clipboard_receipt_withheld_session(
+            port, "FUNC-CLIP-NOACK", args.timeout))
+        check(withheld["error"] is None and withheld["sent"],
+              f"a viewer without the receipt capability still syncs "
+              f"({withheld['error']})")
+        check(withheld["receipts"] == 0,
+              f"a viewer without clipboard.ack is never sent a receipt "
+              f"({withheld['receipts']})")
 
         check(core.poll() is None, "core is still running after the suite")
     finally:

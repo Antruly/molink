@@ -118,6 +118,7 @@ import { RemoteCursor } from './RemoteCursor'
 import { TileCanvas, type DisplayMode } from './TileCanvas'
 import { PaneSlot } from './PaneSlot'
 import { sessionToolEntries } from '../lib/session-tools'
+import { clipboardReceiptNotice } from '../lib/clipboard-receipt'
 import { VoiceCall } from '../lib/voice'
 
 function formatBandwidth(bytesPerSecond: number): string {
@@ -1111,6 +1112,14 @@ export function SessionView({
           String(t('session.inputRejected', { message: event.message })),
           'warn',
         )
+      } else if (event.kind === 'clipboard-applied') {
+        // The host applied this copy. Only a fragment it had to drop is worth
+        // a toast: the text pasted fine, so a notice on every Ctrl+C would be
+        // noise, but lost formatting is what makes a copy look broken.
+        const notice = clipboardReceiptNotice(event)
+        if (notice !== '') {
+          pushToast(tab.id, String(t(`session.${notice}`)), 'warn')
+        }
       }
     })
   }, [connection, pushToast, tab.id, t])

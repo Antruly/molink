@@ -13,6 +13,7 @@ import {
   type Frame,
 } from './protocol'
 import { formatHost } from './net'
+import { clipboardReceiptOf } from './clipboard-receipt'
 import { opusDecodingAvailable } from './audio'
 import { readProtocolWindow } from './protocol-window'
 import {
@@ -369,6 +370,16 @@ export type SessionEvent =
   | { kind: 'file'; message: FileMessage }
   | { kind: 'file-chunk'; id: number; offset: number; data: Uint8Array }
   | { kind: 'clipboard-files'; files: ClipboardFileEntry[] }
+  /// The host applied this viewer's local copy (`clipboard` action=applied,
+  /// only to a viewer that declared `clipboard.ack`). `htmlBytes` is 0 when
+  /// the fragment was dropped, and `htmlDropped` then names the cap that cost
+  /// the formatting (`too_large` / `no_rich_text`).
+  | {
+      kind: 'clipboard-applied'
+      textBytes: number
+      htmlBytes: number
+      htmlDropped: string
+    }
   /// The host announced files that can be pulled by id (clipboard-sync.files).
   /// `omitted` counts files the host left out of the capped list.
   | {
@@ -533,6 +544,12 @@ interface ControlMessage {
   /// `text/html` fragment that travels with `text` on `clipboard` and
   /// `clipboard-sync`. Present only when the host's clipboard published it.
   html?: string
+  /// `clipboard` action=applied receipt (only to a viewer that declared
+  /// `clipboard.ack`): what landed on the host clipboard, in bytes, and the
+  /// cap that dropped the fragment when one did.
+  text_bytes?: number
+  html_bytes?: number
+  html_dropped?: string
   mode?: string
   /// Toolbar slider values on a `quality` message: QP (0 = preset), bitrate
   /// ceiling (0 = preset), rate mode (auto | cq | cbr) and pixel format.
@@ -1800,7 +1817,11 @@ export class MolinkClient {
     return {
       capabilities: {
         video: { ...encoder },
-        clipboard: { stream: true, pull: true },
+        // `ack` asks the host for one `clipboard` action=applied receipt per
+        // local copy, so a paste that lost its formatting can be explained
+        // instead of discovered. Older hosts ignore the field; older clients
+        // never send it, which is what keeps the receipt off their wire.
+        clipboard: { stream: true, pull: true, ack: true },
         // The host answers with PCM unless this is true, so a browser without
         // WebCodecs' AudioDecoder is never sent a bitstream it cannot read.
         audio: { opus: opusDecodingAvailable() },
@@ -1823,6 +1844,7 @@ export class MolinkClient {
         frame_ack: encoder.frame_ack,
         clipboard_stream: true,
         clipboard_pull: true,
+        clipboard_ack: true,
         audio_opus: opusDecodingAvailable(),
       },
     }
@@ -2474,6 +2496,16 @@ export class MolinkClient {
         })
         break
       case 'clipboard':
+        if (message.action === 'applied') {
+          // A per-copy receipt, not the remote value: it must never reach
+          // `onClipboard`, which would write an empty string over the local
+          // clipboard.
+          this.handlers.onSessionEvent?.({
+            kind: 'clipboard-applied',
+            ...clipboardReceiptOf(message),
+          })
+          break
+        }
         if (message.action === 'files') {
           this.handlers.onSessionEvent?.({
             kind: 'clipboard-files',

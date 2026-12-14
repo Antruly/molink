@@ -43,6 +43,13 @@ struct viewer_capabilities {
   /// The viewer decodes Opus audio (`AudioDecoder`/libopus). A viewer that
   /// stays quiet gets the PCM stream it has always received.
   bool audio_opus = false;
+  /// The viewer understands the `clipboard` action `applied` receipt: after a
+  /// `clipboard-sync` lands on this host's clipboard it is told which flavours
+  /// arrived and, when one was dropped, why. A viewer that stays quiet gets no
+  /// receipt at all — an older client reads every `clipboard` message as the
+  /// remote value, so an unexpected action would overwrite its own clipboard
+  /// with nothing.
+  bool clipboard_ack = false;
   /// True when the hello carried a usable `capabilities` object, so the log
   /// can tell which shape the viewer used.
   bool nested_object = false;
