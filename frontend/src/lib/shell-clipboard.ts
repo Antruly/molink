@@ -107,6 +107,41 @@ export function richClipboardWritable(): boolean {
   )
 }
 
+/// True when this page can read a clipboard entry with all of its flavours
+/// (`navigator.clipboard.read()`), which is what carries `text/html` out of a
+/// local copy. Distinct from [richClipboardWritable]: a browser can write
+/// `ClipboardItem`s yet refuse to read them back.
+export function richClipboardReadable(): boolean {
+  if (typeof window !== 'undefined' && nativeClipboardBridge() !== null) {
+    return false
+  }
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.read === 'function' &&
+    typeof ClipboardItem === 'function'
+  )
+}
+
+/// The local clipboard as it should travel: the text plus the `text/html`
+/// fragment that belongs to the same entry.
+export interface LocalClipboardRead {
+  text: string
+  html: string
+}
+
+/// The host caps `html` at 512 KiB, counted in UTF-8 bytes, and never stores a
+/// fragment without the text it describes (echo suppression is keyed on the
+/// text). The page therefore has to answer the same questions before sending:
+/// no text means no fragment, an empty fragment is a plain copy, and an
+/// oversize fragment is dropped while the text still travels.
+export const MAX_LOCAL_HTML_BYTES = 512 * 1024
+
+export function pickClipboardHtml(text: string, html: unknown): string {
+  if (text === '' || typeof html !== 'string' || html === '') return ''
+  if (new TextEncoder().encode(html).length > MAX_LOCAL_HTML_BYTES) return ''
+  return html
+}
+
 /// Reads the phone's clipboard. Rejects (with the native error code in the
 /// message) instead of resolving to "" on a background read; an empty string
 /// from a successful read means the clipboard really is empty.
@@ -119,6 +154,80 @@ export async function readLocalClipboardText(): Promise<string> {
   }
   if (!localClipboardReadable()) throw new Error(CLIPBOARD_ERROR_UNAVAILABLE)
   return navigator.clipboard.readText()
+}
+
+/// One read of the local clipboard with its formatting.
+///
+/// `navigator.clipboard.read()` is the only way to see `text/html`, but it is
+/// also the call a browser gates on the `clipboard-read` permission and, in
+/// Chrome, on a user gesture. The automatic one-second poll must never turn
+/// into a permission prompt every second, so it only uses the rich read once
+/// the permission query already says `granted`. `gesture` is the explicit
+/// "send clipboard to remote" click: there a prompt is expected and allowed,
+/// so the rich read is attempted directly.
+///
+/// Every failure degrades to [readLocalClipboardText]: the paste still works,
+/// it just loses the formatting. An empty `text` with a non-empty `html` is
+/// reported as no text, matching what the host accepts.
+export async function readLocalClipboardRichText(
+  options: { gesture?: boolean } = {},
+): Promise<LocalClipboardRead> {
+  if (nativeClipboardBridge() !== null || !richClipboardReadable()) {
+    return { text: await readLocalClipboardText(), html: '' }
+  }
+  const attempt = options.gesture === true || (await richReadGranted())
+  if (attempt) {
+    try {
+      const items = await navigator.clipboard.read()
+      for (const item of items) {
+        const read = await itemFlavours(item)
+        if (read.text !== '' || read.html !== '') {
+          return { text: read.text, html: pickClipboardHtml(read.text, read.html) }
+        }
+      }
+      return { text: '', html: '' }
+    } catch {
+      // Denied, unfocused, or a browser that only pretends to implement it.
+      // The plain read below still yields the text.
+    }
+  }
+  return { text: await readLocalClipboardText(), html: '' }
+}
+
+/// Both flavours of one clipboard item, read independently: a copy can publish
+/// `text/html` without `text/plain` (some editors do), and the text is then
+/// empty rather than invented.
+async function itemFlavours(item: ClipboardItem): Promise<LocalClipboardRead> {
+  let text = ''
+  let html = ''
+  if (item.types.includes('text/plain')) {
+    text = await (await item.getType('text/plain')).text()
+  }
+  if (item.types.includes('text/html')) {
+    html = await (await item.getType('text/html')).text()
+  }
+  return { text, html }
+}
+
+/// Whether the page already holds the `clipboard-read` permission. `unknown`
+/// (query unsupported, or the browser answers `prompt`) is treated as "do not
+/// ask": the automatic poll stays on plain text until a user gesture grants it.
+async function richReadGranted(): Promise<boolean> {
+  if (!richClipboardReadable()) return false
+  const permissions = (
+    navigator as unknown as {
+      permissions?: {
+        query?: (descriptor: { name: string }) => Promise<{ state: string }>
+      }
+    }
+  ).permissions
+  if (typeof permissions?.query !== 'function') return false
+  try {
+    const status = await permissions.query({ name: 'clipboard-read' })
+    return status.state === 'granted'
+  } catch {
+    return false
+  }
 }
 
 /// Writes the phone's clipboard. Returns false when no mechanism exists or

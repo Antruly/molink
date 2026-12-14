@@ -696,6 +696,79 @@ async def clipboard_file_pull_session(port: int, token: str, channels: list,
     return result
 
 
+async def clipboard_rich_sync_session(port: int, text: str, html: str,
+                                      timeout: float) -> dict:
+    """A rich local copy on the viewer reaches the host clipboard.
+
+    The viewer sends the `clipboard-sync` a page produces when its local copy
+    published `text/html`, then asks the host for its clipboard (`clipboard`
+    get). The host answers by reading the value back through its own clipboard
+    backend, so the reply proves the fragment landed on the OS clipboard rather
+    than merely that the protocol handler accepted a field.
+
+    One connection is enough and one verification code: the code the suite
+    reads from `/api/device` is single-use, so a second socket would be turned
+    away. The host clipboard is replaced by this test, like the X11 clipboard
+    tests.
+    """
+    result: dict[str, Any] = {"error": None, "host_text": "", "host_html": "",
+                              "asked": 0, "welcome": {}}
+    token = http_json(port, "/api/device")["code"]["value"]
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+
+    async def read_until(ws, want: str, deadline: float):
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                return None
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            try:
+                data = json.loads(message)
+            except Exception:
+                continue
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                return None
+            if data.get("type") == want:
+                return data
+        return None
+
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-rich-clip",
+            "intent": "desktop",
+            "capabilities": {"channels": ["video", "clipboard"]},
+        }))
+        welcome = await read_until(ws, "welcome", time.time() + 10)
+        if welcome is None:
+            return result
+        result["welcome"] = welcome
+        await ws.send(json.dumps({
+            "type": "clipboard-sync", "text": text, "html": html,
+            "hash": "", "chain": "",
+        }))
+        # The write is asynchronous (X11 hands the selection over on the next
+        # round trip), so a single get can race it. Ask again until the
+        # backend reports the fragment or the window closes.
+        deadline = time.time() + max(5.0, timeout / 2)
+        while time.time() < deadline and result["error"] is None:
+            await ws.send(json.dumps({"type": "clipboard", "action": "get"}))
+            result["asked"] += 1
+            reply = await read_until(ws, "clipboard", deadline)
+            if reply is None:
+                break
+            result["host_text"] = reply.get("text", "")
+            result["host_html"] = reply.get("html", "")
+            if result["host_html"]:
+                break
+            await asyncio.sleep(0.2)
+    return result
+
+
 async def channel_gate_session(port: int, token: str, channels: list,
                                message: dict, timeout: float) -> dict:
     """Send one message on a declared channel set and collect the answers.
@@ -1953,6 +2026,29 @@ def main() -> int:
                             token=api_token)
         names = [entry.get("name") for entry in listing.get("entries", [])]
         check("settings" in names, f"file listing sees the workdir ({len(names)} entries)")
+
+        # Rich text on the viewer -> host path: a page whose local copy also
+        # published `text/html` must leave that fragment on the host clipboard.
+        # The check reads it back through the host's own clipboard backend, so
+        # it proves the OS clipboard holds it, not just that the field parsed.
+        rich_text = "FUNC-RICH-CLIP"
+        rich_html = "<p><b>FUNC-RICH-CLIP</b> \u4e2d\u6587</p>"
+        rich = asyncio.run(clipboard_rich_sync_session(
+            port, rich_text, rich_html, args.timeout))
+        check(rich["error"] is None,
+              f"rich clipboard sync has no host error ({rich['error']})")
+        if (rich.get("welcome") or {}).get("clipboard_html") is True:
+            check(rich["host_text"] == rich_text,
+                  f"host clipboard holds the synced text ({rich['host_text']!r})")
+            # X11 hands back the fragment as stored; Windows wraps it in a
+            # CF_HTML frame. The fragment has to be inside the value, not
+            # necessarily equal to it.
+            check(rich_html in rich["host_html"],
+                  f"host clipboard holds the html fragment "
+                  f"({len(rich['host_html'])} chars after {rich['asked']} read(s))")
+        else:
+            print("note: host has no text/html clipboard backend; "
+                  "rich clipboard sync not exercised")
 
         check(core.poll() is None, "core is still running after the suite")
     finally:

@@ -179,6 +179,9 @@ export interface Welcome {
   input_backend?: string
   clipboard?: boolean
   clipboard_backend?: string
+  /** The host's clipboard backend can publish `text/html`, so a `clipboard`
+   *  set and `clipboard-sync` may carry the fragment as well as the text. */
+  clipboard_html?: boolean
   /** The host can delay file rendering: send descriptors, fetch on paste. */
   clipboard_lazy?: boolean
   /** The host serves `clipboard-pull` range requests (clipboard-sync.files). */
@@ -2175,8 +2178,16 @@ export class MolinkClient {
     return true
   }
 
-  setClipboard(text: string): void {
-    this.sendJson({ type: 'clipboard', action: 'set', text })
+  /// `html` is the local copy's `text/html` flavour, when this page could read
+  /// it and the host advertised `clipboard_html`. Sending it makes the host
+  /// clipboard entry rich, so a rich editor there pastes with formatting;
+  /// omitting it keeps the old plain-text behaviour.
+  setClipboard(text: string, html = ''): void {
+    if (html === '') {
+      this.sendJson({ type: 'clipboard', action: 'set', text })
+      return
+    }
+    this.sendJson({ type: 'clipboard', action: 'set', text, html })
   }
 
   requestChatHistory(): void {
@@ -2255,19 +2266,23 @@ export class MolinkClient {
   }
 
   /** Real-time clipboard update; the core forwards it to other sessions. */
-  sendClipboardSync(text: string): void {
+  sendClipboardSync(text: string, html = ''): void {
     if (!this.isLive() || text === '') return
     let hash = 2166136261
     for (let i = 0; i < text.length; i += 1) {
       hash ^= text.charCodeAt(i)
       hash = Math.imul(hash, 16777619)
     }
-    this.sendJson({
+    const message: Record<string, unknown> = {
       type: 'clipboard-sync',
       text,
       hash: (hash >>> 0).toString(16),
       chain: '',
-    })
+    }
+    // Same `text`, richer value: the host writes both flavours in one clipboard
+    // update and relays the fragment to the other viewers.
+    if (html !== '') message.html = html
+    this.sendJson(message)
   }
 
   private handleText(text: string): void {

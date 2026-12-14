@@ -105,7 +105,7 @@ import {
 import {
   localClipboardReadable,
   nativeClipboardBridge,
-  readLocalClipboardText,
+  readLocalClipboardRichText,
 } from '../lib/shell-clipboard'
 import { openSessionWindow } from '../lib/windows'
 import { QualityPanel } from './QualityPanel'
@@ -2554,8 +2554,9 @@ export function SessionView({
       pushToast(tab.id, 'clipboard_unavailable', 'warn')
       return
     }
-    readLocalClipboardText()
-      .then((text) => {
+    readLocalClipboardRichText({ gesture: true })
+      .then((read) => {
+        const text = read.text
         if (text === '') {
           // An empty Android 10+ read is usually a permission/focus quirk on
           // the first try, not an empty clipboard. Say how to retry instead of
@@ -2565,7 +2566,12 @@ export function SessionView({
             return
           }
         }
-        connection()?.setClipboard(text)
+        // This click is a user gesture, so the browser may grant (or already
+        // hold) the clipboard-read permission and hand over `text/html` too.
+        const html = connection()?.clipboardHtmlCapable() === true
+          ? read.html
+          : ''
+        connection()?.setClipboard(text, html)
       })
       .catch((error: unknown) => {
         const code = error instanceof Error ? error.message : ''
