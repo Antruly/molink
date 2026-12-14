@@ -2,6 +2,7 @@ import { Activity, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
+import { clipboardVerdict } from '../lib/clipboard-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
 import { useAppStore } from '../store/app'
@@ -134,6 +135,9 @@ export function HostStatsCard() {
   }
 
   const { pipeline, totals, capture, display } = stats
+  // Same three answers the host's own log lines carry: how many copies landed,
+  // how many kept their formatting, and why the rest lost it.
+  const clipboard = clipboardVerdict(stats.clipboard)
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -267,6 +271,39 @@ export function HostStatsCard() {
               value={formatKbps(stats.audio.kbps ?? 0)}
             />
           </>
+        ) : null}
+        {clipboard ? (
+          // A clipboard that lost its formatting is otherwise invisible: the
+          // text arrives, the paste looks right until a heading is gone. The
+          // numbers name the reason, and a backend that cannot publish html at
+          // all says so before the first copy.
+          <Metric
+            label={t('stats.clipboard')}
+            value={
+              clipboard.off
+                ? t('stats.clipboardOff')
+                : clipboard.richCapable
+                  ? t('stats.clipboardValue', {
+                      applied: clipboard.applied,
+                      rich: clipboard.rich,
+                    })
+                  : t('stats.clipboardValuePlain', {
+                      applied: clipboard.applied,
+                    })
+            }
+            hint={
+              clipboard.off
+                ? t('stats.clipboardOffHint')
+                : `${t('stats.clipboardHint', {
+                    large: clipboard.large,
+                    plain: clipboard.plain,
+                  })}${
+                    clipboard.richCapable
+                      ? ''
+                      : ` · ${t('stats.clipboardNoRich')}`
+                  }`
+            }
+          />
         ) : null}
         {stats.telegram?.enabled ? (
           <Metric
