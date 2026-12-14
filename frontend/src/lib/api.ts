@@ -1017,6 +1017,11 @@ export interface HostStats {
   /// this machine's clipboard, `applied_rich` the subset that also published
   /// `text/html`, and the two `html_dropped_*` totals count fragments that
   /// arrived while the plain text landed without the formatting.
+  ///
+  /// `announced*` is the other direction (a copy made here, offered to the
+  /// viewers) and arrived in 0.12.343; a core older than that omits those three
+  /// fields while still reporting the block, so the panel has to tell "no copy
+  /// was sent" (0) from "this core cannot say" (absent).
   clipboard?: {
     available: boolean
     backend: string
@@ -1026,6 +1031,9 @@ export interface HostStats {
     applied_rich: number
     html_dropped_too_large: number
     html_dropped_no_rich_text: number
+    announced?: number
+    announced_rich?: number
+    announced_unrouted?: number
     note?: string
   }
   sessions: HostStatsSession[]
