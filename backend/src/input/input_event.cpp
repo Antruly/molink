@@ -146,6 +146,10 @@ input_injector::status inject_input_event(input_injector& input,
       if (!event.has_xy) return reject(err, "move needs normalized x and y");
       return finish(input.move(event.x, event.y), err,
                     "move coordinates are outside 0..1");
+    case input_event::kind::rel:
+      if (!event.has_delta) return reject(err, "rel needs dx and dy");
+      return finish(input.move_relative(event.dx, event.dy), err,
+                    "relative motion is unavailable on this host");
     case input_event::kind::button:
       if (!event.has_button) return reject(err, "button needs a button number");
       return finish(

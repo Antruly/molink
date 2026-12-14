@@ -457,6 +457,7 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
   },
   "input": true,
   "input_backend": "xtest",
+  "input_relative": true,
   "clipboard": true,
   "clipboard_backend": "x11-selection",
   "clipboard_html": true
@@ -470,6 +471,9 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 （`smooth`/`balanced`/`quality`/`raw`）；`input` 表示本机是否支持输入注入；
 `clipboard` 表示本机是否支持剪贴板同步；`can_set_display_mode` 表示该采集后端
 能否执行 `display-mode`（`secure-desktop`、`gdi`、X11 与合成帧均为 `false`）。
+`input_relative` 表示该输入后端能注入**相对位移**（见 §4.3 的 `k:"rel"`）：Windows
+`SendInput`、macOS `CGEvent`、X11 `XTestFakeRelativeMotionEvent` 为 `true`；Wayland
+portal RemoteDesktop 只有绝对定位，为 `false`，观看端据此不提供指针锁定开关。
 `clipboard_html` 表示该后端能读写富文本：X11 的 `text/html`、Windows 的 `HTML Format`
 （CF_HTML 帧）、macOS 的 `public.html` 都是 `true`，观看端据此决定粘贴时是否带格式。
 
@@ -542,6 +546,7 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   "type": "input",
   "events": [
     {"k": "move", "x": 0.42, "y": 0.31},
+    {"k": "rel", "dx": 0.01, "dy": -0.02},
     {"k": "button", "button": 1, "down": true},
     {"k": "button", "button": 1, "down": false},
     {"k": "wheel", "dx": 0, "dy": 1},
@@ -553,8 +558,9 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
 
 | 字段 | 说明 |
 |---|---|
-| `k` | `move` / `button` / `wheel` / `key` / `text` |
+| `k` | `move` / `rel` / `button` / `wheel` / `key` / `text` |
 | `x`, `y` | 归一化到 `[0,1]` 的屏幕坐标；越界事件被拒绝 |
+| `dx`, `dy`（`rel`） | 相对位移，同样归一化到**采集画面**（`1.0` = 整幅宽/高），可为负；宿主按自己采集的那块屏换算成像素/点，单条事件上限 ±4096 单位 |
 | `button` | 1 左、2 中、3 右、4 后退、5 前进（宿主映射到 X11 8/9 或 Windows XBUTTON1/2） |
 | `dx`, `dy` | 滚轮格数，可为小数；`dy > 0` 向下滚动。宿主按 0.5 格四舍五入，余数累积到下一次 |
 | `code` | 浏览器 `KeyboardEvent.code`，如 `KeyA`、`Digit1`、`ArrowLeft`、`ShiftLeft` |
@@ -570,6 +576,13 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
 - 超过 4096 字节的输入法上屏文本由客户端**分片**成多条 `text` 事件；服务端不接收
   单条超限消息。
 - 组合键由客户端分别发送修饰键与主键的按下/抬起，X 服务器负责产生大写与符号。
+- `rel` 是**位移**不是坐标：观看端锁住指针（pointer lock）时指针停在页面边缘，页面只知道移动了
+  多少，所以它上报的是占整幅画面的比例。X11 用 `XTestFakeRelativeMotionEvent`、Windows 用
+  `SendInput` 的 `MOUSEEVENTF_MOVE`（宿主自己的指针速度与「提高指针精确度」照常生效，和真实
+  鼠标一致）、macOS 用 `CGEvent` 并在事件里写入 `deltaX`/`deltaY`。后端没有相对注入能力
+  （Wayland portal RemoteDesktop 只有绝对定位）时，`welcome.input_relative` 是 `false`，
+  `rel` 事件得到 `input_unavailable` 而不是被静默丢弃。单条事件的换算结果被截断在 ±4096
+  单位内，一次消息最多移动这么多，避免一个坏客户端把宿主指针瞬移过整面墙的屏幕。
 - 观看端在锁键状态变化后的第一个按键上带 `caps`/`num`（浏览器用
   `KeyboardEvent.getModifierState` 读自己的键盘）。宿主据此把 CapsLock/NumLock
   拨到与观看端一致，并在会话不再持有输入时恢复成接入前的状态；观看端自己按

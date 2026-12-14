@@ -14,7 +14,7 @@ namespace molink {
 /// uses. Keeping the validation and the injected errors here makes the
 /// "rejected must carry a message" rule testable without a live host.
 struct input_event {
-  enum class kind { sas, move, button, wheel, key, text, unknown };
+  enum class kind { sas, move, rel, button, wheel, key, text, unknown };
 
   kind type = kind::unknown;
   /// The raw `k` value; only used to describe an unknown kind.
@@ -25,6 +25,9 @@ struct input_event {
   double y = 0.0;
   double dx = 0.0;
   double dy = 0.0;
+  /// A `rel` event carries `dx`/`dy` (fractions of the display) instead of
+  /// `x`/`y`; wheel shares the same fields but they are not a step.
+  bool has_delta = false;
   int button = 1;
   bool down = true;
   bool has_xy = false;

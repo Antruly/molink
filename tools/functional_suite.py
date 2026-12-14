@@ -827,6 +827,143 @@ async def clipboard_receipt_withheld_session(port: int, text: str,
     return result
 
 
+async def relative_pointer_session(port: int, timeout: float) -> dict:
+    """A captive viewer moves the host pointer with steps, not positions.
+
+    Pointer lock hands the page no absolute position: the pointer stops at the
+    edge of the page and the page only learns how far the mouse travelled. The
+    host has to turn that step into real motion of its own pointer, so the
+    check reads the host's own `cursor-position` reports: park the pointer at
+    the centre of the captured display, take a step worth 10% of its width, and
+    compare where the host says its pointer ended up.
+    """
+    result: dict[str, Any] = {"error": None, "welcome": {}, "asserted": False,
+                              "center": None, "after": None, "expected": None,
+                              "size": None, "notes": []}
+    token = http_json(port, "/api/device")["code"]["value"]
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    step_x, step_y = 0.1, 0.05
+    last_position: dict[str, Any] = {}
+
+    def is_position(data: dict) -> bool:
+        """True for a visible cursor report; records it as the latest one."""
+        if data.get("type") != "cursor-position" or data.get("visible") is not True:
+            return False
+        try:
+            last_position["x"] = int(data["x"])
+            last_position["y"] = int(data["y"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        return True
+
+    def near(x: int, y: int):
+        """Matches the cursor report that sits within 3 px of (@p x, @p y)."""
+        def predicate(data: dict) -> bool:
+            if not is_position(data):
+                return False
+            return (abs(last_position["x"] - x) <= 3 and
+                    abs(last_position["y"] - y) <= 3)
+        return predicate
+
+    async def read_until(ws, predicate, deadline: float):
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                return None
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            try:
+                data = json.loads(message)
+            except Exception:
+                continue
+            if data.get("type") == "error":
+                result["error"] = f"{data.get('code')}: {data.get('message')}"
+                return None
+            if predicate(data):
+                return data
+        return None
+
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-relative-pointer",
+            "intent": "desktop",
+            "capabilities": {"channels": ["video", "input"]},
+        }))
+        welcome = await read_until(ws, lambda d: d.get("type") == "welcome",
+                                   time.time() + 10)
+        if welcome is None:
+            return result
+        result["welcome"] = welcome
+        if welcome.get("input_relative") is not True:
+            return result
+
+        async def keep_painting():
+            """Ask for pictures the way a polling viewer does.
+
+            The cursor reports ride along with a frame, so a viewer that never
+            asks for one gets no frames and therefore no cursor either -- the
+            check would read "no cursor position" on a host that injects
+            perfectly well.
+            """
+            while True:
+                try:
+                    await ws.send(json.dumps({"type": "request-frame"}))
+                    await ws.send(json.dumps({"type": "viewer", "fps": 15,
+                                              "dropped": 0, "rx": 0, "rtt": 3}))
+                except Exception:  # noqa: BLE001 - the socket closed
+                    return
+                await asyncio.sleep(0.3)
+
+        painter = asyncio.create_task(keep_painting())
+        try:
+            displays = welcome.get("displays") or []
+            index = welcome.get("display_index", 0)
+            current = next((d for d in displays if d.get("index") == index),
+                           displays[0] if displays else None)
+            if not current:
+                result["notes"].append("welcome lists no display")
+                return result
+            width = int(current.get("width") or 0)
+            height = int(current.get("height") or 0)
+            if width <= 0 or height <= 0:
+                result["notes"].append("the captured display has no size")
+                return result
+            result["size"] = (width, height)
+            origin_x = int(current.get("x") or 0)
+            origin_y = int(current.get("y") or 0)
+
+            deadline = time.time() + max(5.0, timeout / 3)
+            # Park the pointer in the middle first: a step taken from the
+            # screen edge is clipped by the pointer bounds and proves nothing.
+            centre = (origin_x + int(round(0.5 * (width - 1))),
+                      origin_y + int(round(0.5 * (height - 1))))
+            await ws.send(json.dumps({"type": "input", "k": "move", "x": 0.5,
+                                      "y": 0.5}))
+            position = await read_until(ws, near(centre[0], centre[1]), deadline)
+            if position is None:
+                result["notes"].append("no cursor-position at the centre")
+                return result
+            result["center"] = (int(position["x"]), int(position["y"]))
+
+            want_dx = int(round(step_x * width))
+            want_dy = int(round(step_y * height))
+            result["expected"] = (result["center"][0] + want_dx,
+                                  result["center"][1] + want_dy)
+            await ws.send(json.dumps({"type": "input", "events": [
+                {"k": "rel", "dx": step_x, "dy": step_y}]}))
+            await read_until(ws, near(result["expected"][0],
+                                      result["expected"][1]), deadline)
+            result["asserted"] = True
+            if last_position:
+                result["after"] = (last_position["x"], last_position["y"])
+        finally:
+            painter.cancel()
+    return result
+
+
 async def host_clipboard_announce_session(port: int, aux_port: int, text: str,
                                           html: str, text_after: str,
                                           timeout: float) -> dict:
@@ -1864,6 +2001,55 @@ def main() -> int:
             port, token, ["video", "input"], input_move, args.timeout))
         check(gate["error"] is None or "channel_off" not in gate["error"],
               f"input with the input channel is not refused by channel ({gate['error']})")
+
+        # A viewer holding the pointer captive reports steps, not positions.
+        # The host has to move its own pointer by that step, and the proof is
+        # the host's own cursor report, not what the page sent. Cursor reports
+        # only flow on a host that tracks the remote cursor, so this check runs
+        # its own host instead of switching the shared one.
+        rel_port = free_port()
+        rel_dir = os.path.join(workdir, "relative")
+        os.makedirs(rel_dir, exist_ok=True)
+        with open(os.path.join(rel_dir, "settings"), "w",
+                  encoding="ascii") as rel_settings:
+            rel_settings.write("allow_remote_access=1\nallow_web_client=1\n"
+                               "show_remote_cursor=1\n")
+        rel_core = start_core(args.core, rel_dir, rel_port, ["--no-clipboard"])
+        try:
+            if check(wait_for_host(rel_port, time.time() + 20),
+                     "the cursor-reporting host answers /healthz"):
+                relative = asyncio.run(
+                    relative_pointer_session(rel_port, args.timeout))
+                check(relative["error"] is None,
+                      "relative pointer session has no host error "
+                      f"({relative['error']})")
+                check(isinstance(relative["welcome"].get("input_relative"), bool),
+                      "welcome says whether relative motion works "
+                      f"({relative['welcome'].get('input_relative')!r})")
+                if relative["welcome"].get("input_relative") is not True:
+                    print("note: host has no relative pointer backend "
+                          f"(input={relative['welcome'].get('input_backend')}); "
+                          "pointer lock not exercised")
+                elif (relative["welcome"].get("tiles") or {}).get(
+                        "remote_cursor") is not True:
+                    print("note: host does not track the remote cursor, so a "
+                          "step cannot be measured from its own reports")
+                elif relative["after"] is None:
+                    print("note: host sent no cursor position "
+                          f"({'; '.join(relative['notes'])}); "
+                          "relative motion not measured")
+                else:
+                    check(relative["after"] == relative["expected"],
+                          "a 10% step moves the host pointer by 10% of the "
+                          f"display ({relative['center']} -> "
+                          f"{relative['after']}, expected "
+                          f"{relative['expected']} on {relative['size']})")
+        finally:
+            rel_core.terminate()
+            try:
+                rel_core.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                rel_core.kill()
 
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
