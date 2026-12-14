@@ -321,6 +321,11 @@ class session_supervisor {
   void run();
   /// Fixed frame clock for sessions that asked the host to push video.
   void run_push_clock();
+  /// True when some authenticated session is a desktop viewer that negotiated
+  /// the video channel; that alone keeps the capture thread awake. The codec
+  /// plan is deliberately not part of this answer: a viewer that pulls frames
+  /// has not necessarily declared a decoder yet, and its hello has to be enough.
+  bool desktop_viewer_attached() const;
 
   uvcpp::uvcpp_web_app& app_;
   std::shared_ptr<session_registry> registry_;
