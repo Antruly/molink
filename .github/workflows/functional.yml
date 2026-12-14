@@ -77,6 +77,17 @@ jobs:
             ctest --test-dir backend/build -R '^x11_clipboard' \
               --output-on-failure
 
+      # The remote cursor is not part of the captured picture, so the host
+      # reads the pointer on its own cadence. A still screen used to publish
+      # one position per frame slot -- about six a second here -- and the
+      # viewer's cursor moved in visible steps. This pins the cadence at the
+      # pointer's own rate and fails if it ever falls back to the grab clock.
+      - name: X11 cursor cadence (viewer sees ~30 positions/s)
+        run: |
+          xvfb-run -a python3 tools/cursor_probe.py \
+            --core backend/build/molink-core \
+            --seconds 3 --min-rate 15
+
       - name: Functional suite (X11 capture, terminal, files)
         run: |
           xvfb-run -a python3 tools/functional_suite.py \

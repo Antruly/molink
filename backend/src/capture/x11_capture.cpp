@@ -46,11 +46,21 @@ uint64_t epoch_us() {
 int ignore_x_error(Display*, XErrorEvent*) { return 0; }
 
 /// How long a still desktop may go without a screen read even when the damage
-/// watch reports nothing. A missed event, a compositor that forgets to report
-/// or a cursor-only change then costs one second of staleness instead of a
-/// frozen picture; while a viewer is attached it doubles as the keepalive
-/// cadence for a stream with nothing new in it.
+/// watch reports nothing. A missed event or a compositor that forgets to report
+/// then costs one second of staleness instead of a frozen picture; while a
+/// viewer is attached it doubles as the keepalive cadence for a stream with
+/// nothing new in it. The pointer is not part of this: it is read on its own
+/// cadence below, so a still screen does not freeze the viewer's cursor.
 constexpr std::chrono::milliseconds kStaticGrabGap(1000);
+
+/// The pointer is not part of the captured picture, so it keeps its own
+/// cadence. XQueryPointer is one round trip with no image attached and runs on
+/// the loop's wait slices; the shape still comes from XFixes at kCursorShapeGap,
+/// because that call allocates and copies every pixel of the cursor. Without
+/// this split a still desktop, which samples the screen once a second, moved the
+/// viewer's cursor in one-second steps.
+constexpr std::chrono::milliseconds kCursorPollGap(33);
+constexpr std::chrono::milliseconds kCursorShapeGap(100);
 
 uint32_t swap32(uint32_t v) {
   return (v >> 24) | ((v >> 8) & 0x0000ff00u) | ((v << 8) & 0x00ff0000u) |
@@ -389,8 +399,18 @@ class x11_capture final : public capture_base {
       if (pending_input_us() != 0 && input_deadline < deadline) {
         deadline = input_deadline;
       }
+      // While the frame slot is pending, wake on the pointer cadence: the
+      // viewer's cursor is drawn locally from these positions, and a still
+      // desktop would otherwise only publish one per idle grab.
+      const bool track_pointer = options_.show_remote_cursor && xfixes_available_;
       while (std::chrono::steady_clock::now() < deadline) {
-        wait_until(deadline);
+        if (track_pointer) {
+          const auto now = std::chrono::steady_clock::now();
+          wait_until((std::min)(deadline, now + kCursorPollGap));
+          poll_cursor_position();
+        } else {
+          wait_until(deadline);
+        }
         if (input_capture_ready(last_capture)) break;
       }
       const bool input_ready = input_capture_ready(last_capture);
@@ -739,6 +759,9 @@ class x11_capture final : public capture_base {
     display_index_.store(index);
     display_x_ = info.x;
     display_y_ = info.y;
+    // Position is display-relative, so the cache that remembers what the
+    // viewer already has does not survive a monitor switch.
+    have_published_cursor_ = false;
     width_ = info.width;
     height_ = info.height;
     frame_.clear();
@@ -779,36 +802,108 @@ class x11_capture final : public capture_base {
     xfixes_available_ = false;
   }
 
-  void update_cursor() {
-    platform::x11_call_guard xlib;
+  /// Refreshes the cached cursor shape. The XFixes call returns the whole image
+  /// and is throttled to kCursorShapeGap; between those reads only the position
+  /// changes, which is what the viewer's pointer follows.
+  void refresh_cursor_shape() {
     if (!xfixes_available_) return;
     const auto now = std::chrono::steady_clock::now();
-    if (now - last_cursor_query_ < std::chrono::milliseconds(100)) return;
-    last_cursor_query_ = now;
+    if (cursor_shape_.valid && now - last_cursor_query_ < kCursorShapeGap) return;
 
+    platform::x11_call_guard xlib;
     xfixes_cursor_image* image = get_cursor_image_(display_);
+    last_cursor_query_ = now;
     if (image == nullptr) return;
 
-    cursor_snapshot snapshot;
-    snapshot.serial = static_cast<uint32_t>(image->cursor_serial);
-    snapshot.width = image->width;
-    snapshot.height = image->height;
-    snapshot.hotspot_x = image->xhot;
-    snapshot.hotspot_y = image->yhot;
-    snapshot.x = image->x - display_x_;
-    snapshot.y = image->y - display_y_;
-    snapshot.valid = snapshot.x >= 0 && snapshot.y >= 0 &&
-                     snapshot.x < width_ && snapshot.y < height_;
-    snapshot.rgba.resize(static_cast<std::size_t>(image->width) * image->height * 4);
+    cursor_shape_.serial = static_cast<uint32_t>(image->cursor_serial);
+    cursor_shape_.width = image->width;
+    cursor_shape_.height = image->height;
+    cursor_shape_.hotspot_x = image->xhot;
+    cursor_shape_.hotspot_y = image->yhot;
+    cursor_shape_.rgba.resize(static_cast<std::size_t>(image->width) * image->height * 4);
     for (std::size_t i = 0; i < static_cast<std::size_t>(image->width) * image->height; ++i) {
       const unsigned long pixel = image->pixels[i];  // ARGB
-      snapshot.rgba[i * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xff);
-      snapshot.rgba[i * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xff);
-      snapshot.rgba[i * 4 + 2] = static_cast<uint8_t>(pixel & 0xff);
-      snapshot.rgba[i * 4 + 3] = static_cast<uint8_t>((pixel >> 24) & 0xff);
+      cursor_shape_.rgba[i * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xff);
+      cursor_shape_.rgba[i * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xff);
+      cursor_shape_.rgba[i * 4 + 2] = static_cast<uint8_t>(pixel & 0xff);
+      cursor_shape_.rgba[i * 4 + 3] = static_cast<uint8_t>((pixel >> 24) & 0xff);
     }
     XFree(image);
+    cursor_shape_.valid = true;
+  }
+
+  /// Pointer position on the captured monitor. Root coordinates minus the
+  /// monitor origin, which is what the viewer draws into; a pointer on another
+  /// monitor fails the bounds check in publish_cursor() and hides the remote
+  /// cursor, exactly like the XFixes image did.
+  bool query_pointer(int& x, int& y) {
+    if (display_ == nullptr) return false;
+    platform::x11_call_guard xlib;
+    Window root_return = 0;
+    Window child_return = 0;
+    int root_x = 0;
+    int root_y = 0;
+    int win_x = 0;
+    int win_y = 0;
+    unsigned int mask = 0;
+    if (!XQueryPointer(display_, root_, &root_return, &child_return, &root_x,
+                       &root_y, &win_x, &win_y, &mask)) {
+      return false;
+    }
+    x = root_x - display_x_;
+    y = root_y - display_y_;
+    return true;
+  }
+
+  /// Publishes the cached shape at (x, y) when anything the viewer draws has
+  /// changed. An unchanged snapshot is dropped here so the 30 Hz poll costs the
+  /// session layer nothing while the pointer is parked.
+  void publish_cursor(int x, int y) {
+    if (!cursor_shape_.valid) return;
+    if (have_published_cursor_ && x == published_x_ && y == published_y_ &&
+        cursor_shape_.serial == published_serial_) {
+      return;
+    }
+    cursor_snapshot snapshot;
+    snapshot.serial = cursor_shape_.serial;
+    snapshot.width = cursor_shape_.width;
+    snapshot.height = cursor_shape_.height;
+    snapshot.hotspot_x = cursor_shape_.hotspot_x;
+    snapshot.hotspot_y = cursor_shape_.hotspot_y;
+    snapshot.x = x;
+    snapshot.y = y;
+    snapshot.valid = x >= 0 && y >= 0 && x < width_ && y < height_;
+    snapshot.rgba = cursor_shape_.rgba;
     set_cursor(std::move(snapshot));
+    have_published_cursor_ = true;
+    published_x_ = x;
+    published_y_ = y;
+    published_serial_ = cursor_shape_.serial;
+  }
+
+  /// One shape read plus one position read, called once per loop tick so a
+  /// shape change (an I-beam over a text field) still lands even when the
+  /// pointer is still.
+  void update_cursor() {
+    if (!xfixes_available_) return;
+    refresh_cursor_shape();
+    int x = 0;
+    int y = 0;
+    if (!query_pointer(x, y)) return;
+    publish_cursor(x, y);
+  }
+
+  /// Position-only poll, run from the loop's wait slices. This is the path a
+  /// still desktop uses: no screen grab, no image copy, just the pointer.
+  void poll_cursor_position() {
+    if (!xfixes_available_ || !cursor_shape_.valid) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_cursor_poll_ < kCursorPollGap) return;
+    last_cursor_poll_ = now;
+    int x = 0;
+    int y = 0;
+    if (!query_pointer(x, y)) return;
+    publish_cursor(x, y);
   }
 
   bool setup_image(std::string& err) {
@@ -1249,6 +1344,26 @@ class x11_capture final : public capture_base {
   xfixes_cursor_image* (*get_cursor_image_)(Display*) = nullptr;
   bool xfixes_available_ = false;
   std::chrono::steady_clock::time_point last_cursor_query_{};
+  std::chrono::steady_clock::time_point last_cursor_poll_{};
+
+  /// The cursor image last read through XFixes. Position polls reuse it, so a
+  /// 30 Hz pointer costs no pixel copy.
+  struct cursor_shape_cache {
+    uint32_t serial = 0;
+    int width = 0;
+    int height = 0;
+    int hotspot_x = 0;
+    int hotspot_y = 0;
+    std::vector<uint8_t> rgba;
+    bool valid = false;
+  };
+  cursor_shape_cache cursor_shape_;
+  /// Last snapshot handed to set_cursor(), so an unchanged pointer (or a shape
+  /// refresh that found the same bitmap) does not republish.
+  bool have_published_cursor_ = false;
+  int published_x_ = 0;
+  int published_y_ = 0;
+  uint32_t published_serial_ = 0;
 
   std::thread thread_;
 
