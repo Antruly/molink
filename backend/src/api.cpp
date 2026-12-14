@@ -33,6 +33,7 @@
 #include "capture/nvenc_av1_encoder.h"
 #endif
 
+#include "clipboard/clipboard_counters.h"
 #include "clipboard/clipboard_image.h"
 #include "clipboard_stage.h"
 #include "clipboard_virtual.h"
@@ -4593,6 +4594,37 @@ app.get("/api/state",
               audio["kbps"] = stats.kbps;
             }
             j["audio"] = std::move(audio);
+
+            // Clipboard, viewer -> host: the totals a user's question needs
+            // ("did the copy land, did the formatting survive") as numbers
+            // instead of log lines. `applied` counts copies written to this
+            // machine's clipboard; `applied_rich` the subset that published
+            // `text/html`; the `html_dropped_*` pair counts fragments that
+            // arrived but could not be published while the plain text landed.
+            // Lifetime values, like every other total here: a host that has
+            // never received a copy reports zeros, which is not the same as an
+            // older core that omits the object.
+            {
+              const clipboard_sync_counters& counts = clipboard_counters();
+              uvcpp_json clipboard;
+              clipboard["available"] =
+                  deps.clipboard && deps.clipboard->available();
+              clipboard["backend"] =
+                  deps.clipboard ? deps.clipboard->backend() : "";
+              clipboard["rich_text"] =
+                  deps.clipboard && deps.clipboard->supports_rich_text();
+              clipboard["disabled"] = deps.clipboard_disabled;
+              clipboard["applied"] =
+                  counts.applied.load(std::memory_order_relaxed);
+              clipboard["applied_rich"] =
+                  counts.applied_rich.load(std::memory_order_relaxed);
+              clipboard["html_dropped_too_large"] =
+                  counts.html_dropped_too_large.load(std::memory_order_relaxed);
+              clipboard["html_dropped_no_rich_text"] =
+                  counts.html_dropped_no_rich_text.load(
+                      std::memory_order_relaxed);
+              j["clipboard"] = std::move(clipboard);
+            }
 
             // Telegram alerts run on their own thread. Report the same counters
             // the log lines use, so a chat that stopped accepting messages is

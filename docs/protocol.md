@@ -674,6 +674,13 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 - `html` 为空、超过 512 KiB，或宿主后端不支持富文本时只写文本，整次同步照常生效；
   丢弃原因写进 `clipboard.sync.html_dropped` 日志（`reason=too_large` 或
   `no_rich_text`）。观看端只在 `welcome.clipboard_html` 为 `true` 时才带这个字段。
+- 这条上行路的结果有总数，在 `/api/stats` 的 `clipboard` 块里：`applied`（写进本机
+  剪贴板的份数，`clipboard` 消息的 `set` 与 `clipboard-sync` 都计入）、`applied_rich`
+  （其中带 `html` 的份数）、`html_dropped_too_large` / `html_dropped_no_rich_text`
+  （格式被丢、文本仍落地的份数），以及 `available`、`backend`、`rich_text`、`disabled`。
+  计数是进程级累计值，不随会话结束清零；「粘贴丢了格式」因此能一眼分成三种情况：
+  没到（`applied` 不动）、到了但只有纯文本（`applied` 加、`applied_rich` 不加、对应
+  `html_dropped_*` 加一）、以及到了且带格式（两个都加）。
 - 页面读带格式的剪贴板只能走 `navigator.clipboard.read()`，浏览器把它绑在
   `clipboard-read` 权限上（Chrome 还要求用户手势）。所以自动轮询只在权限查询已经是
   `granted` 时读 `html`，否则只发文本；工具栏的“发送到远端”是一次真实点击，会直接

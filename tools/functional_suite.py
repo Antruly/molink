@@ -2050,6 +2050,49 @@ def main() -> int:
             print("note: host has no text/html clipboard backend; "
                   "rich clipboard sync not exercised")
 
+        # The same two outcomes as numbers on /api/stats: a copy that kept its
+        # formatting, then one whose fragment is over the cap. The counters are
+        # what a panel shows, so the suite proves they move for the paths it
+        # just exercised rather than only that the fields exist.
+        stats = http_json(port, "/api/stats", token=api_token)
+        clip = stats.get("clipboard") or {}
+        check(clip.get("rich_text") is True,
+              f"/api/stats clipboard says the backend publishes html "
+              f"({clip.get('backend')!r} rich_text={clip.get('rich_text')!r})")
+        applied_before = int(clip.get("applied") or 0)
+        rich_before = int(clip.get("applied_rich") or 0)
+        check(applied_before >= 1,
+              f"/api/stats counts the applied copies ({applied_before})")
+        if (rich.get("welcome") or {}).get("clipboard_html") is True:
+            check(rich_before >= 1,
+                  f"/api/stats counts the rich subset ({rich_before})")
+
+        # A fragment past kMaxClipboardHtmlBytes is dropped while the text still
+        # lands: the counter has to say so, and the host clipboard must show the
+        # text without the fragment.
+        oversize_text = "FUNC-CLIP-OVERSIZE"
+        oversize_html = "<p>" + ("x" * (512 * 1024 + 1)) + "</p>"
+        oversize = asyncio.run(clipboard_rich_sync_session(
+            port, oversize_text, oversize_html, args.timeout))
+        check(oversize["error"] is None,
+              f"an over-cap fragment does not fail the sync "
+              f"({oversize['error']})")
+        check(oversize["host_text"] == oversize_text,
+              f"the text of an over-cap copy still lands "
+              f"({oversize['host_text']!r})")
+        check(oversize_html not in oversize["host_html"],
+              f"the over-cap fragment is not on the host clipboard "
+              f"({len(oversize['host_html'])} chars)")
+        stats = http_json(port, "/api/stats", token=api_token)
+        clip = stats.get("clipboard") or {}
+        check(int(clip.get("html_dropped_too_large") or 0) >= 1,
+              f"/api/stats counts the over-cap fragment "
+              f"(html_dropped_too_large="
+              f"{clip.get('html_dropped_too_large')})")
+        check(int(clip.get("applied") or 0) > applied_before,
+              f"/api/stats counts the over-cap copy as applied "
+              f"({applied_before} -> {clip.get('applied')})")
+
         check(core.poll() is None, "core is still running after the suite")
     finally:
         core.terminate()
