@@ -1011,6 +1011,23 @@ export interface HostStats {
     callbacks?: number
     callbacks_stale?: number
   }
+  /// Viewer -> host clipboard results as lifetime totals. The core omits the
+  /// object before 0.12.341, which is not the same as a core that has never
+  /// received a copy (that reports zeros). `applied` counts copies written to
+  /// this machine's clipboard, `applied_rich` the subset that also published
+  /// `text/html`, and the two `html_dropped_*` totals count fragments that
+  /// arrived while the plain text landed without the formatting.
+  clipboard?: {
+    available: boolean
+    backend: string
+    rich_text: boolean
+    disabled: boolean
+    applied: number
+    applied_rich: number
+    html_dropped_too_large: number
+    html_dropped_no_rich_text: number
+    note?: string
+  }
   sessions: HostStatsSession[]
 }
 
