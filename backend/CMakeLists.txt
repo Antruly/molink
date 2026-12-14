@@ -274,6 +274,7 @@ set(MOLINK_CORE_SOURCES
   src/clipboard/clipboard_image.cpp
   src/clipboard/clipboard_image_win.cpp
   src/clipboard/clipboard_route.cpp
+  src/clipboard/cf_html.cpp
   src/clipboard/x11_clipboard_fuse.cpp
   src/clipboard_stage.cpp
   src/clipboard_lazy.cpp
@@ -1863,6 +1864,19 @@ set_target_properties(molink-core-clipboard-files-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME clipboard_files COMMAND molink-core-clipboard-files-test)
 
+# CF_HTML framing behind the Windows "HTML Format" clipboard slot: fixed-width
+# offsets, fragment slicing for padded/unpadded/Chrome-shaped blocks and the
+# fallbacks for impossible offsets. Pure string logic, so every OS runs it and
+# the Windows clipboard backend is not the only thing that ever sees a block.
+add_executable(molink-core-cf-html-test
+  tests/cf_html_test.cpp
+  src/clipboard/cf_html.cpp
+)
+target_include_directories(molink-core-cf-html-test PRIVATE src)
+set_target_properties(molink-core-cf-html-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME cf_html COMMAND molink-core-cf-html-test)
+
 # Virtual clipboard lifecycle: offer caps and naming, mount/unmount on a new
 # announcement, bridge relay and the read-failure path. The FUSE layer itself
 # is not linked; the test supplies a fake mount factory.
@@ -2043,6 +2057,7 @@ if(WIN32)
   add_executable(molink-core-windows-clipboard-stream-test
     tests/windows_clipboard_stream_test.cpp
     src/clipboard/windows_clipboard.cpp
+    src/clipboard/cf_html.cpp
     src/clipboard/windows_data_object.cpp
     src/clipboard/windows_virtual_clipboard.cpp
     src/clipboard/virtual_file_stream.cpp
@@ -2064,7 +2079,38 @@ if(WIN32)
   add_test(NAME windows_clipboard_stream
     COMMAND molink-core-windows-clipboard-stream-test)
   set_tests_properties(windows_clipboard_stream PROPERTIES
-    SKIP_RETURN_CODE 77)
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK windows_real_clipboard)
+
+  # Rich text through the real clipboard: the backend publishes text + html,
+  # then the raw `HTML Format` slot is re-parsed and hand-sliced the way Word or
+  # Chrome does on paste. Same env gate as the stream test (it replaces the
+  # developer's clipboard), and the same lock: both own the one clipboard.
+  add_executable(molink-core-windows-clipboard-rich-text-test
+    tests/windows_clipboard_rich_text_test.cpp
+    src/clipboard/windows_clipboard.cpp
+    src/clipboard/cf_html.cpp
+    src/clipboard/windows_data_object.cpp
+    src/clipboard/windows_virtual_clipboard.cpp
+    src/clipboard/virtual_file_stream.cpp
+    src/clipboard/clipboard_files.cpp
+    src/clipboard/clipboard_image.cpp
+    src/clipboard/clipboard_image_win.cpp
+    src/diag_log.cpp
+    src/util.cpp
+    src/clipboard_lazy.cpp
+  )
+  molink_link_endpoint_text(molink-core-windows-clipboard-rich-text-test)
+  target_include_directories(molink-core-windows-clipboard-rich-text-test
+    PRIVATE src)
+  target_link_libraries(molink-core-windows-clipboard-rich-text-test
+    PRIVATE ole32 oleaut32 uuid shell32 user32 gdi32 windowscodecs
+            ws2_32 iphlpapi)
+  set_target_properties(molink-core-windows-clipboard-rich-text-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME windows_clipboard_rich_text
+    COMMAND molink-core-windows-clipboard-rich-text-test)
+  set_tests_properties(windows_clipboard_rich_text PROPERTIES
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK windows_real_clipboard)
 
   # CF_DIB <-> PNG behind the image clipboard. WIC is a system component, and
   # this test never opens the real clipboard, so it runs unconditionally.
