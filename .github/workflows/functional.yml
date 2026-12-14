@@ -88,6 +88,18 @@ jobs:
             --core backend/build/molink-core \
             --seconds 3 --min-rate 15
 
+      # The liveness verdict a viewer acts on. An attached desktop viewer must
+      # never be told its capture is paused (a viewer that pulls frames has not
+      # necessarily declared a decoder yet), and a host with nobody attached
+      # must still put the thread to sleep: both directions run, so the gate
+      # cannot regress into "always awake" either.
+      - name: Capture liveness (attached viewer vs. nobody attached)
+        run: |
+          python3 tools/capture_watch_probe.py --self-test
+          python3 tools/capture_watch_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/watch"
+
       - name: Functional suite (X11 capture, terminal, files)
         run: |
           xvfb-run -a python3 tools/functional_suite.py \

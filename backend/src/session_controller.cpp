@@ -7346,6 +7346,19 @@ void session_supervisor::run_push_clock() {
   }
 }
 
+bool session_supervisor::desktop_viewer_attached() const {
+  for (const session_info& peer : registry_->snapshot()) {
+    if (!peer.authenticated) continue;
+    if (!intent_wants_video(peer.intent)) continue;
+    // A desktop page that declared its channels without video is the same
+    // case as a files/chat tab: it never receives a picture, so it must not
+    // keep the capture thread running.
+    if (!protocol::channels_want_video(peer.channels)) continue;
+    return true;
+  }
+  return false;
+}
+
 void session_supervisor::run() {
   using namespace std::chrono;
   const auto tick = milliseconds(250);
@@ -7375,6 +7388,22 @@ void session_supervisor::run() {
     // Retained `.part` files from a dropped session expire even when no new
     // file action arrives to sweep them lazily.
     file_transfer::sweep_orphans();
+
+    // One scan decides whether the capture thread sleeps, and it runs before
+    // this tick builds any verdict out of it. The codec plan further down only
+    // counts a viewer that has already declared a decoder and the push clock;
+    // a desktop viewer that pulls frames has the video channel from its hello
+    // and needs pixels from then on. Deciding the sleep from the plan told
+    // such a viewer `paused` in its own capture-stats once a second, and a
+    // hello that landed after the plan's scan had its wake undone by the same
+    // tick (`paused` in the message, `idle` from /api/stats a millisecond
+    // later). The empty registry is the only case that stops the thread.
+    if (options_.capture) {
+      const bool watching = desktop_viewer_attached();
+      if (options_.capture->active() != watching) {
+        options_.capture->set_active(watching);
+      }
+    }
 
     // AV1 patches are only safe when every watching session can decode them:
     // a tile-only viewer would miss the rectangles removed from the base
@@ -7793,7 +7822,10 @@ void session_supervisor::run() {
       // Writing vp8/vp9 again from the single primary here would clear the
       // secondary encoder's flag on every tick, so the viewer that needs the
       // second rung would fall back to tiles even though the plan covers it.
-      if (!live) options_.capture->set_active(false);
+      // Whether the thread sleeps was already settled at the top of this tick:
+      // `live` only counts viewers that declared a decoder, which is the wrong
+      // question for a viewer that pulls frames.
+
     }
 
     // Back-pressure from the viewers. A client that keeps dropping frames, or
@@ -8116,19 +8148,12 @@ void session_supervisor::run() {
       std::fprintf(stderr, "molink: UI locked after %d seconds idle\n",
                    options_.lock->timeout_seconds());
     }
-    if (options_.capture) {
-      // Safety net in case a close callback was missed during shutdown. A
-      // files/chat/terminal session keeps the registry non-empty but must not
-      // wake the capture thread: only a desktop viewer needs pixels.
-      bool desktop_viewer = false;
-      for (const session_info& peer : registry_->snapshot()) {
-        if (peer.authenticated && intent_wants_video(peer.intent)) {
-          desktop_viewer = true;
-          break;
-        }
-      }
-      options_.capture->set_active(desktop_viewer);
-    }
+    // Keeping the capture thread awake is settled at the top of the tick (see
+    // the `desktop_viewer_attached()` gate), before any verdict reads it. A
+    // second scan here ran after the capture-stats message had already been
+    // built, which is how a viewer could be told `paused` and have /api/stats
+    // answer `idle` for the same millisecond.
+
     const std::vector<session_info> sessions = registry_->snapshot();
     if (options_.capture) {
       // A switch announced by the control handler already reached every
