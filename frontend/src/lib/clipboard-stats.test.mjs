@@ -79,3 +79,47 @@ test('missing or malformed counters count as zero instead of NaN', () => {
   assert.equal(verdict?.large, 0)
   assert.equal(verdict?.dropped, 0)
 })
+
+test('a copy made on this host is counted in the other direction', () => {
+  const verdict = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    applied: 4,
+    applied_rich: 2,
+    announced: 6,
+    announced_rich: 3,
+    announced_unrouted: 2,
+  })
+  assert.equal(verdict?.outKnown, true)
+  assert.equal(verdict?.announced, 6)
+  assert.equal(verdict?.announcedRich, 3)
+  assert.equal(verdict?.announcedUnrouted, 2)
+  // The two directions are separate totals; one must not be added to the other.
+  assert.equal(verdict?.applied, 4)
+  assert.equal(verdict?.rich, 2)
+})
+
+test('no copy sent yet is a zero row, an old core is no row at all', () => {
+  // 0.12.343 and later report the fields; zero copies is a fact.
+  const fresh = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    applied: 0,
+    announced: 0,
+    announced_rich: 0,
+    announced_unrouted: 0,
+  })
+  assert.equal(fresh?.outKnown, true)
+  assert.equal(fresh?.announced, 0)
+
+  // A core that predates the outgoing counters reports the block without them;
+  // printing 0 would claim "nothing was ever copied here", which is unknowable.
+  const older = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    applied: 2,
+    applied_rich: 1,
+  })
+  assert.equal(older?.outKnown, false)
+  assert.equal(older?.announced, 0)
+})

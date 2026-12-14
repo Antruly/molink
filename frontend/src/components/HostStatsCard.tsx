@@ -305,6 +305,27 @@ export function HostStatsCard() {
             }
           />
         ) : null}
+        {clipboard && clipboard.outKnown && !clipboard.off ? (
+          // The other direction: a copy made on this host and offered to the
+          // viewers. Without this row a screenshot or a file copy looked like
+          // it never left, because only text copies are in the total above.
+          <Metric
+            label={t('stats.clipboardOut')}
+            value={
+              clipboard.richCapable
+                ? t('stats.clipboardOutValue', {
+                    announced: clipboard.announced,
+                    rich: clipboard.announcedRich,
+                  })
+                : t('stats.clipboardOutValuePlain', {
+                    announced: clipboard.announced,
+                  })
+            }
+            hint={t('stats.clipboardOutHint', {
+              unrouted: clipboard.announcedUnrouted,
+            })}
+          />
+        ) : null}
         {stats.telegram?.enabled ? (
           <Metric
             label={t('stats.telegram')}
