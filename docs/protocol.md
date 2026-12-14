@@ -636,6 +636,21 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   时 `welcome.clipboard_html` 为 `true`，页面据此决定是否请求/写入 HTML。
 - 剪贴板不可用时返回 `not_implemented`。
 
+**服务端 → 客户端（本地复制推送）**
+
+```json
+{"type":"clipboard-sync","text":"hello","hash":"8f2c1d9a","chain":"DEVICE","html":"<p>hello</p>"}
+```
+
+- 宿主本地复制的文本走 `clipboard-sync`，三条路径同源同格式：剪贴板变化监视、
+  会话连接/切换标签快照、兜底轮询。所有者同时提供了 `text/html` 时一并带 `html`
+  （上限 512 KiB，超限只发文本）；`html` 只描述同一个 `text`，两次读到的内容不一致
+  （期间有人又复制了）时不带。
+- 观看端把两种格式写进同一个本机剪贴板条目（`ClipboardItem` 的 `text/html` +
+  `text/plain`）：富文本编辑器粘贴保留格式，普通编辑器仍拿到纯文本。页面没有
+  `ClipboardItem`、或宿主壳只有单个文本槽（Android）时只写文本，粘贴不失败。
+- 旧观看端忽略未知字段，`html` 缺失或为空都照常按纯文本处理。
+
 ### 4.6 帧送达与关键帧
 
 - 帧包按会话独立编号（包头的 `seq`），每个响应至少包含一个帧包。

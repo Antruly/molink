@@ -48,7 +48,7 @@ import {
 import { logDiag } from '../lib/diag-log'
 import {
   localClipboardWritable,
-  writeLocalClipboardText,
+  writeLocalClipboardRichText,
 } from '../lib/shell-clipboard'
 import type { ClipboardOfferPrompt } from '../lib/remote-clipboard'
 import type { Frame } from '../lib/protocol'
@@ -1917,7 +1917,7 @@ export const useAppStore = create<AppState>((set, get) => {
             get().relabelRecent(tab.host, port, patch.welcome.device_name)
           }
         },
-        onClipboard: (text) => {
+        onClipboard: (text, html) => {
           if (!localClipboardWritable()) {
             // A local clipboard failure is not a session failure: the link is
             // healthy, so show a transient toast instead of the red banner.
@@ -1928,7 +1928,10 @@ export const useAppStore = create<AppState>((set, get) => {
           // a secure context; the desktop keeps using navigator.clipboard.
           // A rejected write (unfocused or permissionless browser) is not
           // actionable; do not cover the session with an error banner.
-          void writeLocalClipboardText(text)
+          // The host's `html` goes into the same clipboard entry so pasting
+          // into a rich editor keeps the formatting; the plain text is there
+          // for every other target.
+          void writeLocalClipboardRichText(text, html ?? '')
         },
         onFailure: (message, code, tone) => {
           reportFailure(id, message, code ?? null, tone)

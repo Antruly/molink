@@ -469,7 +469,9 @@ export interface ClientHandlers {
   onSessionPresetApplied?: (applied: PresetApplied) => void
   onCursor: (shape: CursorShape) => void
   onCursorPosition: (position: CursorPosition) => void
-  onClipboard: (text: string) => void
+  /// Remote clipboard text, plus the `text/html` fragment when the host's
+  /// clipboard published one next to it.
+  onClipboard: (text: string, html?: string) => void
   onSessionEvent?: (event: SessionEvent) => void
   /**
    * The host is capturing a different display, or the display layout changed
@@ -525,6 +527,9 @@ interface ControlMessage {
   y?: number
   visible?: boolean
   text?: string
+  /// `text/html` fragment that travels with `text` on `clipboard` and
+  /// `clipboard-sync`. Present only when the host's clipboard published it.
+  html?: string
   mode?: string
   /// Toolbar slider values on a `quality` message: QP (0 = preset), bitrate
   /// ceiling (0 = preset), rate mode (auto | cq | cbr) and pixel format.
@@ -629,6 +634,20 @@ function decodeBase64(text: string): Uint8Array | null {
   } catch {
     return null
   }
+}
+
+/// The optional `html` half of a clipboard message.
+///
+/// The host sends it only when the clipboard it read published `text/html`
+/// next to the plain text. An empty value means "plain text only", and an
+/// over-cap one is dropped the same way rather than being pasted truncated:
+/// the text describes the copy completely, the formatting is a bonus.
+function clipboardHtmlField(message: { html?: unknown }): string | undefined {
+  const value = message.html
+  if (typeof value !== 'string' || value === '') return undefined
+  const encoder = new TextEncoder()
+  if (encoder.encode(value).length > 512 * 1024) return undefined
+  return value
 }
 
 /// Frame timestamps older than this are ignored when estimating the host clock
@@ -2448,14 +2467,19 @@ export class MolinkClient {
             files: (message.files ?? []) as ClipboardFileEntry[],
           })
         } else {
-          this.handlers.onClipboard?.(message.text ?? '')
+          this.handlers.onClipboard?.(
+            message.text ?? '',
+            clipboardHtmlField(message),
+          )
         }
         break
       case 'clipboard-sync': {
         // Files and text share the message. An empty text must not clear the
         // local clipboard (files-only announcements used to do exactly that).
         const text = message.text ?? ''
-        if (text !== '') this.handlers.onClipboard?.(text)
+        if (text !== '') {
+          this.handlers.onClipboard?.(text, clipboardHtmlField(message))
+        }
         const files = Array.isArray(message.files)
           ? (message.files as ClipboardPullFile[]).filter(
               (file) =>

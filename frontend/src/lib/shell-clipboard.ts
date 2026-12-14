@@ -90,6 +90,23 @@ export function localClipboardWritable(): boolean {
   )
 }
 
+/// True when this page can publish two clipboard flavours at once.
+///
+/// `navigator.clipboard.write` + `ClipboardItem` is what a browser uses to put
+/// `text/html` and `text/plain` on the same clipboard entry. The Android shell
+/// bridge has a single text slot, so it never qualifies and the caller keeps
+/// the plain-text path.
+export function richClipboardWritable(): boolean {
+  if (typeof window !== 'undefined' && nativeClipboardBridge() !== null) {
+    return false
+  }
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.write === 'function' &&
+    typeof ClipboardItem === 'function'
+  )
+}
+
 /// Reads the phone's clipboard. Rejects (with the native error code in the
 /// message) instead of resolving to "" on a background read; an empty string
 /// from a successful read means the clipboard really is empty.
@@ -117,5 +134,34 @@ export async function writeLocalClipboardText(text: string): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+/// Writes text plus its `text/html` flavour into this machine's clipboard.
+///
+/// The host sends a fragment when the copied value was formatted (a browser
+/// selection, a word processor paragraph). Both flavours go into one
+/// `ClipboardItem`, so a rich editor pastes the formatting while a plain
+/// editor still finds `text/plain`. Everything that cannot publish html --
+/// the Android bridge, a browser without `ClipboardItem`, an html write that
+/// the browser refuses (malformed fragment, no focus) -- degrades to the plain
+/// text write; the paste still works, it just loses the formatting.
+export async function writeLocalClipboardRichText(
+  text: string,
+  html: string,
+): Promise<boolean> {
+  if (html === '' || !richClipboardWritable()) {
+    return writeLocalClipboardText(text)
+  }
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      }),
+    ])
+    return true
+  } catch {
+    return writeLocalClipboardText(text)
   }
 }

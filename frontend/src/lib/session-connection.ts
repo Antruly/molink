@@ -111,7 +111,9 @@ export interface TabPatch {
 
 export interface SessionSink {
   onPatch: (patch: TabPatch) => void
-  onClipboard: (text: string) => void
+  /// Remote clipboard text, plus the `text/html` fragment when the host's
+  /// clipboard published one next to it.
+  onClipboard: (text: string, html?: string) => void
   /// A failure reported by the connection. The store routes it either to the
   /// session banner or to the tab's toast; the connection does not decide.
   onFailure: (message: string, code?: string | null, tone?: ToastTone) => void
@@ -593,7 +595,7 @@ export class SessionConnection {
           hostBuildMs: info.buildMs,
           hostCaptureState: info.state,
         }),
-      onClipboard: (text) => {
+      onClipboard: (text, html) => {
         // The remote clipboard now holds text, so a virtual file mount (and
         // any over-limit file offer) describes something that is no longer
         // there. Do this even when text sync is switched off for this tab.
@@ -608,7 +610,7 @@ export class SessionConnection {
         // switching away. The write itself is still guarded by the sink.
         // Remember what we just wrote so the poll does not echo it back.
         this.lastClipboard = text
-        this.sink.onClipboard(text)
+        this.sink.onClipboard(text, html)
       },
       onSessionEvent: (event: SessionEvent) => {
         if (event.kind === 'file') {
