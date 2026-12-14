@@ -1911,6 +1911,33 @@ if(MOLINK_HAVE_X11)
     COMMAND molink-core-x11-clipboard-files-test)
   set_tests_properties(x11_clipboard_files PROPERTIES
     SKIP_RETURN_CODE 77)
+
+  # X11 PRIMARY: a viewer's text has to be pasteable with a middle click on
+  # the host, and a local selection must not keep the old remote text alive.
+  # Same environment gate as the file clipboard test, since it takes over the
+  # developer's selections too.
+  add_executable(molink-core-x11-clipboard-primary-test
+    tests/x11_clipboard_primary_test.cpp
+    src/clipboard/x11_clipboard.cpp
+    src/clipboard/clipboard_files.cpp
+    src/clipboard/clipboard_image.cpp
+    src/clipboard/clipboard_route.cpp
+    src/diag_log.cpp
+    src/util.cpp
+    src/platform/crash_dump_posix.cpp
+  )
+  molink_link_endpoint_text(molink-core-x11-clipboard-primary-test)
+  target_include_directories(molink-core-x11-clipboard-primary-test PRIVATE src)
+  target_compile_definitions(molink-core-x11-clipboard-primary-test
+    PRIVATE MOLINK_HAVE_X11=1)
+  target_link_libraries(molink-core-x11-clipboard-primary-test PRIVATE
+    X11::X11 pthread)
+  set_target_properties(molink-core-x11-clipboard-primary-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME x11_clipboard_primary
+    COMMAND molink-core-x11-clipboard-primary-test)
+  set_tests_properties(x11_clipboard_primary PROPERTIES
+    SKIP_RETURN_CODE 77)
 endif()
 
 # macOS clipboard runtime: NSPasteboard text and PNG image roundtrip through
