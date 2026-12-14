@@ -44,8 +44,15 @@ class fake_input final : public input_injector {
   status text(const std::string&) override { return status::ok; }
   void release_all() override {}
 
+  void set_lock_state(int caps, int num) override {
+    caps_calls.push_back(caps);
+    num_calls.push_back(num);
+  }
+
   std::vector<std::pair<int, int>> wheel_calls;
   std::vector<std::pair<std::string, bool>> key_calls;
+  std::vector<int> caps_calls;
+  std::vector<int> num_calls;
 };
 
 int failures = 0;
@@ -239,6 +246,68 @@ void test_display_rect_updates_only_on_change() {
 
 }  // namespace
 
+void test_lock_alignment_table() {
+  using molink::lock_alignment;
+  using molink::plan_lock_alignment;
+  // Equal states need no tap: a lock key is a toggle, and a second tap would
+  // undo the alignment.
+  lock_alignment plan = plan_lock_alignment(0, 0, 0, 0);
+  expect(!plan.caps && !plan.num && !plan.any(), "matching locks need no tap");
+  plan = plan_lock_alignment(1, 1, 1, 1);
+  expect(!plan.any(), "both locks on and equal need no tap");
+  // Either direction is a single tap of that key only.
+  plan = plan_lock_alignment(0, 1, 1, 1);
+  expect(plan.caps && !plan.num && plan.any(), "CapsLock alone is aligned");
+  plan = plan_lock_alignment(1, 0, 1, 1);
+  expect(!plan.caps && plan.num && plan.any(), "NumLock alone is aligned");
+  // The viewer turns both off: both host keys are tapped, not toggled twice.
+  plan = plan_lock_alignment(1, 1, 0, 0);
+  expect(plan.caps && plan.num, "both locks are aligned");
+  // An unknown side never taps: a viewer that does not report its state must
+  // leave the host keyboard exactly as it found it.
+  plan = plan_lock_alignment(0, 1, -1, -1);
+  expect(!plan.any(), "unknown client state leaves the host alone");
+  plan = plan_lock_alignment(1, 1, -1, 0);
+  expect(!plan.caps && plan.num, "a known side is still aligned");
+  plan = plan_lock_alignment(-1, -1, 0, 1);
+  expect(!plan.any(), "unknown host state leaves the host alone");
+}
+
+void test_key_event_carries_locks() {
+  fake_input input;
+  std::string err;
+  input_event plain = key_event("KeyA");
+  expect(molink::inject_input_event(input, plain, err) ==
+             input_injector::status::ok,
+         "a key without lock fields is accepted");
+  expect(input.caps_calls.empty() && input.num_calls.empty(),
+         "a key without lock fields does not touch the host locks");
+
+  input_event locked = key_event("KeyA");
+  locked.caps = 1;
+  locked.num = 0;
+  expect(molink::inject_input_event(input, locked, err) ==
+             input_injector::status::ok,
+         "a key with lock fields is accepted");
+  expect(input.caps_calls.size() == 1 && input.caps_calls[0] == 1,
+         "the viewer's CapsLock reaches the injector");
+  expect(input.num_calls.size() == 1 && input.num_calls[0] == 0,
+         "the viewer's NumLock reaches the injector");
+  expect(input.key_calls.size() == 2, "the key itself is still injected");
+
+  // Only a key can report the lock state; a move must not.
+  input_event move_event;
+  move_event.type = input_event::kind::move;
+  move_event.x = 0.5;
+  move_event.y = 0.5;
+  move_event.has_xy = true;
+  move_event.caps = 0;
+  expect(molink::inject_input_event(input, move_event, err) ==
+             input_injector::status::ok,
+         "a move is accepted");
+  expect(input.caps_calls.size() == 1, "a move does not align the locks");
+}
+
 int main() {
   fake_input input;
 
@@ -285,6 +354,8 @@ int main() {
   test_held_keys_expire_modifiers_only();
   test_held_key_modifier_table();
   test_display_rect_updates_only_on_change();
+  test_lock_alignment_table();
+  test_key_event_carries_locks();
 
   // The alias table the old clients rely on.
   expect(molink::canonical_key_code("OSLeft") == "MetaLeft", "OSLeft alias");

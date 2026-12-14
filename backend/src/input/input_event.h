@@ -29,7 +29,33 @@ struct input_event {
   bool down = true;
   bool has_xy = false;
   bool has_button = false;
+  /// The viewer's CapsLock/NumLock at the moment the key was pressed: 1 on,
+  /// 0 off, -1 when the client did not report it (older viewers, the native
+  /// shell). Only key events carry them.
+  int caps = -1;
+  int num = -1;
 };
+
+/// Which lock keys an injector has to tap to make the host match the viewer,
+/// given the host's current state and the viewer's report (-1 = unknown).
+///
+/// A lock key is a toggle, so the only operation is "tap once"; repeating the
+/// alignment would undo it. An unknown side never asks for a tap: a viewer that
+/// does not report its state must leave the host exactly as it is.
+struct lock_alignment {
+  bool caps = false;
+  bool num = false;
+
+  bool any() const { return caps || num; }
+};
+
+inline lock_alignment plan_lock_alignment(int host_caps, int host_num,
+                                          int client_caps, int client_num) {
+  lock_alignment plan;
+  if (client_caps >= 0 && host_caps >= 0) plan.caps = client_caps != host_caps;
+  if (client_num >= 0 && host_num >= 0) plan.num = client_num != host_num;
+  return plan;
+}
 
 /// Ctrl+Alt+Del cannot be synthesized with SendInput; the platform layer that
 /// can do it supplies this hook. Returning false fills @p err.

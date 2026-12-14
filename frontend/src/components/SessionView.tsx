@@ -58,6 +58,11 @@ import {
 } from '../lib/pointer'
 import { PointerInputQueue } from '../lib/pointer-batch'
 import {
+  locksChanged,
+  readKeyboardLocks,
+  type KeyboardLocks,
+} from '../lib/key-locks'
+import {
   ADVANCED_FPS_MAX,
   ADVANCED_FPS_MIN,
   advancedPresetMessage,
@@ -528,6 +533,9 @@ export function SessionView({
   /// forwarding in X11 grab mode; elsewhere it stays out of the decision.
   const pointerInSurface = useRef(false)
   const pressedKeys = useRef<Set<string>>(new Set())
+  /// The CapsLock/NumLock state the host was last told about. Only changes
+  /// travel: a keystroke with an unchanged state adds nothing to the wire.
+  const keyboardLocks = useRef<KeyboardLocks | null>(null)
   const pressedButtons = useRef(new PressedButtons())
   /// Pointer moves are coalesced to one per animation frame. A drag can
   /// report hundreds of moves a second; sending each one put a burst of JSON
@@ -2353,7 +2361,17 @@ export function SessionView({
       }
       event.preventDefault()
       keys.add(code)
-      connection()?.sendInput({ k: 'key', code, down: true })
+      // The host cannot see this keyboard's lock keys. Send them with the key
+      // when they changed, so CapsLock and keypad digits mean the same thing
+      // on both sides; an unchanged state adds nothing to the wire.
+      const locks = readKeyboardLocks(event)
+      const payload: Record<string, unknown> = { k: 'key', code, down: true }
+      if (locks && locksChanged(keyboardLocks.current, locks)) {
+        payload.caps = locks.caps
+        payload.num = locks.num
+      }
+      if (locks) keyboardLocks.current = locks
+      connection()?.sendInput(payload)
     }
     const up = (event: KeyboardEvent) => {
       if (isImeEvent(event)) return
@@ -2378,6 +2396,9 @@ export function SessionView({
         connection()?.sendInput({ k: 'key', code, down: false })
       }
       keys.clear()
+      // The host restored its own lock keys when the session stopped holding
+      // input, so the next key has to report this keyboard's state again.
+      keyboardLocks.current = null
       // Flush the last position and lift every held button in one batch.
       pointerInput().release(buttons.drain())
     }
