@@ -67,6 +67,16 @@ jobs:
 
       # Xvfb gives the host a real X11 display, so capture is the real X11
       # backend (not the synthetic fallback) and --expect-desktop is honest.
+      # The clipboard tests replace the developer's selections, so this
+      # throw-away display is the only place they run: CLIPBOARD has to carry
+      # a file list, and PRIMARY has to carry the text a viewer copied so a
+      # middle click pastes it on the host.
+      - name: X11 clipboard acceptance (file list + PRIMARY)
+        run: |
+          xvfb-run -a env MOLINK_X11_CLIPBOARD_TEST=1 \
+            ctest --test-dir backend/build -R '^x11_clipboard' \
+              --output-on-failure
+
       - name: Functional suite (X11 capture, terminal, files)
         run: |
           xvfb-run -a python3 tools/functional_suite.py \

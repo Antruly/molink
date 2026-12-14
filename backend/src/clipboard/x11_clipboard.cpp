@@ -461,6 +461,7 @@ class x11_clipboard final : public clipboard_service {
                                   -10, 1, 1, 0, 0, 0);
     XSelectInput(display_, window_, PropertyChangeMask);
     clipboard_ = XInternAtom(display_, "CLIPBOARD", False);
+    primary_ = XInternAtom(display_, "PRIMARY", False);
     targets_ = XInternAtom(display_, "TARGETS", False);
     utf8_ = XInternAtom(display_, "UTF8_STRING", False);
     text_ = XInternAtom(display_, "TEXT", False);
@@ -569,6 +570,18 @@ class x11_clipboard final : public clipboard_service {
             if (event.xselectionclear.selection == clipboard_) {
               owns_ = false;
               owner_state_.store(2, std::memory_order_relaxed);
+              // A local copy replaced the remote text; PRIMARY must not keep
+              // serving the stale value to middle-click paste.
+              if (owns_primary_) {
+                XSetSelectionOwner(display_, primary_, None, CurrentTime);
+                XFlush(display_);
+                owns_primary_ = false;
+              }
+            } else if (event.xselectionclear.selection == primary_) {
+              // The host user selected text locally. CLIPBOARD is untouched,
+              // so the remote text stays pasteable with Ctrl+V; a later
+              // remote copy takes PRIMARY back.
+              owns_primary_ = false;
             }
             break;
           default:
@@ -665,8 +678,21 @@ class x11_clipboard final : public clipboard_service {
 
   void claim_ownership() {
     XSetSelectionOwner(display_, clipboard_, window_, CurrentTime);
+    // A viewer's text also takes PRIMARY, so a middle-click paste in a
+    // terminal finds it; that is the one direction X11 users notice, and it
+    // is what makes the host clipboard behave like a local copy. File lists
+    // and images stay on CLIPBOARD only: middle-click is a text gesture and a
+    // file list on PRIMARY would make every terminal try to paste paths.
+    const bool text_only = !owned_text_.empty() && owned_uri_list_.empty();
+    if (text_only) {
+      XSetSelectionOwner(display_, primary_, window_, CurrentTime);
+    } else if (owns_primary_) {
+      XSetSelectionOwner(display_, primary_, None, CurrentTime);
+    }
     XFlush(display_);
     owns_ = XGetSelectionOwner(display_, clipboard_) == window_;
+    owns_primary_ = text_only &&
+                    XGetSelectionOwner(display_, primary_) == window_;
     owner_state_.store(owns_ ? 1 : 0, std::memory_order_relaxed);
     if (!owns_) {
       owned_text_.clear();
@@ -866,10 +892,17 @@ class x11_clipboard final : public clipboard_service {
     notify.time = request.time;
     notify.property = None;
 
-    if (request.selection == clipboard_ && owns_) {
+    const bool serving =
+        (request.selection == clipboard_ && owns_) ||
+        (request.selection == primary_ && owns_primary_);
+    if (serving) {
       const Atom property =
           request.property != None ? request.property : request.target;
       const bool has_files = !owned_uri_list_.empty();
+      // PRIMARY carries only the text half of a copy; middle-click is a text
+      // gesture, and advertising image/png there would make a paste of the
+      // previous selection return an image instead of the text.
+      const bool text_only = request.selection == primary_;
       if (request.target == targets_) {
         // An image and its text are published together; TARGETS lists both so
         // an editor still finds UTF8_STRING and a viewer finds image/png.
@@ -883,7 +916,7 @@ class x11_clipboard final : public clipboard_service {
           supported[count++] = utf8_;
           supported[count++] = text_;
           supported[count++] = XA_STRING;
-          if (!owned_png_.empty()) supported[count++] = png_;
+          if (!owned_png_.empty() && !text_only) supported[count++] = png_;
         }
         XChangeProperty(display_, request.requestor, property, XA_ATOM, 32,
                         PropModeReplace,
@@ -902,7 +935,7 @@ class x11_clipboard final : public clipboard_service {
             reinterpret_cast<const unsigned char*>(payload.data()),
             static_cast<int>(payload.size()));
         notify.property = property;
-      } else if (!has_files && request.target == png_ &&
+      } else if (!text_only && !has_files && request.target == png_ &&
                  !owned_png_.empty()) {
         XChangeProperty(
             display_, request.requestor, property, png_, 8, PropModeReplace,
@@ -995,6 +1028,7 @@ class x11_clipboard final : public clipboard_service {
   Display* display_ = nullptr;
   Window window_ = 0;
   Atom clipboard_ = None;
+  Atom primary_ = None;
   Atom targets_ = None;
   Atom utf8_ = None;
   Atom text_ = None;
@@ -1046,6 +1080,8 @@ class x11_clipboard final : public clipboard_service {
   std::string owned_uri_list_;
   std::string owned_gnome_;
   bool owns_ = false;
+  /// Set while this process also owns PRIMARY for the text it published.
+  bool owns_primary_ = false;
   /// 0 = no owner/unknown, 1 = this process, 2 = another client. Published by
   /// the event loop (Xlib is not thread-safe) for the watcher thread.
   std::atomic<int> owner_state_{0};
