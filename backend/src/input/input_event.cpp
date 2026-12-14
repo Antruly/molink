@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "input/key_alias.h"
+
 namespace molink {
 namespace {
 
@@ -160,16 +162,28 @@ input_injector::status inject_input_event(input_injector& input,
       return finish(input.wheel(notches.dx, notches.dy), err,
                     "wheel delta rejected");
     }
-    case input_event::kind::key:
+    case input_event::kind::key: {
       if (event.code.empty()) return reject(err, "key needs a code");
+      // A lock key pressed by the viewer is the instruction itself: it will
+      // toggle the host on injection, so aligning first would flip it twice
+      // and leave the host opposite to the viewer's keyboard. The other lock
+      // is still aligned; the pressed one is left to the key.
+      int caps = event.caps;
+      int num = event.num;
+      if (event.down) {
+        const std::string code = canonical_key_code(event.code);
+        if (code == "CapsLock") caps = -1;
+        if (code == "NumLock") num = -1;
+      }
       // Align the host's lock keys before the key itself: the first keystroke
       // after a lock change may be the one whose case or keypad meaning
       // depends on them, and an unknown (-1) side never taps anything.
-      if (event.caps >= 0 || event.num >= 0) {
-        input.set_lock_state(event.caps, event.num);
+      if (caps >= 0 || num >= 0) {
+        input.set_lock_state(caps, num);
       }
       return finish(input.key(event.code, event.down), err,
                     "unknown key code: " + event.code);
+    }
     case input_event::kind::text:
       if (event.text.empty() || event.text.size() > 4096) {
         return reject(err, "text must be 1..4096 bytes");
