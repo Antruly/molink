@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "util.h"
+#include "diag_log.h"
+#include "input/input.h"
+#include "input/input_event.h"
 #include "input/keymap.h"
 #include "input/text_encoding.h"
 #include "platform/x11_threads.h"
@@ -67,6 +70,40 @@ class x11_input final : public input_injector {
     display_y_ = y;
     display_w_ = width;
     display_h_ = height;
+  }
+
+  void set_lock_state(int caps, int num) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
+    if (display_ == nullptr) return;
+    if (caps < 0 && num < 0) return;
+    const int host_caps = caps_keycode_ != 0 ? (caps_on() ? 1 : 0) : -1;
+    const int host_num = numlock_keycode_ != 0 ? (numlock_on() ? 1 : 0) : -1;
+    if (!lock_restore_valid_) {
+      // Remember what the session found. The first alignment is also the only
+      // one that may set the baseline: later callers only move the state the
+      // session itself owns, and release_all() puts this back.
+      lock_restore_caps_ = host_caps == 1;
+      lock_restore_num_ = host_num == 1;
+      lock_restore_valid_ = true;
+    }
+    if (caps >= 0) client_caps_ = caps;
+    if (num >= 0) client_num_ = num;
+    const lock_alignment plan =
+        plan_lock_alignment(host_caps, host_num, caps, num);
+    if (plan.caps) tap_key(caps_keycode_);
+    if (plan.num) tap_numlock();
+    if (plan.any()) {
+      std::fprintf(stderr,
+                   "input: locks aligned to viewer caps=%d num=%d (host was "
+                   "%d/%d)\n",
+                   caps, num, host_caps, host_num);
+      diag().log(diag_level::info, "input.locks", "viewer lock state adopted",
+                 {{"caps", std::to_string(caps)},
+                  {"num", std::to_string(num)},
+                  {"host_caps", std::to_string(host_caps)},
+                  {"host_num", std::to_string(host_num)}});
+    }
   }
 
   status move(double nx, double ny) override {
@@ -158,7 +195,12 @@ class x11_input final : public input_injector {
       numlock_forced_ = false;
       numlock_held_.clear();
     }
-    if (down && numlock_sensitive && numlock_keycode_ != 0 && !numlock_on()) {
+    // A viewer that reports its lock state has already been aligned by
+    // set_lock_state(), so the host's NumLock now means the same thing as the
+    // viewer's. Forcing it on for a keypad key would then turn the navigation
+    // key the viewer pressed (NumLock off) into a digit.
+    if (down && numlock_sensitive && numlock_keycode_ != 0 &&
+        client_num_ < 0 && !numlock_on()) {
       // With NumLock off the keypad keycode resolves to KP_End/KP_Down/... .
       // Turn NumLock on for the press and restore the host state on release.
       tap_numlock();
@@ -177,6 +219,20 @@ class x11_input final : public input_injector {
     XFlush(display_);
     if (down) held_keys_.insert(keycode);
     else held_keys_.erase(keycode);
+
+    // A viewer that presses the lock key itself is telling the host what the
+    // keyboard should do from now on. Read the state back as the new baseline
+    // so a disconnect does not flip it again, and keep the reported client
+    // state in step with the toggle we just performed.
+    if (down && (keycode == numlock_keycode_ || keycode == caps_keycode_)) {
+      XSync(display_, False);
+      if (keycode == caps_keycode_) {
+        if (client_caps_ >= 0) client_caps_ = caps_on() ? 1 : 0;
+      } else if (client_num_ >= 0) {
+        client_num_ = numlock_on() ? 1 : 0;
+      }
+      lock_restore_valid_ = false;
+    }
 
     if (!down && numlock_sensitive && numlock_held_.empty() && numlock_forced_) {
       if (numlock_on()) tap_numlock();
@@ -246,6 +302,15 @@ class x11_input final : public input_injector {
                    "input: numlock restored to off after input release\n");
     }
     numlock_held_.clear();
+    // Put the viewer's CapsLock/NumLock alignment back the way the session
+    // found it. A viewer that pressed the lock key itself cleared the
+    // baseline, so an explicit choice by the user is left alone.
+    if (lock_restore_valid_) {
+      restore_lock_keys();
+      lock_restore_valid_ = false;
+      client_caps_ = -1;
+      client_num_ = -1;
+    }
     XFlush(display_);
   }
 
@@ -320,6 +385,50 @@ class x11_input final : public input_injector {
     XSync(display_, False);
   }
 
+  void tap_key(KeyCode keycode) {
+    if (keycode == 0) return;
+    fake_key_(display_, keycode, True, CurrentTime);
+    fake_key_(display_, keycode, False, CurrentTime);
+    XSync(display_, False);
+  }
+
+  /// CapsLock is the Lock modifier; the mask is fixed by the protocol, but it
+  /// is looked up with the keycode so a remapped server still reads correctly.
+  bool caps_on() {
+    if (caps_mask_ == 0) return false;
+    return (pointer_state() & caps_mask_) != 0;
+  }
+
+  unsigned int pointer_state() {
+    Window root = None;
+    Window child = None;
+    int root_x = 0;
+    int root_y = 0;
+    int win_x = 0;
+    int win_y = 0;
+    unsigned int state = 0;
+    if (!XQueryPointer(display_, DefaultRootWindow(display_), &root, &child,
+                       &root_x, &root_y, &win_x, &win_y, &state)) {
+      return 0;
+    }
+    return state;
+  }
+
+  /// Puts CapsLock/NumLock back to the state the session found on the host.
+  /// Reads the live state first: an application or the host's own user may
+  /// have moved it in the meantime, and a blind tap would then flip it.
+  void restore_lock_keys() {
+    if (caps_keycode_ != 0 && caps_on() != lock_restore_caps_) {
+      tap_key(caps_keycode_);
+    }
+    if (numlock_keycode_ != 0 && numlock_on() != lock_restore_num_) {
+      tap_numlock();
+    }
+    std::fprintf(stderr,
+                 "input: locks restored to host caps=%d num=%d\n",
+                 lock_restore_caps_ ? 1 : 0, lock_restore_num_ ? 1 : 0);
+  }
+
   bool init(std::string& err) {
     platform::x11_call_guard xlib;
     lib_ = dlopen("libXtst.so.6", RTLD_NOW | RTLD_LOCAL);
@@ -371,13 +480,21 @@ class x11_input final : public input_injector {
             ? XKeysymToKeycode(display_, XK_Num_Lock)
             : static_cast<KeyCode>(
                   lookup_key(keymap_platform::x11, "NumLock").keycode);
-    if (numlock_keycode_ != 0) {
+    caps_keycode_ =
+        layout_keymap_
+            ? XKeysymToKeycode(display_, XK_Caps_Lock)
+            : static_cast<KeyCode>(
+                  lookup_key(keymap_platform::x11, "CapsLock").keycode);
+    if (numlock_keycode_ != 0 || caps_keycode_ != 0) {
       if (XModifierKeymap* map = XGetModifierMapping(display_)) {
         for (int mod = 0; mod < 8; ++mod) {
           for (int key = 0; key < map->max_keypermod; ++key) {
-            if (map->modifiermap[mod * map->max_keypermod + key] ==
-                numlock_keycode_) {
+            const KeyCode mapped = map->modifiermap[mod * map->max_keypermod + key];
+            if (numlock_keycode_ != 0 && mapped == numlock_keycode_) {
               numlock_mask_ |= 1u << mod;
+            }
+            if (caps_keycode_ != 0 && mapped == caps_keycode_) {
+              caps_mask_ |= 1u << mod;
             }
           }
         }
@@ -411,9 +528,20 @@ class x11_input final : public input_injector {
   std::set<unsigned> held_keys_;
   KeyCode numlock_keycode_ = 0;
   unsigned int numlock_mask_ = 0;
+  KeyCode caps_keycode_ = 0;
+  unsigned int caps_mask_ = 0;
   bool layout_keymap_ = false;
   std::set<KeyCode> numlock_held_;
   bool numlock_forced_ = false;
+  /// The viewer's last reported lock state, -1 until it reports one. While it
+  /// is known the host has been aligned, so the per-key NumLock compensation
+  /// below must not run any more.
+  int client_caps_ = -1;
+  int client_num_ = -1;
+  /// Set by the first alignment; release_all() restores this state.
+  bool lock_restore_valid_ = false;
+  bool lock_restore_caps_ = false;
+  bool lock_restore_num_ = false;
 };
 
 }  // namespace

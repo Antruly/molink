@@ -1,4 +1,5 @@
 #include "input/input.h"
+#include "input/input_event.h"
 #include "input/keymap.h"
 
 #if defined(_WIN32)
@@ -117,6 +118,29 @@ class windows_input final : public input_injector {
     has_display_ = true;
   }
 
+  void set_lock_state(int caps, int num) override {
+    if (caps < 0 && num < 0) return;
+    const int host_caps = caps_state() ? 1 : 0;
+    const int host_num = numlock_state() ? 1 : 0;
+    if (!lock_restore_valid_) {
+      lock_restore_caps_ = host_caps == 1;
+      lock_restore_num_ = host_num == 1;
+      lock_restore_valid_ = true;
+    }
+    if (caps >= 0) client_caps_ = caps;
+    if (num >= 0) client_num_ = num;
+    const lock_alignment plan =
+        plan_lock_alignment(host_caps, host_num, caps, num);
+    if (plan.caps) tap_capslock();
+    if (plan.num) tap_numlock(num == 1);
+    if (plan.any()) {
+      std::fprintf(stderr,
+                   "input: locks aligned to viewer caps=%d num=%d (host was "
+                   "%d/%d)\n",
+                   caps, num, host_caps, host_num);
+    }
+  }
+
   status move(double nx, double ny) override {
     if (nx < 0.0 || nx > 1.0 || ny < 0.0 || ny > 1.0) return status::rejected;
     const int virtual_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -219,9 +243,11 @@ class windows_input final : public input_injector {
     // Toggling NumLock around the press used to make that work, but it changed
     // the host's real state: after a remote session the keypad kept sending
     // navigation keys. Type the digit as text and leave the host's toggle
-    // alone.
+    // alone. A viewer that reports its own NumLock has been aligned instead,
+    // so its keypad means what the host's keypad means and the physical
+    // virtual key is the right one to send.
     if (const char* typed = numpad_character(code); typed != nullptr &&
-        down && !numlock_state()) {
+        down && client_num_ < 0 && !numlock_state()) {
       if (!inject_text(typed)) return status::unavailable;
       typed_keys_.insert(canonical_key_code(code));
       std::fprintf(stderr, "input: numlock off; typed '%s' for %s\n", typed,
@@ -250,6 +276,11 @@ class windows_input final : public input_injector {
       numlock_shadow_ = !numlock_before;
       numlock_shadow_valid_ = true;
       numlock_changed_at_ = GetTickCount64();
+    }
+    if (down && (numlock_event || canonical_key_code(code) == "CapsLock")) {
+      // The viewer toggled a lock key itself: the host state is now the
+      // user's choice, so a disconnect must not flip it back.
+      lock_restore_valid_ = false;
     }
     return status::ok;
   }
@@ -305,6 +336,17 @@ class windows_input final : public input_injector {
                    numlock_client_state_ ? 1 : 0);
     }
     numlock_client_state_valid_ = false;
+    // Undo a CapsLock/NumLock alignment the session made, unless the viewer
+    // pressed the lock key itself (that cleared the baseline).
+    if (lock_restore_valid_) {
+      if (caps_state() != lock_restore_caps_) tap_capslock();
+      if (numlock_state() != lock_restore_num_) tap_numlock(lock_restore_num_);
+      lock_restore_valid_ = false;
+      client_caps_ = -1;
+      client_num_ = -1;
+      std::fprintf(stderr, "input: locks restored to host caps=%d num=%d\n",
+                   lock_restore_caps_ ? 1 : 0, lock_restore_num_ ? 1 : 0);
+    }
     typed_keys_.clear();
   }
 
@@ -356,6 +398,23 @@ class windows_input final : public input_injector {
     return true;
   }
 
+  /// CapsLock state of the console session. Same asynchronous/last-message
+  /// split as NumLock: an I/O thread that never pumps messages must not trust
+  /// GetKeyState alone.
+  bool caps_state() {
+    const SHORT async_state = GetAsyncKeyState(VK_CAPITAL);
+    if (async_state != 0) return (async_state & 0x0001) != 0;
+    return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+  }
+
+  bool tap_capslock() {
+    INPUT inputs[2] = {key_input(VK_CAPITAL, 0x3A, false, true),
+                       key_input(VK_CAPITAL, 0x3A, false, false)};
+    const bool ok = SendInput(2, inputs, sizeof(INPUT)) == 2;
+    if (ok) Sleep(1);
+    return ok;
+  }
+
   std::set<int> held_buttons_;
   std::set<held_key> held_keys_;
   /// Keypad keys whose key-down went out as text because NumLock was off.
@@ -365,6 +424,14 @@ class windows_input final : public input_injector {
   bool numlock_shadow_ = false;
   bool numlock_shadow_valid_ = false;
   ULONGLONG numlock_changed_at_ = 0;
+  /// The viewer's last reported lock state, -1 until it reports one. While it
+  /// is known the host has been aligned, so keypad digits must not be typed as
+  /// text any more: the host's NumLock now means what the viewer's means.
+  int client_caps_ = -1;
+  int client_num_ = -1;
+  bool lock_restore_valid_ = false;
+  bool lock_restore_caps_ = false;
+  bool lock_restore_num_ = false;
   RECT display_{};
   bool has_display_ = false;
   bool layout_keymap_ = layout_keymap_mode();
