@@ -37,7 +37,9 @@ class fake_input final : public input_injector {
     // The host backends canonicalise first; the injector only sees the final
     // spelling. Anything else is an unknown key.
     return code == "MetaLeft" || code == "MetaRight" || code == "KeyR" ||
-                   code == "KeyA" || code == "ControlLeft" || code == "ShiftLeft"
+                   code == "KeyA" || code == "ControlLeft" ||
+                   code == "ShiftLeft" || code == "CapsLock" ||
+                   code == "NumLock"
                ? status::ok
                : status::rejected;
   }
@@ -308,6 +310,56 @@ void test_key_event_carries_locks() {
   expect(input.caps_calls.size() == 1, "a move does not align the locks");
 }
 
+void test_lock_key_press_is_not_aligned_first() {
+  // The viewer pressing CapsLock is the instruction itself. Aligning the host
+  // first and then injecting the toggle flips it twice, so the host ends
+  // opposite to the keyboard the user is typing on. The pressed lock is left
+  // to the key; the other one is still aligned.
+  fake_input input;
+  std::string err;
+  input_event caps = key_event("CapsLock");
+  caps.caps = 1;
+  caps.num = 0;
+  expect(molink::inject_input_event(input, caps, err) ==
+             input_injector::status::ok,
+         "a CapsLock press carrying lock state is accepted");
+  expect(input.caps_calls.size() == 1 && input.caps_calls[0] == -1,
+         "the pressed CapsLock is not aligned before injection");
+  expect(input.num_calls.size() == 1 && input.num_calls[0] == 0,
+         "the other lock is still aligned by the same event");
+
+  input_event numpad_lock = key_event("NumLock");
+  numpad_lock.caps = -1;
+  numpad_lock.num = 1;
+  expect(molink::inject_input_event(input, numpad_lock, err) ==
+             input_injector::status::ok,
+         "a NumLock press carrying lock state is accepted");
+  expect(input.caps_calls.size() == 1 && input.num_calls.size() == 1,
+         "a NumLock press with nothing else to align taps no lock first");
+
+  // The key-up of the same lock carries no state from the Web client, and a
+  // state-carrying key-up must not align either: the lock already moved.
+  input_event caps_up = key_event("CapsLock", false);
+  caps_up.caps = 1;
+  expect(molink::inject_input_event(input, caps_up, err) ==
+             input_injector::status::ok,
+         "a CapsLock release is accepted");
+  expect(input.caps_calls.size() == 2 && input.caps_calls[1] == 1 &&
+             input.num_calls[1] == -1,
+         "a release does not suppress the reported CapsLock");
+
+  // An ordinary key keeps the old behaviour: state first, then the key.
+  input_event letter = key_event("KeyA");
+  letter.caps = 0;
+  letter.num = 1;
+  expect(molink::inject_input_event(input, letter, err) ==
+             input_injector::status::ok,
+         "a letter with lock state is accepted");
+  expect(input.caps_calls.size() == 3 && input.caps_calls[2] == 0 &&
+             input.num_calls[2] == 1,
+         "a non-lock key still aligns both locks first");
+}
+
 int main() {
   fake_input input;
 
@@ -356,6 +408,7 @@ int main() {
   test_display_rect_updates_only_on_change();
   test_lock_alignment_table();
   test_key_event_carries_locks();
+  test_lock_key_press_is_not_aligned_first();
 
   // The alias table the old clients rely on.
   expect(molink::canonical_key_code("OSLeft") == "MetaLeft", "OSLeft alias");
