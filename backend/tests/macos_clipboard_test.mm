@@ -1,7 +1,8 @@
-// Runtime smoke for the macOS clipboard backend: a text and a PNG image go
-// through NSPasteboard and come back through the same clipboard_service the
-// host builds. The macOS core build already proves the backend compiles; this
-// is what proves it actually talks to the pasteboard.
+// Runtime smoke for the macOS clipboard backend: text, a PNG image and the
+// `public.html` rich-text flavour go through NSPasteboard and come back through
+// the same clipboard_service the host builds. The macOS core build already
+// proves the backend compiles; this is what proves it actually talks to the
+// pasteboard, and that a foreign application reads the html slot the host wrote.
 //
 // The test takes over the general pasteboard, so it only runs when
 // MOLINK_CLIPBOARD_MACOS_TEST=1 (the macOS CI job sets it) and exits 77
@@ -11,12 +12,15 @@
 // Screen capture and input injection are not covered here: both need a TCC
 // grant (screen recording, accessibility) that a hosted runner cannot give,
 // and a pass without those grants would say nothing about a real desktop.
+#import <AppKit/AppKit.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
 
+#include "clipboard/cf_html.h"
 #include "clipboard/clipboard.h"
 
 namespace {
@@ -77,6 +81,36 @@ std::string read_text(clipboard_service& clipboard) {
   return text;
 }
 
+clipboard_rich_text read_rich(clipboard_service& clipboard) {
+  clipboard_rich_text value;
+  clipboard.request_rich_text(
+      [&value](clipboard_rich_text got) { value = std::move(got); });
+  return value;
+}
+
+/// The `public.html` bytes as another application reads them: straight from
+/// AppKit, without the backend in between.
+std::string raw_html_slot() {
+  NSData* data =
+      [[NSPasteboard generalPasteboard] dataForType:NSPasteboardTypeHTML];
+  if (data == nil) return std::string();
+  return std::string(static_cast<const char*>([data bytes]),
+                     static_cast<std::size_t>([data length]));
+}
+
+/// Publish text and raw html bytes directly, the way a foreign application
+/// does: no backend code runs on the write side here.
+bool write_raw_rich(const std::string& text, const std::string& html) {
+  NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+  [pasteboard clearContents];
+  NSString* value = [NSString stringWithUTF8String:text.c_str()];
+  BOOL written = value != nil &&
+                 [pasteboard setString:value forType:NSPasteboardTypeString];
+  NSData* data = [NSData dataWithBytes:html.data() length:html.size()];
+  written = [pasteboard setData:data forType:NSPasteboardTypeHTML] && written;
+  return written == YES;
+}
+
 }  // namespace
 
 int main() {
@@ -95,6 +129,8 @@ int main() {
   }
   expect(clipboard->available(), "backend reports available");
   expect(clipboard->backend() == "nspasteboard", "backend is nspasteboard");
+  expect(clipboard->supports_rich_text(),
+         "the backend announces rich text support");
 
   const std::string before = read_text(*clipboard);
 
@@ -127,6 +163,52 @@ int main() {
   // text into the same pasteboard).
   clipboard->set_text(text);
   expect(read_text(*clipboard) == text, "text still round-trips after an image");
+
+  // --- Rich text ---------------------------------------------------------
+  // A fragment with inline formatting and UTF-8, the shape Safari and Pages
+  // publish. The backend's own read has to return it, and the raw AppKit slot
+  // has to hold the same bytes, because that is the slot a foreign application
+  // pastes from.
+  const std::string rich_html =
+      "<meta charset='utf-8'><p><b>molink</b> <i>rich</i> "
+      "\xE5\x89\xAA\xE8\xB4\xB4\xE6\x9D\xBF</p>";
+  clipboard->set_rich_text(text, rich_html);
+  const clipboard_rich_text rich = read_rich(*clipboard);
+  expect(rich.text == text, "rich copy keeps the plain text");
+  expect(rich.html == rich_html, "rich copy reads the html fragment back");
+  const std::string raw = raw_html_slot();
+  expect(raw == rich_html, "a foreign reader finds the same html bytes");
+  std::printf("clipboard.html bytes=%zu raw=%zu\n", rich.html.size(),
+              raw.size());
+
+  // A plain copy must not leave the previous fragment behind: pasting after a
+  // plain copy has to give plain text, not yesterday's formatting.
+  clipboard->set_text("plain again");
+  const clipboard_rich_text plain = read_rich(*clipboard);
+  expect(plain.text == "plain again", "the plain copy reads back");
+  expect(plain.html.empty(), "the plain copy reports no html");
+  expect(raw_html_slot().empty(), "a plain copy removes the html slot");
+
+  // Over the cap the html is dropped and the text still goes through, so a huge
+  // formatted copy degrades to a normal text copy instead of failing.
+  const std::string oversized(kMaxClipboardHtmlBytes + 1, 'x');
+  clipboard->set_rich_text("big text", oversized);
+  const clipboard_rich_text big = read_rich(*clipboard);
+  expect(big.text == "big text", "an over-cap html keeps the text");
+  expect(big.html.empty(), "an over-cap html is not published");
+  expect(raw_html_slot().empty(), "an over-cap html leaves no html slot");
+
+  // Cross-platform writers frame their html as CF_HTML in the same slot. The
+  // host reads it through the portable codec, so the viewer receives the
+  // fragment and never the `Version:` header. A BOM and trailing NULs (both
+  // seen from other macOS applications) must not survive either.
+  const std::string framed = std::string("\xEF\xBB\xBF", 3) +
+                             build_cf_html(rich_html) + std::string("\0\0", 2);
+  expect(write_raw_rich(text, framed), "the test can publish a framed slot");
+  const clipboard_rich_text decoded = read_rich(*clipboard);
+  expect(decoded.text == text, "a framed copy keeps the plain text");
+  expect(decoded.html == rich_html,
+         "a CF_HTML-framed slot decodes to its fragment");
 
   clipboard->set_text(before);
 

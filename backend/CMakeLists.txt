@@ -2010,16 +2010,19 @@ if(MOLINK_HAVE_X11)
     RESOURCE_LOCK x11_clipboard)
 endif()
 
-# macOS clipboard runtime: NSPasteboard text and PNG image roundtrip through
-# the same service the host builds. The core build proves the backend compiles;
-# this is the only place it actually talks to a pasteboard. Gated on an
-# environment variable because it replaces the clipboard, and only linked on
-# macOS because NSPasteboard is the point.
+# macOS clipboard runtime: NSPasteboard text, PNG image and the `public.html`
+# rich-text flavour round-trip through the same service the host builds. The
+# core build proves the backend compiles; this is the only place it actually
+# talks to a pasteboard, and the raw AppKit read proves a foreign application
+# sees the html slot the host wrote. Gated on an environment variable because
+# it replaces the clipboard, and only linked on macOS because NSPasteboard is
+# the point.
 if(APPLE)
   add_executable(molink-core-macos-clipboard-test
-    tests/macos_clipboard_test.cpp
+    tests/macos_clipboard_test.mm
     src/clipboard/macos_clipboard.mm
     src/clipboard/clipboard_image.cpp
+    src/clipboard/cf_html.cpp
   )
   target_include_directories(molink-core-macos-clipboard-test PRIVATE src)
   target_link_libraries(molink-core-macos-clipboard-test PRIVATE

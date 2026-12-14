@@ -223,4 +223,14 @@ cf_html_block parse_cf_html(std::string_view block) {
   return out;
 }
 
+std::string decode_html_slot(std::string_view bytes, std::size_t max_bytes) {
+  if (bytes.empty()) return {};
+  // The frame's header rides along with the fragment, so the read ceiling is
+  // the fragment cap plus header room; the fragment is measured again below.
+  if (bytes.size() > max_bytes + kHtmlSlotHeaderRoom) return {};
+  std::string fragment = parse_cf_html(bytes).fragment;
+  if (fragment.size() > max_bytes) return {};
+  return fragment;
+}
+
 }  // namespace molink

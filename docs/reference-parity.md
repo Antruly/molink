@@ -79,7 +79,7 @@
 |---|---|---|---|
 | 文本 | 双向（#74 按复制事件判定） | 双向 + owner 标记 | 对等 |
 | 图片 | PNG 双向（#79） | 支持 PNG/SVG | 对等 |
-| 富文本（HTML） | X11 读写的 `text/html`，Windows 读写的 `HTML Format`（CF_HTML 帧，含偏移头部）；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.337）；观看端把两种格式写回本机剪贴板（`ClipboardItem`）。macOS `public.html` 与观看端读取本机 HTML 上行未接线 | 支持 HTML/RTF | 接近（Windows/Linux 宿主读写与观看端写回已通） |
+| 富文本（HTML） | X11 读写的 `text/html`，Windows 读写的 `HTML Format`（CF_HTML 帧，含偏移头部），macOS 读写的 `public.html`（片段本身，读到 CF_HTML 帧时用同一 codec 解帧）；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.338）；观看端把两种格式写回本机剪贴板（`ClipboardItem`）。观看端读取本机 HTML 上行未接线 | 支持 HTML/RTF | 接近（三端宿主读写与观看端写回已通） |
 | RTF | 无 | 支持 | 落后 |
 | 文件（Windows） | OLE `FileContents` + `CF_HDROP` | `FILEDESCRIPTORW` + `FILECONTENTS` | 对等 |
 | 文件（Linux） | `text/uri-list` + FUSE 挂载 | `text/uri-list` | 对等 |
@@ -142,12 +142,13 @@
 
 ## 四、剩余差距的处理顺序
 
-1. macOS 虚拟文件 → 多格式（HTML/RTF）前端接线
-2. Windows 宿主随包带 libopus（其余音频已追平）；真机扬声器验收
-3. 相对鼠标 / 指针锁定（Wayland 目前只有绝对指针）
-4. 前端 Worker + WebGL、VAAPI / VideoToolbox
-5. Wayland 剪贴板（data-control）与运行时检测提示
-6. E2E 会话密钥
-7. 远程打印（按需）；白板、会话录像未排期
+1. 观看端读取本机 HTML 上行（宿主三端读已通，观看端还只写回不回传）
+2. 观看端本地文件的富文本/虚拟文件接线（macOS 虚拟文件仍无）
+3. Windows 宿主随包带 libopus（其余音频已追平）；真机扬声器验收
+4. 相对鼠标 / 指针锁定（Wayland 目前只有绝对指针）
+5. 前端 Worker + WebGL、VAAPI / VideoToolbox
+6. Wayland 剪贴板（data-control）与运行时检测提示
+7. E2E 会话密钥
+8. 远程打印（按需）；白板、会话录像未排期
 
 已落地、不再排期：多显示器热插拔与主屏判定（缺自动化验收）、IP 白名单、端口转发。

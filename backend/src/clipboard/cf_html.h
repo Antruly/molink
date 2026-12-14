@@ -48,4 +48,19 @@ std::string build_cf_html(std::string_view fragment,
 /// comments are ignored by every html consumer.
 cf_html_block parse_cf_html(std::string_view block);
 
+/// Header room allowed on top of `max_bytes` when reading a rich-text slot.
+/// A frame carries a `Version:` line and four ten-digit offsets, so the block
+/// is always a little larger than the fragment it describes.
+constexpr std::size_t kHtmlSlotHeaderRoom = 16 * 1024;
+
+/// Decode a platform's rich-text clipboard slot into the fragment to ship.
+///
+/// The two shapes in the wild are the fragment itself (macOS `public.html`,
+/// X11 `text/html`) and a framed document (Windows `HTML Format`, and whatever
+/// a cross-platform application leaves behind on the other two). A BOM and
+/// trailing NULs are stripped either way, so callers get exactly the html the
+/// publisher meant. Returns an empty string when the slot is empty or over
+/// `max_bytes`; the caller then treats the copy as plain text.
+std::string decode_html_slot(std::string_view bytes, std::size_t max_bytes);
+
 }  // namespace molink

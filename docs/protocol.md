@@ -470,6 +470,8 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 （`smooth`/`balanced`/`quality`/`raw`）；`input` 表示本机是否支持输入注入；
 `clipboard` 表示本机是否支持剪贴板同步；`can_set_display_mode` 表示该采集后端
 能否执行 `display-mode`（`secure-desktop`、`gdi`、X11 与合成帧均为 `false`）。
+`clipboard_html` 表示该后端能读写富文本：X11 的 `text/html`、Windows 的 `HTML Format`
+（CF_HTML 帧）、macOS 的 `public.html` 都是 `true`，观看端据此决定粘贴时是否带格式。
 
 `synthetic` 只说画面不是真实桌面，不说为什么。宿主自己在启动时就知道原因——`--no-capture`、
 macOS 缺「屏幕录制」授权、Wayland portal 拒绝——所以它把这句话随 `welcome.capture_note`
