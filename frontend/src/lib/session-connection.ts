@@ -39,7 +39,7 @@ import {
 import { shellSession } from './shell-session'
 import {
   localClipboardReadable,
-  readLocalClipboardText,
+  readLocalClipboardRichText,
 } from './shell-clipboard'
 
 export interface Stats {
@@ -139,6 +139,10 @@ export class SessionConnection {
   private lastWirePatch = 0
   private clipboardTimer: number | null = null
   private lastClipboard = ''
+  /// The `text/html` that travelled with [lastClipboard]. Kept separately so a
+  /// copy of the same text from a rich source still updates the host, while the
+  /// echo comparison stays keyed on the text the host uses.
+  private lastClipboardHtml = ''
   /// Document-level `copy` listener: the only in-page signal that a copy
   /// happened when the value is identical to the previous one.
   private clipboardCopyListener: (() => void) | null = null
@@ -1100,6 +1104,13 @@ export class SessionConnection {
     return this.lastWelcome?.version ?? ''
   }
 
+  /// True when the current host's clipboard backend can publish `text/html`
+  /// (`welcome.clipboard_html`). Callers gate the `html` field on this; an
+  /// older host would ignore it, and 0.12.335+ hosts announce it.
+  clipboardHtmlCapable(): boolean {
+    return this.lastWelcome?.clipboard_html === true
+  }
+
   requestLogTail(lines = 500) {
     return this.client.requestLogTail(lines)
   }
@@ -1131,20 +1142,30 @@ export class SessionConnection {
     if (document.visibilityState === 'hidden') return
     if (!this.foreground) return
     if (Date.now() < this.clipboardRetryAt) return
-    readLocalClipboardText().then((text) => {
+    readLocalClipboardRichText().then((read) => {
       this.clipboardFailures = 0
       this.clipboardRetryAt = 0
+      const text = read.text
+      // The fragment only goes to a host that announced `clipboard_html`; an
+      // older host ignores the field, and spending the bytes on it would make
+      // large rich copies slower for no gain.
+      const html = this.clipboardHtmlCapable() ? read.html : ''
       // An empty read is not "the clipboard was cleared". Android 10+ can
       // answer with nothing while the app is not the focused one, and
       // forwarding that as a clear would wipe the host's clipboard. Keep the
       // last value and let the next poll try again.
-      if (text !== '' && (force || text !== this.lastClipboard)) {
+      if (
+        text !== '' &&
+        (force || text !== this.lastClipboard || html !== this.lastClipboardHtml)
+      ) {
         this.lastClipboard = text
-        this.client.sendClipboardSync(text)
+        this.lastClipboardHtml = html
+        this.client.sendClipboardSync(text, html)
         logDiag('info', 'clipboard.sync', undefined, {
           target: this.target || undefined,
           direction: 'out',
           bytes: new TextEncoder().encode(text).length,
+          html_bytes: new TextEncoder().encode(html).length,
           reason: force ? 'switch' : 'change',
         })
       }
@@ -1343,8 +1364,8 @@ export class SessionConnection {
     this.client.sendVoice(pcm)
   }
 
-  setClipboard(text: string): void {
-    this.client.setClipboard(text)
+  setClipboard(text: string, html = ''): void {
+    this.client.setClipboard(text, html)
   }
 
   sendChat(text: string): void {

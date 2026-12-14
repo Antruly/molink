@@ -79,7 +79,7 @@
 |---|---|---|---|
 | 文本 | 双向（#74 按复制事件判定） | 双向 + owner 标记 | 对等 |
 | 图片 | PNG 双向（#79） | 支持 PNG/SVG | 对等 |
-| 富文本（HTML） | X11 读写的 `text/html`，Windows 读写的 `HTML Format`（CF_HTML 帧，含偏移头部），macOS 读写的 `public.html`（片段本身，读到 CF_HTML 帧时用同一 codec 解帧）；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.338）；观看端把两种格式写回本机剪贴板（`ClipboardItem`）。观看端读取本机 HTML 上行未接线 | 支持 HTML/RTF | 接近（三端宿主读写与观看端写回已通） |
+| 富文本（HTML） | X11 读写的 `text/html`，Windows 读写的 `HTML Format`（CF_HTML 帧，含偏移头部），macOS 读写的 `public.html`（片段本身，读到 CF_HTML 帧时用同一 codec 解帧）；协议 `clipboard` 与 `clipboard-sync` 都带可选 `html`、`welcome.clipboard_html` 宣告（0.12.335–0.12.339）；观看端把两种格式写回本机剪贴板（`ClipboardItem`），也用 `navigator.clipboard.read()` 读本机 HTML 上行（无权限时降级为纯文本） | 支持 HTML/RTF | 接近（三端宿主读写与观看端双向已通，差 RTF） |
 | RTF | 无 | 支持 | 落后 |
 | 文件（Windows） | OLE `FileContents` + `CF_HDROP` | `FILEDESCRIPTORW` + `FILECONTENTS` | 对等 |
 | 文件（Linux） | `text/uri-list` + FUSE 挂载 | `text/uri-list` | 对等 |

@@ -642,7 +642,8 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 - Windows 的 `HTML Format` 是带字节偏移头部的帧式文档（`Version` / `StartHTML` /
   `EndHTML` / `StartFragment` / `EndFragment`），服务端负责组帧与解帧：写出的头部
   用十位定点偏移（Word/Chrome 同款），读入时接受无补零、无 `Version` 行、偏移越界
-  等现实写法，取不到片段就退回整篇文档。macOS 的 `public.html` 尚未接线。
+  等现实写法，取不到片段就退回整篇文档。macOS 的 `public.html` 直接是一段片段，读到
+  CF_HTML 帧时用同一个 codec 解帧。
 - 剪贴板不可用时返回 `not_implemented`。
 
 **服务端 → 客户端（本地复制推送）**
@@ -659,6 +660,24 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   `text/plain`）：富文本编辑器粘贴保留格式，普通编辑器仍拿到纯文本。页面没有
   `ClipboardItem`、或宿主壳只有单个文本槽（Android）时只写文本，粘贴不失败。
 - 旧观看端忽略未知字段，`html` 缺失或为空都照常按纯文本处理。
+
+**客户端 → 服务端（观看端本地复制上行）**
+
+```json
+{"type":"clipboard-sync","text":"hello","html":"<p>hello</p>","hash":"8f2c1d9a","chain":""}
+```
+
+- 观看端本机剪贴板的 `text/html` 与 `text` 一起上行：宿主在一次剪贴板更新里写入两种
+  格式（X11 的 CLIPBOARD、Windows 的 `HTML Format`、macOS 的 `public.html`），再把同一个
+  `html` 转发给其它会话。`text` 仍是这次复制的身份——`hash`、`chain`、每会话回声表和
+  本地写入抑制都按它计算；只改格式、文本相同的复制会再发一次，但可能被回声窗口吸收。
+- `html` 为空、超过 512 KiB，或宿主后端不支持富文本时只写文本，整次同步照常生效；
+  丢弃原因写进 `clipboard.sync.html_dropped` 日志（`reason=too_large` 或
+  `no_rich_text`）。观看端只在 `welcome.clipboard_html` 为 `true` 时才带这个字段。
+- 页面读带格式的剪贴板只能走 `navigator.clipboard.read()`，浏览器把它绑在
+  `clipboard-read` 权限上（Chrome 还要求用户手势）。所以自动轮询只在权限查询已经是
+  `granted` 时读 `html`，否则只发文本；工具栏的“发送到远端”是一次真实点击，会直接
+  尝试并可能在那时获得授权。读不到富文本时粘贴仍可用，只是没有格式。
 
 ### 4.6 帧送达与关键帧
 

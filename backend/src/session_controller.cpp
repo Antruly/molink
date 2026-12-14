@@ -5060,6 +5060,26 @@ void session_controller::on_text(const std::string& text) {
     if (!require_channel(protocol::session_channel::clipboard)) return;
     const std::string text = string_field(j, "text");
     if (text.empty() || text.size() > 192 * 1024) return;
+    // The viewer's local copy may carry its `text/html` flavour as well, so a
+    // rich selection copied on the viewer machine pastes with formatting on
+    // the host. `text` stays the identity of the copy: the hash, the per
+    // session echo table and the local write guard are all keyed on it. A
+    // fragment that is empty, over the cap or offered to a host whose backend
+    // cannot publish rich text is dropped instead of failing the whole sync —
+    // the text still arrives, exactly like a plain-text copy.
+    std::string html = string_field(j, "html");
+    const bool host_rich_text =
+        options_.clipboard != nullptr && options_.clipboard->supports_rich_text();
+    if (!html.empty() &&
+        (html.size() > kMaxClipboardHtmlBytes || !host_rich_text)) {
+      diag().log(diag_level::info, "clipboard.sync.html_dropped", std::string(),
+                 {{"peer", peer_ip},
+                  {"bytes", std::to_string(html.size())},
+                  {"reason", html.size() > kMaxClipboardHtmlBytes
+                                 ? "too_large"
+                                 : "no_rich_text"}});
+      html.clear();
+    }
     const std::string hash = clipboard_hash(text);
     const std::string key = clipboard_text_key(hash, text.size());
     const uint64_t now = now_ms();
@@ -5084,7 +5104,13 @@ void session_controller::on_text(const std::string& text) {
       chain = chain.empty() ? device : chain + "," + device;
     }
 
-    if (options_.clipboard) options_.clipboard->set_text(text);
+    if (options_.clipboard) {
+      if (html.empty()) {
+        options_.clipboard->set_text(text);
+      } else {
+        options_.clipboard->set_rich_text(text, html);
+      }
+    }
     clipboard_reset_files_signature();
     g_clipboard_echoes.remember(session->id, key,
                                 clipboard_echo_direction::received, now);
@@ -5100,6 +5126,7 @@ void session_controller::on_text(const std::string& text) {
       fields.push_back({"peer", peer_ip});
       fields.push_back({"direction", "in"});
       fields.push_back({"bytes", std::to_string(text.size())});
+      fields.push_back({"html_bytes", std::to_string(html.size())});
       diag().log(diag_level::info, "clipboard.sync", std::string(), fields);
     }
 
@@ -5126,6 +5153,9 @@ void session_controller::on_text(const std::string& text) {
       out["text"] = text;
       out["hash"] = hash;
       out["chain"] = chain;
+      // The formatting travels with the value, so the next viewer pastes the
+      // same rich selection this one copied.
+      if (!html.empty()) out["html"] = html;
       send_json(transport.get(), out);
     }
     return;
