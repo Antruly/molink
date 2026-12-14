@@ -753,6 +753,98 @@ void send_clipboard_files_to(
   send_json(transport.get(), legacy_out);
 }
 
+/// One host text copy, fanned out to the viewers that should get it.
+///
+/// Two paths reach here: the clipboard watcher (the normal one) and the
+/// periodic poll that exists for a backend whose watcher missed a change.
+/// Both go through this function so a host copy is one event with one
+/// `clipboard.announce` line and one set of counters, no matter which path
+/// noticed it. `source` names the path ("watch" or "poll") for the log.
+void deliver_host_text(const std::shared_ptr<session_registry>& registry,
+                       const std::function<void(std::function<void()>)>& post,
+                       std::string text, std::string html, std::string hash,
+                       std::string key, std::string device,
+                       const std::shared_ptr<auth_state>& auth,
+                       const char* source, bool respect_delivered_echo = false) {
+  if (!registry) return;
+  auto deliver = [registry, text = std::move(text), html = std::move(html),
+                  hash = std::move(hash), key = std::move(key),
+                  device = std::move(device), auth, source,
+                  respect_delivered_echo] {
+    const clipboard_route route =
+        clipboard_active_route(registry, clipboard_allow_broadcast(auth));
+    log_clipboard_route(route, "local", "kind", "text");
+    std::size_t sent = 0;
+    for (uint32_t id : route.targets) {
+      const std::shared_ptr<session_info> live = registry->find(id);
+      if (!live || !live->authenticated) continue;
+      const std::shared_ptr<session_transport> transport =
+          live->transport.lock();
+      if (!transport) continue;
+      const uint64_t now = now_ms();
+      if (respect_delivered_echo &&
+          g_clipboard_echoes.suppress(id, key, now)) {
+        continue;
+      }
+      g_clipboard_echoes.remember(id, key,
+                                  clipboard_echo_direction::delivered, now);
+      ++sent;
+      uvcpp_json out;
+      out["type"] = "clipboard-sync";
+      out["text"] = text;
+      out["hash"] = hash;
+      out["chain"] = device;
+      // The host copy's formatting, when the owner published it.
+      if (!html.empty()) out["html"] = html;
+      send_json(transport.get(), out);
+    }
+    // One host copy, and the answers a panel can use: did it carry formatting,
+    // and was there anyone to carry it to? Counted per copy, not per viewer —
+    // a broadcast to three viewers is still one copy — and only after the
+    // fan-out, so `unrouted` means what it says: no live viewer took it.
+    clipboard_sync_counters& counters = clipboard_counters();
+    counters.announced.fetch_add(1, std::memory_order_relaxed);
+    if (!html.empty()) {
+      counters.announced_rich.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (sent == 0) {
+      counters.announced_unrouted.fetch_add(1, std::memory_order_relaxed);
+    }
+    // Bytes and viewer count only: never the text itself.
+    diag().log(diag_level::info, "clipboard.announce", "host text copied",
+               {{"bytes", std::to_string(text.size())},
+                {"html_bytes", std::to_string(html.size())},
+                {"viewers", std::to_string(sent)},
+                {"active", std::to_string(route.active)},
+                {"source", source},
+                {"reason", clipboard_route_reason_name(route.reason)}});
+  };
+  if (post) {
+    post(std::move(deliver));
+  } else {
+    deliver();
+  }
+}
+
+/// The watcher path: the plain text is in hand, its `text/html` half still has
+/// to be read back from the owner before the copy can go out.
+void publish_host_text(const std::shared_ptr<session_registry>& registry,
+                       const std::function<void(std::function<void()>)>& post,
+                       const std::shared_ptr<clipboard_service>& clipboard,
+                       std::string text, std::string hash, std::string key,
+                       std::string device,
+                       const std::shared_ptr<auth_state>& auth) {
+  request_matching_html(
+      clipboard, text,
+      [registry, post, text = std::move(text), hash = std::move(hash),
+       key = std::move(key), device = std::move(device), auth](
+          std::string html) mutable {
+        deliver_host_text(registry, post, std::move(text), std::move(html),
+                          std::move(hash), std::move(key), std::move(device),
+                          auth, "watch");
+      });
+}
+
 void publish_clipboard_files(
     const std::shared_ptr<session_registry>& registry,
     const std::function<void(std::function<void()>)>& post,
@@ -7000,51 +7092,8 @@ void session_supervisor::start() {
             return;
           }
           clipboard_note_last_text(key);
-          auto deliver = [registry, text, hash, key, device, auth](
-                             std::string html) {
-            const clipboard_route route =
-                clipboard_active_route(registry, clipboard_allow_broadcast(auth));
-            log_clipboard_route(route, "local", "kind", "text");
-            std::size_t sent = 0;
-            for (uint32_t id : route.targets) {
-              const std::shared_ptr<session_info> live = registry->find(id);
-              if (!live || !live->authenticated) continue;
-              const std::shared_ptr<session_transport> transport =
-                  live->transport.lock();
-              if (!transport) continue;
-              const uint64_t now = now_ms();
-              g_clipboard_echoes.remember(
-                  id, key, clipboard_echo_direction::delivered, now);
-              ++sent;
-              uvcpp_json out;
-              out["type"] = "clipboard-sync";
-              out["text"] = text;
-              out["hash"] = hash;
-              out["chain"] = device;
-              // The host copy's formatting, when the owner published it.
-              if (!html.empty()) out["html"] = html;
-              send_json(transport.get(), out);
-            }
-            // Bytes and viewer count only: never the text itself.
-            diag().log(diag_level::info, "clipboard.announce",
-                       "host text copied",
-                       {{"bytes", std::to_string(text.size())},
-                        {"html_bytes", std::to_string(html.size())},
-                        {"viewers", std::to_string(sent)},
-                        {"active", std::to_string(route.active)},
-                        {"reason",
-                         clipboard_route_reason_name(route.reason)}});
-          };
-          auto send = [post, deliver](std::string html) {
-            if (post) {
-              post([deliver, html = std::move(html)]() mutable {
-                deliver(std::move(html));
-              });
-            } else {
-              deliver(std::move(html));
-            }
-          };
-          request_matching_html(clipboard, text, std::move(send));
+          publish_host_text(registry, post, clipboard, text, hash, key, device,
+                            auth);
         });
     // Files copied on the host (Explorer Ctrl+C) are announced to the active
     // viewer as session-scoped ids, plus the legacy path list for the files
@@ -8217,32 +8266,14 @@ void session_supervisor::run() {
             if (clipboard_same_as_last_text(key)) return;
             clipboard_reset_files_signature();
             clipboard_note_last_text(key);
-            if (!post) return;
-            post([registry_ref, text = std::move(text), html = std::move(html),
-                  hash, key, device, auth] {
-              const clipboard_route route = clipboard_active_route(
-                  registry_ref, clipboard_allow_broadcast(auth));
-              log_clipboard_route(route, "poll", "kind", "text");
-              for (uint32_t id : route.targets) {
-                const std::shared_ptr<session_info> live =
-                    registry_ref->find(id);
-                if (!live || !live->authenticated) continue;
-                const std::shared_ptr<session_transport> transport =
-                    live->transport.lock();
-                if (!transport) continue;
-                const uint64_t now = now_ms();
-                if (g_clipboard_echoes.suppress(id, key, now)) continue;
-                g_clipboard_echoes.remember(
-                    id, key, clipboard_echo_direction::delivered, now);
-                uvcpp_json out;
-                out["type"] = "clipboard-sync";
-                out["text"] = text;
-                out["hash"] = hash;
-                out["chain"] = device;
-                if (!html.empty()) out["html"] = html;
-                send_json(transport.get(), out);
-              }
-            });
+            // Same fan-out as the watcher, from the poll: one announce line,
+            // one set of counters, `source=poll`. This path keeps the
+            // delivered-echo check the watcher leaves out — the poll re-reads
+            // the same value for a while, and a value already handed to this
+            // viewer is not a fresh copy.
+            deliver_host_text(registry_ref, post, std::move(text),
+                              std::move(html), std::move(hash), std::move(key),
+                              std::move(device), auth, "poll", true);
           });
     }
 

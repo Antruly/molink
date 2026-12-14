@@ -80,16 +80,45 @@ void test_drop_reasons_are_separate() {
   counts.reset();
 }
 
+void test_announce_counts_one_per_copy() {
+  molink::clipboard_sync_counters& counts = molink::clipboard_counters();
+  counts.reset();
+  // Host -> viewer: the caller bumps `announced` once per local copy (not once
+  // per viewer), `announced_rich` when the copy carried formatting, and
+  // `announced_unrouted` when the fan-out found nobody to send to.
+  counts.announced.fetch_add(1);          // plain copy, one viewer
+  counts.announced.fetch_add(1);
+  counts.announced_rich.fetch_add(1);     // rich copy, two viewers
+  counts.announced.fetch_add(1);
+  counts.announced_unrouted.fetch_add(1); // copy with no viewer connected
+  expect(counts.announced.load() == 3, "three host copies, three announced");
+  expect(counts.announced_rich.load() == 1,
+         "one of the three carried formatting");
+  expect(counts.announced_unrouted.load() == 1,
+         "one of the three reached no viewer");
+  // The two directions are separate totals: an inbound copy must not look
+  // like an outbound one.
+  expect(counts.applied.load() == 0,
+         "host copies are not counted as applied copies");
+  counts.reset();
+}
+
 void test_reset_clears_every_counter() {
   molink::clipboard_sync_counters& counts = molink::clipboard_counters();
   counts.applied.fetch_add(3);
   counts.applied_rich.fetch_add(2);
   counts.html_dropped_too_large.fetch_add(1);
   counts.html_dropped_no_rich_text.fetch_add(4);
+  counts.announced.fetch_add(5);
+  counts.announced_rich.fetch_add(2);
+  counts.announced_unrouted.fetch_add(1);
   counts.reset();
   expect(counts.applied.load() == 0 && counts.applied_rich.load() == 0 &&
              counts.html_dropped_too_large.load() == 0 &&
-             counts.html_dropped_no_rich_text.load() == 0,
+             counts.html_dropped_no_rich_text.load() == 0 &&
+             counts.announced.load() == 0 &&
+             counts.announced_rich.load() == 0 &&
+             counts.announced_unrouted.load() == 0,
          "reset clears every counter");
 }
 
@@ -126,6 +155,7 @@ int main() {
   test_one_shared_instance();
   test_rich_copy_counts_in_both();
   test_drop_reasons_are_separate();
+  test_announce_counts_one_per_copy();
   test_reset_clears_every_counter();
   test_increments_are_atomic();
   if (g_failures != 0) {
