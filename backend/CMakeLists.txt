@@ -1933,8 +1933,11 @@ if(MOLINK_HAVE_X11)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_test(NAME x11_clipboard_files
     COMMAND molink-core-x11-clipboard-files-test)
+  # All three X11 selection tests own the same CLIPBOARD, so `ctest -j` must
+  # not run them at the same time; the lock serializes exactly this group.
   set_tests_properties(x11_clipboard_files PROPERTIES
-    SKIP_RETURN_CODE 77)
+    SKIP_RETURN_CODE 77
+    RESOURCE_LOCK x11_clipboard)
 
   # X11 PRIMARY: a viewer's text has to be pasteable with a middle click on
   # the host, and a local selection must not keep the old remote text alive.
@@ -1961,7 +1964,36 @@ if(MOLINK_HAVE_X11)
   add_test(NAME x11_clipboard_primary
     COMMAND molink-core-x11-clipboard-primary-test)
   set_tests_properties(x11_clipboard_primary PROPERTIES
-    SKIP_RETURN_CODE 77)
+    SKIP_RETURN_CODE 77
+    RESOURCE_LOCK x11_clipboard)
+
+  # X11 rich text: `text/html` next to UTF8_STRING, both when the host
+  # publishes a formatted copy and when it reads one from another application.
+  # Same environment gate as the other selection tests.
+  add_executable(molink-core-x11-clipboard-rich-text-test
+    tests/x11_clipboard_rich_text_test.cpp
+    src/clipboard/x11_clipboard.cpp
+    src/clipboard/clipboard_files.cpp
+    src/clipboard/clipboard_image.cpp
+    src/clipboard/clipboard_route.cpp
+    src/diag_log.cpp
+    src/util.cpp
+    src/platform/crash_dump_posix.cpp
+  )
+  molink_link_endpoint_text(molink-core-x11-clipboard-rich-text-test)
+  target_include_directories(molink-core-x11-clipboard-rich-text-test
+    PRIVATE src)
+  target_compile_definitions(molink-core-x11-clipboard-rich-text-test
+    PRIVATE MOLINK_HAVE_X11=1)
+  target_link_libraries(molink-core-x11-clipboard-rich-text-test PRIVATE
+    X11::X11 pthread)
+  set_target_properties(molink-core-x11-clipboard-rich-text-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_test(NAME x11_clipboard_rich_text
+    COMMAND molink-core-x11-clipboard-rich-text-test)
+  set_tests_properties(x11_clipboard_rich_text PROPERTIES
+    SKIP_RETURN_CODE 77
+    RESOURCE_LOCK x11_clipboard)
 endif()
 
 # macOS clipboard runtime: NSPasteboard text and PNG image roundtrip through

@@ -458,7 +458,8 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
   "input": true,
   "input_backend": "xtest",
   "clipboard": true,
-  "clipboard_backend": "x11-selection"
+  "clipboard_backend": "x11-selection",
+  "clipboard_html": true
 }
 ```
 
@@ -614,19 +615,25 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 **客户端 → 服务端**
 
 ```json
-{"type":"clipboard","action":"set","text":"hello"}
+{"type":"clipboard","action":"set","text":"hello","html":"<b>hello</b>"}
 {"type":"clipboard","action":"get"}
 ```
 
 **服务端 → 客户端**
 
 ```json
-{"type":"clipboard","text":"hello from the remote machine"}
+{"type":"clipboard","text":"hello from the remote machine","html":"<p>hello from the remote machine</p>"}
 ```
 
-- 仅支持文本（UTF8_STRING），单条上限 192 KiB。
-- `set` 让服务端取得 X11 CLIPBOARD 所有权，本地应用随后粘贴即可得到该文本。
-- `get` 异步请求当前所有者；没有所有者或超时返回空字符串。
+- 支持文本（UTF8_STRING）与可选的富文本（`text/html`）：文本单条上限 192 KiB，
+  `html` 上限 512 KiB。`html` 只在所有者同时提供了该格式时出现，客户端必须能只靠
+  `text` 粘贴。
+- `set` 让服务端取得 X11 CLIPBOARD 所有权，本地应用随后粘贴即可得到该文本；带
+  `html` 时同一所有权同时提供 `text/html`，富文本编辑器粘贴保留格式，普通编辑器仍拿
+  到纯文本。后端不支持富文本时丢弃 `html`、只保留文本。
+- `get` 异步请求当前所有者（X11 上先取 UTF8_STRING 再取 `text/html`，两次往返、同一
+  转移队列）；没有所有者或超时返回空字符串，`html` 为空时不下发该字段。宿主支持富文本
+  时 `welcome.clipboard_html` 为 `true`，页面据此决定是否请求/写入 HTML。
 - 剪贴板不可用时返回 `not_implemented`。
 
 ### 4.6 帧送达与关键帧
@@ -649,7 +656,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | `not_implemented` | 功能不可用（本机没有输入注入能力） |
 | `bad_input` | 输入事件字段缺失或越界 |
 | `bad_clipboard` | `action` 不是 `set`/`get` |
-| `clipboard_too_large` | 剪贴板文本超过 192 KiB |
+| `clipboard_too_large` | 剪贴板文本超过 192 KiB，或 `html` 超过 512 KiB |
 | `bad_packet` | 二进制消息不是合法 MOLK 包 |
 | `frame_build_failed` | 服务端构造帧失败 |
 | `send_failed` | 帧入队失败 |
