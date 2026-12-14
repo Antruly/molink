@@ -233,6 +233,32 @@ void clipboard_note_last_text(std::string key) {
   g_clipboard_sync.has_last_text = true;
 }
 
+/// Reads the host clipboard's `text/html` flavour that belongs to `text`.
+///
+/// The watch and poll paths learn the plain text first; X11 delivers the html
+/// half on a second round trip. `done` gets an empty string when the backend
+/// has no rich text, when the value is over the cap, or when the owner changed
+/// between the two reads -- an html fragment must never describe a different
+/// copy than the text it travels with. Callers send the plain text either way.
+void request_matching_html(const std::shared_ptr<clipboard_service>& clipboard,
+                           std::string text,
+                           std::function<void(std::string)> done) {
+  if (!clipboard || !clipboard->supports_rich_text()) {
+    done(std::string());
+    return;
+  }
+  clipboard->request_rich_text(
+      [text = std::move(text), done = std::move(done)](
+          clipboard_rich_text value) mutable {
+        if (value.text != text || value.html.empty() ||
+            value.html.size() > kMaxClipboardHtmlBytes) {
+          done(std::string());
+          return;
+        }
+        done(std::move(value.html));
+      });
+}
+
 /// One `clipboard.owner` line. Only the source and the boolean are logged;
 /// the clipboard content never is.
 void log_clipboard_owner(clipboard_owner owner, const char* direction) {
@@ -3087,15 +3113,18 @@ void session_controller::announce_current_clipboard(const char* reason) {
   std::shared_ptr<clipboard_service> clipboard = options_.clipboard;
   const std::string device = options_.device_id;
 
-  clipboard->request_text([registry, post, device, session_id, reason_text](
-                              std::string text) {
+  clipboard->request_rich_text([registry, post, device, session_id,
+                                reason_text](clipboard_rich_text value) {
+    std::string text = std::move(value.text);
+    std::string html = std::move(value.html);
     if (text.empty() || text.size() > 192 * 1024) return;
+    if (html.size() > kMaxClipboardHtmlBytes) html.clear();
     const std::string hash = clipboard_hash(text);
     const std::string key = clipboard_text_key(hash, text.size());
     // The periodic poll must not re-announce what the switch just sent.
     clipboard_note_last_text(key);
-    auto deliver = [registry, session_id, text = std::move(text), hash, key,
-                   device, reason_text] {
+    auto deliver = [registry, session_id, text = std::move(text),
+                    html = std::move(html), hash, key, device, reason_text] {
       const std::shared_ptr<session_info> live = registry->find(session_id);
       if (!live || !live->authenticated) return;
       std::shared_ptr<session_transport> transport = live->transport.lock();
@@ -3108,12 +3137,17 @@ void session_controller::announce_current_clipboard(const char* reason) {
       out["text"] = text;
       out["hash"] = hash;
       out["chain"] = device;
+      // Same pair the `clipboard get` reply carries: the viewer writes both
+      // formats to its own clipboard so a paste into a word processor keeps
+      // the formatting. Old viewers ignore the field.
+      if (!html.empty()) out["html"] = html;
       send_json(transport.get(), out);
       diag().log(diag_level::info, "clipboard.announce", std::string(),
                  {{"target", std::to_string(session_id)},
                   {"direction", reason_text},
                   {"kind", "text"},
-                  {"bytes", std::to_string(text.size())}});
+                  {"bytes", std::to_string(text.size())},
+                  {"html_bytes", std::to_string(html.size())}});
     };
     if (post) {
       post(std::move(deliver));
@@ -6891,7 +6925,9 @@ void session_supervisor::start() {
     const std::string device = options_.device_id;
     const std::shared_ptr<auth_state> auth = options_.auth;
     options_.clipboard->watch(
-        [registry, post, device, auth](std::string text, clipboard_owner owner) {
+        [registry, post, device, auth,
+         clipboard = options_.clipboard](std::string text,
+                                         clipboard_owner owner) {
           log_clipboard_owner(owner, "in");
           if (owner == clipboard_owner::self) return;
           if (text.empty() || text.size() > 192 * 1024) return;
@@ -6909,8 +6945,8 @@ void session_supervisor::start() {
             return;
           }
           clipboard_note_last_text(key);
-          auto deliver = [registry, text = std::move(text), hash, key, device,
-                          auth] {
+          auto deliver = [registry, text, hash, key, device, auth](
+                             std::string html) {
             const clipboard_route route =
                 clipboard_active_route(registry, clipboard_allow_broadcast(auth));
             log_clipboard_route(route, "local", "kind", "text");
@@ -6930,22 +6966,30 @@ void session_supervisor::start() {
               out["text"] = text;
               out["hash"] = hash;
               out["chain"] = device;
+              // The host copy's formatting, when the owner published it.
+              if (!html.empty()) out["html"] = html;
               send_json(transport.get(), out);
             }
             // Bytes and viewer count only: never the text itself.
             diag().log(diag_level::info, "clipboard.announce",
                        "host text copied",
                        {{"bytes", std::to_string(text.size())},
+                        {"html_bytes", std::to_string(html.size())},
                         {"viewers", std::to_string(sent)},
                         {"active", std::to_string(route.active)},
                         {"reason",
                          clipboard_route_reason_name(route.reason)}});
           };
-          if (post) {
-            post(deliver);
-          } else {
-            deliver();
-          }
+          auto send = [post, deliver](std::string html) {
+            if (post) {
+              post([deliver, html = std::move(html)]() mutable {
+                deliver(std::move(html));
+              });
+            } else {
+              deliver(std::move(html));
+            }
+          };
+          request_matching_html(clipboard, text, std::move(send));
         });
     // Files copied on the host (Explorer Ctrl+C) are announced to the active
     // viewer as session-scoped ids, plus the legacy path list for the files
@@ -8106,17 +8150,21 @@ void session_supervisor::run() {
       auto post = options_.post;
       const std::string device = options_.device_id;
       const std::shared_ptr<auth_state> auth = options_.auth;
-      options_.clipboard->request_text(
-          [registry_ref, post, device, auth](std::string text) {
+      options_.clipboard->request_rich_text(
+          [registry_ref, post, device, auth](clipboard_rich_text value) {
             g_clipboard_sync.fetch_pending.store(false);
+            std::string text = std::move(value.text);
+            std::string html = std::move(value.html);
             if (text.empty() || text.size() > 192 * 1024) return;
+            if (html.size() > kMaxClipboardHtmlBytes) html.clear();
             const std::string hash = clipboard_hash(text);
             const std::string key = clipboard_text_key(hash, text.size());
             if (clipboard_same_as_last_text(key)) return;
             clipboard_reset_files_signature();
             clipboard_note_last_text(key);
             if (!post) return;
-            post([registry_ref, text, hash, key, device, auth] {
+            post([registry_ref, text = std::move(text), html = std::move(html),
+                  hash, key, device, auth] {
               const clipboard_route route = clipboard_active_route(
                   registry_ref, clipboard_allow_broadcast(auth));
               log_clipboard_route(route, "poll", "kind", "text");
@@ -8136,6 +8184,7 @@ void session_supervisor::run() {
                 out["text"] = text;
                 out["hash"] = hash;
                 out["chain"] = device;
+                if (!html.empty()) out["html"] = html;
                 send_json(transport.get(), out);
               }
             });
