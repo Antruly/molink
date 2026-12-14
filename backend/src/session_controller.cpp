@@ -1018,6 +1018,18 @@ bool decode_input_event(const uvcpp_json& j, input_event& out,
     out.has_xy = true;
     return true;
   }
+  if (kind == "rel") {
+    out.type = input_event::kind::rel;
+    // A step, not a position: relative motion has no place on the screen, so
+    // it must not be validated against 0..1 the way `move` is. The injector
+    // clamps the step itself.
+    if (!number_field(j, "dx", out.dx) || !number_field(j, "dy", out.dy)) {
+      err = "rel needs dx and dy";
+      return false;
+    }
+    out.has_delta = true;
+    return true;
+  }
   if (kind == "button") {
     out.type = input_event::kind::button;
     double button = 1;
@@ -2515,6 +2527,13 @@ void send_welcome(session_transport* transport, const session_info& session,
   j["input"] = opt.input != nullptr && opt.input->available() &&
                has_capability(session.capabilities, capability::input);
   j["input_backend"] = opt.input ? opt.input->backend() : "none";
+  // Relative pointer motion (pointer lock) needs a backend with a real
+  // relative API; a host that can only position the pointer absolutely would
+  // answer every `rel` event with `input_unavailable`, so the viewer hides the
+  // capture toggle instead of offering a switch that cannot work.
+  j["input_relative"] = opt.input != nullptr && opt.input->available() &&
+                        opt.input->relative_motion() &&
+                        has_capability(session.capabilities, capability::input);
   j["call"] = opt.voice != nullptr &&
               has_capability(session.capabilities, capability::audio);
   if (opt.audio && opt.audio->available() &&
@@ -6604,6 +6623,19 @@ void session_controller::on_text(const std::string& text) {
                       {"recv", std::to_string(input_recv_ms)},
                       {"lag", std::to_string(now_ms() - input_now)},
                       {"session_id", session->public_id}});
+        }
+        options_.capture->note_pointer(false, true, now_ms());
+        return;
+      }
+      if (kind == "rel") {
+        // A step has no position on the screen, so there is nothing to
+        // remember for the drag report and no `input.drag` line to stamp. It
+        // is still pointer activity: a drag performed with the pointer captive
+        // has to keep the stream on for the same reason a positioned drag
+        // does, or the picture freezes exactly while the user is dragging in
+        // the 3D scene they asked to be captured.
+        if (session->pointer_primary_down && !options_.capture->stream_on()) {
+          options_.capture->request_stream(kDragStreamMs);
         }
         options_.capture->note_pointer(false, true, now_ms());
         return;

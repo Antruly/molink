@@ -1,4 +1,5 @@
 #include "input/input.h"
+#include "input/display_rect.h"
 #include "input/keymap.h"
 
 #if defined(__APPLE__)
@@ -108,6 +109,38 @@ class macos_input final : public input_injector {
     CFRelease(event);
     return status::ok;
   }
+
+  status move_relative(double fx, double fy) override {
+    const CGRect bounds =
+        has_display_ ? display_bounds_ : CGDisplayBounds(CGMainDisplayID());
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+      return status::unavailable;
+    }
+    const relative_delta step =
+        scale_relative(fx, fy, static_cast<int>(bounds.size.width),
+                       static_cast<int>(bounds.size.height));
+    if (step.dx == 0 && step.dy == 0) return status::ok;
+    const CGPoint from = current_pointer();
+    const CGPoint to = CGPointMake(from.x + step.dx, from.y + step.dy);
+    // Motion during a press is a drag here too, so a viewer dragging inside a
+    // 3D scene keeps the button semantics of `move`.
+    const int drag = held_buttons_.drag_button();
+    const CGEventType type = drag == 0 ? kCGEventMouseMoved : drag_event(drag);
+    CGEventRef event = CGEventCreateMouseEvent(
+        nullptr, type, to, cg_button(drag == 0 ? 1 : drag));
+    if (event == nullptr) return status::unavailable;
+    // Quartz needs the delta fields next to the destination point: a window
+    // server only reads the position, but the application that asked for a
+    // captured pointer reads `deltaX`/`deltaY`. Without them the pointer
+    // visibly moves and the scene still sees no motion.
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, step.dx);
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, step.dy);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+    return status::ok;
+  }
+
+  bool relative_motion() const override { return true; }
 
   status button(int button_number, bool down) override {
     if (button_number < 1 || button_number > 5) return status::rejected;

@@ -20,6 +20,7 @@
 #include "util.h"
 #include "diag_log.h"
 #include "input/input.h"
+#include "input/display_rect.h"
 #include "input/input_event.h"
 #include "input/keymap.h"
 #include "input/text_encoding.h"
@@ -32,6 +33,8 @@ namespace {
 /// libXtst ships as a runtime library without headers on many systems.
 /// XTEST's entry points are stable across 1.x, so resolve them dynamically.
 using XTestFakeMotionEventFn = int (*)(Display*, int, int, int, unsigned long);
+using XTestFakeRelativeMotionEventFn = int (*)(Display*, int, int,
+                                               unsigned long);
 using XTestFakeButtonEventFn = int (*)(Display*, unsigned int, int,
                                        unsigned long);
 using XTestFakeKeyEventFn = int (*)(Display*, unsigned int, int,
@@ -126,6 +129,25 @@ class x11_input final : public input_injector {
     XFlush(display_);
     return status::ok;
   }
+
+  status move_relative(double fx, double fy) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    platform::x11_call_guard xlib;
+    if (display_ == nullptr || fake_relative_ == nullptr) {
+      return status::unavailable;
+    }
+    const int width =
+        display_w_ > 0 ? display_w_ : DisplayWidth(display_, screen_);
+    const int height =
+        display_h_ > 0 ? display_h_ : DisplayHeight(display_, screen_);
+    const relative_delta step = scale_relative(fx, fy, width, height);
+    if (step.dx == 0 && step.dy == 0) return status::ok;
+    fake_relative_(display_, step.dx, step.dy, CurrentTime);
+    XFlush(display_);
+    return status::ok;
+  }
+
+  bool relative_motion() const override { return fake_relative_ != nullptr; }
 
   status button(int button_number, bool down) override {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -438,6 +460,11 @@ class x11_input final : public input_injector {
     }
     fake_motion_ = reinterpret_cast<XTestFakeMotionEventFn>(
         dlsym(lib_, "XTestFakeMotionEvent"));
+    // Optional: libXtst has shipped it since 1.0, but a host without it still
+    // injects absolute motion, so its absence must not fail the backend. The
+    // welcome's `input_relative` reports what was found here.
+    fake_relative_ = reinterpret_cast<XTestFakeRelativeMotionEventFn>(
+        dlsym(lib_, "XTestFakeRelativeMotionEvent"));
     fake_button_ = reinterpret_cast<XTestFakeButtonEventFn>(
         dlsym(lib_, "XTestFakeButtonEvent"));
     fake_key_ =
@@ -521,6 +548,7 @@ class x11_input final : public input_injector {
   int display_w_ = 0;
   int display_h_ = 0;
   XTestFakeMotionEventFn fake_motion_ = nullptr;
+  XTestFakeRelativeMotionEventFn fake_relative_ = nullptr;
   XTestFakeButtonEventFn fake_button_ = nullptr;
   XTestFakeKeyEventFn fake_key_ = nullptr;
   std::mutex mutex_;

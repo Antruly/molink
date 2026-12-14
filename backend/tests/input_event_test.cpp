@@ -24,6 +24,11 @@ class fake_input final : public input_injector {
     (void)ny;
     return status::ok;
   }
+  status move_relative(double fx, double fy) override {
+    relative_calls.push_back({fx, fy});
+    return status::ok;
+  }
+  bool relative_motion() const override { return true; }
   status button(int button, bool down) override {
     (void)down;
     return button >= 1 && button <= 5 ? status::ok : status::rejected;
@@ -52,6 +57,7 @@ class fake_input final : public input_injector {
   }
 
   std::vector<std::pair<int, int>> wheel_calls;
+  std::vector<std::pair<double, double>> relative_calls;
   std::vector<std::pair<std::string, bool>> key_calls;
   std::vector<int> caps_calls;
   std::vector<int> num_calls;
@@ -246,6 +252,57 @@ void test_display_rect_updates_only_on_change() {
          "an ignored report keeps the last good rectangle");
 }
 
+void test_relative_motion_dispatch() {
+  fake_input input;
+  std::string err;
+  input_event step;
+  step.type = input_event::kind::rel;
+  step.dx = 0.25;
+  step.dy = -0.125;
+  step.has_delta = true;
+  expect(molink::inject_input_event(input, step, err) ==
+             input_injector::status::ok,
+         "a relative step is accepted");
+  expect(input.relative_calls.size() == 1,
+         "a relative step reaches move_relative once");
+  if (!input.relative_calls.empty()) {
+    expect(input.relative_calls[0].first == 0.25 &&
+               input.relative_calls[0].second == -0.125,
+           "the step is passed on as the viewer reported it");
+  }
+  expect(err.empty(), "an accepted step leaves the message empty");
+
+  // A step with no numbers is a validation error, not a jump to (0, 0).
+  input_event bare;
+  bare.type = input_event::kind::rel;
+  expect_rejected(input, bare, "rel needs dx and dy");
+  expect(input.relative_calls.size() == 1, "an incomplete step is not injected");
+}
+
+void test_relative_scale() {
+  using molink::relative_delta;
+  using molink::scale_relative;
+  // The viewer reports a fraction, the host scales it by its own display, so
+  // two machines with different pixel counts move the same visual distance.
+  relative_delta step = scale_relative(0.5, 0.25, 1920, 1080);
+  expect(step.dx == 960 && step.dy == 270, "half a display is half its pixels");
+  step = scale_relative(0.5, 0.25, 3840, 2160);
+  expect(step.dx == 1920 && step.dy == 540, "the same fraction on a 4K display");
+  step = scale_relative(-0.5, 0.0, 2560, 1440);
+  expect(step.dx == -1280 && step.dy == 0, "a step keeps its sign");
+  // One event cannot cross thousands of pixels: otherwise a hostile client
+  // teleports the host pointer in a single message.
+  step = scale_relative(1000.0, -1000.0, 1920, 1080);
+  expect(step.dx == 4096 && step.dy == -4096,
+         "one step is clamped to 4096 input units");
+  step = scale_relative(0.5, 0.5, 0, 0);
+  expect(step.dx == 0 && step.dy == 0,
+         "an unknown display size yields no motion");
+  step = scale_relative(0.0001, 0.0001, 1920, 1080);
+  expect(step.dx == 0 && step.dy == 0,
+         "a step below one input unit rounds to zero");
+}
+
 }  // namespace
 
 void test_lock_alignment_table() {
@@ -406,6 +463,8 @@ int main() {
   test_held_keys_expire_modifiers_only();
   test_held_key_modifier_table();
   test_display_rect_updates_only_on_change();
+  test_relative_motion_dispatch();
+  test_relative_scale();
   test_lock_alignment_table();
   test_key_event_carries_locks();
   test_lock_key_press_is_not_aligned_first();

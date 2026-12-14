@@ -1,4 +1,5 @@
 #include "input/input.h"
+#include "input/display_rect.h"
 #include "input/input_event.h"
 #include "input/keymap.h"
 
@@ -181,6 +182,32 @@ class windows_input final : public input_injector {
     return SendInput(1, &input, sizeof(input)) == 1 ? status::ok
                                                     : status::unavailable;
   }
+
+  status move_relative(double fx, double fy) override {
+    int width = GetSystemMetrics(SM_CXSCREEN);
+    int height = GetSystemMetrics(SM_CYSCREEN);
+    if (has_display_) {
+      width = display_.right - display_.left;
+      height = display_.bottom - display_.top;
+    }
+    if (width <= 0 || height <= 0) return status::unavailable;
+    const relative_delta step = scale_relative(fx, fy, width, height);
+    if (step.dx == 0 && step.dy == 0) return status::ok;
+    // MOUSEEVENTF_MOVE without ABSOLUTE is the same call a physical mouse
+    // makes, so the host's pointer speed and "enhance pointer precision"
+    // apply exactly as they do to the user's own mouse. That is the honest
+    // behaviour for a remote pointer: a viewer that bypassed the setting
+    // would feel different from the host's own hardware.
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_MOVE;
+    input.mi.dx = static_cast<LONG>(step.dx);
+    input.mi.dy = static_cast<LONG>(step.dy);
+    return SendInput(1, &input, sizeof(input)) == 1 ? status::ok
+                                                    : status::unavailable;
+  }
+
+  bool relative_motion() const override { return true; }
 
   status button(int button_number, bool down) override {
     if (button_number < 1 || button_number > 5) return status::rejected;

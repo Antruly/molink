@@ -55,6 +55,31 @@ class input_injector {
   }
 
   virtual status move(double nx, double ny) = 0;
+  /// Moves the pointer by a step instead of to a position.
+  ///
+  /// A viewer that holds the pointer captive (pointer lock, the way a 3D
+  /// scene or a remote CAD tool wants it) has no absolute position to report:
+  /// the pointer stops at the edge of the page and the page only learns how
+  /// far the mouse travelled. @p fx and @p fy are that step as a fraction of
+  /// the displayed picture, so the host scales it by the display it captures
+  /// (`scale_relative`, `input/display_rect.h`).
+  ///
+  /// The default is `unavailable`, because absolute positioning is the only
+  /// thing every backend can do: the Wayland portal RemoteDesktop interface
+  /// only offers absolute motion, and saying "unavailable" makes the host
+  /// answer `input_unavailable` instead of quietly dropping the movement.
+  /// @see relative_motion()
+  virtual status move_relative(double fx, double fy) {
+    (void)fx;
+    (void)fy;
+    return status::unavailable;
+  }
+
+  /// Whether this backend implements move_relative(). The welcome reports it
+  /// as `input_relative`, so a viewer can hide the capture toggle on a host
+  /// that could only ever refuse it.
+  virtual bool relative_motion() const { return false; }
+
   virtual status button(int button, bool down) = 0;
   /// dx/dy in wheel notches; positive y scrolls down.
   virtual status wheel(int dx, int dy) = 0;
