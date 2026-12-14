@@ -35,6 +35,7 @@
 #include "capture/replay_policy.h"
 #include "capture/stream_routing.h"
 #include "capture/video_push.h"
+#include "clipboard/clipboard_counters.h"
 #include "clipboard_pull.h"
 #include "input/input_event.h"
 #include "net/ip_allowlist.h"
@@ -5072,12 +5073,21 @@ void session_controller::on_text(const std::string& text) {
         options_.clipboard != nullptr && options_.clipboard->supports_rich_text();
     if (!html.empty() &&
         (html.size() > kMaxClipboardHtmlBytes || !host_rich_text)) {
+      const bool too_large = html.size() > kMaxClipboardHtmlBytes;
+      // Count it: the plain text still lands, so this is the difference between
+      // "the copy arrived as plain text" and "the copy never arrived" when a
+      // user reports lost formatting.
+      clipboard_sync_counters& counters = clipboard_counters();
+      if (too_large) {
+        counters.html_dropped_too_large.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        counters.html_dropped_no_rich_text.fetch_add(1,
+                                                     std::memory_order_relaxed);
+      }
       diag().log(diag_level::info, "clipboard.sync.html_dropped", std::string(),
                  {{"peer", peer_ip},
                   {"bytes", std::to_string(html.size())},
-                  {"reason", html.size() > kMaxClipboardHtmlBytes
-                                 ? "too_large"
-                                 : "no_rich_text"}});
+                  {"reason", too_large ? "too_large" : "no_rich_text"}});
       html.clear();
     }
     const std::string hash = clipboard_hash(text);
@@ -5109,6 +5119,14 @@ void session_controller::on_text(const std::string& text) {
         options_.clipboard->set_text(text);
       } else {
         options_.clipboard->set_rich_text(text, html);
+      }
+      // One applied copy, and its formatting when it survived the caps above.
+      // Counted here rather than at the top of the branch: a copy dropped as an
+      // echo never reaches the local clipboard, so it must not look applied.
+      clipboard_sync_counters& counters = clipboard_counters();
+      counters.applied.fetch_add(1, std::memory_order_relaxed);
+      if (!html.empty()) {
+        counters.applied_rich.fetch_add(1, std::memory_order_relaxed);
       }
     }
     clipboard_reset_files_signature();
@@ -5283,12 +5301,19 @@ void session_controller::on_text(const std::string& text) {
                                   clipboard_echo_direction::received,
                                   now_ms());
       clipboard_note_last_text(key);
+      const bool rich = !html_value.empty();
       if (html_value.empty()) {
         options_.clipboard->set_text(std::move(text_value));
       } else {
         options_.clipboard->set_rich_text(std::move(text_value),
                                           std::move(html_value));
       }
+      // Same counters as `clipboard-sync`: this is another way a viewer's copy
+      // reaches the host clipboard, and the panel should not have to know which
+      // message carried it.
+      clipboard_sync_counters& counters = clipboard_counters();
+      counters.applied.fetch_add(1, std::memory_order_relaxed);
+      if (rich) counters.applied_rich.fetch_add(1, std::memory_order_relaxed);
       clipboard_reset_files_signature();
       return;
     }

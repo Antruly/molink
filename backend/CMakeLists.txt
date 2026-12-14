@@ -1782,6 +1782,21 @@ set_target_properties(molink-core-clipboard-stage-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME clipboard_stage COMMAND molink-core-clipboard-stage-test)
 
+# The viewer -> host clipboard counters behind /api/stats: one shared
+# instance, monotonic increments, a test-only reset. Header-only, so the test
+# needs the header and nothing else.
+add_executable(molink-core-clipboard-counters-test
+  tests/clipboard_counters_test.cpp
+)
+target_include_directories(molink-core-clipboard-counters-test PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(molink-core-clipboard-counters-test PRIVATE
+  Threads::Threads)
+set_target_properties(molink-core-clipboard-counters-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME clipboard_counters
+  COMMAND molink-core-clipboard-counters-test)
+
 # The host stats view behind /api/stats: window rates, drop ratio and the
 # channel-set reduction. Pure arithmetic over the pipeline window, so it runs
 # wherever the core builds.
