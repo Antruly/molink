@@ -30,7 +30,7 @@
 
 ## 二、逐项对照
 
-> 0.12.330 按代码复核过一遍：多显示器热插拔、Wayland 注入、IP 白名单、目录结构、端口转发、X11 damage 六行原文写的是「无 / 仅枚举一次」，与实现不符，已按代码改；`kMaxLazyFiles` 仍是 8，未改。
+> 本轮按代码复核：Wayland 注入、X11 damage、端口转发三行原文已过期，按实现改写；多显示器、目录结构、IP 白名单在 0.12.331 一侧已同步；`kMaxLazyFiles` 仍是 8，未改。
 
 ### 采集与编码
 
@@ -44,7 +44,7 @@
 | 硬件编码 | NVENC | NVENC / VAAPI / VT / MF | 落后 |
 | 码率原地调节 | `set_bitrate`（#71） | `set_quality` | 对等 |
 | 关键帧请求 | 会话 1 s 节流 + PLI 接入 | GOP 极大 + 解码失败重启 | **我方更稳** |
-| 多显示器热插拔 | 每秒比对显示器列表，热插拔/改分辨率/旋转/主屏切换时给所有已鉴权会话发 `display`（`x11_capture.cpp` `poll_displays`、`windows_capture.cpp` 每秒检查、`platform/display_layout.h` 的 primary） | 每秒检测并广播 | 对等 |
+| 多显示器热插拔 | X11/Windows 每秒重枚举并比对布局，变化即向所有会话广播 `display`（`reason=hotplug/resize/rotate`），被拔掉的采集目标回退主屏（`platform/display_layout.h`、`x11_capture.cpp` `sync_displays`） | 每秒检测并广播 | 对等（热插拔尚无自动化验收，`tools/display_probe.py` 只覆盖切屏） |
 | 光标 | 独立 shape + 位置；位置按 33 ms 轮询，shape 仍 100 ms（0.12.329，见 `tools/cursor_probe.py`） | 独立通道，33 ms | 对等 |
 
 ### 传输
@@ -65,8 +65,8 @@
 | 键位映射 | **物理位**（evdev+8 / scan code，#73） | Map / Translate / Legacy 三模式 | 对等（模式切换仍缺） |
 | 桌面 IME | 有（#73） | Unicode / 序列输入 | 对等 |
 | 修饰键对账 | 会话级 held + 10 s 超时释放（#75） | 每条事件修正 + 360 s 上限 | 对等 |
-| CapsLock/NumLock 同步 | 未上线 | 事件带锁状态 | 落后 |
-| 小键盘 NumLock | 强制出数字（语义不对） | 跟随客户端 | 落后 |
+| CapsLock/NumLock 同步 | 观看端在锁键变化后的首个按键上带 `caps`/`num`，宿主对齐并在会话结束时恢复（0.12.331，Web 端） | 事件带锁状态 | 对等（原生壳/Android 尚未发送，仍走旧行为） |
+| 小键盘 NumLock | 观看端报状态时跟随（NumLock 关注入导航键）；不报状态的老客户端仍强制出数字 | 跟随客户端 | 对等（新客户端） |
 | 滚轮 | float + 累积（#75） | WHEEL_DELTA 归一 | 对等 |
 | 侧键 | 支持（#75） | 支持 | 对等 |
 | 相对鼠标 / 指针锁定 | 仅虚拟触控板 | 完整 | 落后 |
@@ -99,7 +99,7 @@
 | 路径安全 | 穿越/保留名/symlink（+ 可选沙箱 #78） | 仅 `..` 与 symlink | **我方更严** |
 | 大文件 | 8 GiB 上限 | 无上限 | 落后（可配置化） |
 | 中文文件名（Windows） | UTF-8 统一（#70） | Rust 原生 | 对等 |
-| 目录结构 | 按 `sub/dir/file` 保留相对路径并 `create_directories`，空目录另发 `mkdir`（`file_transfer.cpp`、`frontend/src/lib/file-transfer.ts`） | 保留 FILEDESCRIPTOR 属性 | 对等 |
+| 目录结构 | UTI 列表递归展开，保留目录条目（含空目录）与相对路径；粘贴端按相对路径落盘（`x11_clipboard.cpp` `parse_uri_list`、`windows_clipboard.cpp` 递归、`clipboard_stage.cpp`） | 保留 FILEDESCRIPTOR 属性 | 对等 |
 | 0 字节文件 | 保留：目录按 `is_dir` 排除，空文件照常同步（0.12.327） | 正常传输 | 对等 |
 | 8 文件上限 | 有（`clipboard_lazy.h` `kMaxLazyFiles = 8`，超出回 `too_many_files`） | 无 | 落后 |
 
@@ -112,7 +112,7 @@
 | 2FA | TOTP（#77） | TOTP | 对等 |
 | 按功能授权 | 10 项能力位 + 只读/协助预设（#77） | Keyboard/Clipboard/Audio/File/... | 对等 |
 | 连接上限 | 全局 64 / 单 IP 16（#77） | 64 / 16 | 对等 |
-| IP 白名单 | 有（空白分隔的 CIDR，IPv4/IPv6；`net/ip_allowlist.cpp`，读 hello 之前就按 peer 地址拒绝并记 `reason=allowlist`；空表不限制，回环恒放行） | 有 | 对等 |
+| IP 白名单 | 有：CIDR（IPv4/IPv6，v4-mapped 互认），环回恒放行，非法列表对非环回 fail closed（`net/ip_allowlist.h`）；读 hello 之前就按 peer 地址拒绝并记 `reason=allowlist`（`session_controller.cpp`） | 有 | 对等 |
 | E2E | 无 | 有 | 落后 |
 
 ### 音频与其它
@@ -136,6 +136,8 @@
 - #75 会话级按键释放、批量不吞 key-up、滚轮精度、侧键、分辨率后坐标
 - #77 两步验证、按功能授权、连接上限
 - #78 断点续传、可选写入沙箱
+- 0.12.330：宿主音频按会话协商发 Opus（20 ms 包，单声道 32 kbps）
+- 0.12.331：观看端 CapsLock/NumLock 跟随（`caps`/`num` 随键上报），宿主对齐并在会话结束时恢复
 
 ## 四、剩余差距的处理顺序
 
@@ -146,3 +148,5 @@
 5. Wayland 剪贴板（data-control）与运行时检测提示
 6. E2E 会话密钥
 7. 远程打印（按需）；白板、会话录像未排期
+
+已落地、不再排期：多显示器热插拔与主屏判定（缺自动化验收）、IP 白名单、端口转发。
