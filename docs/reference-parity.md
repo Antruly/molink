@@ -1,7 +1,7 @@
 # 与参考实现的功能对照
 
 对照基准：参考实现（`51f9439`，只读对照）。
-我方：0.12.21 之后（#70 #71 #73 #74 #75 #77 #78 #79 #80 #81 #82 #85 #87 #88 已合入）。
+我方：0.12.330（对照时的 `main`；#70 起的切片均已合入）。
 
 这份文档只记录**有代码证据**的结论；没有验证过的项目标「未验证」，不猜。
 
@@ -22,19 +22,21 @@
 
 | 项 | 现状 | 参考实现|
 |---|---|---|
-| Wayland | 无输入注入、无剪贴板后端（README 已注明回退合成帧） | uinput + RemoteDesktop portal，`wayland-data-control` 剪贴板 |
+| Wayland | 采集走 xdg-desktop-portal（PipeWire），输入走 portal RemoteDesktop（`backend/src/input/wayland_input.cpp`，backend 名 `wayland-portal`）；剪贴板仍无后端 | uinput + RemoteDesktop portal，`wayland-data-control` 剪贴板 |
 | 硬件编码 | 只有 NVENC | VAAPI / VideoToolbox / Media Foundation |
 | 前端解码 | 主线程 WebCodecs + canvas2D 双拷贝 | Rust 侧解码直写 GPU 纹理 |
 | 端到端加密 | 只有 relay 外层 TLS + 目录下发证书 pin | NaCl box 交换会话密钥，relay 无法解密 |
-| 远程打印 / 端口转发 / 白板 / 会话录像 | 无 | 有 |
+| 远程打印 / 白板 / 会话录像 | 无 | 有 |
 
 ## 二、逐项对照
+
+> 0.12.330 按代码复核过一遍：多显示器热插拔、Wayland 注入、IP 白名单、目录结构、端口转发、X11 damage 六行原文写的是「无 / 仅枚举一次」，与实现不符，已按代码改；`kMaxLazyFiles` 仍是 8，未改。
 
 ### 采集与编码
 
 | 能力 | 我方 | 参考实现| 判定 |
 |---|---|---|---|
-| X11 采集 | XShm 整屏抓取 + 定时采样（不再订阅 XDamage，见 #628） | `libs/scrap` X11 | 抓取成本略高，变化仍在瓦片层过滤 |
+| X11 采集 | XShm 整屏抓取 + XDamage 订阅（`platform/x11_damage.cpp`，独立 socket；无 damage、无输入且距上次整屏读不足 1 s 时跳过读帧） | `libs/scrap` X11 | 对等（静态桌面不空转，抓取路径不同） |
 | Windows 采集 | DXGI Desktop Duplication + GDI 回退 | DXGI + GDI 回退 | 对等（HDR tonemap 仍缺） |
 | 脏区 | 128 px cell 网格 | 整帧 | **我方更好** |
 | 帧节奏 | 绝对 deadline 网格（#71） | `sleep(spf - elapsed)` | 对等 |
@@ -42,7 +44,7 @@
 | 硬件编码 | NVENC | NVENC / VAAPI / VT / MF | 落后 |
 | 码率原地调节 | `set_bitrate`（#71） | `set_quality` | 对等 |
 | 关键帧请求 | 会话 1 s 节流 + PLI 接入 | GOP 极大 + 解码失败重启 | **我方更稳** |
-| 多显示器热插拔 | 仅枚举一次 | 每秒检测并广播 | 落后 |
+| 多显示器热插拔 | 每秒比对显示器列表，热插拔/改分辨率/旋转/主屏切换时给所有已鉴权会话发 `display`（`x11_capture.cpp` `poll_displays`、`windows_capture.cpp` 每秒检查、`platform/display_layout.h` 的 primary） | 每秒检测并广播 | 对等 |
 | 光标 | 独立 shape + 位置；位置按 33 ms 轮询，shape 仍 100 ms（0.12.329，见 `tools/cursor_probe.py`） | 独立通道，33 ms | 对等 |
 
 ### 传输
@@ -53,6 +55,7 @@
 | TCP 背压 | 只丢视频，不断链（#71） | 阻塞采集 | 对等 |
 | 自适应 | 2 窗口 + 3 s 驻留 + 排队时延判据（#71） | 扣除 RTT 的排队时延 | 对等 |
 | 直连 / 中继 | ICE + TCP 回退 | 同 | 对等 |
+| 端口转发 | 有：本机常驻监听 → 会话隧道 → 对端目标（`port_forward.cpp`，`/api/portmap` 增删改查，`forward-open/-ok/-fail/close` 控制消息；会话重连时 `attach_link()` 接上新链路，监听不重建） | 有 | 对等 |
 | E2E 加密 | 无 | NaCl box | 落后 |
 
 ### 输入
@@ -68,7 +71,7 @@
 | 侧键 | 支持（#75） | 支持 | 对等 |
 | 相对鼠标 / 指针锁定 | 仅虚拟触控板 | 完整 | 落后 |
 | 多显示器坐标 | 每次注入前重设矩形（#75） | 每次 remap | 对等 |
-| Wayland 注入 | 无 | uinput / portal | 落后 |
+| Wayland 注入 | portal RemoteDesktop：绝对指针、按键、滚轮（`input/wayland_input.cpp`，backend `wayland-portal`）；相对运动仍无 | uinput / portal | 部分追平 |
 
 ### 剪贴板
 
@@ -96,9 +99,9 @@
 | 路径安全 | 穿越/保留名/symlink（+ 可选沙箱 #78） | 仅 `..` 与 symlink | **我方更严** |
 | 大文件 | 8 GiB 上限 | 无上限 | 落后（可配置化） |
 | 中文文件名（Windows） | UTF-8 统一（#70） | Rust 原生 | 对等 |
-| 目录结构 | 文件夹被展平、空目录丢失 | 保留 FILEDESCRIPTOR 属性 | 落后 |
+| 目录结构 | 按 `sub/dir/file` 保留相对路径并 `create_directories`，空目录另发 `mkdir`（`file_transfer.cpp`、`frontend/src/lib/file-transfer.ts`） | 保留 FILEDESCRIPTOR 属性 | 对等 |
 | 0 字节文件 | 保留：目录按 `is_dir` 排除，空文件照常同步（0.12.327） | 正常传输 | 对等 |
-| 8 文件上限 | 有 | 无 | 落后 |
+| 8 文件上限 | 有（`clipboard_lazy.h` `kMaxLazyFiles = 8`，超出回 `too_many_files`） | 无 | 落后 |
 
 ### 安全
 
@@ -109,7 +112,7 @@
 | 2FA | TOTP（#77） | TOTP | 对等 |
 | 按功能授权 | 10 项能力位 + 只读/协助预设（#77） | Keyboard/Clipboard/Audio/File/... | 对等 |
 | 连接上限 | 全局 64 / 单 IP 16（#77） | 64 / 16 | 对等 |
-| IP 白名单 | 无 | 有 | 落后 |
+| IP 白名单 | 有（空白分隔的 CIDR，IPv4/IPv6；`net/ip_allowlist.cpp`，读 hello 之前就按 peer 地址拒绝并记 `reason=allowlist`；空表不限制，回环恒放行） | 有 | 对等 |
 | E2E | 无 | 有 | 落后 |
 
 ### 音频与其它
@@ -120,7 +123,7 @@
 | 静音门 | 有（-60 dBFS 连续 5 包停发，#88） | 有 | 对等 |
 | 语音通话 | 有（裸 PCM，无 AEC） | 有 | 对等 |
 | 聊天 | 有 | 有 | 对等 |
-| 远程打印 / 端口转发 / 白板 / 录像 | 无 | 有 | 落后 |
+| 远程打印 / 白板 / 录像 | 无 | 有 | 落后 |
 
 ## 三、本轮修复清单
 
@@ -136,10 +139,10 @@
 
 ## 四、剩余差距的处理顺序
 
-1. 剪贴板图片（进行中） → macOS 虚拟文件 → 多格式（HTML/RTF）
-2. 音频 Opus + 静音门（Opus 已做，Windows 宿主待随包带库）
-3. 多显示器热插拔 + 主屏判定
+1. macOS 虚拟文件 → 多格式（HTML/RTF）前端接线
+2. Windows 宿主随包带 libopus（其余音频已追平）；真机扬声器验收
+3. 相对鼠标 / 指针锁定（Wayland 目前只有绝对指针）
 4. 前端 Worker + WebGL、VAAPI / VideoToolbox
-5. Wayland（uinput 或 portal）与运行时检测提示
-6. IP 白名单、E2E 会话密钥
-7. 远程打印 / 端口转发（按需）
+5. Wayland 剪贴板（data-control）与运行时检测提示
+6. E2E 会话密钥
+7. 远程打印（按需）；白板、会话录像未排期
