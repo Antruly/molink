@@ -1,4 +1,5 @@
 #include "input/input.h"
+#include "input/input_event.h"
 #include "input/keymap.h"
 
 #if defined(_WIN32)
