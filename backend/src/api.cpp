@@ -884,6 +884,13 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
       services["input_note"] = note;
     }
     services["audio"] = deps.audio ? deps.audio->backend() : "none";
+    // The backend name alone cannot say why audio is off (no sound server, no
+    // monitor source, platform without loopback capture) or what format a
+    // working backend negotiated. Same field the startup summary and ready
+    // line print, so there is only one answer to keep in sync.
+    if (!deps.audio_note.empty()) {
+      services["audio_note"] = deps.audio_note;
+    }
     j["services"] = std::move(services);
     resp.set_header("Cache-Control", "no-store").json(j);
     resp.end();

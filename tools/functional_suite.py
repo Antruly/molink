@@ -1528,6 +1528,16 @@ def main() -> int:
               bool(services.get("capture_note", "")),
               f"a synthetic host always says why "
               f"({services.get('capture_note')!r})")
+        # Same rule for audio, which unlike capture has no synthetic backend:
+        # when it is off the note is the only thing that separates "no sound
+        # server on this box" from a build that cannot capture loopback at all.
+        check(services.get("audio", "none") != "none" or
+              bool(services.get("audio_note", "")),
+              f"an audio-less host always says why "
+              f"({services.get('audio_note')!r})")
+        check(services.get("audio_note", "") != services.get("audio"),
+              f"audio_note is a reason, not the backend name "
+              f"({services.get('audio_note')!r})")
 
         # The reason capture is synthetic has to be machine-readable too: a host
         # started with --no-capture answers capture=synthetic, and without the

@@ -43,6 +43,12 @@ struct api_deps {
   /// fell back from). /healthz reports it only when non-empty, so a monitor
   /// can tell a synthetic host apart from a working one without parsing logs.
   std::string capture_note;
+  /// Why audio is in the state it is in, in the same words the startup summary
+  /// and the ready line use: the device format when a backend started, or the
+  /// reason it is off ("PulseAudio ...", "audio capture is not implemented on
+  /// this platform"). /healthz reports it only when non-empty, so a monitor can
+  /// tell a configured host without sound from a build that cannot capture it.
+  std::string audio_note;
   /// True when the host was started with clipboard sync switched off. Lets
   /// /healthz say "disabled" instead of "none", which is what a monitor needs
   /// to tell an operator decision from a backend that failed to start.
