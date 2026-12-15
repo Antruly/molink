@@ -14,8 +14,9 @@ name: Functional
 on:
   pull_request:
     branches: [main]
-    # `labeled` is what starts `drag-windows` on a pull request: the job is
-    # heavy, so it only runs when someone adds the drag-functional label.
+    # `labeled` is what starts `drag-windows` and `pointerlock-windows` on a
+    # pull request: both jobs are heavy, so they only run when someone adds
+    # the drag-functional / pointerlock-functional label.
     types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
@@ -485,6 +486,111 @@ jobs:
         with:
           name: core-log-drag-windows
           path: ${{ runner.temp }}/molink-drag-*/molink-*.log
+          if-no-files-found: ignore
+
+  pointerlock-windows:
+    # The pointer-lock acceptance ran on Linux only, and the Windows host
+    # injects through a different path: SendInput with `MOUSEEVENTF_MOVE`
+    # there, XTest here. The verdict is the same -- the host's own pointer,
+    # keyboard and button state -- but it is read with GetCursorPos,
+    # GetAsyncKeyState and a WH_MOUSE_LL hook, so a regression in the Windows
+    # injector or in the reader would not show up in the X11 run. Heavy for the
+    # same reasons as drag-windows, so it runs on main and on demand, and a
+    # pull request opts in with the pointerlock-functional label.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'pointerlock-functional')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch prebuilt libuvcpp
+        shell: bash
+        run: ./packaging/fetch-uvcpp.sh msvc-x64 "${UVCPP_VERSION}" "$RUNNER_TEMP/uvcpp"
+
+      - name: Build zlib (static)
+        shell: bash
+        run: |
+          ./packaging/clone-retry.sh --depth 1 --branch v1.3.1 \
+            https://github.com/madler/zlib.git "$RUNNER_TEMP/zlib"
+          cmake -S "$RUNNER_TEMP/zlib" -B "$RUNNER_TEMP/zlib/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/zlib/prefix"
+          cmake --build "$RUNNER_TEMP/zlib/build" --config Release --target install
+
+      - name: Build core
+        shell: bash
+        run: |
+          cmake -S backend -B backend/build \
+            -DMOLINK_UVCPP_PREFIX="$(cygpath -m "$RUNNER_TEMP/uvcpp")" \
+            -DZLIB_USE_STATIC_LIBS=ON \
+            -DZLIB_INCLUDE_DIR="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/include")" \
+            -DZLIB_LIBRARY="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/lib/zlibstatic.lib")"
+          cmake --build backend/build --config Release --parallel
+
+      - name: Locate the built core
+        shell: bash
+        run: |
+          core=$(find backend/build -name molink-core.exe -type f | head -1)
+          if [ -z "$core" ]; then
+            echo "::error::molink-core.exe was not built"
+            find backend/build -maxdepth 2 -type d | head -20
+            exit 1
+          fi
+          echo "CORE_EXE=$(cygpath -w "$PWD/$core")" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build the web client the host serves
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install the test client
+        shell: bash
+        run: python -m pip install websockets
+
+      # The reader alone, before the acceptance run: a runner with no
+      # interactive desktop, or a hook the system refuses, fails here with the
+      # API's own message instead of surfacing later as "the page never took
+      # the pointer lock", which is a different finding.
+      - name: Host input self-check (pointer, keys, button hook)
+        shell: bash
+        run: python tools/pointerlock_probe.py --host-self-check
+
+      - name: Pointer lock acceptance (real client, host pointer read from Win32)
+        shell: bash
+        run: |
+          export PATH="$(cygpath -u "$RUNNER_TEMP/uvcpp/bin"):$PATH"
+          chrome="$PROGRAMFILES/Google/Chrome/Application/chrome.exe"
+          [ -f "$chrome" ] || chrome="${PROGRAMFILES} (x86)/Google/Chrome/Application/chrome.exe"
+          [ -f "$chrome" ] || chrome="$(cygpath -u "$LOCALAPPDATA")/Google/Chrome/Application/chrome.exe"
+          if [ ! -f "$chrome" ]; then
+            echo "::error::no Chrome found for the pointer-lock acceptance"
+            ls "/c/Program Files/Google/Chrome/Application" 2>&1 | head -5
+            exit 1
+          fi
+          python tools/pointerlock_probe.py \
+            --core "$CORE_EXE" \
+            --web-root frontend/dist \
+            --chrome "$chrome" \
+            --json "$RUNNER_TEMP/pointerlock-report.json"
+
+      - name: Upload the pointer-lock report and host log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointerlock-report-windows
+          path: |
+            ${{ runner.temp }}/pointerlock-report.json
+            ${{ runner.temp }}/molink-lock-*/logs/molink-*.log
           if-no-files-found: ignore
 
   android:
