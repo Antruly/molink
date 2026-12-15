@@ -7,6 +7,7 @@
 export interface HostAudioCounts {
   available?: boolean
   note?: string
+  backend?: string
 }
 
 export interface AudioVerdict {
@@ -16,6 +17,9 @@ export interface AudioVerdict {
   off: boolean
   /// Why the host has no audio, empty when an older core did not send one.
   note: string
+  /// Backend that actually records loopback (pulse, pipewire, wasapi...),
+  /// empty when an older core did not send one.
+  backend: string
 }
 
 /// A session's `welcome.audio_note`: the host's own reason it has no loopback
@@ -37,5 +41,6 @@ export function audioVerdict(
   if (!audio) return null
   const available = audio.available === true
   const note = typeof audio.note === 'string' ? audio.note.trim() : ''
-  return { available, off: !available, note }
+  const backend = typeof audio.backend === 'string' ? audio.backend.trim() : ''
+  return { available, off: !available, note, backend }
 }

@@ -267,6 +267,11 @@ export function HostStatsCard() {
                 t('stats.mono'),
                 t('stats.stereo'),
               )} · ${t('stats.listeners', { value: stats.audio?.listeners ?? 0 })}`}
+              hint={
+                audio.backend
+                  ? t('stats.audioBackendHint', { backend: audio.backend })
+                  : undefined
+              }
             />
             <Metric
               label={t('stats.audioBitrate')}

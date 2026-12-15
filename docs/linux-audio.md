@@ -78,7 +78,9 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 无音频的机器照样返回对象，只是 `available=false` 并带 `note`（与 `/healthz` 的
 `services.audio_note` 同一句：关闭原因，或运行时的设备格式）。面板据此隐藏采样率与
 码率两行，改为一行「音频：未启用」，悬停提示就是这句 note；老宿主没有 `note` 时
-只显示未启用，不编造原因，也不显示一个容易误读的 0。
+只显示未启用，不编造原因，也不显示一个容易误读的 0。音频可用时，音频那一行的悬停提示
+给出实际采集后端名（`backend`，例如 `pulse`），这样换了后端或回退到另一个源时，
+面板与启动摘要说的仍是同一个名字；老宿主不给 `backend` 时就不显示提示。
 
 观看端的会话 `welcome` 在 `audio=false` 时同样带 `audio_note`，内容与 `/healthz` 的
 `services.audio_note` 是同一句。工具栏据此显示一个禁用的静音图标，悬停提示写明本机
