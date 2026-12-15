@@ -2339,24 +2339,26 @@ export function SessionView({
   /// while the browser showed a perfectly normal press. The primary button
   /// stays on the pointer path; these two take only the other buttons, so each
   /// press is still sent exactly once.
-  const onLockedMouseButton = (down: boolean) =>
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (event.button === 0 || !pointerHeld()) return
-      if (!tab.controlEnabled || !inputAvailable) return
-      // A locked page has no position to send, and the default action of the
-      // press is the browser's (autoscroll on a middle click, a native menu on
-      // a right click) -- neither belongs to the remote desktop.
-      event.preventDefault()
-      const button = remoteButton(event.button)
-      if (button === null) return
-      if (down) {
-        pressedButtons.current.press(button)
-        connection()?.sendInput({ k: 'button', button, down: true })
-        return
-      }
-      if (!pressedButtons.current.release(button)) return
-      connection()?.sendInput({ k: 'button', button, down: false })
+  const onLockedMouseButton = (
+    event: ReactMouseEvent<HTMLDivElement>,
+    down: boolean,
+  ) => {
+    if (event.button === 0 || !pointerHeld()) return
+    if (!tab.controlEnabled || !inputAvailable) return
+    // A locked page has no position to send, and the default action of the
+    // press is the browser's (autoscroll on a middle click, a native menu on
+    // a right click) -- neither belongs to the remote desktop.
+    event.preventDefault()
+    const button = remoteButton(event.button)
+    if (button === null) return
+    if (down) {
+      pressedButtons.current.press(button)
+      connection()?.sendInput({ k: 'button', button, down: true })
+      return
     }
+    if (!pressedButtons.current.release(button)) return
+    connection()?.sendInput({ k: 'button', button, down: false })
+  }
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!tab.controlEnabled || !inputAvailable) return
@@ -3150,8 +3152,8 @@ export function SessionView({
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerMove={onPointerMove}
-          onMouseDown={onLockedMouseButton(true)}
-          onMouseUp={onLockedMouseButton(false)}
+          onMouseDown={(event) => onLockedMouseButton(event, true)}
+          onMouseUp={(event) => onLockedMouseButton(event, false)}
           onPointerCancel={onPointerCancel}
           onLostPointerCapture={onLostPointerCapture}
           onPointerEnter={() => {

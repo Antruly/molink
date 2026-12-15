@@ -228,6 +228,8 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
           pnpm build
 
       # Issue #170: hold the left button for 30 s while sweeping the picture
@@ -464,6 +466,8 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
           pnpm build
 
       - name: Install the test client
@@ -562,6 +566,8 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
           pnpm build
 
       - name: Install the test client
@@ -664,6 +670,8 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
           pnpm build
 
       - name: Install SDK packages
