@@ -53,6 +53,14 @@ struct api_deps {
   /// /healthz say "disabled" instead of "none", which is what a monitor needs
   /// to tell an operator decision from a backend that failed to start.
   bool clipboard_disabled = false;
+  /// Why the clipboard is in the state it is in, in the same words the startup
+  /// stderr prints: the reason the backend never came up ("no clipboard sync
+  /// on this Wayland session ...", the Xlib error) or that sync was switched
+  /// off on the command line. Empty when a backend started; the endpoints then
+  /// fall back to what that backend reaches in this session type. /healthz,
+  /// /api/state, /api/info and /api/stats all report this one string, so a
+  /// monitor never has to scrape the host's stderr for the reason.
+  std::string clipboard_note;
   std::shared_ptr<lock_state> lock;
   std::shared_ptr<network_settings> network;
   /// This machine's persisted identity, used only while the directory has not

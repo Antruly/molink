@@ -1683,6 +1683,41 @@ def main() -> int:
               f"/api/info input repeats the /healthz input note "
               f"({info_input.get('note')!r} vs "
               f"{health_services.get('input_note')!r})")
+        # The clipboard has the same three-way agreement: the backend name and
+        # the reach-or-reason note come from one place, so a Wayland bridge or
+        # a backend that never started reads the same on every endpoint.
+        stats_clipboard = http_json(port, "/api/stats",
+                                    token=api_token).get("clipboard") or {}
+        check(stats_clipboard.get("backend", "") ==
+              health_services.get("clipboard", ""),
+              f"/api/stats names the same clipboard backend as /healthz "
+              f"({stats_clipboard.get('backend')!r} vs "
+              f"{health_services.get('clipboard')!r})")
+        check(stats_clipboard.get("note", "") ==
+              health_services.get("clipboard_note", ""),
+              f"/api/stats clipboard repeats the /healthz clipboard note "
+              f"({stats_clipboard.get('note')!r} vs "
+              f"{health_services.get('clipboard_note')!r})")
+        state_clipboard = http_json(port, "/api/state").get("clipboard") or {}
+        check(state_clipboard.get("note", "") ==
+              health_services.get("clipboard_note", ""),
+              f"/api/state clipboard repeats the /healthz clipboard note "
+              f"({state_clipboard.get('note')!r} vs "
+              f"{health_services.get('clipboard_note')!r})")
+        info_clipboard = info.get("clipboard") or {}
+        check(info_clipboard.get("backend", "") ==
+              health_services.get("clipboard", ""),
+              f"/api/info names the same clipboard backend as /healthz "
+              f"({info_clipboard.get('backend')!r} vs "
+              f"{health_services.get('clipboard')!r})")
+        check(isinstance(info_clipboard.get("available"), bool),
+              f"/api/info clipboard says whether it is available "
+              f"({info_clipboard.get('available')!r})")
+        check(info_clipboard.get("note", "") ==
+              health_services.get("clipboard_note", ""),
+              f"/api/info clipboard repeats the /healthz clipboard note "
+              f"({info_clipboard.get('note')!r} vs "
+              f"{health_services.get('clipboard_note')!r})")
         info_audio = info.get("audio") or {}
         check(info_audio.get("backend", "") ==
               health_services.get("audio", ""),
@@ -2345,9 +2380,33 @@ def main() -> int:
                 check(np_services.get("clipboard") == "disabled",
                       f"no-clipboard host names the switch "
                       f"({np_services.get('clipboard')})")
+                np_note = "clipboard sync disabled by configuration"
+                check(np_services.get("clipboard_note") == np_note,
+                      f"no-clipboard host says why in /healthz "
+                      f"({np_services.get('clipboard_note')!r})")
+                np_state = http_json(np_port, "/api/state").get("clipboard") or {}
+                check(np_state.get("note") == np_note,
+                      f"no-clipboard host says why in /api/state "
+                      f"({np_state.get('note')!r})")
                 np_device = http_json(np_port, "/api/device")
                 np_token = np_device["code"]["value"]
                 np_api = np_device.get("token", "")
+                np_info_clip = (http_json(np_port, "/api/info", token=np_api)
+                                .get("clipboard") or {})
+                check(np_info_clip.get("backend") == "disabled",
+                      f"no-clipboard host names the switch in /api/info "
+                      f"({np_info_clip.get('backend')!r})")
+                check(np_info_clip.get("note") == np_note,
+                      f"no-clipboard host says why in /api/info "
+                      f"({np_info_clip.get('note')!r})")
+                np_stats_clip = (http_json(np_port, "/api/stats", token=np_api)
+                                 .get("clipboard") or {})
+                check(np_stats_clip.get("backend") == "disabled",
+                      f"no-clipboard host names the switch in /api/stats "
+                      f"({np_stats_clip.get('backend')!r})")
+                check(np_stats_clip.get("note") == np_note,
+                      f"no-clipboard host says why in /api/stats "
+                      f"({np_stats_clip.get('note')!r})")
                 np_refusal = asyncio.run(channel_refusal_session(
                     np_port, np_token, "desktop", ["video", "clipboard"],
                     args.timeout, np_api))

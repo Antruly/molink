@@ -832,8 +832,23 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     resp.end();
   });
 
-  auto health = [deps](uvcpp_web_request&, uvcpp_web_response& resp,
-                       uvcpp_web_next) {
+  /// The clipboard note every endpoint reports: the startup reason when the
+  /// backend never came up (or sync was switched off), otherwise what the
+  /// backend reaches in this session type. /healthz, /api/state, /api/info and
+  /// /api/stats all show this one string, so "clipboard is off" and "clipboard
+  /// is off *because*" never come from different places.
+  const auto clipboard_note = [deps]() -> std::string {
+    if (!deps.clipboard_note.empty()) return deps.clipboard_note;
+    if (const char* note = platform::clipboard_session_note(
+            session_type_from_name(deps.session_type))) {
+      return note;
+    }
+    return std::string();
+  };
+
+  auto health = [deps, clipboard_note](uvcpp_web_request&,
+                                       uvcpp_web_response& resp,
+                                       uvcpp_web_next) {
     uvcpp_json j;
     j["status"] = "ok";
     j["service"] = MOLINK_CORE_SERVICE;
@@ -870,11 +885,10 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
                                 ? deps.clipboard->backend()
                                 : (deps.clipboard_disabled ? "disabled"
                                                            : "none");
-    // Reach, not just the name: on Wayland "x11-selection" only means what the
-    // compositor mirrors, and a monitor should learn that from one request
-    // instead of from a startup log on the host.
-    if (const char* note = platform::clipboard_session_note(
-            session_type_from_name(deps.session_type))) {
+    // Reach or reason, not just the name: on Wayland "x11-selection" only
+    // means what the compositor mirrors, and a backend that never came up has
+    // its startup error here instead of only on the host's stderr.
+    if (const std::string note = clipboard_note(); !note.empty()) {
       services["clipboard_note"] = note;
     }
     // Same idea for input: on macOS the backend name says nothing about
@@ -907,9 +921,9 @@ const auto device_public_id = [deps]() {
 };
 
 app.get("/api/state",
-          [deps, device_public_id](uvcpp_web_request& req,
-                                   uvcpp_web_response& resp,
-                                   uvcpp_web_next) {
+          [deps, device_public_id, clipboard_note](uvcpp_web_request& req,
+                                                   uvcpp_web_response& resp,
+                                                   uvcpp_web_next) {
             uvcpp_json j;
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
@@ -929,12 +943,12 @@ app.get("/api/state",
             j["avatar"] = current_settings.avatar;
             j["platform"] = device_platform();
             j["session_type"] = deps.session_type;
-            // What the clipboard backend reaches in this session, right next
-            // to the session type it follows from: a Wayland host's clipboard
-            // is the X11 selection, i.e. the compositor bridge, and neither the
-            // UI nor a bug report should have to infer that from the name.
-            if (const char* note = platform::clipboard_session_note(
-                    session_type_from_name(deps.session_type))) {
+            // What the clipboard backend reaches in this session, or why it
+            // never came up (also when sync was switched off): a Wayland
+            // host's clipboard is the X11 selection, i.e. the compositor
+            // bridge, and neither the UI nor a bug report should have to
+            // infer that from the name or the host's stderr.
+            if (const std::string note = clipboard_note(); !note.empty()) {
               j["clipboard"]["note"] = note;
             }
             // The audio backend and its reason, same pair /healthz reports as
@@ -4342,8 +4356,8 @@ app.get("/api/state",
            });
 
   app.get("/api/info",
-          [deps, virtual_clipboard_service,
-           device_public_id](uvcpp_web_request& req, uvcpp_web_response& resp,
+          [deps, virtual_clipboard_service, device_public_id,
+           clipboard_note](uvcpp_web_request& req, uvcpp_web_response& resp,
                              uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
@@ -4401,16 +4415,24 @@ app.get("/api/state",
             // `audio.available` object right below and /api/device's chip.
             j["capabilities"]["audio"] =
                 deps.audio != nullptr && deps.audio->available();
-            if (deps.clipboard) {
-              j["clipboard"]["backend"] = deps.clipboard->backend();
-              j["clipboard"]["available"] = deps.clipboard->available();
-            }
-            // The same reach note /healthz carries, on the polled state the UI
-            // already reads, so diagnostics can explain a bridged or absent
-            // clipboard without opening a second endpoint.
-            if (const char* note = platform::clipboard_session_note(
-                    session_type_from_name(deps.session_type))) {
-              j["clipboard"]["note"] = note;
+            // Clipboard backend, the same name /healthz reports as
+            // services.clipboard ("disabled" on --no-clipboard, "none" when no
+            // backend came up), always present so an old core can be told
+            // apart from a host whose sync is switched off. The note is the
+            // same reach-or-reason string /healthz carries.
+            {
+              uvcpp_json clipboard;
+              clipboard["backend"] =
+                  deps.clipboard
+                      ? deps.clipboard->backend()
+                      : (deps.clipboard_disabled ? std::string("disabled")
+                                                 : std::string("none"));
+              clipboard["available"] =
+                  deps.clipboard != nullptr && deps.clipboard->available();
+              if (const std::string note = clipboard_note(); !note.empty()) {
+                clipboard["note"] = note;
+              }
+              j["clipboard"] = std::move(clipboard);
             }
             if (deps.capture) {
               j["capture"]["backend"] = deps.capture->backend();
@@ -4512,8 +4534,9 @@ app.get("/api/state",
   // real interval to divide by.
   const auto cpu_sampler = std::make_shared<cpu_usage_sampler>();
   app.get("/api/stats",
-          [deps, cpu_sampler](uvcpp_web_request& req,
-                              uvcpp_web_response& resp, uvcpp_web_next) {
+          [deps, cpu_sampler, clipboard_note](uvcpp_web_request& req,
+                                              uvcpp_web_response& resp,
+                                              uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
@@ -4719,10 +4742,20 @@ app.get("/api/state",
               clipboard["available"] =
                   deps.clipboard && deps.clipboard->available();
               clipboard["backend"] =
-                  deps.clipboard ? deps.clipboard->backend() : "";
+                  deps.clipboard ? deps.clipboard->backend()
+                                 : (deps.clipboard_disabled
+                                        ? std::string("disabled")
+                                        : std::string("none"));
               clipboard["rich_text"] =
                   deps.clipboard && deps.clipboard->supports_rich_text();
               clipboard["disabled"] = deps.clipboard_disabled;
+              // Reach-or-reason, the same string /healthz reports as
+              // services.clipboard_note: a Wayland host bridges the X11
+              // selection, and a backend that never started explains itself
+              // here instead of only on the host's stderr.
+              if (const std::string note = clipboard_note(); !note.empty()) {
+                clipboard["note"] = note;
+              }
               clipboard["applied"] =
                   counts.applied.load(std::memory_order_relaxed);
               clipboard["applied_rich"] =

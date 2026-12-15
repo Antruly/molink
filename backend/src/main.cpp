@@ -241,6 +241,7 @@ void print_ready(const molink::core_config& cfg, int port,
                  const std::string& capture_backend,
                  const std::string& input_backend,
                  const std::string& clipboard_backend,
+                 const std::string& clipboard_note,
                  const std::string& audio_backend, const std::string& audio_note,
                  const std::string& device_id,
                  const molink::server_status& server,
@@ -289,6 +290,10 @@ void print_ready(const molink::core_config& cfg, int port,
   // Which clipboard backend this process built, so a shell or a support log
   // can tell "clipboard off" from "clipboard started but nothing is copied".
   j["clipboard"] = clipboard_backend;
+  // Why the clipboard is off (or what it reaches), the same string /healthz
+  // reports as services.clipboard_note: without it a shell only sees "none"
+  // and cannot tell a switch from a failed backend.
+  if (!clipboard_note.empty()) j["clipboard_note"] = clipboard_note;
   // Which audio backend this process built, plus the reason when there is
   // none: a headless host and a host with audio switched off used to look
   // identical from the shell's side.
@@ -801,15 +806,24 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Why the clipboard is where it is: the switch, or the error that stopped
+  // the backend from starting. Without it the reason only existed on stderr,
+  // so a monitor could see "none" but not tell a missing X display from an
+  // unsupported Wayland session. The endpoints report this same string.
+  std::string clipboard_note;
   std::shared_ptr<clipboard_service> clipboard;
-  if (!cfg.no_clipboard) {
+  if (cfg.no_clipboard) {
+    clipboard_note = "clipboard sync disabled by configuration";
+  } else {
     std::string clipboard_error;
     std::unique_ptr<clipboard_service> created =
         platform::make_clipboard(clipboard_error);
     if (created) {
       clipboard = std::move(created);
     } else {
-      std::fprintf(stderr, "molink clipboard: %s\n", clipboard_error.c_str());
+      clipboard_note =
+          clipboard_error.empty() ? "no clipboard backend" : clipboard_error;
+      std::fprintf(stderr, "molink clipboard: %s\n", clipboard_note.c_str());
     }
   }
   if (clipboard) {
@@ -905,6 +919,7 @@ int main(int argc, char** argv) {
   deps.input = input;
   deps.clipboard = clipboard;
   deps.clipboard_disabled = cfg.no_clipboard;
+  deps.clipboard_note = clipboard_note;
   deps.device_id = identity.device_id;
   deps.cert_fingerprint = tls.fingerprint;
   if (!tls.cert_path.empty()) {
@@ -1418,7 +1433,7 @@ int main(int argc, char** argv) {
                 capture->backend(), input ? input->backend() : "none",
                 clipboard ? clipboard->backend()
                           : (cfg.no_clipboard ? "disabled" : "none"),
-                audio_backend, audio_note, identity.device_id,
+                clipboard_note, audio_backend, audio_note, identity.device_id,
                 server_client_state->status(),
                 deps.http2_available,
                 quic_available->load(), tcp_available->load(),
@@ -1461,6 +1476,9 @@ int main(int argc, char** argv) {
               << "  clipboard: "
               << (clipboard ? clipboard->backend()
                             : (cfg.no_clipboard ? "disabled" : "none"))
+              << (clipboard_note.empty()
+                      ? std::string()
+                      : std::string(" (") + clipboard_note + ")")
               << "\n"
               << "  audio:   " << audio_backend << " (" << audio_note << ")\n"
               << "  web:     "
