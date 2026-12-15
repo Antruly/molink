@@ -582,7 +582,10 @@ class Win32HostInput:
     VK_SHIFT = 0x10
     VK_CONTROL = 0x11
     VK_LSHIFT = 0xA0
-    VK_LCONTROL = 0xA1
+    # 0xA1 is VK_RSHIFT; the left-hand Control key is 0xA2. Reading the
+    # wrong one makes `key_held("Control_L")` watch a key nobody pressed and
+    # the acceptance times out after the host really held the modifier.
+    VK_LCONTROL = 0xA2
     SM_CXSCREEN = 0
     SM_CYSCREEN = 1
     SPI_GETMOUSE = 0x0003
@@ -1945,6 +1948,15 @@ def selftest() -> int:
         failures.append("windows_state_mask(False, True) is not ControlMask")
     if windows_state_mask(True, True) != 0x5:
         failures.append("windows_state_mask(True, True) is not ShiftMask|ControlMask")
+
+    # The reader's virtual-key table has to name the left-hand keys the probe
+    # presses; an off-by-one constant reads another key's state and looks
+    # exactly like a modifier that never reached the host.
+    if (Win32HostInput.VK_LSHIFT, Win32HostInput.VK_LCONTROL) != (0xA0, 0xA2):
+        failures.append(
+            "Win32HostInput virtual-key constants are wrong: lshift=0x%x "
+            "lcontrol=0x%x" % (Win32HostInput.VK_LSHIFT,
+                               Win32HostInput.VK_LCONTROL))
 
     if failures:
         print("pointer-lock probe self-test: FAIL")
