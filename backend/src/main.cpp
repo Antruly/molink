@@ -919,6 +919,7 @@ int main(int argc, char** argv) {
   deps.access_requests = access_requests;
   deps.chat = chat;
   deps.audio = audio;
+  deps.audio_note = audio_note;
   deps.call = call;
   deps.server = server_client_state;
   deps.lock = lock;
