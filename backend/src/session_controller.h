@@ -107,6 +107,12 @@ struct session_options {
   /// it so a viewer whose first frame never arrives can name the reason
   /// instead of guessing between "locked", "not allowed" and "busy".
   std::string capture_note;
+  /// Why this host has no loopback audio, in the host's own words (no sound
+  /// server, no default output, platform without loopback capture). Same
+  /// string `/healthz` reports as `services.audio_note`; the welcome only
+  /// carries it when audio is off, so a viewer can name the reason instead
+  /// of hiding the audio control without explanation.
+  std::string audio_note;
   /// Host certificate fingerprint advertised to clients for pinning.
   std::string cert_fingerprint;
   /// SHA-256 of the short-lived WebTransport certificate, when that endpoint

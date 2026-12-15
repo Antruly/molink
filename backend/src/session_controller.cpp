@@ -2644,6 +2644,14 @@ void send_welcome(session_transport* transport, const session_info& session,
     }
   } else {
     j["audio"] = false;
+    // The audio hub is built once at startup; no hub means this host cannot
+    // record loopback at all, and `audio_note` says why. Absent when the
+    // session simply was not granted the audio capability — that is a
+    // per-session choice, not a host that lacks sound.
+    if ((opt.audio == nullptr || !opt.audio->available()) &&
+        !opt.audio_note.empty()) {
+      j["audio_note"] = opt.audio_note;
+    }
   }
   const bool clipboard_allowed =
       has_capability(session.capabilities, capability::clipboard_read) ||
