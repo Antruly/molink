@@ -4586,9 +4586,15 @@ app.get("/api/state",
             // from the diagnostic take, so a two-second poll does not make the
             // periodic log line look idle. A host without audio still says so
             // instead of leaving the field out and looking like an old core.
+            // The note is the same one /healthz carries: the device format
+            // when a backend runs, the reason when it is off, so the panel
+            // does not have to say "unavailable" without saying why.
             const bool audio_available = deps.audio && deps.audio->available();
             uvcpp_json audio;
             audio["available"] = audio_available;
+            if (!deps.audio_note.empty()) {
+              audio["note"] = deps.audio_note;
+            }
             if (audio_available) {
               const audio_hub_stats stats = deps.audio->peek_stats();
               audio["backend"] = deps.audio->backend();
