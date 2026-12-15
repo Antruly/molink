@@ -31,6 +31,7 @@
     "capCapture": "Screen capture",
     "capInput": "Input",
     "capClipboard": "Clipboard",
+    "capAudio": "Audio loopback",
     "connectLocal": "Connect to this device",
     "refresh": "Refresh",
     "statusUnavailable": "The service status could not be read. The host only answers this from the machine itself (loopback); check the app there.",

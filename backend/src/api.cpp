@@ -2756,6 +2756,10 @@ app.get("/api/state",
             j["capabilities"]["clipboard_virtual"] =
                 virtual_clipboard_service != nullptr &&
                 virtual_clipboard_service->available();
+            // Loopback audio the host can stream to a viewer, the same answer
+            // /api/state and /api/info give as `audio.available`.
+            j["capabilities"]["audio"] =
+                deps.audio != nullptr && deps.audio->available();
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
           });

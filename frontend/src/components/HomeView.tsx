@@ -17,6 +17,7 @@ import {
   Server,
   SquarePen,
   Trash2,
+  Volume2,
   Wifi,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
@@ -611,6 +612,13 @@ export function HomeView() {
                     icon={<Clipboard size={11} />}
                     label={t('home.capClipboard')}
                   />
+                  {device.capabilities.audio !== undefined ? (
+                    <Capability
+                      on={device.capabilities.audio}
+                      icon={<Volume2 size={11} />}
+                      label={t('home.capAudio')}
+                    />
+                  ) : null}
                 </div>
 
 

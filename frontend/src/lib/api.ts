@@ -14,6 +14,8 @@ export interface DeviceCapabilities {
   /// The local core can mount remote clipboard files with FUSE and relay
   /// range reads, so copying on the host transfers no bytes.
   clipboard_virtual?: boolean
+  /// The host has a loopback audio source and can stream its sound.
+  audio?: boolean
 }
 
 export interface AuthCode {
