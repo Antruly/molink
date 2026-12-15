@@ -660,6 +660,7 @@
     "cpu": "Host CPU",
     "audio": "Audio",
     "audioOff": "Off",
+    "audioBackendHint": "Loopback backend: {{backend}}",
     "audioBitrate": "Audio bitrate",
     "clipboard": "Clipboard",
     "clipboardValue": "{{applied}} copies · {{rich}} with formatting",

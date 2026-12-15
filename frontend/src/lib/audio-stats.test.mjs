@@ -19,6 +19,13 @@ test('an available hub is not off', () => {
   assert.equal(verdict?.note, '')
 })
 
+test('an available hub names the loopback backend when the core sends it', () => {
+  const verdict = audioVerdict({ available: true, backend: ' pipewire ' })
+  assert.equal(verdict?.backend, 'pipewire')
+  assert.equal(audioVerdict({ available: true })?.backend, '')
+  assert.equal(audioVerdict({ available: true, backend: 7 })?.backend, '')
+})
+
 test('an unavailable hub carries the reason as its note', () => {
   const verdict = audioVerdict({
     available: false,
