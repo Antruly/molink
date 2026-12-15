@@ -629,6 +629,16 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   在点锁定按钮前记一次宿主指针，把预热移动跑完后再读一次，判据是两次读数相同
   （本机实测宿主 `(320,160) -> (320,160)`，改动前 `-> (128,202)`，即 `-192/+42 px` 被转发）；
   报告里单列一行 `lock warp`。
+  同一套判据在 Windows 宿主上跑：注入仍是 `SendInput`，回读换成 `GetCursorPos`（指针位置）、
+  `GetAsyncKeyState`（按键与按钮是否按着）、`WH_MOUSE_LL` 低级鼠标钩子（按钮按下/抬起，滚轮
+  按 `WM_MOUSEWHEEL` 的正负合成为按钮 4/5 的一次按下），钩子回调那一刻采样到的 Shift/Ctrl
+  由 `windows_state_mask()` 换算成同一组 X 掩码位（`ShiftMask` / `ControlMask`），所以
+  `Shift`/`Ctrl` + 点击的判据在两端是同一条。Windows 上相对位移会过一遍指针加速曲线，脚本在整轮
+  运行时把曲线临时压平（并在结束时恢复原设置），否则「宿主位移是否等于下发位移」这条判据会因为
+  加速而假红；压平失败时脚本打印警告并照旧执行，报告反映的就是当次曲线下的数字。
+  `tools/pointerlock_probe.py --host-self-check`
+  先不启 core、不启 Chrome，单独打印一次指针位置、键码和按钮状态：读取器坏了与指针锁没拿到
+  是两回事，前者不该被报成后者。
 - 观看端在锁键状态变化后的第一个按键上带 `caps`/`num`（浏览器用
   `KeyboardEvent.getModifierState` 读自己的键盘）。宿主据此把 CapsLock/NumLock
   拨到与观看端一致，并在会话不再持有输入时恢复成接入前的状态；观看端自己按
