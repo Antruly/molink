@@ -241,6 +241,10 @@ export interface ServerState {
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
   /// when screen sharing was granted but remote control was not.
   input?: { backend?: string; available?: boolean }
+  /// Host loopback audio. `backend` and `note` repeat `/healthz`'s
+  /// `services.audio` / `services.audio_note`, so the page can explain a
+  /// missing audio control before any session exists.
+  audio?: { available?: boolean; backend?: string; note?: string }
   allow_remote_access?: boolean
   /// This core refuses every outbound session except a loopback
   /// self-connection. Optional so an older core (no field) renders normally.

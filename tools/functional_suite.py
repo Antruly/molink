@@ -1622,6 +1622,27 @@ def main() -> int:
               health_services.get("audio") != "none",
               f"a host without audio says why in /api/stats too "
               f"({stats_audio.get('note')!r})")
+        # /api/state is polled before any session exists (login page, home
+        # page), so it is the only place the page can learn the audio
+        # backend and its reason without connecting. Same pair as /healthz.
+        state_audio = http_json(port, "/api/state").get("audio") or {}
+        check(state_audio.get("backend", "") ==
+              health_services.get("audio", ""),
+              f"/api/state names the same audio backend as /healthz "
+              f"({state_audio.get('backend')!r} vs "
+              f"{health_services.get('audio')!r})")
+        check(state_audio.get("note", "") ==
+              health_services.get("audio_note", ""),
+              f"/api/state audio repeats the /healthz audio note "
+              f"({state_audio.get('note')!r} vs "
+              f"{health_services.get('audio_note')!r})")
+        check(bool(state_audio.get("note")) or
+              health_services.get("audio") != "none",
+              f"a host without audio says why in /api/state too "
+              f"({state_audio.get('note')!r})")
+        check(isinstance(state_audio.get("available"), bool),
+              f"/api/state audio says whether it is available "
+              f"({state_audio.get('available')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "
