@@ -590,6 +590,11 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   不带位置，否则宿主指针会被拖到边缘。锁定时本地指针由浏览器隐藏，远端光标按宿主下发的
   `cursor-position` 画在画面上，`Esc` 退出（浏览器行为）并释放仍按着的按键。开关只在
   `input_relative` 为 `true` 的宿主上出现，Wayland 不会让用户点了才发现没有。
+- **锁定瞬间浏览器会补一次位移**：Chrome 把指针交给页面时会把它挪到窗口中心，并把这段距离
+  作为一次 `movementX/movementY` 交给页面（本机实测 101×205 px，随点击位置变化）。客户端
+  无法把它和真实手感区分开，所以照常下发——一次锁定会让远端指针跳一下；验收脚本
+  `tools/pointerlock_probe.py` 先用一次预热移动把这步吃掉，再量后续位移，并在报告里单列
+  一行 `lock warp`。
 - 观看端在锁键状态变化后的第一个按键上带 `caps`/`num`（浏览器用
   `KeyboardEvent.getModifierState` 读自己的键盘）。宿主据此把 CapsLock/NumLock
   拨到与观看端一致，并在会话不再持有输入时恢复成接入前的状态；观看端自己按
