@@ -583,6 +583,14 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   （Wayland portal RemoteDesktop 只有绝对定位）时，`welcome.input_relative` 是 `false`，
   `rel` 事件得到 `input_unavailable` 而不是被静默丢弃。单条事件的换算结果被截断在 ±4096
   单位内，一次消息最多移动这么多，避免一个坏客户端把宿主指针瞬移过整面墙的屏幕。
+- **不足一像素的位移要累计，不能按条四舍五入**：画面被画得比宿主屏幕大时（手机看小屏宿主、
+  三倍放大的窗口），渲染器的一像素只是宿主的一小部分像素，一条 `rel` 换算后是 0.33 px。
+  按条 `lround` 会把这整段手势都舍成 0——按住鼠标慢慢移动，远端指针一动不动。宿主因此在
+  注入器里保留小数余量（`relative_carry`，`input/display_rect.h`），把「这一步 + 上一步剩下的
+  零头」四舍五入后注入，余量留到下一次；任何时刻误差都在半像素以内。绝对定位（`move`）与
+  `release_all` 会清掉余量：指针是被放到某处的，之前的零头属于它已经离开的位置。验收脚本
+  在锁定期间用「画面宽 3840、宿主宽 1280」跑同一段位移，判据是宿主位移等于累计后的预期
+  （本机实测 `moved +26/+27 px for +26/+26 expected`；改动前同一段位移宿主只走了 `+0/+0`）。
 - **页面侧的锁指针**：`welcome.input_relative` 为 `true` 时，操作菜单里出现「锁定指针」，
   点击即对画面 `requestPointerLock()`。锁定后页面按 `movementX/movementY` 除以**画面矩形**
   （`canvas` 的 `getBoundingClientRect()`，与绝对坐标用的是同一个矩形）得到比例，一帧合并成

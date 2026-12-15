@@ -107,6 +107,9 @@ class macos_input final : public input_injector {
     if (event == nullptr) return status::unavailable;
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
+    // An absolute move places the pointer; the part of the last gesture that
+    // had not become a pixel yet belongs to the place it just left.
+    carry_.reset();
     return status::ok;
   }
 
@@ -117,8 +120,8 @@ class macos_input final : public input_injector {
       return status::unavailable;
     }
     const relative_delta step =
-        scale_relative(fx, fy, static_cast<int>(bounds.size.width),
-                       static_cast<int>(bounds.size.height));
+        carry_.step(fx, fy, static_cast<int>(bounds.size.width),
+                    static_cast<int>(bounds.size.height));
     if (step.dx == 0 && step.dy == 0) return status::ok;
     const CGPoint from = current_pointer();
     const CGPoint to = CGPointMake(from.x + step.dx, from.y + step.dy);
@@ -230,6 +233,8 @@ class macos_input final : public input_injector {
       }
     }
     held_buttons_.clear();
+    // Nothing of the gesture is left to carry once everything is released.
+    carry_.reset();
     for (const CGKeyCode keycode : held_keys_) {
       CGEventRef event = CGEventCreateKeyboardEvent(nullptr, keycode, false);
       if (event != nullptr) {
@@ -250,6 +255,8 @@ class macos_input final : public input_injector {
   }
 
   pointer_buttons held_buttons_;
+  /// The sub-pixel rest of the viewer's locked steps; see `relative_carry`.
+  relative_carry carry_;
   std::set<CGKeyCode> held_keys_;
   CGRect display_bounds_{};
   bool has_display_ = false;

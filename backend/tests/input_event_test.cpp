@@ -303,6 +303,75 @@ void test_relative_scale() {
          "a step below one input unit rounds to zero");
 }
 
+void test_relative_carry() {
+  using molink::relative_carry;
+  using molink::relative_delta;
+  // A picture drawn three times wider than the host display turns one
+  // renderer pixel into a third of a host pixel. Rounding each message on its
+  // own leaves the host pointer where it was for the whole gesture; the carry
+  // makes the sum the thing that moves it.
+  relative_carry carry;
+  const int host_w = 1280;
+  const int host_h = 800;
+  const double third = 1.0 / (3.0 * host_w);
+  int total_x = 0;
+  for (int i = 0; i < 60; ++i) {
+    const relative_delta step = carry.step(third, 0.0, host_w, host_h);
+    total_x += step.dx;
+    expect(step.dy == 0, "a horizontal step never moves the pointer down");
+  }
+  expect(total_x >= 19 && total_x <= 21,
+         "sixty steps of a third of a pixel are twenty pixels");
+  expect(carry.rest_x() > -0.5 && carry.rest_x() < 0.5,
+         "the carried rest stays under half a pixel");
+
+  // The same gesture on a host whose display matches the picture: one renderer
+  // pixel is one host pixel, and the carry adds nothing to it.
+  relative_carry aligned;
+  int aligned_x = 0;
+  for (int i = 0; i < 10; ++i) {
+    aligned_x += aligned.step(1.0 / host_w, 0.0, host_w, host_h).dx;
+  }
+  expect(aligned_x == 10, "whole pixels pass through untouched");
+  expect(std::fabs(aligned.rest_x()) < 1e-9, "a whole step leaves no rest behind");
+
+  // A gesture that stopped mid-pixel leaves its rest behind, and an absolute
+  // move drops it: the pointer was placed somewhere, not moved there.
+  relative_carry placed;
+  expect(placed.step(0.3 / host_w, 0.0, host_w, host_h).dx == 0,
+         "a third of a pixel does not move the pointer on its own");
+  expect(placed.rest_x() > 0.29 && placed.rest_x() < 0.31,
+         "the third of a pixel is kept for the next step");
+  expect(placed.step(0.3 / host_w, 0.0, host_w, host_h).dx == 1,
+         "two thirds become one pixel");
+  placed.reset();
+  expect(placed.rest_x() == 0.0, "reset forgets the rest");
+
+  // Direction is not special: a gesture that turns around carries its rest
+  // into the other sign instead of dropping it.
+  relative_carry turned;
+  int moved = 0;
+  for (int i = 0; i < 3; ++i) moved += turned.step(0.4 / host_w, 0.0, host_w, host_h).dx;
+  for (int i = 0; i < 3; ++i) moved += turned.step(-0.4 / host_w, 0.0, host_w, host_h).dx;
+  expect(moved == 0, "turning around returns the pointer to where it started");
+
+  // The clamp covers the rest too: a client cannot buy a larger step by
+  // leaving a rest behind first.
+  relative_carry clamped;
+  clamped.step(-0.6 / host_w, 0.0, host_w, host_h);
+  const relative_delta huge = clamped.step(4096.0 / host_w, 0.0, host_w, host_h);
+  expect(huge.dx == 4096, "one step never exceeds the clamp");
+
+  // No display size means nothing to scale: no step, and the rest is kept for
+  // the message that arrives once the display is known.
+  relative_carry unknown;
+  unknown.step(0.3 / host_w, 0.0, host_w, host_h);
+  const double rest = unknown.rest_x();
+  const relative_delta none = unknown.step(1.0, 1.0, 0, 0);
+  expect(none.dx == 0 && none.dy == 0, "an unknown display size yields no step");
+  expect(unknown.rest_x() == rest, "an unknown display keeps the rest it had");
+}
+
 }  // namespace
 
 void test_lock_alignment_table() {
@@ -465,6 +534,7 @@ int main() {
   test_display_rect_updates_only_on_change();
   test_relative_motion_dispatch();
   test_relative_scale();
+  test_relative_carry();
   test_lock_alignment_table();
   test_key_event_carries_locks();
   test_lock_key_press_is_not_aligned_first();
