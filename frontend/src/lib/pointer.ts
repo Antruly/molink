@@ -103,6 +103,34 @@ export function buttonReleaseEvents(
   return [...buttons].map((button) => ({ k: 'button', button, down: false }))
 }
 
+/// The first pointer move a browser reports after a lock was taken is not the
+/// hand: Chrome moves the pointer to the centre of the locked element and
+/// reports that distance as movementX/Y on the first move delivered after the
+/// lock (measured here: 101 x 205 px on the session picture, whatever the
+/// click position was). Forwarding it moves the remote pointer the moment the
+/// lock is taken, before the user has moved anything.
+///
+/// One gate belongs to one lock: arm it when the lock is acquired and the
+/// first move handed to `consume()` is the renderer's warp.
+export class LockStartGate {
+  private pending = false
+
+  arm(): void {
+    this.pending = true
+  }
+
+  /// True for the one move that carries the renderer's warp, false after it.
+  consume(): boolean {
+    const warp = this.pending
+    this.pending = false
+    return warp
+  }
+
+  disarm(): void {
+    this.pending = false
+  }
+}
+
 /// The host buttons this page has pressed and not yet released.
 ///
 /// `drain()` is the one way out: it empties the set and returns what still

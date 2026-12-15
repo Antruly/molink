@@ -556,6 +556,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           click: dict | None = None, clicks: list[dict] | None = None,
           drag: dict | None = None,
           modifier_clicks: list[dict] | None = None,
+          lock_move: dict | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
 
@@ -604,6 +605,19 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         problems.append(
             f"the locked page sent {moves_while_locked} absolute moves; "
             "a locked client must send steps only")
+    if lock_move is not None:
+        # Entering a lock must not move the remote pointer: the renderer
+        # reports the distance it warped the pointer to the locked element's
+        # centre as the first movement after the lock, and a page that forwards
+        # it jumps the host pointer before the user has moved anything.
+        moved = lock_move.get("moved") or [0, 0]
+        if int(moved[0]) != 0 or int(moved[1]) != 0:
+            problems.append(
+                "taking the pointer lock moved the host pointer %+d/%+d px "
+                "(%s -> %s): the renderer's lock warp was forwarded"
+                % (int(moved[0]), int(moved[1]),
+                   tuple(lock_move.get("before") or ()),
+                   tuple(lock_move.get("after") or ())))
     for error in page_errors:
         if error not in ("pointerlockerror",) or locked:
             problems.append(f"page reported {error}")
@@ -876,6 +890,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         "clicks": clicks,
         "drag": drag,
         "modifier_clicks": modifier_clicks or [],
+        "lock_move": lock_move,
         "cursor": cursor,
     }
 
@@ -896,6 +911,15 @@ def report_lines(result: dict) -> list[str]:
            host["moved"][0], host["moved"][1],
            host["expected"][0], host["expected"][1]),
     ]
+    if result.get("lock_move"):
+        lm = result["lock_move"]
+        lines.append(
+            "  lock   host pointer %s -> %s while the lock was taken, "
+            "moved %+d/%+d px (the renderer reported a %+.0f/%+.0f px warp)"
+            % (tuple(lm["before"]), tuple(lm["after"]),
+               int(lm["moved"][0]), int(lm["moved"][1]),
+               float((lm.get("warp") or [0, 0])[0]),
+               float((lm.get("warp") or [0, 0])[1])))
     if result.get("burst"):
         burst = result["burst"]
         lines.append("  burst  %d moves in one frame window -> %d messages"
@@ -1084,6 +1108,21 @@ def selftest() -> int:
     stray = rel_run(moves_while_locked=2)
     if stray["verdict"] != "fail" or not any("absolute moves" in p for p in stray["problems"]):
         failures.append("an absolute move while locked passed: %s" % stray["problems"])
+
+    # Entering the lock warps the pointer to the centre of the locked element.
+    # The page drops that first move, so the host pointer must not move at all
+    # while the lock is taken; a page that forwards the warp jumps it.
+    still_lock = rel_run(lock_move={"before": [640, 400], "after": [640, 400],
+                                    "moved": [0, 0], "warp": [101.0, 205.0]})
+    if still_lock["verdict"] != "pass":
+        failures.append("a lock taken without moving the host pointer was "
+                        "rejected: %s" % still_lock["problems"])
+    jumped = rel_run(lock_move={"before": [640, 400], "after": [741, 605],
+                                "moved": [101, 205], "warp": [101.0, 205.0]})
+    if jumped["verdict"] != "fail" or not any("lock warp was forwarded" in p
+                                              for p in jumped["problems"]):
+        failures.append("a lock warp forwarded to the host passed: %s"
+                        % jumped["problems"])
 
     # The lock was never taken: nothing else can be trusted.
     unlocked = rel_run(locked=False, rels=[], burst=None)
@@ -1649,6 +1688,10 @@ async def run(args: argparse.Namespace) -> int:
         print(f"lock button {found['label']!r} at "
               f"({found['x']:.0f},{found['y']:.0f}) pressed={found['pressed']}"
               + (f" from the {opened!r} menu" if opened else ""))
+        # The remote pointer must stay where it is while the lock is taken:
+        # read the host pointer before the click so the warp the renderer
+        # attaches to the first move can be judged against it.
+        lock_from = cursor.position()
         # A pointer lock needs a user activation: dispatch a real press and
         # release on the button, the way a hand would.
         for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
@@ -1688,9 +1731,19 @@ async def run(args: argparse.Namespace) -> int:
             await asyncio.sleep(0.05)
         await wait_still(cursor)
         warp = await cdp.eval("window.__lockProbe.browser") or {}
+        lock_to = cursor.position()
+        lock_move = {
+            "button": [found["x"], found["y"]],
+            "warp": [float(warp.get("dx") or 0), float(warp.get("dy") or 0)],
+            "before": list(lock_from),
+            "after": list(lock_to),
+            "moved": [lock_to[0] - lock_from[0], lock_to[1] - lock_from[1]],
+        }
         print("lock warp  the renderer reported %+.0f/%+.0f px with the first "
-              "move after the lock (excluded)" % (float(warp.get("dx") or 0),
-                                                  float(warp.get("dy") or 0)))
+              "move after the lock; host pointer %+d/%+d px, %s -> %s"
+              % (lock_move["warp"][0], lock_move["warp"][1],
+                 lock_move["moved"][0], lock_move["moved"][1],
+                 tuple(lock_from), tuple(lock_to)))
         await cdp.eval("(() => { const p = window.__lockProbe;"
                        "p.rels.length = 0;"
                        "p.browser = { dx: 0, dy: 0, moves: 0, samples: [] };"
@@ -2091,7 +2144,8 @@ async def run(args: argparse.Namespace) -> int:
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
             burst=burst, session=session, inputs=inputs, cursor=cursor_state,
-            clicks=clicks, drag=drag, modifier_clicks=modifier_clicks)
+            clicks=clicks, drag=drag, modifier_clicks=modifier_clicks,
+            lock_move=lock_move)
 
         print()
         print("--- pointer lock -------------------------------------------")

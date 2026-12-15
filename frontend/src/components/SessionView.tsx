@@ -53,6 +53,7 @@ import { useTranslation } from 'react-i18next'
 import { MIN_FPS, fpsPlan, nextFpsUp } from '../lib/frame-rate'
 import {
   createWheelAccumulator,
+  LockStartGate,
   movePoint,
   PressedButtons,
   remoteButton,
@@ -554,6 +555,9 @@ export function SessionView({
   /// go, so it takes the relative path (`k: "rel"`) instead of the position
   /// queue above. Summed per frame, never collapsed.
   const relQueue = useRef<RelativeInputQueue | null>(null)
+  /// The first move after a lock carries the renderer's warp to the locked
+  /// element's centre (see LockStartGate); it is dropped, not forwarded.
+  const lockStart = useRef(new LockStartGate())
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 })
   /// First-use dialog for combo forwarding. `combo` is the toolbar sequence
   /// that opened it (null when the trigger was a physical Win key, which is
@@ -1710,6 +1714,8 @@ export function SessionView({
       const locked = document.pointerLockElement === element
       setPointerLocked(locked)
       if (locked) {
+        // The gate was armed when the lock was requested (togglePointerLock);
+        // it drops the renderer's warp move whenever it arrives.
         // A position queued for the next frame describes the unlocked pointer.
         // Sending it after the lock would drag the remote pointer to wherever
         // the hand last was, so the queue is dropped and a fresh one is made
@@ -1718,6 +1724,7 @@ export function SessionView({
         pointerQueue.current = null
         return
       }
+      lockStart.current.disarm()
       relQueue.current?.close()
       relQueue.current = null
       releasePressedButtons()
@@ -1812,6 +1819,10 @@ export function SessionView({
     if (virtualMouse) setVirtualMouse(false)
     const element = surfaceRef.current
     if (!element) return
+    // Armed before the request: the renderer can deliver the warp's move
+    // before the pointerlockchange event is handled (the probe measured it
+    // arriving with that first move), and the gate has to be waiting for it.
+    lockStart.current.arm()
     const request = element.requestPointerLock() as unknown
     if (request && typeof (request as Promise<void>).catch === 'function') {
       ;(request as Promise<void>).catch(() => setPointerLocked(false))
@@ -2441,6 +2452,10 @@ export function SessionView({
       // browser reports is the whole gesture, converted to a fraction of the
       // painted picture (the host's `rel` takes 1.0 as the full width/height).
       if (!tab.controlEnabled || !inputAvailable) return
+      // The first move after the lock is the renderer's warp to the centre of
+      // the locked element, not motion by the hand; forwarding it moves the
+      // remote pointer the moment the lock is taken.
+      if (lockStart.current.consume()) return
       const rect = pictureRect()
       if (!rect) return
       relativeInput().move(
