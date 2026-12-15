@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { audioVerdict } from './audio-stats.ts'
+import { audioVerdict, welcomeAudioNote } from './audio-stats.ts'
 
 test('a core without the block produces no row', () => {
   assert.equal(audioVerdict(undefined), null)
@@ -44,4 +44,30 @@ test('a non-string or blank note is dropped instead of printed', () => {
     audioVerdict({ available: false, note: 7 })?.note,
     '',
   )
+})
+
+test('a welcome with audio off carries its reason to the toolbar', () => {
+  assert.equal(
+    welcomeAudioNote({
+      audio: false,
+      audio_note: 'no sound server on this host',
+    }),
+    'no sound server on this host',
+  )
+})
+
+test('a welcome with working audio never shows a reason', () => {
+  assert.equal(
+    welcomeAudioNote({ audio: true, audio_note: '48000 Hz, 2 ch, balanced' }),
+    '',
+  )
+  assert.equal(welcomeAudioNote({ audio: true }), '')
+})
+
+test('an older core without the note stays silent instead of blank', () => {
+  assert.equal(welcomeAudioNote({ audio: false }), '')
+  assert.equal(welcomeAudioNote({ audio: false, audio_note: '  ' }), '')
+  assert.equal(welcomeAudioNote({ audio: false, audio_note: 7 }), '')
+  assert.equal(welcomeAudioNote(null), '')
+  assert.equal(welcomeAudioNote(undefined), '')
 })

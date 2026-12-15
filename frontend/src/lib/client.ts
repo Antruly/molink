@@ -204,6 +204,10 @@ export interface Welcome {
    */
   clipboard_stream?: boolean
   audio?: boolean
+  /** Why the host has no loopback audio (no sound server, no default output).
+   *  Present only when the host itself lacks a backend and `audio` is false;
+   *  the same string `/healthz` reports as `services.audio_note`. */
+  audio_note?: string
   audio_format?: {
     sample_rate: number
     /// The current name for the sample rate. Older hosts only send

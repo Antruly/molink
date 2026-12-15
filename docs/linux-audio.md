@@ -80,6 +80,10 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 码率两行，改为一行「音频：未启用」，悬停提示就是这句 note；老宿主没有 `note` 时
 只显示未启用，不编造原因，也不显示一个容易误读的 0。
 
+观看端的会话 `welcome` 在 `audio=false` 时同样带 `audio_note`，内容与 `/healthz` 的
+`services.audio_note` 是同一句。工具栏据此显示一个禁用的静音图标，悬停提示写明本机
+为什么没有声音，而不是把音频按钮静默隐藏；`audio=true` 的会话不会带这个字段。
+
 说明 `make_audio_source()` 在 Linux 上真的返回了一个可用源（此前这里只会得到
 `audio capture is not implemented on this platform`，`audio_hub` 根本不会被建出来）。
 

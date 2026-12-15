@@ -18,6 +18,18 @@ export interface AudioVerdict {
   note: string
 }
 
+/// A session's `welcome.audio_note`: the host's own reason it has no loopback
+/// audio. Only meaningful when `welcome.audio` is not true — a working host
+/// never sends it, and from an older core it is simply absent. Blank or
+/// non-string values are dropped so the toolbar does not show an empty reason.
+export function welcomeAudioNote(
+  welcome: { audio?: boolean; audio_note?: string } | null | undefined,
+): string {
+  if (!welcome || welcome.audio === true) return ''
+  const note = welcome.audio_note
+  return typeof note === 'string' ? note.trim() : ''
+}
+
 /// Null when the core does not report the block at all.
 export function audioVerdict(
   audio: HostAudioCounts | null | undefined,

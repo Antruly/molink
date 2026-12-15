@@ -169,6 +169,7 @@ async def desktop_session(port: int, token: str, timeout: float,
               "first_frame_ms": 0, "input_events": 0, "input_age_ms": 0,
               "egress_drops": None, "backlog_bytes": None,
               "control_backlog_bytes": None, "welcome_capture_note": "",
+              "welcome_audio": None, "welcome_audio_note": "",
               "idle_windows": []}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
@@ -205,6 +206,10 @@ async def desktop_session(port: int, token: str, timeout: float,
                 # path: the page's first-frame banner shows it, so the two
                 # sources must agree, field for field.
                 result["welcome_capture_note"] = data.get("capture_note", "")
+                # Same idea for audio: a host without a loopback backend says
+                # so in the welcome, with the reason /healthz gives.
+                result["welcome_audio"] = data.get("audio")
+                result["welcome_audio_note"] = data.get("audio_note", "")
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 break
@@ -1620,6 +1625,18 @@ def main() -> int:
               f"welcome repeats the capture reason /healthz gives "
               f"({desktop.get('welcome_capture_note')!r} vs "
               f"{health_services.get('capture_note')!r})")
+        # The viewer toolbar hides the audio button when the host has no
+        # audio; the welcome has to say why so the page can explain the
+        # missing control instead of leaving it out silently.
+        if desktop.get("welcome_audio") is False and \
+                health_services.get("audio") == "none":
+            check(desktop.get("welcome_audio_note", "") ==
+                  health_services.get("audio_note", ""),
+                  f"welcome repeats the audio reason /healthz gives "
+                  f"({desktop.get('welcome_audio_note')!r} vs "
+                  f"{health_services.get('audio_note')!r})")
+            check(bool(desktop.get("welcome_audio_note", "")),
+                  "an audio-less host names the reason in the welcome")
         check(desktop["frames"] > 0,
               f"desktop session received frames ({desktop['frames']} frames, {desktop['bytes']} bytes)")
         backend = desktop.get("backend", "")

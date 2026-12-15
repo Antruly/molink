@@ -938,6 +938,7 @@ int main(int argc, char** argv) {
   session_opts.network = network;
   session_opts.chat = chat;
   session_opts.audio = audio;
+  session_opts.audio_note = audio_note;
   session_opts.call = call;
   session_opts.voice = voice;
   session_opts.bound_port = bound_port;

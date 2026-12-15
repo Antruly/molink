@@ -89,6 +89,7 @@ import { keyToCode, normalizeKeyCode } from '../lib/key-code'
 import { splitImeText } from '../lib/ime-text'
 import { FADE_OPACITY_CLASS } from '../lib/proximity-fade'
 import { hostCaptureStalled } from '../lib/capture-liveness'
+import { welcomeAudioNote } from '../lib/audio-stats'
 import { useProximityFade } from '../lib/use-proximity-fade'
 import { Codec, codecName } from '../lib/protocol'
 import { needsReconnect, type SessionToast } from '../lib/session-alerts'
@@ -634,6 +635,10 @@ export function SessionView({
     () => sessionConnection(tab.id)?.getAudioVolume() ?? 0.8,
   )
   const audioAvailable = welcome?.audio === true && welcome.audio_format != null
+  // A host that was built without a working loopback backend used to hide the
+  // audio control silently. The welcome now names the reason, so the toolbar
+  // can show a disabled speaker with that reason in its tooltip.
+  const audioUnavailableNote = welcomeAudioNote(welcome)
   // A manual mute sticks for this connection; the preference only decides
   // what happens when a session comes up.
   const audioMutedRef = useRef(false)
@@ -4056,6 +4061,16 @@ export function SessionView({
                   aria-pressed={audioOn}
                 >
                   {audioOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                </button>
+              ) : audioUnavailableNote !== '' ? (
+                <button
+                  type="button"
+                  disabled
+                  className="btn btn-quiet h-7 w-7 shrink-0 cursor-not-allowed !px-0 opacity-60"
+                  title={`${t('session.audioUnavailable')}: ${audioUnavailableNote}`}
+                  aria-label={`${t('session.audioUnavailable')}: ${audioUnavailableNote}`}
+                >
+                  <VolumeX size={13} />
                 </button>
               ) : null}
               {audioAvailable && audioOn ? (
