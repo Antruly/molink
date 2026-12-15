@@ -4609,6 +4609,12 @@ app.get("/api/state",
             // Lifetime values, like every other total here: a host that has
             // never seen a copy reports zeros, which is not the same as an
             // older core that omits the object.
+            //
+            // Pictures get their own counters because they take a different
+            // road: one virtual file over the pull channel. A viewer that is
+            // connected and on the clipboard channel but cannot pull receives
+            // nothing, and only `images_unrouted` says so — the text totals
+            // would keep looking healthy.
             {
               const clipboard_sync_counters& counts = clipboard_counters();
               uvcpp_json clipboard;
@@ -4634,6 +4640,15 @@ app.get("/api/state",
                   counts.announced_rich.load(std::memory_order_relaxed);
               clipboard["announced_unrouted"] =
                   counts.announced_unrouted.load(std::memory_order_relaxed);
+              clipboard["images_announced"] =
+                  counts.images_announced.load(std::memory_order_relaxed);
+              clipboard["images_with_text"] =
+                  counts.images_with_text.load(std::memory_order_relaxed);
+              clipboard["images_unrouted"] =
+                  counts.images_unrouted.load(std::memory_order_relaxed);
+              clipboard["images_dropped_too_large"] =
+                  counts.images_dropped_too_large.load(
+                      std::memory_order_relaxed);
               j["clipboard"] = std::move(clipboard);
             }
 

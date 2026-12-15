@@ -326,6 +326,23 @@ export function HostStatsCard() {
             })}
           />
         ) : null}
+        {clipboard && clipboard.imageKnown && !clipboard.off ? (
+          // Pictures take the pull channel, so a connected viewer that cannot
+          // pull receives nothing while the rows above still look healthy.
+          // This row is the only place that says why the screenshot never
+          // arrived.
+          <Metric
+            label={t('stats.clipboardImage')}
+            value={t('stats.clipboardImageValue', {
+              images: clipboard.images,
+              withText: clipboard.imagesWithText,
+            })}
+            hint={t('stats.clipboardImageHint', {
+              unrouted: clipboard.imagesUnrouted,
+              tooLarge: clipboard.imagesTooLarge,
+            })}
+          />
+        ) : null}
         {stats.telegram?.enabled ? (
           <Metric
             label={t('stats.telegram')}

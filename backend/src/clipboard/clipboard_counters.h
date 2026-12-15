@@ -22,6 +22,16 @@ namespace molink {
 /// `announced_unrouted`. That last number is the difference between "the other
 /// side never got it" and "the other side was not there to get it".
 ///
+/// Pictures are counted apart from text on purpose: they travel as one virtual
+/// file over the pull channel, so a viewer that is connected and authenticated
+/// but cannot pull (an older page, a native shell without the pull path) files
+/// nothing while `announced` for text would look healthy. `images_announced` is
+/// the picture copies, `images_with_text` those that carried the same copy's
+/// text, `images_unrouted` those no viewer pulled (nobody connected, channel
+/// off, or every candidate lacked the pull path), and
+/// `images_dropped_too_large` those bigger than `kClipboardImageMaxBytes`,
+/// which never left at all.
+///
 /// Every counter is process-wide and monotonic (the host has exactly one
 /// clipboard). They are never reset by a session ending, so a value that keeps
 /// climbing after the viewer leaves is a real write, and a host that has never
@@ -43,6 +53,14 @@ struct clipboard_sync_counters {
   std::atomic<uint64_t> announced_rich{0};
   /// The subset of `announced` that reached no viewer at all.
   std::atomic<uint64_t> announced_unrouted{0};
+  /// Pictures copied here and offered over the pull channel.
+  std::atomic<uint64_t> images_announced{0};
+  /// The subset of `images_announced` that travelled with the copy's text.
+  std::atomic<uint64_t> images_with_text{0};
+  /// The subset of `images_announced` that no viewer pulled.
+  std::atomic<uint64_t> images_unrouted{0};
+  /// Pictures larger than `kClipboardImageMaxBytes`; nothing was sent.
+  std::atomic<uint64_t> images_dropped_too_large{0};
 
   void reset() {
     applied.store(0, std::memory_order_relaxed);
@@ -52,6 +70,10 @@ struct clipboard_sync_counters {
     announced.store(0, std::memory_order_relaxed);
     announced_rich.store(0, std::memory_order_relaxed);
     announced_unrouted.store(0, std::memory_order_relaxed);
+    images_announced.store(0, std::memory_order_relaxed);
+    images_with_text.store(0, std::memory_order_relaxed);
+    images_unrouted.store(0, std::memory_order_relaxed);
+    images_dropped_too_large.store(0, std::memory_order_relaxed);
   }
 };
 

@@ -1022,6 +1022,12 @@ export interface HostStats {
   /// viewers) and arrived in 0.12.343; a core older than that omits those three
   /// fields while still reporting the block, so the panel has to tell "no copy
   /// was sent" (0) from "this core cannot say" (absent).
+  ///
+  /// `images_*` counts pictures, which travel as one virtual file over the pull
+  /// channel: `images_announced` copies offered, `images_with_text` those that
+  /// carried the same copy's text, `images_unrouted` those no viewer pulled
+  /// (nobody connected, channel off, or every candidate lacked the pull path),
+  /// and `images_dropped_too_large` those over the size cap, which never left.
   clipboard?: {
     available: boolean
     backend: string
@@ -1034,6 +1040,10 @@ export interface HostStats {
     announced?: number
     announced_rich?: number
     announced_unrouted?: number
+    images_announced?: number
+    images_with_text?: number
+    images_unrouted?: number
+    images_dropped_too_large?: number
     note?: string
   }
   sessions: HostStatsSession[]

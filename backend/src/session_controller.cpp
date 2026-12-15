@@ -972,6 +972,8 @@ void publish_clipboard_image(
     const std::shared_ptr<auth_state>& auth, bool nested_rdp) {
   if (!registry || !png || png->empty()) return;
   if (png->size() > kClipboardImageMaxBytes) {
+    clipboard_counters().images_dropped_too_large.fetch_add(
+        1, std::memory_order_relaxed);
     diag().log(diag_level::warn, "clipboard.image", std::string(),
                {{"too_large", "1"},
                 {"bytes", std::to_string(png->size())}});
@@ -998,6 +1000,7 @@ void publish_clipboard_image(
         clipboard_active_route(registry, clipboard_allow_broadcast(auth));
     log_clipboard_route(route, "local", "kind", "image");
     std::size_t sent = 0;
+    std::size_t no_pull = 0;
     for (uint32_t id : route.targets) {
       const std::shared_ptr<session_info> peer = registry->find(id);
       if (!peer || !peer->authenticated) continue;
@@ -1006,7 +1009,13 @@ void publish_clipboard_image(
       // The bytes travel through the id-based pull channel; a client that
       // cannot pull must not receive a files-only message it would mistake
       // for a file list.
-      if (!peer->clipboard_pull) continue;
+      if (!peer->clipboard_pull) {
+        // Authenticated and on the clipboard channel, but this client has no
+        // pull path, so a picture would arrive as a files-only message it
+        // would mistake for a file list. Counted, not silently skipped.
+        ++no_pull;
+        continue;
+      }
 
       clipboard_offer_entry offer;
       offer.id = 1;
@@ -1047,9 +1056,22 @@ void publish_clipboard_image(
                {{"direction", "out"},
                 {"bytes", std::to_string(size)},
                 {"viewers", std::to_string(sent)},
+                {"no_pull", std::to_string(no_pull)},
                 {"text", text.empty() ? "0" : "1"},
                 {"active", std::to_string(route.active)},
                 {"reason", clipboard_route_reason_name(route.reason)}});
+    // The same copy as a total. A picture needs a pull-capable viewer, so
+    // `images_unrouted` is not the same question as `announced_unrouted` for
+    // text: a connected, authenticated viewer without the pull path counts here
+    // even though the clipboard channel looked healthy.
+    clipboard_sync_counters& counts = clipboard_counters();
+    counts.images_announced.fetch_add(1, std::memory_order_relaxed);
+    if (!text.empty()) {
+      counts.images_with_text.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (sent == 0) {
+      counts.images_unrouted.fetch_add(1, std::memory_order_relaxed);
+    }
   };
   if (post) {
     post(std::move(deliver));
