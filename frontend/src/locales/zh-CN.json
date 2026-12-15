@@ -31,6 +31,7 @@
     "capCapture": "屏幕捕获",
     "capInput": "输入注入",
     "capClipboard": "剪贴板",
+    "capAudio": "音频回环",
     "connectLocal": "连接本机",
     "refresh": "刷新",
     "statusUnavailable": "读取服务状态失败。该接口只接受本机（loopback）请求，请在宿主机器上打开设置查看。",

@@ -1665,6 +1665,20 @@ def main() -> int:
         check(isinstance(info_audio.get("available"), bool),
               f"/api/info audio says whether it is available "
               f"({info_audio.get('available')!r})")
+        # The home page reads /api/device to draw its capability chips; the
+        # audio chip must agree with the audio object /api/state exposes.
+        device_caps = device.get("capabilities") or {}
+        check(isinstance(device_caps.get("audio"), bool),
+              f"/api/device capabilities say whether audio is available "
+              f"({device_caps.get('audio')!r})")
+        check(device_caps.get("audio") == state_audio.get("available"),
+              f"/api/device audio capability matches /api/state "
+              f"({device_caps.get('audio')!r} vs "
+              f"{state_audio.get('available')!r})")
+        check(health_services.get("audio") != "none" or
+              device_caps.get("audio") is False,
+              f"a host without audio does not claim audio in /api/device "
+              f"({device_caps.get('audio')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "
