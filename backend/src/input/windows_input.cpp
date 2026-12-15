@@ -179,8 +179,11 @@ class windows_input final : public input_injector {
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     input.mi.dx = static_cast<LONG>(screen_x);
     input.mi.dy = static_cast<LONG>(screen_y);
-    return SendInput(1, &input, sizeof(input)) == 1 ? status::ok
-                                                    : status::unavailable;
+    const bool ok = SendInput(1, &input, sizeof(input)) == 1;
+    // An absolute move places the pointer; the part of the last gesture that
+    // had not become a pixel yet belongs to the place it just left.
+    if (ok) carry_.reset();
+    return ok ? status::ok : status::unavailable;
   }
 
   status move_relative(double fx, double fy) override {
@@ -191,7 +194,7 @@ class windows_input final : public input_injector {
       height = display_.bottom - display_.top;
     }
     if (width <= 0 || height <= 0) return status::unavailable;
-    const relative_delta step = scale_relative(fx, fy, width, height);
+    const relative_delta step = carry_.step(fx, fy, width, height);
     if (step.dx == 0 && step.dy == 0) return status::ok;
     // MOUSEEVENTF_MOVE without ABSOLUTE is the same call a physical mouse
     // makes, so the host's pointer speed and "enhance pointer precision"
@@ -350,6 +353,8 @@ class windows_input final : public input_injector {
       SendInput(1, &input, sizeof(input));
     }
     held_buttons_.clear();
+    // Nothing of the gesture is left to carry once everything is released.
+    carry_.reset();
     for (const held_key& key : held_keys_) {
       INPUT input = key_input(key.vk, key.scan, key.extended, false);
       SendInput(1, &input, sizeof(input));
@@ -444,6 +449,8 @@ class windows_input final : public input_injector {
 
   std::set<int> held_buttons_;
   std::set<held_key> held_keys_;
+  /// The sub-pixel rest of the viewer's locked steps; see `relative_carry`.
+  relative_carry carry_;
   /// Keypad keys whose key-down went out as text because NumLock was off.
   std::set<std::string> typed_keys_;
   bool numlock_client_state_ = false;

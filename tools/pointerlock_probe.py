@@ -506,20 +506,39 @@ def normalised(dispatched: list[tuple[int, int]],
     return dx, dy
 
 
-def rounded_pixels(rels: list[dict], host_size: tuple[int, int]) -> tuple[float, float]:
-    """What the host pointer should travel, rounding each step like the host.
+# The largest step one message may carry, in the host's input units. The host
+# clamps the sum of a step and its carried rest to this (`display_rect.h`).
+MAX_RELATIVE_UNITS = 4096.0
 
-    `scale_relative` (input/display_rect.h) multiplies by the display size and
-    `lround`s every message, so 25 steps of 5.57 px are 25 steps of 6 px --
-    150 px of motion become 161 px of displacement. Predicting that here is
-    what lets the verdict hold the host to two pixels instead of excusing half
-    a pixel per message.
+
+def rounded_pixels(rels: list[dict], host_size: tuple[int, int]) -> tuple[float, float]:
+    """What the host pointer should travel, carrying the rest like the host.
+
+    `relative_carry` (input/display_rect.h) multiplies each step by the display
+    size, adds whatever the previous steps did not turn into a pixel, and
+    `lround`s the sum. Predicting that here is what lets the verdict hold the
+    host to two pixels instead of excusing half a pixel per message -- and it
+    is the whole point of a run whose picture is drawn larger than the host
+    display: one renderer pixel is then a fraction of a host pixel, and a host
+    that rounded each message on its own would leave the pointer exactly where
+    it was while the page moved a whole sweep.
     """
     def lround(value: float) -> int:
         return int(math.floor(value + 0.5)) if value >= 0 else int(math.ceil(value - 0.5))
 
-    dx = sum(lround(float(r.get("dx") or 0.0) * host_size[0]) for r in rels)
-    dy = sum(lround(float(r.get("dy") or 0.0) * host_size[1]) for r in rels)
+    rest_x = rest_y = 0.0
+    dx = dy = 0
+    for r in rels:
+        want_x = max(-MAX_RELATIVE_UNITS, min(MAX_RELATIVE_UNITS,
+                                              float(r.get("dx") or 0.0) * host_size[0] + rest_x))
+        want_y = max(-MAX_RELATIVE_UNITS, min(MAX_RELATIVE_UNITS,
+                                              float(r.get("dy") or 0.0) * host_size[1] + rest_y))
+        step_x = lround(want_x)
+        step_y = lround(want_y)
+        dx += step_x
+        dy += step_y
+        rest_x = want_x - step_x
+        rest_y = want_y - step_y
     return float(dx), float(dy)
 
 
@@ -591,9 +610,10 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
             "the page sent %.5f/%.5f of the picture for the %.5f/%.5f the "
             "%s reported" % (got_dx, got_dy, claim_dx, claim_dy, reported))
     if rels:
-        # Each message is rounded to whole pixels by the host, and the expected
-        # displacement above already applies that rounding per message; what is
-        # left is the X pointer's own pixel grid, so two pixels is the bar.
+        # The host rounds the sum of each step and its carried rest to whole
+        # pixels, and the expected displacement above applies exactly that;
+        # what is left is the X pointer's own pixel grid, so two pixels is the
+        # bar.
         slack = max(pixel_tolerance, 2.0)
         at_edge = (host_after[0] <= 0 or host_after[1] <= 0 or
                    host_after[0] >= host_size[0] - 1 or host_after[1] >= host_size[1] - 1)
@@ -1005,6 +1025,32 @@ def selftest() -> int:
     still = rel_run(host_after=(600, 400))
     if still["verdict"] != "fail" or not any("pointer moved" in p for p in still["problems"]):
         failures.append("a host that never moved passed: %s" % still["problems"])
+
+    # Sub-pixel steps. A picture drawn three times wider than the host display
+    # turns one renderer pixel into a third of a host pixel, which is what a
+    # phone showing a small host sends. Sixty of them are twenty host pixels:
+    # the carry makes the sum move the pointer, and a host that rounded each
+    # message on its own stayed where it was for the whole sweep.
+    thin_rect = (3840.0, 2400.0)
+    thin_step = {"t": 1.0, "dx": round(1 / 3840.0, 7), "dy": 0.0, "locked": True}
+    thin_kwargs = dict(dispatched=[(1, 0)] * 60, rect=thin_rect,
+                       host_size=(1280, 800), rels=[thin_step] * 60,
+                       browser={"dx": 60, "dy": 0, "moves": 60},
+                       host_before=(100, 100), burst=None, session=None,
+                       inputs=None, cursor=None, click=None, drag=None,
+                       modifier_clicks=None)
+    thin = rel_run(**thin_kwargs, host_after=(120, 100))
+    if thin["verdict"] != "pass":
+        failures.append("sub-pixel steps that moved the pointer were rejected: %s"
+                        % thin["problems"])
+    if abs(thin["host"]["expected"][0] - 20.0) > 1.0:
+        failures.append("sixty thirds of a pixel expected %s px, not 20"
+                        % (thin["host"]["expected"],))
+    dropped = rel_run(**thin_kwargs, host_after=(100, 100))
+    if dropped["verdict"] != "fail" or not any("pointer moved" in p
+                                               for p in dropped["problems"]):
+        failures.append("a host that rounded the sub-pixel steps away passed: %s"
+                        % dropped["problems"])
 
     # The page dropped motion: fewer rel steps than the browser reported to it.
     short = rel_run(rels=[{"t": 1.0, "dx": step["dx"], "dy": step["dy"]}] * 12)

@@ -127,6 +127,9 @@ class x11_input final : public input_injector {
         display_y_ + static_cast<int>(std::lround(ny * (height - 1)));
     fake_motion_(display_, screen_, x, y, CurrentTime);
     XFlush(display_);
+    // An absolute move places the pointer; the part of the last gesture that
+    // had not become a pixel yet belongs to the place it just left.
+    carry_.reset();
     return status::ok;
   }
 
@@ -140,7 +143,7 @@ class x11_input final : public input_injector {
         display_w_ > 0 ? display_w_ : DisplayWidth(display_, screen_);
     const int height =
         display_h_ > 0 ? display_h_ : DisplayHeight(display_, screen_);
-    const relative_delta step = scale_relative(fx, fy, width, height);
+    const relative_delta step = carry_.step(fx, fy, width, height);
     if (step.dx == 0 && step.dy == 0) return status::ok;
     fake_relative_(display_, step.dx, step.dy, CurrentTime);
     XFlush(display_);
@@ -311,6 +314,8 @@ class x11_input final : public input_injector {
       fake_button_(display_, static_cast<unsigned>(b), False, CurrentTime);
     }
     held_buttons_.clear();
+    // Nothing of the gesture is left to carry once everything is released.
+    carry_.reset();
     for (const KeyCode k : held_keys_) {
       fake_key_(display_, k, False, CurrentTime);
     }
@@ -554,6 +559,8 @@ class x11_input final : public input_injector {
   std::mutex mutex_;
   std::set<int> held_buttons_;
   std::set<unsigned> held_keys_;
+  /// The sub-pixel rest of the viewer's locked steps; see `relative_carry`.
+  relative_carry carry_;
   KeyCode numlock_keycode_ = 0;
   unsigned int numlock_mask_ = 0;
   KeyCode caps_keycode_ = 0;
