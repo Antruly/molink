@@ -11,7 +11,10 @@ hands the copy to a viewer. What the probe checks:
 * no plain-text message arrives after the picture (that follow-up cleared the
   picture at the receiver);
 * a real re-copy of the same text, made later, still travels -- the stand-down
-  is bounded, not a permanent content filter.
+  is bounded, not a permanent content filter;
+* `/api/stats` counts the copy in `images_announced` / `images_with_text`, and a
+  second picture copied while only a pull-less viewer is connected lands in
+  `images_unrouted` without moving the text totals.
 
 Run with /usr/bin/python3 (it has websockets).
 """
@@ -32,6 +35,13 @@ import websockets
 PNG_1x1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAF"
     "AAH/q842iQAAAABJRU5ErkJggg==")
+
+# A second, visibly different picture: the unrouted phase copies it so a
+# backend that skips an identical image cannot hide the counter behind a
+# dedupe we are not testing here.
+PNG_2x2 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEUlEQVR42mP4z8AA"
+    "RAxg8j8AG/ID/Y4I1K8AAAAASUVORK5CYII=")
 
 
 def http_json(port, path, payload=None, client_token=None, bearer=None):
@@ -151,6 +161,37 @@ async def collect(ws, seconds):
     return found
 
 
+def copy_picture(port, workdir, png, text):
+    """Have the aux core put one picture (plus its text) on the selection.
+
+    That is the shape a document copy has: the picture and its text are one
+    copy, so the host has to announce them together.
+    """
+    client = read_text(os.path.join(workdir, f"cfg-{port}", "client_token"))
+    device = http_json(port, "/api/device", client_token=client)
+    login = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/login", data=b"{}", method="POST",
+        headers={"Content-Type": "application/json",
+                 "X-MoLink-Client": client,
+                 "Authorization": f"Bearer {device['code']['value']}"})
+    with urllib.request.urlopen(login, timeout=10) as resp:
+        session = json.loads(resp.read().decode())["session_token"]
+    staged = http_json(port, "/api/clipboard-stage",
+                       {"name": "probe.png", "size": len(png)},
+                       client_token=client, bearer=session)
+    http_post_bytes(port, f"/api/clipboard-stage/{staged['id']}?offset=0",
+                    png, client_token=client, bearer=session)
+    return http_json(port, "/api/clipboard-image-apply",
+                     {"ids": [staged["id"]], "text": text},
+                     client_token=client, bearer=session)
+
+
+def stats_clipboard(port):
+    """The `/api/stats` clipboard block: what the panel prints as totals."""
+    device = http_json(port, "/api/device")
+    return http_json(port, "/api/stats", bearer=device["token"])["clipboard"]
+
+
 async def main_async(args):
     workdir = args.workdir
     os.makedirs(workdir, exist_ok=True)
@@ -165,27 +206,7 @@ async def main_async(args):
                                              ensure_ascii=False))
         await drain(viewer, 1.5)
 
-        aux_client = read_text(os.path.join(workdir, f"cfg-{args.aux_port}",
-                                            "client_token"))
-        aux_device = http_json(args.aux_port, "/api/device",
-                               client_token=aux_client)
-        login = urllib.request.Request(
-            f"http://127.0.0.1:{args.aux_port}/api/login", data=b"{}",
-            method="POST",
-            headers={"Content-Type": "application/json",
-                     "X-MoLink-Client": aux_client,
-                     "Authorization": f"Bearer {aux_device['code']['value']}"})
-        with urllib.request.urlopen(login, timeout=10) as resp:
-            aux_session = json.loads(resp.read().decode())["session_token"]
-        staged = http_json(args.aux_port, "/api/clipboard-stage",
-                           {"name": "probe.png", "size": len(PNG_1x1)},
-                           client_token=aux_client, bearer=aux_session)
-        http_post_bytes(args.aux_port,
-                        f"/api/clipboard-stage/{staged['id']}?offset=0",
-                        PNG_1x1, client_token=aux_client, bearer=aux_session)
-        applied = http_json(args.aux_port, "/api/clipboard-image-apply",
-                            {"ids": [staged["id"]], "text": args.text},
-                            client_token=aux_client, bearer=aux_session)
+        applied = copy_picture(args.aux_port, workdir, PNG_1x1, args.text)
         print("aux copied a picture with text:",
               json.dumps(applied, ensure_ascii=False))
 
@@ -229,7 +250,48 @@ async def main_async(args):
                                          ensure_ascii=False))
         if not any(m["text"] == args.text and not m["image"] for m in recopy):
             failures.append("a re-copy of the same text did not travel")
+
+        # The totals must say the same thing as the messages just observed:
+        # one picture was offered, it carried the copy's text, and a
+        # pull-capable viewer was connected, so nothing was unrouted.
+        stats_pull = stats_clipboard(args.host_port)
+        print("stats clipboard:", json.dumps(stats_pull, ensure_ascii=False))
+        if stats_pull.get("images_announced", 0) < 1:
+            failures.append("the picture copy is not counted in "
+                            "images_announced")
+        if stats_pull.get("images_with_text", 0) < 1:
+            failures.append("the picture copy is not counted in "
+                            "images_with_text")
+        if stats_pull.get("images_unrouted", 0) != 0:
+            failures.append("a picture that reached a pull-capable viewer is "
+                            "counted as unrouted")
         await viewer.close()
+
+        # A viewer that is connected, authenticated and on the clipboard
+        # channel but cannot pull receives no picture at all. Only
+        # `images_unrouted` says so; the text totals keep looking healthy.
+        idle_viewer, _ = await open_viewer(args.host_port, "image-text-no-pull",
+                                           pull=False)
+        try:
+            copy_picture(args.aux_port, workdir, PNG_2x2,
+                         args.text + " (no pull)")
+            await drain(idle_viewer, 3.0)
+            stats_no_pull = stats_clipboard(args.host_port)
+            print("stats clipboard (no pull):",
+                  json.dumps(stats_no_pull, ensure_ascii=False))
+            if stats_no_pull.get("images_announced", 0) != \
+                    stats_pull.get("images_announced", 0) + 1:
+                failures.append("the picture copied for a pull-less viewer is "
+                                "not counted as announced")
+            if stats_no_pull.get("images_unrouted", 0) != \
+                    stats_pull.get("images_unrouted", 0) + 1:
+                failures.append("a viewer without the pull path did not land "
+                                "in images_unrouted")
+            if stats_no_pull.get("announced_unrouted", 0) != \
+                    stats_pull.get("announced_unrouted", 0):
+                failures.append("the picture moved the text routing totals")
+        finally:
+            await idle_viewer.close()
     finally:
         for proc, log in ((host, host_log), (aux, aux_log)):
             try:

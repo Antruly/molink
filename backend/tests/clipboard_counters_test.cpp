@@ -112,14 +112,60 @@ void test_reset_clears_every_counter() {
   counts.announced.fetch_add(5);
   counts.announced_rich.fetch_add(2);
   counts.announced_unrouted.fetch_add(1);
+  counts.images_announced.fetch_add(6);
+  counts.images_with_text.fetch_add(3);
+  counts.images_unrouted.fetch_add(2);
+  counts.images_dropped_too_large.fetch_add(1);
   counts.reset();
   expect(counts.applied.load() == 0 && counts.applied_rich.load() == 0 &&
              counts.html_dropped_too_large.load() == 0 &&
              counts.html_dropped_no_rich_text.load() == 0 &&
              counts.announced.load() == 0 &&
              counts.announced_rich.load() == 0 &&
-             counts.announced_unrouted.load() == 0,
+             counts.announced_unrouted.load() == 0 &&
+             counts.images_announced.load() == 0 &&
+             counts.images_with_text.load() == 0 &&
+             counts.images_unrouted.load() == 0 &&
+             counts.images_dropped_too_large.load() == 0,
          "reset clears every counter");
+}
+
+void test_pictures_are_counted_on_their_own_road() {
+  molink::clipboard_sync_counters& counts = molink::clipboard_counters();
+  counts.reset();
+  // A picture copy bumps `images_announced` once, not once per viewer, and the
+  // text it travelled with is `images_with_text` — a separate number from the
+  // text-only `announced` totals, because the two take different roads.
+  counts.images_announced.fetch_add(1);
+  counts.images_with_text.fetch_add(1);
+  counts.images_announced.fetch_add(1);  // second picture, no text
+  expect(counts.images_announced.load() == 2, "two pictures, two announced");
+  expect(counts.images_with_text.load() == 1,
+         "one of the two travelled with its text");
+  expect(counts.announced.load() == 0,
+         "a picture is not counted as a text announce");
+  // A viewer that is connected but cannot pull reaches nothing, so the copy
+  // lands in `images_unrouted` while the text totals stay untouched.
+  counts.images_announced.fetch_add(1);
+  counts.images_unrouted.fetch_add(1);
+  expect(counts.images_announced.load() == 3, "the unrouted copy still counts");
+  expect(counts.images_unrouted.load() == 1, "no pull path means no delivery");
+  expect(counts.announced_unrouted.load() == 0,
+         "text routing is a separate question");
+  counts.reset();
+}
+
+void test_oversized_picture_is_not_announced() {
+  molink::clipboard_sync_counters& counts = molink::clipboard_counters();
+  counts.reset();
+  // A picture over the cap never leaves, so it must not inflate the announce
+  // total; the drop has its own counter and explains an empty viewer.
+  counts.images_dropped_too_large.fetch_add(1);
+  expect(counts.images_dropped_too_large.load() == 1,
+         "the oversized picture is counted as dropped");
+  expect(counts.images_announced.load() == 0,
+         "a picture that never left is not an announce");
+  counts.reset();
 }
 
 void test_increments_are_atomic() {
@@ -157,6 +203,8 @@ int main() {
   test_drop_reasons_are_separate();
   test_announce_counts_one_per_copy();
   test_reset_clears_every_counter();
+  test_pictures_are_counted_on_their_own_road();
+  test_oversized_picture_is_not_announced();
   test_increments_are_atomic();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

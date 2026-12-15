@@ -730,6 +730,14 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   多少份没有投给任何活跃观看端。0.12.343 起核心才回报这三个字段，更早的核心只回
   上行那一组，卡片就把这一行隐藏，而不是印一个会被读成「从没复制过」的 0。
   截图见 `docs/screenshots/host-stats-clipboard-0.12.344.png`。
+- 图片另有一组总数，因为它走的路不同（一条虚拟文件，按 `clipboard-pull` 拉取）：
+  `images_announced`（这里复制的图片份数）、`images_with_text`（其中与文本同一份复制
+  的份数）、`images_unrouted`（没有任何观看端拉取的份数）、
+  `images_dropped_too_large`（超过 `kClipboardImageMaxBytes`、一份都没发出去的份数）。
+  「连着但不会拉」与「没人连着」在这里都落进 `images_unrouted`，所以
+  `announced` 看起来健康、图片却始终不出现时，这一组数字就是解释。0.12.350 起回报，
+  卡片上单独一行「剪贴板图片」：`3 张 · 1 张带文本`，悬停给出未投出与超限的份数；
+  更早的核心不带这四个字段，卡片隐藏该行。
 - 页面读带格式的剪贴板只能走 `navigator.clipboard.read()`，浏览器把它绑在
   `clipboard-read` 权限上（Chrome 还要求用户手势）。所以自动轮询只在权限查询已经是
   `granted` 时读 `html`，否则只发文本；工具栏的“发送到远端”是一次真实点击，会直接

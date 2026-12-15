@@ -123,3 +123,51 @@ test('no copy sent yet is a zero row, an old core is no row at all', () => {
   assert.equal(older?.outKnown, false)
   assert.equal(older?.announced, 0)
 })
+
+test('pictures are their own totals, not part of the text counts', () => {
+  const verdict = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    applied: 4,
+    applied_rich: 2,
+    announced: 6,
+    announced_rich: 3,
+    announced_unrouted: 2,
+    images_announced: 3,
+    images_with_text: 1,
+    images_unrouted: 2,
+    images_dropped_too_large: 1,
+  })
+  assert.equal(verdict?.imageKnown, true)
+  assert.equal(verdict?.images, 3)
+  assert.equal(verdict?.imagesWithText, 1)
+  assert.equal(verdict?.imagesUnrouted, 2)
+  assert.equal(verdict?.imagesTooLarge, 1)
+  // A picture copy must not inflate the text totals; the two roads differ.
+  assert.equal(verdict?.announced, 6)
+  assert.equal(verdict?.announcedUnrouted, 2)
+})
+
+test('a core without the picture fields hides the row instead of printing 0', () => {
+  const older = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    applied: 2,
+    announced: 1,
+    announced_rich: 0,
+    announced_unrouted: 0,
+  })
+  assert.equal(older?.imageKnown, false)
+  assert.equal(older?.images, 0)
+
+  const fresh = clipboardVerdict({
+    available: true,
+    rich_text: true,
+    images_announced: 0,
+    images_with_text: 0,
+    images_unrouted: 0,
+    images_dropped_too_large: 0,
+  })
+  assert.equal(fresh?.imageKnown, true)
+  assert.equal(fresh?.images, 0)
+})
