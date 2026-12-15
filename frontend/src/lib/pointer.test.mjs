@@ -4,6 +4,7 @@ import {
   buttonReleaseEvents,
   clampPoint,
   createWheelAccumulator,
+  LockStartGate,
   movePoint,
   PressedButtons,
   remoteButton,
@@ -157,6 +158,24 @@ test('a single button release is reported once, and only if it was held', () => 
   assert.deepEqual(buttonReleaseEvents(held.drain()), [
     { k: 'button', button: 2, down: false },
   ])
+})
+
+test('the first move after a lock is the renderer warp, only once per lock', () => {
+  // Chrome reports the distance it moved the pointer to take the lock on the
+  // first move after it; forwarding that move jumps the remote pointer.
+  const gate = new LockStartGate()
+  // Nothing to drop before a lock is armed.
+  assert.equal(gate.consume(), false)
+  gate.arm()
+  assert.equal(gate.consume(), true)
+  assert.equal(gate.consume(), false)
+  assert.equal(gate.consume(), false)
+  // A lock that ends before any move must not eat the first move of the next.
+  gate.arm()
+  gate.disarm()
+  assert.equal(gate.consume(), false)
+  gate.arm()
+  assert.equal(gate.consume(), true)
 })
 
 test('draining releases every held button exactly once', () => {
