@@ -88,6 +88,16 @@ jobs:
             --core backend/build/molink-core \
             --seconds 3 --min-rate 15
 
+      # One host copy is one message. A picture copied out of a document
+      # publishes the text on the same selection, and the announce that carries
+      # the picture used to go out without that text while a plain-text
+      # follow-up cleared the picture at the receiver.
+      - name: Clipboard picture + text (one announce, both formats)
+        run: |
+          xvfb-run -a python3 tools/clipboard_image_text_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/clipimg"
+
       # The liveness verdict a viewer acts on. An attached desktop viewer must
       # never be told its capture is paused (a viewer that pulls frames has not
       # necessarily declared a decoder yet), and a host with nobody attached

@@ -17,6 +17,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,6 +37,7 @@
 #include "capture/stream_routing.h"
 #include "capture/video_push.h"
 #include "clipboard/clipboard_counters.h"
+#include "clipboard/copy_claim.h"
 #include "clipboard_pull.h"
 #include "input/input_event.h"
 #include "net/ip_allowlist.h"
@@ -71,6 +73,14 @@ using uvcpp::uvcpp_json_dump;
 
 namespace {
 
+/// How long one path's claim on a host copy keeps the *other* path quiet for
+/// the same value. The watcher polls the platform every 0.8 s and, on X11,
+/// needs a second round trip for the `text/html` half; the periodic poll reads
+/// both in one go and can therefore read the same copy first. Two seconds
+/// covers that hand-off and stays under the "a re-copy is a new copy" rule:
+/// outside it the value is announced again.
+constexpr uint64_t kClipboardSameCopyMs = 2000;
+
 struct clipboard_sync_state {
   std::mutex mutex;
   std::atomic<bool> fetch_pending{false};
@@ -81,15 +91,10 @@ struct clipboard_sync_state {
   /// make a viewer download its own files back.
   std::string last_files_signature;
   bool has_last_files = false;
-  /// Same guard for the periodic text poll.
-  std::string last_text_key;
-  bool has_last_text = false;
-  /// Which path claimed `last_text_key`, and when. One host copy must be
-  /// announced once even though both the watcher and the periodic poll read
-  /// the same clipboard; the claim is what lets the second path recognise the
-  /// same copy instead of sending it again (issue #670).
-  bool last_text_from_poll = false;
-  uint64_t last_text_ms = 0;
+  /// Same guard for the periodic text poll, plus the rule that a picture
+  /// announce also claims its copy's text: one host copy is announced once no
+  /// matter how many paths noticed it (issue #670, `clipboard/copy_claim.h`).
+  copy_claim last_text{kClipboardSameCopyMs};
   /// The value this host itself just wrote to the local clipboard, and when.
   /// This is the only thing a *local* watcher event is compared against: an
   /// immediate read-back of our own write is an echo, but the same text
@@ -105,14 +110,6 @@ clipboard_sync_state g_clipboard_sync;
 /// platform watcher polls every 0.4-0.8 s, so two seconds comfortably covers
 /// our own write without swallowing a genuine re-copy.
 constexpr uint64_t kClipboardWriteEchoMs = 2000;
-
-/// How long one path's claim on a host copy keeps the *other* path quiet for
-/// the same value. The watcher polls the platform every 0.8 s and, on X11,
-/// needs a second round trip for the `text/html` half; the periodic poll reads
-/// both in one go and can therefore read the same copy first. Two seconds
-/// covers that hand-off and stays under the "a re-copy is a new copy" rule:
-/// outside it the value is announced again.
-constexpr uint64_t kClipboardSameCopyMs = 2000;
 
 void clipboard_note_local_write(const std::string& key) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
@@ -238,22 +235,24 @@ std::string clipboard_hash(const std::string& text) {
 /// connect/switch sync) already processed.
 bool clipboard_same_as_last_text(const std::string& key) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
-  return g_clipboard_sync.has_last_text &&
-         g_clipboard_sync.last_text_key == key;
+  return g_clipboard_sync.last_text.same(key);
 }
 
 void clipboard_note_last_text(std::string key) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
-  g_clipboard_sync.last_text_key = std::move(key);
-  g_clipboard_sync.has_last_text = true;
-  // Neither path: a value handed to a session by the connect/switch snapshot
-  // says nothing about who noticed the copy, so it must not silence the
-  // watcher for the same value.
-  g_clipboard_sync.last_text_from_poll = false;
-  g_clipboard_sync.last_text_ms = 0;
+  g_clipboard_sync.last_text.note_snapshot(std::move(key));
 }
 
-/// Claim one host text copy for `watch` (the platform watcher) or `poll` (the
+/// Claim one host copy for the image announce: the message that carries the
+/// picture also carries this text, so the plain text event the backend reports
+/// for the same selection is that same copy. Marking it here is what stops the
+/// follow-up message from clearing the picture at the receiver.
+void clipboard_claim_text_with_image(const std::string& key) {
+  std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
+  g_clipboard_sync.last_text.note_with_image(key, now_ms());
+}
+
+/// Claim one host copy for `watch` (the platform watcher) or `poll` (the
 /// periodic safety net). True when this path should announce it.
 ///
 /// Both paths read the same clipboard, so one copy can be seen twice: the poll
@@ -261,33 +260,13 @@ void clipboard_note_last_text(std::string key) {
 /// reports the change later and needs a second round trip for the fragment.
 /// The first claimer announces; the other path stays quiet for the same value
 /// inside `kClipboardSameCopyMs`, so one copy is one `clipboard.announce` line
-/// and one set of counters.
-///
-/// The watcher is *not* content-deduped against itself: a platform event is a
-/// new copy and travels even when the text repeats, which is why only a value
-/// the poll just claimed is dropped there.
+/// and one set of counters. The rules themselves live in
+/// `clipboard/copy_claim.h` so they are unit tested on every OS.
 bool clipboard_claim_host_copy(const std::string& key, bool watch) {
-  if (key.empty()) return false;
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
   const uint64_t now = now_ms();
-  const bool same = g_clipboard_sync.has_last_text &&
-                    g_clipboard_sync.last_text_key == key;
-  if (same) {
-    const bool recent = g_clipboard_sync.last_text_ms != 0 && now >=
-                            g_clipboard_sync.last_text_ms &&
-                        now - g_clipboard_sync.last_text_ms <
-                            kClipboardSameCopyMs;
-    // The poll never announces a value twice.
-    if (!watch) return false;
-    // The watcher only stands down for the copy the poll just sent; a re-copy
-    // the user made later (even with the same text) is its own event.
-    if (recent && g_clipboard_sync.last_text_from_poll) return false;
-  }
-  g_clipboard_sync.last_text_key = key;
-  g_clipboard_sync.has_last_text = true;
-  g_clipboard_sync.last_text_from_poll = !watch;
-  g_clipboard_sync.last_text_ms = now;
-  return true;
+  return g_clipboard_sync.last_text.take(
+      key, watch ? copy_source::watch : copy_source::poll, now);
 }
 
 /// Reads the host clipboard's `text/html` flavour that belongs to `text`.
@@ -314,6 +293,30 @@ void request_matching_html(const std::shared_ptr<clipboard_service>& clipboard,
         }
         done(std::move(value.html));
       });
+}
+
+/// The text of the copy an image announce is publishing, read on this thread.
+///
+/// A picture copied out of a document publishes the text on the same
+/// selection, and the message that carries the picture carries that text too
+/// so the receiver writes both formats in one go. The backends answer
+/// asynchronously on their own thread, so a caller that just fires a request
+/// and keeps going sends an empty string (that is how the picture announce
+/// used to lose the text half). Waiting here is the same thing `watch_text`
+/// already does for its own round trip.
+std::string read_clipboard_text_blocking(clipboard_service& clipboard,
+                                         std::chrono::milliseconds budget) {
+  auto promise = std::make_shared<std::promise<std::string>>();
+  std::future<std::string> future = promise->get_future();
+  clipboard.request_text([promise](std::string value) {
+    try {
+      promise->set_value(std::move(value));
+    } catch (...) {
+      // Already satisfied or abandoned; nothing to do.
+    }
+  });
+  if (future.wait_for(budget) != std::future_status::ready) return {};
+  return future.get();
 }
 
 /// One `clipboard.owner` line. Only the source and the boolean are logged;
@@ -984,7 +987,7 @@ void publish_clipboard_image(
     // The image message carries the text too; stop the text watcher's own
     // copy of the same value from being announced as a text-only follow-up,
     // which would clear the image at the receiver.
-    clipboard_note_last_text(text_key);
+    clipboard_claim_text_with_image(text_key);
   }
   const uint64_t size = png->size();
 
@@ -7268,8 +7271,10 @@ void session_supervisor::start() {
           }
           std::string text;
           if (clipboard) {
-            clipboard->request_text(
-                [&text](std::string value) { text = std::move(value); });
+            // The picture and the text are one copy; the message below carries
+            // both so the receiver does not end up with only one of them.
+            text = read_clipboard_text_blocking(*clipboard,
+                                                std::chrono::milliseconds(1500));
           }
           if (text.size() > 192 * 1024) text.clear();
           auto png = std::make_shared<const std::vector<uint8_t>>(
