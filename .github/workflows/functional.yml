@@ -354,6 +354,17 @@ jobs:
             -DZLIB_LIBRARY="$(cygpath -m "$RUNNER_TEMP/zlib/prefix/lib/zlibstatic.lib")"
           cmake --build backend/build --config Release --parallel
 
+      # The input proxy that fronts the two Windows injectors has no Linux
+      # counterpart: a virtual it forgets answers with the interface default,
+      # which is plausible enough to pass review (that is how `relative_motion`
+      # and `set_lock_state` went missing and pointer lock was never offered on
+      # a Windows host). The platform-neutral tests are the only place that
+      # proxy is exercised, so they run on the PR as well as at release: without
+      # this step a PR can change the proxy with a green CI.
+      - name: Platform tests
+        shell: bash
+        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|adaptive_input)$" --output-on-failure
+
       - name: Locate the built core
         shell: bash
         run: |
