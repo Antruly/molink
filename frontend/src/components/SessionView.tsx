@@ -46,6 +46,7 @@ import {
   useState,
   type ReactNode,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -2311,6 +2312,36 @@ export function SessionView({
     return element !== null && document.pointerLockElement === element
   }
 
+  /// A middle or right button pressed or released while the pointer is locked.
+  ///
+  /// Blink delivers `pointerdown`/`pointerup` only for the primary button once
+  /// the pointer is locked: a middle or right press reaches the page as a bare
+  /// `mousedown` (measured: the left click produced `pointerdown 0`, the other
+  /// two produced no pointer event at all). Handling every button on the
+  /// pointer path therefore dropped both gestures in a locked session -- the
+  /// remote application never saw its context menu or its middle-click paste,
+  /// while the browser showed a perfectly normal press. The primary button
+  /// stays on the pointer path; these two take only the other buttons, so each
+  /// press is still sent exactly once.
+  const onLockedMouseButton = (down: boolean) =>
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (event.button === 0 || !pointerHeld()) return
+      if (!tab.controlEnabled || !inputAvailable) return
+      // A locked page has no position to send, and the default action of the
+      // press is the browser's (autoscroll on a middle click, a native menu on
+      // a right click) -- neither belongs to the remote desktop.
+      event.preventDefault()
+      const button = remoteButton(event.button)
+      if (button === null) return
+      if (down) {
+        pressedButtons.current.press(button)
+        connection()?.sendInput({ k: 'button', button, down: true })
+        return
+      }
+      if (!pressedButtons.current.release(button)) return
+      connection()?.sendInput({ k: 'button', button, down: false })
+    }
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!tab.controlEnabled || !inputAvailable) return
     if (virtualMouse) {
@@ -3099,6 +3130,8 @@ export function SessionView({
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerMove={onPointerMove}
+          onMouseDown={onLockedMouseButton(true)}
+          onMouseUp={onLockedMouseButton(false)}
           onPointerCancel={onPointerCancel}
           onLostPointerCapture={onLostPointerCapture}
           onPointerEnter={() => {

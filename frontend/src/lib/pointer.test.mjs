@@ -144,6 +144,21 @@ test('a drag that leaves the picture keeps sending moves at the edge', () => {
   ])
 })
 
+test('a single button release is reported once, and only if it was held', () => {
+  // The locked mouse path owns the middle and right buttons one at a time:
+  // it has to say whether the release is its to forward, or a button that
+  // another path pressed would be released twice on the host.
+  const held = new PressedButtons()
+  held.press(2)
+  held.press(3)
+  assert.equal(held.release(3), true)
+  assert.equal(held.release(3), false)
+  assert.equal(held.size, 1)
+  assert.deepEqual(buttonReleaseEvents(held.drain()), [
+    { k: 'button', button: 2, down: false },
+  ])
+})
+
 test('draining releases every held button exactly once', () => {
   const held = new PressedButtons()
   held.press(1)

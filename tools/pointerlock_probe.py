@@ -44,10 +44,12 @@ presses, scrolls and clicks while held, and judges each against the X server:
   * a wheel notch arrives as a wheel message with no position, and as a real
     button 4/5 press on the host (a `ButtonPress` selection on the root
     window), one press per notch in the right direction;
-  * a left click arrives as a `button` down and a `button` up with no position,
-    and as a real button 1 press *and release* on the host -- a release the
-    server never saw is a button left stuck down on the user's desktop, which
-    looks like a working click from inside the browser;
+  * a left, middle and right click each arrive as a `button` down and a
+    `button` up with no position, and as a real press of *that* button
+    *and its release* on the host -- a release the server never saw is a
+    button left stuck down on the user's desktop, which looks like a working
+    click from inside the browser, and a right click that arrived as button 1
+    opens the wrong menu on the host while the browser shows nothing wrong;
   * a drag (press, move while held, release) keeps the button down on the host
     for the whole motion -- read from the server's button mask between the
     steps -- moves the pointer by the steps it carried, and comes up once at
@@ -66,7 +68,8 @@ run passes, and a lost host displacement, an absolute move while locked, a
 missing rel claim, one message per move, a rel after unlock, a key the host
 never held (or left down), a wheel that carried a position or lost a notch, a
 click whose press or release never reached the wire, the host or came back in
-the wrong order, a drag whose motion never left the page or whose button the
+the wrong order, a right or middle click the page sent as button 1 (or the
+host kept down), a drag whose motion never left the page or whose button the
 host dropped, or left down, or that moved the pointer without the button, and
 a cursor report away from the pointer are each rejected on its own line.
 
@@ -550,7 +553,8 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           locked: bool, page_errors: list[str], page_events: int,
           burst: dict | None = None, session: dict | None = None,
           inputs: dict | None = None, cursor: dict | None = None,
-          click: dict | None = None, drag: dict | None = None,
+          click: dict | None = None, clicks: list[dict] | None = None,
+          drag: dict | None = None,
           modifier_clicks: list[dict] | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
@@ -686,22 +690,30 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
     # reached the host, and so did the release. A release the server never saw
     # leaves a button held down on the desktop -- the session then drags
     # whatever window happens to be under the pointer.
-    if click is not None:
-        button = int(click.get("button") or 1)
-        click_wire = click.get("wire") or []
+    #
+    # The lock covers every button, not just the left one: the right button is
+    # how a remote context menu opens and the middle button is how a remote
+    # window pastes or opens a link, so each is judged on its own number. A
+    # page that sent everything as button 1 would look fine to a left-only
+    # criterion and put the wrong gesture on the host desktop.
+    click_runs = ([click] if click else []) + list(clicks or [])
+    for entry in click_runs:
+        button = int(entry.get("button") or 1)
+        click_wire = entry.get("wire") or []
         downs = [w for w in click_wire if w.get("down")]
         ups = [w for w in click_wire if not w.get("down")]
         if not downs or not ups:
             problems.append(
-                "a locked click reached the wire as %d down / %d up"
-                % (len(downs), len(ups)))
+                "a locked button %d click reached the wire as %d down / %d up"
+                % (button, len(downs), len(ups)))
         elif int(downs[0].get("button") or 0) != button:
             problems.append(
                 "the locked page sent button %d for a button %d click"
                 % (int(downs[0].get("button") or 0), button))
         if any(w.get("position") for w in click_wire):
-            problems.append("a button event carried a position while locked")
-        host_events = [(int(b), bool(down)) for b, down in (click.get("host") or [])]
+            problems.append(
+                "a button %d event carried a position while locked" % button)
+        host_events = [(int(b), bool(down)) for b, down in (entry.get("host") or [])]
         saw_down = [i for i, (b, down) in enumerate(host_events) if down and b == button]
         saw_up = [i for i, (b, down) in enumerate(host_events) if not down and b == button]
         if not saw_down:
@@ -713,6 +725,14 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         elif saw_up[0] < saw_down[0]:
             problems.append(
                 "the host saw button %d released before it was pressed" % button)
+    if clicks is not None:
+        # The three buttons a locked session uses are a set: a run that judged
+        # only the left one would pass while the right and middle clicks never
+        # left the page.
+        judged = {int(entry.get("button") or 0) for entry in clicks}
+        missing = [b for b in (1, 2, 3) if b not in judged]
+        if missing:
+            problems.append("no locked click was judged for button(s) %s" % missing)
     # A drag is the click plus the part a click cannot see: the button has to
     # stay down on the host while motion flows through the lock, and come up
     # once at the end. A press and a release on the wire are not enough -- what
@@ -853,6 +873,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         "session": session,
         "inputs": inputs,
         "click": click,
+        "clicks": clicks,
         "drag": drag,
         "modifier_clicks": modifier_clicks or [],
         "cursor": cursor,
@@ -896,19 +917,21 @@ def report_lines(result: dict) -> list[str]:
             "host buttons %s"
             % (int(wheel.get("notches") or 0), len(wheel.get("wire") or []),
                wheel.get("presses") or []))
-    click = result.get("click") or {}
-    if click:
-        wire = click.get("wire") or []
-        host = click.get("host") or []
+    click_entries = ([result["click"]] if result.get("click") else
+                     []) + list(result.get("clicks") or [])
+    for entry in click_entries:
+        wire = entry.get("wire") or []
+        host = entry.get("host") or []
         downs = sum(1 for w in wire if w.get("down"))
         ups = sum(1 for w in wire if not w.get("down"))
         positions = [w for w in wire if w.get("position")]
         host_text = ", ".join(
             "button %d %s" % (int(b), "down" if down else "up") for b, down in host)
         lines.append(
-            "  click  button %d -> %d down / %d up on the wire (%s position); "
+            "  click  %s (button %d) -> %d down / %d up on the wire (%s position); "
             "host saw %s"
-            % (int(click.get("button") or 1), downs, ups,
+            % (entry.get("name") or "button %d" % int(entry.get("button") or 1),
+               int(entry.get("button") or 1), downs, ups,
                "WITH a" if positions else "no", host_text or "nothing"))
     drag = result.get("drag") or {}
     if drag:
@@ -1164,7 +1187,7 @@ def selftest() -> int:
         wire=[{"button": 1, "down": True, "position": True},
               {"button": 1, "down": False, "position": False}]))
     if placed_click["verdict"] != "fail" or not any(
-            "button event carried a position" in p for p in placed_click["problems"]):
+            "event carried a position" in p for p in placed_click["problems"]):
         failures.append("a click carrying a position passed: %s" % placed_click["problems"])
     lost_press = rel_run(click=with_click(host=[[1, False]]))
     if lost_press["verdict"] != "fail" or not any("never saw button 1 pressed" in p
@@ -1181,6 +1204,67 @@ def selftest() -> int:
                                                       for p in reversed_click["problems"]):
         failures.append("a release before the press passed: %s"
                         % reversed_click["problems"])
+
+    # The locked session uses three buttons, and the criterion is one entry per
+    # button. The clean triple must pass, and each way a page or a host can get
+    # the right and middle buttons wrong must fail -- a left-only criterion saw
+    # none of them.
+    def trio(**overrides: Any) -> dict:
+        entries = [
+            {"button": b, "name": name,
+             "wire": [{"button": b, "down": True, "position": False},
+                      {"button": b, "down": False, "position": False}],
+             "host": [[b, True], [b, False]]}
+            for b, name in ((1, "left"), (2, "middle"), (3, "right"))
+        ]
+        entries = overrides.pop("entries", entries)
+        return rel_run(click=None, clicks=entries, **overrides)
+
+    clean_trio = trio()
+    if clean_trio["verdict"] != "pass":
+        failures.append("a clean left/middle/right click set was rejected: %s"
+                        % clean_trio["problems"])
+    left_only = trio(entries=[{"button": 1, "name": "left",
+                               "wire": [{"button": 1, "down": True, "position": False},
+                                        {"button": 1, "down": False, "position": False}],
+                               "host": [[1, True], [1, False]]}])
+    if left_only["verdict"] != "fail" or not any("button(s) [2, 3]" in p
+                                                 for p in left_only["problems"]):
+        failures.append("a run that only judged the left button passed: %s"
+                        % left_only["problems"])
+    right_as_left = rel_run(click=None, clicks=[
+        {"button": 3, "name": "right",
+         "wire": [{"button": 1, "down": True, "position": False},
+                  {"button": 1, "down": False, "position": False}],
+         "host": [[1, True], [1, False]]}])
+    if right_as_left["verdict"] != "fail" or not any("sent button 1 for a button 3" in p
+                                                     for p in right_as_left["problems"]):
+        failures.append("a right click that arrived as button 1 passed: %s"
+                        % right_as_left["problems"])
+    middle_stuck = rel_run(click=None, clicks=[
+        {"button": 2, "name": "middle",
+         "wire": [{"button": 2, "down": True, "position": False},
+                  {"button": 2, "down": False, "position": False}],
+         "host": [[2, True]]}])
+    if middle_stuck["verdict"] != "fail" or not any("still holds button 2" in p
+                                                    for p in middle_stuck["problems"]):
+        failures.append("a middle click the host kept down passed: %s"
+                        % middle_stuck["problems"])
+    placed_right = rel_run(click=None, clicks=[
+        {"button": 3, "name": "right",
+         "wire": [{"button": 3, "down": True, "position": True},
+                  {"button": 3, "down": False, "position": False}],
+         "host": [[3, True], [3, False]]}])
+    if placed_right["verdict"] != "fail" or not any("button 3 event carried a position" in p
+                                                    for p in placed_right["problems"]):
+        failures.append("a right click carrying a position passed: %s"
+                        % placed_right["problems"])
+    silent_right = rel_run(click=None, clicks=[
+        {"button": 3, "name": "right", "wire": [], "host": []}])
+    if silent_right["verdict"] != "fail" or not any("0 down / 0 up" in p
+                                                    for p in silent_right["problems"]):
+        failures.append("a right click the page never forwarded passed: %s"
+                        % silent_right["problems"])
 
     # The drag: the button has to be down on the host *while* the motion flows,
     # so every case below is one the click's two events cannot see.
@@ -1330,7 +1414,8 @@ def selftest() -> int:
           "session reset, key reaching the host keyboard, key left down, key "
           "the page never sent, key carrying a position, wheel notches on the "
           "wire and as host buttons, wheel carrying a position, click press "
-          "and release on the wire and on the host, click without a press, "
+          "and release on the wire and on the host, the left/middle/right click "
+          "set, click without a press, "
           "click without a release, click as another button, click carrying a "
           "position, click the host never saw, click left down on the host, "
           "release before press, drag press and release on the wire, drag "
@@ -1690,27 +1775,44 @@ async def run(args: argparse.Namespace) -> int:
               f"held={key_state['held']} released={key_state['released']}")
 
         # The lock does not stop the buttons either: a click while locked must
-        # reach the host as a real left press and a real release. The page
-        # sends the button alone (a position would drag the remote pointer to
-        # the edge the locked pointer is parked at), and the verdict is the
-        # server's own button events on the root window -- a release the server
-        # never saw leaves the button held down on the user's desktop.
-        click_state: dict = {"button": 1, "wire": [], "host": []}
-        cursor.watch_buttons()
+        # reach the host as a real press and a real release. The page sends the
+        # button alone (a position would drag the remote pointer to the edge
+        # the locked pointer is parked at), and the verdict is the server's own
+        # button events on the root window -- a release the server never saw
+        # leaves the button held down on the user's desktop.
+        #
+        # All three buttons a locked session uses are clicked here, because a
+        # remote desktop needs each of them: the left button selects, the right
+        # button opens the remote application's context menu, and the middle
+        # button is the remote browser's "open in a new tab"/paste. Judging the
+        # left one alone would pass a page that sent the other two as button 1.
+        clicks: list[dict] = []
         # Both the click and the drag are dispatched where the cursor already
         # is: a locked page sends no position, so the coordinate only has to be
         # the one the renderer last saw -- anything else is a teleport it
         # reports as movement, which shows up on the host as a jump.
         click_x = at_x
         click_y = at_y
-        for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
-            await cdp.send("Input.dispatchMouseEvent", {
-                "type": kind, "x": click_x, "y": click_y,
-                "button": "left", "buttons": buttons, "clickCount": 1})
-            await asyncio.sleep(0.12)
-        click_state["host"] = [list(event) for event in cursor.button_events(settle=0.6)]
-        print("click   left press+release -> host button events %s"
-              % (click_state["host"],))
+        for button, name in ((1, "left"), (2, "middle"), (3, "right")):
+            wire_base = int(await cdp.eval("window.__lockProbe.buttons.length") or 0)
+            cursor.watch_buttons()
+            for kind, buttons in (("mousePressed", button), ("mouseReleased", 0)):
+                await cdp.send("Input.dispatchMouseEvent", {
+                    "type": kind, "x": click_x, "y": click_y,
+                    "button": name, "buttons": buttons, "clickCount": 1})
+                await asyncio.sleep(0.12)
+            host = [list(event) for event in cursor.button_events(settle=0.6)]
+            wire = [b for b in (await cdp.eval("window.__lockProbe.buttons") or [])[wire_base:]
+                    if b.get("locked")]
+            entry = {"button": button, "name": name, "host": host,
+                     "wire": [{"button": b.get("button"), "down": bool(b.get("down")),
+                               "position": bool(b.get("x") or b.get("y")),
+                               "at": b.get("t")} for b in wire]}
+            clicks.append(entry)
+            print("click   %s (button %d) press+release -> wire %s, host button "
+                  "events %s" % (name, button,
+                                 [(w["button"], w["down"]) for w in entry["wire"]],
+                                 entry["host"]))
 
         # One wheel event worth two notches (the client's pixel unit is 100 px
         # per notch), delivered at the middle of the picture. The page turns it
@@ -1947,12 +2049,6 @@ async def run(args: argparse.Namespace) -> int:
         moves_while_locked = len(probe.get("moves") or [])
         key_wire = [k for k in (probe.get("keys") or []) if k.get("locked")]
         wheel_wire = [w for w in (probe.get("wheels") or []) if w.get("locked")]
-        click_wire = [b for b in (probe.get("buttons") or [])[:drag_button_base]
-                      if b.get("locked")]
-        click = dict(click_state,
-                     wire=[{"button": b.get("button"), "down": bool(b.get("down")),
-                            "position": bool(b.get("x") or b.get("y")),
-                            "at": b.get("t")} for b in click_wire])
         drag_wire = [b for b in (probe.get("buttons") or [])[drag_button_base:mod_button_base]
                      if b.get("locked")]
         drag = dict(drag_state,
@@ -1995,7 +2091,7 @@ async def run(args: argparse.Namespace) -> int:
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
             burst=burst, session=session, inputs=inputs, cursor=cursor_state,
-            click=click, drag=drag, modifier_clicks=modifier_clicks)
+            clicks=clicks, drag=drag, modifier_clicks=modifier_clicks)
 
         print()
         print("--- pointer lock -------------------------------------------")
