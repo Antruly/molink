@@ -262,6 +262,31 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --seconds 10 --json "$RUNNER_TEMP/scroll-report.json"
 
+      # The pointer-lock row: a locked page must really move the host pointer.
+      # The verdict is read from the X server (XQueryPointer), not from what the
+      # page or the host says about itself, so "the client sent rel" and "the
+      # host applied it" stop being the same claim.
+      - name: Pointer lock acceptance self-test
+        run: python3 tools/pointerlock_probe.py --self-test
+
+      - name: Pointer lock acceptance (real client, host pointer read from X)
+        run: |
+          xvfb-run -a python3 tools/pointerlock_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --json "$RUNNER_TEMP/pointerlock-report.json"
+
+      - name: Upload the pointer-lock report and host log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointerlock-report-linux
+          path: |
+            ${{ runner.temp }}/pointerlock-report.json
+            /tmp/molink-lock-*/logs/molink-*.log
+          if-no-files-found: ignore
+
       - name: Upload the scroll report and host log
         if: failure()
         uses: actions/upload-artifact@v4

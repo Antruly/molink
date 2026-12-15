@@ -1708,7 +1708,15 @@ export function SessionView({
     const sync = () => {
       const locked = document.pointerLockElement === element
       setPointerLocked(locked)
-      if (locked) return
+      if (locked) {
+        // A position queued for the next frame describes the unlocked pointer.
+        // Sending it after the lock would drag the remote pointer to wherever
+        // the hand last was, so the queue is dropped and a fresh one is made
+        // if the lock ends.
+        pointerQueue.current?.close()
+        pointerQueue.current = null
+        return
+      }
       relQueue.current?.close()
       relQueue.current = null
       releasePressedButtons()
@@ -2291,13 +2299,25 @@ export function SessionView({
     }
   }
 
+  /// Whether the picture owns the pointer lock, read from the DOM.
+  ///
+  /// The `pointerLocked` state lags one render behind the lock event, and a
+  /// pointermove can arrive inside that gap. Deciding on the state there would
+  /// take the absolute path for one event: the locked page has no position, so
+  /// the client would send the stale clientX/Y and drag the remote pointer to
+  /// where the hand happened to be when the lock was taken.
+  const pointerHeld = () => {
+    const element = surfaceRef.current
+    return element !== null && document.pointerLockElement === element
+  }
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!tab.controlEnabled || !inputAvailable) return
     if (virtualMouse) {
       onTouchpadDown(event)
       return
     }
-    if (pointerLocked) {
+    if (pointerHeld()) {
       // The pointer is parked at the window edge while it is locked, so the
       // press travels as the button alone: a position would drag the host
       // cursor to that edge.
@@ -2384,7 +2404,7 @@ export function SessionView({
     // even when no pointerenter was delivered (e.g. it was already there when
     // the first frame mounted).
     pointerInSurface.current = true
-    if (pointerLocked) {
+    if (pointerHeld()) {
       // Locked: clientX/clientY are frozen at the last position, so they say
       // nothing about where the remote pointer should go. The movement the
       // browser reports is the whole gesture, converted to a fraction of the
