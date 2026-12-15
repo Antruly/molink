@@ -2,6 +2,7 @@ import { Activity, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
+import { audioVerdict } from '../lib/audio-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
@@ -138,6 +139,7 @@ export function HostStatsCard() {
   // Same three answers the host's own log lines carry: how many copies landed,
   // how many kept their formatting, and why the rest lost it.
   const clipboard = clipboardVerdict(stats.clipboard)
+  const audio = audioVerdict(stats.audio)
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -255,22 +257,32 @@ export function HostStatsCard() {
             }
           />
         ) : null}
-        {stats.audio?.available ? (
+        {audio?.available ? (
           <>
             <Metric
               label={t('stats.audio')}
               value={`${audioFormat(
-                stats.audio.sample_rate ?? 0,
-                stats.audio.channels ?? 0,
+                stats.audio?.sample_rate ?? 0,
+                stats.audio?.channels ?? 0,
                 t('stats.mono'),
                 t('stats.stereo'),
-              )} · ${t('stats.listeners', { value: stats.audio.listeners ?? 0 })}`}
+              )} · ${t('stats.listeners', { value: stats.audio?.listeners ?? 0 })}`}
             />
             <Metric
               label={t('stats.audioBitrate')}
-              value={formatKbps(stats.audio.kbps ?? 0)}
+              value={formatKbps(stats.audio?.kbps ?? 0)}
             />
           </>
+        ) : null}
+        {audio?.off ? (
+          // Without this row a host with no loopback looks like one that simply
+          // has nobody listening. The note is the same reason /healthz carries,
+          // e.g. no sound server or no default output to record.
+          <Metric
+            label={t('stats.audio')}
+            value={t('stats.audioOff')}
+            hint={audio.note || undefined}
+          />
         ) : null}
         {clipboard ? (
           // A clipboard that lost its formatting is otherwise invisible: the
