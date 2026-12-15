@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
 import { audioVerdict } from '../lib/audio-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
+import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
 import { useAppStore } from '../store/app'
@@ -140,6 +141,7 @@ export function HostStatsCard() {
   // how many kept their formatting, and why the rest lost it.
   const clipboard = clipboardVerdict(stats.clipboard)
   const audio = audioVerdict(stats.audio)
+  const hostInput = inputVerdict(stats.input)
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -255,6 +257,18 @@ export function HostStatsCard() {
                     }`
                   : undefined
             }
+          />
+        ) : null}
+        {hostInput && hostInput.backend ? (
+          // Which backend turns this phone's input into host events. A
+          // backend that exists but cannot reach the desktop says so here
+          // instead of looking like lost packets.
+          <Metric
+            label={t('stats.inputBackend')}
+            value={`${hostInput.backend}${
+              hostInput.available ? '' : ` (${t('stats.inputUnavailable')})`
+            }`}
+            hint={hostInput.note || undefined}
           />
         ) : null}
         {audio?.available ? (

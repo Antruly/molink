@@ -965,6 +965,16 @@ export interface HostStats {
     damage_rects?: number
     damage_area?: number
   }
+  /// The backend that injects input, with the same name and reach note
+  /// `/healthz` prints (`services.input` / `services.input_note`). A host
+  /// started with `--no-input` answers `backend: "none"`; `available: false`
+  /// means the backend exists but cannot reach the desktop (no Accessibility
+  /// grant, for example). Cores before 0.12.376 omit the block.
+  input?: {
+    backend: string
+    available: boolean
+    note?: string
+  }
   /// Monitors the host exposes, same list a welcome carries. `count: 0` means
   /// the backend cannot enumerate displays, not that the host has one screen.
   display?: {

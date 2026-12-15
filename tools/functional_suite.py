@@ -1622,6 +1622,23 @@ def main() -> int:
               health_services.get("audio") != "none",
               f"a host without audio says why in /api/stats too "
               f"({stats_audio.get('note')!r})")
+        # The injection backend belongs beside the capture backend on the
+        # stats card: same name and reach note as /healthz and /api/info.
+        stats_input = http_json(port, "/api/stats",
+                                token=api_token).get("input") or {}
+        check(stats_input.get("backend", "") ==
+              health_services.get("input", ""),
+              f"/api/stats names the same input backend as /healthz "
+              f"({stats_input.get('backend')!r} vs "
+              f"{health_services.get('input')!r})")
+        check(isinstance(stats_input.get("available"), bool),
+              f"/api/stats input says whether it is available "
+              f"({stats_input.get('available')!r})")
+        check(stats_input.get("note", "") ==
+              health_services.get("input_note", ""),
+              f"/api/stats input repeats the /healthz input note "
+              f"({stats_input.get('note')!r} vs "
+              f"{health_services.get('input_note')!r})")
         # /api/state is polled before any session exists (login page, home
         # page), so it is the only place the page can learn the audio
         # backend and its reason without connecting. Same pair as /healthz.

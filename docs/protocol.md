@@ -1020,6 +1020,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | POST | `/api/auth/code?mode=&uses=&value=` | 是 + 仅回环 | 切换/刷新单次或多次临时码 |
 | POST | `/api/auth/long-term?value=` | 是 + 仅回环 | 设置/生成长期授权码 |
 | GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数；`capabilities` 含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`（与 `audio.available` 同源）；`input`/`clipboard`/`capture`/`audio` 各带 `backend`（与 `/healthz` 的 `services.*` 同源，未启用为 `none`）与 `available`，`audio.note` 同 `/healthz` 的 `services.audio_note` |
+| GET | `/api/stats` | 是 + 仅回环 | 宿主运行统计；`input` 对象带 `backend`（与 `/healthz` 的 `services.input` 同源，`--no-input` 启动为 `none`）、`available`（后端能否真正注入）与 `note`（同 `services.input_note`，仅在后端给出原因时出现），统计面板据此显示输入注入后端 |
 | GET | `/api/sessions` | 是 | 当前会话快照 |
 | POST | `/api/activity` | 是 | 记录一次用户活动 |
 | POST | `/api/ui-state?client=&sessions=` | 是 | 上报某窗口打开的会话数 |
