@@ -115,6 +115,13 @@ export class PressedButtons {
     this.buttons.add(button)
   }
 
+  /// Records a button-up. Returns whether the button was held here, so a
+  /// release that never had a press (a button this path does not own) is not
+  /// forwarded twice.
+  release(button: number): boolean {
+    return this.buttons.delete(button)
+  }
+
   get size(): number {
     return this.buttons.size
   }
