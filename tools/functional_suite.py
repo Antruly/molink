@@ -170,6 +170,7 @@ async def desktop_session(port: int, token: str, timeout: float,
               "egress_drops": None, "backlog_bytes": None,
               "control_backlog_bytes": None, "welcome_capture_note": "",
               "welcome_audio": None, "welcome_audio_note": "",
+              "welcome_audio_backend": "",
               "idle_windows": []}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
@@ -210,6 +211,7 @@ async def desktop_session(port: int, token: str, timeout: float,
                 # so in the welcome, with the reason /healthz gives.
                 result["welcome_audio"] = data.get("audio")
                 result["welcome_audio_note"] = data.get("audio_note", "")
+                result["welcome_audio_backend"] = data.get("audio_backend", "")
             elif kind == "error":
                 result["error"] = f"{data.get('code')}: {data.get('message')}"
                 break
@@ -1637,6 +1639,17 @@ def main() -> int:
                   f"{health_services.get('audio_note')!r})")
             check(bool(desktop.get("welcome_audio_note", "")),
                   "an audio-less host names the reason in the welcome")
+        # The other half of the same question: a host with loopback names the
+        # backend that records it, the same one /healthz and /api/stats report,
+        # so a viewer that shows "pulse" doesn't have to poll the stats API.
+        if desktop.get("welcome_audio") is True:
+            backend_name = desktop.get("welcome_audio_backend", "")
+            check(backend_name == health_services.get("audio"),
+                  f"welcome names the audio backend /healthz reports "
+                  f"({backend_name!r} vs {health_services.get('audio')!r})")
+            check(backend_name == stats_audio.get("backend"),
+                  f"welcome audio backend agrees with /api/stats "
+                  f"({backend_name!r} vs {stats_audio.get('backend')!r})")
         check(desktop["frames"] > 0,
               f"desktop session received frames ({desktop['frames']} frames, {desktop['bytes']} bytes)")
         backend = desktop.get("backend", "")

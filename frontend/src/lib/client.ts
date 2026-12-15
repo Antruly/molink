@@ -204,6 +204,10 @@ export interface Welcome {
    */
   clipboard_stream?: boolean
   audio?: boolean
+  /** Which backend records loopback (pulse, pipewire, wasapi...), matching
+   *  `/healthz`'s `services.audio`. Present only when `audio` is true; older
+   *  hosts omit the field. */
+  audio_backend?: string
   /** Why the host has no loopback audio (no sound server, no default output).
    *  Present only when the host itself lacks a backend and `audio` is false;
    *  the same string `/healthz` reports as `services.audio_note`. */
