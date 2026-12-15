@@ -658,6 +658,7 @@
     "memory": "Host memory",
     "cpu": "Host CPU",
     "audio": "Audio",
+    "audioOff": "Off",
     "audioBitrate": "Audio bitrate",
     "clipboard": "Clipboard",
     "clipboardValue": "{{applied}} copies · {{rich}} with formatting",

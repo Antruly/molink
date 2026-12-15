@@ -76,8 +76,9 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 `sent_packets`/`muted_packets` 与 `kbps`。它调用 `peek_stats()`，与诊断日志的
 `take_stats()` 各用各的窗口：两秒一次的面板轮询不会把日志那一行取成空的。
 无音频的机器照样返回对象，只是 `available=false` 并带 `note`（与 `/healthz` 的
-`services.audio_note` 同一句：关闭原因，或运行时的设备格式），面板据此隐藏这两项
-并说明为什么没有声音，而不是显示一个容易误读的 0。
+`services.audio_note` 同一句：关闭原因，或运行时的设备格式）。面板据此隐藏采样率与
+码率两行，改为一行「音频：未启用」，悬停提示就是这句 note；老宿主没有 `note` 时
+只显示未启用，不编造原因，也不显示一个容易误读的 0。
 
 说明 `make_audio_source()` 在 Linux 上真的返回了一个可用源（此前这里只会得到
 `audio capture is not implemented on this platform`，`audio_hub` 根本不会被建出来）。

@@ -658,6 +658,7 @@
     "memory": "宿主内存",
     "cpu": "宿主 CPU",
     "audio": "音频",
+    "audioOff": "未启用",
     "audioBitrate": "音频码率",
     "clipboard": "剪贴板",
     "clipboardValue": "{{applied}} 份 · {{rich}} 份带格式",

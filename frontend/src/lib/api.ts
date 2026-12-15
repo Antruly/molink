@@ -977,6 +977,8 @@ export interface HostStats {
   /// host has no audio backend, not that the channel is simply idle.
   audio?: {
     available: boolean
+    /// Why the host cannot serve audio; absent on older cores.
+    note?: string
     backend?: string
     quality?: string
     /// Format listeners receive after the quality downmix.
