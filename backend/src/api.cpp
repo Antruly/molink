@@ -4374,9 +4374,23 @@ app.get("/api/state",
                 deps.quic_available && deps.quic_available->load();
             j["capabilities"]["http3"] =
                 deps.http3_available && deps.http3_available->load();
-            if (deps.input) {
-              j["input"]["backend"] = deps.input->backend();
-              j["input"]["available"] = deps.input->available();
+            // Input injection backend, the same name /healthz reports as
+            // services.input (with "none" when the host was started with
+            // --no-input) and the same reason it carries as input_note, so a
+            // monitor can explain dropped clicks without a second request.
+            {
+              uvcpp_json input;
+              input["backend"] =
+                  deps.input ? deps.input->backend() : std::string("none");
+              input["available"] =
+                  deps.input != nullptr && deps.input->available();
+              if (const char* input_note =
+                      deps.input ? deps.input->note() : nullptr) {
+                if (*input_note != '\0') {
+                  input["note"] = input_note;
+                }
+              }
+              j["input"] = std::move(input);
             }
             j["capabilities"]["clipboard"] =
                 deps.clipboard != nullptr && deps.clipboard->available();

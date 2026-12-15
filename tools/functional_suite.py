@@ -1664,6 +1664,25 @@ def main() -> int:
         # names the input/clipboard/capture backends, so audio must join them
         # with the same backend name and reason /healthz reports.
         info = http_json(port, "/api/info", token=api_token)
+        info_input = info.get("input") or {}
+        check(info_input.get("backend", "") ==
+              health_services.get("input", ""),
+              f"/api/info names the same input backend as /healthz "
+              f"({info_input.get('backend')!r} vs "
+              f"{health_services.get('input')!r})")
+        check(info_input.get("backend", "") ==
+              stats_input.get("backend", ""),
+              f"/api/info input backend agrees with /api/stats "
+              f"({info_input.get('backend')!r} vs "
+              f"{stats_input.get('backend')!r})")
+        check(isinstance(info_input.get("available"), bool),
+              f"/api/info input says whether it is available "
+              f"({info_input.get('available')!r})")
+        check(info_input.get("note", "") ==
+              health_services.get("input_note", ""),
+              f"/api/info input repeats the /healthz input note "
+              f"({info_input.get('note')!r} vs "
+              f"{health_services.get('input_note')!r})")
         info_audio = info.get("audio") or {}
         check(info_audio.get("backend", "") ==
               health_services.get("audio", ""),
