@@ -35,10 +35,24 @@ The verdict covers both directions of the contract:
   * ending the lock (the same path Esc takes) closes the queue: motion after it
     must not produce another rel message.
 
+The lock does not cover the keyboard or the wheel, so the probe presses and
+scrolls while held, and judges both against the X server:
+
+  * a key pressed while locked reaches the host keyboard -- `XQueryKeymap`
+    shows it held, and released after the key-up -- and the `k: "key"` message
+    carries no position;
+  * a wheel notch arrives as a wheel message with no position, and as a real
+    button 4/5 press on the host (a `ButtonPress` selection on the root
+    window), one press per notch in the right direction;
+  * the host's own `cursor-position` report lands where `XQueryPointer` says
+    the pointer is: a second view of the same landing point, over a different
+    path (the page's socket).
+
 `--self-test` runs the analysis on synthetic runs (no host, no browser): a good
 run passes, and a lost host displacement, an absolute move while locked, a
-missing rel claim, one message per move, and a rel after unlock are each
-rejected on their own line.
+missing rel claim, one message per move, a rel after unlock, a key the host
+never held (or left down), a wheel that carried a position or lost a notch, and
+a cursor report away from the pointer are each rejected on their own line.
 
 Requirements: an X display for the host, headless Chrome, and libX11 for the
 pointer read. On CI: `xvfb-run -a python3 tools/pointerlock_probe.py ...`.
@@ -139,7 +153,7 @@ OPEN_MENU_JS = """
 PROBE_JS = """
 (() => {
   const probe = window.__lockProbe = {
-    rels: [], moves: [], events: 0, locked: null,
+    rels: [], moves: [], keys: [], wheels: [], events: 0, locked: null,
     lockAt: null, unlockAt: null, errors: [], started: performance.now(),
     browser: { dx: 0, dy: 0, moves: 0, samples: [] },
   };
@@ -167,6 +181,22 @@ PROBE_JS = """
       } else if (event.k === 'move') {
         moves += 1;
         if (locked) probe.moves.push(Date.now());
+      } else if (event.k === 'key') {
+        probe.keys.push({ t: Date.now(), code: event.code, down: event.down !== false,
+                          x: event.x !== undefined, y: event.y !== undefined, locked });
+        if (locked && (event.x !== undefined || event.y !== undefined)) {
+          probe.errors.push('key event carried a position');
+        }
+      } else if (event.k === 'wheel') {
+        probe.wheels.push({ t: Date.now(), dx: event.dx, dy: event.dy,
+                            x: event.x !== undefined, y: event.y !== undefined,
+                            locked });
+        if (locked && (event.x !== undefined || event.y !== undefined)) {
+          probe.errors.push('wheel event carried a position');
+        }
+      } else if (event.k === 'button' && locked &&
+                 (event.x !== undefined || event.y !== undefined)) {
+        probe.errors.push('button event carried a position');
       }
     }
     // Positions belong to the unlocked pointer. While locked the client must
@@ -229,13 +259,44 @@ PROBE_JS = """
 """
 
 
+class XButtonEvent(ctypes.Structure):
+    """Xlib's XButtonEvent, its own fields only (XEvent is a union of these)."""
+
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("root", ctypes.c_ulong),
+        ("subwindow", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("x_root", ctypes.c_int),
+        ("y_root", ctypes.c_int),
+        ("state", ctypes.c_uint),
+        ("button", ctypes.c_uint),
+        ("same_screen", ctypes.c_int),
+    ]
+
+
 class HostCursor:
     """The host pointer's position, straight from the X server.
 
     Read with `XQueryPointer` instead of asking the host to report: the verdict
     must not be built from the same code path it is testing. On a host without
     X11 the probe says so rather than reporting an unmeasured success.
+
+    The same connection also answers the other two questions a locked session
+    raises: is a pressed key held on the host (`XQueryKeymap`), and did a wheel
+    notch arrive as a real button press (a `ButtonPress` selection on the root
+    window)? Both are the X server's own view, like the pointer.
     """
+
+    # X.h: ButtonPressMask is 1 << 2, ButtonPress is event type 4.
+    BUTTON_PRESS_MASK = 1 << 2
+    BUTTON_PRESS = 4
 
     def __init__(self, display_name: str | None = None) -> None:
         library = ctypes.util.find_library("X11")
@@ -258,6 +319,22 @@ class HostCursor:
         self.x11.XDisplayHeight.restype = ctypes.c_int
         self.width = int(self.x11.XDisplayWidth(self.display, 0))
         self.height = int(self.x11.XDisplayHeight(self.display, 0))
+        self.x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self.x11.XStringToKeysym.restype = ctypes.c_ulong
+        self.x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.x11.XQueryKeymap.restype = ctypes.c_int
+        self.x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                           ctypes.c_long]
+        self.x11.XSelectInput.restype = ctypes.c_int
+        self.x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.x11.XPending.argtypes = [ctypes.c_void_p]
+        self.x11.XPending.restype = ctypes.c_int
+        self.x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self.x11.XNextEvent.restype = ctypes.c_int
+        self._event = ctypes.create_string_buffer(192)
+        self._watching_buttons = False
 
     def position(self) -> tuple[int, int]:
         root_return = ctypes.c_ulong()
@@ -272,6 +349,60 @@ class HostCursor:
         if not ok:
             raise RuntimeError("XQueryPointer failed: the display is gone")
         return int(rx.value), int(ry.value)
+
+    def keycode(self, keysym_name: str) -> int:
+        """The X keycode a keysym name (`a`, `Return`) sits on."""
+        symbol = self.x11.XStringToKeysym(keysym_name.encode())
+        if symbol == 0:
+            raise RuntimeError(f"no keysym named {keysym_name!r} on this display")
+        code = int(self.x11.XKeysymToKeycode(self.display, symbol))
+        if code == 0:
+            raise RuntimeError(f"keysym {keysym_name!r} is not on the keymap")
+        return code
+
+    def key_held(self, keycode: int) -> bool:
+        """Whether the X server currently sees @p keycode pressed.
+
+        `XQueryKeymap` is the server's keyboard state, which is what an
+        application on the host would see -- not what the injector believes it
+        pressed.
+        """
+        keys = ctypes.create_string_buffer(32)
+        if not self.x11.XQueryKeymap(self.display, keys):
+            raise RuntimeError("XQueryKeymap failed: the display is gone")
+        raw = keys.raw
+        return bool(raw[keycode // 8] & (1 << (keycode % 8)))
+
+    def watch_buttons(self) -> None:
+        """Turns this connection into a listener for root-window button presses.
+
+        A wheel notch is not state a query can read back -- X11 turns it into a
+        press and release of button 4/5 -- so the probe selects those events on
+        the root window and counts them as they arrive.
+        """
+        self.x11.XSelectInput(self.display, self.root, self.BUTTON_PRESS_MASK)
+        self.x11.XSync(self.display, False)
+        self._watching_buttons = True
+
+    def button_presses(self, settle: float = 0.4) -> list[int]:
+        """Drains the presses that arrived, waiting @p settle s for quiet."""
+        if not self._watching_buttons:
+            raise RuntimeError("watch_buttons() was not called")
+        presses: list[int] = []
+        quiet_until = time.time() + settle
+        while time.time() < quiet_until:
+            drained = False
+            while self.x11.XPending(self.display) > 0:
+                self.x11.XNextEvent(self.display, ctypes.byref(self._event))
+                event = ctypes.cast(self._event,
+                                    ctypes.POINTER(XButtonEvent)).contents
+                if event.type == self.BUTTON_PRESS:
+                    presses.append(int(event.button))
+                drained = True
+                quiet_until = time.time() + settle
+            if not drained:
+                time.sleep(0.02)
+        return presses
 
 
 def _median(values: list[float]) -> float:
@@ -330,6 +461,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           host_before: tuple[int, int], host_after: tuple[int, int],
           locked: bool, page_errors: list[str], page_events: int,
           burst: dict | None = None, session: dict | None = None,
+          inputs: dict | None = None, cursor: dict | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
 
@@ -420,6 +552,59 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
             problems.append(
                 "session opened %sx / closed %sx during the run"
                 % (session.get("opens"), session.get("closes")))
+    # Keys and wheel share the locked session with the motion, so they answer
+    # the two questions the motion cannot: a locked page still has a keyboard,
+    # and scrolling must not smuggle a position past the lock.
+    if inputs is not None:
+        key = inputs.get("key") or {}
+        wire = key.get("wire") or []
+        downs = sum(1 for k in wire if k.get("down"))
+        ups = sum(1 for k in wire if not k.get("down"))
+        if downs < 1 or ups < 1:
+            problems.append(
+                "%s was pressed while locked but the page sent %d down / %d up"
+                % (key.get("code") or "a key", downs, ups))
+        if any(k.get("position") for k in wire):
+            problems.append("a key event carried a position while locked")
+        if not key.get("held"):
+            problems.append(
+                "the host never held %s: the press did not reach the host keyboard"
+                % (key.get("code") or "the key"))
+        elif not key.get("released"):
+            problems.append(
+                "the host still holds %s after the release" % (key.get("code") or "the key"))
+        wheel = inputs.get("wheel") or {}
+        notches = int(wheel.get("notches") or 0)
+        wheel_wire = wheel.get("wire") or []
+        if notches and not wheel_wire:
+            problems.append(
+                "the locked page sent no wheel event for %d notch(es)" % notches)
+        if any(w.get("position") for w in wheel_wire):
+            problems.append("a wheel event carried a position while locked")
+        presses = wheel.get("presses") or []
+        if notches:
+            if len(presses) != notches:
+                problems.append(
+                    "the host saw %d wheel button press(es) for %d notch(es)"
+                    % (len(presses), notches))
+            elif wheel.get("buttons") and presses[0] not in wheel["buttons"]:
+                problems.append(
+                    "the host wheel arrived as button %d, not %s"
+                    % (presses[0], wheel["buttons"]))
+    if cursor is not None:
+        report = cursor.get("report")
+        if not report:
+            problems.append(
+                "the host sent no cursor-position while the pointer was locked")
+        else:
+            dx = float(report["x"]) - float(host_after[0])
+            dy = float(report["y"]) - float(host_after[1])
+            slack = float(cursor.get("tolerance") or 2.0)
+            if abs(dx) > slack or abs(dy) > slack:
+                problems.append(
+                    "the host's cursor-position landed at (%d,%d) but its pointer "
+                    "is at (%d,%d)" % (int(report["x"]), int(report["y"]),
+                                       int(host_after[0]), int(host_after[1])))
 
     return {
         "verdict": "fail" if problems else "pass",
@@ -441,6 +626,8 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
                  "expected": [round(expected_px[0], 1), round(expected_px[1], 1)]},
         "burst": burst,
         "session": session,
+        "inputs": inputs,
+        "cursor": cursor,
     }
 
 
@@ -464,6 +651,28 @@ def report_lines(result: dict) -> list[str]:
         burst = result["burst"]
         lines.append("  burst  %d moves in one frame window -> %d messages"
                      % (burst["events"], burst["messages"]))
+    inputs = result.get("inputs") or {}
+    key = inputs.get("key") or {}
+    if key:
+        held = "held" if key.get("held") else "NOT held"
+        released = "released" if key.get("released") else "still down"
+        lines.append(
+            "  keys   %s on the wire (%s) -> host %s then %s; %s carried a position"
+            % (key.get("code") or "?", "no position" if not key.get("position")
+               else "WITH a position", held, released,
+               "none" if not key.get("position") else "some"))
+    wheel = inputs.get("wheel") or {}
+    if wheel:
+        lines.append(
+            "  wheel  %d notch(es) -> %d wheel message(s) with no position, "
+            "host buttons %s"
+            % (int(wheel.get("notches") or 0), len(wheel.get("wire") or []),
+               wheel.get("presses") or []))
+    cursor = result.get("cursor") or {}
+    if cursor and cursor.get("report"):
+        report = cursor["report"]
+        lines.append("  cursor host reported (%d,%d) as the pointer's landing point"
+                     % (int(report["x"]), int(report["y"])))
     for problem in result["problems"]:
         lines.append("  FAIL   " + problem)
     return lines
@@ -491,6 +700,15 @@ def selftest() -> int:
             moves_while_locked=0, host_before=(600, 400), host_after=(840, 496),
             locked=True, page_errors=[], page_events=36, burst=dict(burst),
             session={"opens": 1, "closes": 0},
+            inputs={
+                "key": {"code": "KeyA", "host_keycode": 38, "held": True,
+                        "released": True,
+                        "wire": [{"down": True, "position": False},
+                                 {"down": False, "position": False}]},
+                "wheel": {"notches": 2, "presses": [4, 4], "buttons": [4],
+                          "wire": [{"dx": 0, "dy": -2, "position": False}]},
+            },
+            cursor={"report": {"x": 840, "y": 496}, "tolerance": 2.0},
         )
         base.update(overrides)
         return judge(**base)
@@ -542,9 +760,67 @@ def selftest() -> int:
     if reset["verdict"] != "fail" or not any("session opened" in p for p in reset["problems"]):
         failures.append("a reconnected session passed: %s" % reset["problems"])
 
+    # The keyboard: a press the host never saw is a lock that ate the key.
+    base_inputs = rel_run()["inputs"]
+
+    def with_inputs(**changes: Any) -> dict:
+        merged = {k: dict(v) for k, v in base_inputs.items()}
+        for target, fields in changes.items():
+            merged[target].update(fields)
+        return merged
+
+    lost_key = rel_run(inputs=with_inputs(key={"held": False}))
+    if lost_key["verdict"] != "fail" or not any("never held" in p for p in lost_key["problems"]):
+        failures.append("a key the host never held passed: %s" % lost_key["problems"])
+    stuck_key = rel_run(inputs=with_inputs(key={"released": False}))
+    if stuck_key["verdict"] != "fail" or not any("still holds" in p for p in stuck_key["problems"]):
+        failures.append("a key left down on the host passed: %s" % stuck_key["problems"])
+    unheard_key = rel_run(inputs=with_inputs(key={"wire": []}))
+    if unheard_key["verdict"] != "fail" or not any("sent 0 down / 0 up" in p
+                                                   for p in unheard_key["problems"]):
+        failures.append("a key the page never forwarded passed: %s" % unheard_key["problems"])
+    positioned_key = rel_run(inputs=with_inputs(
+        key={"wire": [{"down": True, "position": True},
+                      {"down": False, "position": False}]}))
+    if positioned_key["verdict"] != "fail" or not any(
+            "key event carried a position" in p for p in positioned_key["problems"]):
+        failures.append("a key carrying a position passed: %s" % positioned_key["problems"])
+
+    # The wheel: same story, plus the notch has to arrive as a host button.
+    silent_wheel = rel_run(inputs=with_inputs(wheel={"wire": []}))
+    if silent_wheel["verdict"] != "fail" or not any("no wheel event" in p
+                                                    for p in silent_wheel["problems"]):
+        failures.append("a wheel the page never sent passed: %s" % silent_wheel["problems"])
+    positioned_wheel = rel_run(inputs=with_inputs(
+        wheel={"wire": [{"dx": 0, "dy": -2, "position": True}]}))
+    if positioned_wheel["verdict"] != "fail" or not any(
+            "wheel event carried a position" in p for p in positioned_wheel["problems"]):
+        failures.append("a wheel carrying a position passed: %s" % positioned_wheel["problems"])
+    short_wheel = rel_run(inputs=with_inputs(wheel={"presses": [4]}))
+    if short_wheel["verdict"] != "fail" or not any("1 wheel button press" in p
+                                                   for p in short_wheel["problems"]):
+        failures.append("a wheel that lost a notch passed: %s" % short_wheel["problems"])
+    backward_wheel = rel_run(inputs=with_inputs(wheel={"presses": [5, 5]}))
+    if backward_wheel["verdict"] != "fail" or not any("arrived as button 5" in p
+                                                      for p in backward_wheel["problems"]):
+        failures.append("a wheel that scrolled the other way passed: %s"
+                        % backward_wheel["problems"])
+
+    # The host's own cursor report is a second view of the landing point.
+    off_cursor = rel_run(cursor={"report": {"x": 700, "y": 496}, "tolerance": 2.0})
+    if off_cursor["verdict"] != "fail" or not any("cursor-position landed" in p
+                                                  for p in off_cursor["problems"]):
+        failures.append("a cursor report away from the pointer passed: %s"
+                        % off_cursor["problems"])
+    no_cursor = rel_run(cursor={"report": None, "tolerance": 2.0})
+    if no_cursor["verdict"] != "fail" or not any("no cursor-position" in p
+                                                 for p in no_cursor["problems"]):
+        failures.append("a run without any cursor report passed: %s" % no_cursor["problems"])
+
     # The rendered lines name the three numbers a reader needs.
     rendered = report_lines(good)
-    for needle in ("lock   held", "24 rel messages", "moved +240/+96 px"):
+    for needle in ("lock   held", "24 rel messages", "moved +240/+96 px",
+                   "keys   KeyA", "wheel  2 notch", "cursor host reported (840,496)"):
         if not any(needle in line for line in rendered):
             failures.append("the report line %r is missing: %s" % (needle, rendered))
     if any("FAIL" in line for line in rendered):
@@ -558,7 +834,10 @@ def selftest() -> int:
     print("pointer-lock probe self-test: PASS (lock held, page rel sum vs "
           "dispatched motion, host displacement, absolute move while locked, "
           "missing lock, per-frame coalescing, rel after unlock, refused lock, "
-          "session reset, report lines)")
+          "session reset, key reaching the host keyboard, key left down, key "
+          "the page never sent, key carrying a position, wheel notches on the "
+          "wire and as host buttons, wheel carrying a position, missing cursor "
+          "report, cursor landing point, report lines)")
     return 0
 
 
@@ -602,7 +881,11 @@ async def wait_still(cursor: "HostCursor", quiet: float = 0.35,
 
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-lock-"))
-    core = Core(args.core, str(Path(args.web_root).resolve()), workdir, args.code)
+    core = Core(args.core, str(Path(args.web_root).resolve()), workdir, args.code,
+                # The pointer-lock page draws the host cursor from
+                # `cursor-position`; the host only sends it when the remote
+                # cursor is enabled, which is off by default.
+                extra_settings={"show_remote_cursor": "1"})
     chrome = find_chrome(args.chrome)
     cursor = HostCursor()
     profile = workdir / "chrome-profile"
@@ -662,6 +945,33 @@ async def run(args: argparse.Namespace) -> int:
         await cdp.open()
         await cdp.send("Runtime.enable")
         await cdp.send("Page.enable")
+        # Cursor reports come back from the host on the page's own socket.
+        # Reading them at the protocol level (CDP) keeps the criterion on the
+        # host's message instead of on the page's copy of it -- and it works
+        # for a socket the page opened before any script could hook it.
+        cursor_reports: list[dict] = []
+
+        def on_frame(params: dict) -> None:
+            response = params.get("response") or {}
+            if response.get("opcode") != 1:
+                return
+            payload = response.get("payloadData") or ""
+            if "cursor-position" not in payload:
+                return
+            try:
+                data = json.loads(payload)
+            except Exception:  # noqa: BLE001 - not a JSON text frame
+                return
+            if data.get("type") != "cursor-position":
+                return
+            if data.get("visible") is not True:
+                return
+            cursor_reports.append({"x": int(data.get("x") or 0),
+                                   "y": int(data.get("y") or 0),
+                                   "at": time.time()})
+
+        cdp.on("Network.webSocketFrameReceived", on_frame)
+        await cdp.send("Network.enable")
         await cdp.send("Page.navigate", {"url": core.ui_url})
         await wait_for(
             lambda: cdp.eval("location.href.includes('?client=') &&"
@@ -846,6 +1156,78 @@ async def run(args: argparse.Namespace) -> int:
         # message in flight would be missing from the displacement and read as
         # a host that lost motion.
         after = await wait_still(cursor)
+
+        # The lock does not stop the keyboard or the wheel. A key pressed while
+        # the pointer is locked must still reach the host keyboard -- read back
+        # with `XQueryKeymap`, the server's own state -- and a wheel notch must
+        # arrive as a real button press. Neither may carry a position: a locked
+        # page has none, and one would drag the remote pointer.
+        key_code = "KeyA"
+        key_keycode = cursor.keycode("a")
+        key_state: dict = {"code": key_code, "keysym": "a",
+                           "host_keycode": key_keycode, "held": False,
+                           "released": False}
+        try:
+            await cdp.send("Input.dispatchKeyEvent", {
+                "type": "keyDown", "code": key_code, "key": "a",
+                "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65})
+            key_state["held"] = bool(await wait_for(
+                lambda: cursor.key_held(key_keycode),
+                f"the host keyboard to hold keycode {key_keycode}", timeout=4))
+            await cdp.send("Input.dispatchKeyEvent", {
+                "type": "keyUp", "code": key_code, "key": "a",
+                "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65})
+            key_state["released"] = bool(await wait_for(
+                lambda: not cursor.key_held(key_keycode),
+                f"the host keyboard to release keycode {key_keycode}", timeout=4))
+        except RuntimeError as exc:
+            print(f"warning: the key did not complete on the host: {exc}")
+        print(f"keys    {key_code} -> host keycode {key_keycode} "
+              f"held={key_state['held']} released={key_state['released']}")
+
+        # One wheel event worth two notches (the client's pixel unit is 100 px
+        # per notch), delivered at the middle of the picture. The page turns it
+        # into one `wheel` message with no position; the host turns each notch
+        # into a button 4/5 press, which the probe watches on the root window.
+        notches = args.wheel_notches
+        wheel_state: dict = {"notches": notches, "wire": [], "presses": [],
+                             "buttons": [4, 5]}
+        if notches > 0:
+            cursor.watch_buttons()
+            await cdp.send("Input.dispatchMouseEvent", {
+                "type": "mouseWheel",
+                "x": rect["x"] + rect["w"] * 0.5,
+                "y": rect["y"] + rect["h"] * 0.5,
+                "deltaX": 0, "deltaY": -100 * notches,
+                "button": "none", "buttons": 0})
+            wheel_state["presses"] = cursor.button_presses(settle=0.6)
+            # Negative deltaY is a scroll up: X11 button 4, one press per notch.
+            wheel_state["buttons"] = [4]
+            print(f"wheel   {notches} notch(es) -> host button presses "
+                  f"{wheel_state['presses']}")
+
+        # Where the host says its cursor is, as it reports it to the page. The
+        # report is only sent when the position changes, so the last one after
+        # the sweep began *is* the landing point -- waiting for a newer one
+        # would wait forever on a pointer that came to rest. The criterion is a
+        # second view of the same point the X read above measured.
+        fresh: list[dict] = [r for r in cursor_reports if r["at"] >= sweep_started]
+        deadline = time.time() + 1.5
+        while not fresh and time.time() < deadline:
+            await asyncio.sleep(0.05)
+            fresh = [r for r in cursor_reports if r["at"] >= sweep_started]
+        cursor_state: dict = {
+            "report": ({"x": fresh[-1]["x"], "y": fresh[-1]["y"],
+                        "age_ms": round((time.time() - fresh[-1]["at"]) * 1000.0, 1)}
+                       if fresh else None),
+            "tolerance": 2.0,
+        }
+        if fresh:
+            print(f"cursor  host reported ({fresh[-1]['x']},{fresh[-1]['y']}) "
+                  f"{(time.time() - fresh[-1]['at']) * 1000.0:.0f} ms ago")
+        else:
+            print("cursor  the host sent no cursor-position during the lock")
+
         page_now_ms = await cdp.eval("Date.now()")
         skew_ms = float(page_now_ms) - time.time() * 1000.0
         probe = await cdp.eval("window.__lockProbe") or {}
@@ -878,6 +1260,22 @@ async def run(args: argparse.Namespace) -> int:
             burst = {"events": burst_events, "messages": len(burst_rels),
                      "seconds": round(burst_seconds, 2)}
         moves_while_locked = len(probe.get("moves") or [])
+        key_wire = [k for k in (probe.get("keys") or []) if k.get("locked")]
+        wheel_wire = [w for w in (probe.get("wheels") or []) if w.get("locked")]
+        inputs = {
+            "key": dict(key_state,
+                        wire=[{"down": bool(k.get("down")),
+                               "position": bool(k.get("x") or k.get("y")),
+                               "at": k.get("t")} for k in key_wire],
+                        position=any(bool(k.get("x") or k.get("y"))
+                                     for k in key_wire)),
+            "wheel": dict(wheel_state,
+                          wire=[{"dx": w.get("dx"), "dy": w.get("dy"),
+                                 "position": bool(w.get("x") or w.get("y")),
+                                 "at": w.get("t")} for w in wheel_wire],
+                          position=any(bool(w.get("x") or w.get("y"))
+                                       for w in wheel_wire)),
+        }
 
         lines = core.diag_log().read_text(errors="replace").splitlines()
         session_id = None
@@ -897,7 +1295,7 @@ async def run(args: argparse.Namespace) -> int:
             locked=locked_during,
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
-            burst=burst, session=session)
+            burst=burst, session=session, inputs=inputs, cursor=cursor_state)
 
         print()
         print("--- pointer lock -------------------------------------------")
@@ -960,6 +1358,7 @@ def main() -> int:
     parser.add_argument("--step-y", type=int, default=4)
     parser.add_argument("--interval-ms", type=float, default=16.0)
     parser.add_argument("--burst-moves", type=int, default=12)
+    parser.add_argument("--wheel-notches", type=int, default=2)
     parser.add_argument("--lock-timeout", type=float, default=8.0)
     parser.add_argument("--json")
     parser.add_argument("--self-test", action="store_true")
