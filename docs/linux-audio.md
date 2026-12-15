@@ -89,6 +89,11 @@ ready 行同时给出 `"audio":"pulse","audio_note":"48000 Hz, 2 ch, quality bal
 `/api/stats` 的 `audio.backend` 同一名字，例如 `pulse`），和 `input_backend`、
 `clipboard_backend` 对齐；老宿主没有这个字段，观看端按缺失处理。
 
+首页本机卡片的「音频回环」芯片也一样：`/api/device` 在 `capabilities.audio` 旁边带
+一个 `audio` 对象（`available`、`backend`、`note`，与 `/api/state`、`/api/info` 同形），
+可用时悬停提示 `回环音频后端：pulse` 这类后端名，不可用时提示 `note` 里的原因；
+老宿主不给这个对象时芯片只有标签，不显示空提示。
+
 说明 `make_audio_source()` 在 Linux 上真的返回了一个可用源（此前这里只会得到
 `audio capture is not implemented on this platform`，`audio_hub` 根本不会被建出来）。
 

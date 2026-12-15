@@ -1013,7 +1013,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 说明当前会话下剪贴板实际可达范围（Wayland 主机才有）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`），关闭或降级原因/设备格式在 `audio.note`，值与 `/healthz` 的 `services.audio_note` 相同 |
 | GET | `/api/transports` | 否 | 传输协商表：可用性、端口、推荐顺序 |
 | POST | `/api/login` | 否 | 用长期/临时授权码登录/解锁；返回 `session_token`；失败限速 |
-| GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态、`capabilities`（含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`，`audio` 与 `/api/state` 的 `audio.available` 同源）；锁定时 423 |
+| GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态、`capabilities`（含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`，`audio` 与 `/api/state` 的 `audio.available` 同源）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`）与 `audio.note`（同 `services.audio_note`），首页的音频芯片据此悬停提示后端名或关闭原因；锁定时 423 |
 | GET | `/api/discovery` | 是 + 仅回环 | 局域网发现的设备列表 |
 | GET | `/api/settings` | 是 + 仅回环 | 安全设置与长期授权码 |
 | POST | `/api/settings?allow_remote=&allow_web=&discovery=&name=&ip_allowlist=` | 是 + 仅回环 | 修改安全设置 |

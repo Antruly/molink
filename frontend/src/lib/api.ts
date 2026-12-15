@@ -42,6 +42,11 @@ export interface DeviceInfo {
   host: string
   port: number
   capabilities: DeviceCapabilities
+  /// Loopback audio in the same shape `/api/state` and `/api/info` use:
+  /// `backend` and `note` repeat `/healthz`'s `services.audio` /
+  /// `services.audio_note`, so the home page can name the backend (or explain
+  /// the missing audio) before any session exists.
+  audio?: { available?: boolean; backend?: string; note?: string }
   addresses?: string[]
   code?: AuthCode
 }

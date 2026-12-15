@@ -57,3 +57,22 @@ export function audioVerdict(
   const backend = typeof audio.backend === 'string' ? audio.backend.trim() : ''
   return { available, off: !available, note, backend }
 }
+
+/// What the home page's audio chip should say on hover, from the same `audio`
+/// block `/api/state` and `/api/info` carry: the backend that feeds loopback
+/// when the host has audio, or the reason it has none. Null when the core does
+/// not report the block, or reports nothing worth printing (an available host
+/// without a backend name, an off host without a note) — the chip then stays a
+/// plain label instead of an empty tooltip.
+export function audioChipHint(
+  audio: HostAudioCounts | null | undefined,
+): { kind: 'backend' | 'note'; value: string } | null {
+  const verdict = audioVerdict(audio)
+  if (!verdict) return null
+  if (verdict.available) {
+    return verdict.backend === ''
+      ? null
+      : { kind: 'backend', value: verdict.backend }
+  }
+  return verdict.note === '' ? null : { kind: 'note', value: verdict.note }
+}

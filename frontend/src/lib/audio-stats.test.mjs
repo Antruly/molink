@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
+  audioChipHint,
   audioVerdict,
   welcomeAudioBackend,
   welcomeAudioNote,
@@ -117,4 +118,30 @@ test('both locales have the toolbar backend hint with its placeholder', () => {
     assert.equal(typeof hint, 'string', `${file} has session.audioBackendHint`)
     assert.match(hint, /\{\{backend\}\}/, `${file} keeps {{backend}}`)
   }
+})
+
+test('the home audio chip names the loopback backend when audio works', () => {
+  assert.deepEqual(
+    audioChipHint({ available: true, backend: ' pulse ' }),
+    { kind: 'backend', value: 'pulse' },
+  )
+})
+
+test('a working host without a backend name leaves the chip plain', () => {
+  assert.equal(audioChipHint({ available: true }), null)
+  assert.equal(audioChipHint({ available: true, backend: '  ' }), null)
+})
+
+test('the home audio chip explains a host without audio', () => {
+  assert.deepEqual(
+    audioChipHint({ available: false, note: ' no sound server on this host ' }),
+    { kind: 'note', value: 'no sound server on this host' },
+  )
+})
+
+test('no audio block or no reason leaves the chip without a tooltip', () => {
+  assert.equal(audioChipHint(undefined), null)
+  assert.equal(audioChipHint(null), null)
+  assert.equal(audioChipHint({ available: false }), null)
+  assert.equal(audioChipHint({ available: false, note: 7 }), null)
 })
