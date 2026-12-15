@@ -35,8 +35,8 @@ The verdict covers both directions of the contract:
   * ending the lock (the same path Esc takes) closes the queue: motion after it
     must not produce another rel message.
 
-The lock does not cover the keyboard or the wheel, so the probe presses and
-scrolls while held, and judges both against the X server:
+The lock does not cover the keyboard, the wheel or the buttons, so the probe
+presses, scrolls and clicks while held, and judges each against the X server:
 
   * a key pressed while locked reaches the host keyboard -- `XQueryKeymap`
     shows it held, and released after the key-up -- and the `k: "key"` message
@@ -44,6 +44,10 @@ scrolls while held, and judges both against the X server:
   * a wheel notch arrives as a wheel message with no position, and as a real
     button 4/5 press on the host (a `ButtonPress` selection on the root
     window), one press per notch in the right direction;
+  * a left click arrives as a `button` down and a `button` up with no position,
+    and as a real button 1 press *and release* on the host -- a release the
+    server never saw is a button left stuck down on the user's desktop, which
+    looks like a working click from inside the browser;
   * the host's own `cursor-position` report lands where `XQueryPointer` says
     the pointer is: a second view of the same landing point, over a different
     path (the page's socket).
@@ -51,8 +55,10 @@ scrolls while held, and judges both against the X server:
 `--self-test` runs the analysis on synthetic runs (no host, no browser): a good
 run passes, and a lost host displacement, an absolute move while locked, a
 missing rel claim, one message per move, a rel after unlock, a key the host
-never held (or left down), a wheel that carried a position or lost a notch, and
-a cursor report away from the pointer are each rejected on their own line.
+never held (or left down), a wheel that carried a position or lost a notch, a
+click whose press or release never reached the wire, the host or came back in
+the wrong order, and a cursor report away from the pointer are each rejected
+on their own line.
 
 Requirements: an X display for the host, headless Chrome, and libX11 for the
 pointer read. On CI: `xvfb-run -a python3 tools/pointerlock_probe.py ...`.
@@ -153,7 +159,7 @@ OPEN_MENU_JS = """
 PROBE_JS = """
 (() => {
   const probe = window.__lockProbe = {
-    rels: [], moves: [], keys: [], wheels: [], events: 0, locked: null,
+    rels: [], moves: [], keys: [], wheels: [], buttons: [], events: 0, locked: null,
     lockAt: null, unlockAt: null, errors: [], started: performance.now(),
     browser: { dx: 0, dy: 0, moves: 0, samples: [] },
   };
@@ -194,9 +200,14 @@ PROBE_JS = """
         if (locked && (event.x !== undefined || event.y !== undefined)) {
           probe.errors.push('wheel event carried a position');
         }
-      } else if (event.k === 'button' && locked &&
-                 (event.x !== undefined || event.y !== undefined)) {
-        probe.errors.push('button event carried a position');
+      } else if (event.k === 'button') {
+        probe.buttons.push({ t: Date.now(), button: event.button,
+                             down: event.down !== false,
+                             x: event.x !== undefined, y: event.y !== undefined,
+                             locked });
+        if (locked && (event.x !== undefined || event.y !== undefined)) {
+          probe.errors.push('button event carried a position');
+        }
       }
     }
     // Positions belong to the unlocked pointer. While locked the client must
@@ -294,9 +305,12 @@ class HostCursor:
     window)? Both are the X server's own view, like the pointer.
     """
 
-    # X.h: ButtonPressMask is 1 << 2, ButtonPress is event type 4.
+    # X.h: ButtonPressMask is 1 << 2, ButtonReleaseMask 1 << 3; the event types
+    # are 4 and 5.
     BUTTON_PRESS_MASK = 1 << 2
+    BUTTON_RELEASE_MASK = 1 << 3
     BUTTON_PRESS = 4
+    BUTTON_RELEASE = 5
 
     def __init__(self, display_name: str | None = None) -> None:
         library = ctypes.util.find_library("X11")
@@ -374,21 +388,28 @@ class HostCursor:
         return bool(raw[keycode // 8] & (1 << (keycode % 8)))
 
     def watch_buttons(self) -> None:
-        """Turns this connection into a listener for root-window button presses.
+        """Turns this connection into a listener for root-window buttons.
 
         A wheel notch is not state a query can read back -- X11 turns it into a
         press and release of button 4/5 -- so the probe selects those events on
-        the root window and counts them as they arrive.
+        the root window and counts them as they arrive. Releases are selected
+        too: a click whose release the server never saw leaves the button held
+        down on the user's desktop, and only the server can say which happened.
         """
-        self.x11.XSelectInput(self.display, self.root, self.BUTTON_PRESS_MASK)
+        self.x11.XSelectInput(self.display, self.root,
+                              self.BUTTON_PRESS_MASK | self.BUTTON_RELEASE_MASK)
         self.x11.XSync(self.display, False)
         self._watching_buttons = True
 
-    def button_presses(self, settle: float = 0.4) -> list[int]:
-        """Drains the presses that arrived, waiting @p settle s for quiet."""
+    def button_events(self, settle: float = 0.4) -> list[tuple[int, bool]]:
+        """Drains the presses and releases that arrived, waiting @p settle s.
+
+        Each entry is `(button, down)`: down for `ButtonPress`, up for
+        `ButtonRelease`, in the order the server delivered them.
+        """
         if not self._watching_buttons:
             raise RuntimeError("watch_buttons() was not called")
-        presses: list[int] = []
+        events: list[tuple[int, bool]] = []
         quiet_until = time.time() + settle
         while time.time() < quiet_until:
             drained = False
@@ -397,12 +418,18 @@ class HostCursor:
                 event = ctypes.cast(self._event,
                                     ctypes.POINTER(XButtonEvent)).contents
                 if event.type == self.BUTTON_PRESS:
-                    presses.append(int(event.button))
+                    events.append((int(event.button), True))
+                elif event.type == self.BUTTON_RELEASE:
+                    events.append((int(event.button), False))
                 drained = True
                 quiet_until = time.time() + settle
             if not drained:
                 time.sleep(0.02)
-        return presses
+        return events
+
+    def button_presses(self, settle: float = 0.4) -> list[int]:
+        """Drains just the presses, one entry per press."""
+        return [button for button, down in self.button_events(settle) if down]
 
 
 def _median(values: list[float]) -> float:
@@ -462,6 +489,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           locked: bool, page_errors: list[str], page_events: int,
           burst: dict | None = None, session: dict | None = None,
           inputs: dict | None = None, cursor: dict | None = None,
+          click: dict | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
 
@@ -591,6 +619,37 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
                 problems.append(
                     "the host wheel arrived as button %d, not %s"
                     % (presses[0], wheel["buttons"]))
+    # A click is two claims the browser cannot check for the user: the press
+    # reached the host, and so did the release. A release the server never saw
+    # leaves a button held down on the desktop -- the session then drags
+    # whatever window happens to be under the pointer.
+    if click is not None:
+        button = int(click.get("button") or 1)
+        click_wire = click.get("wire") or []
+        downs = [w for w in click_wire if w.get("down")]
+        ups = [w for w in click_wire if not w.get("down")]
+        if not downs or not ups:
+            problems.append(
+                "a locked click reached the wire as %d down / %d up"
+                % (len(downs), len(ups)))
+        elif int(downs[0].get("button") or 0) != button:
+            problems.append(
+                "the locked page sent button %d for a button %d click"
+                % (int(downs[0].get("button") or 0), button))
+        if any(w.get("position") for w in click_wire):
+            problems.append("a button event carried a position while locked")
+        host_events = [(int(b), bool(down)) for b, down in (click.get("host") or [])]
+        saw_down = [i for i, (b, down) in enumerate(host_events) if down and b == button]
+        saw_up = [i for i, (b, down) in enumerate(host_events) if not down and b == button]
+        if not saw_down:
+            problems.append("the host never saw button %d pressed" % button)
+        elif not saw_up:
+            problems.append(
+                "the host still holds button %d after the release: the click "
+                "left the button down" % button)
+        elif saw_up[0] < saw_down[0]:
+            problems.append(
+                "the host saw button %d released before it was pressed" % button)
     if cursor is not None:
         report = cursor.get("report")
         if not report:
@@ -627,6 +686,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         "burst": burst,
         "session": session,
         "inputs": inputs,
+        "click": click,
         "cursor": cursor,
     }
 
@@ -668,6 +728,20 @@ def report_lines(result: dict) -> list[str]:
             "host buttons %s"
             % (int(wheel.get("notches") or 0), len(wheel.get("wire") or []),
                wheel.get("presses") or []))
+    click = result.get("click") or {}
+    if click:
+        wire = click.get("wire") or []
+        host = click.get("host") or []
+        downs = sum(1 for w in wire if w.get("down"))
+        ups = sum(1 for w in wire if not w.get("down"))
+        positions = [w for w in wire if w.get("position")]
+        host_text = ", ".join(
+            "button %d %s" % (int(b), "down" if down else "up") for b, down in host)
+        lines.append(
+            "  click  button %d -> %d down / %d up on the wire (%s position); "
+            "host saw %s"
+            % (int(click.get("button") or 1), downs, ups,
+               "WITH a" if positions else "no", host_text or "nothing"))
     cursor = result.get("cursor") or {}
     if cursor and cursor.get("report"):
         report = cursor["report"]
@@ -708,7 +782,13 @@ def selftest() -> int:
                 "wheel": {"notches": 2, "presses": [4, 4], "buttons": [4],
                           "wire": [{"dx": 0, "dy": -2, "position": False}]},
             },
-            cursor={"report": {"x": 840, "y": 496}, "tolerance": 2.0},
+            cursor=dict(report={"x": 840, "y": 496}, tolerance=2.0),
+            click={
+                "button": 1,
+                "wire": [{"button": 1, "down": True, "position": False},
+                         {"button": 1, "down": False, "position": False}],
+                "host": [[1, True], [1, False]],
+            },
         )
         base.update(overrides)
         return judge(**base)
@@ -806,6 +886,57 @@ def selftest() -> int:
         failures.append("a wheel that scrolled the other way passed: %s"
                         % backward_wheel["problems"])
 
+    # The click: two claims, and the second one is the dangerous one. Each
+    # failure below is something a real locked session has been seen to do.
+    base_click = rel_run()["click"]
+
+    def with_click(**changes: Any) -> dict:
+        merged = {"button": base_click["button"],
+                  "wire": [dict(w) for w in base_click["wire"]],
+                  "host": [list(e) for e in base_click["host"]]}
+        merged.update(changes)
+        return merged
+
+    no_press = rel_run(click=with_click(
+        wire=[{"button": 1, "down": False, "position": False}]))
+    if no_press["verdict"] != "fail" or not any("0 down / 1 up" in p
+                                                for p in no_press["problems"]):
+        failures.append("a click without a press passed: %s" % no_press["problems"])
+    no_release = rel_run(click=with_click(
+        wire=[{"button": 1, "down": True, "position": False}]))
+    if no_release["verdict"] != "fail" or not any("1 down / 0 up" in p
+                                                  for p in no_release["problems"]):
+        failures.append("a click whose release the page never sent passed: %s"
+                        % no_release["problems"])
+    wrong_button = rel_run(click=with_click(
+        wire=[{"button": 2, "down": True, "position": False},
+              {"button": 2, "down": False, "position": False}]))
+    if wrong_button["verdict"] != "fail" or not any("sent button 2" in p
+                                                    for p in wrong_button["problems"]):
+        failures.append("a click that arrived as another button passed: %s"
+                        % wrong_button["problems"])
+    placed_click = rel_run(click=with_click(
+        wire=[{"button": 1, "down": True, "position": True},
+              {"button": 1, "down": False, "position": False}]))
+    if placed_click["verdict"] != "fail" or not any(
+            "button event carried a position" in p for p in placed_click["problems"]):
+        failures.append("a click carrying a position passed: %s" % placed_click["problems"])
+    lost_press = rel_run(click=with_click(host=[[1, False]]))
+    if lost_press["verdict"] != "fail" or not any("never saw button 1 pressed" in p
+                                                  for p in lost_press["problems"]):
+        failures.append("a click the host never saw pressed passed: %s"
+                        % lost_press["problems"])
+    stuck_click = rel_run(click=with_click(host=[[1, True]]))
+    if stuck_click["verdict"] != "fail" or not any("still holds button 1" in p
+                                                   for p in stuck_click["problems"]):
+        failures.append("a click that left the button down on the host passed: %s"
+                        % stuck_click["problems"])
+    reversed_click = rel_run(click=with_click(host=[[1, False], [1, True]]))
+    if reversed_click["verdict"] != "fail" or not any("released before it was pressed" in p
+                                                      for p in reversed_click["problems"]):
+        failures.append("a release before the press passed: %s"
+                        % reversed_click["problems"])
+
     # The host's own cursor report is a second view of the landing point.
     off_cursor = rel_run(cursor={"report": {"x": 700, "y": 496}, "tolerance": 2.0})
     if off_cursor["verdict"] != "fail" or not any("cursor-position landed" in p
@@ -820,7 +951,9 @@ def selftest() -> int:
     # The rendered lines name the three numbers a reader needs.
     rendered = report_lines(good)
     for needle in ("lock   held", "24 rel messages", "moved +240/+96 px",
-                   "keys   KeyA", "wheel  2 notch", "cursor host reported (840,496)"):
+                   "keys   KeyA", "wheel  2 notch", "button 1 -> 1 down / 1 up",
+                   "host saw button 1 down, button 1 up",
+                   "cursor host reported (840,496)"):
         if not any(needle in line for line in rendered):
             failures.append("the report line %r is missing: %s" % (needle, rendered))
     if any("FAIL" in line for line in rendered):
@@ -836,8 +969,12 @@ def selftest() -> int:
           "missing lock, per-frame coalescing, rel after unlock, refused lock, "
           "session reset, key reaching the host keyboard, key left down, key "
           "the page never sent, key carrying a position, wheel notches on the "
-          "wire and as host buttons, wheel carrying a position, missing cursor "
-          "report, cursor landing point, report lines)")
+          "wire and as host buttons, wheel carrying a position, click press "
+          "and release on the wire and on the host, click without a press, "
+          "click without a release, click as another button, click carrying a "
+          "position, click the host never saw, click left down on the host, "
+          "release before press, missing cursor report, cursor landing point, "
+          "report lines)")
     return 0
 
 
@@ -1185,6 +1322,25 @@ async def run(args: argparse.Namespace) -> int:
         print(f"keys    {key_code} -> host keycode {key_keycode} "
               f"held={key_state['held']} released={key_state['released']}")
 
+        # The lock does not stop the buttons either: a click while locked must
+        # reach the host as a real left press and a real release. The page
+        # sends the button alone (a position would drag the remote pointer to
+        # the edge the locked pointer is parked at), and the verdict is the
+        # server's own button events on the root window -- a release the server
+        # never saw leaves the button held down on the user's desktop.
+        click_state: dict = {"button": 1, "wire": [], "host": []}
+        cursor.watch_buttons()
+        click_x = rect["x"] + rect["w"] * 0.5
+        click_y = rect["y"] + rect["h"] * 0.5
+        for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+            await cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "x": click_x, "y": click_y,
+                "button": "left", "buttons": buttons, "clickCount": 1})
+            await asyncio.sleep(0.12)
+        click_state["host"] = [list(event) for event in cursor.button_events(settle=0.6)]
+        print("click   left press+release -> host button events %s"
+              % (click_state["host"],))
+
         # One wheel event worth two notches (the client's pixel unit is 100 px
         # per notch), delivered at the middle of the picture. The page turns it
         # into one `wheel` message with no position; the host turns each notch
@@ -1262,6 +1418,11 @@ async def run(args: argparse.Namespace) -> int:
         moves_while_locked = len(probe.get("moves") or [])
         key_wire = [k for k in (probe.get("keys") or []) if k.get("locked")]
         wheel_wire = [w for w in (probe.get("wheels") or []) if w.get("locked")]
+        click_wire = [b for b in (probe.get("buttons") or []) if b.get("locked")]
+        click = dict(click_state,
+                     wire=[{"button": b.get("button"), "down": bool(b.get("down")),
+                            "position": bool(b.get("x") or b.get("y")),
+                            "at": b.get("t")} for b in click_wire])
         inputs = {
             "key": dict(key_state,
                         wire=[{"down": bool(k.get("down")),
@@ -1295,7 +1456,8 @@ async def run(args: argparse.Namespace) -> int:
             locked=locked_during,
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
-            burst=burst, session=session, inputs=inputs, cursor=cursor_state)
+            burst=burst, session=session, inputs=inputs, cursor=cursor_state,
+            click=click)
 
         print()
         print("--- pointer lock -------------------------------------------")
