@@ -1697,6 +1697,36 @@ def main() -> int:
               device_caps.get("audio") is False,
               f"a host without audio does not claim audio in /api/device "
               f"({device_caps.get('audio')!r})")
+        # The home page's capability chip gets its tooltip from this object:
+        # same backend name and reason as /healthz and /api/state, so the
+        # page can name the loopback backend before any session exists.
+        device_audio = device.get("audio") or {}
+        check(device_audio.get("backend", "") ==
+              health_services.get("audio", ""),
+              f"/api/device names the same audio backend as /healthz "
+              f"({device_audio.get('backend')!r} vs "
+              f"{health_services.get('audio')!r})")
+        check(device_audio.get("backend", "") ==
+              state_audio.get("backend", ""),
+              f"/api/device audio backend agrees with /api/state "
+              f"({device_audio.get('backend')!r} vs "
+              f"{state_audio.get('backend')!r})")
+        check(device_audio.get("note", "") ==
+              health_services.get("audio_note", ""),
+              f"/api/device audio repeats the /healthz audio note "
+              f"({device_audio.get('note')!r} vs "
+              f"{health_services.get('audio_note')!r})")
+        check(isinstance(device_audio.get("available"), bool),
+              f"/api/device audio says whether it is available "
+              f"({device_audio.get('available')!r})")
+        check(device_audio.get("available") == device_caps.get("audio"),
+              f"/api/device audio.available matches its capability flag "
+              f"({device_audio.get('available')!r} vs "
+              f"{device_caps.get('audio')!r})")
+        check(bool(device_audio.get("note")) or
+              health_services.get("audio") != "none",
+              f"a host without audio says why in /api/device too "
+              f"({device_audio.get('note')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "

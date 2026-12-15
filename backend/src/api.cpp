@@ -2760,6 +2760,21 @@ app.get("/api/state",
             // /api/state and /api/info give as `audio.available`.
             j["capabilities"]["audio"] =
                 deps.audio != nullptr && deps.audio->available();
+            // The audio object in the same shape /api/state and /api/info
+            // carry: backend name and the reason/format note /healthz reports,
+            // so the home page can name the loopback backend (or explain the
+            // missing audio) before any session exists.
+            {
+              uvcpp_json audio;
+              audio["available"] =
+                  deps.audio != nullptr && deps.audio->available();
+              audio["backend"] =
+                  deps.audio ? deps.audio->backend() : std::string("none");
+              if (!deps.audio_note.empty()) {
+                audio["note"] = deps.audio_note;
+              }
+              j["audio"] = std::move(audio);
+            }
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
           });

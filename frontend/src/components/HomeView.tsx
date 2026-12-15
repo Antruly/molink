@@ -23,6 +23,7 @@ import {
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
+import { audioChipHint } from '../lib/audio-stats'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
 import { formatDisplayId } from '../lib/format'
@@ -46,13 +47,18 @@ function Capability({
   on,
   icon,
   label,
+  hint,
 }: {
   on: boolean
   icon: ReactNode
   label: string
+  hint?: string
 }) {
   return (
-    <span className={on ? 'chip chip-on' : 'chip'}>
+    <span
+      className={on ? 'chip chip-on' : 'chip'}
+      title={hint || undefined}
+    >
       {icon}
       {label}
     </span>
@@ -85,6 +91,16 @@ export function HomeView() {
   const setHistoryView = useAppStore((state) => state.setHistoryView)
   const serverState = useAppStore((state) => state.server)
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen)
+  // The host's loopback backend (or why there is none), the same words the
+  // stats card and the toolbar use; the home page reads /api/device's `audio`
+  // block so the audio chip can explain itself before any session exists.
+  const audioHintInfo = audioChipHint(device?.audio)
+  const audioHint =
+    audioHintInfo === null
+      ? ''
+      : audioHintInfo.kind === 'backend'
+        ? t('session.audioBackendHint', { backend: audioHintInfo.value })
+        : audioHintInfo.value
 
   const [noteRecent, setNoteRecent] = useState<RecentConnection | null>(null)
   const [rememberCode, setRememberCode] = useState(true)
@@ -617,6 +633,7 @@ export function HomeView() {
                       on={device.capabilities.audio}
                       icon={<Volume2 size={11} />}
                       label={t('home.capAudio')}
+                      hint={audioHint}
                     />
                   ) : null}
                 </div>
