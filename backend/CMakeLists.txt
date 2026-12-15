@@ -1733,6 +1733,25 @@ foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
 endforeach()
 add_test(NAME input_event COMMAND molink-core-input-event-test)
 
+# The proxy that decides which of two injectors takes a call on Windows. It is
+# header-only and platform-neutral, so the fakes are the whole fixture -- and
+# every method it forgets answers with the interface default instead of the
+# backend's, which is what hid pointer lock and the lock-key alignment on
+# Windows. Reaching the methods through `input_injector&` is what makes the
+# wrapper itself the thing under test.
+add_executable(molink-core-adaptive-input-test
+  tests/adaptive_input_test.cpp
+)
+target_include_directories(molink-core-adaptive-input-test PRIVATE src)
+set_target_properties(molink-core-adaptive-input-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+  string(TOUPPER "${uvp_config}" uvp_config_upper)
+  set_target_properties(molink-core-adaptive-input-test PROPERTIES
+    "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+endforeach()
+add_test(NAME adaptive_input COMMAND molink-core-adaptive-input-test)
+
 # Every KeyboardEvent.code the host understands, resolved for all three
 # platforms. Pure data: the Windows table is checked against the real VK_
 # constants on Windows, and the same table is exercised on Linux so a missing
