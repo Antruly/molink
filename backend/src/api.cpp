@@ -4395,6 +4395,21 @@ app.get("/api/state",
               j["capture"]["last_dirty_w"] = stats.last_dirty_w;
               j["capture"]["last_dirty_h"] = stats.last_dirty_h;
             }
+            // Loopback audio sits next to input/clipboard/capture: the backend
+            // name /healthz reports as services.audio (with "none" when off),
+            // whether it is actually recording, and the reason/format note
+            // /healthz carries as services.audio_note.
+            {
+              uvcpp_json audio;
+              audio["available"] =
+                  deps.audio != nullptr && deps.audio->available();
+              audio["backend"] =
+                  deps.audio ? deps.audio->backend() : std::string("none");
+              if (!deps.audio_note.empty()) {
+                audio["note"] = deps.audio_note;
+              }
+              j["audio"] = std::move(audio);
+            }
             j["sessions"] = deps.registry->size();
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();
