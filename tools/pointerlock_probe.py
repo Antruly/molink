@@ -52,6 +52,11 @@ presses, scrolls and clicks while held, and judges each against the X server:
     for the whole motion -- read from the server's button mask between the
     steps -- moves the pointer by the steps it carried, and comes up once at
     the end with no button left held;
+  * a modifier held over a click (Shift, Ctrl) reaches the host keyboard
+    before the button and is still down when the button event arrives -- read
+    from the `state` mask the server puts on its own `ButtonPress` -- and is
+    let go afterwards; a shifted click that arrives without the modifier is
+    indistinguishable from a plain click inside the browser;
   * the host's own `cursor-position` report lands where `XQueryPointer` says
     the pointer is: a second view of the same landing point, over a different
     path (the page's socket).
@@ -426,15 +431,17 @@ class HostCursor:
         self.x11.XSync(self.display, False)
         self._watching_buttons = True
 
-    def button_events(self, settle: float = 0.4) -> list[tuple[int, bool]]:
-        """Drains the presses and releases that arrived, waiting @p settle s.
+    def button_events_detail(self, settle: float = 0.4) -> list[dict]:
+        """Drains the buttons that arrived, with the state mask each carried.
 
-        Each entry is `(button, down)`: down for `ButtonPress`, up for
-        `ButtonRelease`, in the order the server delivered them.
+        Each entry is `{button, down, state}`: `state` is the modifier mask
+        the server put on the event, which is what the application under the
+        pointer reads -- a shifted click is a click whose `ButtonPress` had
+        `ShiftMask` set, not a click that also happened to send a key.
         """
         if not self._watching_buttons:
             raise RuntimeError("watch_buttons() was not called")
-        events: list[tuple[int, bool]] = []
+        events: list[dict] = []
         quiet_until = time.time() + settle
         while time.time() < quiet_until:
             drained = False
@@ -443,14 +450,24 @@ class HostCursor:
                 event = ctypes.cast(self._event,
                                     ctypes.POINTER(XButtonEvent)).contents
                 if event.type == self.BUTTON_PRESS:
-                    events.append((int(event.button), True))
+                    events.append({"button": int(event.button), "down": True,
+                                   "state": int(event.state)})
                 elif event.type == self.BUTTON_RELEASE:
-                    events.append((int(event.button), False))
+                    events.append({"button": int(event.button), "down": False,
+                                   "state": int(event.state)})
                 drained = True
                 quiet_until = time.time() + settle
             if not drained:
                 time.sleep(0.02)
         return events
+
+    def button_events(self, settle: float = 0.4) -> list[tuple[int, bool]]:
+        """Drains the presses and releases that arrived, waiting @p settle s.
+
+        Each entry is `(button, down)`: down for `ButtonPress`, up for
+        `ButtonRelease`, in the order the server delivered them.
+        """
+        return [(e["button"], e["down"]) for e in self.button_events_detail(settle)]
 
     def button_presses(self, settle: float = 0.4) -> list[int]:
         """Drains just the presses, one entry per press."""
@@ -515,6 +532,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           burst: dict | None = None, session: dict | None = None,
           inputs: dict | None = None, cursor: dict | None = None,
           click: dict | None = None, drag: dict | None = None,
+          modifier_clicks: list[dict] | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
 
@@ -735,6 +753,49 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
                     "%.0f/%.0f px" % (float(moved[0]), float(moved[1]),
                                       drag_px[0], drag_px[1]))
 
+    # A modifier click asks the question the plain click cannot: the button
+    # message carries no flags, so a shifted click is only shifted on the host
+    # if the key reached the host keyboard *before* the button and was still
+    # down when it arrived. The server puts that state in the button event
+    # itself, which is what the application under the pointer reads -- a
+    # missing bit is a range selection that collapsed into a plain click, and
+    # the page cannot tell the difference.
+    for entry in modifier_clicks or []:
+        code = entry.get("code") or "a modifier"
+        keysym = entry.get("keysym") or code
+        mask = int(entry.get("mask") or 0)
+        wire = entry.get("wire") or []
+        downs = sum(1 for w in wire if w.get("down"))
+        ups = sum(1 for w in wire if not w.get("down"))
+        if downs < 1 or ups < 1:
+            problems.append(
+                "%s was held over a click but the page sent %d down / %d up"
+                % (code, downs, ups))
+        if any(w.get("position") for w in wire):
+            problems.append(
+                "the %s key event carried a position while locked" % code)
+        if not entry.get("held"):
+            problems.append(
+                "the host never held %s before the click: the modifier did not "
+                "reach the host keyboard" % keysym)
+        elif not entry.get("released"):
+            problems.append(
+                "the host still holds %s after the click: the next click on the "
+                "desktop would land shifted" % keysym)
+        host = [(int(b), bool(down)) for b, down in (entry.get("host") or [])]
+        if not any(down and b == 1 for b, down in host):
+            problems.append(
+                "the %s click never reached the host" % code)
+        elif not any(not down and b == 1 for b, down in host):
+            problems.append(
+                "the %s click left button 1 down on the host" % code)
+        press_state = entry.get("press_state")
+        if entry.get("state_known") and press_state is not None and mask:
+            if not (int(press_state) & mask):
+                problems.append(
+                    "the click reached the host without %s in the button "
+                    "event's state: the desktop saw a plain click" % keysym)
+
     if cursor is not None:
         report = cursor.get("report")
         if not report:
@@ -773,6 +834,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         "inputs": inputs,
         "click": click,
         "drag": drag,
+        "modifier_clicks": modifier_clicks or [],
         "cursor": cursor,
     }
 
@@ -848,6 +910,19 @@ def report_lines(result: dict) -> list[str]:
                "yes" if drag.get("held_after_press") and drag.get("held_after_motion")
                else "no",
                "yes" if not drag.get("held_after_release") else "no"))
+    for entry in result.get("modifier_clicks") or []:
+        mask = int(entry.get("mask") or 0)
+        state = entry.get("press_state")
+        carried = ("yes" if state is not None and (int(state) & mask) else "no")
+        lines.append(
+            "  mod    %s on the wire -> host %s %s; the button 1 press carried "
+            "the modifier: %s"
+            % (entry.get("code") or "?",
+               entry.get("keysym") or "?",
+               "held then released" if entry.get("held") and entry.get("released")
+               else ("held, NOT released" if entry.get("held")
+                     else "never held"),
+               carried))
     cursor = result.get("cursor") or {}
     if cursor and cursor.get("report"):
         report = cursor["report"]
@@ -905,6 +980,14 @@ def selftest() -> int:
                 "held_after_release": False, "held_steps": [True] * 6,
                 "moved": [60, 24], "steps": 6,
             },
+            modifier_clicks=[{
+                "code": "ShiftLeft", "keysym": "Shift_L", "host_keycode": 50,
+                "mask": 1, "held": True, "released": True,
+                "wire": [{"down": True, "position": False, "at": 1.0},
+                         {"down": False, "position": False, "at": 30.0}],
+                "host": [[1, True], [1, False]],
+                "press_state": 1, "state_known": True,
+            }],
         )
         base.update(overrides)
         return judge(**base)
@@ -1112,6 +1195,59 @@ def selftest() -> int:
             "drag button event carried a position" in p for p in placed_drag["problems"]):
         failures.append("a drag carrying a position passed: %s" % placed_drag["problems"])
 
+    # A modifier over a click: the key has to be down when the button arrives,
+    # and the server's own button event is the only place that shows it.
+    base_mod = rel_run()["modifier_clicks"][0]
+
+    def with_mod(**changes: Any) -> list[dict]:
+        merged = dict(base_mod)
+        merged["wire"] = [dict(w) for w in base_mod["wire"]]
+        merged["host"] = [list(e) for e in base_mod["host"]]
+        merged.update(changes)
+        return [merged]
+
+    lost_mod = rel_run(modifier_clicks=with_mod(held=False))
+    if lost_mod["verdict"] != "fail" or not any(
+            "never held Shift_L" in p for p in lost_mod["problems"]):
+        failures.append("a modifier the host never held passed: %s"
+                        % lost_mod["problems"])
+    stuck_mod = rel_run(modifier_clicks=with_mod(released=False))
+    if stuck_mod["verdict"] != "fail" or not any(
+            "still holds Shift_L" in p for p in stuck_mod["problems"]):
+        failures.append("a modifier left down on the host passed: %s"
+                        % stuck_mod["problems"])
+    plain = rel_run(modifier_clicks=with_mod(press_state=0))
+    if plain["verdict"] != "fail" or not any(
+            "the desktop saw a plain click" in p for p in plain["problems"]):
+        failures.append("a shifted click that landed plain passed: %s"
+                        % plain["problems"])
+    swallowed = rel_run(modifier_clicks=with_mod(
+        wire=[{"down": False, "position": False, "at": 30.0}]))
+    if swallowed["verdict"] != "fail" or not any(
+            "sent 0 down / 1 up" in p for p in swallowed["problems"]):
+        failures.append("a modifier the page never pressed passed: %s"
+                        % swallowed["problems"])
+    placed_mod = rel_run(modifier_clicks=with_mod(
+        wire=[{"down": True, "position": True, "at": 1.0},
+              {"down": False, "position": False, "at": 30.0}]))
+    if placed_mod["verdict"] != "fail" or not any(
+            "ShiftLeft key event carried a position" in p
+            for p in placed_mod["problems"]):
+        failures.append("a modifier carrying a position passed: %s"
+                        % placed_mod["problems"])
+    lost_mod_click = rel_run(modifier_clicks=with_mod(host=[]))
+    if lost_mod_click["verdict"] != "fail" or not any(
+            "ShiftLeft click never reached the host" in p
+            for p in lost_mod_click["problems"]):
+        failures.append("a shifted click the host never saw passed: %s"
+                        % lost_mod_click["problems"])
+    stuck_mod_click = rel_run(modifier_clicks=with_mod(host=[[1, True]]))
+    if stuck_mod_click["verdict"] != "fail" or not any(
+            "ShiftLeft click left button 1 down" in p
+            for p in stuck_mod_click["problems"]):
+        failures.append("a shifted click that left the button down passed: %s"
+                        % stuck_mod_click["problems"])
+
     # The host's own cursor report is a second view of the landing point.
     off_cursor = rel_run(cursor={"report": {"x": 700, "y": 496}, "tolerance": 2.0})
     if off_cursor["verdict"] != "fail" or not any("cursor-position landed" in p
@@ -1129,6 +1265,8 @@ def selftest() -> int:
                    "keys   KeyA", "wheel  2 notch", "button 1 -> 1 down / 1 up",
                    "host saw button 1 down, button 1 up",
                    "around 6 rel step(s)", "held mid-drag yes, released yes",
+                   "mod    ShiftLeft on the wire -> host Shift_L held then "
+                   "released; the button 1 press carried the modifier: yes",
                    "cursor host reported (840,496)"):
         if not any(needle in line for line in rendered):
             failures.append("the report line %r is missing: %s" % (needle, rendered))
@@ -1152,7 +1290,11 @@ def selftest() -> int:
           "release before press, drag press and release on the wire, drag "
           "without motion, drag steps after the release, drag dropped mid-way, "
           "drag left down, drag the host never held, drag that moved nothing, "
-          "drag carrying a position, missing cursor report, cursor landing "
+          "drag carrying a position, modifier held over a click, modifier the "
+          "host never held, modifier left down, shifted click that landed "
+          "plain, modifier the page never pressed, modifier carrying a "
+          "position, shifted click the host never saw, shifted click left "
+          "down, missing cursor report, cursor landing "
           "point, report lines)")
     return 0
 
@@ -1634,6 +1776,86 @@ async def run(args: argparse.Namespace) -> int:
                  drag_state["held_steps"], drag_state["moved"][0],
                  drag_state["moved"][1]))
 
+        # A modifier held across a click is the last thing the lock can lose
+        # without anyone noticing: the `button` message carries no flags, so a
+        # Shift+click is only a range selection if the key reached the host
+        # keyboard before the button and was still down when it arrived. The
+        # probe holds the key, reads the server's keymap, clicks with the
+        # modifier set, and reads the modifier mask off the host's own button
+        # event -- the state the application under the pointer sees. A click
+        # that arrives without it looks exactly like a working click inside the
+        # browser, so only the host can say which happened.
+        modifier_clicks: list[dict] = []
+        # The drag's wire slice ends here: everything after this index belongs
+        # to the modifier clicks, which are judged on their own events.
+        mod_button_base = int(await cdp.eval(
+            "window.__lockProbe.buttons.length") or 0)
+        for code, keyname, keysym, vk, cdp_mod, x_mask in (
+                ("ShiftLeft", "Shift", "Shift_L", 16, 8, 1 << 0),
+                ("ControlLeft", "Control", "Control_L", 17, 2, 1 << 2)):
+            entry: dict = {"code": code, "keysym": keysym, "mask": x_mask,
+                           "host_keycode": 0, "held": False, "released": False,
+                           "wire": [], "host": [], "press_state": None,
+                           "state_known": False}
+            try:
+                entry["host_keycode"] = cursor.keycode(keysym)
+            except RuntimeError as exc:
+                print(f"warning: {keysym} is not on this host's keymap: {exc}")
+                continue
+            key = {"code": code, "key": keyname,
+                   "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+            base_buttons = int(await cdp.eval(
+                "window.__lockProbe.buttons.length") or 0)
+            base_keys = int(await cdp.eval(
+                "window.__lockProbe.keys.length") or 0)
+            cursor.watch_buttons()
+            # A modifier alone produces no text, so it is a raw key event; the
+            # modifier flag on it is what the renderer reports as shiftKey.
+            await cdp.send("Input.dispatchKeyEvent",
+                           dict(key, type="rawKeyDown", modifiers=cdp_mod))
+            entry["held"] = bool(await wait_for(
+                lambda: cursor.key_held(entry["host_keycode"]),
+                f"the host keyboard to hold {keysym}", timeout=4))
+            # Negative control: a client that loses the modifier lifts the key
+            # before the button, and the click then lands plain on the host.
+            # The run has to fail on exactly that, so the knob lives here.
+            if args.modifier_release_early:
+                await cdp.send("Input.dispatchKeyEvent",
+                               dict(key, type="keyUp", modifiers=0))
+                entry["released"] = bool(await wait_for(
+                    lambda: not cursor.key_held(entry["host_keycode"]),
+                    f"the host keyboard to release {keysym}", timeout=4))
+            for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+                await cdp.send("Input.dispatchMouseEvent", {
+                    "type": kind, "x": at_x, "y": at_y, "button": "left",
+                    "buttons": buttons, "clickCount": 1, "modifiers": cdp_mod})
+                await asyncio.sleep(0.1)
+            events = cursor.button_events_detail(settle=0.6)
+            entry["host"] = [[event["button"], event["down"]] for event in events]
+            presses = [e for e in events if e["down"] and e["button"] == 1]
+            if presses:
+                entry["press_state"] = int(presses[0]["state"])
+                entry["state_known"] = True
+            if not args.modifier_release_early:
+                await cdp.send("Input.dispatchKeyEvent",
+                               dict(key, type="keyUp", modifiers=0))
+                entry["released"] = bool(await wait_for(
+                    lambda: not cursor.key_held(entry["host_keycode"]),
+                    f"the host keyboard to release {keysym}", timeout=4))
+            seen_keys = (await cdp.eval("window.__lockProbe.keys") or [])[base_keys:]
+            entry["wire"] = [{"down": bool(k.get("down")),
+                              "position": bool(k.get("x") or k.get("y")),
+                              "at": k.get("t")}
+                             for k in seen_keys if k.get("code") == code]
+            carried = (entry["state_known"] and
+                       bool(int(entry["press_state"] or 0) & x_mask))
+            print(f"mod    {code} + click -> host {keysym} held={entry['held']} "
+                  f"released={entry['released']}, {len(entry['wire'])} key "
+                  f"event(s) on the wire, button press state "
+                  f"0x{int(entry['press_state'] or 0):x} carries the modifier: "
+                  f"{'yes' if carried else 'no'}")
+            modifier_clicks.append(entry)
+
         page_now_ms = await cdp.eval("Date.now()")
         skew_ms = float(page_now_ms) - time.time() * 1000.0
         probe = await cdp.eval("window.__lockProbe") or {}
@@ -1685,7 +1907,7 @@ async def run(args: argparse.Namespace) -> int:
                      wire=[{"button": b.get("button"), "down": bool(b.get("down")),
                             "position": bool(b.get("x") or b.get("y")),
                             "at": b.get("t")} for b in click_wire])
-        drag_wire = [b for b in (probe.get("buttons") or [])[drag_button_base:]
+        drag_wire = [b for b in (probe.get("buttons") or [])[drag_button_base:mod_button_base]
                      if b.get("locked")]
         drag = dict(drag_state,
                     wire=[{"button": b.get("button"), "down": bool(b.get("down")),
@@ -1727,7 +1949,7 @@ async def run(args: argparse.Namespace) -> int:
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
             burst=burst, session=session, inputs=inputs, cursor=cursor_state,
-            click=click, drag=drag)
+            click=click, drag=drag, modifier_clicks=modifier_clicks)
 
         print()
         print("--- pointer lock -------------------------------------------")
@@ -1762,6 +1984,7 @@ async def run(args: argparse.Namespace) -> int:
             payload["run"] = {"moves": len(dispatched), "step": [args.step_x, args.step_y],
                               "interval_ms": args.interval_ms,
                               "drag_steps": args.drag_steps,
+                              "modifiers": [c.get("code") for c in modifier_clicks],
                               "sweep_seconds": round(sweep_seconds, 2)}
             # The per-message steps, so a surprising total can be read instead
             # of re-run: one warp-sized first step looks nothing like a queue
@@ -1793,6 +2016,9 @@ def main() -> int:
     parser.add_argument("--burst-moves", type=int, default=12)
     parser.add_argument("--wheel-notches", type=int, default=2)
     parser.add_argument("--drag-steps", type=int, default=6)
+    parser.add_argument("--modifier-release-early", action="store_true",
+                        help="negative control: lift each modifier before its "
+                             "click, the way a client that loses it would")
     parser.add_argument("--lock-timeout", type=float, default=8.0)
     parser.add_argument("--json")
     parser.add_argument("--self-test", action="store_true")
