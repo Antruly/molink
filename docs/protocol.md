@@ -1019,7 +1019,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | POST | `/api/settings?allow_remote=&allow_web=&discovery=&name=&ip_allowlist=` | 是 + 仅回环 | 修改安全设置 |
 | POST | `/api/auth/code?mode=&uses=&value=` | 是 + 仅回环 | 切换/刷新单次或多次临时码 |
 | POST | `/api/auth/long-term?value=` | 是 + 仅回环 | 设置/生成长期授权码 |
-| GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数；`input`/`clipboard`/`capture`/`audio` 各带 `backend`（与 `/healthz` 的 `services.*` 同源，未启用为 `none`）与 `available`，`audio.note` 同 `/healthz` 的 `services.audio_note` |
+| GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数；`capabilities` 含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`（与 `audio.available` 同源）；`input`/`clipboard`/`capture`/`audio` 各带 `backend`（与 `/healthz` 的 `services.*` 同源，未启用为 `none`）与 `available`，`audio.note` 同 `/healthz` 的 `services.audio_note` |
 | GET | `/api/sessions` | 是 | 当前会话快照 |
 | POST | `/api/activity` | 是 | 记录一次用户活动 |
 | POST | `/api/ui-state?client=&sessions=` | 是 | 上报某窗口打开的会话数 |

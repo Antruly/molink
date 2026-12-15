@@ -1646,8 +1646,8 @@ def main() -> int:
         # /api/info is the machine-readable capability snapshot; it already
         # names the input/clipboard/capture backends, so audio must join them
         # with the same backend name and reason /healthz reports.
-        info_audio = http_json(port, "/api/info",
-                               token=api_token).get("audio") or {}
+        info = http_json(port, "/api/info", token=api_token)
+        info_audio = info.get("audio") or {}
         check(info_audio.get("backend", "") ==
               health_services.get("audio", ""),
               f"/api/info names the same audio backend as /healthz "
@@ -1665,6 +1665,24 @@ def main() -> int:
         check(isinstance(info_audio.get("available"), bool),
               f"/api/info audio says whether it is available "
               f"({info_audio.get('available')!r})")
+        # The same boolean sits in the capability snapshot next to the other
+        # platform services, so a monitor can read capabilities.audio alone.
+        info_caps = info.get("capabilities") or {}
+        check(isinstance(info_caps.get("audio"), bool),
+              f"/api/info capabilities say whether audio is available "
+              f"({info_caps.get('audio')!r})")
+        check(info_caps.get("audio") == info_audio.get("available"),
+              f"/api/info audio capability matches the audio object "
+              f"({info_caps.get('audio')!r} vs "
+              f"{info_audio.get('available')!r})")
+        check(info_caps.get("audio") == state_audio.get("available"),
+              f"/api/info audio capability matches /api/state "
+              f"({info_caps.get('audio')!r} vs "
+              f"{state_audio.get('available')!r})")
+        check(health_services.get("audio") != "none" or
+              info_caps.get("audio") is False,
+              f"a host without audio does not claim audio in /api/info "
+              f"({info_caps.get('audio')!r})")
         # The home page reads /api/device to draw its capability chips; the
         # audio chip must agree with the audio object /api/state exposes.
         device_caps = device.get("capabilities") or {}

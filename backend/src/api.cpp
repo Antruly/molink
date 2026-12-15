@@ -4368,6 +4368,10 @@ app.get("/api/state",
             j["capabilities"]["clipboard_virtual"] =
                 virtual_clipboard_service != nullptr &&
                 virtual_clipboard_service->available();
+            // Loopback audio the host can stream, the same answer as the
+            // `audio.available` object right below and /api/device's chip.
+            j["capabilities"]["audio"] =
+                deps.audio != nullptr && deps.audio->available();
             if (deps.clipboard) {
               j["clipboard"]["backend"] = deps.clipboard->backend();
               j["clipboard"]["available"] = deps.clipboard->available();
