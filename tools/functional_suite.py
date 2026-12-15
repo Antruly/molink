@@ -1602,6 +1602,19 @@ def main() -> int:
         check(desktop["error"] is None, f"desktop session has no host error ({desktop['error']})")
         check(desktop["welcome"], "desktop session received a welcome")
         health_services = http_json(port, "/healthz").get("services", {})
+        # The stats panel gets its own copy of the audio state; it has to say
+        # the same thing as /healthz, including why the backend is off.
+        stats_audio = http_json(port, "/api/stats",
+                                token=api_token).get("audio") or {}
+        check(stats_audio.get("note", "") ==
+              health_services.get("audio_note", ""),
+              f"/api/stats audio repeats the /healthz audio note "
+              f"({stats_audio.get('note')!r} vs "
+              f"{health_services.get('audio_note')!r})")
+        check(bool(stats_audio.get("note")) or
+              health_services.get("audio") != "none",
+              f"a host without audio says why in /api/stats too "
+              f"({stats_audio.get('note')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "
