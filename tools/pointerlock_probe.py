@@ -48,6 +48,10 @@ presses, scrolls and clicks while held, and judges each against the X server:
     and as a real button 1 press *and release* on the host -- a release the
     server never saw is a button left stuck down on the user's desktop, which
     looks like a working click from inside the browser;
+  * a drag (press, move while held, release) keeps the button down on the host
+    for the whole motion -- read from the server's button mask between the
+    steps -- moves the pointer by the steps it carried, and comes up once at
+    the end with no button left held;
   * the host's own `cursor-position` report lands where `XQueryPointer` says
     the pointer is: a second view of the same landing point, over a different
     path (the page's socket).
@@ -57,8 +61,9 @@ run passes, and a lost host displacement, an absolute move while locked, a
 missing rel claim, one message per move, a rel after unlock, a key the host
 never held (or left down), a wheel that carried a position or lost a notch, a
 click whose press or release never reached the wire, the host or came back in
-the wrong order, and a cursor report away from the pointer are each rejected
-on their own line.
+the wrong order, a drag whose motion never left the page or whose button the
+host dropped, or left down, or that moved the pointer without the button, and
+a cursor report away from the pointer are each rejected on its own line.
 
 Requirements: an X display for the host, headless Chrome, and libX11 for the
 pointer read. On CI: `xvfb-run -a python3 tools/pointerlock_probe.py ...`.
@@ -299,10 +304,12 @@ class HostCursor:
     must not be built from the same code path it is testing. On a host without
     X11 the probe says so rather than reporting an unmeasured success.
 
-    The same connection also answers the other two questions a locked session
-    raises: is a pressed key held on the host (`XQueryKeymap`), and did a wheel
-    notch arrive as a real button press (a `ButtonPress` selection on the root
-    window)? Both are the X server's own view, like the pointer.
+    The same connection also answers the other three questions a locked session
+    raises: is a pressed key held on the host (`XQueryKeymap`), is a button
+    down right now (the pointer mask `XQueryPointer` returns, which is how a
+    drag is judged), and did a wheel notch arrive as a real button press (a
+    `ButtonPress` selection on the root window)? All of them are the X server's
+    own view, like the pointer.
     """
 
     # X.h: ButtonPressMask is 1 << 2, ButtonReleaseMask 1 << 3; the event types
@@ -350,7 +357,8 @@ class HostCursor:
         self._event = ctypes.create_string_buffer(192)
         self._watching_buttons = False
 
-    def position(self) -> tuple[int, int]:
+    def _pointer_state(self) -> tuple[int, int, int]:
+        """The pointer's position and button mask, in one round trip."""
         root_return = ctypes.c_ulong()
         child_return = ctypes.c_ulong()
         rx, ry, wx, wy = (ctypes.c_int() for _ in range(4))
@@ -362,7 +370,24 @@ class HostCursor:
             ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask))
         if not ok:
             raise RuntimeError("XQueryPointer failed: the display is gone")
-        return int(rx.value), int(ry.value)
+        return int(rx.value), int(ry.value), int(mask.value)
+
+    def position(self) -> tuple[int, int]:
+        x, y, _ = self._pointer_state()
+        return x, y
+
+    def button_held(self, button: int = 1) -> bool:
+        """Whether X currently sees @p button down, without any event.
+
+        The press and release events say what the injector sent; this is what
+        the desktop under the pointer is holding *right now*, which is the
+        state a drag depends on. `XQueryPointer`'s mask carries one bit per
+        button (X.h: `Button1Mask` is `1 << 8`).
+        """
+        if not 1 <= button <= 5:
+            raise RuntimeError(f"button {button} has no state bit in X.h")
+        _, _, mask = self._pointer_state()
+        return bool(mask & (1 << (7 + button)))
 
     def keycode(self, keysym_name: str) -> int:
         """The X keycode a keysym name (`a`, `Return`) sits on."""
@@ -489,7 +514,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
           locked: bool, page_errors: list[str], page_events: int,
           burst: dict | None = None, session: dict | None = None,
           inputs: dict | None = None, cursor: dict | None = None,
-          click: dict | None = None,
+          click: dict | None = None, drag: dict | None = None,
           norm_tolerance: float = 2e-4, pixel_tolerance: float = 2.0) -> dict:
     """The whole run as numbers plus the problems that make it a failure.
 
@@ -650,6 +675,66 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         elif saw_up[0] < saw_down[0]:
             problems.append(
                 "the host saw button %d released before it was pressed" % button)
+    # A drag is the click plus the part a click cannot see: the button has to
+    # stay down on the host while motion flows through the lock, and come up
+    # once at the end. A press and a release on the wire are not enough -- what
+    # the desktop does is hold the button, so the probe reads the server's own
+    # mask between the steps and its events afterwards.
+    if drag is not None:
+        button = int(drag.get("button") or 1)
+        drag_wire = drag.get("wire") or []
+        downs = [w for w in drag_wire if w.get("down")]
+        ups = [w for w in drag_wire if not w.get("down")]
+        if len(downs) != 1 or len(ups) != 1:
+            problems.append(
+                "a locked drag reached the wire as %d down / %d up"
+                % (len(downs), len(ups)))
+        elif int(downs[0].get("button") or 0) != button:
+            problems.append(
+                "the locked page sent button %d for a button %d drag"
+                % (int(downs[0].get("button") or 0), button))
+        if any(w.get("position") for w in drag_wire):
+            problems.append("a drag button event carried a position while locked")
+        steps = drag.get("rels") or []
+        if not steps:
+            problems.append(
+                "the locked page sent no rel step between the drag's press and "
+                "its release: the desktop never saw the drag")
+        elif downs and ups and all(w.get("at") is not None for w in downs + ups):
+            first = float(downs[0]["at"])
+            last = float(ups[0]["at"])
+            between = [s for s in steps if first <= float(s.get("at") or 0) <= last]
+            if not between:
+                problems.append(
+                    "the drag's %d rel step(s) fell outside its press and "
+                    "release: the motion never left the page while the button "
+                    "was down" % len(steps))
+        host_events = [(int(b), bool(down)) for b, down in (drag.get("host") or [])]
+        if not any(down and b == button for b, down in host_events):
+            problems.append(
+                "the host never saw button %d pressed for the drag" % button)
+        if not drag.get("held_after_press"):
+            problems.append(
+                "the host did not hold button %d after the drag's press" % button)
+        elif steps and not drag.get("held_after_motion"):
+            problems.append(
+                "the host dropped button %d while the drag moved: the desktop "
+                "saw a click, not a drag" % button)
+        if drag.get("held_after_release"):
+            problems.append(
+                "the host still holds button %d after the drag: the release "
+                "did not reach the desktop" % button)
+        if steps:
+            drag_px = rounded_pixels(steps, host_size)
+            moved = drag.get("moved") or [0, 0]
+            slack = max(pixel_tolerance, 2.0)
+            if (abs(float(moved[0]) - drag_px[0]) > slack or
+                    abs(float(moved[1]) - drag_px[1]) > slack):
+                problems.append(
+                    "the drag moved the host pointer %.0f/%.0f px for a claimed "
+                    "%.0f/%.0f px" % (float(moved[0]), float(moved[1]),
+                                      drag_px[0], drag_px[1]))
+
     if cursor is not None:
         report = cursor.get("report")
         if not report:
@@ -687,6 +772,7 @@ def judge(*, dispatched: list[tuple[int, int]], rect: tuple[float, float],
         "session": session,
         "inputs": inputs,
         "click": click,
+        "drag": drag,
         "cursor": cursor,
     }
 
@@ -742,6 +828,26 @@ def report_lines(result: dict) -> list[str]:
             "host saw %s"
             % (int(click.get("button") or 1), downs, ups,
                "WITH a" if positions else "no", host_text or "nothing"))
+    drag = result.get("drag") or {}
+    if drag:
+        wire = drag.get("wire") or []
+        host = drag.get("host") or []
+        downs = sum(1 for w in wire if w.get("down"))
+        ups = sum(1 for w in wire if not w.get("down"))
+        host_text = ", ".join(
+            "button %d %s" % (int(b), "down" if down else "up") for b, down in host)
+        lines.append(
+            "  drag   button %d -> %d down / %d up on the wire around %d rel "
+            "step(s), moved %+.0f/%+.0f px; host saw %s; held mid-drag %s, "
+            "released %s"
+            % (int(drag.get("button") or 1), downs, ups,
+               len(drag.get("rels") or []),
+               float((drag.get("moved") or [0, 0])[0]),
+               float((drag.get("moved") or [0, 0])[1]),
+               host_text or "nothing",
+               "yes" if drag.get("held_after_press") and drag.get("held_after_motion")
+               else "no",
+               "yes" if not drag.get("held_after_release") else "no"))
     cursor = result.get("cursor") or {}
     if cursor and cursor.get("report"):
         report = cursor["report"]
@@ -788,6 +894,16 @@ def selftest() -> int:
                 "wire": [{"button": 1, "down": True, "position": False},
                          {"button": 1, "down": False, "position": False}],
                 "host": [[1, True], [1, False]],
+            },
+            drag={
+                "button": 1,
+                "wire": [{"button": 1, "down": True, "position": False, "at": 1.0},
+                         {"button": 1, "down": False, "position": False, "at": 40.0}],
+                "rels": [{"dx": step["dx"], "dy": step["dy"], "at": 10.0}] * 6,
+                "host": [[1, True], [1, False]],
+                "held_after_press": True, "held_after_motion": True,
+                "held_after_release": False, "held_steps": [True] * 6,
+                "moved": [60, 24], "steps": 6,
             },
         )
         base.update(overrides)
@@ -937,6 +1053,65 @@ def selftest() -> int:
         failures.append("a release before the press passed: %s"
                         % reversed_click["problems"])
 
+    # The drag: the button has to be down on the host *while* the motion flows,
+    # so every case below is one the click's two events cannot see.
+    base_drag = rel_run()["drag"]
+
+    def with_drag(**changes: Any) -> dict:
+        merged = {k: (list(v) if isinstance(v, list) else v)
+                  for k, v in base_drag.items()}
+        merged["wire"] = [dict(w) for w in base_drag["wire"]]
+        merged["rels"] = [dict(r) for r in base_drag["rels"]]
+        merged["host"] = [list(e) for e in base_drag["host"]]
+        merged.update(changes)
+        return merged
+
+    silent_drag = rel_run(drag=with_drag(
+        wire=[{"button": 1, "down": True, "position": False, "at": 1.0}]))
+    if silent_drag["verdict"] != "fail" or not any("1 down / 0 up" in p
+                                                  for p in silent_drag["problems"]):
+        failures.append("a drag whose release the page never sent passed: %s"
+                        % silent_drag["problems"])
+    still_drag = rel_run(drag=with_drag(rels=[]))
+    if still_drag["verdict"] != "fail" or not any("no rel step between the drag's press"
+                                                 in p for p in still_drag["problems"]):
+        failures.append("a drag with no motion on the wire passed: %s"
+                        % still_drag["problems"])
+    late_steps = rel_run(drag=with_drag(
+        rels=[{"dx": step["dx"], "dy": step["dy"], "at": 99.0}] * 6))
+    if late_steps["verdict"] != "fail" or not any(
+            "fell outside its press and release" in p for p in late_steps["problems"]):
+        failures.append("a drag whose steps came after the release passed: %s"
+                        % late_steps["problems"])
+    dropped_drag = rel_run(drag=with_drag(held_after_motion=False,
+                                          held_steps=[True, True, False, False, False, False]))
+    if dropped_drag["verdict"] != "fail" or not any(
+            "dropped button 1 while the drag moved" in p for p in dropped_drag["problems"]):
+        failures.append("a drag that lost the button mid-way passed: %s"
+                        % dropped_drag["problems"])
+    stuck_drag = rel_run(drag=with_drag(held_after_release=True))
+    if stuck_drag["verdict"] != "fail" or not any(
+            "still holds button 1 after the drag" in p for p in stuck_drag["problems"]):
+        failures.append("a drag that left the button down passed: %s"
+                        % stuck_drag["problems"])
+    never_pressed = rel_run(drag=with_drag(held_after_press=False, host=[[1, False]]))
+    if never_pressed["verdict"] != "fail" or not any(
+            "did not hold button 1 after the drag's press" in p
+            for p in never_pressed["problems"]):
+        failures.append("a drag the host never held passed: %s"
+                        % never_pressed["problems"])
+    unmoved = rel_run(drag=with_drag(moved=[0, 0]))
+    if unmoved["verdict"] != "fail" or not any(
+            "drag moved the host pointer" in p for p in unmoved["problems"]):
+        failures.append("a drag that moved nothing on the host passed: %s"
+                        % unmoved["problems"])
+    placed_drag = rel_run(drag=with_drag(
+        wire=[{"button": 1, "down": True, "position": True, "at": 1.0},
+              {"button": 1, "down": False, "position": False, "at": 40.0}]))
+    if placed_drag["verdict"] != "fail" or not any(
+            "drag button event carried a position" in p for p in placed_drag["problems"]):
+        failures.append("a drag carrying a position passed: %s" % placed_drag["problems"])
+
     # The host's own cursor report is a second view of the landing point.
     off_cursor = rel_run(cursor={"report": {"x": 700, "y": 496}, "tolerance": 2.0})
     if off_cursor["verdict"] != "fail" or not any("cursor-position landed" in p
@@ -953,6 +1128,7 @@ def selftest() -> int:
     for needle in ("lock   held", "24 rel messages", "moved +240/+96 px",
                    "keys   KeyA", "wheel  2 notch", "button 1 -> 1 down / 1 up",
                    "host saw button 1 down, button 1 up",
+                   "around 6 rel step(s)", "held mid-drag yes, released yes",
                    "cursor host reported (840,496)"):
         if not any(needle in line for line in rendered):
             failures.append("the report line %r is missing: %s" % (needle, rendered))
@@ -973,8 +1149,11 @@ def selftest() -> int:
           "and release on the wire and on the host, click without a press, "
           "click without a release, click as another button, click carrying a "
           "position, click the host never saw, click left down on the host, "
-          "release before press, missing cursor report, cursor landing point, "
-          "report lines)")
+          "release before press, drag press and release on the wire, drag "
+          "without motion, drag steps after the release, drag dropped mid-way, "
+          "drag left down, drag the host never held, drag that moved nothing, "
+          "drag carrying a position, missing cursor report, cursor landing "
+          "point, report lines)")
     return 0
 
 
@@ -1330,8 +1509,12 @@ async def run(args: argparse.Namespace) -> int:
         # never saw leaves the button held down on the user's desktop.
         click_state: dict = {"button": 1, "wire": [], "host": []}
         cursor.watch_buttons()
-        click_x = rect["x"] + rect["w"] * 0.5
-        click_y = rect["y"] + rect["h"] * 0.5
+        # Both the click and the drag are dispatched where the cursor already
+        # is: a locked page sends no position, so the coordinate only has to be
+        # the one the renderer last saw -- anything else is a teleport it
+        # reports as movement, which shows up on the host as a jump.
+        click_x = at_x
+        click_y = at_y
         for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": kind, "x": click_x, "y": click_y,
@@ -1352,8 +1535,8 @@ async def run(args: argparse.Namespace) -> int:
             cursor.watch_buttons()
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": "mouseWheel",
-                "x": rect["x"] + rect["w"] * 0.5,
-                "y": rect["y"] + rect["h"] * 0.5,
+                "x": click_x,
+                "y": click_y,
                 "deltaX": 0, "deltaY": -100 * notches,
                 "button": "none", "buttons": 0})
             wheel_state["presses"] = cursor.button_presses(settle=0.6)
@@ -1384,6 +1567,73 @@ async def run(args: argparse.Namespace) -> int:
         else:
             print("cursor  the host sent no cursor-position during the lock")
 
+        # A drag is the click with motion in the middle: press, move while held,
+        # release. The claim is not that the page wrote three messages but that
+        # the host held the button for the whole motion -- read from the
+        # server's own mask, the state an application under the pointer sees --
+        # and had let go of it afterwards. Reading only the press and release
+        # events would pass a session that drops the button on the first step,
+        # which the desktop shows as a click that selects a rectangle of
+        # nothing.
+        # The renderer's own totals are closed here too: the drag's press moves
+        # the cursor back to the picture centre, and a locked renderer reports
+        # that jump as movement like any other, which would be counted against
+        # the sweep's totals. The sweep's numbers are what the sweep is judged
+        # on, so they are taken now and the counter starts again for the drag.
+        drag_baseline = await cdp.eval(
+            "(() => { const p = window.__lockProbe;"
+            " const seen = { buttons: p.buttons.length, rels: p.rels.length,"
+            " browser: { dx: p.browser.dx, dy: p.browser.dy,"
+            " moves: p.browser.moves, samples: p.browser.samples } };"
+            " p.browser = { dx: 0, dy: 0, moves: 0, samples: [] };"
+            " return seen; })()") or {}
+        drag_state: dict = {"button": 1, "steps": 0, "wire": [], "rels": [],
+                            "host": [], "held_after_press": False,
+                            "held_after_motion": False, "held_after_release": True,
+                            "held_steps": [], "moved": [0, 0]}
+        drag_from = await wait_still(cursor)
+        cursor.watch_buttons()
+        # The press lands where the pointer already is. A press at another
+        # coordinate is a teleport the locked renderer reports as movement, and
+        # the desktop would see the pointer jump at the moment of the press --
+        # a hand does not do that, so neither does the probe.
+        await cdp.send("Input.dispatchMouseEvent", {
+            "type": "mousePressed", "x": at_x, "y": at_y,
+            "button": "left", "buttons": 1, "clickCount": 1})
+        drag_state["held_after_press"] = bool(await wait_for(
+            lambda: cursor.button_held(1),
+            "the host to hold button 1", timeout=4))
+        for _ in range(args.drag_steps):
+            at_x += args.step_x
+            at_y += args.step_y
+            await cdp.send("Input.dispatchMouseEvent", {
+                "type": "mouseMoved", "x": at_x, "y": at_y,
+                "button": "left", "buttons": 1})
+            drag_state["steps"] += 1
+            await asyncio.sleep(args.interval_ms / 1000.0)
+            # The state the desktop is in *between* the steps, one read per
+            # step, is what "the button stayed down" means.
+            drag_state["held_steps"].append(cursor.button_held(1))
+        drag_state["held_after_motion"] = bool(
+            drag_state["held_steps"]) and all(drag_state["held_steps"])
+        await cdp.send("Input.dispatchMouseEvent", {
+            "type": "mouseReleased", "x": at_x, "y": at_y,
+            "button": "left", "buttons": 0, "clickCount": 1})
+        try:
+            released = await wait_for(lambda: not cursor.button_held(1),
+                                      "the host to release button 1", timeout=4)
+            drag_state["held_after_release"] = not bool(released)
+        except RuntimeError:
+            drag_state["held_after_release"] = True
+        drag_state["host"] = [list(event) for event in cursor.button_events(settle=0.6)]
+        drag_to = cursor.position()
+        drag_state["moved"] = [drag_to[0] - drag_from[0], drag_to[1] - drag_from[1]]
+        print("drag   press + %d step(s) + release -> host button events %s, "
+              "held %s, moved %+d/%+d px"
+              % (drag_state["steps"], drag_state["host"],
+                 drag_state["held_steps"], drag_state["moved"][0],
+                 drag_state["moved"][1]))
+
         page_now_ms = await cdp.eval("Date.now()")
         skew_ms = float(page_now_ms) - time.time() * 1000.0
         probe = await cdp.eval("window.__lockProbe") or {}
@@ -1407,8 +1657,19 @@ async def run(args: argparse.Namespace) -> int:
             await asyncio.sleep(args.interval_ms / 1000.0)
         await asyncio.sleep(0.3)
         probe = await cdp.eval("window.__lockProbe") or probe
+        # What the renderer reported during the sweep, taken before the drag
+        # restarted the counter.
+        browser_seen = drag_baseline.get("browser") or {}
 
-        rels = [r for r in probe.get("rels") or []]
+        all_rels = [r for r in probe.get("rels") or []]
+        # The drag's own steps are split off here: the sweep verdict compares
+        # the page's motion with the motion it was given, and the drag moved the
+        # pointer after that measurement closed. Each half is judged on its own
+        # dispatched steps, so neither can hide behind the other's total.
+        drag_button_base = int(drag_baseline.get("buttons") or 0)
+        drag_rel_base = int(drag_baseline.get("rels") or 0)
+        drag_rel_wire = all_rels[drag_rel_base:]
+        rels = all_rels[:drag_rel_base]
         burst_rels = [r for r in rels
                       if (float(r.get("t") or 0) - skew_ms) / 1000.0 >= burst_started]
         burst = None
@@ -1418,11 +1679,20 @@ async def run(args: argparse.Namespace) -> int:
         moves_while_locked = len(probe.get("moves") or [])
         key_wire = [k for k in (probe.get("keys") or []) if k.get("locked")]
         wheel_wire = [w for w in (probe.get("wheels") or []) if w.get("locked")]
-        click_wire = [b for b in (probe.get("buttons") or []) if b.get("locked")]
+        click_wire = [b for b in (probe.get("buttons") or [])[:drag_button_base]
+                      if b.get("locked")]
         click = dict(click_state,
                      wire=[{"button": b.get("button"), "down": bool(b.get("down")),
                             "position": bool(b.get("x") or b.get("y")),
                             "at": b.get("t")} for b in click_wire])
+        drag_wire = [b for b in (probe.get("buttons") or [])[drag_button_base:]
+                     if b.get("locked")]
+        drag = dict(drag_state,
+                    wire=[{"button": b.get("button"), "down": bool(b.get("down")),
+                           "position": bool(b.get("x") or b.get("y")),
+                           "at": b.get("t")} for b in drag_wire],
+                    rels=[{"dx": r.get("dx"), "dy": r.get("dy"), "at": r.get("t")}
+                          for r in drag_rel_wire])
         inputs = {
             "key": dict(key_state,
                         wire=[{"down": bool(k.get("down")),
@@ -1450,14 +1720,14 @@ async def run(args: argparse.Namespace) -> int:
         result = judge(
             dispatched=dispatched, rect=rel_lock,
             host_size=(cursor.width, cursor.height), rels=rels,
-            browser=probe.get("browser") or {},
+            browser=browser_seen,
             moves_while_locked=moves_while_locked,
             host_before=before, host_after=after,
             locked=locked_during,
             page_errors=list(probe.get("errors") or []),
             page_events=int(probe.get("events") or 0),
             burst=burst, session=session, inputs=inputs, cursor=cursor_state,
-            click=click)
+            click=click, drag=drag)
 
         print()
         print("--- pointer lock -------------------------------------------")
@@ -1469,8 +1739,8 @@ async def run(args: argparse.Namespace) -> int:
             # or less motion than the probe dispatched (a locked pointer is
             # warped by the browser), and the verdict follows the renderer,
             # which is what the client is actually given.
-            got_px = (float((probe.get("browser") or {}).get("dx") or 0.0),
-                      float((probe.get("browser") or {}).get("dy") or 0.0))
+            got_px = (float((browser_seen or {}).get("dx") or 0.0),
+                      float((browser_seen or {}).get("dy") or 0.0))
             want_px = (float(sum(d[0] for d in dispatched)),
                        float(sum(d[1] for d in dispatched)))
             if (abs(got_px[0] - want_px[0]) > max(3.0, 0.03 * abs(want_px[0])) or
@@ -1491,12 +1761,13 @@ async def run(args: argparse.Namespace) -> int:
                                 "input_relative", "clipboard")}
             payload["run"] = {"moves": len(dispatched), "step": [args.step_x, args.step_y],
                               "interval_ms": args.interval_ms,
+                              "drag_steps": args.drag_steps,
                               "sweep_seconds": round(sweep_seconds, 2)}
             # The per-message steps, so a surprising total can be read instead
             # of re-run: one warp-sized first step looks nothing like a queue
             # that scales every step.
             payload["rel_samples"] = rels[:60]
-            payload["browser_samples"] = (probe.get("browser") or {}).get("samples") or []
+            payload["browser_samples"] = (browser_seen or {}).get("samples") or []
             path = write_summary(args.json, payload)
             print(f"report written to {path}")
         return 0 if result["verdict"] == "pass" else 1
@@ -1521,6 +1792,7 @@ def main() -> int:
     parser.add_argument("--interval-ms", type=float, default=16.0)
     parser.add_argument("--burst-moves", type=int, default=12)
     parser.add_argument("--wheel-notches", type=int, default=2)
+    parser.add_argument("--drag-steps", type=int, default=6)
     parser.add_argument("--lock-timeout", type=float, default=8.0)
     parser.add_argument("--json")
     parser.add_argument("--self-test", action="store_true")
