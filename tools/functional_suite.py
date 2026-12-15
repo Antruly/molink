@@ -1643,6 +1643,28 @@ def main() -> int:
         check(isinstance(state_audio.get("available"), bool),
               f"/api/state audio says whether it is available "
               f"({state_audio.get('available')!r})")
+        # /api/info is the machine-readable capability snapshot; it already
+        # names the input/clipboard/capture backends, so audio must join them
+        # with the same backend name and reason /healthz reports.
+        info_audio = http_json(port, "/api/info",
+                               token=api_token).get("audio") or {}
+        check(info_audio.get("backend", "") ==
+              health_services.get("audio", ""),
+              f"/api/info names the same audio backend as /healthz "
+              f"({info_audio.get('backend')!r} vs "
+              f"{health_services.get('audio')!r})")
+        check(info_audio.get("note", "") ==
+              health_services.get("audio_note", ""),
+              f"/api/info audio repeats the /healthz audio note "
+              f"({info_audio.get('note')!r} vs "
+              f"{health_services.get('audio_note')!r})")
+        check(bool(info_audio.get("note")) or
+              health_services.get("audio") != "none",
+              f"a host without audio says why in /api/info too "
+              f"({info_audio.get('note')!r})")
+        check(isinstance(info_audio.get("available"), bool),
+              f"/api/info audio says whether it is available "
+              f"({info_audio.get('available')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "
