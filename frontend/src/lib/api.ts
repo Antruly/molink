@@ -277,6 +277,9 @@ export interface CoreInfo {
   version: string
   protocol: number
   capabilities: DeviceCapabilities
+  /// Input injection backend and the host's reason when it cannot inject
+  /// (same values as `/healthz`'s `services.input` / `services.input_note`).
+  input?: { backend: string; available: boolean; note?: string }
   sessions: number
 }
 
