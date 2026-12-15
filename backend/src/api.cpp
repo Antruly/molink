@@ -937,6 +937,21 @@ app.get("/api/state",
                     session_type_from_name(deps.session_type))) {
               j["clipboard"]["note"] = note;
             }
+            // The audio backend and its reason, same pair /healthz reports as
+            // services.audio / services.audio_note. The page polls this
+            // endpoint before any session exists, so it must be able to say
+            // "loopback audio is off and why" without opening one.
+            {
+              uvcpp_json audio;
+              audio["available"] =
+                  deps.audio != nullptr && deps.audio->available();
+              audio["backend"] =
+                  deps.audio ? deps.audio->backend() : std::string("none");
+              if (!deps.audio_note.empty()) {
+                audio["note"] = deps.audio_note;
+              }
+              j["audio"] = std::move(audio);
+            }
             {
               // Diagnostics writer health: how many lines were accepted,
               // dropped because the queue was full, still queued, and how

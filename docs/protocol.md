@@ -1010,7 +1010,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 |---|---|---|---|
 | GET | `/healthz` | 否 | 健康检查，含 `service: "moLink Core"` 与 `services`（`capture`/`input`/`clipboard`/`audio` 本次启动选中的后端，未启动为 `none`；Wayland 主机另有 `services.clipboard_note` 说明剪贴板实际可达范围；采集/输入/音频有回退或关闭原因时分别带 `capture_note`/`input_note`/`audio_note`，音频正常时 `audio_note` 是设备格式） |
 | GET | `/api/health` | 否 | 同 `/healthz` |
-| GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 说明当前会话下剪贴板实际可达范围（Wayland 主机才有） |
+| GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 说明当前会话下剪贴板实际可达范围（Wayland 主机才有）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`），关闭或降级原因/设备格式在 `audio.note`，值与 `/healthz` 的 `services.audio_note` 相同 |
 | GET | `/api/transports` | 否 | 传输协商表：可用性、端口、推荐顺序 |
 | POST | `/api/login` | 否 | 用长期/临时授权码登录/解锁；返回 `session_token`；失败限速 |
 | GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态；锁定时 423 |
