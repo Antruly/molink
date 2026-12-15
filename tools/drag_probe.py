@@ -135,40 +135,43 @@ def find_chrome(explicit: str | None) -> str:
     sys.exit("no Chrome/Chromium found; pass --chrome or set CHROME")
 
 
-def write_settings(directory: Path, code: str) -> None:
+def write_settings(directory: Path, code: str,
+                   extra: dict[str, str] | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "settings").write_text(
-        "\n".join(
-            [
-                "# moLink settings. Contains secrets; keep this file private.",
-                "allow_remote_access=1",
-                "host_only=0",
-                "allow_web_client=1",
-                "discovery_enabled=0",
-                "allow_access_requests=1",
-                "access_policy=full",
-                "encrypt_remote=0",
-                "encrypt_lan=0",
-                "diag_logs_enabled=1",
-                "server_enabled=0",
-                "video_mode=auto",
-                "stream_codec=auto",
-                "long_term_code=" + code,
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    lines = [
+        "# moLink settings. Contains secrets; keep this file private.",
+        "allow_remote_access=1",
+        "host_only=0",
+        "allow_web_client=1",
+        "discovery_enabled=0",
+        "allow_access_requests=1",
+        "access_policy=full",
+        "encrypt_remote=0",
+        "encrypt_lan=0",
+        "diag_logs_enabled=1",
+        "server_enabled=0",
+        "video_mode=auto",
+        "stream_codec=auto",
+        "long_term_code=" + code,
+    ]
+    # Probes that need a non-default setting (the cursor report, for one) pass
+    # it here instead of every probe inheriting it.
+    for key, value in (extra or {}).items():
+        lines.append(f"{key}={value}")
+    lines.append("")
+    (directory / "settings").write_text("\n".join(lines), encoding="utf-8")
 
 
 class Core:
     def __init__(self, binary: str, web_root: str, workdir: Path,
                  code: str = DEFAULT_CODE,
-                 extra_args: list[str] | None = None) -> None:
+                 extra_args: list[str] | None = None,
+                 extra_settings: dict[str, str] | None = None) -> None:
         self.binary = binary
         self.web_root = web_root
         self.workdir = workdir
         self.code = code
+        self.extra_settings = dict(extra_settings or {})
         # Endpoints a probe wants on a fixed port (the WebTransport listener),
         # appended after the ports this class already picks.
         self.extra_args = list(extra_args or [])
@@ -183,7 +186,7 @@ class Core:
         self.logs = workdir / "logs"
 
     def start(self, timeout: float = 60.0) -> None:
-        write_settings(self.config, self.code)
+        write_settings(self.config, self.code, self.extra_settings)
         self.logs.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env.update(
@@ -293,6 +296,17 @@ class Cdp:
         self.ws = None
         self.next_id = 1
         self.pending: dict[int, asyncio.Future] = {}
+        # Protocol events (anything without an `id`) are handed to whoever
+        # registered for that method: probes that need to see what the page
+        # received use this instead of hooking JavaScript, which only works if
+        # the page is instrumented before it opens its socket.
+        self.handlers: dict[str, list] = {}
+        self.event_counts: dict[str, int] = {}
+        self.last_error: dict | None = None
+
+    def on(self, method: str, handler) -> None:
+        """Registers @p handler for every `method` event, in arrival order."""
+        self.handlers.setdefault(method, []).append(handler)
 
     async def open(self) -> None:
         self.ws = await websockets.connect(self.url, max_size=32 * 1024 * 1024)
@@ -309,6 +323,16 @@ class Cdp:
                         future.set_exception(RuntimeError(str(message["error"])))
                     else:
                         future.set_result(message.get("result", {}))
+                    continue
+                method = message.get("method")
+                if not method:
+                    continue
+                self.event_counts[method] = self.event_counts.get(method, 0) + 1
+                for handler in self.handlers.get(method, ()):
+                    try:
+                        handler(message.get("params") or {})
+                    except Exception as exc:  # noqa: BLE001 - never kill the reader
+                        self.last_error = {"handler": method, "error": str(exc)}
         except Exception:
             pass
 
