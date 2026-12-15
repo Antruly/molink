@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderOpen,
   Cpu,
+  Crosshair,
   GripHorizontal,
   ShieldCheck,
   ShieldOff,
@@ -57,6 +58,7 @@ import {
   wheelNotches,
 } from '../lib/pointer'
 import { PointerInputQueue } from '../lib/pointer-batch'
+import { RelativeInputQueue } from '../lib/pointer-rel'
 import {
   locksChanged,
   readKeyboardLocks,
@@ -513,6 +515,11 @@ export function SessionView({
   const welcome = tab.welcome
   const synthetic = welcome?.tiles.synthetic === true
   const inputAvailable = welcome?.input === true && !synthetic
+  /// The host's input backend can inject relative motion (`welcome.
+  /// input_relative`), which is what a locked pointer sends. Wayland portal
+  /// has absolute positioning only and answers `false`, so the entry is not
+  /// offered there instead of failing after the click.
+  const relativeCapable = welcome?.input_relative === true
   // X11 keyboard grab: the remote picture owns the keyboard only while it is
   // focused and no local dialog is open. The shell additionally releases on
   // window blur, minimize, unmount and Ctrl+Alt+Shift+Escape.
@@ -542,6 +549,10 @@ export function SessionView({
   /// report hundreds of moves a second; sending each one put a burst of JSON
   /// ahead of the video frames and made the picture look frozen.
   const pointerQueue = useRef<PointerInputQueue | null>(null)
+  /// Pointer-lock motion: the locked pointer only reports how far it wanted to
+  /// go, so it takes the relative path (`k: "rel"`) instead of the position
+  /// queue above. Summed per frame, never collapsed.
+  const relQueue = useRef<RelativeInputQueue | null>(null)
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 })
   /// First-use dialog for combo forwarding. `combo` is the toolbar sequence
   /// that opened it (null when the trigger was a physical Win key, which is
@@ -561,6 +572,10 @@ export function SessionView({
   /// `text` events; the setting only governs desktop composition.
   const textInputEnabled = touchDevice || localIme
   const [virtualMouse, setVirtualMouse] = useState(false)
+  /// Pointer lock is a mode of its own: the local pointer is captured by the
+  /// browser, the page sends motion only, and the remote cursor is drawn from
+  /// the host's own `cursor-position` reports.
+  const [pointerLocked, setPointerLocked] = useState(false)
   const [displayMode, setDisplayMode] = useState<DisplayMode>('fit')
   const [elementFullscreen, setElementFullscreen] = useState(
     () => document.fullscreenElement !== null,
@@ -796,6 +811,18 @@ export function SessionView({
       )
     }
     return pointerQueue.current
+  }, [connection])
+  const relativeInput = useCallback(() => {
+    if (relQueue.current === null || relQueue.current.isClosed) {
+      relQueue.current = new RelativeInputQueue(
+        (events) => connection()?.sendInputEvents(events),
+        {
+          request: (callback) => window.requestAnimationFrame(callback),
+          cancel: (handle) => window.cancelAnimationFrame(handle),
+        },
+      )
+    }
+    return relQueue.current
   }, [connection])
 
   const clipboardOffer = tab.clipboardOffer ?? null
@@ -1634,20 +1661,27 @@ export function SessionView({
     return () => observer.disconnect()
   }, [])
 
+  /// The rectangle the picture is painted into. TileCanvas sizes the canvas
+  /// element to exactly the painted image (fit), the stretched area (fill) or
+  /// its intrinsic size (actual), so its rect is the one rectangle that is
+  /// correct in every mode. Scroll offsets in actual mode are already included
+  /// in getBoundingClientRect(). Both pointer paths measure against it: the
+  /// absolute one turns it into a position, the locked one into a fraction of
+  /// the picture per browser pixel.
+  const pictureRect = () => {
+    const canvas = surfaceRef.current?.querySelector('canvas')
+    const rect = canvas?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null
+    return rect
+  }
+
   const normalize = (
     clientX: number,
     clientY: number,
     buttonHeld = false,
   ) => {
-    const element = surfaceRef.current
-    if (!element) return null
-    // TileCanvas sizes the canvas element to exactly the painted image (fit),
-    // the stretched area (fill) or its intrinsic size (actual), so its rect is
-    // the one rectangle that is correct in every mode. Scroll offsets in
-    // actual mode are already included in getBoundingClientRect().
-    const canvas = element.querySelector('canvas')
-    const rect = canvas?.getBoundingClientRect()
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null
+    const rect = pictureRect()
+    if (!rect) return null
     const nx = (clientX - rect.left) / rect.width
     const ny = (clientY - rect.top) / rect.height
     // Held buttons turn an out-of-picture move into an edge move instead of a
@@ -1663,6 +1697,47 @@ export function SessionView({
   const releasePressedButtons = () => {
     pointerInput().release(pressedButtons.current.drain())
   }
+
+  // Pointer lock can end without us: Esc, the window losing focus, another
+  // element taking the pointer. Whatever the reason, the frames after it
+  // belong to the local pointer, so the queue is closed (not just emptied)
+  // and any button still down is lifted on the host.
+  useEffect(() => {
+    const element = surfaceRef.current
+    if (!element) return
+    const sync = () => {
+      const locked = document.pointerLockElement === element
+      setPointerLocked(locked)
+      if (locked) return
+      relQueue.current?.close()
+      relQueue.current = null
+      releasePressedButtons()
+    }
+    document.addEventListener('pointerlockchange', sync)
+    document.addEventListener('pointerlockerror', sync)
+    return () => {
+      document.removeEventListener('pointerlockchange', sync)
+      document.removeEventListener('pointerlockerror', sync)
+      if (document.pointerLockElement === element) document.exitPointerLock()
+    }
+  }, [surfaceMounted, tab.id])
+
+  // Leaving control, losing the input backend (a reconnect to a host without
+  // relative motion) or switching the trackpad on all mean the same thing: the
+  // pointer must not stay locked to a session that is no longer taking it.
+  useEffect(() => {
+    if (document.pointerLockElement === null) return
+    if (pointerLocked && tab.controlEnabled && inputAvailable &&
+        welcome?.input_relative === true) {
+      return
+    }
+    document.exitPointerLock()
+  }, [
+    pointerLocked,
+    tab.controlEnabled,
+    inputAvailable,
+    welcome?.input_relative,
+  ])
 
   const sendVirtualMove = () => {
     const point = virtualPos.current
@@ -1713,6 +1788,25 @@ export function SessionView({
       }
     }
     setVirtualMouse((value) => !value)
+  }
+
+  /// Ask for the pointer lock, or leave it. The request has to come from a
+  /// user gesture, which is exactly what the click on this entry is; a
+  /// refusal (a policy, or the browser wanting a re-press after Esc) surfaces
+  /// as `pointerlockerror` and leaves the toggle off rather than pretending.
+  const togglePointerLock = () => {
+    if (pointerLocked || document.pointerLockElement !== null) {
+      document.exitPointerLock()
+      return
+    }
+    if (!tab.controlEnabled) setControlEnabled(tab.id, true)
+    if (virtualMouse) setVirtualMouse(false)
+    const element = surfaceRef.current
+    if (!element) return
+    const request = element.requestPointerLock() as unknown
+    if (request && typeof (request as Promise<void>).catch === 'function') {
+      ;(request as Promise<void>).catch(() => setPointerLocked(false))
+    }
   }
 
   /// Give the keyboard to the remote picture. With IME mode the hidden input
@@ -2203,6 +2297,20 @@ export function SessionView({
       onTouchpadDown(event)
       return
     }
+    if (pointerLocked) {
+      // The pointer is parked at the window edge while it is locked, so the
+      // press travels as the button alone: a position would drag the host
+      // cursor to that edge.
+      focusRemoteKeyboard()
+      setSurfaceFocused(true)
+      pointerInSurface.current = true
+      const button = remoteButton(event.button)
+      if (button !== null) {
+        pressedButtons.current.press(button)
+        connection()?.sendInput({ k: 'button', button, down: true })
+      }
+      return
+    }
     const point = normalize(event.clientX, event.clientY)
     if (!point) return
     event.preventDefault()
@@ -2276,6 +2384,20 @@ export function SessionView({
     // even when no pointerenter was delivered (e.g. it was already there when
     // the first frame mounted).
     pointerInSurface.current = true
+    if (pointerLocked) {
+      // Locked: clientX/clientY are frozen at the last position, so they say
+      // nothing about where the remote pointer should go. The movement the
+      // browser reports is the whole gesture, converted to a fraction of the
+      // painted picture (the host's `rel` takes 1.0 as the full width/height).
+      if (!tab.controlEnabled || !inputAvailable) return
+      const rect = pictureRect()
+      if (!rect) return
+      relativeInput().move(
+        event.movementX / rect.width,
+        event.movementY / rect.height,
+      )
+      return
+    }
     // One pointer event feeds both paths: the remote mouse and the local
     // overlay proximity test (rAF-throttled, so no second hit-test per frame).
     watermarkProximity.onPointerMove(event)
@@ -3024,7 +3146,7 @@ export function SessionView({
                 mode={displayMode}
                 sessionKey={tab.id}
               />
-              {(!tab.controlEnabled || virtualMouse) &&
+              {(!tab.controlEnabled || virtualMouse || pointerLocked) &&
               !synthetic &&
               !welcome?.tiles.embedded_cursor ? (
                 <RemoteCursor
@@ -3382,6 +3504,19 @@ export function SessionView({
                             icon: <Keyboard size={12} />,
                             onSelect: () => connection()?.sendInput({ k: 'sas' }),
                           },
+                          ...(relativeCapable
+                            ? [
+                                {
+                                  key: 'pointer-lock',
+                                  label: pointerLocked
+                                    ? t('session.pointerLockOff')
+                                    : t('session.pointerLock'),
+                                  icon: <Crosshair size={12} />,
+                                  active: pointerLocked,
+                                  onSelect: togglePointerLock,
+                                },
+                              ]
+                            : []),
                         ]
                       : []),
                     ...(!popout && localMode
@@ -3522,6 +3657,31 @@ export function SessionView({
                       >
                         <Keyboard size={13} />
                       </button>
+                      {relativeCapable ? (
+                        <button
+                          type="button"
+                          onClick={togglePointerLock}
+                          className={
+                            'btn h-7 w-7 shrink-0 !px-0 ' +
+                            (pointerLocked
+                              ? 'border-accent/50 bg-accent-soft text-accent'
+                              : 'btn-quiet')
+                          }
+                          title={
+                            pointerLocked
+                              ? t('session.pointerLockOff')
+                              : t('session.pointerLock')
+                          }
+                          aria-label={
+                            pointerLocked
+                              ? t('session.pointerLockOff')
+                              : t('session.pointerLock')
+                          }
+                          aria-pressed={pointerLocked}
+                        >
+                          <Crosshair size={13} />
+                        </button>
+                      ) : null}
                       {comboMenu}
                     </>
                   ) : null}

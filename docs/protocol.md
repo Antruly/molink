@@ -583,6 +583,13 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   （Wayland portal RemoteDesktop 只有绝对定位）时，`welcome.input_relative` 是 `false`，
   `rel` 事件得到 `input_unavailable` 而不是被静默丢弃。单条事件的换算结果被截断在 ±4096
   单位内，一次消息最多移动这么多，避免一个坏客户端把宿主指针瞬移过整面墙的屏幕。
+- **页面侧的锁指针**：`welcome.input_relative` 为 `true` 时，操作菜单里出现「锁定指针」，
+  点击即对画面 `requestPointerLock()`。锁定后页面按 `movementX/movementY` 除以**画面矩形**
+  （`canvas` 的 `getBoundingClientRect()`，与绝对坐标用的是同一个矩形）得到比例，一帧合并成
+  一条 `rel`；`clientX/clientY` 此时停在窗口边缘，一律不再发 `move`，按键只发 `button`
+  不带位置，否则宿主指针会被拖到边缘。锁定时本地指针由浏览器隐藏，远端光标按宿主下发的
+  `cursor-position` 画在画面上，`Esc` 退出（浏览器行为）并释放仍按着的按键。开关只在
+  `input_relative` 为 `true` 的宿主上出现，Wayland 不会让用户点了才发现没有。
 - 观看端在锁键状态变化后的第一个按键上带 `caps`/`num`（浏览器用
   `KeyboardEvent.getModifierState` 读自己的键盘）。宿主据此把 CapsLock/NumLock
   拨到与观看端一致，并在会话不再持有输入时恢复成接入前的状态；观看端自己按

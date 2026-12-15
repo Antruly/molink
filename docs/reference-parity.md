@@ -69,7 +69,7 @@
 | 小键盘 NumLock | 观看端报状态时跟随（NumLock 关注入导航键）；不报状态的老客户端仍强制出数字 | 跟随客户端 | 对等（新客户端） |
 | 滚轮 | float + 累积（#75） | WHEEL_DELTA 归一 | 对等 |
 | 侧键 | 支持（#75） | 支持 | 对等 |
-| 相对鼠标 / 指针锁定 | 宿主侧已通：`input` 事件的 `k:"rel"` 带归一化位移，X11 `XTestFakeRelativeMotionEvent`、Windows `SendInput` 相对移动、macOS `CGEvent` 写 `deltaX/deltaY`，`welcome.input_relative` 宣告可用性（0.12.347，功能套件用宿主自己的 `cursor-position` 核对 10% 位移）；观看端页面尚未接 pointer lock | 完整 | 落后 |
+| 相对鼠标 / 指针锁定 | 两端已通：`input` 事件的 `k:"rel"` 带归一化位移，X11 `XTestFakeRelativeMotionEvent`、Windows `SendInput` 相对移动、macOS `CGEvent` 写 `deltaX/deltaY`，`welcome.input_relative` 宣告可用性（0.12.347，功能套件用宿主自己的 `cursor-position` 核对 10% 位移）；观看端页面按同一宣告提供「锁定指针」，锁定后一帧合并一条 `rel`、按键不带位置、远端光标按 `cursor-position` 绘制（0.12.351，`pointer-rel.test.mjs` 覆盖合并/舍入/关闭） | 完整 | 对等（Wayland 只有绝对定位，不提供开关） |
 | 多显示器坐标 | 每次注入前重设矩形（#75） | 每次 remap | 对等 |
 | Wayland 注入 | portal RemoteDesktop：绝对指针、按键、滚轮（`input/wayland_input.cpp`，backend `wayland-portal`）；相对运动仍无 | uinput / portal | 部分追平 |
 
