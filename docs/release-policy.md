@@ -26,7 +26,18 @@
 - PR 描述必须包含：**改了什么、为什么、怎么验证**（命令、日志行、截图路径、sha256 之类的证据）。
 - 提交身份固定 `zhuweiye <61441059+Antruly@users.noreply.github.com>`；文案里不出现工具名或 AI 署名。
 - 关联 issue 用 `Closes #N`。
-- 分支保护要求 7 项检查（`versions`、`frontend`、`protocol`、`shell`、`windows-shell`、`windows-core`、`macos-shell`）全绿；分支落后 `main` 时先 update-branch 再合并。
+- 每个 PR 上实际运行的检查来自三个工作流：`Functional`（`linux`、`windows`、`drag`
+  必跑；`drag-windows` / `pointerlock-windows` / `android` 只在带 `drag-functional` /
+  `pointerlock-functional` / `android-functional` 标签、push 到 `main` 或手动触发时跑）、
+  `Platform gates`（`platform-gates`）、`Version sources`（`version-sources`）；
+  改动 `mobile/android/**` 时 `android`（`android.yml`）也会跑。
+- `CI` 工作流里的 `versions`、`policy`、`frontend`、`protocol`、`shell`、`windows-shell`、
+  `windows-core`、`macos-shell`、`macos-core` 只在 `v*` tag 与手动触发时运行，是发布门禁，
+  不参与 PR。仓库目前也没有配置 `required_status_checks`，合并前须人工确认上述 PR 检查全绿。
+- Windows 宿主上的平台无关测试（`keymap`、`platform_host`、`process_prepare`、
+  `host_process`、`cf_html`、`copy_claim`、`adaptive_input`）放在 `Functional` 的 `windows`
+  作业里，每个 PR 都跑，不再依赖发布时才运行的 `windows-core`。
+- 分支落后 `main` 时先 update-branch 再合并。
 
 ## 3. 发布
 
