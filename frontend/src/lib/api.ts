@@ -280,6 +280,10 @@ export interface CoreInfo {
   /// Input injection backend and the host's reason when it cannot inject
   /// (same values as `/healthz`'s `services.input` / `services.input_note`).
   input?: { backend: string; available: boolean; note?: string }
+  /// Clipboard backend and the reach-or-reason note: what it bridges in this
+  /// session, or why it is off (same values as `/healthz`'s
+  /// `services.clipboard` / `services.clipboard_note`).
+  clipboard?: { backend: string; available: boolean; note?: string }
   sessions: number
 }
 

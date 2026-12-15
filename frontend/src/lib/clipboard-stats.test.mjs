@@ -68,6 +68,19 @@ test('no backend and a disabled channel both read as off', () => {
   assert.equal(clipboardVerdict({ available: true, disabled: false })?.off, false)
 })
 
+test('the host reason for an off clipboard is carried, not invented', () => {
+  const off = clipboardVerdict({
+    available: false,
+    disabled: true,
+    note: '  clipboard sync disabled by configuration  ',
+  })
+  assert.equal(off?.off, true)
+  assert.equal(off?.note, 'clipboard sync disabled by configuration')
+  // A core that predates the field has no note; the card falls back to its
+  // generic sentence instead of printing an empty tooltip.
+  assert.equal(clipboardVerdict({ available: false })?.note, '')
+})
+
 test('missing or malformed counters count as zero instead of NaN', () => {
   const verdict = clipboardVerdict({
     applied: Number.NaN,

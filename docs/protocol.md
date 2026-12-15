@@ -1008,9 +1008,9 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/healthz` | 否 | 健康检查，含 `service: "moLink Core"` 与 `services`（`capture`/`input`/`clipboard`/`audio` 本次启动选中的后端，未启动为 `none`；Wayland 主机另有 `services.clipboard_note` 说明剪贴板实际可达范围；采集/输入/音频有回退或关闭原因时分别带 `capture_note`/`input_note`/`audio_note`，音频正常时 `audio_note` 是设备格式） |
+| GET | `/healthz` | 否 | 健康检查，含 `service: "moLink Core"` 与 `services`（`capture`/`input`/`clipboard`/`audio` 本次启动选中的后端，未启动为 `none`；`services.clipboard_note` 说明剪贴板实际可达范围（Wayland 的 X11 选择区桥接），或者不可用的原因（`--no-clipboard` 启动、后端没能起来时的原始错误）；采集/输入/音频有回退或关闭原因时分别带 `capture_note`/`input_note`/`audio_note`，音频正常时 `audio_note` 是设备格式） |
 | GET | `/api/health` | 否 | 同 `/healthz` |
-| GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 说明当前会话下剪贴板实际可达范围（Wayland 主机才有）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`），关闭或降级原因/设备格式在 `audio.note`，值与 `/healthz` 的 `services.audio_note` 相同 |
+| GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 与 `/healthz` 的 `services.clipboard_note` 同源（当前会话下的可达范围，或关闭/启动失败原因）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`），关闭或降级原因/设备格式在 `audio.note`，值与 `/healthz` 的 `services.audio_note` 相同 |
 | GET | `/api/transports` | 否 | 传输协商表：可用性、端口、推荐顺序 |
 | POST | `/api/login` | 否 | 用长期/临时授权码登录/解锁；返回 `session_token`；失败限速 |
 | GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态、`capabilities`（含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`，`audio` 与 `/api/state` 的 `audio.available` 同源）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`）与 `audio.note`（同 `services.audio_note`），首页的音频芯片据此悬停提示后端名或关闭原因；锁定时 423 |
@@ -1019,8 +1019,8 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | POST | `/api/settings?allow_remote=&allow_web=&discovery=&name=&ip_allowlist=` | 是 + 仅回环 | 修改安全设置 |
 | POST | `/api/auth/code?mode=&uses=&value=` | 是 + 仅回环 | 切换/刷新单次或多次临时码 |
 | POST | `/api/auth/long-term?value=` | 是 + 仅回环 | 设置/生成长期授权码 |
-| GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数；`capabilities` 含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`（与 `audio.available` 同源）；`input`/`clipboard`/`capture`/`audio` 各带 `backend`（与 `/healthz` 的 `services.*` 同源，未启用为 `none`）与 `available`，`input.note` 同 `/healthz` 的 `services.input_note`，`audio.note` 同 `/healthz` 的 `services.audio_note` |
-| GET | `/api/stats` | 是 + 仅回环 | 宿主运行统计；`input` 对象带 `backend`（与 `/healthz` 的 `services.input` 同源，`--no-input` 启动为 `none`）、`available`（后端能否真正注入）与 `note`（同 `services.input_note`，仅在后端给出原因时出现），统计面板据此显示输入注入后端 |
+| GET | `/api/info` | 是 | 版本、绑定地址、能力开关、会话数；`capabilities` 含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`（与 `audio.available` 同源）；`input`/`clipboard`/`capture`/`audio` 各带 `backend`（与 `/healthz` 的 `services.*` 同源，未启用为 `none`，剪贴板 `--no-clipboard` 为 `disabled`）与 `available`，`input.note` 同 `/healthz` 的 `services.input_note`，`clipboard.note` 同 `services.clipboard_note`，`audio.note` 同 `/healthz` 的 `services.audio_note`（`clipboard` 对象总是存在，老内核才没有） |
+| GET | `/api/stats` | 是 + 仅回环 | 宿主运行统计；`input` 对象带 `backend`（与 `/healthz` 的 `services.input` 同源，`--no-input` 启动为 `none`）、`available`（后端能否真正注入）与 `note`（同 `services.input_note`，仅在后端给出原因时出现），统计面板据此显示输入注入后端；`clipboard` 块的 `backend` 与 `/healthz` 的 `services.clipboard` 同源（`--no-clipboard` 为 `disabled`、没有后端为 `none`），`note` 同 `services.clipboard_note`（可达范围或关闭/启动失败原因），面板在剪贴板不可用时悬停显示原因 |
 | GET | `/api/sessions` | 是 | 当前会话快照 |
 | POST | `/api/activity` | 是 | 记录一次用户活动 |
 | POST | `/api/ui-state?client=&sessions=` | 是 | 上报某窗口打开的会话数 |

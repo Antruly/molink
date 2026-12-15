@@ -324,7 +324,7 @@ export function HostStatsCard() {
             }
             hint={
               clipboard.off
-                ? t('stats.clipboardOffHint')
+                ? clipboard.note || t('stats.clipboardOffHint')
                 : `${t('stats.clipboardHint', {
                     large: clipboard.large,
                     plain: clipboard.plain,

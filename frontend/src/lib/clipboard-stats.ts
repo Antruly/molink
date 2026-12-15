@@ -30,6 +30,9 @@ export interface HostClipboardCounts {
   backend?: string
   rich_text?: boolean
   disabled?: boolean
+  /// What the backend reaches in this session, or why it is off, in the host's
+  /// own words (same string `/healthz` reports as `services.clipboard_note`).
+  note?: string
   applied?: number
   applied_rich?: number
   html_dropped_too_large?: number
@@ -46,6 +49,9 @@ export interface HostClipboardCounts {
 export interface ClipboardVerdict {
   /// The host has no clipboard backend, or the user turned the channel off.
   off: boolean
+  /// Why it is off, or what the backend reaches, in the host's own words;
+  /// empty when the host gave no note (or predates the field).
+  note: string
   /// The backend on this platform can publish `text/html` at all.
   richCapable: boolean
   applied: number
@@ -87,8 +93,10 @@ export function clipboardVerdict(
   if (!clipboard) return null
   const large = count(clipboard.html_dropped_too_large)
   const plain = count(clipboard.html_dropped_no_rich_text)
+  const note = typeof clipboard.note === 'string' ? clipboard.note.trim() : ''
   return {
     off: clipboard.available === false || clipboard.disabled === true,
+    note,
     richCapable: clipboard.rich_text === true,
     applied: count(clipboard.applied),
     rich: count(clipboard.applied_rich),
