@@ -34,6 +34,19 @@ export function welcomeAudioNote(
   return typeof note === 'string' ? note.trim() : ''
 }
 
+/// A session's `welcome.audio_backend`: which backend feeds the loopback
+/// (pulse, pipewire, wasapi...). Only meaningful when `welcome.audio` is true —
+/// a host with no audio never sends it, and an older core that predates the
+/// field leaves it out. Blank or non-string values are dropped so the toolbar
+/// does not show an empty backend name.
+export function welcomeAudioBackend(
+  welcome: { audio?: boolean; audio_backend?: string } | null | undefined,
+): string {
+  if (!welcome || welcome.audio !== true) return ''
+  const backend = welcome.audio_backend
+  return typeof backend === 'string' ? backend.trim() : ''
+}
+
 /// Null when the core does not report the block at all.
 export function audioVerdict(
   audio: HostAudioCounts | null | undefined,

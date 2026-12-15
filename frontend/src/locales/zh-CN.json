@@ -497,6 +497,7 @@
     "audioOff": "关闭远程声音",
     "audioVolume": "音量",
     "audioUnavailable": "此主机没有可用的音频",
+    "audioBackendHint": "回环音频后端：{{backend}}",
     "qualityUltra": "超清",
     "qualityLossless": "无损",
     "qualityGame": "游戏",

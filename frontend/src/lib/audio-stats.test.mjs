@@ -4,8 +4,13 @@
 // types of the imported module without a build step).
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
-import { audioVerdict, welcomeAudioNote } from './audio-stats.ts'
+import {
+  audioVerdict,
+  welcomeAudioBackend,
+  welcomeAudioNote,
+} from './audio-stats.ts'
 
 test('a core without the block produces no row', () => {
   assert.equal(audioVerdict(undefined), null)
@@ -77,4 +82,39 @@ test('an older core without the note stays silent instead of blank', () => {
   assert.equal(welcomeAudioNote({ audio: false, audio_note: 7 }), '')
   assert.equal(welcomeAudioNote(null), '')
   assert.equal(welcomeAudioNote(undefined), '')
+})
+
+test('a welcome with working audio names the loopback backend to the toolbar', () => {
+  assert.equal(
+    welcomeAudioBackend({ audio: true, audio_backend: ' pulse ' }),
+    'pulse',
+  )
+  assert.equal(
+    welcomeAudioBackend({ audio: true, audio_backend: 'pipewire' }),
+    'pipewire',
+  )
+})
+
+test('a welcome with no audio never names a backend', () => {
+  assert.equal(welcomeAudioBackend({ audio: false, audio_backend: 'pulse' }), '')
+  assert.equal(welcomeAudioBackend({ audio: false }), '')
+})
+
+test('an older core or bad value leaves the backend empty', () => {
+  assert.equal(welcomeAudioBackend({ audio: true }), '')
+  assert.equal(welcomeAudioBackend({ audio: true, audio_backend: '  ' }), '')
+  assert.equal(welcomeAudioBackend({ audio: true, audio_backend: 7 }), '')
+  assert.equal(welcomeAudioBackend(null), '')
+  assert.equal(welcomeAudioBackend(undefined), '')
+})
+
+test('both locales have the toolbar backend hint with its placeholder', () => {
+  for (const file of ['zh-CN.json', 'en.json']) {
+    const catalog = JSON.parse(
+      readFileSync(new URL(`../locales/${file}`, import.meta.url), 'utf8'),
+    )
+    const hint = catalog.session.audioBackendHint
+    assert.equal(typeof hint, 'string', `${file} has session.audioBackendHint`)
+    assert.match(hint, /\{\{backend\}\}/, `${file} keeps {{backend}}`)
+  }
 })
