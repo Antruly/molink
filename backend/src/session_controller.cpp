@@ -2631,6 +2631,11 @@ void send_welcome(session_transport* transport, const session_info& session,
     // never has to sniff the first packet.
     const bool opus = session.audio_opus && opt.audio->opus_available();
     j["audio"] = true;
+    // Which capture backend feeds the loopback, the same name `/healthz`
+    // reports as `services.audio` and the stats panel shows. `input_backend`
+    // and `clipboard_backend` already travel with the welcome; a viewer that
+    // wants to name the recorder no longer has to query /api/stats.
+    j["audio_backend"] = opt.audio->backend();
     j["audio_format"]["sample_rate"] = format.sample_rate;
     // `rate` is the name the page reads first; sample_rate stays for older
     // clients that already know the field.
