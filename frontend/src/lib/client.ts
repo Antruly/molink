@@ -178,6 +178,10 @@ export interface Welcome {
   tls_fingerprint?: string
   input?: boolean
   input_backend?: string
+  /** The host's input backend can inject relative motion, so a locked pointer
+   *  (`k: "rel"`) reaches a real pointer on its side. Wayland portal cannot
+   *  and answers false; older hosts omit the field. */
+  input_relative?: boolean
   clipboard?: boolean
   clipboard_backend?: string
   /** The host's clipboard backend can publish `text/html`, so a `clipboard`
