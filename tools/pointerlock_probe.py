@@ -73,14 +73,26 @@ host kept down), a drag whose motion never left the page or whose button the
 host dropped, or left down, or that moved the pointer without the button, and
 a cursor report away from the pointer are each rejected on its own line.
 
-Requirements: an X display for the host, headless Chrome, and libX11 for the
-pointer read. On CI: `xvfb-run -a python3 tools/pointerlock_probe.py ...`.
+Requirements: an X display or a Windows desktop for the host, headless Chrome,
+and libX11 for the pointer read on X11. On CI: `xvfb-run -a python3
+tools/pointerlock_probe.py ...` on Linux, or the same command without xvfb-run
+on Windows (the Windows host is read with `GetCursorPos` and friends).
+
+The host side is split behind a small input interface: `X11HostInput` asks the
+X server (`XQueryPointer`, `XQueryKeymap`, a root-window `ButtonPress`
+selection), and `Win32HostInput` asks Windows (`GetCursorPos`,
+`GetAsyncKeyState`, a `WH_MOUSE_LL` hook). The verdict, the report and the
+thresholds are the same on both, so a Windows run answers the same question an
+X11 run does -- and `--host-self-check` exercises the reader alone (no core,
+no Chrome) so a broken hook cannot be mistaken for a pointer lock that was
+never taken.
 
 Usage:
   python3 tools/pointerlock_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist
   python3 tools/pointerlock_probe.py --core ... --chrome /path/to/chrome
   python3 tools/pointerlock_probe.py --core ... --json /tmp/pointerlock.json
+  python3 tools/pointerlock_probe.py --host-self-check
   python3 tools/pointerlock_probe.py --self-test
 """
 
@@ -97,6 +109,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -305,7 +318,7 @@ class XButtonEvent(ctypes.Structure):
     ]
 
 
-class HostCursor:
+class X11HostInput:
     """The host pointer's position, straight from the X server.
 
     Read with `XQueryPointer` instead of asking the host to report: the verdict
@@ -326,6 +339,8 @@ class HostCursor:
     BUTTON_RELEASE_MASK = 1 << 3
     BUTTON_PRESS = 4
     BUTTON_RELEASE = 5
+
+    backend = "x11"
 
     def __init__(self, display_name: str | None = None) -> None:
         library = ctypes.util.find_library("X11")
@@ -475,6 +490,485 @@ class HostCursor:
     def button_presses(self, settle: float = 0.4) -> list[int]:
         """Drains just the presses, one entry per press."""
         return [button for button, down in self.button_events(settle) if down]
+
+
+# The probe's button events carry the X11 `state` mask because that is what
+# `judge()` compares against: `ShiftMask` is 0x1 and `ControlMask` is 0x4 (X.h).
+# Windows reports the modifiers as keys, not as a mask, so the two are sampled
+# when the button event arrives and folded through this one function.
+SHIFT_MASK = 0x1
+CONTROL_MASK = 0x4
+
+
+def windows_state_mask(shift: bool, control: bool) -> int:
+    """The X11 modifier mask a Windows button event's state corresponds to."""
+    return (SHIFT_MASK if shift else 0) | (CONTROL_MASK if control else 0)
+
+
+class _WinPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _WinMsg(ctypes.Structure):
+    """The Win32 `MSG`, fields only.
+
+    `GetMessageW` writes one whole `MSG` into the buffer it is given, so the
+    `lPrivate` tail (Win8+) has to be present even though the loop never reads
+    it -- without it the last four bytes would land past the struct.
+    """
+
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p),
+        ("message", ctypes.c_uint),
+        ("wParam", ctypes.c_size_t),
+        ("lParam", ctypes.c_ssize_t),
+        ("time", ctypes.c_uint),
+        ("pt", _WinPoint),
+        ("lPrivate", ctypes.c_uint),
+    ]
+
+
+class _WinMouseHookStruct(ctypes.Structure):
+    """Win32 `MSLLHOOKSTRUCT`: where the mouse was and what the message carried."""
+
+    _fields_ = [
+        ("pt", _WinPoint),
+        ("mouseData", ctypes.c_uint),
+        ("flags", ctypes.c_uint),
+        ("time", ctypes.c_uint),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class Win32HostInput:
+    """The host pointer and buttons as Windows itself sees them.
+
+    The X11 reader asks the server; the equivalent questions here are
+    `GetCursorPos` (where is the pointer), `GetAsyncKeyState` (is this key or
+    button down right now) and a `WH_MOUSE_LL` hook (what button messages
+    arrived, and with which modifiers held). A low-level hook sees the
+    `SendInput` events the host injects, which is the same property the root
+    window's `ButtonPress` selection has on X11: the verdict comes from the
+    platform, not from the host's own report.
+
+    The process is made per-monitor DPI aware, the same way the core is
+    (`platform/process.cpp`): `GetCursorPos`, `GetSystemMetrics` and the
+    relative `SendInput` steps then all live in physical pixels, which is the
+    space the host's own injector works in. An unaware probe would read a
+    150 %-scaled desktop in its virtualized 96-DPI grid and compare that
+    against steps the host applied in physical pixels.
+    """
+
+    backend = "win32"
+
+    # Win32 message numbers and virtual keys this reader needs.
+    WH_MOUSE_LL = 14
+    WM_QUIT = 0x0012
+    WM_LBUTTONDOWN = 0x0201
+    WM_LBUTTONUP = 0x0202
+    WM_RBUTTONDOWN = 0x0204
+    WM_RBUTTONUP = 0x0205
+    WM_MBUTTONDOWN = 0x0207
+    WM_MBUTTONUP = 0x0208
+    WM_MOUSEWHEEL = 0x020A
+    WM_XBUTTONDOWN = 0x020B
+    WM_XBUTTONUP = 0x020C
+    XBUTTON1 = 0x0001
+    XBUTTON2 = 0x0002
+    WHEEL_DELTA = 120
+    VK_LBUTTON = 0x01
+    VK_RBUTTON = 0x02
+    VK_MBUTTON = 0x04
+    VK_SHIFT = 0x10
+    VK_CONTROL = 0x11
+    VK_LSHIFT = 0xA0
+    # 0xA1 is VK_RSHIFT; the left-hand Control key is 0xA2. Reading the
+    # wrong one makes `key_held("Control_L")` watch a key nobody pressed and
+    # the acceptance times out after the host really held the modifier.
+    VK_LCONTROL = 0xA2
+    SM_CXSCREEN = 0
+    SM_CYSCREEN = 1
+    SPI_GETMOUSE = 0x0003
+    SPI_SETMOUSE = 0x0004
+    SPI_GETMOUSESPEED = 0x0070
+    SPI_SETMOUSESPEED = 0x0071
+
+    def __init__(self) -> None:
+        if sys.platform != "win32":
+            raise RuntimeError("Win32HostInput is only available on Windows")
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        self.user32.GetSystemMetrics.restype = ctypes.c_int
+        self.user32.GetCursorPos.argtypes = [ctypes.POINTER(_WinPoint)]
+        self.user32.GetCursorPos.restype = ctypes.c_int
+        self.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        self.user32.GetAsyncKeyState.restype = ctypes.c_short
+        self.user32.SystemParametersInfoW.argtypes = [
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        self.user32.SystemParametersInfoW.restype = ctypes.c_int
+        self.user32.SetWindowsHookExW.argtypes = [
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        self.user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        self.user32.CallNextHookEx.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t]
+        self.user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        self.user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        self.user32.UnhookWindowsHookEx.restype = ctypes.c_int
+        self.user32.GetMessageW.argtypes = [
+            ctypes.POINTER(_WinMsg), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+        self.user32.GetMessageW.restype = ctypes.c_int
+        self.user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(_WinMsg), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+            ctypes.c_uint]
+        self.user32.PeekMessageW.restype = ctypes.c_int
+        self.user32.TranslateMessage.argtypes = [ctypes.POINTER(_WinMsg)]
+        self.user32.DispatchMessageW.argtypes = [ctypes.POINTER(_WinMsg)]
+        self.user32.PostThreadMessageW.argtypes = [
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        self.user32.PostThreadMessageW.restype = ctypes.c_int
+        self._msg = _WinMsg()
+        self.kernel32.GetCurrentThreadId.restype = ctypes.c_uint
+        # Before the first size read: awareness applies to the calls made
+        # after it, and GetSystemMetrics is one of them.
+        self._set_dpi_aware()
+        self.width = int(self.user32.GetSystemMetrics(self.SM_CXSCREEN))
+        self.height = int(self.user32.GetSystemMetrics(self.SM_CYSCREEN))
+        if self.width <= 0 or self.height <= 0:
+            raise RuntimeError(
+                f"GetSystemMetrics returned {self.width}x{self.height}: no desktop to read")
+        # `WINFUNCTYPE` only exists on Windows, and the class body runs on
+        # import, which is also why it is built here rather than at class scope.
+        self._hook_proc_type = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
+        self._hook_proc = self._hook_proc_type(self._on_hook)
+        self._events: list[dict] = []
+        self._events_lock = threading.Lock()
+        self._hook: int | None = None
+        self._thread: threading.Thread | None = None
+        self._thread_id = 0
+        self._ready = threading.Event()
+        self._hook_error: str | None = None
+        # The pointer curve is saved when it is flattened and restored by
+        # close(); None means it was never touched.
+        self._saved_mouse: tuple[int, int, int] | None = None
+        self._saved_speed: int | None = None
+
+    def flatten_pointer_curve(self) -> None:
+        """Turns off "Enhance pointer precision" and pins the speed while held.
+
+        `SendInput`'s relative motion goes through the same pointer curve a
+        physical mouse does, which is the right behaviour for a remote pointer
+        (`windows_input.cpp` says so) but makes the rel -> pixel relation
+        nonlinear: the verdict compares the pointer's displacement with the
+        sum of the steps, and that comparison only holds on the raw mapping.
+        Windows is put on the linear mapping for the run and `close()` puts the
+        user's settings back; a runner whose registry refuses the write keeps
+        the curve it had and says so, because the numbers that follow are then
+        only valid at that curve.
+        """
+        curve = (ctypes.c_int * 3)()
+        speed = ctypes.c_int()
+        if not self.user32.SystemParametersInfoW(self.SPI_GETMOUSE, 0,
+                                                 ctypes.byref(curve), 0):
+            print("warning: could not read the pointer curve; the run keeps "
+                  "the runner's acceleration setting", file=sys.stderr)
+            return
+        if not self.user32.SystemParametersInfoW(self.SPI_GETMOUSESPEED, 0,
+                                                 ctypes.byref(speed), 0):
+            print("warning: could not read the pointer speed; the run keeps "
+                  "the runner's setting", file=sys.stderr)
+            return
+        saved_mouse = (int(curve[0]), int(curve[1]), int(curve[2]))
+        saved_speed = int(speed.value)
+        flat = (ctypes.c_int * 3)(0, 0, 0)
+        ok = self.user32.SystemParametersInfoW(self.SPI_SETMOUSE, 0,
+                                               ctypes.byref(flat), 0)
+        ok = ok and self.user32.SystemParametersInfoW(
+            self.SPI_SETMOUSESPEED, 0, ctypes.c_void_p(10), 0)
+        if not ok:
+            print("warning: could not flatten the pointer curve; the run keeps "
+                  "the runner's acceleration setting", file=sys.stderr)
+            # Restore whichever half did land, so a partial write is not left
+            # behind.
+            self._saved_mouse, self._saved_speed = saved_mouse, saved_speed
+            self.restore_pointer_curve()
+            return
+        self._saved_mouse = saved_mouse
+        self._saved_speed = saved_speed
+
+    def restore_pointer_curve(self) -> None:
+        if self._saved_mouse is None:
+            return
+        curve = (ctypes.c_int * 3)(*self._saved_mouse)
+        self.user32.SystemParametersInfoW(self.SPI_SETMOUSE, 0,
+                                          ctypes.byref(curve), 0)
+        if self._saved_speed is not None:
+            self.user32.SystemParametersInfoW(
+                self.SPI_SETMOUSESPEED, 0, ctypes.c_void_p(self._saved_speed), 0)
+        self._saved_mouse = None
+        self._saved_speed = None
+
+    def position(self) -> tuple[int, int]:
+        point = _WinPoint()
+        if not self.user32.GetCursorPos(ctypes.byref(point)):
+            raise RuntimeError("GetCursorPos failed: there is no desktop to read")
+        return int(point.x), int(point.y)
+
+    @staticmethod
+    def _set_dpi_aware() -> None:
+        """Per-monitor DPI awareness, resolved newest API first.
+
+        The calls live in user32/shcore and are missing on old Windows, so each
+        step is a `GetProcAddress` and a silent fall-through, exactly the order
+        `platform/process.cpp` uses: per-monitor v2, then per-monitor, then the
+        Windows 7 system-DPI API. A failure here is not fatal -- an unaware
+        process still reads a consistent (if virtualized) desktop -- but the
+        numbers would then be in a different space than the core's, so it is
+        reported.
+        """
+        try:
+            user32 = ctypes.WinDLL("user32")
+            attempt = getattr(user32, "SetProcessDpiAwarenessContext", None)
+            if attempt is not None:
+                attempt.argtypes = [ctypes.c_void_p]
+                # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is -4.
+                if attempt(ctypes.c_void_p(-4)):
+                    return
+            shcore = ctypes.WinDLL("shcore")
+            attempt = getattr(shcore, "SetProcessDpiAwareness", None)
+            if attempt is not None:
+                attempt.argtypes = [ctypes.c_int]
+                # PROCESS_PER_MONITOR_DPI_AWARE = 2.
+                if attempt(2) == 0:
+                    return
+            attempt = getattr(user32, "SetProcessDPIAware", None)
+            if attempt is not None:
+                attempt()
+        except OSError:
+            pass
+
+    def keycode(self, name: str) -> int:
+        """The virtual-key code `name` names.
+
+        The probe only asks for a letter and the two modifiers. A letter is its
+        ASCII capital (`VK_A` is `0x41`), and the modifiers are the left-hand
+        keys -- the probe presses those so the state it reads back belongs to
+        the side it asked for. Anything else is named in the error rather than
+        silently becoming `0`, which would read as "no key".
+        """
+        if len(name) == 1 and name.isascii() and name.isalnum():
+            return ord(name.upper())
+        table = {"Shift_L": self.VK_LSHIFT, "Control_L": self.VK_LCONTROL}
+        if name in table:
+            return table[name]
+        raise RuntimeError(
+            f"no virtual-key mapping for {name!r} in this probe (only letters, "
+            "Shift_L and Control_L are used)")
+
+    def key_held(self, vk: int) -> bool:
+        """Whether Windows currently sees virtual key @p vk down.
+
+        `GetAsyncKeyState` reads the live keyboard state of the session, which
+        is what an application on the host would see -- not what the injector
+        believes it pressed.
+        """
+        return bool(self.user32.GetAsyncKeyState(int(vk)) & 0x8000)
+
+    def button_held(self, button: int = 1) -> bool:
+        """Whether Windows currently sees @p button down, without any event.
+
+        `GetAsyncKeyState` is the live state, which is what a drag depends on.
+        Only the three buttons the hook can report as held have a virtual key;
+        the side buttons have no such state and are refused the way the X11
+        reader refuses a button with no state bit.
+        """
+        virtual_keys = {1: self.VK_LBUTTON, 2: self.VK_MBUTTON, 3: self.VK_RBUTTON}
+        if button not in virtual_keys:
+            raise RuntimeError(
+                f"button {button} has no virtual-key state on Windows")
+        return self.key_held(virtual_keys[button])
+
+    def _state_mask_now(self) -> int:
+        """The modifiers held at this instant, as the X11 `state` mask.
+
+        Sampled inside the hook callback: a modifier is carried on the click
+        only if it is down when the button message arrives, which is the
+        property the X11 `ButtonPress` state shows directly.
+        """
+        return windows_state_mask(
+            bool(self.user32.GetAsyncKeyState(self.VK_SHIFT) & 0x8000),
+            bool(self.user32.GetAsyncKeyState(self.VK_CONTROL) & 0x8000))
+
+    def _record(self, message: int, mouse_data: int) -> None:
+        """Turns one low-level mouse message into `{button, down, state}`.
+
+        `state` is sampled when the message is classified, not when the list is
+        drained: by then the modifier may already have been let go.
+        """
+        message = int(message)
+        down = message in (self.WM_LBUTTONDOWN, self.WM_RBUTTONDOWN,
+                           self.WM_MBUTTONDOWN, self.WM_XBUTTONDOWN)
+        if message in (self.WM_LBUTTONDOWN, self.WM_LBUTTONUP):
+            button = 1
+        elif message in (self.WM_MBUTTONDOWN, self.WM_MBUTTONUP):
+            button = 2
+        elif message in (self.WM_RBUTTONDOWN, self.WM_RBUTTONUP):
+            button = 3
+        elif message in (self.WM_XBUTTONDOWN, self.WM_XBUTTONUP):
+            # MSLLHOOKSTRUCT.mouseData carries XBUTTON1/XBUTTON2 in its high
+            # word; the protocol numbers those 4 (back) and 5 (forward).
+            which = (int(mouse_data) >> 16) & 0xFFFF
+            button = 4 if which == self.XBUTTON1 else 5
+        elif message == self.WM_MOUSEWHEEL:
+            # A wheel notch is not a state anything can read back, so it is
+            # synthesised into the X11 shape: one press of button 4 for a
+            # forward notch, button 5 for a backward one. One notch is one
+            # press, which is what `judge()` expects on both hosts.
+            # `MSLLHOOKSTRUCT.mouseData` keeps the signed delta in its high
+            # word (the low word is unused for a wheel message), and a positive
+            # rotation is the one X11 turns into Button4 (scroll up), so the
+            # sign maps straight across.
+            delta = ctypes.c_short((int(mouse_data) >> 16) & 0xFFFF).value
+            notches = int(round(abs(delta) / float(self.WHEEL_DELTA)))
+            if notches <= 0:
+                return
+            button = 4 if delta > 0 else 5
+            state = self._state_mask_now()
+            with self._events_lock:
+                self._events.extend({"button": button, "down": True, "state": state}
+                                    for _ in range(notches))
+            return
+        else:
+            # WM_MOUSEMOVE and the horizontal wheel: the verdict reads neither
+            # (it compares positions with GetCursorPos, and the probe never
+            # scrolls sideways), so they cost no state sampling.
+            return
+        state = self._state_mask_now()
+        with self._events_lock:
+            self._events.append({"button": button, "down": down, "state": state})
+
+    def _on_hook(self, ncode: int, wparam: int, lparam: int) -> int:
+        if ncode >= 0:
+            try:
+                info = ctypes.cast(
+                    lparam, ctypes.POINTER(_WinMouseHookStruct)).contents
+                self._record(int(wparam), int(info.mouseData))
+            except Exception:  # noqa: BLE001 - a hook must never throw
+                # A raising callback gets the hook removed by the system, and
+                # then every later event is silently missing; the probe would
+                # read that as a host that never saw the click.
+                pass
+        return self.user32.CallNextHookEx(None, ncode, wparam, lparam)
+
+    def _pump(self) -> None:
+        """Installs the hook and runs the message loop that feeds it."""
+        self._thread_id = int(self.kernel32.GetCurrentThreadId())
+        # A thread's message queue is created on first use, and
+        # PostThreadMessageW (the shutdown below) fails against a thread that
+        # has none. Peeking once creates the queue before anything can post
+        # to it.
+        self.user32.PeekMessageW(ctypes.byref(self._msg), None, 0, 0, 0)
+        hook = self.user32.SetWindowsHookExW(
+            self.WH_MOUSE_LL, self._hook_proc, None, 0)
+        if not hook:
+            code = ctypes.get_last_error()
+            self._hook_error = (
+                f"SetWindowsHookExW(WH_MOUSE_LL) failed: {ctypes.FormatError(code)}")
+            self._ready.set()
+            return
+        self._hook = hook
+        self._ready.set()
+        try:
+            while True:
+                result = self.user32.GetMessageW(ctypes.byref(self._msg), None, 0, 0)
+                if result <= 0:
+                    break
+                self.user32.TranslateMessage(ctypes.byref(self._msg))
+                self.user32.DispatchMessageW(ctypes.byref(self._msg))
+        finally:
+            self.user32.UnhookWindowsHookEx(hook)
+            self._hook = None
+
+    def watch_buttons(self) -> None:
+        """Starts recording button messages, installing the hook once.
+
+        The hook must live on a thread that pumps messages, so it gets its own
+        thread here. Calling this again only opens a new recording window --
+        re-installing would duplicate every event and a duplicated press reads
+        as a second click.
+        """
+        with self._events_lock:
+            self._events.clear()
+        if self._hook is not None:
+            return
+        self._hook_error = None
+        self._ready.clear()
+        self._thread = threading.Thread(target=self._pump, name="win32-mouse-hook",
+                                        daemon=True)
+        self._thread.start()
+        if not self._ready.wait(5.0) or self._hook_error:
+            self._thread = None
+            raise RuntimeError(self._hook_error or
+                               "the mouse hook thread did not start")
+
+    def button_events_detail(self, settle: float = 0.4) -> list[dict]:
+        """Returns the buttons that arrived, with the state mask each carried.
+
+        Each entry is `{button, down, state}`, the same shape the X11 reader
+        returns; waiting `settle` seconds with no new event lets one call cover
+        an event the host has not injected yet.
+        """
+        if self._thread is None:
+            raise RuntimeError("watch_buttons() was not called")
+        quiet_until = time.time() + settle
+        seen = 0
+        while time.time() < quiet_until:
+            with self._events_lock:
+                count = len(self._events)
+            if count != seen:
+                seen = count
+                quiet_until = time.time() + settle
+            else:
+                time.sleep(0.02)
+        with self._events_lock:
+            events = list(self._events)
+            self._events.clear()
+        return events
+
+    def button_events(self, settle: float = 0.4) -> list[tuple[int, bool]]:
+        """Drains the presses and releases that arrived, waiting @p settle s."""
+        return [(e["button"], e["down"]) for e in self.button_events_detail(settle)]
+
+    def button_presses(self, settle: float = 0.4) -> list[int]:
+        """Drains just the presses, one entry per press."""
+        return [button for button, down in self.button_events(settle) if down]
+
+    def close(self) -> None:
+        """Ends the hook thread and restores the pointer settings.
+
+        A short run must not leave a hook installed or the desktop's pointer
+        curve flattened.
+        """
+        if self._thread is not None:
+            if self._thread_id:
+                self.user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
+            self._thread.join(2.0)
+            self._thread = None
+        self.restore_pointer_curve()
+
+
+# The interface is the four questions `run()` asks of the host; the two
+# implementations answer them from their platform. The alias keeps the old
+# name working for anything that imported it.
+HostCursor = X11HostInput
+
+
+def open_host_input() -> "X11HostInput | Win32HostInput":
+    """The host reader for this platform, labelled with the platform's name."""
+    if sys.platform == "win32":
+        return Win32HostInput()
+    return X11HostInput()
 
 
 def _median(values: list[float]) -> float:
@@ -1442,6 +1936,28 @@ def selftest() -> int:
     if any("FAIL" in line for line in rendered):
         failures.append("a passing run printed a failure line: %s" % rendered)
 
+    # The Windows reader reports the modifiers as the X11 mask the verdict
+    # already compares against, so the conversion itself is pinned here: the
+    # two bits are independent, and a shifted click must not also look
+    # controlled (or the other way round).
+    if windows_state_mask(False, False) != 0:
+        failures.append("windows_state_mask(False, False) is not 0")
+    if windows_state_mask(True, False) != 0x1:
+        failures.append("windows_state_mask(True, False) is not ShiftMask")
+    if windows_state_mask(False, True) != 0x4:
+        failures.append("windows_state_mask(False, True) is not ControlMask")
+    if windows_state_mask(True, True) != 0x5:
+        failures.append("windows_state_mask(True, True) is not ShiftMask|ControlMask")
+
+    # The reader's virtual-key table has to name the left-hand keys the probe
+    # presses; an off-by-one constant reads another key's state and looks
+    # exactly like a modifier that never reached the host.
+    if (Win32HostInput.VK_LSHIFT, Win32HostInput.VK_LCONTROL) != (0xA0, 0xA2):
+        failures.append(
+            "Win32HostInput virtual-key constants are wrong: lshift=0x%x "
+            "lcontrol=0x%x" % (Win32HostInput.VK_LSHIFT,
+                               Win32HostInput.VK_LCONTROL))
+
     if failures:
         print("pointer-lock probe self-test: FAIL")
         for failure in failures:
@@ -1465,7 +1981,7 @@ def selftest() -> int:
           "plain, modifier the page never pressed, modifier carrying a "
           "position, shifted click the host never saw, shifted click left "
           "down, missing cursor report, cursor landing "
-          "point, report lines)")
+          "point, Windows modifier-mask conversion, report lines)")
     return 0
 
 
@@ -1515,14 +2031,22 @@ async def run(args: argparse.Namespace) -> int:
                 # cursor is enabled, which is off by default.
                 extra_settings={"show_remote_cursor": "1"})
     chrome = find_chrome(args.chrome)
-    cursor = HostCursor()
+    cursor = open_host_input()
     profile = workdir / "chrome-profile"
     chrome_proc = None
     try:
         core.start()
         print(f"core ready  port={core.port}  input={core.ready.get('input')}  "
               f"capture={core.ready.get('capture')}  "
+              f"host-input={cursor.backend}  "
               f"display={cursor.width}x{cursor.height}")
+        # The verdict holds the pointer's displacement to the sum of the steps,
+        # which assumes the linear pointer mapping. Windows ships with
+        # acceleration on; it is pinned for the run (close() restores it) so
+        # the same threshold means the same thing on both hosts.
+        flatten = getattr(cursor, "flatten_pointer_curve", None)
+        if flatten is not None:
+            flatten()
         env = dict(os.environ)
         env["DISPLAY"] = env.get("DISPLAY", ":99")
         chrome_args = [
@@ -1578,17 +2102,28 @@ async def run(args: argparse.Namespace) -> int:
         # host's message instead of on the page's copy of it -- and it works
         # for a socket the page opened before any script could hook it.
         cursor_reports: list[dict] = []
+        # The welcome says whether this host draws the remote cursor at all
+        # (`tiles.remote_cursor`). A host whose capture does not provide the
+        # pointer -- Windows DXGI duplicates the screen without it -- never
+        # sends `cursor-position`, and the landing-point check has nothing to
+        # compare; the run says so instead of failing the host for an absent
+        # capability it advertised as absent.
+        welcome: dict = {}
 
         def on_frame(params: dict) -> None:
             response = params.get("response") or {}
             if response.get("opcode") != 1:
                 return
             payload = response.get("payloadData") or ""
-            if "cursor-position" not in payload:
+            if "cursor-position" not in payload and '"welcome"' not in payload:
                 return
             try:
                 data = json.loads(payload)
             except Exception:  # noqa: BLE001 - not a JSON text frame
+                return
+            if data.get("type") == "welcome":
+                welcome.clear()
+                welcome.update(data)
                 return
             if data.get("type") != "cursor-position":
                 return
@@ -1688,10 +2223,6 @@ async def run(args: argparse.Namespace) -> int:
         print(f"lock button {found['label']!r} at "
               f"({found['x']:.0f},{found['y']:.0f}) pressed={found['pressed']}"
               + (f" from the {opened!r} menu" if opened else ""))
-        # The remote pointer must stay where it is while the lock is taken:
-        # read the host pointer before the click so the warp the renderer
-        # attaches to the first move can be judged against it.
-        lock_from = cursor.position()
         # A pointer lock needs a user activation: dispatch a real press and
         # release on the button, the way a hand would.
         for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
@@ -1707,17 +2238,32 @@ async def run(args: argparse.Namespace) -> int:
             raise
         print("pointer lock held")
 
+        # The remote pointer must stay where it is while the lock is taken:
+        # read the host pointer once the lock is in place and the browser's own
+        # cursor warp has settled. On Windows Chrome physically moves the OS
+        # pointer to the centre of the locked element when the lock engages;
+        # comparing against a reading taken before the click would blame the
+        # client for that browser-side warp. What is judged here is whether
+        # the first move the renderer reports afterwards reaches the host.
+        lock_from = await wait_still(cursor)
+
+        # The sweep and the drag both move in one direction; choose the side
+        # with room on the host display so the measurement is not clamped by
+        # the screen edge (the pointer lands near the centre on Windows).
+        dir_x = -1 if lock_from[0] > cursor.width / 2 else 1
+        dir_y = -1 if lock_from[1] > cursor.height / 2 else 1
+        step_x = args.step_x * dir_x
+        step_y = args.step_y * dir_y
+        total_x = (args.moves + args.drag_steps) * args.step_x + args.burst_moves
+        total_y = (args.moves + args.drag_steps) * args.step_y + args.burst_moves
+        at_x = rect["x"] + rect["w"] * 0.5 - dir_x * total_x / 2
+        at_y = rect["y"] + rect["h"] * 0.5 - dir_y * total_y / 2
+
         # The renderer delivers its lock warp together with the first move it
         # reports after the lock (measured: one step of ~100 x 205 px on this
         # page, whatever the click position was). It is the browser's doing,
         # not the client's, so one priming move is dispatched and the warp is
         # counted there; the measurement starts after it.
-        total_x = args.moves * args.step_x + args.burst_moves
-        total_y = args.moves * args.step_y + args.burst_moves
-        at_x = rect["x"] + rect["w"] * 0.25 - total_x / 2
-        at_y = rect["y"] + rect["h"] * 0.2 - total_y / 2
-        at_x += 1
-        at_y += 1
         await cdp.send("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": at_x, "y": at_y,
             "button": "none", "buttons": 0})
@@ -1765,16 +2311,16 @@ async def run(args: argparse.Namespace) -> int:
         dispatched: list[tuple[int, int]] = []
         sweep_started = time.time()
         for _ in range(args.moves):
-            at_x += args.step_x
-            at_y += args.step_y
+            at_x += step_x
+            at_y += step_y
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": at_x, "y": at_y,
                 "button": "none", "buttons": 0})
-            dispatched.append((args.step_x, args.step_y))
+            dispatched.append((step_x, step_y))
             await asyncio.sleep(args.interval_ms / 1000.0)
         sweep_seconds = time.time() - sweep_started
         print(f"sweep {len(dispatched)} moves in {sweep_seconds:.1f}s "
-              f"(+{args.step_x}/+{args.step_y} px each)")
+              f"({step_x:+d}/{step_y:+d} px each)")
 
         # A burst inside one animation frame: the queue must merge these, not
         # write one message per move. They are posted rather than awaited,
@@ -1785,12 +2331,12 @@ async def run(args: argparse.Namespace) -> int:
         burst_started = time.time()
         if args.burst_moves > 0:
             for _ in range(args.burst_moves):
-                at_x += 1
-                at_y += 1
+                at_x += dir_x
+                at_y += dir_y
                 await cdp.post("Input.dispatchMouseEvent", {
                     "type": "mouseMoved", "x": at_x, "y": at_y,
                     "button": "none", "buttons": 0})
-                dispatched.append((1, 1))
+                dispatched.append((dir_x, dir_y))
                 burst_events += 1
             await asyncio.sleep(0.2)
         burst_seconds = time.time() - burst_started
@@ -1898,17 +2444,23 @@ async def run(args: argparse.Namespace) -> int:
         while not fresh and time.time() < deadline:
             await asyncio.sleep(0.05)
             fresh = [r for r in cursor_reports if r["at"] >= sweep_started]
-        cursor_state: dict = {
-            "report": ({"x": fresh[-1]["x"], "y": fresh[-1]["y"],
-                        "age_ms": round((time.time() - fresh[-1]["at"]) * 1000.0, 1)}
-                       if fresh else None),
-            "tolerance": 2.0,
-        }
-        if fresh:
-            print(f"cursor  host reported ({fresh[-1]['x']},{fresh[-1]['y']}) "
-                  f"{(time.time() - fresh[-1]['at']) * 1000.0:.0f} ms ago")
+        remote_cursor = bool((welcome.get("tiles") or {}).get("remote_cursor"))
+        if not remote_cursor:
+            cursor_state = None
+            print("cursor  this host does not send cursor-position "
+                  "(welcome tiles.remote_cursor=false); landing-point check skipped")
         else:
-            print("cursor  the host sent no cursor-position during the lock")
+            cursor_state: dict = {
+                "report": ({"x": fresh[-1]["x"], "y": fresh[-1]["y"],
+                            "age_ms": round((time.time() - fresh[-1]["at"]) * 1000.0, 1)}
+                           if fresh else None),
+                "tolerance": 2.0,
+            }
+            if fresh:
+                print(f"cursor  host reported ({fresh[-1]['x']},{fresh[-1]['y']}) "
+                      f"{(time.time() - fresh[-1]['at']) * 1000.0:.0f} ms ago")
+            else:
+                print("cursor  the host sent no cursor-position during the lock")
 
         # A drag is the click with motion in the middle: press, move while held,
         # release. The claim is not that the page wrote three messages but that
@@ -1947,8 +2499,8 @@ async def run(args: argparse.Namespace) -> int:
             lambda: cursor.button_held(1),
             "the host to hold button 1", timeout=4))
         for _ in range(args.drag_steps):
-            at_x += args.step_x
-            at_y += args.step_y
+            at_x += step_x
+            at_y += step_y
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": at_x, "y": at_y,
                 "button": "left", "buttons": 1})
@@ -2182,6 +2734,11 @@ async def run(args: argparse.Namespace) -> int:
                               "drag_steps": args.drag_steps,
                               "modifiers": [c.get("code") for c in modifier_clicks],
                               "sweep_seconds": round(sweep_seconds, 2)}
+            # Which reader produced the host numbers: an x11 run and a win32
+            # run answer the same question over different platform calls, and
+            # a report that does not say which one it was is ambiguous about
+            # what a difference means.
+            payload["host_input"] = cursor.backend
             # The per-message steps, so a surprising total can be read instead
             # of re-run: one warp-sized first step looks nothing like a queue
             # that scales every step.
@@ -2194,6 +2751,46 @@ async def run(args: argparse.Namespace) -> int:
         if chrome_proc is not None:
             chrome_proc.terminate()
         core.stop()
+        # Only the Win32 reader owns a hook thread; the X11 connection is
+        # released with the process. Leaving the hook installed on a daemon
+        # thread would keep the last run's callback in the system queue.
+        close = getattr(cursor, "close", None)
+        if close is not None:
+            close()
+
+
+def host_self_check() -> int:
+    """Exercises the host reader alone, and says whether it answers.
+
+    A run that fails at "the page never took the pointer lock" has two very
+    different causes: the lock really was not taken, or the reader the verdict
+    depends on is broken on this runner (no desktop, a hook the system refused,
+    a virtual key that is not on the keymap). This mode touches nothing but the
+    reader -- no core, no Chrome -- so the two can be told apart before the
+    acceptance run is blamed. Every failure is the API's own message on stderr
+    and a non-zero exit.
+    """
+    try:
+        cursor = open_host_input()
+        x, y = cursor.position()
+        key = cursor.keycode("a")
+        shift = cursor.keycode("Shift_L")
+        control = cursor.keycode("Control_L")
+        # Starting and stopping one recording window proves the hook installs
+        # and its thread drains; an event already in flight is harmless.
+        cursor.watch_buttons()
+        cursor.button_events_detail(settle=0.1)
+        held = cursor.button_held(1)
+        print(f"host-input={cursor.backend} display={cursor.width}x{cursor.height} "
+              f"position=({x},{y}) key(a)={key} shift={shift} ctrl={control} "
+              f"button1_held={held}")
+        close = getattr(cursor, "close", None)
+        if close is not None:
+            close()
+        return 0
+    except Exception as exc:  # noqa: BLE001 - the message is the report
+        print(f"host self-check failed: {exc}", file=sys.stderr)
+        return 1
 
 
 def main() -> int:
@@ -2218,11 +2815,17 @@ def main() -> int:
     parser.add_argument("--lock-timeout", type=float, default=8.0)
     parser.add_argument("--json")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--host-self-check", action="store_true",
+                        help="read the host pointer, keyboard and hook once, "
+                             "with no core and no browser, and exit")
     args = parser.parse_args()
     if args.self_test:
         return selftest()
+    if args.host_self_check:
+        return host_self_check()
     if not args.core or not args.web_root:
-        parser.error("--core and --web-root are required unless --self-test")
+        parser.error("--core and --web-root are required unless --self-test "
+                     "or --host-self-check")
     return asyncio.run(run(args))
 
 
