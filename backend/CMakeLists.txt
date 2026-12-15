@@ -1797,6 +1797,17 @@ set_target_properties(molink-core-clipboard-counters-test PROPERTIES
 add_test(NAME clipboard_counters
   COMMAND molink-core-clipboard-counters-test)
 
+# One host copy is announced once: the rules that recognise the watcher, the
+# safety-net poll and a picture announce as the same copy. Header-only, no
+# platform code, so a Windows runner checks the same table as Linux.
+add_executable(molink-core-copy-claim-test
+  tests/copy_claim_test.cpp
+)
+target_include_directories(molink-core-copy-claim-test PRIVATE src)
+set_target_properties(molink-core-copy-claim-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME copy_claim COMMAND molink-core-copy-claim-test)
+
 # The host stats view behind /api/stats: window rates, drop ratio and the
 # channel-set reduction. Pure arithmetic over the pipeline window, so it runs
 # wherever the core builds.
