@@ -497,6 +497,7 @@
     "audioOff": "Disable remote audio",
     "audioVolume": "Volume",
     "audioUnavailable": "No audio on this host",
+    "audioBackendHint": "Loopback backend: {{backend}}",
     "qualityUltra": "Ultra",
     "qualityLossless": "Lossless",
     "qualityGame": "Game",

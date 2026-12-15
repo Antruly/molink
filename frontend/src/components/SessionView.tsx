@@ -89,7 +89,7 @@ import { keyToCode, normalizeKeyCode } from '../lib/key-code'
 import { splitImeText } from '../lib/ime-text'
 import { FADE_OPACITY_CLASS } from '../lib/proximity-fade'
 import { hostCaptureStalled } from '../lib/capture-liveness'
-import { welcomeAudioNote } from '../lib/audio-stats'
+import { welcomeAudioBackend, welcomeAudioNote } from '../lib/audio-stats'
 import { useProximityFade } from '../lib/use-proximity-fade'
 import { Codec, codecName } from '../lib/protocol'
 import { needsReconnect, type SessionToast } from '../lib/session-alerts'
@@ -639,6 +639,16 @@ export function SessionView({
   // audio control silently. The welcome now names the reason, so the toolbar
   // can show a disabled speaker with that reason in its tooltip.
   const audioUnavailableNote = welcomeAudioNote(welcome)
+  // Which backend records the loopback; the stats card already names it in the
+  // same words, so the toolbar tooltip uses the same translation.
+  const audioBackend = welcomeAudioBackend(welcome)
+  const audioBackendHint =
+    audioBackend === ''
+      ? ''
+      : t('session.audioBackendHint', { backend: audioBackend })
+  const audioToggleLabel =
+    (audioOn ? t('session.audioOff') : t('session.audioOn')) +
+    (audioBackendHint === '' ? '' : ` · ${audioBackendHint}`)
   // A manual mute sticks for this connection; the preference only decides
   // what happens when a session comes up.
   const audioMutedRef = useRef(false)
@@ -4056,10 +4066,8 @@ export function SessionView({
                     'btn h-7 w-7 shrink-0 !px-0 ' +
                     (audioOn ? 'text-accent' : 'btn-quiet')
                   }
-                  title={audioOn ? t('session.audioOff') : t('session.audioOn')}
-                  aria-label={
-                    audioOn ? t('session.audioOff') : t('session.audioOn')
-                  }
+                  title={audioToggleLabel}
+                  aria-label={audioToggleLabel}
                   aria-pressed={audioOn}
                 >
                   {audioOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
