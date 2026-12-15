@@ -2102,17 +2102,28 @@ async def run(args: argparse.Namespace) -> int:
         # host's message instead of on the page's copy of it -- and it works
         # for a socket the page opened before any script could hook it.
         cursor_reports: list[dict] = []
+        # The welcome says whether this host draws the remote cursor at all
+        # (`tiles.remote_cursor`). A host whose capture does not provide the
+        # pointer -- Windows DXGI duplicates the screen without it -- never
+        # sends `cursor-position`, and the landing-point check has nothing to
+        # compare; the run says so instead of failing the host for an absent
+        # capability it advertised as absent.
+        welcome: dict = {}
 
         def on_frame(params: dict) -> None:
             response = params.get("response") or {}
             if response.get("opcode") != 1:
                 return
             payload = response.get("payloadData") or ""
-            if "cursor-position" not in payload:
+            if "cursor-position" not in payload and '"welcome"' not in payload:
                 return
             try:
                 data = json.loads(payload)
             except Exception:  # noqa: BLE001 - not a JSON text frame
+                return
+            if data.get("type") == "welcome":
+                welcome.clear()
+                welcome.update(data)
                 return
             if data.get("type") != "cursor-position":
                 return
@@ -2212,10 +2223,6 @@ async def run(args: argparse.Namespace) -> int:
         print(f"lock button {found['label']!r} at "
               f"({found['x']:.0f},{found['y']:.0f}) pressed={found['pressed']}"
               + (f" from the {opened!r} menu" if opened else ""))
-        # The remote pointer must stay where it is while the lock is taken:
-        # read the host pointer before the click so the warp the renderer
-        # attaches to the first move can be judged against it.
-        lock_from = cursor.position()
         # A pointer lock needs a user activation: dispatch a real press and
         # release on the button, the way a hand would.
         for kind, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
@@ -2231,17 +2238,32 @@ async def run(args: argparse.Namespace) -> int:
             raise
         print("pointer lock held")
 
+        # The remote pointer must stay where it is while the lock is taken:
+        # read the host pointer once the lock is in place and the browser's own
+        # cursor warp has settled. On Windows Chrome physically moves the OS
+        # pointer to the centre of the locked element when the lock engages;
+        # comparing against a reading taken before the click would blame the
+        # client for that browser-side warp. What is judged here is whether
+        # the first move the renderer reports afterwards reaches the host.
+        lock_from = await wait_still(cursor)
+
+        # The sweep and the drag both move in one direction; choose the side
+        # with room on the host display so the measurement is not clamped by
+        # the screen edge (the pointer lands near the centre on Windows).
+        dir_x = -1 if lock_from[0] > cursor.width / 2 else 1
+        dir_y = -1 if lock_from[1] > cursor.height / 2 else 1
+        step_x = args.step_x * dir_x
+        step_y = args.step_y * dir_y
+        total_x = (args.moves + args.drag_steps) * args.step_x + args.burst_moves
+        total_y = (args.moves + args.drag_steps) * args.step_y + args.burst_moves
+        at_x = rect["x"] + rect["w"] * 0.5 - dir_x * total_x / 2
+        at_y = rect["y"] + rect["h"] * 0.5 - dir_y * total_y / 2
+
         # The renderer delivers its lock warp together with the first move it
         # reports after the lock (measured: one step of ~100 x 205 px on this
         # page, whatever the click position was). It is the browser's doing,
         # not the client's, so one priming move is dispatched and the warp is
         # counted there; the measurement starts after it.
-        total_x = args.moves * args.step_x + args.burst_moves
-        total_y = args.moves * args.step_y + args.burst_moves
-        at_x = rect["x"] + rect["w"] * 0.25 - total_x / 2
-        at_y = rect["y"] + rect["h"] * 0.2 - total_y / 2
-        at_x += 1
-        at_y += 1
         await cdp.send("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": at_x, "y": at_y,
             "button": "none", "buttons": 0})
@@ -2289,16 +2311,16 @@ async def run(args: argparse.Namespace) -> int:
         dispatched: list[tuple[int, int]] = []
         sweep_started = time.time()
         for _ in range(args.moves):
-            at_x += args.step_x
-            at_y += args.step_y
+            at_x += step_x
+            at_y += step_y
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": at_x, "y": at_y,
                 "button": "none", "buttons": 0})
-            dispatched.append((args.step_x, args.step_y))
+            dispatched.append((step_x, step_y))
             await asyncio.sleep(args.interval_ms / 1000.0)
         sweep_seconds = time.time() - sweep_started
         print(f"sweep {len(dispatched)} moves in {sweep_seconds:.1f}s "
-              f"(+{args.step_x}/+{args.step_y} px each)")
+              f"({step_x:+d}/{step_y:+d} px each)")
 
         # A burst inside one animation frame: the queue must merge these, not
         # write one message per move. They are posted rather than awaited,
@@ -2309,12 +2331,12 @@ async def run(args: argparse.Namespace) -> int:
         burst_started = time.time()
         if args.burst_moves > 0:
             for _ in range(args.burst_moves):
-                at_x += 1
-                at_y += 1
+                at_x += dir_x
+                at_y += dir_y
                 await cdp.post("Input.dispatchMouseEvent", {
                     "type": "mouseMoved", "x": at_x, "y": at_y,
                     "button": "none", "buttons": 0})
-                dispatched.append((1, 1))
+                dispatched.append((dir_x, dir_y))
                 burst_events += 1
             await asyncio.sleep(0.2)
         burst_seconds = time.time() - burst_started
@@ -2422,17 +2444,23 @@ async def run(args: argparse.Namespace) -> int:
         while not fresh and time.time() < deadline:
             await asyncio.sleep(0.05)
             fresh = [r for r in cursor_reports if r["at"] >= sweep_started]
-        cursor_state: dict = {
-            "report": ({"x": fresh[-1]["x"], "y": fresh[-1]["y"],
-                        "age_ms": round((time.time() - fresh[-1]["at"]) * 1000.0, 1)}
-                       if fresh else None),
-            "tolerance": 2.0,
-        }
-        if fresh:
-            print(f"cursor  host reported ({fresh[-1]['x']},{fresh[-1]['y']}) "
-                  f"{(time.time() - fresh[-1]['at']) * 1000.0:.0f} ms ago")
+        remote_cursor = bool((welcome.get("tiles") or {}).get("remote_cursor"))
+        if not remote_cursor:
+            cursor_state = None
+            print("cursor  this host does not send cursor-position "
+                  "(welcome tiles.remote_cursor=false); landing-point check skipped")
         else:
-            print("cursor  the host sent no cursor-position during the lock")
+            cursor_state: dict = {
+                "report": ({"x": fresh[-1]["x"], "y": fresh[-1]["y"],
+                            "age_ms": round((time.time() - fresh[-1]["at"]) * 1000.0, 1)}
+                           if fresh else None),
+                "tolerance": 2.0,
+            }
+            if fresh:
+                print(f"cursor  host reported ({fresh[-1]['x']},{fresh[-1]['y']}) "
+                      f"{(time.time() - fresh[-1]['at']) * 1000.0:.0f} ms ago")
+            else:
+                print("cursor  the host sent no cursor-position during the lock")
 
         # A drag is the click with motion in the middle: press, move while held,
         # release. The claim is not that the page wrote three messages but that
@@ -2471,8 +2499,8 @@ async def run(args: argparse.Namespace) -> int:
             lambda: cursor.button_held(1),
             "the host to hold button 1", timeout=4))
         for _ in range(args.drag_steps):
-            at_x += args.step_x
-            at_y += args.step_y
+            at_x += step_x
+            at_y += step_y
             await cdp.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": at_x, "y": at_y,
                 "button": "left", "buttons": 1})

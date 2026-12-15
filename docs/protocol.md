@@ -626,7 +626,7 @@ QUIC 会话（`transport=quic`）在一条双向 QUIC 流上复用完全相同�
   页面在 `requestPointerLock()` 之前武装闸门（`LockStartGate`，`lib/pointer.ts`）：锁定后的
   第一条 `pointermove` 整条丢弃（不能等 `pointerlockchange` 再武装——实测那次移位的事件
   比该事件更早到），之后的移动照常累计成 `rel`。验收脚本 `tools/pointerlock_probe.py`
-  在点锁定按钮前记一次宿主指针，把预热移动跑完后再读一次，判据是两次读数相同
+  在锁定成立、浏览器的居中补位落定后记一次宿主指针，把预热移动跑完后再读一次，判据是两次读数相同（Windows 上 Chrome 会在锁定时把系统指针挪到画面中心，以这次补位之后的读数为起点，才不会把浏览器自身的挪动算成转发）
   （本机实测宿主 `(320,160) -> (320,160)`，改动前 `-> (128,202)`，即 `-192/+42 px` 被转发）；
   报告里单列一行 `lock warp`。
   同一套判据在 Windows 宿主上跑：注入仍是 `SendInput`，回读换成 `GetCursorPos`（指针位置）、
