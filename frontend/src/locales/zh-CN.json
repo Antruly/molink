@@ -686,6 +686,8 @@
     "stereo": "立体声",
     "listeners": "{{value}} 路收听",
     "backend": "采集后端",
+    "inputBackend": "输入后端",
+    "inputUnavailable": "不可用",
     "capturePath": "变化来源",
     "damageWatch": "damage 订阅",
     "timerPoll": "定时采样",

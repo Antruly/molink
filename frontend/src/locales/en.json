@@ -686,6 +686,8 @@
     "stereo": "stereo",
     "listeners": "{{value}} listening",
     "backend": "Capture backend",
+    "inputBackend": "Input backend",
+    "inputUnavailable": "unavailable",
     "capturePath": "Change source",
     "damageWatch": "damage watch",
     "timerPoll": "timer poll",

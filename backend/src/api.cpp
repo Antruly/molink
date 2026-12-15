@@ -4635,6 +4635,24 @@ app.get("/api/state",
               j["display"] = std::move(display);
             }
 
+            // Which backend injects input, beside the capture backend the
+            // panel already prints. Same names and reach note as /healthz:
+            // a host started with --no-input answers "none" instead of
+            // leaving the key out, and a backend that cannot reach the
+            // desktop (no Accessibility grant) says so in `note` before the
+            // first viewer wonders why its clicks do nothing.
+            uvcpp_json input_info;
+            input_info["backend"] = deps.input ? deps.input->backend() : "none";
+            input_info["available"] =
+                deps.input != nullptr && deps.input->available();
+            if (const char* input_note =
+                    deps.input ? deps.input->note() : nullptr) {
+              if (*input_note != '\0') {
+                input_info["note"] = input_note;
+              }
+            }
+            j["input"] = std::move(input_info);
+
             // Loopback is reported on its own window (peek_stats), separate
             // from the diagnostic take, so a two-second poll does not make the
             // periodic log line look idle. A host without audio still says so
