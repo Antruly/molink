@@ -688,6 +688,79 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
         ("functional-upload-two.txt", b"functional upload round two\n"),
         ("functional-upload.txt", b"functional upload round three\n"),
     ]
+
+    async def recv_file(ws, deadline: float, wanted: set[str]) -> dict[str, Any]:
+        while time.time() < deadline:
+            try:
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=max(0.2, deadline - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if isinstance(message, (bytes, bytearray)):
+                continue
+            data = json.loads(message)
+            if data.get("type") == "error":
+                return {"__error__": f"{data.get('code')}: {data.get('message')}"}
+            if data.get("type") == "file" and data.get("action") in wanted:
+                return data
+        return {}
+
+    async def offer(ws, name: str, size: int,
+                    request: str) -> tuple[int | None, int, str | None]:
+        await ws.send(json.dumps({
+            "type": "file",
+            "action": "offer",
+            "name": name,
+            "size": size,
+            "dest": destination,
+            "request": request,
+        }))
+        deadline = time.time() + max(5.0, timeout / 3)
+        answer = await recv_file(ws, deadline, {
+            "accept", "reject", "error", "cancel", "cancelled"})
+        if "__error__" in answer:
+            return None, 0, f"{name}: {answer['__error__']}"
+        if not answer:
+            return None, 0, f"{name}: no accept answer"
+        if answer.get("action") != "accept" or not answer.get("ok") \
+                or not answer.get("id"):
+            return None, 0, (f"{name}: {answer.get('action', 'unknown')}: "
+                             f"{answer.get('message', 'rejected')}")
+        if answer.get("request") != request:
+            return None, 0, (
+                f"{name}: accept did not echo the offer request token "
+                f"({answer.get('request')!r} != {request!r})")
+        chunk = int(answer.get("chunk") or 0) or 256 * 1024
+        return int(answer["id"]), chunk, None
+
+    async def commit(ws, name: str, payload: bytes, transfer_id: int,
+                     chunk: int) -> tuple[dict[str, Any] | None, str | None]:
+        for offset in range(0, len(payload), chunk):
+            await ws.send(molk_file_data_packet(
+                transfer_id, offset, payload[offset:offset + chunk]))
+        await ws.send(json.dumps({
+            "type": "file", "action": "complete", "id": transfer_id,
+        }))
+        deadline = time.time() + max(5.0, timeout / 3)
+        while time.time() < deadline:
+            data = await recv_file(ws, deadline, {
+                "done", "reject", "error", "cancel", "cancelled",
+                "file-ack", "file-nack"})
+            if "__error__" in data:
+                return None, f"{name}: {data['__error__']}"
+            if not data:
+                break
+            action = data.get("action")
+            if action in ("file-ack", "file-nack"):
+                continue
+            if data.get("id") not in (None, 0, transfer_id):
+                continue
+            if action == "done" and data.get("ok"):
+                return data, None
+            return None, (f"{name}: {action}: "
+                          f"{data.get('message', 'failed')}")
+        return None, f"{name}: no done answer"
+
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
         await ws.send(json.dumps({
             "type": "hello",
@@ -695,80 +768,20 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
             "intent": "files",
             "capabilities": {"channels": channels},
         }))
-        for name, payload in rounds:
-            await ws.send(json.dumps({
-                "type": "file",
-                "action": "offer",
-                "name": name,
-                "size": len(payload),
-                "dest": destination,
-            }))
-            deadline = time.time() + max(5.0, timeout / 3)
-            accepted: dict[str, Any] | None = None
-            while time.time() < deadline and accepted is None:
-                try:
-                    message = await asyncio.wait_for(
-                        ws.recv(), timeout=max(0.2, deadline - time.time()))
-                except asyncio.TimeoutError:
-                    break
-                if isinstance(message, (bytes, bytearray)):
-                    continue
-                data = json.loads(message)
-                if data.get("type") == "error":
-                    result["error"] = f"{data.get('code')}: {data.get('message')}"
-                    return result
-                if data.get("type") != "file":
-                    continue
-                action = data.get("action")
-                if action == "accept" and data.get("ok") and data.get("id"):
-                    accepted = data
-                elif action in ("reject", "error", "cancel", "cancelled"):
-                    result["error"] = (
-                        f"{name}: {action}: "
-                        f"{data.get('message', 'rejected')}")
-                    return result
-            if accepted is None:
-                result["error"] = f"{name}: no accept answer"
+        for index, (name, payload) in enumerate(rounds):
+            request = f"func-upload-{index}"
+            transfer_id, chunk, failure = await offer(
+                ws, name, len(payload), request)
+            if failure is not None:
+                result["error"] = failure
                 return result
-            transfer_id = int(accepted["id"])
-            chunk = int(accepted.get("chunk") or 0) or 256 * 1024
-            for offset in range(0, len(payload), chunk):
-                await ws.send(molk_file_data_packet(
-                    transfer_id, offset, payload[offset:offset + chunk]))
-            await ws.send(json.dumps({
-                "type": "file", "action": "complete", "id": transfer_id,
-            }))
-            deadline = time.time() + max(5.0, timeout / 3)
-            outcome: dict[str, Any] | None = None
-            while time.time() < deadline and outcome is None:
-                try:
-                    message = await asyncio.wait_for(
-                        ws.recv(), timeout=max(0.2, deadline - time.time()))
-                except asyncio.TimeoutError:
-                    break
-                if isinstance(message, (bytes, bytearray)):
-                    continue
-                data = json.loads(message)
-                if data.get("type") == "error":
-                    result["error"] = f"{data.get('code')}: {data.get('message')}"
-                    return result
-                if data.get("type") != "file":
-                    continue
-                if data.get("action") in ("file-ack", "file-nack"):
-                    continue
-                if data.get("id") not in (None, 0, transfer_id):
-                    continue
-                if data.get("action") == "done" and data.get("ok"):
-                    outcome = data
-                elif data.get("action") in ("reject", "error", "cancel",
-                                            "cancelled", "done"):
-                    result["error"] = (
-                        f"{name}: {data.get('action')}: "
-                        f"{data.get('message', 'failed')}")
-                    return result
-            if outcome is None:
-                result["error"] = f"{name}: no done answer"
+            assert transfer_id is not None
+            outcome, failure = await commit(
+                ws, name, payload, transfer_id, chunk)
+            if failure is not None:
+                result["error"] = failure
                 return result
+            assert outcome is not None
             saved_path = str(outcome.get("path") or "")
             try:
                 with open(saved_path, "rb") as stored:
@@ -781,6 +794,70 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
                 "path": saved_path,
                 "ok": saved == payload,
             })
+
+        # Cancel a partially sent upload, then upload the same name again in
+        # the same session: the host must release the slot/.part on cancel and
+        # accept the replacement without leaving the next offer blocked.
+        cancel_name = "functional-cancel.txt"
+        cancel_payload = (b"functional cancel and reupload line\n" * 4000)
+        cancel_id, cancel_chunk, failure = await offer(
+            ws, cancel_name, len(cancel_payload), "func-cancel-first")
+        if failure is not None:
+            result["error"] = failure
+            return result
+        assert cancel_id is not None
+        await ws.send(molk_file_data_packet(
+            cancel_id, 0, cancel_payload[:1024]))
+        await ws.send(json.dumps({
+            "type": "file", "action": "cancel", "id": cancel_id,
+        }))
+        deadline = time.time() + max(5.0, timeout / 3)
+        cancelled: dict[str, Any] | None = None
+        while time.time() < deadline and cancelled is None:
+            data = await recv_file(ws, deadline, {"cancelled", "error"})
+            if "__error__" in data:
+                result["error"] = f"{cancel_name}: {data['__error__']}"
+                return result
+            if not data:
+                break
+            if data.get("action") == "cancelled" \
+                    and data.get("id") in (None, 0, cancel_id):
+                cancelled = data
+            elif data.get("action") == "cancelled":
+                continue
+            else:
+                result["error"] = (
+                    f"{cancel_name}: cancel failed: "
+                    f"{data.get('message', data.get('action'))}")
+                return result
+        if cancelled is None:
+            result["error"] = f"{cancel_name}: no cancelled answer"
+            return result
+
+        reupload_id, reupload_chunk, failure = await offer(
+            ws, cancel_name, len(cancel_payload), "func-cancel-second")
+        if failure is not None:
+            result["error"] = failure
+            return result
+        assert reupload_id is not None
+        outcome, failure = await commit(
+            ws, cancel_name, cancel_payload, reupload_id, reupload_chunk)
+        if failure is not None:
+            result["error"] = failure
+            return result
+        assert outcome is not None
+        saved_path = str(outcome.get("path") or "")
+        try:
+            with open(saved_path, "rb") as stored:
+                saved = stored.read()
+        except OSError as error:
+            result["error"] = f"{cancel_name}: saved file unreadable: {error}"
+            return result
+        result["uploads"].append({
+            "name": cancel_name,
+            "path": saved_path,
+            "ok": saved == cancel_payload,
+        })
     return result
 
 
@@ -2621,11 +2698,12 @@ def main() -> int:
         check(uploaded["error"] is None,
               f"files channel uploads in a row have no host error "
               f"({uploaded['error']})")
-        check(len(uploads) == 3 and all(item.get("ok") for item in uploads),
+        check(len(uploads) == 4 and all(item.get("ok") for item in uploads),
               f"files channel stores every upload byte-for-byte "
               f"({[(item.get('name'), item.get('ok')) for item in uploads]})")
-        check(len({item.get("path") for item in uploads}) == 3,
-              f"a repeated upload name gets its own file "
+        check(len({item.get("path") for item in uploads}) == 4,
+              f"a repeated upload name gets its own file and a cancelled "
+              f"upload re-sends cleanly "
               f"({[item.get('path') for item in uploads]})")
 
         # Clipboard file pulls travel in `file` messages but belong to the

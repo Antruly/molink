@@ -932,6 +932,7 @@
     "uploadInterrupted": "Transfer interrupted.",
     "mkdirTimeout": "Creating the remote folder timed out.",
     "renamedOnConflict": "A file with that name already exists; saved as {{name}}",
+    "sandboxDenied": "The host's write sandbox refused this path. Allowed roots: {{roots}}",
     "incomplete": "The download was incomplete and was not saved.",
     "downloadIncomplete": "The download is incomplete: {{received}} of {{size}}. The bytes received so far were kept; try again.",
     "downloadWriteFailed": "Could not write the local file ({{received}} downloaded). The usable bytes were kept; try again.",

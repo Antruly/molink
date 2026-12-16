@@ -110,6 +110,9 @@ const kUploadAckTimeoutMs = 2000
 interface UploadAck {
   confirmed: number
   failed: boolean
+  /// The host sent `file-nack` because a chunk arrived ahead of its
+  /// contiguous point. The next loop iteration rewinds to `confirmed`.
+  nack: boolean
   waiters: Array<(reached: boolean) => void>
   wait: (ms: number) => Promise<boolean>
 }
@@ -132,6 +135,7 @@ function uploadAckFor(id: number): UploadAck {
   const ack: UploadAck = {
     confirmed: 0,
     failed: false,
+    nack: false,
     waiters: [],
     wait(ms) {
       return new Promise<boolean>((resolve) => {
@@ -427,6 +431,9 @@ interface RemoteListing {
 interface BrowseRequest {
   path: string
   display: boolean
+  /// Keep an existing error banner across this refresh (the automatic listing
+  /// refresh after an upload must not erase the upload's failure reason).
+  preserveError?: boolean
   resolve: (listing: RemoteListing) => void
   reject: (error: Error) => void
   timer: number
@@ -1102,7 +1109,7 @@ export function FileTransferPanel({
           setListing(result)
           setRemoteInput(result.path)
           setRemoteSelection(new Map())
-          setError(null)
+          if (!active.preserveError) setError(null)
           setLoading(false)
         }
       } else {
@@ -1140,11 +1147,12 @@ export function FileTransferPanel({
   })
 
   const requestListing = useCallback(
-    (path: string, display: boolean): Promise<RemoteListing> =>
+    (path: string, display: boolean, preserveError = false): Promise<RemoteListing> =>
       new Promise((resolve, reject) => {
         browseQueue.current.push({
           path,
           display,
+          preserveError,
           resolve,
           reject,
           timer: 0,
@@ -2256,21 +2264,28 @@ export function FileTransferPanel({
           break
         case 'file-nack':
           // The host hit a gap: rewind the window to what it really has and
-          // let the upload loop resend from there.
+          // let the upload loop resend from there. Wake a credit-window wait
+          // with `false` so the loop takes its rewind path instead of keeping
+          // the optimistic offset and streaming ahead of the gap forever.
           if (message.id) {
             const ack = uploadAckFor(message.id)
             const reached = message.received ?? 0
             if (reached < ack.confirmed) ack.confirmed = reached
+            ack.nack = true
             const waiters = ack.waiters
             ack.waiters = []
-            for (const wake of waiters) wake(true)
+            for (const wake of waiters) wake(false)
           }
           break
         case 'reject': {
-          if (uploadWaiter.current?.kind === 'offer') {
-            takeUploadOffer(uploadWaiter.current.request)
+          const waiter = uploadWaiter.current
+          if (waiter?.kind === 'offer') {
+            takeUploadOffer(waiter.request)
           }
-          resolveUpload({ ok: false, message: message.message })
+          resolveUpload(
+            { ok: false, message: message.message },
+            waiter?.kind === 'offer' ? 'offer' : waiter?.kind,
+          )
           break
         }
         case 'done':
@@ -2438,6 +2453,43 @@ export function FileTransferPanel({
           }
           break
         }
+        case 'forbidden_path': {
+          // The host's optional write sandbox refused the path. The backend
+          // sends this action (not `reject`/`sending`) for upload offers,
+          // mkdir and download requests; answer the waiting step at once with
+          // the roots so the panel shows the real reason instead of waiting
+          // out the reply timeout.
+          const why = sandboxDeniedText(t, message)
+          if (message.id) uploadFailures.set(message.id, why)
+          const waiter = uploadWaiter.current
+          if (waiter?.kind === 'offer' || waiter?.kind === 'mkdir') {
+            if (waiter.kind === 'offer') takeUploadOffer(waiter.request)
+            resolveUpload(
+              { ok: false, code: 'forbidden_path', message: why },
+              waiter.kind,
+            )
+            break
+          }
+          const job = downloadSection.current
+          if (
+            job &&
+            (job.requesting ||
+              (message.id !== undefined && job.id === message.id))
+          ) {
+            finishDownloadRef.current(
+              job,
+              t('files.downloadRequestFailed', {
+                reason: why,
+                received: formatBytes(job.received),
+              }),
+              false,
+              'request',
+            )
+          } else {
+            setError(why)
+          }
+          break
+        }
         case 'cancel':
           // A host-side write failure on an upload (out-of-order chunk,
           // disk error) arrives as `cancel`; it is not a user cancellation.
@@ -2482,12 +2534,20 @@ export function FileTransferPanel({
           ) {
             takeUploadOffer()
           }
-          const consumed = resolveUpload({
-            ok: false,
-            code: message.code,
-            message: why,
-            id: message.id,
-          })
+          const waiter = uploadWaiter.current
+          const canResolve = waiter !== null && (
+            waiter.kind !== 'done' ||
+            (message.id !== undefined && waiter.id !== undefined &&
+              message.id === waiter.id)
+          )
+          const consumed = canResolve
+            ? resolveUpload({
+                ok: false,
+                code: message.code,
+                message: why,
+                id: message.id,
+              }, waiter.kind)
+            : false
           if (!consumed) {
             // A download waiting for `sending` must not sit until the stall
             // timeout when the host rejected the request outright.
@@ -3504,6 +3564,15 @@ export function FileTransferPanel({
             if (isUnsupportedAction(answer.code, answer.message)) {
               unsupportedDirs = true
               appendNote(taskKey, t('files.unsupportedDirs'))
+            } else if ((answer.message ?? '').trim() !== '') {
+              // Surface the host's reason (sandbox refusal, missing parent,
+              // timeout) instead of only counting a failed folder.
+              const mkdirWhy = (answer.message ?? '').trim()
+              appendNote(taskKey, mkdirWhy)
+              setError(mkdirWhy)
+              logDiag('warn', 'upload.mkdir.failed', mkdirWhy, {
+                dir: dir.slice(0, 120),
+              })
             }
           }
         }
@@ -3628,6 +3697,21 @@ export function FileTransferPanel({
             if (!answer.ok || !answer.id) {
               if (answer.timedOut) {
                 abandonUploadOffer(requestToken)
+                // The socket dropped while the offer was in flight: wait for
+                // the session to come back and offer again (the host either
+                // never saw it, or answers late and is cancelled above).
+                if (
+                  attempts < 5 &&
+                  !connectionRef.current?.isSessionLive()
+                ) {
+                  logDiag(
+                    'info',
+                    'upload.offer.retry',
+                    `attempt=${attempts} offline`,
+                    { attempt: attempts, name: child.name.slice(0, 80) },
+                  )
+                  continue
+                }
               } else {
                 takeUploadOffer(requestToken)
               }
@@ -3679,6 +3763,19 @@ export function FileTransferPanel({
                 failChild(child, hostFailure)
                 failed = true
                 break
+              }
+              // A `file-nack` that landed between chunks (or while the UI was
+              // busy) must rewind the optimistic offset before more bytes go
+              // out; otherwise the gap is never refilled.
+              const ackNow = uploadAcks.get(id)
+              if (ackNow?.nack) {
+                ackNow.nack = false
+                const rewound = Math.max(
+                  0, Math.min(ackNow.confirmed, file.size))
+                if (rewound < offset) {
+                  offset = rewound
+                  patchProgress(taskKey, child.key, offset)
+                }
               }
               const target = connectionRef.current
               if (!target || !target.isSessionLive()) {
@@ -3756,8 +3853,10 @@ export function FileTransferPanel({
                   break
                 }
                 if (!reached) {
-                  // No ack in time: rewind to the last confirmed byte and let
-                  // the loop resend. The host treats the replay as idempotent.
+                  // No ack in time or a `file-nack`: rewind to what the host
+                  // really has and let the loop resend. The replay is
+                  // idempotent on the host.
+                  ack.nack = false
                   if (ack.confirmed > lastConfirmed) {
                     lastConfirmed = ack.confirmed
                     missedAcks = 0
@@ -3787,7 +3886,20 @@ export function FileTransferPanel({
             uploadFailures.delete(id)
             uploadAcks.delete(id)
             uploadAckKeys.delete(id)
-            if (failed || cancelled) break
+            if (failed || cancelled) {
+              if (failed) {
+                // A local read/ack failure leaves the host upload open until
+                // its idle reclaim. Release the slot and its .part now, or a
+                // few failed attempts fill the host's eight slots and every
+                // later upload is rejected with "too many active uploads".
+                connectionRef.current?.sendFileAction('cancel', { id })
+              }
+              // A cancelled or aborted attempt deletes its `.part` on the
+              // host, so a remembered prefix would only mislead the next
+              // offer's resume hint.
+              clearUploadOffset(resumeStore, resumeKey)
+              break
+            }
             if (hostFailure !== undefined) {
               failChild(child, hostFailure)
               failed = true
@@ -3910,7 +4022,7 @@ export function FileTransferPanel({
           setUploadBusy(false)
           const currentListing = listingRef.current
           if (currentListing) {
-            void requestListing(currentListing.path, true).catch(
+            void requestListing(currentListing.path, true, true).catch(
               () => undefined,
             )
           }
