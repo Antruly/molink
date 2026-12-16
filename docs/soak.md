@@ -6,8 +6,31 @@
 
 ## 1. 起一个干净的宿主
 
+长稳宿主不要和桌面版共用 `~/.config/molink`，也不要占默认端口 28418。共用的后果
+实测过：2026-12-16 那轮用的是默认配置目录的宿主（pid 898307），桌面壳重启时它被一起
+带走，日志停在 6h52m（`failed=2`，`FAIL: host pid 898307 disappeared at cycle 29824`），
+和 moLink 稳定性无关却被记成红灯；同一配置目录还让它带着真宿主的 device id 去注册目录
+（`id.register failed status=429 code=ip_quota`，重试了 825 次）。
+
+`tools/soak_launch.py` 把这些一次处理掉：独立配置目录（写 `terminal_enabled=1`、
+`diag_logs_enabled=0`，并关掉目录注册与远程访问）、独立端口及派生侧端口、从
+`/api/device` 自取验证码、把宿主 pid 交给探针采样 RSS，探针结束后自动跑
+`tools/soak_report.py` 给判定。默认 `--no-capture`（合成帧）：新配置目录没有 Wayland
+portal 的授权记录，真采集会停在共享弹窗上、连 `/healthz` 都不会起来。
+
+```sh
+python3 tools/soak_launch.py --core build/molink-core --port 28518 \
+    --workdir ~/molink-soak/cfg-28518 --log ~/molink-soak/soak-$(date +%F).log \
+    --minutes 1440
 ```
-./build/molink-core --port 28418 --web-root frontend/dist &
+
+退出码与判定：探针或报告任一非 0 即为非 0；日志与宿主输出分别在 `--log` 和同名的
+`.host` 文件。手工起宿主的方式（诊断时用）如下，宿主与探针要保持同样的隔离：
+
+```
+MOLINK_CONFIG_DIR=~/molink-soak/cfg-28518 ./build/molink-core --no-capture \
+    --port 28518 --http3-port 28519 --quic-port 28520 \
+    --tcp-data-port 28521 --udp-port 28522 --web-root frontend/dist &
 ```
 
 `--host` 默认只监听回环；长稳不需要放开远程访问。终端通道默认关闭，探针用
@@ -17,16 +40,27 @@
 验证码从本机接口取，不写死：
 
 ```
-code=$(curl -s http://127.0.0.1:28418/api/device | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"]["value"])')
-pid=$(pgrep -f 'molink-core --port 28418')
+code=$(curl -s http://127.0.0.1:28518/api/device | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"]["value"])')
+pid=$(pgrep -f 'molink-core --no-capture --port 28518')
 ```
 
 ## 2. 跑 24 小时
 
+无人值守时用瞬态 unit 起，脱离启动它的 shell：
+
 ```
-python3 tools/soak_test.py --host 127.0.0.1 --port 28418 --code "$code" \
+systemd-run --user --unit molink-soak-$(date +%Y%m%d) \
+    /usr/bin/python3 tools/soak_launch.py --core build/molink-core --port 28518 \
+    --workdir /home/zwy/molink-soak/cfg-28518 \
+    --log /home/zwy/molink-soak/soak-$(date +%F).log --minutes 1440
+```
+
+也可以自己起宿主再单独跑探针：
+
+```
+python3 tools/soak_test.py --host 127.0.0.1 --port 28518 --code "$code" \
     --intent terminal --duration 86400 --pid "$pid" --max-rss-mb 600 \
-    > /tmp/molink-soak-$(date +%F).log 2>&1
+    > /home/zwy/molink-soak/soak-$(date +%F).log 2>&1
 ```
 
 - `--duration` 按时间截止，`--cycles` 只是保险上限（不传则默认 10；传了 duration 时默认

@@ -175,6 +175,9 @@ PR 门禁固定为 `Functional`（linux / windows / drag）、`Platform gates`�
 补齐方式是在一台留机宿主上按 `docs/soak.md` §2 实跑并保存结尾三行（周期数/失败数、
 欢迎延迟 p50/p95、RSS 起点/峰值/终点/斜率）；`--duration 86400 --pid` 可同时看崩溃与内存。
 30 分钟单会话版本 `tools/soak_session.py --minutes 30` 也只能作为预检，不能替代 24 h。
+宿主用 `tools/soak_launch.py` 起（独立配置目录与端口）：2026-12-16 那轮共用桌面配置目录
+与 28418 端口，跑满 6h52m 时随桌面壳重启一起消失（`FAIL: host pid ... disappeared`），
+计时重新开始，不能算作 24h 结果。
 
 ## 7. 复核命令
 

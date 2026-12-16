@@ -49,5 +49,11 @@ jobs:
         # every PR instead of being trusted from one manual read.
         run: python3 tools/test_soak_report.py
 
+      - name: The soak launcher isolates the host and cleans up
+        # A soak host sharing the desktop config dir dies with the app and
+        # competes for a device id; the launcher owns a throwaway config dir,
+        # a dedicated port and the host pid, so its cases run here as well.
+        run: python3 tools/test_soak_launch.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh
