@@ -15,6 +15,7 @@ from __future__ import annotations
 import fcntl
 import importlib.util
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -62,6 +63,17 @@ STUB_PROBE = """#!{python}
 import sys
 
 print("stub probe argv: " + " ".join(sys.argv[1:]))
+"""
+
+STUB_SLEEPING_PROBE = """#!{python}
+import os
+import time
+
+path = os.environ.get("SOAK_STUB_PROBE_PID")
+if path:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+time.sleep(120)
 """
 
 
@@ -250,6 +262,60 @@ def main() -> int:
             capture_output=True, text=True, timeout=60)
         check(again.returncode == 0,
               f"lock is released after exit: {again.returncode} {again.stderr}")
+
+        # 8. A stop signal on the launcher takes the host and probe down too,
+        # instead of leaving them holding the port for the next run.
+        sleep_probe = tmp_path / "sleep_probe.py"
+        write_executable(sleep_probe, STUB_SLEEPING_PROBE)
+        pidfile = tmp_path / "probe.pid"
+        stop_port = free_port()
+        stop_workdir = tmp_path / "cfg-stop"
+        stop_log = tmp_path / "stop.log"
+        env = dict(os.environ, SOAK_STUB_PROBE_PID=str(pidfile))
+        stopped = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(sleep_probe), "--port", str(stop_port),
+             "--workdir", str(stop_workdir), "--log", str(stop_log),
+             "--minutes", "1", "--no-report"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        assert stopped.stdout is not None
+        try:
+            host_pid = None
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                line = stopped.stdout.readline()
+                if not line:
+                    break
+                if "host pid=" in line:
+                    host_pid = int(line.split("host pid=")[1].split()[0])
+                    break
+            check(host_pid is not None, "launcher reported the host pid")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not pidfile.exists():
+                time.sleep(0.1)
+            check(pidfile.exists(), "sleeping probe started")
+            probe_pid = int(pidfile.read_text(encoding="utf-8"))
+            stopped.send_signal(signal.SIGTERM)
+            try:
+                rc = stopped.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                stopped.kill()
+                stopped.wait()
+                raise AssertionError("launcher did not exit on SIGTERM in 20s")
+            check(rc == 128 + signal.SIGTERM, f"SIGTERM exit code: {rc}")
+            for name, pid in (("host", host_pid), ("probe", probe_pid)):
+                for _ in range(50):
+                    if not Path(f"/proc/{pid}").exists():
+                        break
+                    time.sleep(0.1)
+                check(not Path(f"/proc/{pid}").exists(),
+                      f"stub {name} pid {pid} is stopped with the launcher")
+            with open(stop_workdir / "soak.lock", "a+") as probe_lock:
+                fcntl.flock(probe_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            if stopped.poll() is None:
+                stopped.kill()
+                stopped.wait()
 
     print("PASS: soak launch")
     return 0
