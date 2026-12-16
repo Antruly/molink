@@ -25,6 +25,27 @@ export interface InputVerdict {
   note: string
 }
 
+/// What the home page's input chip should say on hover, from the `input`
+/// block `/api/device` carries: the backend that injects clicks and keys, or
+/// why it cannot reach the desktop. Null when the core does not report the
+/// block, or reports nothing worth printing (an available host without a
+/// backend name, an unavailable host without a note) — the chip then stays a
+/// plain label instead of an empty tooltip.
+export function inputChipHint(
+  input: HostInputStats | null | undefined,
+): { kind: 'backend' | 'note'; value: string } | null {
+  if (!input) return null
+  const backend = typeof input.backend === 'string' ? input.backend.trim() : ''
+  const note = typeof input.note === 'string' ? input.note.trim() : ''
+  if (input.available === true) {
+    // "none" is the host's placeholder for a missing backend, never a name.
+    return backend === '' || backend === 'none'
+      ? null
+      : { kind: 'backend', value: backend }
+  }
+  return note === '' ? null : { kind: 'note', value: note }
+}
+
 export function inputVerdict(
   input: HostInputStats | null | undefined,
 ): InputVerdict | null {

@@ -961,6 +961,28 @@ app.get("/api/state",
               }
               j["capture"] = std::move(capture);
             }
+            // The input injection backend, availability and reach-or-reason
+            // note in the same shape /api/info, /api/stats and /healthz use:
+            // backend is services.input ("none" on --no-input), available says
+            // whether it can actually inject (a macOS host without the
+            // Accessibility grant answers false), note is services.input_note.
+            // The page polls this endpoint before any session exists, so the
+            // input chip can name its backend (or say why it cannot inject)
+            // without opening one.
+            {
+              uvcpp_json input;
+              input["available"] =
+                  deps.input != nullptr && deps.input->available();
+              input["backend"] =
+                  deps.input ? deps.input->backend() : std::string("none");
+              if (const char* input_note =
+                      deps.input ? deps.input->note() : nullptr) {
+                if (*input_note != '\0') {
+                  input["note"] = input_note;
+                }
+              }
+              j["input"] = std::move(input);
+            }
             // Clipboard backend, availability and the reach-or-reason note in
             // the same shape /api/device, /api/info and /healthz use: backend
             // is services.clipboard ("disabled" on --no-clipboard, "none"
@@ -2836,6 +2858,25 @@ app.get("/api/state",
                 capture["note"] = deps.capture_note;
               }
               j["capture"] = std::move(capture);
+            }
+            // The input injection backend in the same shape /api/state and
+            // /api/info carry: backend name (/healthz's services.input, "none"
+            // on --no-input), whether it can reach the desktop, and the note
+            // /healthz reports as input_note, so the home page's input chip
+            // can name the backend before any session exists.
+            {
+              uvcpp_json input;
+              input["available"] =
+                  deps.input != nullptr && deps.input->available();
+              input["backend"] =
+                  deps.input ? deps.input->backend() : std::string("none");
+              if (const char* input_note =
+                      deps.input ? deps.input->note() : nullptr) {
+                if (*input_note != '\0') {
+                  input["note"] = input_note;
+                }
+              }
+              j["input"] = std::move(input);
             }
             // The clipboard object in the same shape /api/state and /api/info
             // carry: backend name (/healthz's services.clipboard, so "disabled"

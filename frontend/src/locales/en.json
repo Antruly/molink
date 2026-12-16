@@ -500,6 +500,7 @@
     "audioBackendHint": "Loopback backend: {{backend}}",
     "captureBackendHint": "Capture backend: {{backend}}",
     "clipboardBackendHint": "Clipboard backend: {{backend}}",
+    "inputBackendHint": "Input backend: {{backend}}",
     "qualityUltra": "Ultra",
     "qualityLossless": "Lossless",
     "qualityGame": "Game",

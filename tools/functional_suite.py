@@ -1733,6 +1733,37 @@ def main() -> int:
               f"/api/info input repeats the /healthz input note "
               f"({info_input.get('note')!r} vs "
               f"{health_services.get('input_note')!r})")
+        # /api/state and /api/device are polled before any session exists; the
+        # input chip reads the same backend and reach note /healthz reports.
+        state_input = http_json(port, "/api/state").get("input") or {}
+        check(state_input.get("backend", "") ==
+              health_services.get("input", ""),
+              f"/api/state names the same input backend as /healthz "
+              f"({state_input.get('backend')!r} vs "
+              f"{health_services.get('input')!r})")
+        check(isinstance(state_input.get("available"), bool),
+              f"/api/state input says whether it is available "
+              f"({state_input.get('available')!r})")
+        check(state_input.get("note", "") ==
+              health_services.get("input_note", ""),
+              f"/api/state input repeats the /healthz input note "
+              f"({state_input.get('note')!r} vs "
+              f"{health_services.get('input_note')!r})")
+        device_input = device.get("input") or {}
+        check(device_input.get("backend", "") ==
+              health_services.get("input", ""),
+              f"/api/device names the same input backend as /healthz "
+              f"({device_input.get('backend')!r} vs "
+              f"{health_services.get('input')!r})")
+        check(device_input.get("available") == state_input.get("available"),
+              f"/api/device agrees with /api/state on input availability "
+              f"({device_input.get('available')!r} vs "
+              f"{state_input.get('available')!r})")
+        check(device_input.get("note", "") ==
+              health_services.get("input_note", ""),
+              f"/api/device input repeats the /healthz input note "
+              f"({device_input.get('note')!r} vs "
+              f"{health_services.get('input_note')!r})")
         # The clipboard has the same three-way agreement: the backend name and
         # the reach-or-reason note come from one place, so a Wayland bridge or
         # a backend that never started reads the same on every endpoint.

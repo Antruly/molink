@@ -26,6 +26,7 @@ import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
 import { audioChipHint } from '../lib/audio-stats'
 import { captureChipHint } from '../lib/capture-stats'
 import { clipboardChipHint } from '../lib/clipboard-stats'
+import { inputChipHint } from '../lib/input-stats'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
 import { formatDisplayId } from '../lib/format'
@@ -126,6 +127,17 @@ export function HomeView() {
       : captureHintInfo.kind === 'backend'
         ? t('session.captureBackendHint', { backend: captureHintInfo.value })
         : captureHintInfo.value
+
+  // The input injection backend (or why it cannot reach the desktop) from
+  // /api/device's `input` block, the same words /healthz carries; the input
+  // chip explains itself before any session exists.
+  const inputHintInfo = inputChipHint(device?.input)
+  const inputHint =
+    inputHintInfo === null
+      ? ''
+      : inputHintInfo.kind === 'backend'
+        ? t('session.inputBackendHint', { backend: inputHintInfo.value })
+        : inputHintInfo.value
   const [noteRecent, setNoteRecent] = useState<RecentConnection | null>(null)
   const [rememberCode, setRememberCode] = useState(true)
   const [host, setHost] = useState('')
@@ -647,6 +659,7 @@ export function HomeView() {
                     on={device.capabilities.input_injection}
                     icon={<Keyboard size={11} />}
                     label={t('home.capInput')}
+                    hint={inputHint}
                   />
                   <Capability
                     on={device.capabilities.clipboard}
