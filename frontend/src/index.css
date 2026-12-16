@@ -401,3 +401,41 @@
     opacity: 0;
   }
 }
+
+/* Remote terminal drawer (xterm.js): padding, flush host and thin scrollbar
+   matching uvscope's terminal pane. Kept unlayered so these rules beat the
+   xterm.css defaults regardless of import order. */
+.terminal-pane {
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 8px 10px 10px;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.terminal-host .xterm .xterm-viewport {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.terminal-host .xterm .xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.terminal-host .xterm .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.terminal-host .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+  background-color: color-mix(in srgb, var(--muted) 38%, transparent);
+}
+
+.terminal-host .xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--accent) 45%, var(--muted));
+}

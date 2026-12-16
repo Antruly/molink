@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -159,6 +160,58 @@ void test_kill_reaps_process() {
   expect(probe == -1 && errno == ESRCH,
          "kill(pid, 0) reports the child is gone after pty_kill");
   expect(handle.fd < 0, "pty_kill closes the master side");
+}
+
+/// The core may inherit a systemd service environment with no TERM and an
+/// ASCII locale. The child must still get a colour-capable terminal and UTF-8
+/// while the host's opt-out variables are gone.
+void test_terminal_environment() {
+  struct saved_env {
+    const char* name;
+    bool present;
+    std::string value;
+  };
+  const char* names[] = {"TERM", "COLORTERM", "NO_COLOR", "CLICOLOR", "LANG",
+                         "LC_ALL", "LC_CTYPE"};
+  std::vector<saved_env> saved;
+  for (const char* name : names) {
+    const char* value = std::getenv(name);
+    saved.push_back({name, value != nullptr, value == nullptr ? "" : value});
+  }
+  ::setenv("TERM", "dumb", 1);
+  ::unsetenv("COLORTERM");
+  ::setenv("NO_COLOR", "1", 1);
+  ::setenv("CLICOLOR", "0", 1);
+  ::setenv("LANG", "C", 1);
+  ::unsetenv("LC_ALL");
+  ::unsetenv("LC_CTYPE");
+
+  std::string error;
+  pty_handle handle = pty_spawn(
+      "/bin/sh -c 'printf \"%s|%s|%s|%s|%s\" \"$TERM\" \"$COLORTERM\" "
+      "\"${NO_COLOR-unset}\" \"${CLICOLOR-unset}\" \"$LANG\"'",
+      80, 24, error);
+  expect(handle.fd >= 0, "spawn shell that reports its environment");
+  if (handle.fd >= 0) {
+    const std::string out =
+        read_until(handle, "xterm-256color|truecolor|unset|unset|C.UTF-8",
+                   3000);
+    expect(out.find("xterm-256color|truecolor|unset|unset|C.UTF-8") !=
+               std::string::npos,
+           "PTY child gets TERM, COLORTERM, UTF-8 and no colour opt-outs");
+    int code = -1;
+    expect(wait_exit(handle, code, 3000), "environment probe exits");
+    expect(code == 0, "environment probe exit code is 0");
+    pty_kill(handle);
+  }
+
+  for (const saved_env& item : saved) {
+    if (item.present) {
+      ::setenv(item.name, item.value.c_str(), 1);
+    } else {
+      ::unsetenv(item.name);
+    }
+  }
 }
 
 void test_ring_buffer() {
@@ -317,6 +370,7 @@ int main() {
   test_echo_and_exit_code();
   test_bidirectional_cat();
   test_resize();
+  test_terminal_environment();
   test_kill_reaps_process();
   test_ring_buffer();
   test_viewer_disconnect_reclaims();
