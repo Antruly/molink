@@ -1535,6 +1535,31 @@ def main() -> int:
               bool(services.get("capture_note", "")),
               f"a synthetic host always says why "
               f"({services.get('capture_note')!r})")
+        # The same pair has to reach the page: /api/state and /api/device carry
+        # a capture object so the home screen chip can name the backend (or the
+        # reason it fell back) before any session exists, like the clipboard and
+        # audio objects do.
+        pc_state = http_json(port, "/api/state").get("capture") or {}
+        check(pc_state.get("backend") == services.get("capture"),
+              f"/api/state names the capture backend /healthz picked "
+              f"({pc_state.get('backend')!r} vs "
+              f"{services.get('capture')!r})")
+        check(pc_state.get("note", "") == services.get("capture_note", ""),
+              f"/api/state repeats the capture reason "
+              f"({pc_state.get('note')!r})")
+        check(pc_state.get("available") is
+              (services.get("capture") != "synthetic"),
+              f"/api/state says whether capture is the real grabber "
+              f"({pc_state.get('available')!r}, "
+              f"backend={services.get('capture')!r})")
+        pc_device = http_json(port, "/api/device")
+        pc_dev_cap = pc_device.get("capture") or {}
+        check(pc_dev_cap.get("backend") == services.get("capture"),
+              f"/api/device names the capture backend /healthz picked "
+              f"({pc_dev_cap.get('backend')!r})")
+        check(pc_dev_cap.get("available") == pc_state.get("available"),
+              f"/api/device agrees with /api/state on capture availability "
+              f"({pc_dev_cap.get('available')!r})")
         # Same rule for audio, which unlike capture has no synthetic backend:
         # when it is off the note is the only thing that separates "no sound
         # server on this box" from a build that cannot capture loopback at all.
@@ -1567,12 +1592,37 @@ def main() -> int:
                 check("disabled by configuration" in nc_note,
                       f"no-capture host explains why capture is synthetic "
                       f"({nc_note!r})")
+                # The page polls /api/state and /api/device before any session
+                # exists; both must say the same thing /healthz says, so the
+                # screen chip can show synthetic (or why) instead of looking
+                # like a working grabber.
+                nc_state_cap = http_json(nc_port, "/api/state").get("capture") or {}
+                check(nc_state_cap.get("backend") == "synthetic",
+                      f"no-capture host names the synthetic source in "
+                      f"/api/state ({nc_state_cap.get('backend')!r})")
+                check(nc_state_cap.get("available") is False,
+                      f"no-capture host says capture is not the real grabber "
+                      f"in /api/state ({nc_state_cap.get('available')!r})")
+                check(nc_state_cap.get("note") == nc_note,
+                      f"no-capture host says why in /api/state "
+                      f"({nc_state_cap.get('note')!r})")
                 # The viewer needs the same reason on the session itself: a
                 # page whose first frame never arrives only sees the welcome,
                 # and without the note it can only guess between "locked",
                 # "not allowed" and "busy". Same host, same fact, one wire.
-                nc_token = http_json(nc_port, "/api/device").get("code", {})
+                nc_device = http_json(nc_port, "/api/device")
+                nc_token = nc_device.get("code", {})
                 nc_token = nc_token.get("value", "") if isinstance(nc_token, dict) else ""
+                nc_dev_cap = nc_device.get("capture") or {}
+                check(nc_dev_cap.get("backend") == "synthetic",
+                      f"no-capture host names the synthetic source in "
+                      f"/api/device ({nc_dev_cap.get('backend')!r})")
+                check(nc_dev_cap.get("available") is False,
+                      f"no-capture host says capture is not the real grabber "
+                      f"in /api/device ({nc_dev_cap.get('available')!r})")
+                check(nc_dev_cap.get("note") == nc_note,
+                      f"no-capture host says why in /api/device "
+                      f"({nc_dev_cap.get('note')!r})")
                 welcome = asyncio.run(welcome_of(nc_port, nc_token))
                 check(welcome.get("tiles", {}).get("backend") == "synthetic",
                       f"no-capture welcome names the synthetic capture "
