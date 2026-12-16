@@ -22,6 +22,7 @@ Usage:
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -793,6 +794,8 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
                 "name": name,
                 "path": saved_path,
                 "ok": saved == payload,
+                "sha256": (hashlib.sha256(saved).hexdigest() ==
+                           hashlib.sha256(payload).hexdigest()),
             })
 
         # Cancel a partially sent upload, then upload the same name again in
@@ -857,6 +860,8 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
             "name": cancel_name,
             "path": saved_path,
             "ok": saved == cancel_payload,
+            "sha256": (hashlib.sha256(saved).hexdigest() ==
+                       hashlib.sha256(cancel_payload).hexdigest()),
         })
     return result
 
@@ -2688,22 +2693,32 @@ def main() -> int:
         # Upload several files in a row over one files-channel session. The
         # second round uses another name and the third repeats the first name:
         # every round must land byte-for-byte, and the duplicate must get its
-        # own path instead of overwriting or failing.
+        # own path instead of overwriting or failing. Run the whole case twice
+        # (two independent sessions into the same folder) so a stale slot,
+        # offset or one-shot session cannot hide behind a single pass.
         upload_dir = os.path.join(workdir, "files-upload-check")
         os.makedirs(upload_dir, exist_ok=True)
-        token = http_json(port, "/api/device")["code"]["value"]
-        uploaded = asyncio.run(files_upload_rounds_session(
-            port, token, ["video", "files"], upload_dir, args.timeout))
-        uploads = uploaded.get("uploads") or []
-        check(uploaded["error"] is None,
-              f"files channel uploads in a row have no host error "
-              f"({uploaded['error']})")
-        check(len(uploads) == 4 and all(item.get("ok") for item in uploads),
-              f"files channel stores every upload byte-for-byte "
-              f"({[(item.get('name'), item.get('ok')) for item in uploads]})")
-        check(len({item.get("path") for item in uploads}) == 4,
+        uploaded_runs = []
+        for _ in range(2):
+            # The device code is single-use; each round opens its own session.
+            round_token = http_json(port, "/api/device")["code"]["value"]
+            uploaded_runs.append(asyncio.run(files_upload_rounds_session(
+                port, round_token, ["video", "files"], upload_dir,
+                args.timeout)))
+        uploads = [item for run in uploaded_runs
+                   for item in (run.get("uploads") or [])]
+        for round_index, uploaded in enumerate(uploaded_runs, start=1):
+            check(uploaded["error"] is None,
+                  f"files channel uploads in a row have no host error "
+                  f"(round {round_index}: {uploaded['error']})")
+        check(len(uploads) == 8 and
+              all(item.get("ok") and item.get("sha256") for item in uploads),
+              f"files channel stores every upload byte-for-byte with a "
+              f"matching SHA-256 across two rounds "
+              f"({[(item.get('name'), item.get('ok'), item.get('sha256')) for item in uploads]})")
+        check(len({item.get("path") for item in uploads}) == 8,
               f"a repeated upload name gets its own file and a cancelled "
-              f"upload re-sends cleanly "
+              f"upload re-sends cleanly across rounds "
               f"({[item.get('path') for item in uploads]})")
 
         # Clipboard file pulls travel in `file` messages but belong to the

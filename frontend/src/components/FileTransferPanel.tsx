@@ -1255,6 +1255,9 @@ export function FileTransferPanel({
         const current = uploadWaiter.current
         if (current) {
           window.clearTimeout(current.timer)
+          if (current.kind === 'offer' && current.request) {
+            abandonUploadOffer(current.request)
+          }
           current.resolve({ ok: false, message: why, timedOut: true })
         }
         const timer = window.setTimeout(() => {
@@ -2185,7 +2188,20 @@ export function FileTransferPanel({
             // nor leave its host slot occupied.
             const offers = uploadOffers.current
             const index = offers.findIndex((item) => item.token === request)
-            if (index < 0) break
+            if (index < 0) {
+              // The token is ours (chat uploads never send `request`), so
+              // this is a duplicate or timed-out accept. Release the host
+              // upload slot instead of leaking one of its eight slots; a few
+              // leaked accepts would make every later upload fail with
+              // "too many active uploads".
+              if (message.id) {
+                connectionRef.current?.sendFileAction('cancel', {
+                  id: message.id,
+                })
+                logDiag('info', 'upload.cancelStale', `id=${message.id}`)
+              }
+              break
+            }
             const attempt = offers[index]!
             offers.splice(index, 1)
             if (attempt.abandoned) {
@@ -2278,14 +2294,17 @@ export function FileTransferPanel({
           }
           break
         case 'reject': {
+          // `reject` only answers an `offer`. A late reject for a previous
+          // offer (or another file flow sharing the socket) must not abort a
+          // `done`/`mkdir` wait belonging to the current upload.
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer') {
             takeUploadOffer(waiter.request)
+            resolveUpload(
+              { ok: false, message: message.message },
+              'offer',
+            )
           }
-          resolveUpload(
-            { ok: false, message: message.message },
-            waiter?.kind === 'offer' ? 'offer' : waiter?.kind,
-          )
           break
         }
         case 'done':
@@ -2527,12 +2546,6 @@ export function FileTransferPanel({
           if (message.id) uploadFailures.set(message.id, why)
           if (uploadWaiter.current?.kind === 'offer') {
             takeUploadOffer(uploadWaiter.current.request)
-          } else if (
-            uploadWaiter.current === null &&
-            message.id === undefined &&
-            uploadOffers.current.length > 0
-          ) {
-            takeUploadOffer()
           }
           const waiter = uploadWaiter.current
           const canResolve = waiter !== null && (
@@ -5020,6 +5033,10 @@ export function FileTransferPanel({
           connection?.sendFileAction('cancel', { id: run.activeId })
         }
       }
+      // Offers sent on the old connection can no longer be answered;
+      // remembering them would let a reply on the new session be mistaken for
+      // the stale attempt.
+      uploadOffers.current = []
       const waiter = uploadWaiter.current
       if (waiter) {
         window.clearTimeout(waiter.timer)
