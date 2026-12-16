@@ -177,6 +177,8 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
 
 - 设置页展示已完成：`TelegramPanel` 挂在设置页「Telegram」页签上，按 §2.4 的
   `GET /api/telegram/bind` 展示未启用 / 等待绑定 / 已绑定三态、六位绑定码与复制按钮；
-  远程会话打开该页签只看到「仅限本机」。接口字段、启动日志与 §3 的探针断言均未变化。
+  侧栏「Telegram」项带状态点（未启用灰、等待绑定琥珀、已绑定绿），悬停显示 chat id
+  或对应状态提示，状态判定抽在 `lib/telegram-status.ts` 并有单测；远程会话打开该页签
+  只看到「仅限本机」，侧栏也不显示状态点。接口字段、启动日志与 §3 的探针断言均未变化。
 - 被踢（kick）与发布完成通知：`closed` 事件会把关闭原因原样带出，等 kick 功能落地
   后自然覆盖；发布完成属于 CI 侧事件。
