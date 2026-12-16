@@ -17,6 +17,7 @@ import {
   summarizeTask,
   taskStatusFromChildren,
   uploadBlockReason,
+  uploadConflictName,
 } from '../src/lib/file-transfer.ts'
 
 test('relative paths are normalized and unsafe ones rejected', () => {
@@ -346,4 +347,36 @@ test('a webkitdirectory FileList becomes a rooted flat tree', () => {
     'photos/2024/a.jpg', 'photos/2024/b.jpg',
   ])
   assert.deepEqual(source.dirs, ['photos', 'photos/2024'])
+})
+
+
+test('a same-name upload reports the name the host saved it under', () => {
+  assert.equal(uploadConflictName('a.txt', '/dest/a.txt'), null)
+  assert.equal(uploadConflictName('photos/a.txt', '/dest/photos/a.txt'), null)
+  assert.equal(
+    uploadConflictName('a.txt', '/dest/a (1).txt'),
+    'a (1).txt',
+  )
+  assert.equal(
+    uploadConflictName('photos/a.txt', 'C:\\dest\\photos\\a (2).txt'),
+    'a (2).txt',
+  )
+  // An empty or bogus answer cannot invent a rename.
+  assert.equal(uploadConflictName('a.txt', ''), null)
+  assert.equal(uploadConflictName('', '/dest/a.txt'), null)
+})
+
+test('busy blocks uploads until the previous transfer releases the button', () => {
+  assert.equal(
+    uploadBlockReason({
+      selected: 1, remotePath: '/home/u', hasSource: true, busy: true,
+    }),
+    'busy',
+  )
+  assert.equal(
+    uploadBlockReason({
+      selected: 1, remotePath: '/home/u', hasSource: true, busy: false,
+    }),
+    null,
+  )
 })
