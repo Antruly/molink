@@ -1131,6 +1131,7 @@ async def channel_refusal_session(port: int, token: str, intent: str,
                               "requested": None, "refused": None,
                               "declared": None, "stats_requested": None,
                               "stats_refused": None, "stats_count": None,
+                              "stats_transport": None,
                               "stats_error": None}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
     async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
@@ -1177,6 +1178,7 @@ async def channel_refusal_session(port: int, token: str, intent: str,
                     result["stats_requested"] = \
                         live[-1].get("channels_requested")
                     result["stats_refused"] = live[-1].get("channels_refused")
+                    result["stats_transport"] = live[-1].get("transport")
             except Exception as exc:
                 result["stats_error"] = repr(exc)
     return result
@@ -2590,6 +2592,30 @@ def main() -> int:
               f"/api/stats reports no refusals for a legacy hello "
               f"({legacy['stats_refused']}, sessions="
               f"{legacy['stats_count']}, err={legacy['stats_error']})")
+
+        # The session row also names the carrier that moves this viewer's
+        # control and file bytes, in the same words the host console prints
+        # (`session transport=ws path=direct protocol=websocket`). This viewer
+        # is a direct WebSocket session, so it is a fallback, and the reason
+        # must follow the host's own QUIC door flags: peer-not-quic when a
+        # QUIC/HTTP3 listener is up, quic-unavailable when there is none.
+        info = http_json(port, "/api/info", token=api_token)
+        info_caps = info.get("capabilities") or {}
+        quic_doors = bool(info_caps.get("quic")) or bool(
+            info_caps.get("http3"))
+        expected_reason = "peer-not-quic" if quic_doors else "quic-unavailable"
+        carrier = refusal["stats_transport"] or {}
+        check(carrier.get("label") == "ws",
+              f"/api/stats names the session carrier ({carrier})")
+        check(carrier.get("protocol") == "websocket" and
+              carrier.get("path") == "direct",
+              f"/api/stats carrier names protocol and path ({carrier})")
+        check(carrier.get("carrier") == "fallback",
+              f"a WebSocket viewer is not reported as QUIC ({carrier})")
+        check(carrier.get("reason") == expected_reason,
+              f"/api/stats names why QUIC was not used, agreeing with this "
+              f"host's QUIC doors ({carrier.get('reason')} vs "
+              f"{expected_reason})")
 
         # The same explanation for encoders: a viewer that advertises every
         # low-delay decoder must hear which ones this host cannot encode.

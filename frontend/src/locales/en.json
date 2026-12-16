@@ -742,7 +742,16 @@
       "terminal": "Terminal"
     },
     "channelsRefused": "not granted: {{names}}",
-    "channelsRefusedHint": "The viewer asked for these channels in hello, but this host does not serve them: the remote terminal switch may be off, or this connection's intent does not carry video."
+    "channelsRefusedHint": "The viewer asked for these channels in hello, but this host does not serve them: the remote terminal switch may be off, or this connection's intent does not carry video.",
+    "transportQuicHint": "Control and file bytes for this viewer travel on QUIC ({{label}}), the same carrier the host console names.",
+    "transportFallbackHint": "Control and file bytes for this viewer use {{label}} instead of QUIC: {{reason}}",
+    "transportLabelHint": "Control and file bytes for this viewer use {{label}} ({{reason}}).",
+    "transportReasons": {
+      "peer-not-quic": "the peer connected over another protocol while QUIC was being served",
+      "quic-unavailable": "no QUIC listener is available on this host",
+      "relay-fallback": "the relay ladder settled on a non-QUIC endpoint",
+      "carrier-closed": "the transport was already closed before the session started"
+    }
   },
   "service": {
     "promptTitle": "Install the background service?",
