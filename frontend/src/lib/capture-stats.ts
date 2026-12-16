@@ -1,0 +1,34 @@
+/// The `capture` block `/api/device` (and `/api/state`) carries: whether the
+/// host runs its platform's real grabber, which backend that is, and the note
+/// saying why it fell back (`--no-capture`, a missing screen-recording grant,
+/// a display server that never came up).
+export interface HostCaptureCounts {
+  available?: boolean
+  backend?: string
+  note?: string
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/// What the home page's screen-capture chip should say on hover: the backend
+/// that grabs frames, or why the host is on its synthetic source. Null when
+/// the core does not report the block, or reports nothing worth printing (a
+/// working host without a backend name, a fallback host without a note) — the
+/// chip then stays a plain label instead of an empty tooltip.
+export function captureChipHint(
+  capture: HostCaptureCounts | null | undefined,
+): { kind: 'backend' | 'note'; value: string } | null {
+  if (!capture) return null
+  const available = capture.available === true
+  const backend = text(capture.backend)
+  const note = text(capture.note)
+  if (available) {
+    // "none" is the core's placeholder for a missing backend, never a name.
+    return backend === '' || backend === 'none'
+      ? null
+      : { kind: 'backend', value: backend }
+  }
+  return note === '' ? null : { kind: 'note', value: note }
+}
