@@ -345,6 +345,9 @@ export interface FileMessage {
   /// The host stopped at its entry cap.
   truncated?: boolean
   chunk?: number
+  /// Opaque viewer token from an upload `offer`, echoed on `accept` by newer
+  /// hosts so a late answer to a cancelled offer cannot complete another one.
+  request?: string
   /// Upload pacing: the host's contiguous byte count, on `file-ack`
   /// (confirmed) and `file-nack` (how far it got before the gap). On an
   /// `accept` it is the additive resume point the host can continue from.

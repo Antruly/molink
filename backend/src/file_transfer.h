@@ -96,7 +96,8 @@ class file_transfer {
              const std::string& destination, int tag = -1,
              uint64_t offset = 0,
              const std::string& digest = std::string(),
-             const std::string& resume = std::string());
+             const std::string& resume = std::string(),
+             const std::string& request = std::string());
   /// Creates an empty directory (and its parents) under the viewer's chosen
   /// destination. `path` must be relative and is validated like an upload
   /// name; a peer that sends only a bare file name never needs this.
@@ -150,6 +151,9 @@ class file_transfer {
     uint32_t id = 0;
     int tag = -1;
     std::string name;
+    /// Opaque viewer correlation token echoed on `accept` so a late reply to
+    /// a cancelled offer cannot be mistaken for the next upload's accept.
+    std::string request;
     std::string temp_path;
     std::string final_dir;
     /// Identity shared by every attempt at this logical upload. It is part of
