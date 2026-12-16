@@ -108,6 +108,58 @@ int status_exit_code(int status) {
   return -1;
 }
 
+/// True when @p value names a UTF-8 locale ("C.UTF-8", "en_US.utf8", ...).
+bool is_utf8_locale(const char* value) {
+  if (value == nullptr || value[0] == '\0') return false;
+  std::string lower;
+  for (const char* p = value; *p != '\0'; ++p) {
+    lower.push_back(static_cast<char>(
+        std::tolower(static_cast<unsigned char>(*p))));
+  }
+  return lower.find("utf-8") != std::string::npos ||
+         lower.find("utf8") != std::string::npos;
+}
+
+/// The shell the core spawns inherits the process environment, which under a
+/// systemd user service has no TERM and sometimes no UTF-8 locale. Everything
+/// that decides whether to emit colour, cursor addressing or box drawing
+/// (`ls --color`, vim, htop, git log --graph) looks at TERM first. Set it
+/// explicitly, drop the opt-out variables, and make sure the locale can carry
+/// UTF-8 while otherwise preserving the host's choice.
+void apply_terminal_environment() {
+  ::setenv("TERM", "xterm-256color", 1);
+  ::setenv("COLORTERM", "truecolor", 1);
+  ::unsetenv("NO_COLOR");
+  const char* clicolor = std::getenv("CLICOLOR");
+  if (clicolor != nullptr && std::strcmp(clicolor, "0") == 0) {
+    ::unsetenv("CLICOLOR");
+  }
+
+  const char* lc_all = std::getenv("LC_ALL");
+  const char* lc_ctype = std::getenv("LC_CTYPE");
+  const char* lang = std::getenv("LANG");
+  const char* effective = nullptr;
+  if (lc_all != nullptr && lc_all[0] != '\0') {
+    effective = lc_all;
+  } else if (lc_ctype != nullptr && lc_ctype[0] != '\0') {
+    effective = lc_ctype;
+  } else if (lang != nullptr && lang[0] != '\0') {
+    effective = lang;
+  }
+  if (!is_utf8_locale(effective)) {
+    if (lc_all != nullptr && lc_all[0] != '\0') {
+      ::setenv("LC_ALL", "C.UTF-8", 1);
+    } else if (lc_ctype != nullptr && lc_ctype[0] != '\0') {
+      ::setenv("LC_CTYPE", "C.UTF-8", 1);
+      if (lang == nullptr || lang[0] == '\0') {
+        ::setenv("LANG", "C.UTF-8", 1);
+      }
+    } else {
+      ::setenv("LANG", "C.UTF-8", 1);
+    }
+  }
+}
+
 /// Login name for `term.spawn`, so a real-machine log shows which account the
 /// shell inherited on every platform. The POSIX path is already the right one.
 std::string current_user_name() {
@@ -205,6 +257,7 @@ pty_handle pty_spawn(const std::string& command, int cols, int rows,
       ::_exit(126);
     }
     if (slave > STDERR_FILENO) ::close(slave);
+    apply_terminal_environment();
     ::execvp(argv[0], argv.data());
     ::_exit(127);
   }

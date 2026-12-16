@@ -12,7 +12,7 @@
 /// byte counter is still kept per tab: a replay frame may overlap what xterm
 /// has already drawn, and the pure dedupe helper drops that overlap.
 import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import {
   ExternalLink,
@@ -23,12 +23,21 @@ import {
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionConnection } from '../lib/session-connection'
+import { shellInfo } from '../lib/shell'
+import {
+  TERMINAL_DARK_THEME,
+  TERMINAL_LIGHT_THEME,
+  detectTerminalPlatform,
+  resolveTerminalFont,
+  systemFontFromSearch,
+} from '../lib/terminal-font'
 import {
   applyOutputFrame,
   createResizeDebouncer,
@@ -38,17 +47,11 @@ import {
   type ResizeDebouncer,
   type TerminalControl,
 } from '../lib/terminal'
+import { useAppStore } from '../store/app'
 
 const MAX_TERMINALS = 4
 const DEFAULT_COLS = 80
 const DEFAULT_ROWS = 24
-/// Follow the platform's own monospace stack (Cascadia/Consolas on Windows,
-/// Ubuntu/DejaVu/Noto on Linux) instead of the browser default, which lands on
-/// Liberation Mono on many Linux desktop themes. No web fonts: the terminal
-/// must never wait on the network for glyphs.
-const TERMINAL_FONT_FAMILY =
-  '"Cascadia Mono", "Consolas", "Ubuntu Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", monospace'
-const TERMINAL_FONT_SIZE = 13
 const encoder = new TextEncoder()
 
 type ConnectionState =
@@ -82,6 +85,9 @@ function TerminalTabView({
   terminalId,
   active,
   fontSize,
+  initialFontSize,
+  fontFamily,
+  theme,
   onInput,
   onResize,
   registerWriter,
@@ -90,6 +96,9 @@ function TerminalTabView({
   terminalId: number
   active: boolean
   fontSize: number
+  initialFontSize: number
+  fontFamily: string
+  theme: ITheme
   onInput: (id: number, data: string) => void
   onResize: (id: number, cols: number, rows: number) => void
   registerWriter: (
@@ -103,23 +112,24 @@ function TerminalTabView({
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const themeRef = useRef(theme)
 
   useEffect(() => {
     const host = hostRef.current
     if (host === null) return
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: TERMINAL_FONT_SIZE,
-      fontFamily: TERMINAL_FONT_FAMILY,
-      lineHeight: 1.2,
+      cursorStyle: 'block',
+      fontSize: initialFontSize,
+      fontFamily,
+      lineHeight: 1.0,
       letterSpacing: 0,
-      scrollback: 5000,
-      theme: {
-        background: '#0b0e14',
-        foreground: '#d6deeb',
-        cursor: '#7aa2f7',
-        selectionBackground: '#2c3a58',
-      },
+      scrollback: 10000,
+      allowProposedApi: true,
+      convertEol: false,
+      macOptionIsMeta: true,
+      rightClickSelectsWord: true,
+      theme: themeRef.current,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -127,6 +137,27 @@ function TerminalTabView({
     termRef.current = term
     fitRef.current = fit
     const dataSub = term.onData((data) => onInput(terminalId, data))
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return true
+      if (event.code === 'KeyC') {
+        const selection = term.getSelection()
+        if (selection !== '') {
+          void navigator.clipboard?.writeText(selection).catch(() => undefined)
+        }
+        return false
+      }
+      if (event.code === 'KeyV') {
+        void navigator.clipboard
+          ?.readText()
+          .then((text) => {
+            if (text !== '') term.paste(text)
+          })
+          .catch(() => undefined)
+        return false
+      }
+      return true
+    })
     registerWriter(terminalId, (data) => term.write(data))
     registerTerminal(terminalId, term)
 
@@ -141,15 +172,21 @@ function TerminalTabView({
       }
       onResize(terminalId, term.cols, term.rows)
     }
+    let resizeTimer: number | undefined
+    const scheduleFit = () => {
+      window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(fitNow, 120)
+    }
     const observer =
       typeof ResizeObserver === 'undefined'
         ? null
-        : new ResizeObserver(fitNow)
+        : new ResizeObserver(scheduleFit)
     observer?.observe(host)
     fitNow()
 
     return () => {
       observer?.disconnect()
+      window.clearTimeout(resizeTimer)
       dataSub.dispose()
       registerWriter(terminalId, null)
       registerTerminal(terminalId, null)
@@ -157,7 +194,23 @@ function TerminalTabView({
       termRef.current = null
       fitRef.current = null
     }
-  }, [terminalId, onInput, onResize, registerWriter, registerTerminal])
+  }, [
+    terminalId,
+    initialFontSize,
+    fontFamily,
+    onInput,
+    onResize,
+    registerWriter,
+    registerTerminal,
+  ])
+
+  // Follow the app skin without recreating the terminal: the scrollback and
+  // cursor survive a light/dark switch.
+  useEffect(() => {
+    themeRef.current = theme
+    const term = termRef.current
+    if (term !== null) term.options.theme = theme
+  }, [theme])
 
   // The toolbar's A-/A+ changes xterm's font size in place: the scrollback and
   // cursor stay, only the cell grid is refitted.
@@ -197,7 +250,14 @@ function TerminalTabView({
     return () => cancelAnimationFrame(frame)
   }, [active, terminalId, onResize])
 
-  return <div ref={hostRef} className="h-full w-full" />
+  return (
+    <div
+      className="terminal-pane h-full w-full"
+      style={{ backgroundColor: theme.background }}
+    >
+      <div ref={hostRef} className="terminal-host h-full w-full" />
+    </div>
+  )
 }
 
 /// Actions the tab shell's floating toolbar drives. The panel owns the xterm
@@ -240,7 +300,22 @@ export function TerminalPanel({
   const [tabs, setTabs] = useState<TabState[]>([])
   const [activeKey, setActiveKey] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
-  const [fontSize, setFontSize] = useState(13)
+  const appTheme = useAppStore((state) => state.theme)
+  const terminalTheme =
+    appTheme === 'light' ? TERMINAL_LIGHT_THEME : TERMINAL_DARK_THEME
+  const terminalFont = useMemo(
+    () =>
+      resolveTerminalFont(
+        systemFontFromSearch(window.location.search),
+        detectTerminalPlatform(
+          shellInfo.platform,
+          navigator.platform,
+          navigator.userAgent,
+        ),
+      ),
+    [],
+  )
+  const [fontSize, setFontSize] = useState(terminalFont.fontSize)
   const terminals = useRef(new Map<number, Terminal>())
   const registerTerminal = useCallback((id: number, term: Terminal | null) => {
     if (term === null) terminals.current.delete(id)
@@ -334,9 +409,11 @@ export function TerminalPanel({
       sizeRef.current.set(id, { cols, rows })
       let resizer = resizersRef.current.get(id)
       if (resizer === undefined) {
+        // TerminalTabView's ResizeObserver already debounces the fit by
+        // 120 ms; this only coalesces same-tick reports before sending.
         resizer = createResizeDebouncer((nextCols, nextRows) => {
           sendControl(terminalResize(id, nextCols, nextRows))
-        })
+        }, { delay: 0 })
         resizersRef.current.set(id, resizer)
       }
       resizer.update(cols, rows)
@@ -830,7 +907,10 @@ export function TerminalPanel({
         </div>
       ) : null}
 
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-[#0b0e14] p-1">
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden"
+        style={{ backgroundColor: terminalTheme.background }}
+      >
         {status === 'disabled' ? (
           <div className="absolute inset-0 grid place-items-center px-6 text-center">
             <div className="max-w-sm text-[12px] text-muted">
@@ -844,13 +924,16 @@ export function TerminalPanel({
             <div
               key={tab.key}
               className={
-                tab.key === activeKey ? 'absolute inset-1' : 'hidden'
+                tab.key === activeKey ? 'absolute inset-0' : 'hidden'
               }
             >
               <TerminalTabView
                 terminalId={tab.id}
                 active={tab.key === activeKey}
                 fontSize={fontSize}
+                initialFontSize={terminalFont.fontSize}
+                fontFamily={terminalFont.fontFamily}
+                theme={terminalTheme}
                 onInput={handleInput}
                 onResize={handleResize}
                 registerWriter={registerWriter}

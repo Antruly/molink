@@ -4,6 +4,7 @@
 // serves at "/" into a system WebView. No Rust, no bundled browser engine.
 
 #include <gtk/gtk.h>
+#include <gio/gio.h>
 #include <gdk/gdkkeysyms.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -1027,6 +1028,31 @@ std::string ui_host() {
   if (g_core_host.empty() || g_core_host == "0.0.0.0") return "127.0.0.1";
   if (g_core_host == "::") return "::1";
   return g_core_host;
+}
+
+/// The desktop's preferred monospace font ("Ubuntu Mono 13" under GNOME).
+/// Read once here so the terminal page can follow a font changed in the
+/// system settings without the core needing a D-Bus session of its own.
+std::string read_system_monospace_font() {
+  GSettingsSchemaSource* source = g_settings_schema_source_get_default();
+  if (source == nullptr) return {};
+  GSettingsSchema* schema = g_settings_schema_source_lookup(
+      source, "org.gnome.desktop.interface", TRUE);
+  if (schema == nullptr) return {};
+  std::string font;
+  if (g_settings_schema_has_key(schema, "monospace-font-name")) {
+    GSettings* settings = g_settings_new_full(schema, nullptr, nullptr);
+    if (settings != nullptr) {
+      gchar* value = g_settings_get_string(settings, "monospace-font-name");
+      if (value != nullptr) {
+        font = value;
+        g_free(value);
+      }
+      g_object_unref(settings);
+    }
+  }
+  g_settings_schema_unref(schema);
+  return font;
 }
 
 bool start_core(const std::string& core, const std::string& web_root, int& port,
@@ -2760,6 +2786,16 @@ int main(int argc, char** argv) {
       }
     }
     url += "&shell=1&platform=linux";
+    const std::string monospace_font = read_system_monospace_font();
+    if (!monospace_font.empty()) {
+      gchar* escaped =
+          g_uri_escape_string(monospace_font.c_str(), nullptr, FALSE);
+      if (escaped != nullptr) {
+        url += "&termFont=";
+        url += escaped;
+        g_free(escaped);
+      }
+    }
     if (!client_token.empty()) url += "&client=" + client_token;
   }
 

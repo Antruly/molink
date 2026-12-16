@@ -21,6 +21,8 @@ export function sessionWindowUrl(target: SessionWindowTarget): string {
   if (target.intent) params.set('intent', target.intent)
   const client = new URLSearchParams(window.location.search).get('client')
   if (client) params.set('client', client)
+  const termFont = new URLSearchParams(window.location.search).get('termFont')
+  if (termFont) params.set('termFont', termFont)
   if (shellInfo.enabled) {
     params.set('shell', '1')
     params.set('platform', shellInfo.platform)
@@ -63,6 +65,8 @@ export function sessionsWindowUrl(target: SessionWindowTarget): string {
   if (target.intent) url.searchParams.set('intent', target.intent)
   const client = new URLSearchParams(window.location.search).get('client')
   if (client) url.searchParams.set('client', client)
+  const termFont = new URLSearchParams(window.location.search).get('termFont')
+  if (termFont) url.searchParams.set('termFont', termFont)
   if (shellInfo.enabled) {
     url.searchParams.set('shell', '1')
     url.searchParams.set('platform', shellInfo.platform)
