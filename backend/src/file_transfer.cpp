@@ -489,7 +489,8 @@ bool file_transfer::sandbox_allows(const fs::path& target,
 
 void file_transfer::deny_path(const std::string& action,
                               const fs::path& target,
-                              const write_policy& policy) {
+                              const write_policy& policy,
+                              const std::string& request) {
   std::vector<std::string> roots;
   for (const std::string& raw : policy.roots) {
     for (const std::string& part : split_root_list(raw)) {
@@ -517,6 +518,7 @@ void file_transfer::deny_path(const std::string& action,
   // carries the whole list. Neither collides with the `roots` volume list a
   // `listing` answer uses.
   j["root"] = roots.front();
+  if (!request.empty()) j["request"] = request;
   j["allowed_roots"] = uvcpp_json::array();
   for (const std::string& root : roots) j["allowed_roots"].push_back(root);
   send_json_(dump_json(j));
@@ -530,7 +532,8 @@ void file_transfer::notify_upload(const upload& item, upload_event event,
 }
 
 void file_transfer::fail(const std::string& action, uint32_t id,
-                         const std::string& why) {
+                         const std::string& why,
+                         const std::string& request) {
   std::vector<diag_field> fields = {{"action", action},
                                     {"id", std::to_string(id)}};
   if (!session_id_.empty()) fields.push_back({"session_id", session_id_});
@@ -539,6 +542,7 @@ void file_transfer::fail(const std::string& action, uint32_t id,
   j["type"] = "file";
   j["action"] = action;
   if (id != 0) j["id"] = id;
+  if (!request.empty()) j["request"] = request;
   j["ok"] = false;
   j["message"] = why;
   send_json_(dump_json(j));
@@ -682,11 +686,11 @@ void file_transfer::offer(const std::string& name, uint64_t size,
                           const std::string& request) {
   sweep_orphans();
   if (uploads_.size() >= 8) {
-    fail("reject", 0, "too many active uploads");
+    fail("reject", 0, "too many active uploads", request);
     return;
   }
   if (size > kMaxFileBytes) {
-    fail("reject", 0, "file is larger than 8 GiB");
+    fail("reject", 0, "file is larger than 8 GiB", request);
     return;
   }
   // An empty `dest` is the viewer's "use the host's default". The provider is
@@ -699,7 +703,7 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   const std::optional<fs::path> dest_path =
       resolve_destination_path(destination_text);
   if (!dest_path) {
-    fail("reject", 0, "could not resolve the receive folder");
+    fail("reject", 0, "could not resolve the receive folder", request);
     return;
   }
   // A folder drag sends `sub/dir/file`; keep the relative parents and create
@@ -707,14 +711,14 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   // drive letters, `..` and reserved device names before anything is created.
   std::vector<std::string> segments;
   if (!parse_relative_path(name, segments)) {
-    fail("reject", 0, "invalid file name");
+    fail("reject", 0, "invalid file name", request);
     return;
   }
   const std::string base = segments.back();
   segments.pop_back();
   fs::path final_dir;
   if (!prepare_directory(*dest_path, segments, final_dir)) {
-    fail("reject", 0, "invalid file path");
+    fail("reject", 0, "invalid file path", request);
     return;
   }
   // The optional sandbox is checked before `create_directories`, so a denied
@@ -725,14 +729,15 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   std::string allowed_root;
   if (!sandbox_allows(*dest_path, policy, allowed_root) ||
       !sandbox_allows(final_dir, policy, allowed_root)) {
-    deny_path("offer", final_dir, policy);
+    deny_path("offer", final_dir, policy, request);
     return;
   }
   std::error_code dir_ec;
   fs::create_directories(final_dir, dir_ec);
   if (dir_ec) {
     fail("reject", 0,
-         "could not create the destination folder: " + error_text(dir_ec));
+         "could not create the destination folder: " + error_text(dir_ec),
+         request);
     return;
   }
   const uint32_t id = next_id_++;
@@ -751,7 +756,7 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   }
   if (!resumed && !create_temp_upload_file(item, path_to_utf8(*dest_path))) {
     fail("reject", 0,
-         "could not create " + base + ": " + errno_text());
+         "could not create " + base + ": " + errno_text(), request);
     return;
   }
   item.last_activity = clock::now();

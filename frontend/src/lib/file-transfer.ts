@@ -616,6 +616,28 @@ export function downloadModeFor(scope: DirectoryScope): DownloadMode {
     : 'files-only'
 }
 
+/// Offer tokens the file panel puts on the wire. The host echoes them on
+/// `accept`/`reject` so a late or foreign reply cannot complete another
+/// upload. Keeping them in one namespace lets the shared file channel tell
+/// our own stale replies apart from a chat/clipboard upload's token.
+export function fileUploadRequestToken(seq: number): string {
+  return `u${seq}`
+}
+
+export function isFileUploadRequestToken(
+  token: string | null | undefined,
+): boolean {
+  return typeof token === 'string' && /^u\d+$/.test(token)
+}
+
+/// Tokens owned by another flow on the shared file channel. Their replies
+/// must never be cancelled or consumed by the file panel.
+export function isForeignUploadRequestToken(
+  token: string | null | undefined,
+): boolean {
+  return typeof token === 'string' && /^(chat|clipboard)-/.test(token)
+}
+
 /// Identity of one resumable upload. The host keeps a `.part` keyed by the
 /// same logical file: destination folder plus the relative path and size. The
 /// host address is included so two different hosts never share an offset.

@@ -864,6 +864,7 @@
     "sent": "Sent",
     "attachmentTooLarge": "{{name}} is larger than {{limit}} — send it with File transfer instead",
     "uploadFailed": "The attachment could not be sent. Tap the red icon to retry.",
+    "uploadFailedReason": "Attachment upload failed: {{reason}}",
     "attachmentNameTooLong": "The attachment name is too long for one chat message",
     "sendFailed": "The message was not sent",
     "messageTooLong": "The message is too long",

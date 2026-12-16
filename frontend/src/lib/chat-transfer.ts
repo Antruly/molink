@@ -96,6 +96,16 @@ function fileMessageOf(event: SessionEvent): FileMessage | null {
   return event.kind === 'file' ? event.message : null
 }
 
+let uploadSeq = 0
+
+/// Opaque token for one chat attachment offer. The host echoes it on `accept`
+/// and `reject`; without it a reply for another upload sharing the session
+/// (the file panel or a timed-out attempt) could be mistaken for this one.
+function nextUploadRequest(): string {
+  uploadSeq += 1
+  return `chat-${Date.now().toString(36)}-${uploadSeq.toString(36)}`
+}
+
 /// Upload one blob through the session's file channel. `name` must be a safe
 /// relative path such as `chat/report.docx`. Rejects on a host refusal, a lost
 /// session, an abort or a timeout; the caller turns that into a failed bubble.
@@ -110,6 +120,7 @@ export async function uploadChatFile(options: {
   if (!connection.isLive()) throw offlineError()
   if (signal?.aborted) throw abortedError()
 
+  const request = nextUploadRequest()
   let uploadId = 0
   let chunkSize = FALLBACK_CHUNK
   let confirmed = 0
@@ -144,6 +155,15 @@ export async function uploadChatFile(options: {
     if (!message) return
     switch (message.action) {
       case 'accept': {
+        // A newer host echoes our offer token; a tagged accept for another
+        // transfer (file panel, clipboard sync) is not ours.
+        if (
+          message.request !== undefined &&
+          message.request !== '' &&
+          message.request !== request
+        ) {
+          return
+        }
         if (accepted || !message.id) return
         accepted = true
         uploadId = message.id
@@ -155,9 +175,23 @@ export async function uploadChatFile(options: {
         return
       }
       case 'reject':
+        if (
+          message.request !== undefined &&
+          message.request !== '' &&
+          message.request !== request
+        ) {
+          return
+        }
         fail(new Error(message.message ?? 'rejected'))
         return
       case 'error':
+        if (
+          message.request !== undefined &&
+          message.request !== '' &&
+          message.request !== request
+        ) {
+          return
+        }
         if (message.id === undefined || message.id === uploadId ||
             !accepted) {
           fail(new Error(message.message ?? 'upload_failed'))
@@ -209,7 +243,11 @@ export async function uploadChatFile(options: {
   let completed = false
 
   try {
-    connection.sendFileAction('offer', { name, size: blob.size })
+    connection.sendFileAction('offer', {
+      name,
+      size: blob.size,
+      request,
+    })
     const acceptedMessage = await withTimeout(
       acceptedDeferred.promise,
       OFFER_TIMEOUT_MS,
@@ -280,6 +318,32 @@ export async function uploadChatFile(options: {
     finished = true
     unsubscribe()
     signal?.removeEventListener('abort', onAbort)
+    if (!completed && uploadId === 0 && connection.isLive()) {
+      // We gave up before the offer was answered. A newer host echoes the
+      // token on a late `accept`; cancel that id so the slot is not held
+      // until its idle reclaim. Untagged accepts (old hosts) cannot be told
+      // apart from another flow's upload, so they are left alone.
+      let lateUnsubscribe: () => void = () => {}
+      const lateTimer = window.setTimeout(
+        () => lateUnsubscribe(),
+        OFFER_TIMEOUT_MS,
+      )
+      lateUnsubscribe = connection.addListener((event) => {
+        const message = fileMessageOf(event)
+        if (
+          !message ||
+          message.action !== 'accept' ||
+          !message.ok ||
+          !message.id ||
+          message.request !== request
+        ) {
+          return
+        }
+        connection.sendFileAction('cancel', { id: message.id })
+        window.clearTimeout(lateTimer)
+        lateUnsubscribe()
+      })
+    }
   }
 }
 

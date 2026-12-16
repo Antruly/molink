@@ -345,11 +345,15 @@ export function HostChatDock() {
           patchPending(localId, { status: 'sent', progress: undefined })
         } catch (error) {
           patchPending(localId, { status: 'failed', progress: undefined })
-          const reason = error instanceof Error ? error.message : ''
+          const reason = error instanceof Error ? error.message.trim() : ''
           if (reason === 'message_too_long') {
             showHint(t('chat.attachmentNameTooLong'))
           } else if (reason === 'no_storage') {
             showHint(t('chat.noStorage'))
+          } else if (reason === 'offline') {
+            showHint(t('chat.offline'))
+          } else if (reason !== '') {
+            showHint(t('chat.uploadFailedReason', { reason }))
           } else {
             showHint(t('chat.uploadFailed'))
           }

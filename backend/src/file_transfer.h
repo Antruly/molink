@@ -191,7 +191,8 @@ class file_transfer {
   void pull_impl(uint32_t id, std::optional<uint64_t> offset,
                  clock::time_point now);
 
-  void fail(const std::string& action, uint32_t id, const std::string& why);
+  void fail(const std::string& action, uint32_t id, const std::string& why,
+            const std::string& request = std::string());
   /// Fail an upload: `cancel` keeps older viewers working, `file-failed`
   /// carries the file name and reason for the batch-failure summary.
   void fail_upload(upload& item, const std::string& why);
@@ -216,7 +217,8 @@ class file_transfer {
                       const write_policy& policy, std::string& root) const;
   void deny_path(const std::string& action,
                  const std::filesystem::path& target,
-                 const write_policy& policy);
+                 const write_policy& policy,
+                 const std::string& request = std::string());
 
   json_sender send_json_;
   chunk_sender send_chunk_;

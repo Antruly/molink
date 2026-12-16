@@ -242,11 +242,15 @@ export function ChatPanel({
           patchPending(localId, { status: 'sent', progress: undefined })
         } catch (error) {
           patchPending(localId, { status: 'failed', progress: undefined })
-          const reason = error instanceof Error ? error.message : ''
+          const reason = error instanceof Error ? error.message.trim() : ''
           showHint(
             reason === 'message_too_long'
               ? t('chat.attachmentNameTooLong')
-              : t('chat.uploadFailed'),
+              : reason === 'offline'
+                ? t('chat.offline')
+                : reason !== ''
+                  ? t('chat.uploadFailedReason', { reason })
+                  : t('chat.uploadFailed'),
           )
         }
       })

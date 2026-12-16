@@ -5,6 +5,9 @@ import {
   buildUploadPlan,
   downloadBlockReason,
   downloadModeFor,
+  fileUploadRequestToken,
+  isFileUploadRequestToken,
+  isForeignUploadRequestToken,
   isReservedName,
   isSafeRelativePath,
   isUnsupportedAction,
@@ -378,4 +381,25 @@ test('busy blocks uploads until the previous transfer releases the button', () =
     }),
     null,
   )
+})
+
+
+test('upload request tokens stay in the file panel namespace', () => {
+  // The shared file channel also carries chat, clipboard and other flows.
+  // Only our own tokens may be used to cancel a stale accept/reject.
+  assert.equal(fileUploadRequestToken(1), 'u1')
+  assert.equal(fileUploadRequestToken(42), 'u42')
+  assert.equal(isFileUploadRequestToken(fileUploadRequestToken(7)), true)
+  assert.equal(isFileUploadRequestToken('chat-abc-1'), false)
+  assert.equal(isFileUploadRequestToken('clipboard-abc-1'), false)
+  assert.equal(isFileUploadRequestToken('u'), false)
+  assert.equal(isFileUploadRequestToken('u1x'), false)
+  assert.equal(isFileUploadRequestToken(''), false)
+  assert.equal(isFileUploadRequestToken(undefined), false)
+  // Chat and clipboard offers share the channel; their tokens are foreign.
+  assert.equal(isForeignUploadRequestToken('chat-abc-1'), true)
+  assert.equal(isForeignUploadRequestToken('clipboard-abc-1'), true)
+  assert.equal(isForeignUploadRequestToken('u1'), false)
+  assert.equal(isForeignUploadRequestToken('unknown-token'), false)
+  assert.equal(isForeignUploadRequestToken(undefined), false)
 })

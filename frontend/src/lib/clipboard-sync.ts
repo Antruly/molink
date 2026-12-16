@@ -35,6 +35,15 @@ interface QueuedFile {
 const RETRY_DELAY_MS = 3000
 const LAZY_OFFER_TIMEOUT_MS = 10000
 
+let uploadSeq = 0
+
+/// Per-offer token echoed by newer hosts on `accept`/`reject`; keeps a reply
+/// for the file panel or a chat attachment from being mistaken for ours.
+function nextUploadRequest(): string {
+  uploadSeq += 1
+  return `clipboard-${Date.now().toString(36)}-${uploadSeq.toString(36)}`
+}
+
 export interface ClipboardSyncOptions {
   /// Null when the host does not advertise `clipboard_lazy`.
   capability?: () => LazyCapability | null
@@ -59,6 +68,7 @@ export class ClipboardFileSync {
   private lastAttempt = 0
   private queue: QueuedFile[] = []
   private offerPending = false
+  private offerRequest = ''
   private active: { id: number; file: QueuedFile } | null = null
   private paths: string[] = []
   private watchdog: number | null = null
@@ -351,6 +361,14 @@ export class ClipboardFileSync {
 
     if (!this.busy) return
     if (message.action === 'accept' && this.offerPending && message.id) {
+      if (
+        message.request !== undefined &&
+        message.request !== '' &&
+        this.offerRequest !== '' &&
+        message.request !== this.offerRequest
+      ) {
+        return
+      }
       this.clearWatchdog()
       this.offerPending = false
       const file = this.queue.shift()
@@ -394,6 +412,16 @@ export class ClipboardFileSync {
       return
     }
     if (message.action === 'reject' || message.action === 'cancel') {
+      if (
+        message.action === 'reject' &&
+        this.offerPending &&
+        message.request !== undefined &&
+        message.request !== '' &&
+        this.offerRequest !== '' &&
+        message.request !== this.offerRequest
+      ) {
+        return
+      }
       const activeMatch = this.active !== null &&
         message.id === this.active.id
       if (activeMatch || this.offerPending) {
@@ -680,9 +708,11 @@ export class ClipboardFileSync {
     }
     const next = this.queue[0]
     this.offerPending = true
+    this.offerRequest = nextUploadRequest()
     const extra: Record<string, unknown> = {
       name: next.name,
       size: next.size,
+      request: this.offerRequest,
     }
     if (next.image === true) extra.image = true
     if (this.mode === 'fetch') {
@@ -760,6 +790,7 @@ export class ClipboardFileSync {
     this.busy = false
     this.processing = false
     this.offerPending = false
+    this.offerRequest = ''
     this.active = null
     this.queue = []
     this.paths = []
