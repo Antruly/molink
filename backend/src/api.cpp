@@ -4958,6 +4958,8 @@ app.get("/api/state",
                 deps.telegram && deps.telegram->subscribes_access_requests();
             telegram["session_events"] =
                 deps.telegram && deps.telegram->subscribes_session_events();
+            telegram["alerts"] =
+                deps.telegram && deps.telegram->subscribes_alerts();
             if (deps.telegram) {
               const notify::telegram_notifier::counters counters =
                   deps.telegram->snapshot();

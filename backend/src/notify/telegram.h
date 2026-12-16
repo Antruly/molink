@@ -71,6 +71,7 @@ class telegram_notifier {
   std::string bind_code() const;
   bool subscribes_access_requests() const { return config_.access_requests; }
   bool subscribes_session_events() const { return config_.session_events; }
+  bool subscribes_alerts() const { return config_.alerts; }
 
   struct counters {
     uint64_t sent = 0;
