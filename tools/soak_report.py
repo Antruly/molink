@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Read a `tools/soak_test.py` log and say whether it satisfies the M4 soak bar.
+
+The soak itself prints a lot of per-cycle lines and four summary lines at the
+very end. Deciding whether a run counts as the 24 h acceptance is a fixed
+reading of those lines -- `failed=0`, a full day of elapsed time, peak RSS
+under the cap and a flat slope -- so it belongs in a script rather than in a
+pair of eyes at the end of a long unattended run.
+
+    python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-16.log
+
+Exit code 0 only for a run that meets every rule; 1 otherwise (including a
+log whose summary has not been written yet, which is how a still-running soak
+is reported without pretending it passed). `--markdown` prints the three
+summary lines ready to paste into docs/soak.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass, field
+
+CYCLE_RE = re.compile(r"^\[\s*(\d+)\]\s+(\S+)\s+(ok|FAIL)\b(.*)$")
+FAIL_DETAIL_RE = re.compile(r"FAIL\s*\(([^)]*)\)")
+SUMMARY_RE = re.compile(
+    r"^cycles=(\d+) ok=(\d+) failed=(\d+) elapsed=([0-9.]+)s[ \t]*$", re.M
+)
+LATENCY_RE = re.compile(
+    r"^welcome latency p50=([0-9.]+)ms p95=([0-9.]+)ms[ \t]*$", re.M
+)
+RSS_RE = re.compile(
+    r"^host rss start=([0-9.]+)MB peak=([0-9.]+)MB end=([0-9.]+)MB "
+    r"growth=([+-][0-9.]+)MB "
+    r"(?:slope=([+-][0-9.]+)MB/h|slope=n/a \(window too short\)) "
+    r"samples=(\d+)[ \t]*$",
+    re.M,
+)
+FAIL_RE = re.compile(r"^FAIL: (.+)$", re.M)
+RSS_PROBLEM_RE = re.compile(r"^rss: (.+)$", re.M)
+
+
+@dataclass
+class SoakLog:
+    """Everything the verdict reads from one soak log.
+
+    The fields are the summary lines plus the cycle rows; `None` means the
+    corresponding summary line was not in the log (run still going, or a
+    later failure prevented it from being printed).
+    """
+
+    path: str
+    rows: int = 0
+    ok_rows: int = 0
+    fail_rows: int = 0
+    last_index: int = 0
+    last_status: str = ""
+    last_row: str = ""
+    errors: list[str] = field(default_factory=list)
+    cycles: int | None = None
+    ok: int | None = None
+    failed: int | None = None
+    elapsed_s: float | None = None
+    p50_ms: int | None = None
+    p95_ms: int | None = None
+    rss_start: float | None = None
+    rss_peak: float | None = None
+    rss_end: float | None = None
+    rss_growth: float | None = None
+    rss_slope: float | None = None
+    rss_samples: int | None = None
+    rss_slope_reported: bool = False
+    rss_problem: str = ""
+    fail_lines: list[str] = field(default_factory=list)
+
+
+def parse_log(text: str, path: str = "<log>") -> SoakLog:
+    log = SoakLog(path=path)
+    lines = text.splitlines()
+    for line in lines:
+        match = CYCLE_RE.match(line)
+        if not match:
+            continue
+        log.rows += 1
+        index = int(match.group(1))
+        status = match.group(3)
+        if index >= log.last_index:
+            log.last_index = index
+            log.last_status = status
+            log.last_row = line.strip()
+        if status == "ok":
+            log.ok_rows += 1
+        else:
+            log.fail_rows += 1
+            detail = FAIL_DETAIL_RE.search(line)
+            error = detail.group(1).strip() if detail else ""
+            log.errors.append(
+                f"cycle {index}: {error}" if error else f"cycle {index}: FAIL"
+            )
+
+    summary = SUMMARY_RE.search(text)
+    if summary:
+        log.cycles = int(summary.group(1))
+        log.ok = int(summary.group(2))
+        log.failed = int(summary.group(3))
+        log.elapsed_s = float(summary.group(4))
+
+    latency = LATENCY_RE.search(text)
+    if latency:
+        log.p50_ms = int(float(latency.group(1)))
+        log.p95_ms = int(float(latency.group(2)))
+
+    rss = RSS_RE.search(text)
+    if rss:
+        log.rss_start = float(rss.group(1))
+        log.rss_peak = float(rss.group(2))
+        log.rss_end = float(rss.group(3))
+        log.rss_growth = float(rss.group(4))
+        log.rss_samples = int(rss.group(6))
+        if rss.group(5) is not None:
+            log.rss_slope = float(rss.group(5))
+            log.rss_slope_reported = True
+
+    problem = RSS_PROBLEM_RE.search(text)
+    if problem:
+        log.rss_problem = problem.group(1).strip()
+
+    log.fail_lines = [match.group(1).strip() for match in FAIL_RE.finditer(text)]
+    return log
+
+
+def verdict(
+    log: SoakLog,
+    min_hours: float = 24.0,
+    max_rss_mb: float = 600.0,
+    max_slope_mb_h: float = 1.0,
+    max_p95_ms: float = 0.0,
+) -> list[str]:
+    """Reasons this log does not satisfy the acceptance; empty means pass."""
+    problems: list[str] = []
+    if log.cycles is None:
+        if log.rows:
+            problems.append(
+                f"no summary line: run has not finished "
+                f"({log.rows} cycles so far, last #{log.last_index} {log.last_status})"
+            )
+        else:
+            problems.append("no summary line and no cycle rows: empty or unrelated log")
+        return problems
+
+    # The summary is printed only after the loop exits, so a `FAIL:` line
+    # before it (host disappeared, peak RSS over the cap) means the run is
+    # not a pass even when the counters look symmetric.
+    for line in log.fail_lines:
+        problems.append(f"log reports: FAIL: {line}")
+
+    if log.failed != 0:
+        problems.append(f"failed={log.failed} cycles did not succeed")
+    if log.ok != log.cycles:
+        problems.append(f"ok={log.ok} does not match cycles={log.cycles}")
+    if log.rows and log.rows != log.cycles:
+        problems.append(
+            f"summary says cycles={log.cycles} but the log has {log.rows} cycle lines"
+        )
+    if log.rows and log.ok_rows != log.ok:
+        problems.append(
+            f"summary says ok={log.ok} but {log.ok_rows} cycle lines are ok"
+        )
+    if log.rows and log.fail_rows != log.failed:
+        problems.append(
+            f"summary says failed={log.failed} but {log.fail_rows} cycle lines failed"
+        )
+
+    if log.elapsed_s is None:
+        problems.append("summary has no elapsed time")
+    else:
+        # The loop checks the deadline before starting a cycle, so a
+        # --duration 86400 run ends at 86400 s or slightly after.
+        required_s = min_hours * 3600.0
+        if log.elapsed_s + 1.0 < required_s:
+            problems.append(
+                f"elapsed={log.elapsed_s:.1f}s is short of {min_hours:g}h "
+                f"({required_s:.0f}s) by {required_s - log.elapsed_s:.0f}s"
+            )
+
+    if log.p95_ms is not None and max_p95_ms > 0 and log.p95_ms > max_p95_ms:
+        problems.append(f"welcome latency p95={log.p95_ms}ms exceeds {max_p95_ms:.0f}ms")
+
+    if log.rss_peak is None:
+        detail = f" ({log.rss_problem})" if log.rss_problem else ""
+        problems.append(f"host RSS was not sampled{detail}")
+    else:
+        if log.rss_peak > max_rss_mb:
+            problems.append(
+                f"peak RSS {log.rss_peak:.1f}MB exceeds {max_rss_mb:.1f}MB"
+            )
+        if not log.rss_slope_reported:
+            problems.append("RSS slope is n/a (window too short to rule out a leak)")
+        elif log.rss_slope is not None and abs(log.rss_slope) > max_slope_mb_h:
+            problems.append(
+                f"RSS slope {log.rss_slope:+.2f}MB/h exceeds ±{max_slope_mb_h:.2f}MB/h"
+            )
+    return problems
+
+
+def summary_lines(log: SoakLog) -> list[str]:
+    """The three summary lines exactly as soak_test.py prints them."""
+    out = [
+        f"cycles={log.cycles} ok={log.ok} failed={log.failed} "
+        f"elapsed={log.elapsed_s:.1f}s"
+    ]
+    if log.p50_ms is not None and log.p95_ms is not None:
+        out.append(f"welcome latency p50={log.p50_ms}ms p95={log.p95_ms}ms")
+    if log.rss_peak is not None:
+        slope = (
+            f"{log.rss_slope:+.2f}MB/h" if log.rss_slope_reported else "n/a (window too short)"
+        )
+        out.append(
+            f"host rss start={log.rss_start:.1f}MB peak={log.rss_peak:.1f}MB "
+            f"end={log.rss_end:.1f}MB growth={log.rss_growth:+.1f}MB "
+            f"slope={slope} samples={log.rss_samples}"
+        )
+    return out
+
+
+def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]:
+    passed = not problems
+    out = [f"soak report: {'PASS' if passed else 'FAIL'}", f"log: {log.path}"]
+    if markdown:
+        lines = summary_lines(log) if log.cycles is not None else []
+        if lines:
+            out.append("")
+            out.extend(lines)
+        if problems:
+            out.append("")
+            for problem in problems:
+                out.append(f"- {problem}")
+        return out
+
+    if log.cycles is not None:
+        out.extend(f"  {line}" for line in summary_lines(log))
+    for problem in problems:
+        out.append(f"  problem: {problem}")
+    if (passed and log.elapsed_s is not None and log.rss_peak is not None
+            and log.rss_slope is not None):
+        out.append(
+            f"  checks: failed=0, {log.elapsed_s / 3600.0:.2f}h elapsed, "
+            f"peak {log.rss_peak:.1f}MB, slope {log.rss_slope:+.2f}MB/h"
+        )
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="verdict for a soak_test.py log")
+    parser.add_argument("log", help="soak log path")
+    parser.add_argument(
+        "--min-hours",
+        type=float,
+        default=24.0,
+        help="elapsed time a passing run needs (default 24 h)",
+    )
+    parser.add_argument(
+        "--max-rss-mb",
+        type=float,
+        default=600.0,
+        help="peak host RSS cap (default 600 MB, matching docs/soak.md)",
+    )
+    parser.add_argument(
+        "--max-slope-mb-h",
+        type=float,
+        default=1.0,
+        help="largest allowed |RSS slope| in MB/h (default 1.0)",
+    )
+    parser.add_argument(
+        "--max-p95-ms",
+        type=float,
+        default=0.0,
+        help="optional welcome p95 cap in ms (0 = report only)",
+    )
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="print the summary lines and problems as markdown for docs/soak.md",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        with open(args.log, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as error:
+        print(f"soak report: FAIL\nlog: {args.log}\n  problem: cannot read log: {error}")
+        return 1
+
+    log = parse_log(text, args.log)
+    problems = verdict(
+        log,
+        min_hours=args.min_hours,
+        max_rss_mb=args.max_rss_mb,
+        max_slope_mb_h=args.max_slope_mb_h,
+        max_p95_ms=args.max_p95_ms,
+    )
+    for line in report_lines(log, problems, args.markdown):
+        print(line)
+    return 0 if not problems else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

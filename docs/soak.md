@@ -56,6 +56,18 @@ host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB slope=+0.09MB/h sampl
 - RSS 读不到（pid 写错、容器里看不到 `/proc`）只报告不判失败，因为协议循环本身仍是
   有效的崩溃检测。
 
+上面的几条规则固化在 `tools/soak_report.py`，跑完后用它判定并生成可贴进本文件的摘要：
+
+```
+python3 tools/soak_report.py /home/zwy/molink-soak/soak-$(date +%F).log
+python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原因
+```
+
+退出码 0 只在 `failed=0`、`elapsed ≥ 24h`、`peak ≤ 600MB`、`|slope| ≤ 1MB/h`
+（且斜率不是 `n/a`）同时成立时给出；还在跑的日志（没有结尾摘要）会报
+`run has not finished` 并退出 1，不会被当成通过。规则自身的正反例见
+`python3 tools/test_soak_report.py`（`version-sources` 作业每个 PR 都跑）。
+
 ## 4. 已知限制
 
 - RSS 采样只覆盖 Linux；Windows 宿主需要另开 `tasklist /FI "PID eq N"` 或性能计数器
