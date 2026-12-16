@@ -183,8 +183,9 @@ control.*    { ping | stats | request_keyframe | set_quality }
 **当前状态**：M1、M2 已收口，实现位置、门禁与实测数字见 `docs/m2-closeout.md`。
 M3（macOS 采集/注入/剪贴板 + 薄壳）的平台层在 CI 的 `macos-core` job 里构建，
 剪贴板有运行时冒烟；采集/注入的 TCC 授权与薄壳启动仍要真机验收，见 `docs/macos.md`。
-M4 的音频回环、多显示器切换、统计与 Telegram 通知已随 0.12.x 落地，验收见
-`docs/linux-audio.md`、`docs/m4-telegram.md`。
+M4 的音频回环、多显示器切换、统计与 Telegram 通知已随 0.12.x 落地，实现位置、门禁与
+实测数字见 `docs/m4-closeout.md`（细节见 `docs/linux-audio.md`、`docs/m4-telegram.md`）；
+24h 长稳尚未跑满，M4 验收还欠这一项。
 
 ---
 
