@@ -2566,7 +2566,7 @@ export function FileTransferPanel({
           if (message.id) {
             uploadFailures.set(
               message.id,
-              message.message ?? t('files.error'),
+              message.message ?? t('files.uploadInterrupted'),
             )
             const ack = uploadAcks.get(message.id)
             if (ack) settleUploadAcks(message.id, ack.confirmed, true)
@@ -2574,14 +2574,14 @@ export function FileTransferPanel({
           resolveUpload({
             ok: false,
             id: message.id,
-            message: message.message ?? t('files.error'),
+            message: message.message ?? t('files.uploadInterrupted'),
           }, 'done')
           break
         case 'file-failed':
           if (message.id) {
             uploadFailures.set(
               message.id,
-              message.message ?? t('files.error'),
+              message.message ?? t('files.uploadInterrupted'),
             )
             const ack = uploadAcks.get(message.id)
             if (ack) settleUploadAcks(message.id, ack.confirmed, true)
@@ -3592,6 +3592,9 @@ export function FileTransferPanel({
         const why = reason.trim() === '' ? t('files.error') : reason
         patchChild(taskKey, child.key, { status: 'error', error: why })
         setError(why)
+        // Mirror the drawer banner into the session toast so the reason is
+        // visible even when the panel is scrolled away or embedded.
+        onError?.(why)
         logDiag('warn', 'upload.failed', why, {
           name: child.name.slice(0, 120),
           size: child.size,
@@ -3644,6 +3647,7 @@ export function FileTransferPanel({
               const mkdirWhy = (answer.message ?? '').trim()
               appendNote(taskKey, mkdirWhy)
               setError(mkdirWhy)
+              onError?.(mkdirWhy)
               logDiag('warn', 'upload.mkdir.failed', mkdirWhy, {
                 dir: dir.slice(0, 120),
               })
@@ -4097,6 +4101,7 @@ export function FileTransferPanel({
       } catch (uploadError) {
         const why = errorText(uploadError) || t('files.error')
         setError(why)
+        onError?.(why)
         logDiag('warn', 'upload.run.failed', why, {
           dest: dest.slice(-120),
         })
@@ -4119,6 +4124,7 @@ export function FileTransferPanel({
       appendNote,
       createTask,
       finalizeTask,
+      onError,
       patchChild,
       patchProgress,
       requestListing,
@@ -4219,12 +4225,13 @@ export function FileTransferPanel({
       } catch (uploadError) {
         const why = errorText(uploadError) || t('files.error')
         setError(why)
+        onError?.(why)
         logDiag('warn', 'upload.prepare.failed', why, {
           dest: dest.slice(-120),
         })
       }
     },
-    [runUploadPlan, t],
+    [onError, runUploadPlan, t],
   )
 
   const handleRemoteDrop = useCallback(
@@ -4842,6 +4849,7 @@ export function FileTransferPanel({
     } catch (uploadError) {
       const why = errorText(uploadError) || t('files.error')
       setError(why)
+      onError?.(why)
       logDiag('warn', 'upload.prepare.failed', why, {
         dest: dest.slice(-120),
       })
@@ -4856,6 +4864,7 @@ export function FileTransferPanel({
     localRows,
     localSelection,
     listing,
+    onError,
     runUploadPlan,
     snapshotPath,
     source,
@@ -5020,16 +5029,21 @@ export function FileTransferPanel({
       setError(errorText(receiveError) || t('files.error'))
     } finally {
       downloadRuns.current.delete(taskKey)
-      updateTask(taskKey, (task) => ({
-        ...task,
-        children: task.children.map((child) =>
-          child.status === 'queued' || child.status === 'running'
-            ? { ...child, status: run.cancelled ? 'cancelled' : 'error' }
-            : child,
-        ),
-      }))
-      finalizeTask(taskKey)
-      setBulkBusy(false)
+      try {
+        updateTask(taskKey, (task) => ({
+          ...task,
+          children: task.children.map((child) =>
+            child.status === 'queued' || child.status === 'running'
+              ? { ...child, status: run.cancelled ? 'cancelled' : 'error' }
+              : child,
+          ),
+        }))
+        finalizeTask(taskKey)
+      } finally {
+        // Always release "receive back", even if finalising the task threw:
+        // a stuck bulkBusy blocks every later download.
+        setBulkBusy(false)
+      }
     }
   }, [
     createTask,
