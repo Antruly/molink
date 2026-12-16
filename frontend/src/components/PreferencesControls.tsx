@@ -218,23 +218,29 @@ function NetworkFamilyControls({
   const savedIpv6 = security.network?.ipv6_enabled !== false
   const savedPreference: FamilyPreference =
     security.network?.family_preference ?? 'auto'
-  const [ipv6Enabled, setIpv6Enabled] = useState(savedIpv6)
-  const [preference, setPreference] =
-    useState<FamilyPreference>(savedPreference)
+  // Optimistic draft on top of the store's saved values. Clearing the
+  // changed keys after the request settles reverts a failure and shows the
+  // server's answer on success without an effect-synced copy of the props.
+  const [draft, setDraft] = useState<{
+    ipv6Enabled?: boolean
+    familyPreference?: FamilyPreference
+  }>({})
   const [note, setNote] = useState<string | null>(null)
-
-  useEffect(() => {
-    setIpv6Enabled(savedIpv6)
-  }, [savedIpv6])
-  useEffect(() => {
-    setPreference(savedPreference)
-  }, [savedPreference])
+  const ipv6Enabled = draft.ipv6Enabled ?? savedIpv6
+  const preference = draft.familyPreference ?? savedPreference
 
   const apply = async (values: {
     ipv6Enabled?: boolean
     familyPreference?: FamilyPreference
   }) => {
+    setDraft((current) => ({ ...current, ...values }))
     const ok = await onSave(values)
+    setDraft((current) => {
+      const next = { ...current }
+      if (values.ipv6Enabled !== undefined) delete next.ipv6Enabled
+      if (values.familyPreference !== undefined) delete next.familyPreference
+      return next
+    })
     setNote(ok ? t('settings.applied') : t('error.settings_failed'))
     return ok
   }
@@ -258,10 +264,7 @@ function NetworkFamilyControls({
           <Toggle
             checked={ipv6Enabled}
             onChange={(value) => {
-              setIpv6Enabled(value)
-              void apply({ ipv6Enabled: value }).then((ok) => {
-                if (!ok) setIpv6Enabled(!value)
-              })
+              void apply({ ipv6Enabled: value })
             }}
             label={t('settings.ipv6Enabled')}
           />
@@ -275,11 +278,7 @@ function NetworkFamilyControls({
             value={preference}
             onChange={(event) => {
               const next = event.target.value as FamilyPreference
-              const previous = preference
-              setPreference(next)
-              void apply({ familyPreference: next }).then((ok) => {
-                if (!ok) setPreference(previous)
-              })
+              void apply({ familyPreference: next })
             }}
           >
             <option value="auto">{t('settings.familyAuto')}</option>
