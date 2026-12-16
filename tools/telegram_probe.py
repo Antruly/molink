@@ -588,7 +588,7 @@ def main() -> int:
             "MOLINK_TELEGRAM_BOT_TOKEN": BOT_TOKEN,
             "MOLINK_TELEGRAM_CHAT_ID": CHAT_ID,
             "MOLINK_TELEGRAM_API_BASE": f"http://127.0.0.1:{bot.port}",
-            "MOLINK_TELEGRAM_EVENTS": "access_request,session_event",
+            "MOLINK_TELEGRAM_EVENTS": "access_request,session_event,alert",
         }
     )
     log_path = os.path.join(workdir, "core.log")
@@ -648,6 +648,8 @@ def main() -> int:
               "/api/stats reports the access_request subscription")
         check(telegram.get("session_events") is True,
               "/api/stats reports the session_event subscription")
+        check(telegram.get("alerts") is True,
+              "/api/stats reports the alert subscription")
         check((telegram.get("sent") or 0) >= 3,
               "/api/stats counts the announced requests")
         check((telegram.get("commands") or 0) >= 3,

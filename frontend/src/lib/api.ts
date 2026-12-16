@@ -1107,6 +1107,9 @@ export interface HostStats {
     chat_id: string
     access_requests: boolean
     session_events: boolean
+    /// Host alerts outside a session (the startup port conflict). Optional:
+    /// cores from before the subscription existed omit the field.
+    alerts?: boolean
     sent?: number
     failed?: number
     abandoned?: number

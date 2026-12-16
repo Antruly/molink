@@ -13,6 +13,10 @@ import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
+import {
+  telegramEventLabelKey,
+  telegramEvents,
+} from '../lib/telegram-stats'
 import { sessionTransport } from '../lib/transport-stats'
 import { useAppStore } from '../store/app'
 
@@ -412,6 +416,12 @@ export function HostStatsCard() {
             value={t('stats.telegramValue', {
               sent: stats.telegram.sent ?? 0,
               failed: stats.telegram.failed ?? 0,
+            })}
+            hint={t('stats.telegramHint', {
+              events:
+                telegramEvents(stats.telegram)
+                  .map((event) => t(telegramEventLabelKey(event)))
+                  .join(' · ') || t('stats.telegramEventsNone'),
             })}
           />
         ) : null}

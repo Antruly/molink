@@ -1,0 +1,46 @@
+// Which Telegram events `/api/stats.telegram` says are subscribed.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { telegramEvents, telegramEventLabelKey } from './telegram-stats.ts'
+
+test('no block or no subscriptions yields an empty list', () => {
+  assert.deepEqual(telegramEvents(undefined), [])
+  assert.deepEqual(telegramEvents(null), [])
+  assert.deepEqual(telegramEvents({}), [])
+})
+
+test('events come back in the start-up line order', () => {
+  assert.deepEqual(
+    telegramEvents({
+      access_requests: true,
+      session_events: true,
+      alerts: true,
+    }),
+    ['access_request', 'session_event', 'alert'],
+  )
+  assert.deepEqual(telegramEvents({ alerts: true }), ['alert'])
+})
+
+test('an old core that omits alerts is not credited with it', () => {
+  assert.deepEqual(
+    telegramEvents({ access_requests: true, session_events: true }),
+    ['access_request', 'session_event'],
+  )
+})
+
+test('non-true values do not count as subscribed', () => {
+  assert.deepEqual(
+    telegramEvents({
+      access_requests: 1,
+      alerts: undefined,
+    }),
+    [],
+  )
+})
+
+test('each event has a stable label key', () => {
+  assert.equal(telegramEventLabelKey('access_request'), 'stats.telegramEventAccess')
+  assert.equal(telegramEventLabelKey('session_event'), 'stats.telegramEventSession')
+  assert.equal(telegramEventLabelKey('alert'), 'stats.telegramEventAlert')
+})
