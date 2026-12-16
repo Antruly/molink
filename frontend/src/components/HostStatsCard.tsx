@@ -15,6 +15,7 @@ import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
 import {
   telegramBindPhase,
+  telegramEventDelivery,
   telegramEventLabelKey,
   telegramEvents,
 } from '../lib/telegram-stats'
@@ -422,12 +423,22 @@ export function HostStatsCard() {
                     failed: stats.telegram.failed ?? 0,
                   })
             }
-            hint={t('stats.telegramHint', {
-              events:
-                telegramEvents(stats.telegram)
-                  .map((event) => t(telegramEventLabelKey(event)))
-                  .join(' · ') || t('stats.telegramEventsNone'),
-            })}
+            hint={(() => {
+              const delivery = telegramEventDelivery(stats.telegram)
+              const subscribed = t('stats.telegramHint', {
+                events:
+                  telegramEvents(stats.telegram)
+                    .map((event) => t(telegramEventLabelKey(event)))
+                    .join(' · ') || t('stats.telegramEventsNone'),
+              })
+              return delivery
+                ? `${subscribed} · ${t('stats.telegramEventDelivery', {
+                    sent: delivery.sent,
+                    failed: delivery.failed,
+                    dropped: delivery.dropped,
+                  })}`
+                : subscribed
+            })()}
           />
         ) : null}
         {stats.pipeline.measured ? (
