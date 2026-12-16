@@ -58,6 +58,8 @@ export function SimpleHomeView() {
       token,
       label: item.label,
       intent,
+      deviceId: item.id,
+      forceRelay,
     }
     // `sessions` is the shared tabbed window that stays open for later
     // connections; `tab` keeps everything in this window. A blocked popup

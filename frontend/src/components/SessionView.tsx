@@ -950,12 +950,32 @@ export function SessionView({
   }, [tab.phase, tab.retryAt])
 
   const requestAccessFromError = useCallback(() => {
-    createSession(tab.host, tab.port, '', tab.label, false, true, tab.mode, tab.intent, tab.deviceId)
+    createSession(
+      tab.host,
+      tab.port,
+      '',
+      tab.label,
+      false,
+      true,
+      tab.mode,
+      tab.intent,
+      tab.deviceId,
+      undefined,
+      undefined,
+      tab.forceRelay,
+    )
     closeTab(tab.id)
-  }, [closeTab, createSession, tab.host, tab.label, tab.port, tab.id, tab.mode, tab.intent, tab.deviceId])
+  }, [closeTab, createSession, tab.host, tab.label, tab.port, tab.id, tab.mode, tab.intent, tab.deviceId, tab.forceRelay])
   const reconnect = useCallback(() => {
-    connection()?.connect(tab.host, tab.port, tab.token, tab.token === '', tab.deviceId)
-  }, [connection, tab.host, tab.port, tab.token, tab.deviceId])
+    connection()?.connect(
+      tab.host,
+      tab.port,
+      tab.token,
+      tab.token === '',
+      tab.deviceId,
+      tab.forceRelay,
+    )
+  }, [connection, tab.host, tab.port, tab.token, tab.deviceId, tab.forceRelay])
   // A wrong verification code is a policy answer, not a network failure.
   // Ask for a new code instead of reconnecting with the same one. Both codes
   // mean "the credential is not usable": `unauthorized` from the session
@@ -984,7 +1004,14 @@ export function SessionView({
     const value = retryCode.trim()
     if (value === '') return
     setRetryCode('')
-    connection()?.connect(tab.host, tab.port, value, false, tab.deviceId)
+    connection()?.connect(
+      tab.host,
+      tab.port,
+      value,
+      false,
+      tab.deviceId,
+      tab.forceRelay,
+    )
   }
 
   // Once the host reports the credential was used or replaced, put the cursor
@@ -2871,6 +2898,9 @@ export function SessionView({
         port: tab.port,
         token: tab.token,
         label: tab.label,
+        intent: tab.intent,
+        deviceId: tab.deviceId,
+        forceRelay: tab.forceRelay,
       })
     ) {
       closeTab(tab.id)
