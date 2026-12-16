@@ -499,6 +499,7 @@
     "audioUnavailable": "No audio on this host",
     "audioBackendHint": "Loopback backend: {{backend}}",
     "captureBackendHint": "Capture backend: {{backend}}",
+    "displaySummary": "{{count}} monitor(s) · {{width}}×{{height}}",
     "clipboardBackendHint": "Clipboard backend: {{backend}}",
     "inputBackendHint": "Input backend: {{backend}}",
     "qualityUltra": "Ultra",

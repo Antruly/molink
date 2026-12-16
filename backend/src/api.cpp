@@ -79,6 +79,36 @@ struct clipboard_files_snapshot {
   std::atomic<bool> fetching{false};
 };
 
+/// The monitor layout as the host APIs report it: count/current/width/height/
+/// scale plus the same list a welcome carries. An empty `items` means the
+/// backend cannot enumerate (Wayland portal without a layout), which must not
+/// look like one screen. `/api/stats`, `/api/state`, `/api/device` and
+/// `/api/info` all call this one helper so they cannot drift apart.
+uvcpp::uvcpp_json display_layout_json(
+    const std::shared_ptr<capture_source>& capture) {
+  const std::vector<display_info> displays = capture->displays();
+  const display_info current = capture->current_display_info();
+  const int current_index = capture->current_display();
+  uvcpp::uvcpp_json display;
+  display["count"] = displays.size();
+  display["current"] = current_index;
+  display["width"] = current.width;
+  display["height"] = current.height;
+  display["scale"] = current.scale;
+  display["items"] = uvcpp::uvcpp_json::array();
+  for (const display_info& item : displays) {
+    uvcpp::uvcpp_json monitor;
+    monitor["index"] = item.index;
+    monitor["name"] = item.name;
+    monitor["width"] = item.width;
+    monitor["height"] = item.height;
+    monitor["primary"] = item.primary;
+    monitor["current"] = item.index == current_index;
+    display["items"].push_back(std::move(monitor));
+  }
+  return display;
+}
+
 /// The `session_type` string this API publishes, back in the enum the platform
 /// layer reasons about. Anything unexpected stays unknown rather than guessed.
 display::session_type session_type_from_name(const std::string& name) {
@@ -977,6 +1007,12 @@ app.get("/api/state",
                 capture["note"] = deps.capture_note;
               }
               j["capture"] = std::move(capture);
+            }
+            // The monitor layout in the same shape /api/stats carries, so the
+            // home page and a monitor can read resolution and monitor count
+            // before any session exists.
+            if (deps.capture) {
+              j["display"] = display_layout_json(deps.capture);
             }
             // The input injection backend, availability and reach-or-reason
             // note in the same shape /api/info, /api/stats and /healthz use:
@@ -2874,6 +2910,12 @@ app.get("/api/state",
               }
               j["capture"] = std::move(capture);
             }
+            // The monitor layout in the same shape /api/stats and /api/state
+            // carry, so the home page can show resolution and monitor count
+            // before any session exists.
+            if (deps.capture) {
+              j["display"] = display_layout_json(deps.capture);
+            }
             // The input injection backend in the same shape /api/state and
             // /api/info carry: backend name (/healthz's services.input, "none"
             // on --no-input), whether it can reach the desktop, and the note
@@ -4572,6 +4614,9 @@ app.get("/api/state",
               j["capture"]["bytes"] = stats.bytes;
               j["capture"]["last_dirty_w"] = stats.last_dirty_w;
               j["capture"]["last_dirty_h"] = stats.last_dirty_h;
+              // The monitor layout in the same shape /api/stats, /api/state
+              // and /api/device carry.
+              j["display"] = display_layout_json(deps.capture);
             }
             // Loopback audio sits next to input/clipboard/capture: the backend
             // name /healthz reports as services.audio (with "none" when off),
@@ -4766,29 +4811,7 @@ app.get("/api/state",
               // this host, so the panel shows the same list a welcome carries.
               // An empty list means the backend cannot enumerate (Wayland
               // portal without a layout), which must not look like one screen.
-              const std::vector<display_info> displays =
-                  deps.capture->displays();
-              const display_info current =
-                  deps.capture->current_display_info();
-              const int current_index = deps.capture->current_display();
-              uvcpp_json display;
-              display["count"] = displays.size();
-              display["current"] = current_index;
-              display["width"] = current.width;
-              display["height"] = current.height;
-              display["scale"] = current.scale;
-              display["items"] = uvcpp_json::array();
-              for (const display_info& item : displays) {
-                uvcpp_json monitor;
-                monitor["index"] = item.index;
-                monitor["name"] = item.name;
-                monitor["width"] = item.width;
-                monitor["height"] = item.height;
-                monitor["primary"] = item.primary;
-                monitor["current"] = item.index == current_index;
-                display["items"].push_back(std::move(monitor));
-              }
-              j["display"] = std::move(display);
+              j["display"] = display_layout_json(deps.capture);
             }
 
             // Which backend injects input, beside the capture backend the
