@@ -157,6 +157,20 @@ molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
 它不经过通知线程：进程马上退出，线程先停，再用一次同步 Bot API 调用送出。只订阅
 `alert` 时通知线程不轮询访问请求（`access_request` 未订阅就不读命令与待批准表）。
 
+### 2.8 宿主告警：服务停止
+
+订阅里加上 `alert` 后，宿主在收到停止信号（SIGTERM / SIGINT）、父进程退出或正常关闭时，
+会在退出前同步推一条纯文本告警（`「主机名」服务已停止 / 原因：收到停止信号 SIGTERM (15)。 /
+宿主已退出，远程连接会随之断开。`），目标取绑定 chat（含运行期 `/bind` 绑定的 chat）。
+未绑定 chat 时不发送；崩溃无法由进程自己上报，这条只覆盖进程还来得及送出的停止路径。
+
+- 通知线程先停，再用一次同步 Bot API 调用送出，超时限制为 3 秒，Bot API 不可达时不会
+  把关停拖延到默认的 10 秒。
+- 告警成功后 Stderr 一行 `molink: telegram alert sent: shutdown (chat …)`，失败为
+  `molink: telegram alert failed: …`；退出码不变。
+- 原因按退出原因给出：`收到停止信号 SIGTERM (15)` / `收到停止信号 SIGINT (2)` /
+  `父进程已退出` / `正常关闭`。
+
 ## 3. 验证
 
 平台无关单测（配置解析、消息与 JSON 转义、Bot API 应答解析、去重/退避状态机）：
@@ -212,7 +226,18 @@ python3 tools/telegram_port_alert_probe.py --core build/molink-core --workdir /t
 文本含端口与「已被占用」、Stderr 的 `telegram alert sent` 行、启动行 `(events: alert)`、
 日志无完整 token，以及未订阅 `alert` 时冲突不发消息。
 
-三个探针都作为 `Functional` 的 `linux` 作业中 `Telegram alert and binding acceptance`
+服务停止告警探针（起真实 core，等 `/healthz` 通过后发 SIGTERM，检查停止告警）：
+
+```
+python3 tools/telegram_shutdown_alert_probe.py --core build/molink-core --workdir /tmp/tg-shutdown
+```
+
+覆盖：SIGTERM 后退出码 0、启动行 `(events: alert)`、恰好一条 `sendMessage` 到配置 chat、
+文本含「服务已停止」与「收到停止信号 SIGTERM (15)」、Stderr 的
+`telegram alert sent: shutdown (chat …)` 行、日志无完整 token；未订阅 `alert` 时停止不发
+消息，只订阅 `alert` 但尚未绑定 chat 的宿主也不发消息（仍打印绑定码）。
+
+四个探针都作为 `Functional` 的 `linux` 作业中 `Telegram alert and binding acceptance`
 （假 Bot API）一步的固定门禁，每个 PR 都会跑：都只连回环、不访问外网，runner 上不需要
 真 token。
 
@@ -230,3 +255,5 @@ python3 tools/telegram_port_alert_probe.py --core build/molink-core --workdir /t
 - 发布完成通知已在 CI 侧接入，见 §2.6。
 - 端口被占告警已接入：`alert` 事件在启动监听失败时同步推一条消息，见 §2.7，
   探针 `tools/telegram_port_alert_probe.py` 进 linux 作业。
+- 服务停止告警已接入：`alert` 事件在收到停止信号/父进程退出/正常关闭时同步推一条
+  消息，见 §2.8，探针 `tools/telegram_shutdown_alert_probe.py` 进 linux 作业。

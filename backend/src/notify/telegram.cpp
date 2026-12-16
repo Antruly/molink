@@ -224,7 +224,7 @@ http_answer http_call(const std::string& url, const std::string* payload,
 }  // namespace
 
 bool send_alert_sync(const telegram_config& config, const std::string& text,
-                     std::string& error) {
+                     std::string& error, int timeout_ms) {
   if (config.token.empty() || config.chat_id.empty()) {
     error = "telegram alert destination is not configured";
     return false;
@@ -235,7 +235,8 @@ bool send_alert_sync(const telegram_config& config, const std::string& text,
     return false;
   }
   const std::string body = send_message_payload(config.chat_id, text, "");
-  const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
+  const int timeout = timeout_ms > 0 ? timeout_ms : kRequestTimeoutMs;
+  const http_answer answer = http_call(url, &body, timeout);
   if (!answer.transport_ok) {
     error = answer.error;
     return false;

@@ -324,6 +324,18 @@ std::string port_busy_alert_text(const std::string& device_name, int port) {
   return text;
 }
 
+std::string host_stopped_alert_text(const std::string& device_name,
+                                    const std::string& reason) {
+  std::string text = "「";
+  text += device_name.empty() ? "这台电脑" : bounded(device_name, 64);
+  text += "」服务已停止\n";
+  text += "原因：";
+  text += reason.empty() ? "正常关闭" : bounded(reason, 120);
+  text += "。\n";
+  text += "宿主已退出，远程连接会随之断开。";
+  return text;
+}
+
 std::string session_event_text(const std::string& device_name,
                                const session_event& event) {
   std::string text;
