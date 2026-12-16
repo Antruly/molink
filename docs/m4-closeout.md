@@ -67,7 +67,7 @@ ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note':
 | 布局纯函数 | `platform/display_layout.h`（主屏判定、热插拔比对、当前采集目标失效时回退主屏） | `ctest -R display_layout` |
 | 采集端枚举 | Windows DXGI（`MONITORINFOF_PRIMARY`）、X11 XRandR（primary 标志）、合成源（`--synthetic-displays N`） | `tools/display_probe.py` |
 | 会话协议 | `welcome.displays` / `display_index`、客户端 `{"type":"display","index":N}`、主机级共享切换并广播、切换后新显示器首帧为关键帧、未知序号回 `bad_display` | `tools/display_probe.py`（每个 PR，linux 作业） |
-| 热插拔 | 每秒重枚举，变化即向所有已鉴权会话广播 `display`（`reason=hotplug/resize/rotate`），见 `docs/protocol.md` §显示器 | 单测覆盖布局比对；**无自动化端到端验收** |
+| 热插拔 | 每秒重枚举，变化即向所有已鉴权会话广播 `display`（`reason=hotplug/resize/rotate`），见 `docs/protocol.md` §显示器 | 单测覆盖布局比对；`tools/display_probe.py` 的合成源热插拔用例（每个 PR） |
 | 坐标重算 | 切屏后输入注入坐标按新显示器重算 | 由功能套件与真机手测覆盖 |
 
 PR #717 的 linux 作业实际输出（合成源，两个 640x360 / 560x320 显示器）：
@@ -85,9 +85,25 @@ ok: viewer B saw each switch exactly once ([1, 0])
 ok: an unknown monitor index is rejected with bad_display
 ```
 
-本机复跑（同一探针）：切换 60 ms 内到新尺寸帧、`viewer B is told ... (0 ms)`、切回
-`640x360`、统计跟着回到 `current 0`。`--source x11 --display :0` 走真实 XRandR 分屏，
-是真机验收路径；CI 只跑合成源，热插拔（拔掉当前采集屏回退主屏）没有自动化用例。
+合成源的热插拔用例由探针改写 `$MOLINK_SYNTHETIC_HOTPLUG_FILE` 触发，走的是和真实
+后端相同的 `display_change_notice` → `display` 广播路径：拔掉当前采集屏后回退主屏、
+两个观看端都收到 `reason=hotplug`、新屏首帧为关键帧、`/api/stats` 跟着变。PR 门禁
+（linux 作业）实际输出：
+
+```
+ok: viewer B is told the captured monitor was unplugged and the host fell back to index 0 (456 ms)
+ok: the hotplug broadcast carries the remaining monitor
+ok: the fallback monitor is the primary (640 px)
+ok: viewer A is told about the hotplug fallback
+ok: viewer A gets 640x360 from the surviving monitor
+ok: the first frame after the hotplug is a keyframe
+ok: /api/stats follows the hotplug fallback (current 0)
+ok: /api/stats lists the remaining monitor (1)
+```
+
+本机复跑（同一探针）：切换 73 ms 内到新尺寸帧、`viewer B is told ... (0 ms)`、切回
+`640x360`、统计跟着回到 `current 0`，热插拔回退 456 ms 内到达。`--source x11 --display :0`
+走真实 XRandR 分屏，是真机验收路径；CI 跑合成源。
 
 ## 3. 统计面板
 
