@@ -12,7 +12,7 @@
 ; and helper, the web UI, and the runtime DLLs.
 
 #ifndef AppVersion
-  #define AppVersion "0.12.384"
+  #define AppVersion "0.12.385"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged Win7 x86 package directory

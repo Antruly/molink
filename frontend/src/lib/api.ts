@@ -996,7 +996,12 @@ export interface HostStats {
     state?: 'live' | 'idle' | 'paused' | 'stalled' | 'unknown'
   }
   capture?: {
+    /// Whether the host runs its platform's real grabber (false on synthetic
+    /// frames, with `note` saying why). Same pair `/api/state`, `/api/device`
+    /// and `/healthz` carry. Cores before 0.12.385 omit them.
+    available?: boolean
     backend: string
+    note?: string
     running: boolean
     /// Whether the host currently expects screen reads. False means the
     /// capture thread is asleep because nobody watches, so `pipeline.state`

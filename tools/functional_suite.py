@@ -1897,6 +1897,48 @@ def main() -> int:
               f"/api/info clipboard repeats the /healthz clipboard note "
               f"({info_clipboard.get('note')!r} vs "
               f"{health_services.get('clipboard_note')!r})")
+        # The capture object has the same three-way agreement as input and
+        # clipboard: /api/stats and /api/info must carry the availability bit
+        # and the reason /healthz already explains capture with, so the stats
+        # card can hover the backend line and a monitor reading only /api/info
+        # does not mistake a synthetic fallback for a real grabber.
+        stats_capture = http_json(port, "/api/stats",
+                                  token=api_token).get("capture") or {}
+        check(stats_capture.get("backend", "") ==
+              health_services.get("capture", ""),
+              f"/api/stats names the same capture backend as /healthz "
+              f"({stats_capture.get('backend')!r} vs "
+              f"{health_services.get('capture')!r})")
+        check(isinstance(stats_capture.get("available"), bool),
+              f"/api/stats capture says whether it is available "
+              f"({stats_capture.get('available')!r})")
+        check(stats_capture.get("available") == pc_state.get("available"),
+              f"/api/stats agrees with /api/state on capture availability "
+              f"({stats_capture.get('available')!r} vs "
+              f"{pc_state.get('available')!r})")
+        check(stats_capture.get("note", "") ==
+              health_services.get("capture_note", ""),
+              f"/api/stats repeats the capture reason "
+              f"({stats_capture.get('note')!r} vs "
+              f"{health_services.get('capture_note')!r})")
+        info_capture = info.get("capture") or {}
+        check(info_capture.get("backend", "") ==
+              health_services.get("capture", ""),
+              f"/api/info names the same capture backend as /healthz "
+              f"({info_capture.get('backend')!r} vs "
+              f"{health_services.get('capture')!r})")
+        check(isinstance(info_capture.get("available"), bool),
+              f"/api/info capture says whether it is available "
+              f"({info_capture.get('available')!r})")
+        check(info_capture.get("available") == pc_state.get("available"),
+              f"/api/info agrees with /api/state on capture availability "
+              f"({info_capture.get('available')!r} vs "
+              f"{pc_state.get('available')!r})")
+        check(info_capture.get("note", "") ==
+              health_services.get("capture_note", ""),
+              f"/api/info repeats the capture reason "
+              f"({info_capture.get('note')!r} vs "
+              f"{health_services.get('capture_note')!r})")
         info_audio = info.get("audio") or {}
         check(info_audio.get("backend", "") ==
               health_services.get("audio", ""),

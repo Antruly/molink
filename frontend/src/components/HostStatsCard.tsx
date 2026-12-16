@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
 import { audioVerdict } from '../lib/audio-stats'
+import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
@@ -142,6 +143,15 @@ export function HostStatsCard() {
   const clipboard = clipboardVerdict(stats.clipboard)
   const audio = audioVerdict(stats.audio)
   const hostInput = inputVerdict(stats.input)
+  // The capture backend line says the same words as the home page's screen
+  // chip: the real grabber's name, or why the host is on synthetic frames.
+  const captureHintInfo = captureChipHint(capture)
+  const captureHint =
+    captureHintInfo === null
+      ? undefined
+      : captureHintInfo.kind === 'backend'
+        ? t('session.captureBackendHint', { backend: captureHintInfo.value })
+        : captureHintInfo.value
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -220,6 +230,7 @@ export function HostStatsCard() {
           <Metric
             label={t('stats.backend')}
             value={`${capture.backend}${capture.running ? '' : ` (${t('stats.stopped')})`}`}
+            hint={captureHint}
           />
         ) : null}
         {capture ? (
