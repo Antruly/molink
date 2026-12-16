@@ -1105,6 +1105,10 @@ export interface HostStats {
   telegram?: {
     enabled: boolean
     chat_id: string
+    /// True once a chat is bound; `binding` is true while the one-time bind
+    /// code is waiting for `/bind`. Optional: older cores omit both.
+    bound?: boolean
+    binding?: boolean
     access_requests: boolean
     session_events: boolean
     /// Host alerts outside a session (the startup port conflict). Optional:

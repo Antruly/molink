@@ -2,7 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { telegramEvents, telegramEventLabelKey } from './telegram-stats.ts'
+import {
+  telegramBindPhase,
+  telegramEvents,
+  telegramEventLabelKey,
+} from './telegram-stats.ts'
 
 test('no block or no subscriptions yields an empty list', () => {
   assert.deepEqual(telegramEvents(undefined), [])
@@ -43,4 +47,17 @@ test('each event has a stable label key', () => {
   assert.equal(telegramEventLabelKey('access_request'), 'stats.telegramEventAccess')
   assert.equal(telegramEventLabelKey('session_event'), 'stats.telegramEventSession')
   assert.equal(telegramEventLabelKey('alert'), 'stats.telegramEventAlert')
+})
+
+test('bind phase separates bound, waiting for the bind code, and old cores', () => {
+  assert.equal(telegramBindPhase({ bound: true, binding: false }), 'bound')
+  assert.equal(telegramBindPhase({ bound: false, binding: true }), 'binding')
+  assert.equal(telegramBindPhase({ bound: false, binding: false }), 'unknown')
+  assert.equal(telegramBindPhase({}), 'unknown')
+  assert.equal(telegramBindPhase(null), 'unknown')
+  assert.equal(telegramBindPhase(undefined), 'unknown')
+})
+
+test('bound wins over a stale binding flag', () => {
+  assert.equal(telegramBindPhase({ bound: true, binding: true }), 'bound')
 })

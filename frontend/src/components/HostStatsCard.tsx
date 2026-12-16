@@ -14,6 +14,7 @@ import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
 import {
+  telegramBindPhase,
   telegramEventLabelKey,
   telegramEvents,
 } from '../lib/telegram-stats'
@@ -413,10 +414,14 @@ export function HostStatsCard() {
         {stats.telegram?.enabled ? (
           <Metric
             label={t('stats.telegram')}
-            value={t('stats.telegramValue', {
-              sent: stats.telegram.sent ?? 0,
-              failed: stats.telegram.failed ?? 0,
-            })}
+            value={
+              telegramBindPhase(stats.telegram) === 'binding'
+                ? t('stats.telegramBinding')
+                : t('stats.telegramValue', {
+                    sent: stats.telegram.sent ?? 0,
+                    failed: stats.telegram.failed ?? 0,
+                  })
+            }
             hint={t('stats.telegramHint', {
               events:
                 telegramEvents(stats.telegram)
