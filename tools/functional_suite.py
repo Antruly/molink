@@ -2166,6 +2166,21 @@ def main() -> int:
         print(f"note: {display_count} monitor(s), capturing #{current_display} "
               f"{display.get('width')}x{display.get('height')}")
 
+        # The other host endpoints carry the same display block from one shared
+        # builder, so the home page and a monitor never read a different
+        # resolution or monitor list than /api/stats reports.
+        for display_path, display_token in (
+                ("/api/state", ""),
+                ("/api/device", ""),
+                ("/api/info", api_token)):
+            try:
+                other_display = http_json(
+                    port, display_path, token=display_token).get("display")
+            except Exception:
+                other_display = None
+            check(other_display == display,
+                  f"{display_path} display block matches /api/stats")
+
         # The host turns the two liveness ages into one verdict, so the panel,
         # the `video.pipeline` line and this suite cannot disagree about what a
         # still desktop looks like. `capture.active` is the expectation behind

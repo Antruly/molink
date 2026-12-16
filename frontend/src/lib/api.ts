@@ -48,6 +48,17 @@ export interface DeviceInfo {
   /// home page's screen chip can name what it grabs with (or why it cannot)
   /// before any session exists.
   capture?: { available?: boolean; backend?: string; note?: string }
+  /// Monitor layout in the same shape `/api/stats` carries: count, captured
+  /// monitor size and the display list. Lets the home page show resolution and
+  /// monitor count on the capture chip before any session exists.
+  display?: {
+    count?: number
+    current?: number
+    width?: number
+    height?: number
+    scale?: number
+    items?: unknown[]
+  }
   /// Input injection backend in the same shape `/api/state` and `/api/info`
   /// use: `backend`/`note` repeat `/healthz`'s `services.input` /
   /// `services.input_note`, and `available` is false when the backend cannot
@@ -264,6 +275,15 @@ export interface ServerState {
   /// `available` is false when the host is on its synthetic frame source;
   /// `note` repeats `/healthz`'s `services.capture_note` (why it fell back).
   capture?: { available?: boolean; backend?: string; note?: string }
+  /// Monitor layout, same shape `/api/stats` and `/api/device` carry.
+  display?: {
+    count?: number
+    current?: number
+    width?: number
+    height?: number
+    scale?: number
+    items?: unknown[]
+  }
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
   /// when screen sharing was granted but remote control was not. `available`
   /// is false when the backend cannot reach the desktop and `note` repeats
@@ -303,6 +323,15 @@ export interface CoreInfo {
   version: string
   protocol: number
   capabilities: DeviceCapabilities
+  /// Monitor layout, same shape `/api/state` and `/api/device` carry.
+  display?: {
+    count?: number
+    current?: number
+    width?: number
+    height?: number
+    scale?: number
+    items?: unknown[]
+  }
   /// Input injection backend and the host's reason when it cannot inject
   /// (same values as `/healthz`'s `services.input` / `services.input_note`).
   input?: { backend: string; available: boolean; note?: string }

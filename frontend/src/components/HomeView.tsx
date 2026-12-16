@@ -26,6 +26,7 @@ import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
 import { audioChipHint } from '../lib/audio-stats'
 import { captureChipHint } from '../lib/capture-stats'
 import { clipboardChipHint } from '../lib/clipboard-stats'
+import { displayChipInfo } from '../lib/display-stats'
 import { inputChipHint } from '../lib/input-stats'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
@@ -121,12 +122,27 @@ export function HomeView() {
   // /api/device's `capture` block, the same words /healthz carries; the screen
   // chip explains itself before any session exists.
   const captureHintInfo = captureChipHint(device?.capture)
-  const captureHint =
+  const captureBaseHint =
     captureHintInfo === null
       ? ''
       : captureHintInfo.kind === 'backend'
         ? t('session.captureBackendHint', { backend: captureHintInfo.value })
         : captureHintInfo.value
+  // Monitor count and captured size come from /api/device's `display` block
+  // (the same shape /api/stats carries), so the chip explains the host's
+  // layout before a session is opened; appended after the capture backend.
+  const displayHintInfo = displayChipInfo(device?.display)
+  const displayHint =
+    displayHintInfo === null
+      ? ''
+      : t('session.displaySummary', {
+          count: displayHintInfo.count,
+          width: displayHintInfo.width,
+          height: displayHintInfo.height,
+        })
+  const captureHint = [captureBaseHint, displayHint]
+    .filter((part) => part !== '')
+    .join(' · ')
 
   // The input injection backend (or why it cannot reach the desktop) from
   // /api/device's `input` block, the same words /healthz carries; the input
