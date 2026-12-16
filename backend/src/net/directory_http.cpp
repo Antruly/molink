@@ -159,6 +159,13 @@ struct cached_http_client {
   steady_clock::time_point last_used{};
   /// Whether the cached TLS context was built with a skipped peer check.
   bool insecure_tls = false;
+  /// Address-family policy the connection was dialled under. A runtime change
+  /// (settings page or env pin) retires the cached connection so the next
+  /// request dials under the new policy instead of silently reusing a family
+  /// the user just turned off.
+  bool ipv6_allowed = true;
+  net::dial_family_preference family_preference =
+      net::dial_family_preference::automatic;
 #if UVCPP_OPENSSL_ENABLE
   std::string ca_path;
 #endif
@@ -317,6 +324,15 @@ void tlog(const std::string& line) {
   if (!enabled) return;
   std::fprintf(stderr, "directory: %s\n", line.c_str());
   std::fflush(stderr);
+}
+
+/// Host name safe for a log line. With IPv6 turned off an IPv6-literal URL
+/// (`http://[::1]:...`) must not put an IPv6 address in the log either.
+std::string log_host(const std::string& host) {
+  if (!net::dial_ipv6_allowed() && host.find(':') != std::string::npos) {
+    return "ipv6-disabled";
+  }
+  return host;
 }
 
 std::string host_port_text(const std::string& host, int port) {
@@ -951,6 +967,10 @@ bool directory_http_execute(const directory_http_request& request,
       return false;
     }
 #endif
+    if (candidate.ipv6_allowed != net::dial_ipv6_allowed() ||
+        candidate.family_preference != net::dial_preference()) {
+      return false;
+    }
     return true;
   };
 
@@ -958,6 +978,8 @@ bool directory_http_execute(const directory_http_request& request,
     candidate.host = parsed.host;
     candidate.port = parsed.port;
     candidate.tls = parsed.tls;
+    candidate.ipv6_allowed = net::dial_ipv6_allowed();
+    candidate.family_preference = net::dial_preference();
 #if UVCPP_OPENSSL_ENABLE
     candidate.ca_path = request.ca_path;
     candidate.insecure_tls = request.insecure_tls;
@@ -1019,12 +1041,28 @@ bool directory_http_execute(const directory_http_request& request,
       const steady_clock::time_point resolve_began = steady_clock::now();
       if (!resolve_host(parsed.host, parsed.port, timeout_ms, addresses,
                         error)) {
-        tlog("dns=" + parsed.host + " dns_error in " +
+        tlog("dns=" + log_host(parsed.host) + " dns_error in " +
              std::to_string(elapsed_ms(resolve_began)) + "ms (" + error + ")");
         cached.reset();
         return false;
       }
-      tlog("dns=" + parsed.host + " -> " +
+      // With IPv6 disabled, drop IPv6 literals from the resolution result
+      // right away: they never reach the dial loop (and never appear in the
+      // log). Remember whether that is why nothing is left, so an IPv6-only
+      // target gets the explicit diagnosis below.
+      bool had_ipv6 = false;
+      if (!net::dial_ipv6_allowed()) {
+        addresses.erase(
+            std::remove_if(
+                addresses.begin(), addresses.end(),
+                [&had_ipv6](const std::string& a) {
+                  if (a.find(':') == std::string::npos) return false;
+                  had_ipv6 = true;
+                  return true;
+                }),
+            addresses.end());
+      }
+      tlog("dns=" + log_host(parsed.host) + " -> " +
            std::to_string(addresses.size()) + " address(es) in " +
            std::to_string(elapsed_ms(resolve_began)) + "ms");
 
@@ -1041,13 +1079,14 @@ bool directory_http_execute(const directory_http_request& request,
       if (ordered.empty()) {
         const bool all_ipv6 =
             !net::dial_ipv6_allowed() &&
-            std::any_of(addresses.begin(), addresses.end(),
-                        [](const std::string& a) {
-                          return a.find(':') != std::string::npos;
-                        });
+            (had_ipv6 ||
+             std::any_of(addresses.begin(), addresses.end(),
+                         [](const std::string& a) {
+                           return a.find(':') != std::string::npos;
+                         }));
         error = all_ipv6 ? "no usable address family (IPv6 disabled)"
                          : "could not resolve the server host";
-        tlog("dns=" + parsed.host + " dns_error (" + error + ")");
+        tlog("dns=" + log_host(parsed.host) + " dns_error (" + error + ")");
         cached.reset();
         return false;
       }

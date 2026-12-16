@@ -75,20 +75,34 @@ inline void set_dial_family_preference(dial_family_preference preference) {
   dial_family_preference_runtime().store(static_cast<int>(preference));
 }
 
-inline bool env_flag_off(const char* name) {
+/// The environment pin for the IPv6 switch: -1 unset/unrecognised, 0 off,
+/// 1 on. Both directions override the runtime setting so a test can force
+/// either state without touching the settings file.
+inline int env_flag_state(const char* name) {
   const char* raw = std::getenv(name);
-  if (raw == nullptr || *raw == '\0') return false;
+  if (raw == nullptr || *raw == '\0') return -1;
   std::string text(raw);
   for (char& c : text) {
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
   }
-  return text == "0" || text == "off" || text == "no" || text == "false";
+  if (text == "1" || text == "on" || text == "yes" || text == "true") {
+    return 1;
+  }
+  if (text == "0" || text == "off" || text == "no" || text == "false") {
+    return 0;
+  }
+  return -1;
+}
+
+inline bool env_flag_off(const char* name) {
+  return env_flag_state(name) == 0;
 }
 
 /// Whether any IPv6 address may be used at all. The environment pin wins so a
-/// test can force the off state without touching the settings file.
+/// test can force the on/off state without touching the settings file.
 inline bool dial_ipv6_allowed() {
-  if (env_flag_off("MOLINK_NET_IPV6")) return false;
+  const int pinned = env_flag_state("MOLINK_NET_IPV6");
+  if (pinned >= 0) return pinned == 1;
   return dial_ipv6_enabled_runtime().load();
 }
 
