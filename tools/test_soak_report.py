@@ -220,6 +220,25 @@ def main() -> int:
           and "host: version=0.12.999" in progress_host.stdout,
           "progress echoes the host header")
 
+    # 17. A header with the launcher's binary digest keeps it through every
+    #     form of the report; a header without one (older runs) stays readable.
+    digest = "0123456789abcdef" * 4
+    header_sha = (header.rstrip("\n") + f" sha256={digest}\n")
+    with_sha = header_sha + clean_log()
+    sha_ok = run(with_sha)
+    check(sha_ok.returncode == 0 and f"sha256={digest}" in sha_ok.stdout,
+          f"plain report echoes the binary digest: {sha_ok.stdout}")
+    sha_md = run(with_sha, "--markdown")
+    check(sha_md.returncode == 0 and f"sha256={digest}" in sha_md.stdout,
+          "markdown report carries the binary digest")
+    sha_live = run(header_sha + "".join(cycle(i) + "\n" for i in range(1, 4)),
+                   "--progress")
+    check(sha_live.returncode == 0 and f"sha256={digest}" in sha_live.stdout,
+          "progress echoes the binary digest")
+    legacy = run(with_header)
+    check(legacy.returncode == 0 and "sha256=" not in legacy.stdout,
+          "a header without a digest invents none")
+
     print("PASS: soak report")
     return 0
 

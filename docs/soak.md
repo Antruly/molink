@@ -19,10 +19,12 @@
 portal 的授权记录，真采集会停在共享弹窗上、连 `/healthz` 都不会起来。
 
 启动器把这次长稳跑的是哪个构建写在探针日志第一行：`host: version=<版本> platform=<平台>
-core=<二进制路径>`（前两项取自宿主 `/healthz`，路径是 `--core` 解析后的绝对路径）。主线
-在 24 小时里会继续前进，结论要能对回具体构建，所以这行不能省；`soak_report.py` 的判定、
-`--progress` 与 `--markdown` 都原样回显它。此前启动的日志没有这一行，报告里就不显示，
-版本要从同名的 `.log.host` 里的 `moLink Core <版本> listening` 读。
+core=<二进制路径> sha256=<二进制摘要>`（前两项取自宿主 `/healthz`，路径是 `--core` 解析
+后的绝对路径，摘要按启动前的二进制文件计算）。主线在 24 小时里会继续前进，开发构建还会
+就地重写同一个路径，所以版本和路径都不能单独锁定构建，`sha256` 才能把结论对回确切的那份
+二进制。`soak_report.py` 的判定、`--progress` 与 `--markdown` 都原样回显它。此前启动的
+日志没有这一行（或有行无摘要），报告里就不显示缺失的部分，版本要从同名的 `.log.host`
+里的 `moLink Core <版本> listening` 读。
 
 启动器还带两道防误覆盖的保护：同一个配置目录上持有一把 `soak.lock`（flock，进程退出
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，

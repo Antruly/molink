@@ -13,6 +13,7 @@ stub probe so no real 24 h wait is needed.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import importlib.util
 import os
 import signal
@@ -158,21 +159,32 @@ def main() -> int:
               f"soak settings must set {key}={value}")
 
     # 3b. The log header names the build: version and platform from /healthz,
-    #     core path from the argument. A verdict must be traceable to a build,
-    #     and host-supplied values cannot inject an extra log line.
+    #     core path from the argument and the binary's SHA-256 (the same path
+    #     is rewritten by every dev build, so path + version cannot pin it).
+    #     Host-supplied values cannot inject an extra log line.
+    digest = "a" * 64
     ident = launcher.host_identity({"version": "9.9.9", "platform": "linux"},
-                                   Path("/x/molink-core"))
-    check(ident == "host: version=9.9.9 platform=linux core=/x/molink-core",
+                                   Path("/x/molink-core"), digest)
+    check(ident == "host: version=9.9.9 platform=linux core=/x/molink-core "
+                   f"sha256={digest}",
           f"host identity header: {ident!r}")
     missing = launcher.host_identity({}, Path("/x/molink-core"))
     check(missing == "host: version=unknown platform=unknown core=/x/molink-core",
           f"missing health fields say unknown: {missing!r}")
     forged = launcher.host_identity(
         {"version": "9.9.9\nFAIL: forged", "platform": None},
-        Path("/x/molink-core"))
+        Path("/x/molink-core"), "b" * 64)
     check("\n" not in forged and "version=9.9.9FAIL:forged" in forged
           and "platform=unknown" in forged,
           f"host values are single tokens: {forged!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        sample = Path(tmp) / "core.bin"
+        sample.write_bytes(b"molink core bytes" * 1000)
+        expected = hashlib.sha256(sample.read_bytes()).hexdigest()
+        check(launcher.file_sha256(sample) == expected,
+              f"core digest matches hashlib: {launcher.file_sha256(sample)}")
+        check(launcher.file_sha256(Path(tmp) / "absent") == "unknown",
+              "unreadable core hashes as unknown")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -217,8 +229,9 @@ def main() -> int:
         pid = int(done.stdout.split("host pid=")[1].split()[0])
         log_text = log.read_text(encoding="utf-8")
         first_line = log_text.splitlines()[0]
+        host_digest = hashlib.sha256(host.read_bytes()).hexdigest()
         check(first_line == f"host: version=9.9.9 platform=linux "
-                            f"core={host.resolve()}",
+                            f"core={host.resolve()} sha256={host_digest}",
               f"first log line names the soaked build: {first_line!r}")
         check("version=9.9.9" in done.stdout,
               f"launcher prints the host identity: {done.stdout}")
