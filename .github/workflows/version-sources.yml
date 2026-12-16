@@ -38,5 +38,10 @@ jobs:
         # error, so the resume path is exercised against a local server.
         run: python3 tools/test-release-audit.py
 
+      - name: The release notification skips cleanly and links every asset
+        # Release Desktop calls this after publishing a tag; the fake Bot API
+        # proves the skip log, the asset links and the token stay out of logs.
+        run: python3 tools/test-release-notify.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh

@@ -129,6 +129,24 @@ molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
 - 每条投递写一行 `telegram.event`，事件名作动作（`auth_failed` / `closed`），
   字段为 peer / chat / status / ms；发送失败只记一次，不重试（事件过时即失去意义）。
 
+### 2.6 发布完成通知（CI 侧）
+
+`Release Desktop` 在 `softprops/action-gh-release` 发布成功后调用
+`tools/release_notify.py`，向绑定的 chat 推一条发布完成消息：版本号与渠道
+（开发测试构建 / 正式版本）、release 页面链接，以及每个资产的下载链接
+（`https://github.com/<repo>/releases/download/<tag>/<资产名>`）。
+
+- 凭据来自仓库配置，不落盘：`MOLINK_TELEGRAM_BOT_TOKEN`（Actions secret）与
+  `MOLINK_TELEGRAM_CHAT_ID`（Actions variable，和 core 的绑定 chat 保持一致）。
+- 任一缺失时脚本打印 `release.notify skipped: ... is not set` 并退出 0，构建
+  照常完成；Bot API 失败只记一行 `release.notify failed ... status=...`，步骤
+  标为失败但不影响已经发布的 release（`continue-on-error: true`）。
+- 成功日志一行 `release.notify tag=... chat=... bot=123456:*** assets=N channel=... status=200 ms=...`，
+  token 不出现在任何日志里。
+- 消息超过 Telegram 的 4096 字符上限时从尾部截断资产列表，写明 `…另有 N 个资产，见发布页`。
+- 本地自测见 `tools/test-release-notify.py`（假 Bot API，覆盖缺 token/chat、
+  资产链接、正式/测试渠道、HTTP 失败与截断）。
+
 ## 3. 验证
 
 平台无关单测（配置解析、消息与 JSON 转义、Bot API 应答解析、去重/退避状态机）：
@@ -184,4 +202,4 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
   `POST /api/sessions/kick?id=N`（缺 id/非数字回 400，未知或已结束回 404）。连接以
   `1008 kicked by host` 关闭，`closed` 事件把原因原样带出，Telegram 消息显示
   「原因：kicked by host (1008)」；验证见 `tools/session_kick_probe.py`。
-- 发布完成通知属于 CI 侧事件，尚未接入。
+- 发布完成通知已在 CI 侧接入，见 §2.6。

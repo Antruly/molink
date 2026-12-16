@@ -23,7 +23,7 @@ permissions:
 # artifacts, using the version in backend/src/version.h. Without this, manual
 # runs produced packages named after the branch ("main").
 env:
-  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.388' }}
+  PKG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.12.389' }}
 
 # Linux and Windows download the prebuilt libuvcpp archive (UVCPP_VERSION,
 # default 1.8.7); macOS has no prebuilt asset yet and builds it from the
@@ -1191,3 +1191,16 @@ jobs:
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           files: artifacts/*
           fail_on_unmatched_files: true
+      - name: Notify Telegram about the published release
+        # Telegram is optional in CI: without a token or chat id the script
+        # logs one skip line and exits 0, and a Bot API failure must never
+        # undo an already-published release.
+        continue-on-error: true
+        env:
+          MOLINK_TELEGRAM_BOT_TOKEN: ${{ secrets.MOLINK_TELEGRAM_BOT_TOKEN }}
+          MOLINK_TELEGRAM_CHAT_ID: ${{ vars.MOLINK_TELEGRAM_CHAT_ID }}
+        run: |
+          python3 tools/release_notify.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --artifacts artifacts \
+            --channel "${{ steps.channel.outputs.prerelease == 'true' && 'prerelease' || 'release' }}"
