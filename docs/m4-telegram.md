@@ -180,5 +180,8 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
   侧栏「Telegram」项带状态点（未启用灰、等待绑定琥珀、已绑定绿），悬停显示 chat id
   或对应状态提示，状态判定抽在 `lib/telegram-status.ts` 并有单测；远程会话打开该页签
   只看到「仅限本机」，侧栏也不显示状态点。接口字段、启动日志与 §3 的探针断言均未变化。
-- 被踢（kick）与发布完成通知：`closed` 事件会把关闭原因原样带出，等 kick 功能落地
-  后自然覆盖；发布完成属于 CI 侧事件。
+- 被踢（kick）：宿主页统计面板的会话行带断开按钮，走仅限回环的
+  `POST /api/sessions/kick?id=N`（缺 id/非数字回 400，未知或已结束回 404）。连接以
+  `1008 kicked by host` 关闭，`closed` 事件把原因原样带出，Telegram 消息显示
+  「原因：kicked by host (1008)」；验证见 `tools/session_kick_probe.py`。
+- 发布完成通知属于 CI 侧事件，尚未接入。

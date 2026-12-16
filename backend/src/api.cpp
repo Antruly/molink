@@ -15,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -55,6 +56,7 @@
 #include "capture/video_push.h"
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
+#include "session_controller.h"
 #include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
 #include "transport/dataplane.h"
@@ -5180,6 +5182,55 @@ app.get("/api/state",
              j["id"] = id;
              j["policy"] = *policy;
              j["capabilities_mask"] = mask;
+             resp.set_header("Cache-Control", "no-store").json(j);
+             resp.end();
+           });
+
+  // Disconnect one live viewer. Loopback only: this is the local host page's
+  // session list, not a control a remote viewer may use on its peer. The
+  // transport closes with the policy code and "kicked by host", which is what
+  // the viewer sees and what the Telegram `closed` event carries as its reason.
+  app.post("/api/sessions/kick",
+           [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
+                  uvcpp_web_next) {
+             if (!is_loopback_peer(req.peer_ip())) {
+               resp.status(403).json_str(R"({"code":"loopback_only"})");
+               resp.end();
+               return;
+             }
+             const std::string* id_text = req.query("id");
+             if (id_text == nullptr || id_text->empty()) {
+               resp.status(400).json_str(R"({"code":"invalid_session_id"})");
+               resp.end();
+               return;
+             }
+             char* end = nullptr;
+             const unsigned long parsed =
+                 std::strtoul(id_text->c_str(), &end, 10);
+             if (end == id_text->c_str() || *end != '\0' || parsed == 0 ||
+                 parsed > (std::numeric_limits<uint32_t>::max)()) {
+               resp.status(400).json_str(R"({"code":"invalid_session_id"})");
+               resp.end();
+               return;
+             }
+             const uint32_t id = static_cast<uint32_t>(parsed);
+             const std::shared_ptr<session_info> session =
+                 deps.registry ? deps.registry->find(id) : nullptr;
+             if (!session || !session->controller) {
+               resp.status(404).json_str(R"({"code":"no_such_session"})");
+               resp.end();
+               return;
+             }
+             diag().log(diag_level::info, "session.kick",
+                        "host disconnected a viewer",
+                        {{"id", std::to_string(id)},
+                         {"session_id", session->public_id},
+                         {"peer", session->peer_ip},
+                         {"auth", session->authenticated ? "1" : "0"}});
+             session->controller->kick();
+             uvcpp_json j;
+             j["ok"] = true;
+             j["id"] = id;
              resp.set_header("Cache-Control", "no-store").json(j);
              resp.end();
            });

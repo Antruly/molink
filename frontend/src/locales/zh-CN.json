@@ -731,6 +731,8 @@
     "dropRate": "{{value}} 帧/分",
     "dropSettled": "当前不再丢帧",
     "noSessions": "当前没有连接。",
+    "kick": "断开此会话",
+    "kickHint": "立即结束这个观看端连接；对端收到 1008 kicked by host，订阅了会话事件时 Telegram 也会收到原因",
     "noChannels": "未协商通道",
     "channels": {
       "video": "画面",

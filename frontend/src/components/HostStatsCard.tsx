@@ -1,7 +1,12 @@
-import { Activity, RefreshCw } from 'lucide-react'
+import { Activity, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchHostStats, type HostStats, type HostStatsSession } from '../lib/api'
+import {
+  fetchHostStats,
+  postKickSession,
+  type HostStats,
+  type HostStatsSession,
+} from '../lib/api'
 import { audioVerdict } from '../lib/audio-stats'
 import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
@@ -103,6 +108,7 @@ export function HostStatsCard() {
   const token = useAppStore((state) => state.token)
   const [stats, setStats] = useState<HostStats | null>(null)
   const [missing, setMissing] = useState(false)
+  const [kicking, setKicking] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     if (!token) return
@@ -127,6 +133,20 @@ export function HostStatsCard() {
   }, [localMode, load])
 
   if (!localMode || missing || !stats) return null
+
+  const kick = async (id: number) => {
+    if (!token || kicking !== null) return
+    setKicking(id)
+    try {
+      await postKickSession(token, id)
+    } catch {
+      // The next poll shows whether it is still there; a failed kick needs no
+      // separate banner, the row stays as it was.
+    } finally {
+      setKicking(null)
+      void load()
+    }
+  }
 
   const channelNames = (session: HostStatsSession): string => {
     const channels = session.channels
@@ -551,6 +571,16 @@ export function HostStatsCard() {
                     <span className="text-warn"> · {pressureNote}</span>
                   ) : null}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => void kick(session.id)}
+                  disabled={kicking !== null}
+                  className="btn btn-quiet h-5 w-5 !px-0"
+                  title={t('stats.kickHint')}
+                  aria-label={t('stats.kick')}
+                >
+                  <X size={11} />
+                </button>
                 {pressure !== 'ok' || (session.egress_drops ?? 0) > 0 ? (
                   <div className="w-full pl-6 text-[10px] tabular-nums text-muted/80">
                     {t('stats.pressureCounts', {
