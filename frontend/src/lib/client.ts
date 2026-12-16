@@ -956,6 +956,12 @@ export class MolinkClient {
   /// the page treats as final. Anything that resumes work after a reconnect
   /// must ask this instead.
   private welcomed = false
+  /// Bumped every time a fresh socket is welcomed. `welcomed` flips back to
+  /// false when a reconnect opens a new socket; work that was in flight on
+  /// the previous session (a file upload with host-assigned ids) must notice
+  /// this even when the reconnect wins the race and `isSessionLive()` is true
+  /// again before its next checkpoint.
+  private sessionEpoch_ = 0
   /// One in-flight diagnostics request each; a second request supersedes the
   /// first, which resolves as null instead of hanging.
   private pendingLogTail:
@@ -1682,6 +1688,13 @@ export class MolinkClient {
     return this.welcomed && this.isLive()
   }
 
+  /// Monotonic counter of welcomed sockets. A value captured before an
+  /// operation and compared later tells whether the host session underneath
+  /// was replaced (reconnect, host restart) even if the link is live again.
+  sessionEpoch(): number {
+    return this.sessionEpoch_
+  }
+
   /// Asks the host for its recent diagnostic lines. Resolves null when no
   /// session is live or the host does not answer within four seconds.
   requestLogTail(lines = 500): Promise<HostLogTail | null> {
@@ -2349,6 +2362,11 @@ export class MolinkClient {
           }
         }
         this.stopHelloRetry()
+        // A welcome on a new socket, or the first welcome over the WebTransport
+        // transport that replaces it, opens a fresh host session with its own
+        // upload ids. Duplicate welcomes on the same socket do not bump it.
+        const switchedTransport = this.wtPending && this.wt !== null
+        if (!this.welcomed || switchedTransport) this.sessionEpoch_ += 1
         this.welcomed = true
         this.hostCaptureNote =
           typeof welcome.capture_note === 'string' ? welcome.capture_note : ''

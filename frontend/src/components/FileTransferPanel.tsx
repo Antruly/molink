@@ -418,6 +418,21 @@ function errorText(error: unknown): string {
   return typeof error === 'string' ? error : ''
 }
 
+/// The connection's welcome epoch, when the implementation exposes one.
+/// Test doubles that only implement the file-channel methods have none, so
+/// return null instead of treating every comparison as a session change.
+function sessionEpochOf(
+  connection: SessionConnection | null | undefined,
+): number | null {
+  if (!connection) return null
+  const candidate = connection as unknown as {
+    sessionEpoch?: () => number
+  }
+  return typeof candidate.sessionEpoch === 'function'
+    ? candidate.sessionEpoch()
+    : null
+}
+
 /// The host's optional write sandbox refused a path. It sends the allowed
 /// roots so the page can name the limit instead of showing a bare "failed".
 function isForbiddenPath(message: FileMessage): boolean {
@@ -1130,7 +1145,10 @@ export function FileTransferPanel({
         active.reject(new Error(message))
         if (active.display) {
           setLoading(false)
-          setError(message)
+          // An automatic refresh after an upload must not replace the
+          // transfer's own failure reason (for example an ack timeout when
+          // the host vanished) with a generic browse timeout.
+          if (!active.preserveError) setError(message)
         }
       }
       browsePumpRef.current()
@@ -1266,7 +1284,7 @@ export function FileTransferPanel({
       kind: UploadWaiter['kind'],
       timeout: number,
       timeoutMessage?: string,
-      match?: { request?: string; id?: number },
+      match?: { request?: string; id?: number; epoch?: number },
     ): Promise<UploadAnswer> =>
       new Promise((resolve) => {
         const why = timeoutMessage ?? t('files.timeout')
@@ -1287,12 +1305,40 @@ export function FileTransferPanel({
             resolve({ ok: false, message: why, timedOut: true })
           }
         }, timeout)
-        uploadWaiter.current = {
+        const waiter: UploadWaiter = {
           kind,
           request: match?.request,
           id: match?.id,
           resolve,
           timer,
+        }
+        uploadWaiter.current = waiter
+        // A reconnect can complete faster than the reply timeout. The host
+        // hands out upload ids from a fresh counter on every new session, so a
+        // reply for the old session will never come: notice the new welcome
+        // promptly and let the caller re-offer from its confirmed offset.
+        if (match?.epoch !== undefined) {
+          const epoch = match.epoch
+          const monitor = window.setInterval(() => {
+            if (uploadWaiter.current !== waiter) {
+              window.clearInterval(monitor)
+              return
+            }
+            const now = sessionEpochOf(connectionRef.current)
+            if (now === null || now === epoch) return
+            window.clearInterval(monitor)
+            window.clearTimeout(timer)
+            uploadWaiter.current = null
+            if (kind === 'offer' && match.request) {
+              abandonUploadOffer(match.request)
+            }
+            resolve({
+              ok: false,
+              message: why,
+              timedOut: true,
+              retryOffer: true,
+            })
+          }, 150)
         }
       }),
     [abandonUploadOffer, t],
@@ -2589,7 +2635,7 @@ export function FileTransferPanel({
           resolveUpload({
             ok: false,
             id: message.id,
-            message: message.message ?? t('files.error'),
+            message: message.message ?? t('files.uploadInterrupted'),
           }, 'done')
           break
         case 'error': {
@@ -3731,11 +3777,15 @@ export function FileTransferPanel({
               token: requestToken,
               abandoned: false,
             })
+            const attemptEpoch = sessionEpochOf(offerTarget)
             const answerPromise = waitUpload(
               'offer',
               uploadReplyTimeoutMs,
               t('files.uploadReplyTimeout'),
-              { request: requestToken },
+              {
+                request: requestToken,
+                ...(attemptEpoch !== null ? { epoch: attemptEpoch } : {}),
+              },
             )
             // Always send the stable resume key: the host includes it in the
             // `.part` identity, so a reconnect can adopt the same file even
@@ -3751,6 +3801,10 @@ export function FileTransferPanel({
             })
             const answer = await answerPromise
             if (answer.retryOffer && !run.cancelled) {
+              // The session was replaced while this offer was in flight.
+              // Drop the ledger entry: the old socket (and the host session
+              // behind it) is gone, so no late accept can arrive for it.
+              takeUploadOffer(requestToken)
               logDiag('info', 'upload.retryOffer', `attempt=${attempts}`, {
                 attempt: attempts,
                 name: child.name.slice(0, 80),
@@ -3825,6 +3879,14 @@ export function FileTransferPanel({
             let offset = Math.min(answer.offset ?? 0, file.size)
             let lastConfirmed = offset
             resumeFrom = Math.max(resumeFrom, offset)
+            // A reconnect that wins the race with `isSessionLive()` still
+            // changes the welcome epoch; the old host upload id is dead from
+            // then on, so every checkpoint below treats it as a lost session.
+            const epochChanged = (): boolean => {
+              if (attemptEpoch === null) return false
+              const now = sessionEpochOf(connectionRef.current)
+              return now !== null && now !== attemptEpoch
+            }
             // Consecutive ack timeouts with no forward progress must fail the
             // transfer instead of rewinding forever and keeping the panel busy.
             let missedAcks = 0
@@ -3856,7 +3918,7 @@ export function FileTransferPanel({
                 }
               }
               const target = connectionRef.current
-              if (!target || !target.isSessionLive()) {
+              if (!target || !target.isSessionLive() || epochChanged()) {
                 reconnect = true
                 break
               }
@@ -3895,7 +3957,7 @@ export function FileTransferPanel({
                 cancelled = true
                 break
               }
-              if (!target.isSessionLive()) {
+              if (!target.isSessionLive() || epochChanged()) {
                 reconnect = true
                 break
               }
@@ -3921,7 +3983,7 @@ export function FileTransferPanel({
                   failed = true
                   break
                 }
-                if (!connectionRef.current?.isSessionLive()) {
+                if (!connectionRef.current?.isSessionLive() || epochChanged()) {
                   reconnect = true
                   break
                 }
@@ -4000,7 +4062,7 @@ export function FileTransferPanel({
               )
               continue
             }
-            if (!connectionRef.current?.isSessionLive()) {
+            if (!connectionRef.current?.isSessionLive() || epochChanged()) {
               // Every chunk went out, but the link died before `complete`.
               // Re-offering at the file size lets the host adopt the full
               // `.part` and commit it.
@@ -4009,7 +4071,7 @@ export function FileTransferPanel({
             }
             patchProgress(taskKey, child.key, offset, true)
             const target = connectionRef.current
-            if (!target || !target.isSessionLive()) {
+            if (!target || !target.isSessionLive() || epochChanged()) {
               if (offset >= file.size) resumeFrom = file.size
               continue
             }
@@ -4020,7 +4082,10 @@ export function FileTransferPanel({
               'done',
               uploadDoneTimeoutMs,
               t('files.uploadDoneTimeout'),
-              { id },
+              {
+                id,
+                ...(attemptEpoch !== null ? { epoch: attemptEpoch } : {}),
+              },
             )
             // Keep the id while waiting so cancelling during `complete` can
             // release the host slot instead of leaking it until idle reclaim.
@@ -4061,6 +4126,16 @@ export function FileTransferPanel({
                 size: file.size,
                 path: (done.path ?? '').slice(-160),
               })
+            } else if (done.retryOffer && !run.cancelled) {
+              // The session was replaced while waiting for the completion
+              // acknowledgement. Re-offer at the full size so the new host
+              // session adopts the complete `.part` (or restarts cleanly).
+              resumeFrom = Math.max(resumeFrom, file.size)
+              logDiag('info', 'upload.done.retry', `attempt=${attempts}`, {
+                attempt: attempts,
+                name: child.name.slice(0, 80),
+              })
+              continue
             } else if (done.cancelled || run.cancelled) {
               patchChild(taskKey, child.key, { status: 'cancelled' })
               cancelled = true

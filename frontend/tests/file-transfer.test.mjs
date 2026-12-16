@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   aggregateProgress,
   buildUploadPlan,
+  clearUploadOffset,
   downloadBlockReason,
   downloadModeFor,
   fileUploadRequestToken,
@@ -11,16 +12,19 @@ import {
   isReservedName,
   isSafeRelativePath,
   isUnsupportedAction,
+  loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
   relativeUnder,
   remoteEntryPath,
   safeTargetSegments,
+  saveUploadOffset,
   sourceFromInputFiles,
   summarizeTask,
   taskStatusFromChildren,
   uploadBlockReason,
   uploadConflictName,
+  uploadResumeKey,
 } from '../src/lib/file-transfer.ts'
 
 test('relative paths are normalized and unsafe ones rejected', () => {
@@ -402,4 +406,35 @@ test('upload request tokens stay in the file panel namespace', () => {
   assert.equal(isForeignUploadRequestToken('u1'), false)
   assert.equal(isForeignUploadRequestToken('unknown-token'), false)
   assert.equal(isForeignUploadRequestToken(undefined), false)
+})
+
+test('upload resume offsets remember only a real partial prefix', () => {
+  const values = new Map()
+  const store = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  }
+  const key = uploadResumeKey('host:1', '/dest', 'big.bin', 100)
+  assert.equal(loadUploadOffset(store, key, 100), 0)
+  saveUploadOffset(store, key, 40, 100)
+  assert.equal(loadUploadOffset(store, key, 100), 40)
+  // Running the same file again still resumes from the confirmed prefix.
+  assert.equal(uploadResumeKey('host:1', '/dest', 'big.bin', 100), key)
+  // A different host, destination, name or size never shares the prefix.
+  assert.notEqual(uploadResumeKey('host:2', '/dest', 'big.bin', 100), key)
+  assert.notEqual(uploadResumeKey('host:1', '/other', 'big.bin', 100), key)
+  assert.notEqual(uploadResumeKey('host:1', '/dest', 'other.bin', 100), key)
+  assert.notEqual(uploadResumeKey('host:1', '/dest', 'big.bin', 101), key)
+  // A complete (or bogus) prefix is dropped instead of being offered as a
+  // resume offset on the next upload.
+  saveUploadOffset(store, key, 100, 100)
+  assert.equal(loadUploadOffset(store, key, 100), 0)
+  values.set(key, '100')
+  assert.equal(loadUploadOffset(store, key, 100), 0)
+  values.set(key, 'not-a-number')
+  assert.equal(loadUploadOffset(store, key, 100), 0)
+  saveUploadOffset(store, key, 50, 100)
+  clearUploadOffset(store, key)
+  assert.equal(loadUploadOffset(store, key, 100), 0)
 })
