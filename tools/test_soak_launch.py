@@ -132,7 +132,8 @@ def main() -> int:
     check("--no-capture" in core_argv, "soak host does not touch the screen")
     joined_core = " ".join(core_argv)
     for flag, value in (("--http3-port", "28519"), ("--quic-port", "28520"),
-                        ("--tcp-data-port", "28521"), ("--udp-port", "28522")):
+                        ("--tcp-data-port", "28521"), ("--udp-port", "28522"),
+                        ("--webtransport-port", "28523")):
         check(f"{flag} {value}" in joined_core,
               f"side port {flag} derived from --port: {joined_core}")
     screen_argv = launcher.core_command(Path("/x/molink-core"), 28518, None,
