@@ -447,6 +447,16 @@ bool portal::started() const {
   return started_;
 }
 
+bool portal::embedded_cursor() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return embed_cursor_;
+}
+
+std::string portal::startup_note() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return startup_note_;
+}
+
 bool portal::input_available() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return started_ && (devices_ & (kDeviceKeyboard | kDevicePointer)) != 0;
@@ -689,39 +699,73 @@ bool portal::select_devices(std::string& err) {
 }
 
 bool portal::select_sources(std::string& err) {
-  const auto build_options = [](uint32_t cursor_mode) {
+  const auto build_options = [](bool include_cursor, uint32_t cursor_mode) {
     std::vector<call_option> options;
     options.push_back(call_option::number_option("types", kSourceMonitor));
     options.push_back(call_option::bool_option("multiple", false));
-    options.push_back(
-        call_option::number_option("cursor_mode", cursor_mode));
+    if (include_cursor) {
+      options.push_back(
+          call_option::number_option("cursor_mode", cursor_mode));
+    }
     return options;
   };
+  const auto try_sources = [&](bool include_cursor, uint32_t cursor_mode,
+                               response& result) {
+    return invoke_request(kScreenCastIface, "SelectSources",
+                          build_options(include_cursor, cursor_mode), result,
+                          err);
+  };
+
+  const uint32_t preferred = embed_cursor_ ? kCursorEmbedded : kCursorHidden;
   response result;
-  if (invoke_request(kScreenCastIface, "SelectSources",
-                     build_options(embed_cursor_ ? kCursorEmbedded
-                                                 : kCursorHidden),
-                     result, err)) {
+  if (try_sources(true, preferred, result)) {
+    if (!result.restore_token.empty()) restore_token_ = result.restore_token;
+    err.clear();
     return true;
   }
   // GNOME's portal implements EMBEDDED (2) and METADATA (4) but rejects HIDDEN
   // (1) with "Unavailable cursor mode 1". That used to abort the whole portal
   // session and fall back to XWayland, which on a native Wayland desktop
-  // captures nothing - the viewer gets frames of an empty screen. Ask for
-  // EMBEDDED instead: the pointer is painted into the frame, so the page must
-  // hide its own cursor while a remote viewer is attached.
-  if (embed_cursor_) return false;
-  const std::string hidden_error = err;
+  // captures nothing - the viewer gets frames of an empty screen. Try the
+  // other explicit mode before giving up: an accepted mode still produces a
+  // cursor (embedded or hidden) and keeps the session on the portal.
+  const std::string first_error = err;
+  const uint32_t alternate = embed_cursor_ ? kCursorHidden : kCursorEmbedded;
   response retry_result;
-  if (!invoke_request(kScreenCastIface, "SelectSources",
-                      build_options(kCursorEmbedded), retry_result, err)) {
-    err = hidden_error + "；cursor mode 2 也不可用: " + err;
-    return false;
+  if (try_sources(true, alternate, retry_result)) {
+    embed_cursor_ = alternate == kCursorEmbedded;
+    if (!retry_result.restore_token.empty()) {
+      restore_token_ = retry_result.restore_token;
+    }
+    err.clear();
+    return true;
   }
-  embed_cursor_ = true;
-  if (!retry_result.restore_token.empty()) restore_token_ = retry_result.restore_token;
-  err.clear();
-  return true;
+  const std::string both_errors =
+      first_error + "；cursor mode " + std::to_string(alternate) +
+      " 也不可用: " + err;
+
+  // Some portal frontends reject every explicit cursor_mode after their
+  // backend was restarted: xdg-desktop-portal 1.21.1 then reports
+  // AvailableCursorModes=0 while the GNOME backend reports 7, so both modes
+  // fail with "Unavailable cursor mode N", yet SelectSources without
+  // cursor_mode succeeds. Continue on the portal with the cursor omitted (the
+  // stream then has no pointer) instead of falling back to XWayland, which on
+  // a native Wayland desktop captures nothing.
+  response fallback_result;
+  if (try_sources(false, 0, fallback_result)) {
+    embed_cursor_ = false;
+    startup_note_ = "cursor mode unavailable; continuing without cursor";
+    log("cursor mode unavailable, continuing without cursor", both_errors);
+    if (!fallback_result.restore_token.empty()) {
+      restore_token_ = fallback_result.restore_token;
+    }
+    err.clear();
+    return true;
+  }
+  const std::string omitted_error = err;
+  err = "cursor mode unavailable: " + both_errors +
+        "；omitting cursor_mode failed: " + omitted_error;
+  return false;
 }
 
 bool portal::start_session(std::string& err) {
@@ -764,6 +808,7 @@ bool portal::start(std::string& err) {
   cancel_requested_.store(false);
   std::lock_guard<std::mutex> lock(mutex_);
   if (started_) return true;
+  startup_note_.clear();
   // A denial is not retried on every session: the user said no. A later core
   // start tries again. `attempted_` also stops two threads from stacking two
   // dialogs when capture and input start together.
@@ -844,6 +889,7 @@ void portal::stop() {
   streams_.clear();
   session_path_.clear();
   devices_ = 0;
+  startup_note_.clear();
 }
 
 int portal::open_pipewire_remote(std::string& err) {

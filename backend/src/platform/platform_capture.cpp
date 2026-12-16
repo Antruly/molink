@@ -106,6 +106,10 @@ std::shared_ptr<capture_source> make_capture(const capture_options& options,
       if (wayland) {
         std::string err;
         if (wayland->start(err)) {
+          // The portal can stay usable while running degraded (both cursor
+          // modes rejected, session continued without a cursor); carry that
+          // reason to /healthz instead of dropping it after start().
+          note = wayland->startup_note();
           return wayland;
         }
         note = "wayland capture unavailable: " + err +

@@ -304,6 +304,11 @@ class capture_source {
   /// pixels or as a separate shape the page paints). Off by default.
   virtual bool remote_cursor() const { return false; }
 
+  /// Why a source that did start is degraded (for example the Wayland portal
+  /// accepted the session only without a cursor mode). Empty when it runs as
+  /// configured; platform_capture() copies it into capture_note.
+  virtual std::string startup_note() const { return std::string(); }
+
   /// Tile format the active preset produces, for recovery paths that build
   /// tiles by hand (a refresh must not paint colour over a monochrome preset).
   virtual tile_format frame_format() const { return tile_format::bgra; }

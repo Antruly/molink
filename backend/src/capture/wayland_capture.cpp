@@ -8,6 +8,7 @@
 #include <spa/pod/builder.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -71,6 +72,8 @@ class wayland_capture final : public capture_base {
 
   bool start(std::string& err) override {
     if (running_.load()) return true;
+    startup_note_.clear();
+    cursor_embedded_.store(false);
     std::promise<std::string> ready;
     std::future<std::string> status = ready.get_future();
     running_.store(true);
@@ -96,10 +99,11 @@ class wayland_capture final : public capture_base {
 
   std::string backend() const override { return "wayland-portal"; }
   bool is_real() const override { return true; }
-  // The portal paints the pointer into the stream when cursor_mode is
-  // embedded; with the setting off it is hidden there instead.
-  bool embedded_cursor() const override { return options_.show_remote_cursor; }
-  bool remote_cursor() const override { return options_.show_remote_cursor; }
+  // Reflect what SelectSources actually negotiated, not just the setting:
+  // the portal may have fallen back to a hidden or omitted cursor.
+  bool embedded_cursor() const override { return cursor_embedded_.load(); }
+  bool remote_cursor() const override { return cursor_embedded_.load(); }
+  std::string startup_note() const override { return startup_note_; }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(display_mutex_);
@@ -134,6 +138,8 @@ class wayland_capture final : public capture_base {
       ready.set_value(err);
       return;
     }
+    startup_note_ = portal.startup_note();
+    cursor_embedded_.store(portal.embedded_cursor());
     const std::vector<wayland::portal_stream> streams = portal.streams();
     if (streams.empty()) {
       portal.stop();
@@ -549,6 +555,8 @@ class wayland_capture final : public capture_base {
   }
 
   capture_options options_;
+  std::atomic<bool> cursor_embedded_{false};
+  std::string startup_note_;
   wayland::portal_stream stream_;
   std::thread thread_;
   pw_loop* loop_ = nullptr;

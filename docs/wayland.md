@@ -21,8 +21,10 @@ core 启动时由 platform 层的 `current_display_session()`（`platform/displa
 1. 在 `org.freedesktop.portal.RemoteDesktop` 上建一个会话
    （`CreateSession`，必须带 `session_handle_token`）。
 2. `SelectDevices` 申请键盘与指针，`persist_mode=2` 允许持久化。
-3. `ScreenCast.SelectSources` 选择 `MONITOR`（单显示器）、
-   `cursor_mode=EMBEDDED`（光标画进画面）。
+3. `ScreenCast.SelectSources` 选择 `MONITOR`（单显示器），并请求光标模式：
+   默认求 `HIDDEN`（`show_remote_cursor` 打开时求 `EMBEDDED`），被拒时换另一种
+   显式模式；两种都被拒时省略 `cursor_mode` 再试一次，成功则继续在门户上采集
+   （画面里没有光标），只有省略后仍失败才回落 XWayland。
 4. `RemoteDesktop.Start` 弹一次系统授权框，结果里带 `streams`。
 5. `ScreenCast.OpenPipeWireRemote` 拿到 PipeWire fd，`pw_stream` 以
    `BGRx/BGRA/RGBx/RGBA` 内存帧接入，转换成 BGRA 后走现有瓦片/视频编码。
@@ -117,10 +119,55 @@ tools/portal_restart_check.sh
 # capture=wayland-portal
 ```
 
+## 光标模式不可用
+
+症状：`SelectSources` 连 `HIDDEN(1)` 和 `EMBEDDED(2)` 都被拒，日志是
+
+```
+molink portal: session start failed: SelectSources failed: ... Unavailable cursor mode 1；cursor mode 2 也不可用: ... Unavailable cursor mode 2
+```
+
+此前整段会话被放弃，采集回落到 `x11-shm`。本机（2026-12-17，xdg-desktop-portal
+1.21.1 + xdg-desktop-portal-gnome 51.0）重启门户前后直接调用 `SelectSources` 的
+记录：
+
+| 门户状态 | 请求 `cursor_mode` | 返回 |
+|---|---|---|
+| 重启 `xdg-desktop-portal-gnome` 前 | `1` / `2` / 省略 | 均为 Response code 0 |
+| 只重启 `xdg-desktop-portal-gnome` 后 | `1` | `org.freedesktop.portal.Error.InvalidArgument: Unavailable cursor mode 1` |
+| 同上 | `2` | `org.freedesktop.portal.Error.InvalidArgument: Unavailable cursor mode 2` |
+| 同上 | 省略 | Response code 0（成功） |
+| 再重启 `xdg-desktop-portal` 前端后 | `1` / `2` / 省略 | 均为 Response code 0 |
+
+只重启后端时，前端 `org.freedesktop.portal.ScreenCast` 的属性变成
+`AvailableSourceTypes=0, AvailableCursorModes=0`（后端
+`org.freedesktop.impl.portal.desktop.gnome` 仍报 `7/7`）；同时 `CreateSession`
+正常成功，所以这不是 core 的残留会话，也不是 GNOME 改变了光标策略，而是门户前端
+在后端重启后的能力缓存。重启前端（或整个门户栈）后属性恢复 `7/7`。
+
+core 的应对：
+
+1. 先按设置请求一种显式 `cursor_mode`，被拒后换另一种；
+2. 两种都被拒时省略 `cursor_mode`（不把该键放进 options）再调用
+   `SelectSources`，成功就继续采集，日志打一次
+   `cursor mode unavailable, continuing without cursor`，画面里没有光标；
+3. 只有省略后仍失败才回落 XWayland。此时错误以 `cursor mode unavailable:` 开头，
+   与 `CreateSession` 连续被拒的 `CreateSession failed:` 区分，两种情况都会进
+   `/healthz` 的 `services.capture_note` 和启动日志；成功降级时
+   `capture_note` 是 `cursor mode unavailable; continuing without cursor`。
+
+需要恢复光标时，重启整个门户栈：
+
+```sh
+systemctl --user restart xdg-desktop-portal
+systemctl --user restart <core 单元>
+```
+
 ## 能力边界
 
 - 一次只抓一个显示器（Portal `multiple=false`）；多显示器请在对话框里选一个。
-- 光标是嵌入画面的，页面会把本地指针隐藏，避免两个箭头。
+- 光标是嵌入画面的，页面会把本地指针隐藏，避免两个箭头。光标模式不可用时采集
+  仍走门户，但画面里没有宿主光标。
 - 剪贴板只有 X11 选区实现，在 Wayland 会话里这份选区就是 compositor 的 XWayland
   桥：GNOME / KDE 在两个剪贴板之间双向镜像，文本、`image/png` 与 `text/uri-list`
   文件列表都能过桥（GNOME 51 下用 `wl-copy` / `wl-paste` 与 X11 选区互测双向可用），
