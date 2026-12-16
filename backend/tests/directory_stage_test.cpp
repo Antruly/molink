@@ -469,6 +469,10 @@ void test_network_family_policy() {
   ::unsetenv("MOLINK_NET_IPV6");
 
   apply_dial_settings(false, "auto");
+  ::setenv("MOLINK_NET_IPV6", "1", 1);
+  expect(dial_ipv6_allowed(),
+         "MOLINK_NET_IPV6=1 overrides a disabled persisted setting");
+  ::unsetenv("MOLINK_NET_IPV6");
   const std::string error = request_error("http://[::1]:9", 1500);
   expect_contains(error, "no usable address family (IPv6 disabled)",
                   "an IPv6-only target reports the explicit disabled error");
