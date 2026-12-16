@@ -42,6 +42,9 @@ RSS_RE = re.compile(
 )
 FAIL_RE = re.compile(r"^FAIL: (.+)$", re.M)
 RSS_PROBLEM_RE = re.compile(r"^rss: (.+)$", re.M)
+HOST_RE = re.compile(
+    r"^host: version=(\S+) platform=(\S+) core=(.+?)[ \t]*$", re.M
+)
 
 
 @dataclass
@@ -75,6 +78,9 @@ class SoakLog:
     rss_samples: int | None = None
     rss_slope_reported: bool = False
     rss_problem: str = ""
+    host_version: str | None = None
+    host_platform: str | None = None
+    host_core: str | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
 
@@ -133,8 +139,27 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
     if problem:
         log.rss_problem = problem.group(1).strip()
 
+    host = HOST_RE.search(text)
+    if host:
+        log.host_version = host.group(1)
+        log.host_platform = host.group(2)
+        log.host_core = host.group(3).strip()
+
     log.fail_lines = [match.group(1).strip() for match in FAIL_RE.finditer(text)]
     return log
+
+
+def host_line(log: SoakLog) -> str | None:
+    """The launcher's `host: version=... platform=... core=...` header.
+
+    Older logs (started before the launcher recorded it) have no such line;
+    then nothing is printed rather than inventing a build for the verdict.
+    """
+    if log.host_version is None or log.host_platform is None:
+        return None
+    core = f" core={log.host_core}" if log.host_core else ""
+    return (f"host: version={log.host_version} "
+            f"platform={log.host_platform}{core}")
 
 
 def verdict(
@@ -234,6 +259,9 @@ def summary_lines(log: SoakLog) -> list[str]:
 def progress_lines(log: SoakLog) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
+    host = host_line(log)
+    if host:
+        out.append(f"  {host}")
     if not log.rows:
         out.append("soak progress: no cycle rows yet")
         return out
@@ -262,10 +290,13 @@ def progress_lines(log: SoakLog) -> list[str]:
 def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]:
     passed = not problems
     out = [f"soak report: {'PASS' if passed else 'FAIL'}", f"log: {log.path}"]
+    host = host_line(log)
     if markdown:
         lines = summary_lines(log) if log.cycles is not None else []
-        if lines:
+        if host or lines:
             out.append("")
+            if host:
+                out.append(host)
             out.extend(lines)
         if problems:
             out.append("")
@@ -273,6 +304,8 @@ def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]
                 out.append(f"- {problem}")
         return out
 
+    if host:
+        out.append(f"  {host}")
     if log.cycles is not None:
         out.extend(f"  {line}" for line in summary_lines(log))
     for problem in problems:
