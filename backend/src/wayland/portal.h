@@ -79,6 +79,13 @@ class portal {
   /// Whether SelectSources asks the portal to composite the pointer into the
   /// stream. Must be set before start(); the session keeps the choice.
   void set_embed_cursor(bool embed) { embed_cursor_ = embed; }
+  /// What SelectSources actually negotiated: false when the portal accepted
+  /// only a hidden cursor or when both cursor modes were rejected and the
+  /// session continued without one.
+  bool embedded_cursor() const;
+  /// Why a session that did start is degraded (currently only the omitted
+  /// cursor-mode fallback). Empty for a normal start.
+  std::string startup_note() const;
   bool started() const;
   void stop();
   /// Aborts a start() that is waiting for the user to answer the dialog, so
@@ -143,6 +150,9 @@ class portal {
   bool started_ = false;
   /// SelectSources cursor_mode, chosen before start().
   bool embed_cursor_ = true;
+  /// Degraded-start reason (set when both cursor modes were rejected and
+  /// SelectSources succeeded without a cursor_mode).
+  std::string startup_note_;
   bool attempted_ = false;
   std::atomic<bool> cancel_requested_{false};
   std::string last_error_;
