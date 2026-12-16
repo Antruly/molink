@@ -731,6 +731,8 @@
     "dropRate": "{{value}}/min",
     "dropSettled": "no new drops",
     "noSessions": "No sessions connected.",
+    "kick": "Disconnect this session",
+    "kickHint": "End this viewer's connection now; the viewer gets 1008 kicked by host and Telegram receives the same reason when session events are subscribed",
     "noChannels": "no channels negotiated",
     "channels": {
       "video": "Video",

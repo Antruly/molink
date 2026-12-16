@@ -153,6 +153,12 @@ class session_controller final
   /// transport is closed in that case).
   bool start(const std::string* initial_token);
 
+  /// Host-initiated disconnect (the local sessions API). Closes the transport
+  /// with the policy code and a reason the viewer and the Telegram `closed`
+  /// event both see. Runs on the app loop, like the HTTP handler that calls
+  /// it; a session that has already finished is left alone.
+  void kick();
+
  private:
   void on_text(const std::string& text);
   void on_binary(const uint8_t* data, std::size_t len);

@@ -7061,6 +7061,11 @@ void session_controller::on_binary(const uint8_t* data, std::size_t len) {
   }
 }
 
+void session_controller::kick() {
+  if (finished_) return;
+  close_transport(transport_close::policy, "kicked by host");
+}
+
 void session_controller::on_close(int code, const std::string& reason) {
   // The transport itself is ending this session (peer close, read error,
   // protocol error). Tear the session down; the owning `transport_` reference

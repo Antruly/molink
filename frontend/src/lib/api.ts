@@ -1179,6 +1179,19 @@ export function fetchTelegramBind(token: string): Promise<TelegramBind> {
   return request<TelegramBind>('/api/telegram/bind', {}, token)
 }
 
+/// Disconnect one live viewer from the host's own page. Loopback only on the
+/// core side: a remote viewer gets 403 loopback_only.
+export function postKickSession(
+  token: string,
+  id: number,
+): Promise<{ ok: boolean; id: number }> {
+  return request<{ ok: boolean; id: number }>(
+    `/api/sessions/kick?id=${id}`,
+    { method: 'POST' },
+    token,
+  )
+}
+
 export function postAccessDecision(
   token: string,
   id: number,
