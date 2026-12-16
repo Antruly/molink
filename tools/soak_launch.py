@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -215,20 +216,41 @@ def _identity_token(value: object) -> str:
     return token or "unknown"
 
 
-def host_identity(health: dict, core: Path) -> str:
+def file_sha256(path: Path) -> str:
+    """SHA-256 of the core binary that is about to be launched.
+
+    Version and path are not enough to pin a build: a dev rebuild rewrites the
+    same path, and two builds can share a version. Hashing the file before
+    exec makes the log name the exact bytes the 24 h verdict is about.
+    """
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return "unknown"
+    return digest.hexdigest()
+
+
+def host_identity(health: dict, core: Path, sha256: str = "") -> str:
     """First line of a soak log: which build a 24 h verdict actually ran.
 
     The probe log otherwise carries only cycle rows and the RSS summary, so a
     day later nothing in it says which host binary was soaked -- and main
     moves while a run is in flight. Record what `/healthz` reports (version,
-    platform) plus the resolved core path. Each field is one token: values
-    come from the host, and a stray newline in one would forge a log line.
+    platform), the resolved core path and the binary's SHA-256. Each field is
+    one token: values come from the host, and a stray newline in one would
+    forge a log line.
     """
-    return (
+    line = (
         f"host: version={_identity_token(health.get('version'))} "
         f"platform={_identity_token(health.get('platform'))} "
         f"core={_identity_token(str(core))}"
     )
+    if sha256:
+        line += f" sha256={_identity_token(sha256)}"
+    return line
 
 
 def install_stop_handlers():
@@ -337,6 +359,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         return 2
     merge_settings(workdir / "settings", SOAK_SETTINGS)
 
+    core_sha256 = file_sha256(core)
     env = dict(os.environ, MOLINK_CONFIG_DIR=str(workdir))
     host_log = open(log_path.with_suffix(log_path.suffix + ".host"), "wb")
     host = subprocess.Popen(core_command(core, args.port, web_root,
@@ -359,7 +382,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
             return 1
 
         duration = args.minutes * 60.0
-        header = host_identity(health, core)
+        header = host_identity(health, core, core_sha256)
         print(f"launch: host pid={host.pid} port={args.port} "
               f"config={workdir}", flush=True)
         print(f"launch: {header}", flush=True)

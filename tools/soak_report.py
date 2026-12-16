@@ -43,7 +43,8 @@ RSS_RE = re.compile(
 FAIL_RE = re.compile(r"^FAIL: (.+)$", re.M)
 RSS_PROBLEM_RE = re.compile(r"^rss: (.+)$", re.M)
 HOST_RE = re.compile(
-    r"^host: version=(\S+) platform=(\S+) core=(.+?)[ \t]*$", re.M
+    r"^host: version=(\S+) platform=(\S+) core=(.+?)(?: sha256=([0-9a-f]{64}))?[ \t]*$",
+    re.M,
 )
 
 
@@ -81,6 +82,7 @@ class SoakLog:
     host_version: str | None = None
     host_platform: str | None = None
     host_core: str | None = None
+    host_sha256: str | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
 
@@ -144,6 +146,7 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
         log.host_version = host.group(1)
         log.host_platform = host.group(2)
         log.host_core = host.group(3).strip()
+        log.host_sha256 = host.group(4)
 
     log.fail_lines = [match.group(1).strip() for match in FAIL_RE.finditer(text)]
     return log
@@ -158,8 +161,9 @@ def host_line(log: SoakLog) -> str | None:
     if log.host_version is None or log.host_platform is None:
         return None
     core = f" core={log.host_core}" if log.host_core else ""
+    sha256 = f" sha256={log.host_sha256}" if log.host_sha256 else ""
     return (f"host: version={log.host_version} "
-            f"platform={log.host_platform}{core}")
+            f"platform={log.host_platform}{core}{sha256}")
 
 
 def verdict(
