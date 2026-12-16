@@ -28,6 +28,7 @@ that launched it:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -129,6 +130,34 @@ def probe_command(probe: Path, python: str, port: int, code: str, pid: int,
     ]
 
 
+def lock_workdir(workdir: Path):
+    """Hold an exclusive flock on `soak.lock` for the launcher's lifetime.
+
+    Two launchers sharing one config directory would have two hosts read and
+    write the same settings/session files; the lock file itself is harmless to
+    leave behind, flock is released by the kernel when the process exits.
+    """
+    handle = open(workdir / "soak.lock", "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def log_has_data(log_path: Path) -> bool:
+    """True when the log (or its `.host` sibling) already holds a previous run."""
+    host_log = log_path.with_suffix(log_path.suffix + ".host")
+    for path in (log_path, host_log):
+        try:
+            if path.stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -198,6 +227,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ready-timeout", type=float, default=30.0)
     parser.add_argument("--no-report", action="store_true",
                         help="skip tools/soak_report.py on the finished log")
+    parser.add_argument("--force", action="store_true",
+                        help="overwrite a log that already holds a previous run")
     return parser.parse_args(argv)
 
 
@@ -219,8 +250,6 @@ def main(argv: list[str] | None = None) -> int:
     workdir = Path(args.workdir) if args.workdir else Path(
         f"/tmp/molink-soak-cfg-{args.port}")
     workdir = workdir.resolve()
-    workdir.mkdir(parents=True, exist_ok=True)
-    merge_settings(workdir / "settings", SOAK_SETTINGS)
     log_path = Path(args.log) if args.log else workdir / (
         f"soak-{time.strftime('%Y-%m-%d')}.log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,6 +258,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"launch: port {args.port} is already in use; pick another "
               "--port", file=sys.stderr)
         return 2
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    lock = lock_workdir(workdir)
+    if lock is None:
+        print(f"launch: another soak launcher is already using {workdir}",
+              file=sys.stderr)
+        return 2
+    try:
+        return run_soak(args, core, web_root, probe, workdir, log_path)
+    finally:
+        lock.close()
+
+
+def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
+             probe: Path, workdir: Path, log_path: Path) -> int:
+    if not args.force and log_has_data(log_path):
+        print(f"launch: log already has data: {log_path} (use --force to "
+              "overwrite)", file=sys.stderr)
+        return 2
+    merge_settings(workdir / "settings", SOAK_SETTINGS)
 
     env = dict(os.environ, MOLINK_CONFIG_DIR=str(workdir))
     host_log = open(log_path.with_suffix(log_path.suffix + ".host"), "wb")

@@ -12,6 +12,7 @@ stub probe so no real 24 h wait is needed.
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import os
 import socket
@@ -199,6 +200,56 @@ def main() -> int:
             time.sleep(0.1)
         check(not Path(f"/proc/{pid}").exists(),
               f"stub host pid {pid} is cleaned up after the probe exits")
+
+        # 7. A log that already holds a run is not silently truncated; --force
+        # overwrites it, and the same workdir works again once the lock is
+        # released (a second launcher on a shared workdir is refused).
+        log.write_text("previous run\n", encoding="utf-8")
+        port = free_port()
+        refused = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(port),
+             "--workdir", str(workdir), "--log", str(log),
+             "--minutes", "1", "--no-report"],
+            capture_output=True, text=True, timeout=30)
+        check(refused.returncode == 2 and "already has data" in refused.stderr,
+              f"existing log refused: {refused.returncode} {refused.stderr}")
+        check(log.read_text(encoding="utf-8") == "previous run\n",
+              "refused launch leaves the old log untouched")
+
+        forced = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(free_port()),
+             "--workdir", str(workdir), "--log", str(log),
+             "--minutes", "1", "--no-report", "--force"],
+            capture_output=True, text=True, timeout=60)
+        check(forced.returncode == 0,
+              f"--force overwrites: {forced.returncode} {forced.stdout} {forced.stderr}")
+        check("previous run" not in log.read_text(encoding="utf-8"),
+              "--force replaces the old log content")
+
+        held_lock = workdir / "soak.lock"
+        with open(held_lock, "a+") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            blocked = subprocess.run(
+                [sys.executable, str(SCRIPT), "--core", str(host),
+                 "--probe", str(probe), "--port", str(free_port()),
+                 "--workdir", str(workdir),
+                 "--log", str(tmp_path / "other.log"),
+                 "--minutes", "1", "--no-report"],
+                capture_output=True, text=True, timeout=30)
+            check(blocked.returncode == 2 and "already using" in blocked.stderr,
+                  f"shared workdir refused: {blocked.returncode} {blocked.stderr}")
+            check(not (tmp_path / "other.log").exists(),
+                  "blocked launch does not create the new log")
+        again = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(free_port()),
+             "--workdir", str(workdir), "--log", str(tmp_path / "third.log"),
+             "--minutes", "1", "--no-report"],
+            capture_output=True, text=True, timeout=60)
+        check(again.returncode == 0,
+              f"lock is released after exit: {again.returncode} {again.stderr}")
 
     print("PASS: soak launch")
     return 0
