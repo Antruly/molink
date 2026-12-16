@@ -5208,7 +5208,7 @@ app.get("/api/state",
              const unsigned long parsed =
                  std::strtoul(id_text->c_str(), &end, 10);
              if (end == id_text->c_str() || *end != '\0' || parsed == 0 ||
-                 parsed > std::numeric_limits<uint32_t>::max()) {
+                 parsed > (std::numeric_limits<uint32_t>::max)()) {
                resp.status(400).json_str(R"({"code":"invalid_session_id"})");
                resp.end();
                return;
