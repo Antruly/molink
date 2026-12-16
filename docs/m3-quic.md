@@ -83,6 +83,14 @@ INFO session.transport.fallback reason=peer-not-quic transport=ws peer=127.0.0.1
 `sanitize_message` / `is_secret_key` 会对诊断日志的字段做脱敏；这里没有敏感字段，
 `transport=`、`carrier=`、`reason=` 都会原样保留。
 
+同一份判定还写进 `/api/stats` 的每个会话行：`transport` 对象带 `label`、`protocol`、
+`path`、`carrier`（`quic`/`fallback`）与回落时的 `reason`，由 `dataplane::choose()`
+按传输自报的信息重新算一次，口径与上面的日志行一致（字段说明见 `docs/protocol.md`）。
+统计面板的会话行据此显示承载标签，悬停给出回落原因——不用去翻宿主控制台就知道某位
+观众是不是在 QUIC 上。会话的传输对象在会话存续期间不变，所以轮询不会让标签跳变。
+本机构建没有 OpenSSL 时宿主会写 `molink tls: this build has no OpenSSL`，此时
+QUIC/HTTP3 监听不可用，`carrier` 为 `fallback`、`reason` 为 `quic-unavailable`。
+
 ## 5. 文件通道的可靠、有序与背压
 
 文件通道原本就是“可靠有序 + 拉取驱动 + 应用层背压”：

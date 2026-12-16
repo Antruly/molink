@@ -57,6 +57,7 @@
 #include "server_status_json.h"
 #include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
+#include "transport/dataplane.h"
 #include "ui_store.h"
 #include "util.h"
 #include "version.h"
@@ -5055,6 +5056,29 @@ app.get("/api/state",
                 item["backlog_bytes"] = transport->video_backlog_bytes();
                 item["control_backlog_bytes"] =
                     transport->control_backlog_bytes();
+                // Which carrier moves this session's control and file bytes,
+                // and why it is not QUIC. This is the same decision
+                // session_controller::start logs as `session transport=...`
+                // and the fallback diagnostic, computed from the transport's
+                // own report so the stats panel can name a QUIC session (or a
+                // viewer that fell back) without reading the host console.
+                // The decision is pure and depends only on the transport plus
+                // the host's two QUIC door flags, so polling cannot drift it.
+                const dataplane::decision plane = dataplane::choose(
+                    {transport->data_carrier(), transport->data_carrier_path(),
+                     transport->is_open()},
+                    {deps.quic_available && deps.quic_available->load(),
+                     deps.http3_available && deps.http3_available->load()});
+                uvcpp_json carrier;
+                carrier["label"] = plane.label;
+                carrier["protocol"] = transport->data_carrier();
+                carrier["path"] = transport->data_carrier_path();
+                carrier["carrier"] =
+                    plane.carrier_kind == dataplane::kind::quic
+                        ? std::string("quic")
+                        : std::string("fallback");
+                if (!plane.reason.empty()) carrier["reason"] = plane.reason;
+                item["transport"] = std::move(carrier);
               }
               item["input_events"] = s.input_events;
               // Milliseconds since this viewer's last injected event, so a

@@ -885,6 +885,23 @@ export interface HostStatsViewer {
   age_ms: number
 }
 
+/// Which carrier moves this session's control and file bytes, and why it is
+/// not QUIC. Mirrors the `session transport=...` line the host prints when a
+/// viewer connects; absent on cores that predate it.
+export interface HostStatsTransport {
+  /// Short label: "quic", "ws", "http3", "quic-relay", "ws-relay", ...
+  label?: string
+  /// Protocol name the transport reports ("quic" / "http3" / "websocket").
+  protocol?: string
+  /// "direct", "relay" or a P2P path.
+  path?: string
+  /// "quic" when the carrier really is QUIC, "fallback" otherwise.
+  carrier?: string
+  /// Why QUIC was not used: peer-not-quic | quic-unavailable |
+  /// relay-fallback | carrier-closed. Empty on a QUIC carrier.
+  reason?: string
+}
+
 export interface HostStatsSession {
   id: number
   session: string
@@ -939,6 +956,8 @@ export interface HostStatsSession {
   /// Reliable-channel bytes (input/clipboard replies) waiting behind a full
   /// write window.
   control_backlog_bytes: number
+  /// Carrier of the control/file channel for this viewer.
+  transport?: HostStatsTransport
   viewer: HostStatsViewer
 }
 

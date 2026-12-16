@@ -347,6 +347,16 @@ close code `1008` 关闭——主机不认识那个布局，不做“试试看�
 `/api/stats` 的会话行带同样的 `channels_requested` 与 `channels_refused`，统计面板据此把
 “对端没要”和“宿主没给”分开显示。
 
+`/api/stats` 的会话行还带 `transport` 对象，描述这条会话的控制与文件字节走什么承载、
+为什么没有走 QUIC，内容与会话开始时的 `session transport=...` 日志行同源
+（`docs/m3-quic.md` §2/§4）：`label`（`quic` / `ws` / `http3` / `quic-relay` /
+`ws-relay` 等，与控制台标签一致）、`protocol`（传输自报的协议名）、`path`
+（`direct` / `relay` / P2P 路径）、`carrier`（`quic` 或 `fallback`），回落时还有
+`reason`（`peer-not-quic` / `quic-unavailable` / `relay-fallback` / `carrier-closed`），
+QUIC 承载时没有 `reason`。这些字段来自 `dataplane::choose()`，与会话启动时写日志用的
+是同一次判定，所以统计面板能直接说出某位观众是否在 QUIC 上、没在的话原因是什么，
+不必去翻宿主控制台。老内核没有这个对象。
+
 Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12.76 起）：
 
 | 页面（`intent`） | 声明 |

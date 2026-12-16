@@ -8,6 +8,7 @@ import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
 import { formatKbps, streamSummary } from '../lib/host-stream'
+import { sessionTransport } from '../lib/transport-stats'
 import { useAppStore } from '../store/app'
 
 function duration(ms: number): string {
@@ -463,6 +464,22 @@ export function HostStatsCard() {
             // what it is receiving now. Two viewers can sit on different
             // codecs, so this is per session.
             const stream = streamSummary(session.stream_codec, session.stream_kbps)
+            // Carrier of this viewer's control/file bytes, in the same words
+            // the host console prints as `session transport=...`. Its hover
+            // text names the fallback reason when QUIC was not used.
+            const carrier = sessionTransport(session.transport)
+            const carrierHint = carrier
+              ? carrier.quic
+                ? t('stats.transportQuicHint', { label: carrier.label })
+                : carrier.reason
+                  ? t('stats.transportFallbackHint', {
+                      label: carrier.label,
+                      reason: t(`stats.transportReasons.${carrier.reason}`, {
+                        defaultValue: carrier.reason,
+                      }),
+                    })
+                  : t('stats.transportLabelHint', { label: carrier.label })
+              : ''
             return (
               <div
                 key={session.id}
@@ -492,6 +509,14 @@ export function HostStatsCard() {
                 ) : null}
                 {stream ? (
                   <span className="tabular-nums text-muted/80">{stream}</span>
+                ) : null}
+                {carrier ? (
+                  <span
+                    className={carrier.quic ? 'chip chip-on' : 'chip'}
+                    title={carrierHint}
+                  >
+                    {carrier.label}
+                  </span>
                 ) : null}
                 <span className="ml-auto tabular-nums">
                   {session.viewer.paint_fps > 0

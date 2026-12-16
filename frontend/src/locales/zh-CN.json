@@ -742,7 +742,16 @@
       "terminal": "终端"
     },
     "channelsRefused": "未授予：{{names}}",
-    "channelsRefusedHint": "对端在 hello 里请求了这些通道，但宿主没有提供：可能是远程终端开关已关闭，或该用途的连接本来就不接收画面。"
+    "channelsRefusedHint": "对端在 hello 里请求了这些通道，但宿主没有提供：可能是远程终端开关已关闭，或该用途的连接本来就不接收画面。",
+    "transportQuicHint": "该连接的控制与文件流量走 QUIC（{{label}}），与宿主控制台打印的承载一致。",
+    "transportFallbackHint": "该连接的控制与文件流量走 {{label}}，未使用 QUIC：{{reason}}",
+    "transportLabelHint": "该连接的控制与文件流量走 {{label}}（{{reason}}）。",
+    "transportReasons": {
+      "peer-not-quic": "宿主在服务 QUIC，但对端从别的协议接入",
+      "quic-unavailable": "本机没有可用的 QUIC 监听",
+      "relay-fallback": "中继阶梯选中了非 QUIC 端点",
+      "carrier-closed": "传输在会话开始前就已关闭"
+    }
   },
   "service": {
     "promptTitle": "安装后台服务？",
