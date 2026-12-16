@@ -1638,6 +1638,91 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 nc_core.kill()
 
+        # A host with input switched off must explain itself instead of
+        # leaving "none"/"disabled" on its own: services.input is "none" and
+        # services.input_note names the switch, and every endpoint a page
+        # polls before a session exists repeats the same reason, so a chip
+        # can say why clicks do nothing without the host's stderr.
+        ni_port = free_port()
+        ni_dir = os.path.join(workdir, "noinput")
+        os.makedirs(ni_dir, exist_ok=True)
+        shutil.copyfile(os.path.join(workdir, "settings"),
+                        os.path.join(ni_dir, "settings"))
+        ni_core = start_core(args.core, ni_dir, ni_port, ["--no-input"])
+        try:
+            if check(wait_for_host(ni_port, time.time() + 20),
+                     "no-input core answers /healthz"):
+                ni_services = http_json(ni_port, "/healthz").get("services", {})
+                ni_note = "input disabled by configuration"
+                check(ni_services.get("input") == "none",
+                      f"no-input host names the switch "
+                      f"({ni_services.get('input')})")
+                check(ni_services.get("input_note") == ni_note,
+                      f"no-input host says why in /healthz "
+                      f"({ni_services.get('input_note')!r})")
+                ni_state = http_json(ni_port, "/api/state").get("input") or {}
+                check(ni_state.get("backend") == "none",
+                      f"no-input host names the switch in /api/state "
+                      f"({ni_state.get('backend')!r})")
+                check(ni_state.get("available") is False,
+                      f"no-input host says input is unavailable in /api/state "
+                      f"({ni_state.get('available')!r})")
+                check(ni_state.get("note") == ni_note,
+                      f"no-input host says why in /api/state "
+                      f"({ni_state.get('note')!r})")
+                ni_device = http_json(ni_port, "/api/device")
+                ni_api = ni_device.get("token", "")
+                ni_dev = ni_device.get("input") or {}
+                check(ni_dev.get("backend") == "none",
+                      f"no-input host names the switch in /api/device "
+                      f"({ni_dev.get('backend')!r})")
+                check(ni_dev.get("available") is False,
+                      f"no-input host says input is unavailable in /api/device "
+                      f"({ni_dev.get('available')!r})")
+                check(ni_dev.get("note") == ni_note,
+                      f"no-input host says why in /api/device "
+                      f"({ni_dev.get('note')!r})")
+                ni_info = (http_json(ni_port, "/api/info", token=ni_api)
+                           .get("input") or {})
+                check(ni_info.get("backend") == "none",
+                      f"no-input host names the switch in /api/info "
+                      f"({ni_info.get('backend')!r})")
+                check(ni_info.get("note") == ni_note,
+                      f"no-input host says why in /api/info "
+                      f"({ni_info.get('note')!r})")
+                ni_stats = (http_json(ni_port, "/api/stats", token=ni_api)
+                            .get("input") or {})
+                check(ni_stats.get("backend") == "none",
+                      f"no-input host names the switch in /api/stats "
+                      f"({ni_stats.get('backend')!r})")
+                check(ni_stats.get("note") == ni_note,
+                      f"no-input host says why in /api/stats "
+                      f"({ni_stats.get('note')!r})")
+                ni_welcome = asyncio.run(welcome_of(
+                    ni_port, http_json(ni_port, "/api/device")["code"]["value"]))
+                check(ni_welcome.get("input") is False,
+                      f"no-input welcome withholds input "
+                      f"({ni_welcome.get('input')!r})")
+                check(ni_welcome.get("input_backend") == "none",
+                      f"no-input welcome names the missing backend "
+                      f"({ni_welcome.get('input_backend')!r})")
+                ni_token = http_json(ni_port, "/api/device")["code"]["value"]
+                ni_gate = asyncio.run(channel_gate_session(
+                    ni_port, ni_token, ["video", "input"],
+                    {"type": "input", "k": "move", "x": 4, "y": 4},
+                    args.timeout))
+                check(ni_gate["error"] is not None and
+                      "not_implemented" in ni_gate["error"] and
+                      "unavailable" in ni_gate["error"],
+                      f"input traffic on a no-input host is refused as "
+                      f"unavailable ({ni_gate['error']})")
+        finally:
+            ni_core.terminate()
+            try:
+                ni_core.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                ni_core.kill()
+
         # The core's default bind is `::` with dual-stack on, so the same
         # listener must answer an IPv6 client while IPv4 keeps working. A
         # runner without IPv6 loopback reports the gap instead of failing.

@@ -61,6 +61,13 @@ struct api_deps {
   /// /api/state, /api/info and /api/stats all report this one string, so a
   /// monitor never has to scrape the host's stderr for the reason.
   std::string clipboard_note;
+  /// Why input is absent or cannot reach the desktop, in the same words
+  /// /healthz reports as services.input_note: the --no-input switch, the
+  /// factory error, or the backend's own reach note (a macOS host without the
+  /// Accessibility grant). /healthz, /api/state, /api/device, /api/info and
+  /// /api/stats all report this one string, so "none" and the reason for it
+  /// never come from different places.
+  std::string input_note;
   std::shared_ptr<lock_state> lock;
   std::shared_ptr<network_settings> network;
   /// This machine's persisted identity, used only while the directory has not

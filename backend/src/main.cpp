@@ -240,6 +240,7 @@ void print_ready(const molink::core_config& cfg, int port,
                  const std::string& token, const std::string& client_token,
                  const std::string& capture_backend,
                  const std::string& input_backend,
+                 const std::string& input_note,
                  const std::string& clipboard_backend,
                  const std::string& clipboard_note,
                  const std::string& audio_backend, const std::string& audio_note,
@@ -287,6 +288,10 @@ void print_ready(const molink::core_config& cfg, int port,
   j["tile_size"] = tile_size;
   j["change_threshold"] = change_threshold;
   j["input"] = input_backend;
+  // Why input is off or cannot reach the desktop, the same string /healthz
+  // reports as services.input_note: without it a shell only sees "none" and
+  // cannot tell --no-input from a factory that failed.
+  if (!input_note.empty()) j["input_note"] = input_note;
   // Which clipboard backend this process built, so a shell or a support log
   // can tell "clipboard off" from "clipboard started but nothing is copied".
   j["clipboard"] = clipboard_backend;
@@ -770,6 +775,12 @@ int main(int argc, char** argv) {
       capture ? capture->current_display() : -1);
 
   std::shared_ptr<input_injector> input;
+  // Why input is off or cannot reach the desktop, in the same words /healthz
+  // reports as services.input_note: the --no-input switch, the factory error,
+  // or the backend's own reach note (a macOS host without the Accessibility
+  // grant). Without it "none" on every endpoint reads like a code fault
+  // instead of an operator decision.
+  std::string input_note;
   if (!cfg.no_input) {
     std::string input_error;
     const bool wayland_capture =
@@ -782,13 +793,17 @@ int main(int argc, char** argv) {
     if (created) {
       input = std::move(created);
     } else {
-      std::fprintf(stderr, "molink input: %s\n", input_error.c_str());
+      input_note = input_error.empty() ? "no input backend" : input_error;
+      std::fprintf(stderr, "molink input: %s\n", input_note.c_str());
     }
+  } else {
+    input_note = "input disabled by configuration";
   }
   if (input) {
     // A backend that cannot reach the desktop says so once here and in
     // /healthz, so "injection does nothing" is not read as a code fault.
     if (const char* note = input->note()) {
+      if (*note != '\0') input_note = note;
       diag().log(diag_level::warn, "input.permission", note,
                  {{"backend", input->backend()}});
       std::fprintf(stderr, "molink input: %s\n", note);
@@ -917,6 +932,7 @@ int main(int argc, char** argv) {
   deps.capture = capture;
   deps.capture_note = capture_note;
   deps.input = input;
+  deps.input_note = input_note;
   deps.clipboard = clipboard;
   deps.clipboard_disabled = cfg.no_clipboard;
   deps.clipboard_note = clipboard_note;
@@ -1431,6 +1447,7 @@ int main(int argc, char** argv) {
   if (cfg.print_ready_json) {
     print_ready(cfg, port, auth->local_session_token(), client_token,
                 capture->backend(), input ? input->backend() : "none",
+                input_note,
                 clipboard ? clipboard->backend()
                           : (cfg.no_clipboard ? "disabled" : "none"),
                 clipboard_note, audio_backend, audio_note, identity.device_id,
@@ -1471,7 +1488,10 @@ int main(int argc, char** argv) {
               << "\n"
 #endif
               << "  udp:     " << cfg.udp_port << " (reserved)\n"
-              << "  input:   " << (input ? input->backend() : "disabled")
+              << "  input:   " << (input ? input->backend() : "none")
+              << (input_note.empty()
+                      ? std::string()
+                      : std::string(" (") + input_note + ")")
               << "\n"
               << "  clipboard: "
               << (clipboard ? clipboard->backend()
