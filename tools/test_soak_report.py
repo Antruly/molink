@@ -161,6 +161,42 @@ def main() -> int:
     check(missing.returncode == 1 and "cannot read log" in missing.stdout,
           "missing log reports a readable failure")
 
+    # 13. --progress reads a running log without giving a verdict: counters and
+    #     the host RSS range seen so far, exit 0 because rows are present.
+    live = [cycle(i).replace("rss=  89.4MB", f"rss=  {60.0 + i * 0.5:4.1f}MB")
+            for i in range(1, 6)]
+    live.append(cycle(6, "FAIL (terminal_disabled)")
+                .replace("rss=  89.4MB", "rss=  63.0MB"))
+    running_log = "\n".join(live) + "\n"
+    progress = run(running_log, "--progress")
+    check(progress.returncode == 0, f"progress on running log exits 0: {progress.stdout}")
+    check("soak progress: running" in progress.stdout, "progress names the state")
+    check("6 rows, 5 ok, 1 failed (last #6 FAIL)" in progress.stdout,
+          "progress counts rows and failures")
+    check("start=60.5MB current=63.0MB min=60.5MB peak=63.0MB samples=6"
+          in progress.stdout, "progress reports the RSS range")
+    check("failure: cycle 6: terminal_disabled" in progress.stdout,
+          "progress names the last failure")
+    check("soak report:" not in progress.stdout,
+          "progress does not print a verdict")
+
+    # 14. Progress on a finished log says finished and includes the summary;
+    #     an explicit FAIL line is carried along.
+    finished = run(clean_log(), "--progress")
+    check(finished.returncode == 0 and "soak progress: finished" in finished.stdout,
+          "progress on a finished log says finished")
+    check("cycles=40 ok=40 failed=0 elapsed=86400.4s" in finished.stdout,
+          "progress on a finished log includes the summary")
+    lost_text = clean_log() + "FAIL: host pid 9 disappeared at cycle 41; stopping\n"
+    lost = run(lost_text, "--progress")
+    check(lost.returncode == 0 and "FAIL: host pid 9 disappeared" in lost.stdout,
+          "progress echoes a FAIL line from the log")
+
+    # 15. Progress on a log with no cycle rows exits 1 and says so.
+    empty = run("\n", "--progress")
+    check(empty.returncode == 1 and "no cycle rows yet" in empty.stdout,
+          "progress on an empty log exits 1")
+
     print("PASS: soak report")
     return 0
 
