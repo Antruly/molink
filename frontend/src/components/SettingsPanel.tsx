@@ -20,15 +20,18 @@ import {
   disableTwoFactor,
   enableTwoFactor,
   fetchServerConfig,
+  fetchTelegramBind,
   fetchTwoFactor,
   postServerConfig,
   publicDeviceId,
   type AuthCode,
   type SecuritySettings,
   type ServerConfig,
+  type TelegramBind,
 } from '../lib/api'
 import { useAppStore } from '../store/app'
 import { settingsFailureNoteKey } from '../lib/settings-failure'
+import { telegramNavStatus } from '../lib/telegram-status'
 import { AboutPanel } from './AboutPanel'
 import { DiagLogPanel } from './DiagLogPanel'
 import { PortMapPanel } from './PortMapPanel'
@@ -1150,8 +1153,45 @@ export function SettingsPanel() {
   const setLongTermCode = useAppStore((state) => state.setLongTermCode)
   const setAuthCode = useAppStore((state) => state.setAuthCode)
   const device = useAppStore((state) => state.device)
+  const token = useAppStore((state) => state.token)
   const setCodePolicy = useAppStore((state) => state.setCodePolicy)
   const [section, setSection] = useState<SettingsSection>('general')
+  // `undefined` means no answer yet; null means the fetch failed or the core
+  // is too old to know `/api/telegram/bind`. The nav dot stays muted then.
+  const [telegramBind, setTelegramBind] = useState<
+    TelegramBind | null | undefined
+  >(undefined)
+  const [telegramHintKey, setTelegramHintKey] = useState('telegram.loading')
+  const onTelegramStatus = useCallback(
+    (bind: TelegramBind | null, hintKey?: string) => {
+      setTelegramBind(bind)
+      setTelegramHintKey(hintKey ?? 'telegram.loading')
+    },
+    [],
+  )
+  const telegramStatus = telegramNavStatus(telegramBind, telegramHintKey)
+  const telegramTitle = telegramStatus.chatId
+    ? t('telegram.chat', { id: telegramStatus.chatId })
+    : t(telegramStatus.hintKey)
+
+  useEffect(() => {
+    if (!open || !localMode) return
+    let cancelled = false
+    void fetchTelegramBind(token ?? '').then(
+      (next) => {
+        if (!cancelled) onTelegramStatus(next)
+      },
+      () => {
+        if (!cancelled) {
+          setTelegramBind(null)
+          setTelegramHintKey('telegram.error')
+        }
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, localMode, token, onTelegramStatus])
 
   useEffect(() => {
     if (!open) return
@@ -1200,6 +1240,9 @@ export function SettingsPanel() {
                 type="button"
                 onClick={() => setSection(id)}
                 aria-current={section === id ? 'page' : undefined}
+                title={
+                  id === 'telegram' && localMode ? telegramTitle : undefined
+                }
                 className={
                   'flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] transition ' +
                   (section === id
@@ -1209,6 +1252,13 @@ export function SettingsPanel() {
               >
                 <Icon size={15} />
                 {t(label)}
+                {id === 'telegram' && localMode ? (
+                  <span
+                    aria-hidden="true"
+                    data-telegram-state={telegramStatus.state}
+                    className={`ml-auto h-1.5 w-1.5 shrink-0 rounded-full ${telegramStatus.tone}`}
+                  />
+                ) : null}
               </button>
             ))}
           </nav>
@@ -1241,7 +1291,7 @@ export function SettingsPanel() {
 
             {section === 'telegram' ? (
               localMode ? (
-                <TelegramPanel />
+                <TelegramPanel onStatus={onTelegramStatus} />
               ) : (
                 <p className="text-[12px] leading-relaxed text-muted">
                   {t('settings.localOnly')}

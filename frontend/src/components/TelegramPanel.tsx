@@ -1,5 +1,5 @@
 import { Check, Copy, Loader2, RefreshCw, Send } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, fetchTelegramBind, type TelegramBind } from '../lib/api'
 import { useAppStore } from '../store/app'
@@ -13,24 +13,43 @@ function errorCode(caught: unknown): string {
 /// Loopback-only bind status. The core prints the same six-digit code to the
 /// console on startup when no chat id is configured, so this page is a
 /// convenient copy of that code rather than a second source of truth.
-export function TelegramPanel() {
+export function TelegramPanel({
+  onStatus,
+}: {
+  /// Lets the settings nav keep its Telegram dot in step with this panel's
+  /// refreshes. The second argument names the hint key when no payload came
+  /// back; it is omitted on success.
+  onStatus?: (bind: TelegramBind | null, hintKey?: string) => void
+} = {}) {
   const { t } = useTranslation()
   const token = useAppStore((state) => state.token)
   const [state, setState] = useState<LoadState>('loading')
   const [bind, setBind] = useState<TelegramBind | null>(null)
   const [copied, setCopied] = useState(false)
+  const onStatusRef = useRef(onStatus)
+  useEffect(() => {
+    onStatusRef.current = onStatus
+  })
 
   const refresh = useCallback(async () => {
     try {
       const next = await fetchTelegramBind(token ?? '')
       setBind(next)
       setState('ready')
+      onStatusRef.current?.(next)
     } catch (caught) {
       const code = errorCode(caught)
       setBind(null)
       // Older cores have no bind endpoint; that is not an error worth
       // shouting about, just a row that cannot be rendered.
-      setState(code === 'http_404' ? 'unsupported' : 'error')
+      const nextState = code === 'http_404' ? 'unsupported' : 'error'
+      setState(nextState)
+      onStatusRef.current?.(
+        null,
+        nextState === 'unsupported'
+          ? 'telegram.unsupported'
+          : 'telegram.error',
+      )
     }
   }, [token])
 
