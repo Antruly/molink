@@ -686,6 +686,7 @@
     "telegramValue": "已发送 {{sent}} · 失败 {{failed}}",
     "telegramBinding": "等待绑定",
     "telegramHint": "已订阅：{{events}}",
+    "telegramEventDelivery": "事件投递：已发 {{sent}} · 失败 {{failed}} · 丢弃 {{dropped}}",
     "telegramEventAccess": "访问请求",
     "telegramEventSession": "会话事件",
     "telegramEventAlert": "宿主告警",

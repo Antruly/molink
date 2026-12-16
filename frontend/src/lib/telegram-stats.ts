@@ -27,6 +27,46 @@ export function telegramEvents(
   return events
 }
 
+export interface TelegramEventCounters {
+  events_sent?: number
+  events_failed?: number
+  events_dropped?: number
+}
+
+export interface TelegramEventDelivery {
+  sent: number
+  failed: number
+  dropped: number
+}
+
+/// Session-event delivery totals behind the panel's Telegram row. The value
+/// line counts access-request sends, so `failed` stays at zero while the
+/// session events path (which sends once and never retries) silently drops
+/// messages; this reads the same counters the `telegram.event` log lines use.
+/// Returns null for a core old enough to omit all three fields: "this core
+/// cannot say" is not "zero dropped".
+export function telegramEventDelivery(
+  telegram: TelegramEventCounters | null | undefined,
+): TelegramEventDelivery | null {
+  if (!telegram) return null
+  if (
+    telegram.events_sent === undefined &&
+    telegram.events_failed === undefined &&
+    telegram.events_dropped === undefined
+  ) {
+    return null
+  }
+  const count = (value: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? Math.floor(value)
+      : 0
+  return {
+    sent: count(telegram.events_sent),
+    failed: count(telegram.events_failed),
+    dropped: count(telegram.events_dropped),
+  }
+}
+
 export interface TelegramBindingState {
   bound?: boolean
   binding?: boolean

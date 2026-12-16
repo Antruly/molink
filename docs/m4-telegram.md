@@ -191,6 +191,8 @@ python3 tools/telegram_probe.py --core build/molink-core --workdir /tmp/tg-probe
 以及 core 日志与诊断日志里都不出现完整 token。`/api/stats` 的 `telegram` 块给出
 `enabled`、`chat_id`、`access_requests` / `session_events` / `alerts` 订阅和与日志同源的计数器
 （`sent`/`failed`/`commands`/`events_sent` 等），统计面板据此显示「已发送 · 失败」一行，
+悬停文字在订阅列表后追加事件投递计数（事件已发/失败/丢弃，取 `events_sent`/`events_failed`/
+`events_dropped`；老核省略这三个字段时只显示订阅，不补 0），
 悬停列出已订阅的事件（访问请求、会话事件、宿主告警），与启动行 `(events: ...)` 同源；
 探针回读该块并断言完整 token 不在其中。入站部分用假 `getUpdates` 验证：
 其他 chat 的命令不改状态；绑定 chat 的 `/approve <编号>` 让对应 viewer 收到 welcome，

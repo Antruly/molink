@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 
 import {
   telegramBindPhase,
+  telegramEventDelivery,
   telegramEvents,
   telegramEventLabelKey,
 } from './telegram-stats.ts'
@@ -60,4 +61,35 @@ test('bind phase separates bound, waiting for the bind code, and old cores', () 
 
 test('bound wins over a stale binding flag', () => {
   assert.equal(telegramBindPhase({ bound: true, binding: true }), 'bound')
+})
+
+test('event delivery is absent when an old core omits all three counters', () => {
+  assert.equal(telegramEventDelivery(undefined), null)
+  assert.equal(telegramEventDelivery({}), null)
+  assert.deepEqual(telegramEventDelivery({ events_sent: 2 }), {
+    sent: 2,
+    failed: 0,
+    dropped: 0,
+  })
+})
+
+test('event delivery reports sent, failed and dropped counts', () => {
+  assert.deepEqual(
+    telegramEventDelivery({
+      events_sent: 7,
+      events_failed: 1,
+      events_dropped: 3,
+    }),
+    { sent: 7, failed: 1, dropped: 3 },
+  )
+})
+
+test('event delivery coerces missing or invalid counters to zero', () => {
+  assert.deepEqual(
+    telegramEventDelivery({
+      events_failed: -4,
+      events_dropped: Number.NaN,
+    }),
+    { sent: 0, failed: 0, dropped: 0 },
+  )
 })

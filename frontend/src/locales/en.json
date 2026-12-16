@@ -686,6 +686,7 @@
     "telegramValue": "{{sent}} sent · {{failed}} failed",
     "telegramBinding": "waiting for bind",
     "telegramHint": "Subscribed: {{events}}",
+    "telegramEventDelivery": "Event delivery: {{sent}} sent · {{failed}} failed · {{dropped}} dropped",
     "telegramEventAccess": "access requests",
     "telegramEventSession": "session events",
     "telegramEventAlert": "host alerts",
