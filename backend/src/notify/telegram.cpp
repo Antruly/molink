@@ -223,6 +223,33 @@ http_answer http_call(const std::string& url, const std::string* payload,
 
 }  // namespace
 
+bool send_alert_sync(const telegram_config& config, const std::string& text,
+                     std::string& error) {
+  if (config.token.empty() || config.chat_id.empty()) {
+    error = "telegram alert destination is not configured";
+    return false;
+  }
+  const std::string url = send_message_url(config);
+  if (url.empty()) {
+    error = "telegram api base or bot token is invalid";
+    return false;
+  }
+  const std::string body = send_message_payload(config.chat_id, text, "");
+  const http_answer answer = http_call(url, &body, kRequestTimeoutMs);
+  if (!answer.transport_ok) {
+    error = answer.error;
+    return false;
+  }
+  const send_outcome outcome = parse_send_outcome(answer.status, answer.body);
+  if (!outcome.ok) {
+    error = outcome.error.empty()
+                ? "telegram api answered status " + std::to_string(outcome.status)
+                : outcome.error;
+    return false;
+  }
+  return true;
+}
+
 telegram_notifier::telegram_notifier(
     telegram_config config, std::string device_name,
     std::shared_ptr<access_request_registry> registry,
@@ -317,7 +344,7 @@ void telegram_notifier::run() {
     }
 
     send_session_events();
-    if (!registry_) continue;
+    if (!registry_ || !config_.access_requests) continue;
 
     const uint64_t tick_now = steady_ms();
     if (tick_now - last_poll_ms_ >= kUpdatesIntervalMs) {

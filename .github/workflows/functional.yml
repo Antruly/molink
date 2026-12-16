@@ -167,6 +167,9 @@ jobs:
           python3 tools/telegram_bind_probe.py \
             --core backend/build/molink-core \
             --workdir "$RUNNER_TEMP/telegram-bind"
+          python3 tools/telegram_port_alert_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/telegram-port"
 
       # IPv6 V2: the default bind is `::`, so the same listener has to answer
       # an IPv6 client. A runner without IPv6 loopback says so and moves on.

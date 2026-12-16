@@ -102,6 +102,9 @@ telegram_config parse_telegram_config(env_lookup lookup) {
         name == "session_events") {
       config.session_events = true;
     }
+    if (name == "alert" || name == "alerts") {
+      config.alerts = true;
+    }
     if (comma == std::string::npos) break;
     start = comma + 1;
   }
@@ -110,12 +113,12 @@ telegram_config parse_telegram_config(env_lookup lookup) {
 
 bool telegram_usable(const telegram_config& config) {
   return !config.token.empty() && !config.chat_id.empty() &&
-         (config.access_requests || config.session_events);
+         (config.access_requests || config.session_events || config.alerts);
 }
 
 bool telegram_startable(const telegram_config& config) {
   return !config.token.empty() &&
-         (config.access_requests || config.session_events);
+         (config.access_requests || config.session_events || config.alerts);
 }
 
 std::string parse_bind_command(const std::string& text) {
@@ -309,6 +312,17 @@ std::string method_text(const std::string& reason) {
 }
 
 }  // namespace
+
+std::string port_busy_alert_text(const std::string& device_name, int port) {
+  std::string text = "「";
+  text += device_name.empty() ? "这台电脑" : bounded(device_name, 64);
+  text += "」启动失败\n";
+  text += "原因：端口 ";
+  text += std::to_string(port);
+  text += " 已被占用，另一个实例可能正在运行。\n";
+  text += "本次没有开始监听。";
+  return text;
+}
 
 std::string session_event_text(const std::string& device_name,
                                const session_event& event) {

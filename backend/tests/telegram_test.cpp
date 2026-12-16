@@ -126,6 +126,35 @@ void test_session_event_config() {
   expect(alias.session_events, "the plural spelling and case are accepted");
 }
 
+void test_alert_config() {
+  auto only = config_from({
+      {"MOLINK_TELEGRAM_BOT_TOKEN", "1:x"},
+      {"MOLINK_TELEGRAM_CHAT_ID", "42"},
+      {"MOLINK_TELEGRAM_EVENTS", "alert"},
+  });
+  expect(only.alerts && !only.access_requests && !only.session_events,
+         "alert alone is recognised as a subscription");
+  expect(molink::notify::telegram_startable(only),
+         "alert alone can start the notifier");
+  expect(molink::notify::telegram_usable(only),
+         "alert alone is a usable destination");
+  const auto plural = config_from({
+      {"MOLINK_TELEGRAM_BOT_TOKEN", "1:x"},
+      {"MOLINK_TELEGRAM_CHAT_ID", "42"},
+      {"MOLINK_TELEGRAM_EVENTS", "access_request, alerts"},
+  });
+  expect(plural.alerts && plural.access_requests,
+         "the plural spelling is accepted beside another event");
+  const std::string text = molink::notify::port_busy_alert_text("书房主机", 28418);
+  expect(contains(text, "「书房主机」启动失败"),
+         "the port alert names the machine and the failure");
+  expect(contains(text, "28418"), "the port alert carries the port number");
+  expect(contains(text, "已被占用"), "the port alert says the port is taken");
+  expect(contains(molink::notify::port_busy_alert_text("", 40701),
+                  "「这台电脑」启动失败"),
+         "an unnamed host still produces a readable port alert");
+}
+
 void test_session_event_text() {
   molink::notify::session_event closed;
   closed.type = molink::notify::session_event::kind::closed;
@@ -681,6 +710,7 @@ int main() {
   test_config_full();
   test_config_gates();
   test_session_event_config();
+  test_alert_config();
   test_session_event_text();
   test_session_event_queue();
   test_session_event_gate();
