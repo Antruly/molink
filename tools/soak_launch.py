@@ -201,6 +201,32 @@ def wait_ready(port: int, host: subprocess.Popen, timeout: float) -> None:
     raise LaunchError(f"/healthz did not answer within {timeout:g}s ({last})")
 
 
+def install_stop_handlers():
+    """Turn SIGTERM/SIGINT/SIGHUP into SystemExit so `finally` cleans up.
+
+    Without a handler Python dies on SIGTERM without unwinding, leaving the
+    host and probe running and holding the port -- the next run then refuses
+    to start with `port ... is already in use`. Later signals are ignored so
+    a second stop request cannot interrupt the cleanup itself.
+    """
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    previous = {}
+
+    def stop(signum, _frame):
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    for sig in signals:
+        previous[sig] = signal.signal(sig, stop)
+    return previous
+
+
+def restore_handlers(previous: dict) -> None:
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run a moLink host in a throwaway config dir and soak it.")
@@ -265,9 +291,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"launch: another soak launcher is already using {workdir}",
               file=sys.stderr)
         return 2
+    previous_handlers = install_stop_handlers()
     try:
         return run_soak(args, core, web_root, probe, workdir, log_path)
     finally:
+        restore_handlers(previous_handlers)
         lock.close()
 
 

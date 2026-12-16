@@ -24,6 +24,10 @@ portal 的授权记录，真采集会停在共享弹窗上、连 `/healthz` 都�
 `log already has data: <path> (use --force to overwrite)` 退出 2，只有显式加 `--force`
 才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。
 
+启动器收到 `SIGTERM` / `SIGINT` / `SIGHUP` 时先停探针再停宿主，退出码为 `128+信号`
+（`SIGTERM` 为 143），锁随之释放；这样停掉瞬态 unit 或关会话不会留下占着端口的孤儿宿主，
+下一次运行也不会因此报 `port ... is already in use`。
+
 宿主用 `--host 127.0.0.1` 启动，只绑定回环。core 的默认 `--host` 是 `::`（双栈通配），
 设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
 让局域网连上这些端口，所以启动器直接把监听地址收窄到回环，探针仍从 `127.0.0.1` 连入。
