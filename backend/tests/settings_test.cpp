@@ -258,6 +258,8 @@ void test_network_family_settings(const fs::path& dir) {
     std::ofstream out(settings_path, std::ios::binary | std::ios::trunc);
     out << "device_name=legacy-host\n";
     out << "stun_server=stun.example:3478\n";
+    out << "advertise=192.168.2.112:28400\n";
+    out << "custom_future_key=keep-me\n";
   }
 
   const molink::app_settings legacy = molink::load_settings();
@@ -266,7 +268,8 @@ void test_network_family_settings(const fs::path& dir) {
   expect(legacy.net_family_preference == "auto",
          "an old settings file without net_family_preference defaults to auto");
   expect(legacy.device_name == "legacy-host" &&
-             legacy.stun_server == "stun.example:3478",
+             legacy.stun_server == "stun.example:3478" &&
+             legacy.advertise == "192.168.2.112:28400",
          "reading an old file keeps its other keys");
 
   molink::auth_state auth(legacy);
@@ -275,8 +278,11 @@ void test_network_family_settings(const fs::path& dir) {
          "the defaults are written explicitly");
   expect(contains(saved, "net_family_preference=auto\n"),
          "the default preference is written explicitly");
-  expect(contains(saved, "device_name=legacy-host\n"),
+  expect(contains(saved, "device_name=legacy-host\n") &&
+             contains(saved, "advertise=192.168.2.112:28400\n"),
          "rewriting the file keeps unrelated keys");
+  expect(contains(saved, "custom_future_key=keep-me\n"),
+         "rewriting the file keeps keys this release does not know");
 
   expect(auth.set_network_settings(false, "ipv4"),
          "a valid network policy is accepted");

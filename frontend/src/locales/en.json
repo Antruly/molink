@@ -226,7 +226,7 @@
     "ipv6Enabled": "Enable IPv6",
     "ipv6EnabledHint": "When off, no IPv6 address is used: no IPv6 dial, no IPv6 ICE candidate, and no IPv6 attempt in the logs.",
     "familyPreference": "Address family priority",
-    "familyAuto": "Automatic (recommended)",
+    "familyAuto": "Automatic",
     "familyIpv6": "Prefer IPv6",
     "familyIpv4": "Prefer IPv4",
     "familyHint": "Automatic: try IPv6 for 1 second, fall back to IPv4, and periodically re-probe IPv6. Changes apply to the next dial immediately.",

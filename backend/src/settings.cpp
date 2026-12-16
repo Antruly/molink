@@ -61,6 +61,73 @@ int parse_int(const std::string& value, int fallback) {
   }
 }
 
+/// Keys owned by save_settings(): every line for these is rewritten from the
+/// current app_settings, so an old copy in the file must not be carried over
+/// as an "unknown" line. Kept in sync with the load_settings branches and the
+/// stream below.
+bool is_managed_setting_key(const std::string& key) {
+  static const char* const kManaged[] = {
+      "allow_remote_access",
+      "host_only",
+      "allow_web_client",
+      "discovery_enabled",
+      "allow_access_requests",
+      "access_policy",
+      "allow_sync_between_sessions",
+      "encrypt_remote",
+      "encrypt_lan",
+      "service_desired_running",
+      "diag_logs_enabled",
+      "port_forward_enabled",
+      "file_sandbox",
+      "file_sandbox_roots",
+      "download_root",
+      "terminal_enabled",
+      "show_remote_cursor",
+      "ip_allowlist",
+      "av1_enabled",
+      "av1_full_frame",
+      "av1_device",
+      "av1_speed",
+      "av1_qp",
+      "av1_max_area_percent",
+      "av1_threads",
+      "keyframe_interval_seconds",
+      "audio_quality",
+      "device_name",
+      "advertise",
+      "avatar",
+      "server_enabled",
+      "server_url",
+      "server_invite",
+      "server_ca",
+      "server_insecure_tls",
+      "stun_server",
+      "net_ipv6_enabled",
+      "net_family_preference",
+      "video_mode",
+      "stream_enter_percent",
+      "stream_codec",
+      "stream_qp",
+      "stream_bitrate_kbps",
+      "stream_fps",
+      "stream_rate_mode",
+      "stream_format",
+      "long_term_code",
+      "temp_mode",
+      "temp_code",
+      "temp_uses",
+      "temp_remaining",
+      "single_code_enabled",
+      "multi_code_enabled",
+      "temp_rotated_day",
+  };
+  for (const char* candidate : kManaged) {
+    if (key == candidate) return true;
+  }
+  return false;
+}
+
 /// Cloudflare Origin CA root (https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/).
 /// The built-in directory's certificate is issued by this CA; public trust
 /// stores do not include it, so the client carries a copy.
@@ -345,8 +412,11 @@ void save_settings(const app_settings& settings) {
   // The port-forward manager persists its rows as `port_mapping=` lines in
   // this same file. They are not part of app_settings, so carry them across a
   // settings rewrite instead of dropping the user's mappings whenever an
-  // unrelated setting changes.
+  // unrelated setting changes. Unknown keys (for example one written by a
+  // newer release, or a user's own note) are carried across too: a legacy
+  // file missing the two network keys must not lose anything else on save.
   std::vector<std::string> port_mapping_lines;
+  std::vector<std::string> unknown_setting_lines;
   {
     std::ifstream existing(path, std::ios::binary);
     std::string line;
@@ -355,7 +425,13 @@ void save_settings(const app_settings& settings) {
       const std::string trimmed = trim(line);
       if (trimmed.rfind("port_mapping=", 0) == 0) {
         port_mapping_lines.push_back(trimmed);
+        continue;
       }
+      const std::size_t eq = trimmed.find('=');
+      if (eq == std::string::npos || eq == 0 || trimmed[0] == '#') continue;
+      const std::string key = trim(trimmed.substr(0, eq));
+      if (key.empty() || is_managed_setting_key(key)) continue;
+      unknown_setting_lines.push_back(trimmed);
     }
   }
 
@@ -400,6 +476,7 @@ void save_settings(const app_settings& settings) {
          << settings.keyframe_interval_seconds << "\n";
   stream << "audio_quality=" << settings.audio_quality << "\n";
   stream << "device_name=" << settings.device_name << "\n";
+  stream << "advertise=" << single_line(settings.advertise) << "\n";
   stream << "avatar=" << settings.avatar << "\n";
   stream << "server_enabled=" << (settings.server_enabled ? 1 : 0) << "\n";
   stream << "server_url=" << settings.server_url << "\n";
@@ -438,6 +515,9 @@ void save_settings(const app_settings& settings) {
          << "\n";
   stream << "temp_rotated_day=" << settings.temp_rotated_day << "\n";
   for (const std::string& line : port_mapping_lines) {
+    stream << line << "\n";
+  }
+  for (const std::string& line : unknown_setting_lines) {
     stream << line << "\n";
   }
   std::string write_error;

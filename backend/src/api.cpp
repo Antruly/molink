@@ -3661,6 +3661,10 @@ app.get("/api/state",
                if (it->is_boolean()) {
                  out = it->get<bool>() ? "1" : "0";
                  present = true;
+               } else if (it->is_number()) {
+                 const double value = it->get<double>();
+                 out = value == 1.0 ? "1" : (value == 0.0 ? "0" : "\x01");
+                 present = true;
                } else if (it->is_string()) {
                  out = it->get<std::string>();
                  present = true;
