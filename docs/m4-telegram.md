@@ -14,7 +14,7 @@ token 放进去等于交给任何能打开设置页的页面）。运行 core �
 | `MOLINK_TELEGRAM_BOT_TOKEN` | 是 | `@BotFather` 给的 token，日志里只出现 `123456:***` |
 | `MOLINK_TELEGRAM_CHAT_ID` | 否 | 接收消息的 chat id；不填则进入绑定流程（见 §2.4），也可以用它直接指定 |
 | `MOLINK_TELEGRAM_API_BASE` | 否 | 默认 `https://api.telegram.org`；探针用本地假 Bot API 替换 |
-| `MOLINK_TELEGRAM_EVENTS` | 否 | 默认 `access_request`；可写 `access_request,session_event`，未知事件名忽略，不会“看起来订阅了” |
+| `MOLINK_TELEGRAM_EVENTS` | 否 | 默认 `access_request`；可写 `access_request,session_event,alert`，未知事件名忽略，不会“看起来订阅了” |
 
 token 缺失、或事件列表里没有已知事件，功能保持关闭，启动时打一行原因：
 
@@ -147,6 +147,16 @@ molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
 - 本地自测见 `tools/test-release-notify.py`（假 Bot API，覆盖缺 token/chat、
   资产链接、正式/测试渠道、HTTP 失败与截断）。
 
+### 2.7 宿主告警：启动时端口被占
+
+订阅里加上 `alert` 后，core 启动时 HTTP 端口已被占用的情况下会在退出前同步推一条
+纯文本告警（`「主机名」启动失败 / 原因：端口 28418 已被占用… / 本次没有开始监听。`），
+目标取 `MOLINK_TELEGRAM_CHAT_ID` 或之前 `/bind` 保存的 chat；未绑定 chat 时不发送，
+`{"event":"busy"}` 启动行与退出码 1 保持不变。告警与 Stderr 一行
+`molink: telegram alert sent: port 28418 busy (chat …)`（失败为 `telegram alert failed`）。
+它不经过通知线程：进程马上退出，线程先停，再用一次同步 Bot API 调用送出。只订阅
+`alert` 时通知线程不轮询访问请求（`access_request` 未订阅就不读命令与待批准表）。
+
 ## 3. 验证
 
 平台无关单测（配置解析、消息与 JSON 转义、Bot API 应答解析、去重/退避状态机）：
@@ -191,7 +201,17 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
 `/api/telegram/bind` 变为 `{bound:true,chat_id,code:""}`、`telegram_chat` 内容与 0600 权限、
 重启后不带环境 chat id 仍以保存的 chat 启动、`bound from the saved chat` 行、日志无完整 token。
 
-两个探针都作为 `Functional` 的 `linux` 作业中 `Telegram alert and binding acceptance`
+端口被占告警探针（占住端口后启动 core，检查同步告警与退出行为）：
+
+```
+python3 tools/telegram_port_alert_probe.py --core build/molink-core --workdir /tmp/tg-port
+```
+
+覆盖：退出码 1 与 `{"event":"busy","port":N}`、恰好一条 `sendMessage` 到配置 chat、
+文本含端口与「已被占用」、Stderr 的 `telegram alert sent` 行、启动行 `(events: alert)`、
+日志无完整 token，以及未订阅 `alert` 时冲突不发消息。
+
+三个探针都作为 `Functional` 的 `linux` 作业中 `Telegram alert and binding acceptance`
 （假 Bot API）一步的固定门禁，每个 PR 都会跑：都只连回环、不访问外网，runner 上不需要
 真 token。
 
@@ -207,3 +227,5 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
   `1008 kicked by host` 关闭，`closed` 事件把原因原样带出，Telegram 消息显示
   「原因：kicked by host (1008)」；验证见 `tools/session_kick_probe.py`。
 - 发布完成通知已在 CI 侧接入，见 §2.6。
+- 端口被占告警已接入：`alert` 事件在启动监听失败时同步推一条消息，见 §2.7，
+  探针 `tools/telegram_port_alert_probe.py` 进 linux 作业。

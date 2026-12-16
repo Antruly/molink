@@ -22,6 +22,10 @@ struct telegram_config {
   /// working subscription.
   bool access_requests = false;
   bool session_events = false;
+  /// Host alerts that do not belong to a session: currently the HTTP port
+  /// already being taken at startup. Sent once, synchronously, before the
+  /// process exits.
+  bool alerts = false;
 };
 
 /// One thing that happened on the host, independent of the Bot API. Produced
@@ -60,6 +64,14 @@ struct session_event {
 ///   方式：验证码
 std::string session_event_text(const std::string& device_name,
                                const session_event& event);
+
+/// The startup failure alert when the HTTP port is already held by another
+/// process:
+///
+///   「zwy-unbuntu26」启动失败
+///   原因：端口 28418 已被占用，另一个实例可能正在运行。
+///   本次没有开始监听。
+std::string port_busy_alert_text(const std::string& device_name, int port);
 
 /// `getenv`, but injectable: the parsing rules are unit-tested with a fake
 /// environment, and nothing else in the module reads the process environment.

@@ -1194,6 +1194,10 @@ int main(int argc, char** argv) {
       if (!events.empty()) events += ",";
       events += "session_event";
     }
+    if (telegram_config.alerts) {
+      if (!events.empty()) events += ",";
+      events += "alert";
+    }
     if (!telegram->chat_id().empty()) {
       std::fprintf(stderr,
                    "molink: telegram alerts to chat %s via bot %s (events: %s%s)\n",
@@ -1214,7 +1218,7 @@ int main(int argc, char** argv) {
     // setting is wrong instead of looking configured.
     std::fprintf(stderr,
                  "molink: telegram alerts off: MOLINK_TELEGRAM_EVENTS lists no "
-                 "known event (access_request, session_event)\n");
+                 "known event (access_request, session_event, alert)\n");
   } else if (!telegram_config.token.empty() ||
              !telegram_config.chat_id.empty()) {
     std::fprintf(stderr,
@@ -1307,6 +1311,25 @@ int main(int argc, char** argv) {
     // ready line that will never come.
     std::cout << "{\"event\":\"busy\",\"port\":" << cfg.port << "}"
               << std::endl;
+    // The HTTP port is taken by another instance. That is the one host alert
+    // the dying process can still deliver: the bot token, destination and
+    // API base are already parsed, so send it before exiting instead of
+    // leaving the conflict silent. The notifier thread is stopped first so
+    // the two never talk to the Bot API at the same time.
+    if (telegram) telegram->stop();
+    if (telegram_config.alerts && !telegram_config.chat_id.empty()) {
+      std::string alert_error;
+      const std::string text = notify::port_busy_alert_text(
+          auth->settings().device_name, cfg.port);
+      if (notify::send_alert_sync(telegram_config, text, alert_error)) {
+        std::fprintf(stderr,
+                     "molink: telegram alert sent: port %d busy (chat %s)\n",
+                     cfg.port, telegram_config.chat_id.c_str());
+      } else {
+        std::fprintf(stderr, "molink: telegram alert failed: %s\n",
+                     alert_error.c_str());
+      }
+    }
     note_exit_reason(exit_reason::listen_failed);
     log_app_exit("listen-failed", 1);
     return 1;

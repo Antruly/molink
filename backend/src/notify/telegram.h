@@ -14,6 +14,17 @@
 
 namespace molink {
 
+namespace notify {
+
+/// Sends one plain-text alert synchronously, for events that happen outside
+/// the notifier's loop (the startup port conflict, before the process exits).
+/// Requires both halves of the destination in @p config; nothing is sent
+/// otherwise. The error string never contains the token.
+bool send_alert_sync(const telegram_config& config, const std::string& text,
+                     std::string& error);
+
+}  // namespace notify
+
 class access_request_registry;
 
 namespace notify {
