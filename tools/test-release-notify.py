@@ -90,8 +90,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as work:
         assets_dir = os.path.join(work, "artifacts")
         os.makedirs(assets_dir)
-        names = ["molink_0.12.389_amd64.deb", "molink-0.12.389.AppImage",
-                 "molink setup 0.12.389.exe", "molink-0.12.389.dmg"]
+        names = ["molink_0.12.390_amd64.deb", "molink-0.12.390.AppImage",
+                 "molink setup 0.12.390.exe", "molink-0.12.390.dmg"]
         for name in names:
             with open(os.path.join(assets_dir, name), "w", encoding="utf-8") as f:
                 f.write("x")
@@ -103,7 +103,7 @@ def main() -> int:
         api = FakeApi()
         try:
             result = run(
-                ["--tag", "v0.12.389", "--artifacts", assets_dir],
+                ["--tag", "v0.12.390", "--artifacts", assets_dir],
                 {"MOLINK_TELEGRAM_API_BASE": api.base},
             )
             check(result.returncode == 0, "no token exits success")
@@ -117,7 +117,7 @@ def main() -> int:
         api = FakeApi()
         try:
             result = run(
-                ["--tag", "v0.12.389", "--artifacts", assets_dir],
+                ["--tag", "v0.12.390", "--artifacts", assets_dir],
                 {"MOLINK_TELEGRAM_API_BASE": api.base,
                  "MOLINK_TELEGRAM_BOT_TOKEN": TOKEN},
             )
@@ -133,7 +133,7 @@ def main() -> int:
         api = FakeApi()
         try:
             result = run(
-                ["--tag", "v0.12.389", "--artifacts", assets_dir,
+                ["--tag", "v0.12.390", "--artifacts", assets_dir,
                  "--repo", "Antruly/molink", "--channel", "prerelease"],
                 {"MOLINK_TELEGRAM_API_BASE": api.base,
                  "MOLINK_TELEGRAM_BOT_TOKEN": TOKEN,
@@ -148,18 +148,18 @@ def main() -> int:
             check(req["body"].get("disable_web_page_preview") is True,
                   "preview is disabled")
             text = req["body"]["text"]
-            check("https://github.com/Antruly/molink/releases/tag/v0.12.389"
+            check("https://github.com/Antruly/molink/releases/tag/v0.12.390"
                   in text, "message links the release page")
             check("开发测试构建" in text, "pre-release channel is labelled")
             for name in names:
                 encoded = name.replace(" ", "%20")
                 check(name in text, f"message names asset {name}")
                 check("https://github.com/Antruly/molink/releases/download/"
-                      f"v0.12.389/{encoded}" in text,
+                      f"v0.12.390/{encoded}" in text,
                       f"message links asset {name}")
             check(".hidden" not in text and "nested" not in text,
                   "hidden files and directories are not listed")
-            check("release.notify tag=v0.12.389" in result.stdout,
+            check("release.notify tag=v0.12.390" in result.stdout,
                   "success log line")
             check("assets=4" in result.stdout, "success log counts assets")
             check("status=200" in result.stdout, "success log has status")
@@ -190,7 +190,7 @@ def main() -> int:
         api = FakeApi(status=500)
         try:
             result = run(
-                ["--tag", "v0.12.389", "--artifacts", assets_dir],
+                ["--tag", "v0.12.390", "--artifacts", assets_dir],
                 {"MOLINK_TELEGRAM_API_BASE": api.base,
                  "MOLINK_TELEGRAM_BOT_TOKEN": TOKEN,
                  "MOLINK_TELEGRAM_CHAT_ID": CHAT},
@@ -209,10 +209,10 @@ def main() -> int:
             os.makedirs(many)
             for index in range(120):
                 with open(os.path.join(many, f"molink-package-{index:03d}-"
-                                       f"long-name-0.12.389.bin"), "w") as f:
+                                       f"long-name-0.12.390.bin"), "w") as f:
                     f.write("x")
             result = run(
-                ["--tag", "v0.12.389", "--artifacts", many],
+                ["--tag", "v0.12.390", "--artifacts", many],
                 {"MOLINK_TELEGRAM_API_BASE": api.base,
                  "MOLINK_TELEGRAM_BOT_TOKEN": TOKEN,
                  "MOLINK_TELEGRAM_CHAT_ID": CHAT},

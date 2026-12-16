@@ -191,6 +191,10 @@ python3 tools/telegram_bind_probe.py --core build/molink-core --workdir /tmp/tg-
 `/api/telegram/bind` 变为 `{bound:true,chat_id,code:""}`、`telegram_chat` 内容与 0600 权限、
 重启后不带环境 chat id 仍以保存的 chat 启动、`bound from the saved chat` 行、日志无完整 token。
 
+两个探针都作为 `Functional` 的 `linux` 作业中 `Telegram alert and binding acceptance`
+（假 Bot API）一步的固定门禁，每个 PR 都会跑：都只连回环、不访问外网，runner 上不需要
+真 token。
+
 ## 4. 当前覆盖与后续切片
 
 - 设置页展示已完成：`TelegramPanel` 挂在设置页「Telegram」页签上，按 §2.4 的
