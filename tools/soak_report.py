@@ -12,7 +12,9 @@ pair of eyes at the end of a long unattended run.
 Exit code 0 only for a run that meets every rule; 1 otherwise (including a
 log whose summary has not been written yet, which is how a still-running soak
 is reported without pretending it passed). `--markdown` prints the three
-summary lines ready to paste into docs/soak.md.
+summary lines ready to paste into docs/soak.md. `--progress` reads a log that
+is still being written and prints the counters and host RSS seen so far
+without giving a verdict.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from dataclasses import dataclass, field
 
 CYCLE_RE = re.compile(r"^\[\s*(\d+)\]\s+(\S+)\s+(ok|FAIL)\b(.*)$")
 FAIL_DETAIL_RE = re.compile(r"FAIL\s*\(([^)]*)\)")
+CYCLE_RSS_RE = re.compile(r"\brss=\s*([0-9.]+)MB\b")
 SUMMARY_RE = re.compile(
     r"^cycles=(\d+) ok=(\d+) failed=(\d+) elapsed=([0-9.]+)s[ \t]*$", re.M
 )
@@ -73,6 +76,7 @@ class SoakLog:
     rss_slope_reported: bool = False
     rss_problem: str = ""
     fail_lines: list[str] = field(default_factory=list)
+    rss_values: list[float] = field(default_factory=list)
 
 
 def parse_log(text: str, path: str = "<log>") -> SoakLog:
@@ -98,6 +102,9 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
             log.errors.append(
                 f"cycle {index}: {error}" if error else f"cycle {index}: FAIL"
             )
+        rss = CYCLE_RSS_RE.search(match.group(4))
+        if rss:
+            log.rss_values.append(float(rss.group(1)))
 
     summary = SUMMARY_RE.search(text)
     if summary:
@@ -224,6 +231,34 @@ def summary_lines(log: SoakLog) -> list[str]:
     return out
 
 
+def progress_lines(log: SoakLog) -> list[str]:
+    """What an in-flight log has shown so far; no verdict is implied."""
+    out = [f"log: {log.path}"]
+    if not log.rows:
+        out.append("soak progress: no cycle rows yet")
+        return out
+    state = "finished" if log.cycles is not None else "running"
+    out.append(f"soak progress: {state}")
+    out.append(
+        f"  cycles: {log.rows} rows, {log.ok_rows} ok, {log.fail_rows} failed "
+        f"(last #{log.last_index} {log.last_status})"
+    )
+    if log.rss_values:
+        out.append(
+            f"  rss: start={log.rss_values[0]:.1f}MB "
+            f"current={log.rss_values[-1]:.1f}MB "
+            f"min={min(log.rss_values):.1f}MB peak={max(log.rss_values):.1f}MB "
+            f"samples={len(log.rss_values)}"
+        )
+    if log.cycles is not None:
+        out.extend(f"  {line}" for line in summary_lines(log))
+    for line in log.fail_lines:
+        out.append(f"  FAIL: {line}")
+    for error in log.errors[-3:]:
+        out.append(f"  failure: {error}")
+    return out
+
+
 def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]:
     passed = not problems
     out = [f"soak report: {'PASS' if passed else 'FAIL'}", f"log: {log.path}"]
@@ -283,6 +318,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the summary lines and problems as markdown for docs/soak.md",
     )
+    parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="print counters and host RSS from a log still being written "
+             "(no verdict; exit 0 when the log has cycle rows)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -293,6 +334,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     log = parse_log(text, args.log)
+    if args.progress:
+        for line in progress_lines(log):
+            print(line)
+        return 0 if log.rows else 1
+
     problems = verdict(
         log,
         min_hours=args.min_hours,

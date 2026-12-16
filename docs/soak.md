@@ -102,6 +102,19 @@ python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原
 `run has not finished` 并退出 1，不会被当成通过。规则自身的正反例见
 `python3 tools/test_soak_report.py`（`version-sources` 作业每个 PR 都跑）。
 
+长稳还在写日志时用 `--progress` 看当前进度（不给通过/不通过判定，日志有周期行即退出 0）：
+
+```
+$ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
+log: /home/zwy/molink-soak/soak-2026-12-17.log
+soak progress: running
+  cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
+  rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
+```
+
+周期行里的 `rss=` 逐条汇总成起点/当前/最小/峰值；出现失败或 `FAIL:` 行时一起列出，
+已结束的日志会改成 `soak progress: finished` 并附上三行摘要。
+
 ## 4. 已知限制
 
 - RSS 采样只覆盖 Linux；Windows 宿主需要另开 `tasklist /FI "PID eq N"` 或性能计数器
