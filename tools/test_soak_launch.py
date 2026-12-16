@@ -108,8 +108,14 @@ def main() -> int:
 
     # 2. The core is bound to the dedicated port and the probe gets pid/code.
     core_argv = launcher.core_command(Path("/x/molink-core"), 28518, None)
-    check(core_argv[:3] == ["/x/molink-core", "--port", "28518"],
+    check(core_argv[:5] == ["/x/molink-core", "--host", "127.0.0.1",
+                            "--port", "28518"],
           f"core argv: {core_argv}")
+    # The core's default `::` listens on every interface (remote access is
+    # only refused in the connection hook); an unattended test host must not
+    # be reachable from the LAN in the first place.
+    check("--host 127.0.0.1" in " ".join(core_argv),
+          "soak host binds loopback only")
     check("--no-capture" in core_argv, "soak host does not touch the screen")
     joined_core = " ".join(core_argv)
     for flag, value in (("--http3-port", "28519"), ("--quic-port", "28520"),

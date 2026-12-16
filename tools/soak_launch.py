@@ -92,9 +92,15 @@ def core_command(core: Path, port: int, web_root: Path | None,
     fight over the default 28419..28422 range. `--no-capture` keeps the soak
     off the screen: a fresh config dir has no Wayland portal restore token, so
     a real capture would sit in the share dialog and never print /healthz.
+    `--host 127.0.0.1` binds local-only: the core's default `::` keeps the
+    listener wildcard so the settings toggle can take effect without a
+    restart, and `allow_remote_access=0` only rejects remote clients in the
+    connection hook. A throwaway soak host has no reason to accept those
+    connections at all.
     """
     command = [
         str(core),
+        "--host", "127.0.0.1",
         "--port", str(port),
         "--http3-port", str(port + 1),
         "--quic-port", str(port + 2),
