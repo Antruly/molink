@@ -90,7 +90,10 @@ def core_command(core: Path, port: int, web_root: Path | None,
     """Build the host argv.
 
     The side ports are derived from --port so two hosts on one machine never
-    fight over the default 28419..28422 range. `--no-capture` keeps the soak
+    fight over the default 28419..28422 range, and `--webtransport-port` too:
+    it defaults to UDP 28424, which the desktop host already owns, and the
+    soak host would log `could not listen on 127.0.0.1:28424` on every start.
+    `--no-capture` keeps the soak
     off the screen: a fresh config dir has no Wayland portal restore token, so
     a real capture would sit in the share dialog and never print /healthz.
     `--host 127.0.0.1` binds local-only: the core's default `::` keeps the
@@ -107,6 +110,7 @@ def core_command(core: Path, port: int, web_root: Path | None,
         "--quic-port", str(port + 2),
         "--tcp-data-port", str(port + 3),
         "--udp-port", str(port + 4),
+        "--webtransport-port", str(port + 5),
     ]
     if capture == "synthetic":
         command.append("--no-capture")
