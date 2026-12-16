@@ -1,9 +1,10 @@
 name: CI
 
 on:
-  # 开发期只靠本地门禁（cmake build + ctest + 前端 build）；CI 只在发布版本时跑，
-  # 避免每个开发 PR 排队 20–40 分钟把迭代拖成串行。
+  # 开发期只做「各平台能编译通过」的轻量检查（Linux / Windows / Android），
+  # 不出安装包、不发版；打包只走 tag 触发的 Release Desktop。macOS 作业只在 tag 时跑。
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -202,6 +203,7 @@ jobs:
         run: cmake --build shell/windows/build --config Release
 
   macos-shell:
+    if: github.ref_type == 'tag'
     runs-on: macos-latest
     # The shell links a WebView2 SDK download plus the native UI; the default
     # job budget was not enough and every run was cancelled mid-build.
@@ -284,7 +286,7 @@ jobs:
         run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|adaptive_input)$" --output-on-failure
 
   macos-core:
-    if: vars.UVCPP_REPO != ''
+    if: vars.UVCPP_REPO != '' && github.ref_type == 'tag'
     # The core binary and a version print are the compile/link gate. Building
     # every test target on a 3-core runner ran ~90 minutes and ended with "the
     # hosted runner lost communication with the server", so only the
