@@ -18,6 +18,12 @@
 `tools/soak_report.py` 给判定。默认 `--no-capture`（合成帧）：新配置目录没有 Wayland
 portal 的授权记录，真采集会停在共享弹窗上、连 `/healthz` 都不会起来。
 
+启动器还带两道防误覆盖的保护：同一个配置目录上持有一把 `soak.lock`（flock，进程退出
+即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，
+不会让两个宿主共写一份配置；目标日志或同名 `.host` 已非空时以
+`log already has data: <path> (use --force to overwrite)` 退出 2，只有显式加 `--force`
+才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。
+
 宿主用 `--host 127.0.0.1` 启动，只绑定回环。core 的默认 `--host` 是 `::`（双栈通配），
 设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
 让局域网连上这些端口，所以启动器直接把监听地址收窄到回环，探针仍从 `127.0.0.1` 连入。
