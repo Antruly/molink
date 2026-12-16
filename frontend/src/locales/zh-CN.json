@@ -864,6 +864,7 @@
     "sent": "已发送",
     "attachmentTooLarge": "{{name}} 超过 {{limit}}，请改用文件传输",
     "uploadFailed": "附件发送失败，点击红色感叹号重试",
+    "uploadFailedReason": "附件上传失败：{{reason}}",
     "attachmentNameTooLong": "附件名称过长，无法放进一条聊天消息",
     "sendFailed": "消息发送失败",
     "messageTooLong": "消息过长",

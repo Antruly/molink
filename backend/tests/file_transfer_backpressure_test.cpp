@@ -950,6 +950,28 @@ void test_consecutive_uploads_in_one_session() {
   expect(count_partials(home) == 0,
          "consecutive uploads leave no temporary .part behind");
 
+  // A refusal must echo the offer token too, so a late rejection cannot be
+  // mistaken for the reply to the next upload on the same channel.
+  json.clear();
+  transfer.offer("CON.txt", 1, home.string(), -1, 0, std::string(),
+                 std::string(), "req-bad");
+  expect(!json.empty() &&
+             json.back().find("\"action\":\"reject\"") !=
+                 std::string::npos &&
+             json.back().find("\"request\":\"req-bad\"") !=
+                 std::string::npos,
+         "a rejected offer echoes its request token");
+  json.clear();
+  transfer.offer("huge.bin", molink::file_transfer::kMaxFileBytes + 1,
+                 home.string(), -1, 0, std::string(), std::string(),
+                 "req-huge");
+  expect(!json.empty() &&
+             json.back().find("\"action\":\"reject\"") !=
+                 std::string::npos &&
+             json.back().find("\"request\":\"req-huge\"") !=
+                 std::string::npos,
+         "an oversized offer rejection echoes its request token");
+
   remove_tree(home);
 }
 
