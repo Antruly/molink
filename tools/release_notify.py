@@ -11,7 +11,7 @@ repository tree. When either is missing the script prints one skip line and
 exits 0: a release without Telegram configured is still a valid release.
 
 Usage:
-    python3 tools/release_notify.py --tag v0.12.389 --artifacts artifacts \\
+    python3 tools/release_notify.py --tag v0.12.390 --artifacts artifacts \\
         --repo Antruly/molink --channel prerelease
 """
 
@@ -124,7 +124,7 @@ def send_message(api_base: str, token: str, chat_id: str, text: str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True, help="release tag, e.g. v0.12.389")
+    parser.add_argument("--tag", required=True, help="release tag, e.g. v0.12.390")
     parser.add_argument("--artifacts", default="",
                         help="directory holding the published assets")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY",
