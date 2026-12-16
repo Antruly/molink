@@ -17,6 +17,7 @@
 #include <net/uvcpp_tcp_client.h>
 #include <handle/uvcpp_timer.h>
 #include <uvcpp/uvcpp_config.h>
+#include <uvcpp/uvcpp_threadpool.h>
 #include <webapp/uvcpp_web_app.h>
 #include <webapp/uvcpp_web_json.h>
 #include <webapp/uvcpp_web_ws.h>
@@ -445,6 +446,12 @@ int run_update_cli(const molink::core_config& cfg) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // libuv 的线程池默认只有 4 条线程，异步文件 IO / DNS 都排在它后面，
+  // 文件传输和终端通道一忙就会互相堵。必须在第一次往线程池投递之前设，
+  // 所以放在 main 最前面；用户显式设了有效值时沿用用户的。
+  if (!uvcpp::uvcpp_threadpool_size_is_set()) {
+    uvcpp::uvcpp_set_threadpool_size(0);
+  }
   molink::platform::prepare_process();
   molink::init_frame_surface_from_env();
   using namespace molink;
