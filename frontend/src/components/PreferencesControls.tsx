@@ -223,13 +223,6 @@ function NetworkFamilyControls({
     useState<FamilyPreference>(savedPreference)
   const [note, setNote] = useState<string | null>(null)
 
-  useEffect(() => {
-    setIpv6Enabled(savedIpv6)
-  }, [savedIpv6])
-  useEffect(() => {
-    setPreference(savedPreference)
-  }, [savedPreference])
-
   const apply = async (values: {
     ipv6Enabled?: boolean
     familyPreference?: FamilyPreference
@@ -1247,6 +1240,7 @@ export function PreferencesControls({
 
       {showNetwork && security ? (
         <NetworkFamilyControls
+          key={`${security.network?.ipv6_enabled !== false}:${security.network?.family_preference ?? 'auto'}`}
           security={security}
           onSave={saveSecurity}
         />
