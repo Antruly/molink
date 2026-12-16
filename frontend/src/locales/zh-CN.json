@@ -664,6 +664,7 @@
     "sessions": "会话（认证/全部）",
     "queue": "队列深度",
     "memory": "宿主内存",
+    "memoryHint": "启动以来峰值：{{peak}}",
     "cpu": "宿主 CPU",
     "audio": "音频",
     "audioOff": "未启用",

@@ -24,6 +24,7 @@ host_stats summarise(const host_stats_input& input) {
   out.sessions = input.sessions;
   out.authenticated_sessions = input.authenticated_sessions;
   out.rss_bytes = input.rss_bytes;
+  out.rss_peak_bytes = input.rss_peak_bytes;
   out.cpu_percent = input.cpu_percent;
   out.cpu_measured = input.cpu_measured;
 

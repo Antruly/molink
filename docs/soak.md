@@ -72,6 +72,10 @@ python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原
 
 - RSS 采样只覆盖 Linux；Windows 宿主需要另开 `tasklist /FI "PID eq N"` 或性能计数器
   观察，探针仍能发现连接失败与进程退出（连接被拒）。
+- 宿主自己也在 `/api/stats` 的 `totals` 里报当前值与启动以来的峰值
+  （`rss_bytes` / `rss_peak_bytes`，Linux 取 `VmHWM`、Windows 取 `PeakWorkingSetSize`、
+  macOS 取 `ru_maxrss`），可与探针的外部采样互相对照；它只覆盖 `/api/stats` 被轮询到的
+  那一刻之前的最大页，不记每周期明细。
 - 一个周期只建一条会话，不模拟多观看端并发；并发场景用 `tools/stress_desktop.py`。
 - 长时间跑会在宿主诊断日志里留下大量 `session` 行，24 小时约几十万行；跑之前把
   `diag_logs_enabled` 设为 0，或接受磁盘占用。

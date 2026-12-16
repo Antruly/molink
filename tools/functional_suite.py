@@ -2185,6 +2185,18 @@ def main() -> int:
         check(rss < 600 * 1024 * 1024,
               f"host resident set stays under the 600 MB budget ({rss} bytes)")
         print(f"note: host resident set {rss / (1024 * 1024):.1f} MiB (budget 600 MiB)")
+        # A poll only sees the moment it lands; the ceiling is about the worst
+        # moment, so the host also reports its high-water mark. It has to be
+        # real, cover the current reading, and stay under the same budget.
+        rss_peak = int(totals.get("rss_peak_bytes", 0))
+        check(rss_peak > 0,
+              f"host reports its peak resident set ({rss_peak} bytes)")
+        check(rss_peak >= rss,
+              f"peak resident set covers the current one ({rss_peak} >= {rss})")
+        check(rss_peak < 600 * 1024 * 1024,
+              f"peak resident set stays under the 600 MB budget ({rss_peak} bytes)")
+        print(f"note: host peak resident set {rss_peak / (1024 * 1024):.1f} MiB "
+              f"(budget 600 MiB)")
 
         # Monitors are host-wide and come from the same list a welcome carries.
         # A backend that cannot enumerate must report count 0; reporting one

@@ -15,18 +15,30 @@
 
 namespace molink::platform {
 
-uint64_t process_rss_bytes() {
-  PROCESS_MEMORY_COUNTERS_EX counters = {};
-  counters.cb = sizeof(counters);
+namespace {
+
+bool read_memory_counters(PROCESS_MEMORY_COUNTERS_EX* counters) {
+  counters->cb = sizeof(*counters);
   // psapi.h maps this to K32GetProcessMemoryInfo (kernel32), so no import
   // library is added just for the stat panel.
-  if (!GetProcessMemoryInfo(GetCurrentProcess(),
-                            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(
-                                &counters),
-                            sizeof(counters))) {
-    return 0;
-  }
+  return GetProcessMemoryInfo(GetCurrentProcess(),
+                              reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(
+                                  counters),
+                              sizeof(*counters)) != 0;
+}
+
+}  // namespace
+
+uint64_t process_rss_bytes() {
+  PROCESS_MEMORY_COUNTERS_EX counters = {};
+  if (!read_memory_counters(&counters)) return 0;
   return static_cast<uint64_t>(counters.WorkingSetSize);
+}
+
+uint64_t process_peak_rss_bytes() {
+  PROCESS_MEMORY_COUNTERS_EX counters = {};
+  if (!read_memory_counters(&counters)) return 0;
+  return static_cast<uint64_t>(counters.PeakWorkingSetSize);
 }
 
 }  // namespace molink::platform
@@ -34,6 +46,7 @@ uint64_t process_rss_bytes() {
 #elif defined(__APPLE__)
 
 #include <mach/mach.h>
+#include <sys/resource.h>
 
 namespace molink::platform {
 
@@ -47,6 +60,13 @@ uint64_t process_rss_bytes() {
   return static_cast<uint64_t>(info.resident_size);
 }
 
+uint64_t process_peak_rss_bytes() {
+  struct rusage usage = {};
+  if (getrusage(RUSAGE_SELF, &usage) != 0) return 0;
+  // ru_maxrss is bytes on macOS; Linux reports the same field in kilobytes.
+  return static_cast<uint64_t>(usage.ru_maxrss);
+}
+
 }  // namespace molink::platform
 
 #else
@@ -54,6 +74,7 @@ uint64_t process_rss_bytes() {
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstring>
 
 namespace molink::platform {
 
@@ -70,6 +91,23 @@ uint64_t process_rss_bytes() {
   const long page = sysconf(_SC_PAGESIZE);
   if (page <= 0) return 0;
   return static_cast<uint64_t>(resident) * static_cast<uint64_t>(page);
+}
+
+uint64_t process_peak_rss_bytes() {
+  // VmHWM is the kernel's high-water mark for VmRSS, kept since exec, so a
+  // spike between two polls is still visible here.
+  std::FILE* file = std::fopen("/proc/self/status", "r");
+  if (file == nullptr) return 0;
+  char line[256];
+  unsigned long long peak_kb = 0;
+  while (std::fgets(line, sizeof(line), file) != nullptr) {
+    if (std::strncmp(line, "VmHWM:", 6) != 0) continue;
+    if (std::sscanf(line + 6, "%llu", &peak_kb) != 1) peak_kb = 0;
+    break;
+  }
+  std::fclose(file);
+  if (peak_kb == 0) return 0;
+  return static_cast<uint64_t>(peak_kb) * 1024ull;
 }
 
 }  // namespace molink::platform

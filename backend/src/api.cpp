@@ -4734,6 +4734,7 @@ app.get("/api/state",
             const pipeline_snapshot pipe = video_pipeline().peek();
             input.pipeline = pipe;
             input.rss_bytes = platform::process_rss_bytes();
+            input.rss_peak_bytes = platform::process_peak_rss_bytes();
             const auto sampled_at = std::chrono::steady_clock::now();
             const uint64_t now_us =
                 static_cast<uint64_t>(std::chrono::duration_cast<
@@ -4755,6 +4756,7 @@ app.get("/api/state",
             j["totals"]["authenticated_sessions"] =
                 summary.authenticated_sessions;
             j["totals"]["rss_bytes"] = summary.rss_bytes;
+            j["totals"]["rss_peak_bytes"] = summary.rss_peak_bytes;
             j["totals"]["cpu_percent"] = summary.cpu_percent;
             j["totals"]["cpu_measured"] = summary.cpu_measured;
             uvcpp_json pipeline;

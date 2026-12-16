@@ -31,6 +31,9 @@ struct host_stats {
   /// Resident set of the host process. 0 on a platform that cannot report it,
   /// so the panel can tell "unknown" from "empty".
   uint64_t rss_bytes = 0;
+  /// High-water mark of the resident set since the host started. 0 when the
+  /// platform cannot report it; otherwise >= `rss_bytes` for the same sample.
+  uint64_t rss_peak_bytes = 0;
   /// Share of one core the host process used over the last sampling interval,
   /// so 250 means two and a half cores busy. 0 is a real idle value, which is
   /// why `cpu_measured` exists.
@@ -81,6 +84,7 @@ struct host_stats_input {
   uint32_t sessions = 0;
   uint32_t authenticated_sessions = 0;
   uint64_t rss_bytes = 0;
+  uint64_t rss_peak_bytes = 0;
   double cpu_percent = 0.0;
   bool cpu_measured = false;
   pipeline_snapshot pipeline;
