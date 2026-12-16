@@ -96,6 +96,17 @@ function fileMessageOf(event: SessionEvent): FileMessage | null {
   return event.kind === 'file' ? event.message : null
 }
 
+let uploadSeq = 0
+
+/// Opaque token for one chat attachment offer. The host echoes it on `accept`
+/// (and `reject`); without it a late answer for another upload sharing the
+/// session -- the file panel or a timed-out chat attempt -- could be mistaken
+/// for this one.
+function nextUploadRequest(): string {
+  uploadSeq += 1
+  return `chat-${Date.now().toString(36)}-${uploadSeq.toString(36)}`
+}
+
 /// Upload one blob through the session's file channel. `name` must be a safe
 /// relative path such as `chat/report.docx`. Rejects on a host refusal, a lost
 /// session, an abort or a timeout; the caller turns that into a failed bubble.
@@ -110,6 +121,7 @@ export async function uploadChatFile(options: {
   if (!connection.isLive()) throw offlineError()
   if (signal?.aborted) throw abortedError()
 
+  const request = nextUploadRequest()
   let uploadId = 0
   let chunkSize = FALLBACK_CHUNK
   let confirmed = 0
@@ -145,6 +157,15 @@ export async function uploadChatFile(options: {
     switch (message.action) {
       case 'accept': {
         if (accepted || !message.id) return
+        // A newer host echoes our offer token; a tagged accept belonging to
+        // another transfer (file panel, clipboard sync) is not ours.
+        if (
+          message.request !== undefined &&
+          message.request !== '' &&
+          message.request !== request
+        ) {
+          return
+        }
         accepted = true
         uploadId = message.id
         chunkSize = message.chunk && message.chunk > 0
@@ -155,6 +176,13 @@ export async function uploadChatFile(options: {
         return
       }
       case 'reject':
+        if (
+          message.request !== undefined &&
+          message.request !== '' &&
+          message.request !== request
+        ) {
+          return
+        }
         fail(new Error(message.message ?? 'rejected'))
         return
       case 'error':
@@ -209,7 +237,7 @@ export async function uploadChatFile(options: {
   let completed = false
 
   try {
-    connection.sendFileAction('offer', { name, size: blob.size })
+    connection.sendFileAction('offer', { name, size: blob.size, request })
     const acceptedMessage = await withTimeout(
       acceptedDeferred.promise,
       OFFER_TIMEOUT_MS,
