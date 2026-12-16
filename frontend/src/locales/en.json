@@ -664,6 +664,7 @@
     "sessions": "Sessions (authed / all)",
     "queue": "Queue depth",
     "memory": "Host memory",
+    "memoryHint": "Peak since start: {{peak}}",
     "cpu": "Host CPU",
     "audio": "Audio",
     "audioOff": "Off",

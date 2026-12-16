@@ -244,7 +244,17 @@ export function HostStatsCard() {
           value={`${totals.authenticated_sessions}/${totals.sessions}`}
         />
         <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
-        <Metric label={t('stats.memory')} value={memory(totals.rss_bytes)} />
+        <Metric
+          label={t('stats.memory')}
+          value={memory(totals.rss_bytes)}
+          hint={
+            (totals.rss_peak_bytes ?? 0) > 0
+              ? t('stats.memoryHint', {
+                  peak: memory(totals.rss_peak_bytes ?? 0),
+                })
+              : undefined
+          }
+        />
         <Metric
           label={t('stats.cpu')}
           value={
