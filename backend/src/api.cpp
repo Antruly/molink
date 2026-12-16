@@ -943,6 +943,24 @@ app.get("/api/state",
             j["avatar"] = current_settings.avatar;
             j["platform"] = device_platform();
             j["session_type"] = deps.session_type;
+            // The capture backend and the reason it is not the platform's real
+            // grabber (synthetic on --no-capture, a missing screen-recording
+            // grant, a display server that never came up), the same pair
+            // /healthz reports as services.capture / services.capture_note.
+            // The page polls this endpoint before any session exists, so the
+            // screen chip can say what it grabs with (or why it cannot)
+            // without opening one.
+            {
+              uvcpp_json capture;
+              capture["available"] =
+                  deps.capture != nullptr && deps.capture->is_real();
+              capture["backend"] =
+                  deps.capture ? deps.capture->backend() : std::string("none");
+              if (!deps.capture_note.empty()) {
+                capture["note"] = deps.capture_note;
+              }
+              j["capture"] = std::move(capture);
+            }
             // What the clipboard backend reaches in this session, or why it
             // never came up (also when sync was switched off): a Wayland
             // host's clipboard is the X11 selection, i.e. the compositor
@@ -2788,6 +2806,23 @@ app.get("/api/state",
                 audio["note"] = deps.audio_note;
               }
               j["audio"] = std::move(audio);
+            }
+            // The capture object in the same shape /api/state and /api/info
+            // carry: whether the host runs its platform's real grabber,
+            // backend name (/healthz's services.capture: "synthetic" when
+            // capture was switched off or the grant is missing) and the
+            // why-not note, so the home page's screen chip can name the backend
+            // before any session exists.
+            {
+              uvcpp_json capture;
+              capture["available"] =
+                  deps.capture != nullptr && deps.capture->is_real();
+              capture["backend"] =
+                  deps.capture ? deps.capture->backend() : std::string("none");
+              if (!deps.capture_note.empty()) {
+                capture["note"] = deps.capture_note;
+              }
+              j["capture"] = std::move(capture);
             }
             // The clipboard object in the same shape /api/state and /api/info
             // carry: backend name (/healthz's services.clipboard, so "disabled"

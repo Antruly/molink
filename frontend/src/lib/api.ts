@@ -42,6 +42,12 @@ export interface DeviceInfo {
   host: string
   port: number
   capabilities: DeviceCapabilities
+  /// Capture backend in the same shape `/api/state` and `/api/info` use:
+  /// `available` is false on the synthetic frame source, `backend`/`note`
+  /// repeat `/healthz`'s `services.capture` / `services.capture_note`, so the
+  /// home page's screen chip can name what it grabs with (or why it cannot)
+  /// before any session exists.
+  capture?: { available?: boolean; backend?: string; note?: string }
   /// Loopback audio in the same shape `/api/state` and `/api/info` use:
   /// `backend` and `note` repeat `/healthz`'s `services.audio` /
   /// `services.audio_note`, so the home page can name the backend (or explain
@@ -249,7 +255,9 @@ export interface ServerState {
   /// unknown.
   session_type?: SessionType
   /// Active capture backend ("wayland-portal", "x11-shm", "synthetic").
-  capture?: { backend?: string }
+  /// `available` is false when the host is on its synthetic frame source;
+  /// `note` repeats `/healthz`'s `services.capture_note` (why it fell back).
+  capture?: { available?: boolean; backend?: string; note?: string }
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
   /// when screen sharing was granted but remote control was not.
   input?: { backend?: string; available?: boolean }

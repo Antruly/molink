@@ -24,6 +24,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
 import { audioChipHint } from '../lib/audio-stats'
+import { captureChipHint } from '../lib/capture-stats'
 import { clipboardChipHint } from '../lib/clipboard-stats'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
@@ -115,6 +116,16 @@ export function HomeView() {
           })
         : clipboardHintInfo.value
 
+  // The capture backend (or why the host is on synthetic frames) from
+  // /api/device's `capture` block, the same words /healthz carries; the screen
+  // chip explains itself before any session exists.
+  const captureHintInfo = captureChipHint(device?.capture)
+  const captureHint =
+    captureHintInfo === null
+      ? ''
+      : captureHintInfo.kind === 'backend'
+        ? t('session.captureBackendHint', { backend: captureHintInfo.value })
+        : captureHintInfo.value
   const [noteRecent, setNoteRecent] = useState<RecentConnection | null>(null)
   const [rememberCode, setRememberCode] = useState(true)
   const [host, setHost] = useState('')
@@ -630,6 +641,7 @@ export function HomeView() {
                     on={device.capabilities.screen_capture}
                     icon={<Monitor size={11} />}
                     label={t('home.capCapture')}
+                    hint={captureHint}
                   />
                   <Capability
                     on={device.capabilities.input_injection}
