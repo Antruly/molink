@@ -10,6 +10,7 @@
 
 #include "file_transfer.h"
 #include "sha256.h"
+#include "util.h"
 
 namespace {
 int checks = 0;
@@ -855,6 +856,103 @@ void test_download_pull_offset() {
   remove_tree(home);
 }
 
+/// Several uploads in a row over one host instance, including a repeated
+/// name. Every transfer must be accepted, committed and byte-identical, the
+/// repeated name must get its own path, and no upload slot/`.part` may leak.
+void test_consecutive_uploads_in_one_session() {
+  namespace fs = std::filesystem;
+  const fs::path home = fresh_home("molink-consecutive-uploads-test");
+  std::vector<std::string> json;
+  molink::file_transfer transfer(
+      [&json](std::string value) { json.push_back(std::move(value)); },
+      [](uint32_t, uint64_t, const uint8_t*, std::size_t) { return true; });
+
+  auto upload = [&](const std::string& name, const std::string& content,
+                    const std::string& request, std::string& saved_path) {
+    json.clear();
+    transfer.offer(name, content.size(), home.string(), -1, 0, std::string(),
+                   std::string(), request);
+    const std::string accept = json.back();
+    if (accept.find("\"action\":\"accept\"") == std::string::npos ||
+        accept.find("\"request\":\"" + request + "\"") ==
+            std::string::npos) {
+      return false;
+    }
+    const uint32_t id = id_in(accept);
+    const std::size_t chunk = molink::file_transfer::kChunkBytes;
+    for (std::size_t offset = 0; offset < content.size(); offset += chunk) {
+      const std::size_t take =
+          (std::min)(chunk, content.size() - offset);
+      transfer.chunk(id, offset,
+                     reinterpret_cast<const uint8_t*>(content.data() + offset),
+                     take);
+    }
+    transfer.complete(id);
+    if (json.back().find("\"action\":\"done\"") == std::string::npos) {
+      return false;
+    }
+    saved_path = static_cast<std::string>(json.back());
+    return true;
+  };
+
+  const std::string first = "first upload payload\n";
+  const std::string second(200000, 'b');
+  const std::string repeated = "the same name, a different body\n";
+
+  std::string first_path;
+  expect(upload("first.txt", first, "req-1", first_path),
+         "the first upload is accepted with its request token echoed");
+  expect(transfer.has_transfers() == false,
+         "the first upload releases its slot when it completes");
+
+  std::string second_path;
+  expect(upload("second.txt", second, "req-2", second_path),
+         "a second upload with another name succeeds in the same session");
+
+  std::string repeated_path;
+  expect(upload("first.txt", repeated, "req-3", repeated_path),
+         "a third upload reusing the first name succeeds in the same session");
+
+  auto path_of = [](const std::string& done) -> std::string {
+    const std::string key = "\"path\":";
+    const std::size_t at = done.find(key);
+    if (at == std::string::npos) return std::string();
+    const std::size_t open_quote = done.find('"', at + key.size());
+    if (open_quote == std::string::npos) return std::string();
+    const std::size_t close_quote = done.find('"', open_quote + 1);
+    if (close_quote == std::string::npos) return std::string();
+    return done.substr(open_quote + 1, close_quote - open_quote - 1);
+  };
+  const std::string first_saved = path_of(first_path);
+  const std::string second_saved = path_of(second_path);
+  const std::string repeated_saved = path_of(repeated_path);
+
+  expect(!first_saved.empty() && first_saved != second_saved &&
+             first_saved != repeated_saved &&
+             second_saved != repeated_saved,
+         "each consecutive upload gets its own final path");
+  const std::string on_disk_first =
+      read_file(molink::path_from_utf8(first_saved));
+  const std::string on_disk_second =
+      read_file(molink::path_from_utf8(second_saved));
+  const std::string on_disk_repeated =
+      read_file(molink::path_from_utf8(repeated_saved));
+  expect(on_disk_first == first &&
+             molink::sha256_hex(on_disk_first) == molink::sha256_hex(first),
+         "the first stored file matches the source bytes and SHA-256");
+  expect(on_disk_second == second &&
+             molink::sha256_hex(on_disk_second) == molink::sha256_hex(second),
+         "the second stored file matches the source bytes and SHA-256");
+  expect(on_disk_repeated == repeated &&
+             molink::sha256_hex(on_disk_repeated) ==
+                 molink::sha256_hex(repeated),
+         "the repeated-name stored file matches its source bytes and SHA-256");
+  expect(count_partials(home) == 0,
+         "consecutive uploads leave no temporary .part behind");
+
+  remove_tree(home);
+}
+
 }  // namespace
 
 int main() {
@@ -867,6 +965,7 @@ int main() {
   test_default_destination_provider();
   test_write_sandbox();
   test_download_pull_offset();
+  test_consecutive_uploads_in_one_session();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
