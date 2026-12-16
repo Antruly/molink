@@ -1394,6 +1394,11 @@ app.get("/api/state",
             body["bound"] = deps.telegram && deps.telegram->bound();
             body["chat_id"] = deps.telegram ? deps.telegram->chat_id() : "";
             body["code"] = deps.telegram ? deps.telegram->bind_code() : "";
+            body["access_requests"] =
+                deps.telegram && deps.telegram->subscribes_access_requests();
+            body["session_events"] =
+                deps.telegram && deps.telegram->subscribes_session_events();
+            body["alerts"] = deps.telegram && deps.telegram->subscribes_alerts();
             resp.set_header("Cache-Control", "no-store").json(body);
             resp.end();
           });

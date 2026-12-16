@@ -107,8 +107,9 @@ molink: telegram binding: send /bind 123456 to bot 123456:*** in a private chat
 - 绑定成功在 chat 里回一条确认，日志写 `telegram.bind ... :: bound`（`saved=yes/no`）。
 - 码错不回复、只计数；连续 5 次错误后换新码并重新打印到启动日志，避免有人穷举六位数。
 - 本地页面问 `GET /api/telegram/bind`（仅 loopback + loopback Host）拿到
-  `{enabled, bound, chat_id, code}`；`/api/stats.telegram` 只给 `bound` 与 `binding`，
-  不给码，因为远程会话令牌也能读 stats。
+  `{enabled, bound, chat_id, code, access_requests, session_events, alerts}`，后三项
+  与启动行 `(events: ...)` 同源，设置页据此显示「已订阅事件」；`/api/stats.telegram`
+  只给 `bound` 与 `binding`，不给码，因为远程会话令牌也能读 stats。
 - 设置页「Telegram」页签就是这份接口的展示层：未启用（没读到 token）、等待绑定
   （显示六位码、可复制、附 `/bind` 用法）、已绑定（显示 chat id）三种状态；
   远程会话打开设置只会看到“仅限本机”，不会拿到码。
