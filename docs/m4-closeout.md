@@ -1,0 +1,177 @@
+# M4 收口记录
+
+> 结论：M4 的四块（音频通道、多显示器、统计面板、Telegram 通知）功能已在 main 落地，
+> 每块都有可重跑的门禁或探针。**未完成**的是验收里的一项：24h 长稳还没有跑满过，
+> 仓库里没有任何一份 24 小时 `soak_test.py` 的输出，不能算通过；CI 矩阵只覆盖
+> Linux/Windows/Android 与 macOS 的编译面，真机项（音频实际出声、Wayland、Mint 22、
+> Windows 7、macOS TCC 授权）仍需人工验收。本文只记录「在哪实现、怎么验证、实测到什么」，
+> 数字取自主分支 0.12.390 与 PR #717 的实际运行结果。
+
+## 1. 音频通道
+
+| 项 | 实现 | 验证 |
+| --- | --- | --- |
+| 平台源 | Linux `audio/pulse_audio.cpp`（`dlopen` `libpulse-simple.so.0`，设备 `@DEFAULT_MONITOR@`，`fragsize` 20 ms）；Windows `audio/windows_audio.cpp`（WASAPI loopback） | `ctest -R pulse_audio`；Linux 功能套件 |
+| 公共管线 | `audio/audio.cpp` 的 `audio_hub`（静音门、下混、订阅计数，按会话协商编码格式） | `ctest -R "^audio$"`；`tools/audio_opus_probe.py` |
+| Opus | `audio/opus_encoder_posix.cpp`（`dlopen` `libopus.so.0`，20 ms 组帧，立体声 64 kbps / 单声道 32 kbps） | `ctest -R opus`；`docs/linux-audio.md` §6 |
+| 公告与统计 | `/healthz` 的 `services.audio`/`audio_note`、ready 行 `audio`/`audio_note`/`audio_backend`、`/api/stats.audio` 与每个会话的 `audio_packets`/`audio_bytes`/`audio_kbps` | 功能套件对四份接口的一致性断言；统计面板 |
+
+实测（本机 Ubuntu，PipeWire + pipewire-pulse，输出设备存在）：
+
+```
+$ ./backend/build/molink-core-pulse-audio-test
+ok: the monitor reports itself available
+source format: 48000 Hz, 2 ch, 16 bit
+captured 76800 bytes in 20 packets, peak 0.0000
+ok: capture keeps pace with real time
+ok: the second subscription also receives packets
+all loopback checks passed
+```
+
+播放 1 kHz 正弦时同一用例 peak 0.0884、静音时 0.0000（字节数不变），见
+`docs/linux-audio.md` §4。功能套件在真实会话上收到的回环包：
+
+```
+ok: audio start echoes the welcome format (24000/1/16 vs ...)
+ok: audio channel carried loopback packets (20 packets, 19200 bytes)
+ok: every audio packet is whole 1-channel 16-bit frames ([960, 960, 960])
+ok: /api/stats counts the audio this session carried (20 pkts / 19840 B vs 20 / 19200 received)
+```
+
+Opus 对比 PCM（`tools/audio_opus_probe.py`，播放 440 Hz 正弦）：
+
+```
+welcome codec=opus bitrate=32000 rate=24000 channels=1
+opus: 193 packets, 14535 bytes (29.1 kbps), 92640 decoded samples @24 kHz, peak rms 5868
+pcm : 171 packets, 164160 bytes (328.3 kbps)
+PASS: opus 29 kbps vs pcm 328 kbps
+```
+
+CI runner 没有声音服务，两个作业的对应输出是：
+
+```
+# Linux
+ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note': 'PulseAudio client library is not installed', 'capture': 'x11-shm', ...})
+note: audio loopback stream not exercised (audio_unavailable: audio capture is unavailable on this host)
+# Windows
+ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note': 'no default playback device', 'capture': 'dxgi-duplication', ...})
+```
+
+即缺库/缺设备时明确说出原因，通道协商仍按 `audio_unavailable` 拒绝，不静默失败。
+**未验证**：真机扬声器实际听到声音（无头浏览器/CI 都没有音频输出设备，只能听感确认）。
+
+## 2. 多显示器
+
+| 项 | 实现 | 验证 |
+| --- | --- | --- |
+| 布局纯函数 | `platform/display_layout.h`（主屏判定、热插拔比对、当前采集目标失效时回退主屏） | `ctest -R display_layout` |
+| 采集端枚举 | Windows DXGI（`MONITORINFOF_PRIMARY`）、X11 XRandR（primary 标志）、合成源（`--synthetic-displays N`） | `tools/display_probe.py` |
+| 会话协议 | `welcome.displays` / `display_index`、客户端 `{"type":"display","index":N}`、主机级共享切换并广播、切换后新显示器首帧为关键帧、未知序号回 `bad_display` | `tools/display_probe.py`（每个 PR，linux 作业） |
+| 热插拔 | 每秒重枚举，变化即向所有已鉴权会话广播 `display`（`reason=hotplug/resize/rotate`），见 `docs/protocol.md` §显示器 | 单测覆盖布局比对；**无自动化端到端验收** |
+| 坐标重算 | 切屏后输入注入坐标按新显示器重算 | 由功能套件与真机手测覆盖 |
+
+PR #717 的 linux 作业实际输出（合成源，两个 640x360 / 560x320 显示器）：
+
+```
+host: capture backend synthetic
+ok: welcome.displays lists 2 monitors
+ok: monitors have distinct widths [640, 560]
+ok: viewer A receives the display ack (index 1)
+ok: viewer B is told the host switched to index 1 (1 ms)
+ok: viewer A gets 560x320 after the switch (205 ms)
+ok: the first frame on the new monitor is a keyframe
+ok: /api/stats follows the switch (current 1)
+ok: viewer B saw each switch exactly once ([1, 0])
+ok: an unknown monitor index is rejected with bad_display
+```
+
+本机复跑（同一探针）：切换 60 ms 内到新尺寸帧、`viewer B is told ... (0 ms)`、切回
+`640x360`、统计跟着回到 `current 0`。`--source x11 --display :0` 走真实 XRandR 分屏，
+是真机验收路径；CI 只跑合成源，热插拔（拔掉当前采集屏回退主屏）没有自动化用例。
+
+## 3. 统计面板
+
+- 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`
+  （采集与编码管线）、`stats/stream_rate.cpp`（视频/音频 kbps 两秒窗口）、
+  `stats/drop_rate.cpp`。`/api/stats` 仅回环可读，与 `/healthz`、`/api/state`、`/api/device`、
+  `/api/info` 共用同一份平台服务描述与显示器布局。
+- 面板：`frontend/src/components/HostStatsCard.tsx`，展示采集后端/状态与耗时、输入注入后端、
+  剪贴板、音频（采样率、码率、静音）、显示器、会话行（承载 transport/path 与回落原因、
+  视频/音频包数与 kbps、请求/被拒通道、断开按钮）。
+- 纯逻辑抽在 `frontend/src/lib/{capture,audio,clipboard,display,input,transport}-stats.ts`
+  与 `host-congestion.ts` / `host-stream.ts`，各有 `.test.mjs` 单测；宿主运行统计的算术在
+  `backend/tests/host_stats_test.cpp`、`pipeline_stats_test.cpp`、`stream_rate_test.cpp`、
+  `drop_rate_test.cpp`。
+- 门禁实测（PR #717 linux 作业）：`ok: /api/stats names the same input backend as /healthz
+  ('xtest' vs 'xtest')`、`ok: /api/stats names the same capture backend as /healthz
+  ('x11-shm' vs 'x11-shm')`、`ok: /api/state display block matches /api/stats`、
+  `ok: the stats page agrees the capture is running (live)`；`display_probe` 断言
+  `/api/stats follows the switch (current 1)`；Telegram 探针回读 `/api/stats.telegram`
+  并断言完整 token 不在其中；会话「断开」按钮走 `tools/session_kick_probe.py`。
+- 本机 `ctest` 中 `host_stats`、`pipeline_stats`、`stream_rate`、`drop_rate`、`display_selector`
+  均通过（`100% tests passed, 0 tests failed out of 135`，6 项 skip 为
+  `update_network`、三条 `x11_clipboard_*`、两条 `nvenc*`）。
+
+## 4. Telegram 通知
+
+行为、配置与探针覆盖见 `docs/m4-telegram.md`（访问请求告警、内联按钮一次性审批、
+`/approve` `/deny`、`/bind` 绑定与持久化、会话事件、发布完成通知）。
+本轮把两个端到端探针接进了每个 PR 的 linux 作业（PR #717，0.12.390）：
+
+```
+Telegram alert and binding acceptance (fake Bot API)
+telegram probe: all checks passed
+telegram bind probe: all checks passed
+```
+
+本机复跑同一组（假 Bot API，无外网、无真 token）：
+
+```
+telegram probe: all checks passed
+telegram bind probe: all checks passed
+```
+
+发布完成通知的本地自测 `python3 tools/test-release-notify.py` 由 `version-sources`
+作业每次运行（PR #717 通过），`v0.12.390` 的 `Release Desktop` 已带该步骤。
+真 token 的真实投递只会在配置了 Actions secret 的发布里发生，本地探针不验证外网可达性。
+
+## 5. 矩阵与门禁
+
+| 平台 / 项 | 自动化覆盖 | 本轮证据 | 仍需真机 |
+| --- | --- | --- | --- |
+| Linux（CI `Functional` linux） | X11 采集、剪贴板、QUIC 3% 丢包、显示切换、Telegram 两探针、协议/终端/文件、音频通道协商与拒绝 | PR #717 `linux` 成功；main `v0.12.390` 推 main 后 `linux` 成功 | 音频出声、Wayland 会话、真实多显示器热插拔 |
+| Windows（CI `Functional` windows / drag-windows） | DXGI + SendInput + Win32 剪贴板；平台单测；协议/帧/终端；拖拽 | PR #717 `windows`、`drag` 成功；main `drag-windows` 成功 | WASAPI 回环出声（CI 无播放设备）、Windows 10/11 真机 |
+| macOS（tag CI `macos-core` / `macos-shell`） | 平台层编译链接、剪贴板运行时冒烟（`MOLINK_CLIPBOARD_MACOS_TEST=1`）、薄壳启动冒烟 | 见 `docs/macos.md`；不在 PR 门禁内 | 采集/注入 TCC 权限与真机被控 |
+| Windows 7 x86 | Release Desktop 的 `win7-codecs` 构建 | `v0.12.390` 发布运行 | 真机兼容层手测 |
+| Android | `android.yml` 构建 | PR #717 `android` 成功 | — |
+| Mint 22 | 无 CI | — | 手测（docs/release-checklist.md） |
+
+PR 门禁固定为 `Functional`（linux / windows / drag）、`Platform gates`、`Version sources`，
+改动 Android 或打标签时追加对应作业；`pointerlock-windows`、`drag-windows`、`android`
+在 PR 上要标签才跑，推 main 时全跑（`docs/release-policy.md` §2）。
+
+## 6. 24h 长稳（未完成）
+
+`tools/soak_test.py` 与 `tools/soak_session.py` 已就绪（见 `docs/soak.md`），但
+**24 小时长稳从未跑满**：仓库与发布说明里没有 `cycles=... failed=0 elapsed=86400`
+这一级别的结果，因此 M4 验收里的「24h soak 0 崩溃」一项保持未勾选，本文不填占位数字。
+补齐方式是在一台留机宿主上按 `docs/soak.md` §2 实跑并保存结尾三行（周期数/失败数、
+欢迎延迟 p50/p95、RSS 起点/峰值/终点/斜率）；`--duration 86400 --pid` 可同时看崩溃与内存。
+30 分钟单会话版本 `tools/soak_session.py --minutes 30` 也只能作为预检，不能替代 24 h。
+
+## 7. 复核命令
+
+```sh
+cmake --build backend/build -j"$(nproc)"
+ctest --test-dir backend/build
+./tools/check-version-sources.sh
+python3 tools/check-platform-branches.py
+python3 tools/check-platform-includes.py
+python3 tools/display_probe.py --core backend/build/molink-core --workdir /tmp/display
+python3 tools/telegram_probe.py --core backend/build/molink-core --workdir /tmp/tg
+python3 tools/telegram_bind_probe.py --core backend/build/molink-core --workdir /tmp/tg-bind
+python3 tools/test-release-notify.py
+# 有声卡的机器上：
+./backend/build/molink-core-pulse-audio-test
+python3 tools/audio_opus_probe.py --core backend/build/molink-core
+```
