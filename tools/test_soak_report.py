@@ -197,6 +197,29 @@ def main() -> int:
     check(empty.returncode == 1 and "no cycle rows yet" in empty.stdout,
           "progress on an empty log exits 1")
 
+    # 16. The launcher's host header travels through the report so a verdict
+    #     names the build it is about; a log without the header (older runs)
+    #     gets no invented version.
+    header = ("host: version=0.12.999 platform=linux "
+              "core=/home/zwy/dev/molink/build/molink-core\n")
+    with_header = header + clean_log()
+    ok = run(with_header)
+    check(ok.returncode == 0, f"log with host header still passes: {ok.stdout}")
+    check("host: version=0.12.999 platform=linux "
+          "core=/home/zwy/dev/molink/build/molink-core" in ok.stdout,
+          "plain report echoes the host header")
+    marked_host = run(with_header, "--markdown")
+    check(marked_host.returncode == 0
+          and "host: version=0.12.999 platform=linux" in marked_host.stdout,
+          "markdown report carries the host header")
+    check("host: version=" not in marked.stdout,
+          "a log without the header does not invent a host version")
+    live_host = header + "".join(cycle(i) + "\n" for i in range(1, 4))
+    progress_host = run(live_host, "--progress")
+    check(progress_host.returncode == 0
+          and "host: version=0.12.999" in progress_host.stdout,
+          "progress echoes the host header")
+
     print("PASS: soak report")
     return 0
 

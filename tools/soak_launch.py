@@ -189,7 +189,8 @@ def device_code(body: dict) -> str:
     return value
 
 
-def wait_ready(port: int, host: subprocess.Popen, timeout: float) -> None:
+def wait_ready(port: int, host: subprocess.Popen, timeout: float) -> dict:
+    """Wait for `/healthz` and return its body (the host's own identity)."""
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
@@ -197,12 +198,37 @@ def wait_ready(port: int, host: subprocess.Popen, timeout: float) -> None:
             raise LaunchError(f"host exited with code {host.returncode} "
                               "before /healthz answered")
         try:
-            get_json(port, "/healthz", timeout=1.0)
-            return
+            return get_json(port, "/healthz", timeout=1.0)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             last = f"{type(exc).__name__}: {exc}"
             time.sleep(0.2)
     raise LaunchError(f"/healthz did not answer within {timeout:g}s ({last})")
+
+
+def _identity_token(value: object) -> str:
+    """One whitespace-free token for the log header, `unknown` when missing."""
+    if not isinstance(value, (str, int, float)):
+        return "unknown"
+    token = "".join(
+        ch for ch in str(value) if ch.isprintable() and not ch.isspace()
+    )
+    return token or "unknown"
+
+
+def host_identity(health: dict, core: Path) -> str:
+    """First line of a soak log: which build a 24 h verdict actually ran.
+
+    The probe log otherwise carries only cycle rows and the RSS summary, so a
+    day later nothing in it says which host binary was soaked -- and main
+    moves while a run is in flight. Record what `/healthz` reports (version,
+    platform) plus the resolved core path. Each field is one token: values
+    come from the host, and a stray newline in one would forge a log line.
+    """
+    return (
+        f"host: version={_identity_token(health.get('version'))} "
+        f"platform={_identity_token(health.get('platform'))} "
+        f"core={_identity_token(str(core))}"
+    )
 
 
 def install_stop_handlers():
@@ -320,7 +346,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
     probe_proc: subprocess.Popen | None = None
     try:
         try:
-            wait_ready(args.port, host, args.ready_timeout)
+            health = wait_ready(args.port, host, args.ready_timeout)
             code = device_code(get_json(args.port, "/api/device"))
         except LaunchError as exc:
             print(f"launch: {exc}", file=sys.stderr)
@@ -333,8 +359,10 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
             return 1
 
         duration = args.minutes * 60.0
+        header = host_identity(health, core)
         print(f"launch: host pid={host.pid} port={args.port} "
               f"config={workdir}", flush=True)
+        print(f"launch: {header}", flush=True)
         print(f"launch: probe {duration / 3600:.1f}h -> {log_path}",
               flush=True)
 
@@ -342,6 +370,8 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                                    args.port, code, host.pid, duration,
                                    args.max_rss_mb, args.pause)
         with open(log_path, "wb") as out:
+            out.write((header + "\n").encode("utf-8"))
+            out.flush()
             probe_proc = subprocess.Popen(argv_probe, stdout=out,
                                           stderr=subprocess.STDOUT)
             probe_proc.wait()

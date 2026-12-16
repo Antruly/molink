@@ -40,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            body = {{"ok": True}}
+            body = {{"ok": True, "version": "9.9.9", "platform": "linux"}}
         elif self.path == "/api/device":
             body = {{"code": {{"value": "424242"}}, "token": "stub-token"}}
         else:
@@ -157,6 +157,23 @@ def main() -> int:
         check(launcher.SOAK_SETTINGS.get(key) == value,
               f"soak settings must set {key}={value}")
 
+    # 3b. The log header names the build: version and platform from /healthz,
+    #     core path from the argument. A verdict must be traceable to a build,
+    #     and host-supplied values cannot inject an extra log line.
+    ident = launcher.host_identity({"version": "9.9.9", "platform": "linux"},
+                                   Path("/x/molink-core"))
+    check(ident == "host: version=9.9.9 platform=linux core=/x/molink-core",
+          f"host identity header: {ident!r}")
+    missing = launcher.host_identity({}, Path("/x/molink-core"))
+    check(missing == "host: version=unknown platform=unknown core=/x/molink-core",
+          f"missing health fields say unknown: {missing!r}")
+    forged = launcher.host_identity(
+        {"version": "9.9.9\nFAIL: forged", "platform": None},
+        Path("/x/molink-core"))
+    check("\n" not in forged and "version=9.9.9FAIL:forged" in forged
+          and "platform=unknown" in forged,
+          f"host values are single tokens: {forged!r}")
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
 
@@ -199,6 +216,12 @@ def main() -> int:
               f"launcher reports host pid and port: {done.stdout}")
         pid = int(done.stdout.split("host pid=")[1].split()[0])
         log_text = log.read_text(encoding="utf-8")
+        first_line = log_text.splitlines()[0]
+        check(first_line == f"host: version=9.9.9 platform=linux "
+                            f"core={host.resolve()}",
+              f"first log line names the soaked build: {first_line!r}")
+        check("version=9.9.9" in done.stdout,
+              f"launcher prints the host identity: {done.stdout}")
         check("--code 424242" in log_text, f"code came from /api/device: {log_text}")
         check(f"--pid {pid}" in log_text, f"host pid passed: {log_text}")
         check("--max-rss-mb 600" in log_text, f"rss cap passed: {log_text}")
