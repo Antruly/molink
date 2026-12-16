@@ -1567,10 +1567,49 @@ int main(int argc, char** argv) {
   }
 
   if (parent_watch.joinable()) parent_watch.join();
-  // Stop before the sessions go away: one tick at most plus an in-flight
-  // send. The access-request registry outlives both, so this order is only
-  // about not announcing anything during teardown.
-  if (telegram) telegram->stop();
+  // A graceful stop is the one "service went away" moment this process can
+  // still report: a crash leaves nothing to send from, and a startup conflict
+  // is already covered by the port-busy alert. Stop the notifier thread first
+  // so the two never talk to the Bot API at the same time, then deliver one
+  // synchronous message with a short timeout so an unreachable Bot API cannot
+  // hold up the exit path.
+  if (telegram_config.alerts) {
+    notify::telegram_config target = telegram_config;
+    if (telegram) {
+      const std::string bound = telegram->chat_id();
+      if (!bound.empty()) target.chat_id = bound;
+      telegram->stop();
+    }
+    if (!target.chat_id.empty()) {
+      std::string reason = "正常关闭";
+      const int why = g_exit_reason.load();
+      if (why == static_cast<int>(exit_reason::signal)) {
+        const int signal_number = g_exit_signal.load();
+        const char* signal_name = signal_number == SIGTERM ? "SIGTERM"
+                                   : signal_number == SIGINT ? "SIGINT"
+                                                             : "signal";
+        reason = "收到停止信号 ";
+        reason += signal_name;
+        reason += " (" + std::to_string(signal_number) + ")";
+      } else if (why == static_cast<int>(exit_reason::parent_gone)) {
+        reason = "父进程已退出";
+      }
+      std::string alert_error;
+      const std::string text = notify::host_stopped_alert_text(
+          auth->settings().device_name, reason);
+      if (notify::send_alert_sync(target, text, alert_error, 3000)) {
+        std::fprintf(stderr, "molink: telegram alert sent: shutdown (%s)\n",
+                     target.chat_id.c_str());
+      } else {
+        std::fprintf(stderr, "molink: telegram alert failed: %s\n",
+                     alert_error.c_str());
+      }
+    }
+  } else if (telegram) {
+    telegram->stop();
+  }
+  // Stop the supervisor after the notifier: announcing a session closing
+  // while we are already tearing down would only add noise.
   supervisor.stop();
   // Close the QUIC endpoint on the loop thread before the loop goes away.
   {
