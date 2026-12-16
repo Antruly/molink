@@ -73,6 +73,17 @@ std::string session_event_text(const std::string& device_name,
 ///   本次没有开始监听。
 std::string port_busy_alert_text(const std::string& device_name, int port);
 
+/// The shutdown alert sent while a running host stops gracefully:
+///
+///   「zwy-unbuntu26」服务已停止
+///   原因：收到停止信号 SIGTERM (15)。
+///   宿主已退出，远程连接会随之断开。
+///
+/// A crash cannot send this; it is the "service went away" notice for the
+/// stops the process still controls (signal, parent process exiting).
+std::string host_stopped_alert_text(const std::string& device_name,
+                                    const std::string& reason);
+
 /// `getenv`, but injectable: the parsing rules are unit-tested with a fake
 /// environment, and nothing else in the module reads the process environment.
 using env_lookup = const char* (*)(const char* name);

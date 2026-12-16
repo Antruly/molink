@@ -153,6 +153,18 @@ void test_alert_config() {
   expect(contains(molink::notify::port_busy_alert_text("", 40701),
                   "「这台电脑」启动失败"),
          "an unnamed host still produces a readable port alert");
+  const std::string stopped = molink::notify::host_stopped_alert_text(
+      "书房主机", "收到停止信号 SIGTERM (15)");
+  expect(contains(stopped, "「书房主机」服务已停止"),
+         "the shutdown alert names the machine and the stop");
+  expect(contains(stopped, "收到停止信号 SIGTERM (15)"),
+         "the shutdown alert carries the stop reason");
+  expect(contains(molink::notify::host_stopped_alert_text("", ""),
+                  "「这台电脑」服务已停止"),
+         "an unnamed host still produces a readable shutdown alert");
+  expect(contains(molink::notify::host_stopped_alert_text("主机", ""),
+                  "正常关闭"),
+         "an empty reason falls back to a normal shutdown");
 }
 
 void test_session_event_text() {

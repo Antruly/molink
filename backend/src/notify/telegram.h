@@ -17,11 +17,13 @@ namespace molink {
 namespace notify {
 
 /// Sends one plain-text alert synchronously, for events that happen outside
-/// the notifier's loop (the startup port conflict, before the process exits).
+/// the notifier's loop (the startup port conflict and the shutdown notice).
 /// Requires both halves of the destination in @p config; nothing is sent
-/// otherwise. The error string never contains the token.
+/// otherwise. The error string never contains the token. @p timeout_ms bounds
+/// the whole call so a shutdown path does not wait the full notifier timeout
+/// when the Bot API is unreachable.
 bool send_alert_sync(const telegram_config& config, const std::string& text,
-                     std::string& error);
+                     std::string& error, int timeout_ms = 10000);
 
 }  // namespace notify
 
