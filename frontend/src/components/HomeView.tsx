@@ -24,6 +24,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, lookupDevice, publicDeviceId } from '../lib/api'
 import { audioChipHint } from '../lib/audio-stats'
+import { clipboardChipHint } from '../lib/clipboard-stats'
 import { deviceEndpoints, primaryHost } from '../lib/device-address'
 import { deviceNoteKey } from '../lib/device-note'
 import { formatDisplayId } from '../lib/format'
@@ -101,6 +102,18 @@ export function HomeView() {
       : audioHintInfo.kind === 'backend'
         ? t('session.audioBackendHint', { backend: audioHintInfo.value })
         : audioHintInfo.value
+  // The clipboard backend (or why sync is off) from /api/device's `clipboard`
+  // block, the same words /healthz carries; the chip explains itself before
+  // any session exists.
+  const clipboardHintInfo = clipboardChipHint(device?.clipboard)
+  const clipboardHint =
+    clipboardHintInfo === null
+      ? ''
+      : clipboardHintInfo.kind === 'backend'
+        ? t('session.clipboardBackendHint', {
+            backend: clipboardHintInfo.value,
+          })
+        : clipboardHintInfo.value
 
   const [noteRecent, setNoteRecent] = useState<RecentConnection | null>(null)
   const [rememberCode, setRememberCode] = useState(true)
@@ -627,6 +640,7 @@ export function HomeView() {
                     on={device.capabilities.clipboard}
                     icon={<Clipboard size={11} />}
                     label={t('home.capClipboard')}
+                    hint={clipboardHint}
                   />
                   {device.capabilities.audio !== undefined ? (
                     <Capability

@@ -1013,7 +1013,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 | GET | `/api/state` | 否 | 本机/远程、锁定状态、设备 ID、锁定超时、全部端口、桌面会话类型（`session_type`）；`clipboard.note` 与 `/healthz` 的 `services.clipboard_note` 同源（当前会话下的可达范围，或关闭/启动失败原因）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`），关闭或降级原因/设备格式在 `audio.note`，值与 `/healthz` 的 `services.audio_note` 相同 |
 | GET | `/api/transports` | 否 | 传输协商表：可用性、端口、推荐顺序 |
 | POST | `/api/login` | 否 | 用长期/临时授权码登录/解锁；返回 `session_token`；失败限速 |
-| GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态、`capabilities`（含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`，`audio` 与 `/api/state` 的 `audio.available` 同源）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`）与 `audio.note`（同 `services.audio_note`），首页的音频芯片据此悬停提示后端名或关闭原因；锁定时 423 |
+| GET | `/api/device` | 仅回环 | 设备 ID、本机会话 token、临时码状态、`capabilities`（含 `screen_capture`/`input_injection`/`clipboard`/`clipboard_virtual`/`audio`，`audio` 与 `/api/state` 的 `audio.available` 同源）；`audio` 对象带 `available`、`backend`（与 `/healthz` 的 `services.audio` 相同，未启用为 `none`）与 `audio.note`（同 `services.audio_note`），首页的音频芯片据此悬停提示后端名或关闭原因；`clipboard` 对象带 `available`、`backend`（与 `/healthz` 的 `services.clipboard` 相同，`--no-clipboard` 为 `disabled`、没有后端为 `none`）与 `clipboard.note`（同 `services.clipboard_note`，可达范围或关闭/启动失败原因），首页的剪贴板芯片据此悬停提示后端名或原因；锁定时 423 |
 | GET | `/api/discovery` | 是 + 仅回环 | 局域网发现的设备列表 |
 | GET | `/api/settings` | 是 + 仅回环 | 安全设置与长期授权码 |
 | POST | `/api/settings?allow_remote=&allow_web=&discovery=&name=&ip_allowlist=` | 是 + 仅回环 | 修改安全设置 |

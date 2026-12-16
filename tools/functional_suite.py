@@ -1798,6 +1798,33 @@ def main() -> int:
               health_services.get("audio") != "none",
               f"a host without audio says why in /api/device too "
               f"({device_audio.get('note')!r})")
+        # The home clipboard chip reads the same block: backend name and
+        # reach-or-reason note as /healthz and /api/state, so the chip can
+        # explain itself before a session exists.
+        device_clipboard = device.get("clipboard") or {}
+        check(device_clipboard.get("backend", "") ==
+              health_services.get("clipboard", ""),
+              f"/api/device names the same clipboard backend as /healthz "
+              f"({device_clipboard.get('backend')!r} vs "
+              f"{health_services.get('clipboard')!r})")
+        check(device_clipboard.get("backend", "") ==
+              stats_clipboard.get("backend", ""),
+              f"/api/device clipboard backend agrees with /api/stats "
+              f"({device_clipboard.get('backend')!r} vs "
+              f"{stats_clipboard.get('backend')!r})")
+        check(device_clipboard.get("note", "") ==
+              health_services.get("clipboard_note", ""),
+              f"/api/device clipboard repeats the /healthz clipboard note "
+              f"({device_clipboard.get('note')!r} vs "
+              f"{health_services.get('clipboard_note')!r})")
+        check(isinstance(device_clipboard.get("available"), bool),
+              f"/api/device clipboard says whether it is available "
+              f"({device_clipboard.get('available')!r})")
+        check(device_clipboard.get("available") ==
+              device_caps.get("clipboard"),
+              f"/api/device clipboard.available matches its capability flag "
+              f"({device_clipboard.get('available')!r} vs "
+              f"{device_caps.get('clipboard')!r})")
         check(desktop.get("welcome_capture_note", "") ==
               health_services.get("capture_note", ""),
               f"welcome repeats the capture reason /healthz gives "
@@ -2391,6 +2418,16 @@ def main() -> int:
                 np_device = http_json(np_port, "/api/device")
                 np_token = np_device["code"]["value"]
                 np_api = np_device.get("token", "")
+                np_dev_clip = np_device.get("clipboard") or {}
+                check(np_dev_clip.get("backend") == "disabled",
+                      f"no-clipboard host names the switch in /api/device "
+                      f"({np_dev_clip.get('backend')!r})")
+                check(np_dev_clip.get("note") == np_note,
+                      f"no-clipboard host says why in /api/device "
+                      f"({np_dev_clip.get('note')!r})")
+                check(np_dev_clip.get("available") is False,
+                      f"no-clipboard host says its clipboard is unavailable "
+                      f"({np_dev_clip.get('available')!r})")
                 np_info_clip = (http_json(np_port, "/api/info", token=np_api)
                                 .get("clipboard") or {})
                 check(np_info_clip.get("backend") == "disabled",
