@@ -3397,7 +3397,9 @@ export function SessionView({
                     : (
                       <span className="flex flex-col items-center gap-2">
                         <span className="flex items-center gap-2">
-                          {t('session.connecting')}
+                          {tab.relayJoining
+                            ? t('session.establishingRelay')
+                            : t('session.connecting')}
                         </span>
                         {showCancel ? (
                           <button

@@ -55,6 +55,9 @@ class fake_transport final : public molink::relay_session {
       handler();
     }
   }
+  void set_progress_handler(std::function<void()> progress) override {
+    progress_cb_ = std::move(progress);
+  }
   void start() override {
     if (started) return;
     started = true;
@@ -84,6 +87,19 @@ class fake_transport final : public molink::relay_session {
     if (handler) handler(molink::transport_close::normal, "fake closed");
   }
 
+  void emit_progress() {
+    std::function<void()> handler = progress_cb_;
+    if (handler) handler();
+  }
+
+  void open_now() {
+    opened_ = true;
+    if (ready_cb_) {
+      std::function<void()> handler = ready_cb_;
+      handler();
+    }
+  }
+
   bool started = false;
   bool close_called = false;
   std::vector<std::string> sends;
@@ -96,6 +112,7 @@ class fake_transport final : public molink::relay_session {
   molink::session_transport::text_handler text_;
   molink::session_transport::close_handler close_;
   std::function<void()> ready_cb_;
+  std::function<void()> progress_cb_;
 };
 
 std::shared_ptr<molink::relay_session> as_session(
@@ -297,6 +314,36 @@ int main() {
     }
     expect(text.find("relay ladder exhausted tries=2\n") != std::string::npos,
            "exhaustion reports the number of tries");
+  }
+
+  // 7. A relay acknowledgement is progress: it reaches the manager (so the
+  //    page extends its connect watchdog) without marking the ladder ready.
+  {
+    auto first = std::make_shared<fake_transport>("quic", false,
+                                                  /*announce_ready=*/false);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    std::vector<molink::relay_ladder::factory> factories = {
+        [first] { return as_session(first); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(nullptr, std::move(factories));
+    int progress = 0;
+    bool ready = false;
+    ladder.set_ready_handler([&] { ready = true; });
+    ladder.set_progress_handler([&] { ++progress; });
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    first->emit_progress();
+    first->emit_progress();
+    expect(progress == 1, "the acknowledgement is reported once");
+    expect(!ready, "the ladder is not ready until the peer pairs");
+    expect(!working->started, "an acknowledged endpoint is not abandoned");
+    first->open_now();
+    expect(ready, "the acknowledged endpoint still becomes ready");
+    expect(std::string(ladder.name()) == "quic",
+           "the active protocol is the acknowledged one");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");

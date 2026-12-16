@@ -12,6 +12,7 @@
 #endif
 
 #include "protocol/frame_packet.h"
+#include "transport/relay_join_log.h"
 #include "transport/relay_write_budget.h"
 
 namespace molink {
@@ -38,9 +39,15 @@ transport_channel channel_for(const uint8_t* data, std::size_t len) {
 }  // namespace
 
 relay_transport::relay_transport(std::string url, std::string ca_path,
-                                 post_fn post, bool relay_protocol)
+                                 post_fn post, bool relay_protocol,
+                                 std::string connect_id)
     : url_(std::move(url)), ca_path_(std::move(ca_path)),
-      relay_protocol_(relay_protocol), post_(std::move(post)) {}
+      relay_protocol_(relay_protocol), post_(std::move(post)) {
+  const relay_join::url_parts parts = relay_join::parse_url(url_);
+  endpoint_host_ = parts.host;
+  endpoint_port_ = parts.port;
+  connect_id_ = connect_id.empty() ? parts.connect_id : std::move(connect_id);
+}
 
 relay_transport::~relay_transport() { close(transport_close::normal, "gone"); }
 
@@ -67,6 +74,47 @@ void relay_transport::set_ready_handler(std::function<void()> ready) {
       notify();
     }
   }
+}
+
+void relay_transport::set_progress_handler(std::function<void()> progress) {
+  std::function<void()> notify;
+  {
+    std::lock_guard<std::mutex> lock(handler_mutex_);
+    progress_handler_ = std::move(progress);
+    if (join_acknowledged_.load() && !ready_.load() && progress_handler_) {
+      notify = progress_handler_;
+    }
+  }
+  if (notify) {
+    if (post_) {
+      post_(std::move(notify));
+    } else {
+      notify();
+    }
+  }
+}
+
+void relay_transport::notify_progress() {
+  if (!relay_protocol_) return;
+  if (progress_notified_.exchange(true)) return;
+  std::function<void()> handler;
+  {
+    std::lock_guard<std::mutex> lock(handler_mutex_);
+    handler = progress_handler_;
+  }
+  if (!handler) return;
+  if (post_) {
+    post_(std::move(handler));
+  } else {
+    handler();
+  }
+}
+
+void relay_transport::log_join_failed(const std::string& reason) {
+  if (!relay_protocol_ || ready_.load()) return;
+  if (join_failed_logged_.exchange(true)) return;
+  relay_join::failed(connect_id_, endpoint_host_, endpoint_port_, "websocket",
+                     reason);
 }
 
 void relay_transport::start() {
@@ -163,9 +211,11 @@ void relay_transport::deliver_close(int code, const std::string& reason) {
 
 void relay_transport::close(int code, const std::string& reason) {
   (void)code;
-  (void)reason;
   closed_ = true;
   running_ = false;
+  if (relay_protocol_ && reason != "gone") {
+    log_join_failed(reason);
+  }
   if (thread_.joinable()) {
     if (std::this_thread::get_id() == thread_.get_id()) return;
     thread_.join();
@@ -182,12 +232,17 @@ void relay_transport::thread_main() {
 
   std::fprintf(stderr, "relay: connecting\n");
   std::fflush(stderr);
+  if (relay_protocol_) {
+    relay_join::begin(connect_id_, endpoint_host_, endpoint_port_,
+                      "websocket");
+  }
   if (url_.rfind("wss://", 0) == 0) {
 #if UVCPP_OPENSSL_ENABLE
     tls.set_verify_mode(uvcpp::tls_verify_mode::PEER_STRICT);
     if (!ca_path_.empty() && !tls.load_ca_file(ca_path_)) {
       std::fprintf(stderr, "relay: cannot load CA %s\n", ca_path_.c_str());
       std::fflush(stderr);
+      log_join_failed("cannot load the relay CA");
       closed_ = true;
       deliver_close(transport_close::policy, "cannot load the relay CA");
       running_ = false;
@@ -197,6 +252,7 @@ void relay_transport::thread_main() {
 #else
     std::fprintf(stderr, "relay: this build has no TLS; a wss:// relay is unavailable\n");
     std::fflush(stderr);
+    log_join_failed("no TLS");
     closed_ = true;
     running_ = false;
     deliver_close(transport_close::policy, "this build has no TLS");
@@ -204,10 +260,48 @@ void relay_transport::thread_main() {
 #endif
   }
 
+  client.on_open([this](uvcpp::uvcpp_ws_connection*) {
+    if (closed_) return;
+    if (!relay_protocol_) {
+      ready_ = true;
+      std::function<void()> handler;
+      {
+        std::lock_guard<std::mutex> lock(handler_mutex_);
+        handler = ready_handler_;
+      }
+      if (handler) {
+        if (post_) {
+          post_(std::move(handler));
+        } else {
+          handler();
+        }
+      }
+      return;
+    }
+    if (join_acknowledged_.exchange(true)) return;
+    relay_join::acknowledged(connect_id_, endpoint_host_, endpoint_port_,
+                             "websocket");
+    notify_progress();
+  });
+
+  client.on_error([this](int code, const std::string& reason) {
+    const std::string detail =
+        reason.empty() ? "relay error " + std::to_string(code) : reason;
+    std::fprintf(stderr, "relay: error %d %s\n", code, detail.c_str());
+    std::fflush(stderr);
+    log_join_failed(detail);
+    closed_ = true;
+    ready_ = false;
+    deliver_close(transport_close::policy, detail);
+    stop_requested_ = true;
+  });
+
   client.on_text([this](const std::string& text) {
     if (relay_protocol_ &&
         text.find("\"relay-ready\"") != std::string::npos) {
       ready_ = true;
+      relay_join::ok(connect_id_, endpoint_host_, endpoint_port_,
+                     "websocket");
       std::fprintf(stderr, "relay: ready\n");
       std::fflush(stderr);
       std::function<void()> handler;
@@ -226,6 +320,7 @@ void relay_transport::thread_main() {
     }
     if (relay_protocol_ &&
         text.find("\"relay-closed\"") != std::string::npos) {
+      log_join_failed("relay closed");
       closed_ = true;
       ready_ = false;
       deliver_close(transport_close::normal, "relay closed");
@@ -267,6 +362,7 @@ void relay_transport::thread_main() {
   client.on_close([this](uvcpp::ws_close_code, const std::string& reason) {
     std::fprintf(stderr, "relay: closed %s\n", reason.c_str());
     std::fflush(stderr);
+    log_join_failed(reason.empty() ? "relay closed" : reason);
     closed_ = true;
     ready_ = false;
     deliver_close(transport_close::normal, reason);
@@ -277,28 +373,11 @@ void relay_transport::thread_main() {
   if (connect_rc != 0) {
     std::fprintf(stderr, "relay: connect rc=%d\n", connect_rc);
     std::fflush(stderr);
+    log_join_failed("connect_rc_" + std::to_string(connect_rc));
     closed_ = true;
     deliver_close(transport_close::policy, "cannot reach the relay");
     running_ = false;
     return;
-  }
-
-  if (!relay_protocol_) {
-    // A plain session socket is usable as soon as the WebSocket handshake
-    // completed; there is no pairing message to wait for.
-    ready_ = true;
-    std::function<void()> handler;
-    {
-      std::lock_guard<std::mutex> lock(handler_mutex_);
-      handler = ready_handler_;
-    }
-    if (handler) {
-      if (post_) {
-        post_(std::move(handler));
-      } else {
-        handler();
-      }
-    }
   }
 
   while (running_) {

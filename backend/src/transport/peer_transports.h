@@ -22,6 +22,10 @@ struct peer_transports {
   std::string tls_fingerprint;
   /// Why the probe failed, when reachable is false.
   std::string error;
+  /// The peer could not be reached at all (resolve/connect/send failed), as
+  /// opposed to an older peer that answered with a non-200 or malformed body.
+  /// A WebSocket fallback to the same address cannot help in that case.
+  bool connect_failed = false;
 };
 
 /// Asks `http://host:port/api/transports` what the peer can carry.

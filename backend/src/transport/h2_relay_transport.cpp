@@ -23,6 +23,8 @@
 #endif
 #endif
 
+#include "transport/relay_join_log.h"
+
 namespace molink {
 namespace {
 constexpr const char* kRelayPath = "/v1/relay";
@@ -68,6 +70,30 @@ void h2_relay_transport::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void h2_relay_transport::set_progress_handler(
+    std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+  if (join_acknowledged_ && !ready_ && !closed_ && progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void h2_relay_transport::notify_progress() {
+  if (progress_notified_) return;
+  progress_notified_ = true;
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void h2_relay_transport::log_join_failed(const std::string& reason) {
+  if (ready_ || join_failed_logged_) return;
+  join_failed_logged_ = true;
+  relay_join::failed(connect_id_, host_, port_, "http2", reason);
+}
+
 void h2_relay_transport::set_handlers(text_handler on_text,
                                       binary_handler on_binary,
                                       close_handler on_close) {
@@ -79,6 +105,7 @@ void h2_relay_transport::set_handlers(text_handler on_text,
 void h2_relay_transport::start() {
   if (started_ || closed_) return;
   started_ = true;
+  relay_join::begin(connect_id_, host_, port_, "http2");
 #if !MOLINK_HAVE_H2_WS
   fail("this build has no HTTP/2 WebSocket support");
 #else
@@ -188,6 +215,11 @@ void h2_relay_transport::try_connect() {
   handshake["token"] = token_;
   const std::string text = handshake.dump();
   ws_->send_text(text.data(), text.size());
+  if (!join_acknowledged_) {
+    join_acknowledged_ = true;
+    relay_join::acknowledged(connect_id_, host_, port_, "http2");
+    notify_progress();
+  }
 }
 
 void h2_relay_transport::on_text(const std::string& text) {
@@ -203,6 +235,7 @@ void h2_relay_transport::on_text(const std::string& text) {
     const std::string type = body.value("type", std::string());
     if (type == "relay-ready") {
       ready_ = true;
+      relay_join::ok(connect_id_, host_, port_, "http2");
       if (ready_handler_) {
         std::function<void()> handler = ready_handler_;
         handler();
@@ -224,6 +257,7 @@ void h2_relay_transport::on_binary(const uint8_t* data, std::size_t len) {
 
 void h2_relay_transport::on_link_closed(int code, const std::string& reason) {
   if (close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   if (on_close_) {
     close_handler handler = std::move(on_close_);
@@ -257,9 +291,9 @@ bool h2_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
 
 void h2_relay_transport::close(int code, const std::string& reason) {
   (void)code;
-  (void)reason;
   if (closed_) return;
   closed_ = true;
+  if (reason != "gone") log_join_failed(reason);
 #if MOLINK_HAVE_H2_WS
   if (ws_) ws_->close(uvcpp::ws_close_code::NORMAL, "relay closed");
 #endif
@@ -268,6 +302,7 @@ void h2_relay_transport::close(int code, const std::string& reason) {
 
 void h2_relay_transport::fail(const std::string& reason) {
   if (close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   if (on_close_) {
     close_handler handler = std::move(on_close_);

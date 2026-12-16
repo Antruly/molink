@@ -71,7 +71,13 @@ class connect_proxy final
         [self](std::shared_ptr<session_transport> transport) {
           self->on_ready(std::move(transport));
         },
-        [self](const std::string& error) { self->on_error(error); });
+        [self](const std::string& error) { self->on_error(error); },
+        [self] {
+          if (self->closed_ || self->browser_ == nullptr) return;
+          const std::string message =
+              "{\"type\":\"relay-progress\",\"stage\":\"joining\"}";
+          self->browser_->send_text(message.data(), message.size());
+        });
   }
 
  private:

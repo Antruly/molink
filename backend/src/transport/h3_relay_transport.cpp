@@ -22,6 +22,8 @@
 #include <web/uvcpp_ws_frame.h>
 #endif
 
+#include "transport/relay_join_log.h"
+
 namespace molink {
 namespace {
 constexpr const char* kRelayH3Path = "/v1/relay";
@@ -66,6 +68,30 @@ void h3_relay_transport::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void h3_relay_transport::set_progress_handler(
+    std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+  if (join_acknowledged_ && !ready_ && !closed_ && progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void h3_relay_transport::notify_progress() {
+  if (progress_notified_) return;
+  progress_notified_ = true;
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void h3_relay_transport::log_join_failed(const std::string& reason) {
+  if (ready_ || join_failed_logged_) return;
+  join_failed_logged_ = true;
+  relay_join::failed(connect_id_, host_, port_, "http3", reason);
+}
+
 void h3_relay_transport::set_handlers(text_handler on_text,
                                       binary_handler on_binary,
                                       close_handler on_close) {
@@ -77,6 +103,7 @@ void h3_relay_transport::set_handlers(text_handler on_text,
 void h3_relay_transport::start() {
   if (started_) return;
   started_ = true;
+  relay_join::begin(connect_id_, host_, port_, "http3");
 #if !MOLINK_HAVE_H3_WS
   fail("this build has no HTTP/3 WebSocket support");
 #else
@@ -155,6 +182,11 @@ void h3_relay_transport::on_connected(int status) {
   handshake["token"] = token_;
   const std::string text = handshake.dump();
   ws_->send_text(text.data(), text.size());
+  if (!join_acknowledged_) {
+    join_acknowledged_ = true;
+    relay_join::acknowledged(connect_id_, host_, port_, "http3");
+    notify_progress();
+  }
 }
 #else
 void h3_relay_transport::on_connected(int status) { (void)status; }
@@ -172,7 +204,9 @@ void h3_relay_transport::on_text(const std::string& text) {
     if (!body.is_object()) return;
     const std::string type = body.value("type", std::string());
     if (type == "relay-ready") {
+      if (ready_) return;
       ready_ = true;
+      relay_join::ok(connect_id_, host_, port_, "http3");
       if (ready_handler_) {
         std::function<void()> handler = ready_handler_;
         handler();
@@ -194,6 +228,7 @@ void h3_relay_transport::on_binary(const uint8_t* data, std::size_t len) {
 
 void h3_relay_transport::on_link_closed(int code, const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   deliver_close(code, reason);
 }
@@ -221,9 +256,9 @@ bool h3_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
 
 void h3_relay_transport::close(int code, const std::string& reason) {
   (void)code;
-  (void)reason;
   if (closed_) return;
   closed_ = true;
+  if (reason != "gone") log_join_failed(reason);
 #if MOLINK_HAVE_H3_WS
   if (ws_) {
     ws_->close(uvcpp::ws_close_code::NORMAL, "relay closed");
@@ -244,6 +279,7 @@ void h3_relay_transport::deliver_close(int code, const std::string& reason) {
 
 void h3_relay_transport::fail(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   deliver_close(transport_close::policy, reason);
 }

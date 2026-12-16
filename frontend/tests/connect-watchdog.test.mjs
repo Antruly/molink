@@ -5,6 +5,7 @@ import {
   ConnectWatchdog,
   kFirstFrameDeadlineMs,
   kHandshakeDeadlineMs,
+  kRelayJoinDeadlineMs,
   kWatchdogMessages,
 } from '../src/lib/connect-watchdog.ts'
 
@@ -102,6 +103,29 @@ test('clear() leaves nothing armed across reconnects', () => {
   assert.equal(timers.size, 0)
   watchdog.armHandshake()
   assert.equal(timers.size, 1)
+  assert.deepEqual(fired, [])
+})
+
+test('relay progress extends the handshake deadline to 45 seconds', () => {
+  const timers = fakeTimers()
+  const fired = []
+  const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
+  watchdog.armHandshake()
+  watchdog.noteRelayProgress()
+  assert.equal(fired.length, 0)
+  const ms = timers.fire()
+  assert.equal(ms, kRelayJoinDeadlineMs)
+  assert.equal(ms, 45000)
+  assert.deepEqual(fired, ['handshake'])
+})
+
+test('relay progress after welcome does not arm a deadline', () => {
+  const timers = fakeTimers()
+  const fired = []
+  const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
+  watchdog.noteWelcome(false)
+  watchdog.noteRelayProgress()
+  assert.equal(timers.size, 0)
   assert.deepEqual(fired, [])
 })
 
