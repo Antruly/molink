@@ -18,6 +18,10 @@
 `tools/soak_report.py` 给判定。默认 `--no-capture`（合成帧）：新配置目录没有 Wayland
 portal 的授权记录，真采集会停在共享弹窗上、连 `/healthz` 都不会起来。
 
+宿主用 `--host 127.0.0.1` 启动，只绑定回环。core 的默认 `--host` 是 `::`（双栈通配），
+设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
+让局域网连上这些端口，所以启动器直接把监听地址收窄到回环，探针仍从 `127.0.0.1` 连入。
+
 ```sh
 python3 tools/soak_launch.py --core build/molink-core --port 28518 \
     --workdir ~/molink-soak/cfg-28518 --log ~/molink-soak/soak-$(date +%F).log \
@@ -28,12 +32,13 @@ python3 tools/soak_launch.py --core build/molink-core --port 28518 \
 `.host` 文件。手工起宿主的方式（诊断时用）如下，宿主与探针要保持同样的隔离：
 
 ```
-MOLINK_CONFIG_DIR=~/molink-soak/cfg-28518 ./build/molink-core --no-capture \
-    --port 28518 --http3-port 28519 --quic-port 28520 \
+MOLINK_CONFIG_DIR=~/molink-soak/cfg-28518 ./build/molink-core --host 127.0.0.1 \
+    --no-capture --port 28518 --http3-port 28519 --quic-port 28520 \
     --tcp-data-port 28521 --udp-port 28522 --web-root frontend/dist &
 ```
 
-`--host` 默认只监听回环；长稳不需要放开远程访问。终端通道默认关闭，探针用
+`--host 127.0.0.1` 让宿主只监听回环（不写则 core 以 `::` 监听所有地址）；长稳不需要
+放开远程访问。终端通道默认关闭，探针用
 `--intent terminal` 时需要在设置里打开「远程终端」（设置文件 `terminal_enabled=1`
 或网页设置页勾选），否则每个周期都会以 `terminal error terminal_disabled` 失败。
 
