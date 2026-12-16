@@ -120,6 +120,12 @@ const uploadAcks = new Map<number, UploadAck>()
 /// without threading the key through every message handler.
 const uploadAckKeys = new Map<number, { key: string; size: number }>()
 
+/// Host-side failure reasons reported for an upload while the viewer was
+/// streaming chunks (there is no outstanding request waiter then). The chunk
+/// loop checks this map so a rejected upload stops at once and shows the
+/// host's message instead of streaming the whole file and then failing later.
+const uploadFailures = new Map<number, string>()
+
 function uploadAckFor(id: number): UploadAck {
   const existing = uploadAcks.get(id)
   if (existing) return existing
@@ -186,6 +192,7 @@ import {
   summarizeTask,
   taskStatusFromChildren,
   uploadBlockReason,
+  uploadConflictName,
   uploadResumeKey,
   type ChildStatus,
   type DownloadMode,
@@ -1153,27 +1160,39 @@ export function FileTransferPanel({
   // ---------------------------------------------------------- upload waiter
   const uploadWaiter = useRef<UploadWaiter | null>(null)
 
-  const resolveUpload = useCallback((answer: UploadAnswer): boolean => {
-    const waiter = uploadWaiter.current
-    if (!waiter) return false
-    window.clearTimeout(waiter.timer)
-    uploadWaiter.current = null
-    waiter.resolve(answer)
-    return true
-  }, [])
+  const resolveUpload = useCallback(
+    (answer: UploadAnswer, kind?: UploadWaiter['kind']): boolean => {
+      const waiter = uploadWaiter.current
+      if (!waiter) return false
+      // A clipboard or chat upload shares this socket and can emit a `done`
+      // or `mkdir` reply while the panel waits for something else. Matching
+      // the waiter kind keeps a stray reply from completing the wrong step.
+      if (kind !== undefined && waiter.kind !== kind) return false
+      window.clearTimeout(waiter.timer)
+      uploadWaiter.current = null
+      waiter.resolve(answer)
+      return true
+    },
+    [],
+  )
 
   const waitUpload = useCallback(
-    (kind: UploadWaiter['kind'], timeout: number): Promise<UploadAnswer> =>
+    (
+      kind: UploadWaiter['kind'],
+      timeout: number,
+      timeoutMessage?: string,
+    ): Promise<UploadAnswer> =>
       new Promise((resolve) => {
+        const why = timeoutMessage ?? t('files.timeout')
         const current = uploadWaiter.current
         if (current) {
           window.clearTimeout(current.timer)
-          current.resolve({ ok: false, message: t('files.timeout') })
+          current.resolve({ ok: false, message: why })
         }
         const timer = window.setTimeout(() => {
           if (uploadWaiter.current?.timer === timer) {
             uploadWaiter.current = null
-            resolve({ ok: false, message: t('files.timeout') })
+            resolve({ ok: false, message: why })
           }
         }, timeout)
         uploadWaiter.current = { kind, resolve, timer }
@@ -2074,7 +2093,7 @@ export function FileTransferPanel({
             chunk: message.chunk,
             dir: message.dir,
             offset: message.offset,
-          })
+          }, 'offer')
           if (!consumed && message.id) {
             const cancelling = [...uploadRuns.current.values()].some(
               (run) => run.cancelled,
@@ -2124,14 +2143,14 @@ export function FileTransferPanel({
             id: message.id,
             path: message.path,
             message: message.message,
-          })
+          }, 'done')
           break
         case 'mkdir':
           resolveUpload({
             ok: message.ok !== false,
             path: message.path,
             message: message.message,
-          })
+          }, 'mkdir')
           break
         case 'listing':
           if (message.ok === false) {
@@ -2282,6 +2301,24 @@ export function FileTransferPanel({
         case 'cancel':
           // A host-side write failure on an upload (out-of-order chunk,
           // disk error) arrives as `cancel`; it is not a user cancellation.
+          if (message.id) {
+            uploadFailures.set(
+              message.id,
+              message.message ?? t('files.error'),
+            )
+          }
+          resolveUpload({
+            ok: false,
+            message: message.message ?? t('files.error'),
+          })
+          break
+        case 'file-failed':
+          if (message.id) {
+            uploadFailures.set(
+              message.id,
+              message.message ?? t('files.error'),
+            )
+          }
           resolveUpload({
             ok: false,
             message: message.message ?? t('files.error'),
@@ -2289,6 +2326,7 @@ export function FileTransferPanel({
           break
         case 'error': {
           const why = message.message ?? t('files.error')
+          if (message.id) uploadFailures.set(message.id, why)
           const consumed = resolveUpload({
             ok: false,
             code: message.code,
@@ -3245,6 +3283,27 @@ export function FileTransferPanel({
       const run: UploadRun = { taskKey, cancelled: false, activeId: 0 }
       uploadRuns.current.set(taskKey, run)
       updateTask(taskKey, (task) => ({ ...task, phase: 'running' }))
+      logDiag('info', 'upload.start', `${plan.files.length} file(s)`, {
+        files: plan.files.length,
+        dirs: plan.dirs.length,
+        bytes: plan.totalBytes,
+        dest: dest.slice(-120),
+      })
+      // Every per-file failure goes through here so the task row, the banner
+      // and the diagnostics carry the real reason instead of a bare "failed".
+      const failChild = (child: TaskChild, reason: string) => {
+        const why = reason.trim() === '' ? t('files.error') : reason
+        patchChild(taskKey, child.key, { status: 'error', error: why })
+        setError(why)
+        logDiag('warn', 'upload.failed', why, {
+          name: child.name.slice(0, 120),
+          size: child.size,
+          dest: dest.slice(-120),
+        })
+        connectionRef.current?.sendClientLog(
+          `upload failed name=${child.name.slice(0, 80)} reason=${why.slice(0, 160)}`,
+        )
+      }
 
       try {
         let unsupportedDirs = false
@@ -3259,7 +3318,11 @@ export function FileTransferPanel({
             }))
             continue
           }
-          const answerPromise = waitUpload('mkdir', uploadReplyTimeoutMs)
+          const answerPromise = waitUpload(
+            'mkdir',
+            uploadReplyTimeoutMs,
+            t('files.mkdirTimeout'),
+          )
           connectionRef.current?.sendFileAction('mkdir', { path: dir, dest })
           const answer = await answerPromise
           if (run.cancelled) break
@@ -3289,10 +3352,7 @@ export function FileTransferPanel({
             continue
           }
           if (!file) {
-            patchChild(taskKey, child.key, {
-              status: 'error',
-              error: t('files.error'),
-            })
+            failChild(child, t('files.uploadPlanMissing', { name: child.name }))
             continue
           }
           patchChild(taskKey, child.key, { status: 'running' })
@@ -3305,206 +3365,349 @@ export function FileTransferPanel({
             file.path,
             file.size,
           )
-          const resumeFrom = loadUploadOffset(resumeStore, resumeKey, file.size)
-          const answerPromise = waitUpload('offer', uploadReplyTimeoutMs)
-          connectionRef.current?.sendFileAction('offer', {
-            name: file.path,
-            size: file.size,
-            dest,
-            ...(resumeFrom > 0
-              ? { offset: resumeFrom, resume: resumeKey }
-              : {}),
-          })
-          const answer = await answerPromise
-          if (run.cancelled || answer.cancelled) {
-            if (answer.id) {
-              connectionRef.current?.sendFileAction('cancel', {
-                id: answer.id,
-              })
-            }
-            patchChild(taskKey, child.key, { status: 'cancelled' })
-            continue
-          }
-          if (!answer.ok || !answer.id) {
-            patchChild(taskKey, child.key, {
-              status: 'error',
-              error: answer.message ?? t('files.error'),
-            })
-            // A read-only or missing remote folder must say so instead of
-            // leaving the failure buried in the task row.
-            setError(answer.message ?? t('files.error'))
-            continue
-          }
-          const echoed = answer.dir === undefined
-            ? null
-            : relativeUnder(dest, answer.dir)
-          if (!unsupportedDest && echoed !== '') {
-            unsupportedDest = true
-            appendNote(taskKey, t('files.unsupportedDest'))
-          }
-
-          const id = answer.id
-          run.activeId = id
-          uploadAckKeys.set(id, { key: resumeKey, size: file.size })
-          const chunk = answer.chunk && answer.chunk > 0
-            ? answer.chunk
-            : 256 * 1024
-          // The host is authoritative: it says how much of the `.part` it
-          // really has, which may be less than what we offered.
-          let offset = Math.min(answer.offset ?? 0, file.size)
+          let resumeFrom = loadUploadOffset(resumeStore, resumeKey, file.size)
           let failed = false
-          while (offset < file.size) {
-            if (run.cancelled) {
-              connectionRef.current?.sendFileAction('cancel', { id })
-              patchChild(taskKey, child.key, { status: 'cancelled' })
-              failed = true
-              break
-            }
-            let target = connectionRef.current
-            if (!target) {
-              // The host may restart mid-transfer. Wait for the session to
-              // come back instead of throwing the upload away; the resume
-              // offset makes the wait cheap even for a gigabyte.
-              const live = await waitUntilLive(
-                () => connectionRef.current !== null,
-                uploadReconnectMs,
-                () => run.cancelled,
-              )
-              target = live ? connectionRef.current : null
-            }
-            if (!target) {
-              patchChild(taskKey, child.key, {
-                status: 'error',
-                error: t('files.error'),
-              })
-              failed = true
-              break
-            }
-            const end = Math.min(file.size, offset + chunk)
-            let bytes: Uint8Array
-            try {
-              if (file.file) {
-                bytes = new Uint8Array(
-                  await file.file.slice(offset, end).arrayBuffer(),
-                )
-              } else if (file.absPath && token !== '') {
-                bytes = await readLocalFileRange(
-                  token,
-                  file.absPath,
-                  offset,
-                  end - offset,
-                )
-              } else {
-                throw new Error('no local source')
-              }
-            } catch {
-              patchChild(taskKey, child.key, {
-                status: 'error',
-                error: t('files.localPathMissing'),
-              })
+          let cancelled = false
+          let completed = false
+          let attempts = 0
+          while (!completed && !failed && !cancelled) {
+            attempts += 1
+            if (attempts > 5) {
+              failChild(child, t('files.uploadInterrupted'))
               failed = true
               break
             }
             if (run.cancelled) {
-              connectionRef.current?.sendFileAction('cancel', { id })
               patchChild(taskKey, child.key, { status: 'cancelled' })
+              cancelled = true
+              break
+            }
+            // The host may restart mid-transfer. Wait for the session to be
+            // authenticated again before offering, otherwise the offer is
+            // refused and the panel stays busy until the reply timeout.
+            const live = await waitUntilLive(
+              () => {
+                const current = connectionRef.current
+                return current !== null && current.isSessionLive()
+              },
+              uploadReconnectMs,
+              () => run.cancelled,
+            )
+            if (run.cancelled) {
+              patchChild(taskKey, child.key, { status: 'cancelled' })
+              cancelled = true
+              break
+            }
+            const offerTarget = connectionRef.current
+            if (!live || !offerTarget || !offerTarget.isSessionLive()) {
+              failChild(child, t('files.uploadOffline'))
               failed = true
               break
             }
-            target.sendFileChunk(id, offset, bytes)
-            offset = end
-            patchProgress(taskKey, child.key, offset)
-            // Credit window: never run more than kUploadWindowBytes ahead of
-            // the host's contiguous point. Without this the file channel's
-            // byte budget drops chunks on a slow link and the host cancels the
-            // whole upload as "out of order".
-            const ack = uploadAckFor(id)
-            if (offset - ack.confirmed >= kUploadWindowBytes) {
-              const reached = await ack.wait(kUploadAckTimeoutMs)
-              if (run.cancelled) continue
-              if (ack.failed) {
-                patchChild(taskKey, child.key, {
-                  status: 'error',
-                  error: t('files.error'),
+            const answerPromise = waitUpload(
+              'offer',
+              uploadReplyTimeoutMs,
+              t('files.uploadReplyTimeout'),
+            )
+            // Always send the stable resume key: the host includes it in the
+            // `.part` identity, so a reconnect can adopt the same file even
+            // when the first attempt had no offset yet.
+            offerTarget.sendFileAction('offer', {
+              name: file.path,
+              size: file.size,
+              dest,
+              resume: resumeKey,
+              ...(resumeFrom > 0 ? { offset: resumeFrom } : {}),
+            })
+            const answer = await answerPromise
+            if (run.cancelled || answer.cancelled) {
+              if (answer.id) {
+                connectionRef.current?.sendFileAction('cancel', {
+                  id: answer.id,
                 })
+              }
+              patchChild(taskKey, child.key, { status: 'cancelled' })
+              cancelled = true
+              break
+            }
+            if (!answer.ok || !answer.id) {
+              // A read-only or missing remote folder must say so instead of
+              // leaving the failure buried in the task row.
+              failChild(child, answer.message ?? t('files.uploadRejected'))
+              failed = true
+              break
+            }
+            const echoed = answer.dir === undefined
+              ? null
+              : relativeUnder(dest, answer.dir)
+            if (!unsupportedDest && echoed !== '') {
+              unsupportedDest = true
+              appendNote(taskKey, t('files.unsupportedDest'))
+            }
+
+            const id = answer.id
+            run.activeId = id
+            // A reconnect restarts the host's id counter, so clear anything a
+            // previous session left under this id before tracking the new one.
+            uploadAcks.delete(id)
+            uploadFailures.delete(id)
+            uploadAckKeys.set(id, { key: resumeKey, size: file.size })
+            // Create the ack entry up front so an early `file-ack` is
+            // recorded instead of being dropped before the credit window.
+            uploadAckFor(id)
+            const chunk = answer.chunk && answer.chunk > 0
+              ? answer.chunk
+              : 256 * 1024
+            // The host is authoritative: it says how much of the `.part` it
+            // really has, which may be less than what we offered.
+            let offset = Math.min(answer.offset ?? 0, file.size)
+            let lastConfirmed = offset
+            resumeFrom = Math.max(resumeFrom, offset)
+            // Consecutive ack timeouts with no forward progress must fail the
+            // transfer instead of rewinding forever and keeping the panel busy.
+            let missedAcks = 0
+            let reconnect = false
+            while (offset < file.size) {
+              if (run.cancelled) {
+                connectionRef.current?.sendFileAction('cancel', { id })
+                patchChild(taskKey, child.key, { status: 'cancelled' })
+                cancelled = true
+                break
+              }
+              const hostFailure = uploadFailures.get(id)
+              if (hostFailure !== undefined) {
+                failChild(child, hostFailure)
                 failed = true
                 break
               }
-              if (!reached) {
-                // No ack in time: rewind to the last confirmed byte and let
-                // the loop resend. The host treats the replay as idempotent.
-                offset = ack.confirmed
+              const target = connectionRef.current
+              if (!target || !target.isSessionLive()) {
+                reconnect = true
+                break
               }
+              const end = Math.min(file.size, offset + chunk)
+              let bytes: Uint8Array
+              try {
+                if (file.file) {
+                  bytes = new Uint8Array(
+                    await file.file.slice(offset, end).arrayBuffer(),
+                  )
+                } else if (file.absPath && token !== '') {
+                  bytes = await readLocalFileRange(
+                    token,
+                    file.absPath,
+                    offset,
+                    end - offset,
+                  )
+                } else {
+                  throw new Error('no local source')
+                }
+              } catch (readError) {
+                failChild(
+                  child,
+                  t('files.uploadReadFailed', {
+                    name: file.path,
+                    reason:
+                      errorText(readError) || t('files.localPathMissing'),
+                  }),
+                )
+                failed = true
+                break
+              }
+              if (run.cancelled) {
+                connectionRef.current?.sendFileAction('cancel', { id })
+                patchChild(taskKey, child.key, { status: 'cancelled' })
+                cancelled = true
+                break
+              }
+              if (!target.isSessionLive()) {
+                reconnect = true
+                break
+              }
+              target.sendFileChunk(id, offset, bytes)
+              offset = end
+              const ack = uploadAckFor(id)
+              if (ack.confirmed > lastConfirmed) {
+                lastConfirmed = ack.confirmed
+                missedAcks = 0
+              }
+              resumeFrom = Math.max(resumeFrom, lastConfirmed)
+              patchProgress(taskKey, child.key, offset)
+              // Credit window: never run more than kUploadWindowBytes ahead
+              // of the host's contiguous point. Without this the file
+              // channel's byte budget drops chunks on a slow link and the
+              // host cancels the whole upload as "out of order".
+              if (offset - ack.confirmed >= kUploadWindowBytes) {
+                const reached = await ack.wait(kUploadAckTimeoutMs)
+                if (run.cancelled) continue
+                const hostFailureNow = uploadFailures.get(id)
+                if (hostFailureNow !== undefined) {
+                  failChild(child, hostFailureNow)
+                  failed = true
+                  break
+                }
+                if (!connectionRef.current?.isSessionLive()) {
+                  reconnect = true
+                  break
+                }
+                if (ack.failed) {
+                  failChild(child, t('files.uploadAckFailed'))
+                  failed = true
+                  break
+                }
+                if (!reached) {
+                  // No ack in time: rewind to the last confirmed byte and let
+                  // the loop resend. The host treats the replay as idempotent.
+                  if (ack.confirmed > lastConfirmed) {
+                    lastConfirmed = ack.confirmed
+                    missedAcks = 0
+                  } else {
+                    missedAcks += 1
+                  }
+                  if (missedAcks >= 5) {
+                    failChild(child, t('files.uploadAckTimeout'))
+                    failed = true
+                    break
+                  }
+                  offset = Math.min(ack.confirmed, file.size)
+                } else {
+                  if (ack.confirmed > lastConfirmed) {
+                    lastConfirmed = ack.confirmed
+                  }
+                  missedAcks = 0
+                }
+                resumeFrom = Math.max(resumeFrom, lastConfirmed)
+              }
+              // Yield so a large file does not freeze the UI thread.
+              await new Promise((resolve) => window.setTimeout(resolve, 0))
             }
-            // Yield so a large file does not freeze the UI thread.
-            await new Promise((resolve) => window.setTimeout(resolve, 0))
-          }
-          run.activeId = 0
-          uploadAcks.delete(id)
-          uploadAckKeys.delete(id)
-          if (!failed) clearUploadOffset(resumeStore, resumeKey)
-          if (failed) continue
-
-          patchProgress(taskKey, child.key, offset, true)
-          const target = connectionRef.current
-          if (!target) {
-            patchChild(taskKey, child.key, {
-              status: 'error',
-              error: t('files.error'),
-            })
-            continue
-          }
-          target.sendClientLog(
-            `upload chunks done id=${id} sent=${offset} size=${file.size}`,
-          )
-          const donePromise = waitUpload('done', uploadDoneTimeoutMs)
-          target.sendFileAction('complete', { id })
-          const done = await donePromise
-          if (done.ok) {
-            // It won the race with the cancel: the host already renamed the
-            // file, so report it as done instead of pretending it vanished.
-            patchChild(taskKey, child.key, {
-              status: 'done',
-              progress: file.size,
-              size: file.size,
-            })
-            if (done.path) {
-              updateTask(taskKey, (task) => ({
-                ...task,
-                remotePaths: [...task.remotePaths, done.path!],
-              }))
+            run.activeId = 0
+            const hostFailure = uploadFailures.get(id)
+            const ackState = uploadAcks.get(id)
+            uploadFailures.delete(id)
+            uploadAcks.delete(id)
+            uploadAckKeys.delete(id)
+            if (failed || cancelled) break
+            if (hostFailure !== undefined) {
+              failChild(child, hostFailure)
+              failed = true
+              break
             }
-          } else if (done.cancelled) {
-            patchChild(taskKey, child.key, { status: 'cancelled' })
-          } else if (run.cancelled) {
-            patchChild(taskKey, child.key, { status: 'cancelled' })
-          } else {
-            patchChild(taskKey, child.key, {
-              status: 'error',
-              error: done.message ?? t('files.error'),
-            })
+            if (reconnect) {
+              // Only claim bytes the host confirmed; `accept` corrects the
+              // offset further if the `.part` on disk is longer.
+              if (ackState && ackState.confirmed > 0) {
+                resumeFrom = Math.max(
+                  resumeFrom,
+                  Math.min(ackState.confirmed, file.size),
+                )
+              }
+              logDiag(
+                'info',
+                'upload.reconnect',
+                `attempt=${attempts} offset=${resumeFrom}`,
+                { attempt: attempts, offset: resumeFrom, name: child.name.slice(0, 80) },
+              )
+              continue
+            }
+            if (!connectionRef.current?.isSessionLive()) {
+              // Every chunk went out, but the link died before `complete`.
+              // Re-offering at the file size lets the host adopt the full
+              // `.part` and commit it.
+              if (offset >= file.size) resumeFrom = file.size
+              continue
+            }
+            patchProgress(taskKey, child.key, offset, true)
+            const target = connectionRef.current
+            if (!target || !target.isSessionLive()) {
+              if (offset >= file.size) resumeFrom = file.size
+              continue
+            }
+            target.sendClientLog(
+              `upload chunks done id=${id} sent=${offset} size=${file.size}`,
+            )
+            const donePromise = waitUpload(
+              'done',
+              uploadDoneTimeoutMs,
+              t('files.uploadDoneTimeout'),
+            )
+            target.sendFileAction('complete', { id })
+            const done = await donePromise
+            const doneFailure = uploadFailures.get(id)
+            uploadFailures.delete(id)
+            if (done.ok) {
+              completed = true
+              clearUploadOffset(resumeStore, resumeKey)
+              // It won the race with the cancel: the host already renamed the
+              // file, so report it as done instead of pretending it vanished.
+              patchChild(taskKey, child.key, {
+                status: 'done',
+                progress: file.size,
+                size: file.size,
+              })
+              if (done.path) {
+                updateTask(taskKey, (task) => ({
+                  ...task,
+                  remotePaths: [...task.remotePaths, done.path!],
+                }))
+                const savedAs = uploadConflictName(file.path, done.path)
+                if (savedAs !== null) {
+                  appendNote(
+                    taskKey,
+                    t('files.renamedOnConflict', { name: savedAs }),
+                  )
+                  logDiag('info', 'upload.renamed', done.path, {
+                    requested: file.path.slice(0, 120),
+                    saved: savedAs.slice(0, 120),
+                  })
+                }
+              }
+              logDiag('info', 'upload.done', child.name.slice(0, 120), {
+                size: file.size,
+                path: (done.path ?? '').slice(-160),
+              })
+            } else if (done.cancelled || run.cancelled) {
+              patchChild(taskKey, child.key, { status: 'cancelled' })
+              cancelled = true
+            } else {
+              failChild(
+                child,
+                doneFailure ??
+                  done.message ??
+                  t('files.uploadFinishFailed'),
+              )
+              failed = true
+            }
           }
         }
       } finally {
         uploadRuns.current.delete(taskKey)
-        updateTask(taskKey, (task) => ({
-          ...task,
-          children: task.children.map((child) =>
-            child.status === 'queued' || child.status === 'running'
-              ? {
-                  ...child,
-                  status: run.cancelled ? 'cancelled' : 'error',
-                }
-              : child,
-          ),
-        }))
-        finalizeTask(taskKey)
-        setUploadBusy(false)
-        const currentListing = listingRef.current
-        if (currentListing) {
-          void requestListing(currentListing.path, true).catch(
-            () => undefined,
-          )
+        try {
+          updateTask(taskKey, (task) => ({
+            ...task,
+            children: task.children.map((child) =>
+              child.status === 'queued' || child.status === 'running'
+                ? {
+                    ...child,
+                    status: run.cancelled ? 'cancelled' : 'error',
+                    error: run.cancelled
+                      ? undefined
+                      : t('files.uploadInterrupted'),
+                  }
+                : child,
+            ),
+          }))
+          finalizeTask(taskKey)
+        } finally {
+          // Always release the send button, even if finalising a task above
+          // threw: a stuck busy flag blocks every later upload.
+          setUploadBusy(false)
+          const currentListing = listingRef.current
+          if (currentListing) {
+            void requestListing(currentListing.path, true).catch(
+              () => undefined,
+            )
+          }
         }
       }
     },
@@ -4089,7 +4292,6 @@ export function FileTransferPanel({
         // the bytes lazily while uploading.
         if (!localMode || token === '') {
           setError(t('files.localPathNeedsClient'))
-          setUploadBusy(false)
           return
         }
         const files: LocalFile[] = []
@@ -4215,8 +4417,15 @@ export function FileTransferPanel({
         : t('files.itemsCount', { count: selectedRows.length })
       await runUploadPlan({ plan, dest, taskName, walkTruncated })
     } catch (uploadError) {
+      const why = errorText(uploadError) || t('files.error')
+      setError(why)
+      logDiag('warn', 'upload.prepare.failed', why, {
+        dest: dest.slice(-120),
+      })
+    } finally {
+      // runUploadPlan also clears this in its own finally; keeping it here
+      // covers a failure while building the plan (before the run starts).
       setUploadBusy(false)
-      setError(errorText(uploadError) || t('files.error'))
     }
   }, [
     localMode,
@@ -5498,6 +5707,32 @@ export function FileTransferPanel({
                       </button>
                     ) : null}
                   </div>
+                  {(() => {
+                    const failed = task.children.filter(
+                      (child) =>
+                        child.status === 'error' &&
+                        (child.error ?? '').trim() !== '',
+                    )
+                    if (failed.length === 0) return null
+                    return (
+                      <div className="mt-1 space-y-0.5">
+                        {failed.slice(0, 4).map((child) => (
+                          <div
+                            key={child.key}
+                            className="truncate text-[9px] text-danger"
+                            title={`${child.name}: ${child.error}`}
+                          >
+                            {child.name}: {child.error}
+                          </div>
+                        ))}
+                        {failed.length > 4 ? (
+                          <div className="text-[9px] text-danger">
+                            +{failed.length - 4}
+                          </div>
+                        ) : null}
+                      </div>
+                    )
+                  })()}
                 </div>
               )
             })}

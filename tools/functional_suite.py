@@ -665,6 +665,125 @@ async def files_channel_session(port: int, token: str, channels: list,
     return result
 
 
+def molk_file_data_packet(transfer_id: int, offset: int, data: bytes) -> bytes:
+    """A FILE_DATA packet: MOLK header + [id][reserved][offset][bytes]."""
+    body = struct.pack("<IIQ", transfer_id, 0, offset) + data
+    return struct.pack("<4sBBHIIQII", b"MOLK", 1, 0x12, 0, 0, 0, 0,
+                       len(body), 0) + body
+
+
+async def files_upload_rounds_session(port: int, token: str, channels: list,
+                                      destination: str, timeout: float) -> dict:
+    """Upload several files over one files-channel session.
+
+    The rounds cover consecutive transfers of different files and a second
+    upload whose name matches an earlier one. Every round must be accepted,
+    committed, byte-identical on disk, and the duplicate name must land under
+    its own path instead of failing or overwriting the first file.
+    """
+    result: dict[str, Any] = {"error": None, "uploads": []}
+    url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
+    rounds = [
+        ("functional-upload.txt", b"functional upload round one\n"),
+        ("functional-upload-two.txt", b"functional upload round two\n"),
+        ("functional-upload.txt", b"functional upload round three\n"),
+    ]
+    async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "hello",
+            "name": "functional-upload",
+            "intent": "files",
+            "capabilities": {"channels": channels},
+        }))
+        for name, payload in rounds:
+            await ws.send(json.dumps({
+                "type": "file",
+                "action": "offer",
+                "name": name,
+                "size": len(payload),
+                "dest": destination,
+            }))
+            deadline = time.time() + max(5.0, timeout / 3)
+            accepted: dict[str, Any] | None = None
+            while time.time() < deadline and accepted is None:
+                try:
+                    message = await asyncio.wait_for(
+                        ws.recv(), timeout=max(0.2, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    continue
+                data = json.loads(message)
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    return result
+                if data.get("type") != "file":
+                    continue
+                action = data.get("action")
+                if action == "accept" and data.get("ok") and data.get("id"):
+                    accepted = data
+                elif action in ("reject", "error", "cancel", "cancelled"):
+                    result["error"] = (
+                        f"{name}: {action}: "
+                        f"{data.get('message', 'rejected')}")
+                    return result
+            if accepted is None:
+                result["error"] = f"{name}: no accept answer"
+                return result
+            transfer_id = int(accepted["id"])
+            chunk = int(accepted.get("chunk") or 0) or 256 * 1024
+            for offset in range(0, len(payload), chunk):
+                await ws.send(molk_file_data_packet(
+                    transfer_id, offset, payload[offset:offset + chunk]))
+            await ws.send(json.dumps({
+                "type": "file", "action": "complete", "id": transfer_id,
+            }))
+            deadline = time.time() + max(5.0, timeout / 3)
+            outcome: dict[str, Any] | None = None
+            while time.time() < deadline and outcome is None:
+                try:
+                    message = await asyncio.wait_for(
+                        ws.recv(), timeout=max(0.2, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    continue
+                data = json.loads(message)
+                if data.get("type") == "error":
+                    result["error"] = f"{data.get('code')}: {data.get('message')}"
+                    return result
+                if data.get("type") != "file":
+                    continue
+                if data.get("action") in ("file-ack", "file-nack"):
+                    continue
+                if data.get("id") not in (None, 0, transfer_id):
+                    continue
+                if data.get("action") == "done" and data.get("ok"):
+                    outcome = data
+                elif data.get("action") in ("reject", "error", "cancel",
+                                            "cancelled", "done"):
+                    result["error"] = (
+                        f"{name}: {data.get('action')}: "
+                        f"{data.get('message', 'failed')}")
+                    return result
+            if outcome is None:
+                result["error"] = f"{name}: no done answer"
+                return result
+            saved_path = str(outcome.get("path") or "")
+            try:
+                with open(saved_path, "rb") as stored:
+                    saved = stored.read()
+            except OSError as error:
+                result["error"] = f"{name}: saved file unreadable: {error}"
+                return result
+            result["uploads"].append({
+                "name": name,
+                "path": saved_path,
+                "ok": saved == payload,
+            })
+    return result
+
+
 async def clipboard_file_pull_session(port: int, token: str, channels: list,
                                       timeout: float) -> dict:
     """A clipboard file pull on a session that has `clipboard`, not `files`.
@@ -2488,6 +2607,26 @@ def main() -> int:
         check(allowed.get("action") == "listing" and allowed.get("ok") is True,
               f"browse with the files channel lists the root ({allowed.get('action')}, "
               f"{len(allowed.get('entries') or [])} entries)")
+
+        # Upload several files in a row over one files-channel session. The
+        # second round uses another name and the third repeats the first name:
+        # every round must land byte-for-byte, and the duplicate must get its
+        # own path instead of overwriting or failing.
+        upload_dir = os.path.join(workdir, "files-upload-check")
+        os.makedirs(upload_dir, exist_ok=True)
+        token = http_json(port, "/api/device")["code"]["value"]
+        uploaded = asyncio.run(files_upload_rounds_session(
+            port, token, ["video", "files"], upload_dir, args.timeout))
+        uploads = uploaded.get("uploads") or []
+        check(uploaded["error"] is None,
+              f"files channel uploads in a row have no host error "
+              f"({uploaded['error']})")
+        check(len(uploads) == 3 and all(item.get("ok") for item in uploads),
+              f"files channel stores every upload byte-for-byte "
+              f"({[(item.get('name'), item.get('ok')) for item in uploads]})")
+        check(len({item.get("path") for item in uploads}) == 3,
+              f"a repeated upload name gets its own file "
+              f"({[item.get('path') for item in uploads]})")
 
         # Clipboard file pulls travel in `file` messages but belong to the
         # clipboard channel: they still reach the host without `files`.

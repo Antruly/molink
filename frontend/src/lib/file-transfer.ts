@@ -533,6 +533,22 @@ export function isUnsupportedAction(
     message ?? '')
 }
 
+/// The host never overwrites an existing file: `unique_path` appends ` (1)`,
+/// ` (2)` and so on. When a finished upload reports a different basename than
+/// the one requested, return the name it was actually saved under so the UI
+/// can say so instead of leaving the rename silent.
+export function uploadConflictName(
+  requestedPath: string,
+  finalPath: string,
+): string | null {
+  const base = (value: string) =>
+    value.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? ''
+  const wanted = base(requestedPath)
+  const saved = base(finalPath)
+  if (wanted === '' || saved === '' || wanted === saved) return null
+  return saved
+}
+
 /// One finished task's counters. `skipped` covers selection entries that were
 /// refused before a transfer started (unsafe names, files that vanished).
 export interface TaskSummary {
