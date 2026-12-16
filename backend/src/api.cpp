@@ -846,9 +846,25 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     return std::string();
   };
 
-  auto health = [deps, clipboard_note](uvcpp_web_request&,
-                                       uvcpp_web_response& resp,
-                                       uvcpp_web_next) {
+  /// Why input is where it is: the --no-input switch or the error that kept
+  /// the backend from starting (deps.input_note), otherwise the backend's own
+  /// reach note (a macOS host without the Accessibility grant). /healthz,
+  /// /api/state, /api/device, /api/info and /api/stats all show this one
+  /// string, so "input is off" and "input is off *because*" never come from
+  /// different places.
+  const auto input_note = [deps]() -> std::string {
+    if (!deps.input_note.empty()) return deps.input_note;
+    if (deps.input) {
+      if (const char* note = deps.input->note(); note != nullptr) {
+        return note;
+      }
+    }
+    return std::string();
+  };
+
+  auto health = [deps, clipboard_note, input_note](uvcpp_web_request&,
+                                                   uvcpp_web_response& resp,
+                                                   uvcpp_web_next) {
     uvcpp_json j;
     j["status"] = "ok";
     j["service"] = MOLINK_CORE_SERVICE;
@@ -893,8 +909,9 @@ void register_http_routes(uvcpp::uvcpp_web_app& app, const api_deps& deps) {
     }
     // Same idea for input: on macOS the backend name says nothing about
     // whether the Accessibility grant exists, and without it every event is
-    // dropped before it reaches an application.
-    if (const char* note = deps.input ? deps.input->note() : nullptr) {
+    // dropped before it reaches an application. "none" alone also cannot say
+    // whether injection was switched off (--no-input) or never started.
+    if (const std::string note = input_note(); !note.empty()) {
       services["input_note"] = note;
     }
     services["audio"] = deps.audio ? deps.audio->backend() : "none";
@@ -921,9 +938,9 @@ const auto device_public_id = [deps]() {
 };
 
 app.get("/api/state",
-          [deps, device_public_id, clipboard_note](uvcpp_web_request& req,
-                                                   uvcpp_web_response& resp,
-                                                   uvcpp_web_next) {
+          [deps, device_public_id, clipboard_note, input_note](
+              uvcpp_web_request& req, uvcpp_web_response& resp,
+              uvcpp_web_next) {
             uvcpp_json j;
             j["service"] = MOLINK_CORE_SERVICE;
             j["product"] = MOLINK_PRODUCT_NAME;
@@ -975,11 +992,8 @@ app.get("/api/state",
                   deps.input != nullptr && deps.input->available();
               input["backend"] =
                   deps.input ? deps.input->backend() : std::string("none");
-              if (const char* input_note =
-                      deps.input ? deps.input->note() : nullptr) {
-                if (*input_note != '\0') {
-                  input["note"] = input_note;
-                }
+              if (const std::string note = input_note(); !note.empty()) {
+                input["note"] = note;
               }
               j["input"] = std::move(input);
             }
@@ -2733,8 +2747,9 @@ app.get("/api/state",
            });
 
   app.get("/api/device",
-          [deps, virtual_clipboard_service, clipboard_note,
-           device_public_id](uvcpp_web_request& req, uvcpp_web_response& resp,
+          [deps, virtual_clipboard_service, clipboard_note, input_note,
+           device_public_id](uvcpp_web_request& req,
+                             uvcpp_web_response& resp,
                              uvcpp_web_next) {
             // Loopback-only, and the local UI is exempt from the idle lock.
             // /api/device is exempt from the bearer-token middleware (a shell
@@ -2870,11 +2885,8 @@ app.get("/api/state",
                   deps.input != nullptr && deps.input->available();
               input["backend"] =
                   deps.input ? deps.input->backend() : std::string("none");
-              if (const char* input_note =
-                      deps.input ? deps.input->note() : nullptr) {
-                if (*input_note != '\0') {
-                  input["note"] = input_note;
-                }
+              if (const std::string note = input_note(); !note.empty()) {
+                input["note"] = note;
               }
               j["input"] = std::move(input);
             }
@@ -4466,8 +4478,9 @@ app.get("/api/state",
 
   app.get("/api/info",
           [deps, virtual_clipboard_service, device_public_id,
-           clipboard_note](uvcpp_web_request& req, uvcpp_web_response& resp,
-                             uvcpp_web_next) {
+           clipboard_note, input_note](uvcpp_web_request& req,
+                                       uvcpp_web_response& resp,
+                                       uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
@@ -4507,11 +4520,8 @@ app.get("/api/state",
                   deps.input ? deps.input->backend() : std::string("none");
               input["available"] =
                   deps.input != nullptr && deps.input->available();
-              if (const char* input_note =
-                      deps.input ? deps.input->note() : nullptr) {
-                if (*input_note != '\0') {
-                  input["note"] = input_note;
-                }
+              if (const std::string note = input_note(); !note.empty()) {
+                input["note"] = note;
               }
               j["input"] = std::move(input);
             }
@@ -4643,9 +4653,9 @@ app.get("/api/state",
   // real interval to divide by.
   const auto cpu_sampler = std::make_shared<cpu_usage_sampler>();
   app.get("/api/stats",
-          [deps, cpu_sampler, clipboard_note](uvcpp_web_request& req,
-                                              uvcpp_web_response& resp,
-                                              uvcpp_web_next) {
+          [deps, cpu_sampler, clipboard_note, input_note](
+              uvcpp_web_request& req, uvcpp_web_response& resp,
+              uvcpp_web_next) {
             if (!remote_ok(req, deps)) {
               resp.status(403).json_str(R"({"code":"loopback_only"})");
               resp.end();
@@ -4791,11 +4801,8 @@ app.get("/api/state",
             input_info["backend"] = deps.input ? deps.input->backend() : "none";
             input_info["available"] =
                 deps.input != nullptr && deps.input->available();
-            if (const char* input_note =
-                    deps.input ? deps.input->note() : nullptr) {
-              if (*input_note != '\0') {
-                input_info["note"] = input_note;
-              }
+            if (const std::string note = input_note(); !note.empty()) {
+              input_info["note"] = note;
             }
             j["input"] = std::move(input_info);
 
