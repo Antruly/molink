@@ -174,6 +174,36 @@ void test_recovery_is_proportional_and_dwelled() {
   expect(qos.qp_offset() == 0, "the extra QP roughness is given back");
 }
 
+void test_host_egress_drops_are_pressure_with_queue_measured() {
+  // The host's own egress drop is measured at send time, so a healthy queue
+  // delay does not excuse it: the configured bitrate did not fit the link.
+  molink::stream_qos qos;
+  auto in = healthy();
+  in.host_drops = 2;
+  expect(!qos.note(in, 0), "one window of egress drops is not yet a trend");
+  expect(qos.note(in, 1000),
+         "two consecutive windows of egress drops squeeze the budget");
+  expect(close_to(qos.bitrate_scale(), molink::stream_qos::kDownStep),
+         "egress drops step down by the usual 0.85");
+  expect(std::string(qos.last_reason()) == "egress",
+         "the reason names the host egress drops");
+
+  // One bursty window in an otherwise healthy stream changes nothing.
+  molink::stream_qos burst;
+  auto ok = healthy();
+  ok.host_drops = 3;
+  expect(!burst.note(ok, 0), "a single bursty window does not move");
+  ok.host_drops = 0;
+  expect(!burst.note(ok, 1000), "the next clean window breaks the streak");
+  expect(burst.bitrate_scale() == 1.0, "no downgrade from an isolated burst");
+
+  // Once the drops stop the budget climbs back like any other recovery.
+  auto calm = healthy();
+  expect(qos.note(calm, 4000), "a healthy window after the drops climbs back");
+  expect(qos.last_change() == molink::stream_qos::change::up,
+         "the recovery is reported as an up");
+}
+
 void test_rtt_alone_needs_two_windows() {
   molink::stream_qos qos;
   auto in = healthy();
@@ -194,6 +224,7 @@ int main() {
   test_stall_needs_two_windows_and_dwells();
   test_dropped_fallback_requires_consecutive_windows();
   test_queue_delay_is_the_preferred_signal();
+  test_host_egress_drops_are_pressure_with_queue_measured();
   test_static_screen_never_moves();
   test_recovery_is_proportional_and_dwelled();
   test_rtt_alone_needs_two_windows();

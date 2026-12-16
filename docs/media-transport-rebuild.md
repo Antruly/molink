@@ -275,6 +275,28 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-16（宿主出站丢弃计入流 QoS 压力信号）
+
+- 2026-12-15 慢接收端记录留下的下一步之一：「按 stream-gap / 观众落后反馈降目标码率」。
+  宿主的出站丢弃（`take_video_drops()`，也就是触发 `stream-gap` 的那些帧）此前只进
+  `video.pipeline` 的 `dropped` 与 `video.drop reason=budget` 日志，没有进入 `stream_qos`；
+  而一旦量到队列时延，viewer 上报的 `dropped` 只在没有时延时才作数，链路饱和时 QoS 只能
+  靠时延与帧率间接感知。现在 `stream_qos::input` 增加 `host_drops`：窗口内只要宿主自己
+  丢过帧就算一个坏窗口（仍是连续两个坏窗口、3 s 驻留），原因写作 `reason=egress`，并排在
+  `queue` 之前——丢弃是本地事实，时延是它的症状。`session_controller` 把同一 tick 里
+  `take_video_drops()` 的合计喂给 QoS。
+- 证据：`molink-core-stream-qos-test` 94 项检查全过（新增
+  `test_host_egress_drops_are_pressure_with_queue_measured`：连续两窗降档、单窗突发不降、
+  丢弃停止后回升）；`ctest --test-dir backend/build` 135 项 0 失败（6 项 skip，与本次无关）。
+  无 Xvfb 环境，用合成源（探针副本在 `start_core` 参数里加 `--no-capture`）以 1.0 MiB/s
+  跑慢接收端、3 MiB 文件：退出码 0，文件 3145728/3145728 字节且 sha256 与源一致，
+  `stream-gap 23`，积压约 12.0 MiB 没有超过上界；宿主诊断日志出现
+  `quality.qos action=down scale=0.675 reason=egress dwell_ms=4001`、后续
+  `action=down scale=0.719 reason=egress dwell_ms=3001` 与回升的
+  `action=up ... reason=healthy`，每次 `reason=egress` 前 1 s 内都有
+  `video.drop reason=budget frames=...` 行。
+- 仍未做：给文件通道保底份额（同一条记录里的另一个下一步）。
+
 ### 2026-12-15（Phase 1 验收：慢接收端端到端）
 
 - 新增 `tools/relay_slow_consumer.py`：起 core（可选让 ffplay 在采集屏上播 1280×720 `testsrc2`，制造

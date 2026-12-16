@@ -7813,8 +7813,8 @@ void session_supervisor::run() {
       // captured-but-never-decoded story as the frames a slow session skips,
       // so they feed the pipeline's `dropped` summary. The log is throttled:
       // a sustained backlog is one line per two seconds, not one per frame.
+      uint64_t video_drops = 0;
       {
-        uint64_t video_drops = 0;
         for (const session_info& peer : registry_->snapshot()) {
           if (!peer.authenticated) continue;
           const std::shared_ptr<session_transport> transport =
@@ -7867,6 +7867,13 @@ void session_supervisor::run() {
         qin.target_fps = options_.capture->target_fps();
         qin.dropped = worst_dropped;
         qin.rtt_ms = worst_rtt;
+        // Frames the host had to discard on the way out (the same drops that
+        // send `stream-gap`) mean the bitrate does not fit the link even when
+        // the queueing delay looks small: that delay is measured at send time,
+        // so a burst the egress budget refuses never shows up in it.
+        qin.host_drops = video_drops > 1000000
+                             ? 1000000
+                             : static_cast<int>(video_drops);
         // Queueing delay is the primary pressure signal: the time a picture
         // already waits in the host between capture and send. The pipeline
         // window is not reset here (take() owns the 2 s summary), so peek is
