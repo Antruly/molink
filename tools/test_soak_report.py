@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""`tools/soak_report.py` must accept only a genuinely clean 24 h soak log.
+
+The report is what turns the raw run into the M4 acceptance answer, so each
+rule gets its own fixture: a full pass, one failed cycle, a short run, a peak
+over the cap, a leaking slope, a missing slope (window too short), an
+unsampled host and a still-running log. A rule that stops firing would let a
+bad run be quoted as a pass, which is the one mistake this tool exists to
+prevent.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "tools", "soak_report.py")
+
+
+def cycle(index: int, status: str = "ok") -> str:
+    tail = "connect=     1ms welcome=     1ms work=   150ms rss=  89.4MB"
+    return f"[{index:>3}] terminal {status:<48} {tail}"
+
+
+def clean_log(cycles: int = 40, elapsed: float = 86400.4) -> str:
+    rows = [cycle(i) for i in range(1, cycles + 1)]
+    return "\n".join(rows + [
+        "",
+        f"cycles={cycles} ok={cycles} failed=0 elapsed={elapsed:.1f}s",
+        "welcome latency p50=9ms p95=24ms",
+        "host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB "
+        "slope=+0.09MB/h samples=41",
+        "",
+    ])
+
+
+def run(log_text: str, *args: str) -> subprocess.CompletedProcess:
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".log", delete=False, encoding="utf-8"
+    ) as handle:
+        handle.write(log_text)
+        path = handle.name
+    try:
+        return subprocess.run(
+            [sys.executable, SCRIPT, path, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.unlink(path)
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def main() -> int:
+    # 1. A full clean run passes, and the markdown form carries the summary.
+    good = run(clean_log())
+    check(good.returncode == 0, f"clean 24h log passes: {good.stdout}")
+    check("soak report: PASS" in good.stdout, "pass verdict is printed")
+    check("cycles=40 ok=40 failed=0 elapsed=86400.4s" in good.stdout,
+          "summary line is echoed")
+    check("peak 52.1MB" in good.stdout and "slope +0.09MB/h" in good.stdout,
+          "RSS line is echoed")
+    marked = run(clean_log(), "--markdown")
+    check(marked.returncode == 0 and "## " not in marked.stdout, "markdown passes")
+    check("cycles=40 ok=40 failed=0 elapsed=86400.4s" in marked.stdout,
+          "markdown includes the cycle summary")
+    check("welcome latency p50=9ms p95=24ms" in marked.stdout,
+          "markdown includes the latency line")
+    check("host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB "
+          "slope=+0.09MB/h samples=41" in marked.stdout,
+          "markdown includes the RSS line")
+
+    # 2. One failed cycle fails the verdict even with a well-formed summary.
+    text = clean_log().replace("cycles=40 ok=40 failed=0", "cycles=40 ok=39 failed=1")
+    text = text.replace(cycle(7), cycle(7, "FAIL (terminal_disabled)"))
+    bad = run(text)
+    check(bad.returncode == 1, "one failed cycle is rejected")
+    check("failed=1 cycles did not succeed" in bad.stdout, "names the failure count")
+    check("ok=39 does not match cycles=40" in bad.stdout,
+          "summary ok/cycles mismatch is named")
+
+    # 3. A run shorter than 24 h is not the M4 acceptance.
+    short = run(clean_log(elapsed=6 * 3600.0))
+    check(short.returncode == 1, "6h log is rejected")
+    check("short of 24h" in short.stdout, "names the elapsed shortfall")
+
+    # 4. --min-hours lets a shorter acceptance be checked (e.g. a 2 h precheck).
+    two_h = run(clean_log(elapsed=7200.2), "--min-hours", "2")
+    check(two_h.returncode == 0, "--min-hours 2 accepts a 2h run")
+
+    # 5. Peak RSS over the cap fails.
+    over = clean_log().replace("peak=52.1MB", "peak=612.0MB")
+    bad = run(over)
+    check(bad.returncode == 1, "peak over 600MB is rejected")
+    check("peak RSS 612.0MB exceeds 600.0MB" in bad.stdout, "names the peak")
+
+    # 6. A rising slope fails; a falling one is also outside ±1 MB/h only when large.
+    leak = clean_log().replace("slope=+0.09MB/h", "slope=+1.60MB/h")
+    bad = run(leak)
+    check(bad.returncode == 1, "slope above 1MB/h is rejected")
+    check("RSS slope +1.60MB/h exceeds" in bad.stdout, "names the slope")
+    falling = clean_log().replace("slope=+0.09MB/h", "slope=-1.50MB/h")
+    check(run(falling).returncode == 1, "a large negative slope is rejected too")
+
+    # 7. `slope=n/a (window too short)` cannot rule out a leak.
+    na = clean_log().replace(
+        "slope=+0.09MB/h samples=41", "slope=n/a (window too short) samples=41"
+    )
+    bad = run(na)
+    check(bad.returncode == 1, "n/a slope is rejected")
+    check("RSS slope is n/a" in bad.stdout, "explains why n/a fails")
+
+    # 8. A host whose RSS could never be read has no memory evidence.
+    unsampled = "\n".join(line for line in clean_log().splitlines()
+                          if not line.startswith("host rss ")) + "\n"
+    unsampled += "rss: host pid 999999 has no readable VmRSS\n"
+    bad = run(unsampled)
+    check(bad.returncode == 1, "missing RSS sampling is rejected")
+    check("host RSS was not sampled" in bad.stdout, "names the RSS gap")
+
+    # 9. A still-running soak has cycle rows but no summary yet.
+    running = "\n".join(cycle(i) for i in range(1, 24)) + "\n"
+    bad = run(running)
+    check(bad.returncode == 1, "in-progress log is not a pass")
+    check("run has not finished" in bad.stdout, "says the run is still going")
+    check("last #23 ok" in bad.stdout, "reports the last cycle seen")
+
+    # 10. An explicit FAIL line from the probe (host disappeared) fails even
+    #     when the counters happen to match.
+    lost = clean_log().replace(
+        "cycles=40 ok=40 failed=0 elapsed=86400.4s",
+        "cycles=40 ok=40 failed=0 elapsed=86400.4s\n"
+        "FAIL: host pid 1234 disappeared at cycle 41; stopping",
+    )
+    bad = run(lost)
+    check(bad.returncode == 1, "explicit FAIL line is rejected")
+    check("host pid 1234 disappeared" in bad.stdout, "echoes the FAIL line")
+
+    # 11. A summary that claims cycles the rows do not show is inconsistent.
+    truncated = "\n".join(cycle(i) for i in range(1, 31)) + "\n" + "\n".join(
+        clean_log().splitlines()[40:]
+    )
+    bad = run(truncated)
+    check(bad.returncode == 1, "row/summary mismatch is rejected")
+    check("summary says cycles=40 but the log has 30 cycle lines" in bad.stdout,
+          "names the row mismatch")
+
+    # 12. A missing file reports cleanly instead of raising.
+    missing = subprocess.run(
+        [sys.executable, SCRIPT, "/nonexistent/molink-soak.log"],
+        capture_output=True, text=True, timeout=30,
+    )
+    check(missing.returncode == 1 and "cannot read log" in missing.stdout,
+          "missing log reports a readable failure")
+
+    print("PASS: soak report")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

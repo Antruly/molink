@@ -43,5 +43,11 @@ jobs:
         # proves the skip log, the asset links and the token stay out of logs.
         run: python3 tools/test-release-notify.py
 
+      - name: The soak report accepts only a clean 24 h log
+        # The 24 h soak is the last M4 acceptance item; the report tool is how
+        # its log becomes a verdict, so its pass and fail fixtures run on
+        # every PR instead of being trusted from one manual read.
+        run: python3 tools/test_soak_report.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh
