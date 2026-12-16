@@ -2433,6 +2433,10 @@ void on_script_message(WebKitUserContentManager*, WebKitJavascriptResult* result
     pick_directory(window);
   } else if (action == "minimize") {
     // Minimising always lives in the tray, regardless of the close setting.
+    // A secondary (`--url`) window normally has no tray icon because it is
+    // transient; create one the first time it is hidden so the user can always
+    // bring the still-running session back.
+    if (g_url_mode && g_tray_icon == nullptr) setup_tray(window);
     hide_to_tray(window);
   } else if (action == "maximize") {
     if (gtk_window_is_maximized(GTK_WINDOW(window))) {

@@ -8,6 +8,20 @@ export interface SessionWindowTarget {
   /// What the new window should render. Absent means a desktop session, so an
   /// older caller keeps the behaviour it always had.
   intent?: 'desktop' | 'files' | 'chat' | 'terminal'
+  /// Device-ID target. A session opened from a directory/ID result must go
+  /// through the same ID-server resolution as the main window instead of
+  /// falling back to the address:port the directory returned.
+  deviceId?: string
+  /// Mirror the main window's force-relay choice so the new window (and every
+  /// reconnect it performs) keeps the same transport policy.
+  forceRelay?: boolean
+}
+
+function setTargetParams(params: URLSearchParams, target: SessionWindowTarget) {
+  if (target.deviceId) params.set('device', target.deviceId)
+  if (target.forceRelay !== undefined) {
+    params.set('relay', target.forceRelay ? '1' : '0')
+  }
 }
 
 export function sessionWindowUrl(target: SessionWindowTarget): string {
@@ -19,6 +33,7 @@ export function sessionWindowUrl(target: SessionWindowTarget): string {
   })
   if (target.label) params.set('label', target.label)
   if (target.intent) params.set('intent', target.intent)
+  setTargetParams(params, target)
   const client = new URLSearchParams(window.location.search).get('client')
   if (client) params.set('client', client)
   if (shellInfo.enabled) {
@@ -61,6 +76,7 @@ export function sessionsWindowUrl(target: SessionWindowTarget): string {
   url.searchParams.set('token', target.token)
   if (target.label) url.searchParams.set('label', target.label)
   if (target.intent) url.searchParams.set('intent', target.intent)
+  setTargetParams(url.searchParams, target)
   const client = new URLSearchParams(window.location.search).get('client')
   if (client) url.searchParams.set('client', client)
   if (shellInfo.enabled) {

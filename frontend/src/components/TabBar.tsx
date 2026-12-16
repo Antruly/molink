@@ -121,6 +121,8 @@ export function TabBar({
                 token: tab.token,
                 label: tab.label,
                 intent: tab.intent,
+                deviceId: tab.deviceId,
+                forceRelay: tab.forceRelay,
               })
             ) {
               closeTab(tab.id)

@@ -141,10 +141,15 @@ export default function App() {
     if ((!popout && !sessions) || created.current) return
     created.current = true
     const token = params.get('token') ?? ''
+    const relayParam = params.get('relay')
+    const forceRelay =
+      relayParam === '1' ? true : relayParam === '0' ? false : undefined
     // An empty token means "ask the host for approval" rather than a hard
     // failure; the core decides whether that flow is enabled.
+    // `device` keeps the ID-server connection path the main window used; the
+    // address/port in the URL is only the display fallback for older links.
     createSession(
-      params.get('host') ?? '127.0.0.1',
+      params.get('host') || '127.0.0.1',
       Number(params.get('port') ?? '28418'),
       token,
       params.get('label') ?? undefined,
@@ -152,6 +157,10 @@ export default function App() {
       token === '',
       undefined,
       normalizeSessionIntent(params.get('intent')),
+      params.get('device') ?? params.get('deviceId') ?? undefined,
+      undefined,
+      undefined,
+      forceRelay,
     )
   }, [popout, sessions, createSession, params])
 
@@ -169,13 +178,20 @@ export default function App() {
           token?: string
           label?: string
           intent?: 'desktop' | 'files' | 'chat' | 'terminal'
+          deviceId?: string
+          forceRelay?: boolean
         }
       }
-      if (data?.type !== 'molink:open-session' || !data.target?.host) return
+      if (
+        data?.type !== 'molink:open-session' ||
+        (!data.target?.host && !data.target?.deviceId)
+      ) {
+        return
+      }
       const target = data.target
       const token = target.token ?? ''
       createSession(
-        target.host ?? '',
+        target.host || '127.0.0.1',
         Number(target.port ?? 28418),
         token,
         target.label,
@@ -183,6 +199,10 @@ export default function App() {
         token.trim() === '',
         undefined,
         normalizeSessionIntent(target.intent),
+        target.deviceId,
+        undefined,
+        undefined,
+        target.forceRelay,
       )
     }
     window.addEventListener('message', onMessage)
