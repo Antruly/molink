@@ -684,6 +684,7 @@
     "clipboardImageHint": "剪贴板图片走拉取通道：{{unrouted}} 张没有任何能拉取的观看端，{{tooLarge}} 张超过上限未发送",
     "telegram": "Telegram 通知",
     "telegramValue": "已发送 {{sent}} · 失败 {{failed}}",
+    "telegramBinding": "等待绑定",
     "telegramHint": "已订阅：{{events}}",
     "telegramEventAccess": "访问请求",
     "telegramEventSession": "会话事件",

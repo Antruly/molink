@@ -684,6 +684,7 @@
     "clipboardImageHint": "Pictures travel over the pull channel: {{unrouted}} reached no viewer that can pull, {{tooLarge}} were over the size cap and never sent",
     "telegram": "Telegram alerts",
     "telegramValue": "{{sent}} sent · {{failed}} failed",
+    "telegramBinding": "waiting for bind",
     "telegramHint": "Subscribed: {{events}}",
     "telegramEventAccess": "access requests",
     "telegramEventSession": "session events",

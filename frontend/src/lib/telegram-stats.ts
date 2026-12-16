@@ -27,6 +27,26 @@ export function telegramEvents(
   return events
 }
 
+export interface TelegramBindingState {
+  bound?: boolean
+  binding?: boolean
+}
+
+export type TelegramBindPhase = 'bound' | 'binding' | 'unknown'
+
+/// Whether the stats poll sees a bound chat, the one-time bind wait, or a
+/// core that predates `bound`/`binding`. While binding the sent/failed totals
+/// stay at zero because nothing has a destination yet; the stats card says
+/// "waiting for bind" instead of a misleading 0 sent / 0 failed.
+export function telegramBindPhase(
+  telegram: TelegramBindingState | null | undefined,
+): TelegramBindPhase {
+  if (!telegram) return 'unknown'
+  if (telegram.bound === true) return 'bound'
+  if (telegram.binding === true) return 'binding'
+  return 'unknown'
+}
+
 /// Locale key for one event name so every caller labels it the same way.
 export function telegramEventLabelKey(event: TelegramEvent): string {
   switch (event) {
