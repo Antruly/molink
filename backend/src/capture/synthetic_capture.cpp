@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -10,6 +12,7 @@
 
 #include "capture/capture.h"
 #include "capture/frame_encode.h"
+#include "platform/display_layout.h"
 #include "protocol/frame_packet.h"
 #include "test_pattern.h"
 
@@ -37,7 +40,13 @@ class synthetic_capture : public capture_base {
  public:
   explicit synthetic_capture(const capture_options& options)
       : capture_base(options.fps), options_(options) {
-    build_monitors();
+    if (const char* path = std::getenv("MOLINK_SYNTHETIC_HOTPLUG_FILE")) {
+      if (*path) hotplug_file_ = path;
+    }
+    monitors_ = make_monitors(options_, options_.synthetic_displays);
+    int initial = options_.display_index;
+    if (initial < 0 || initial >= static_cast<int>(monitors_.size())) initial = 0;
+    current_.store(initial);
   }
   ~synthetic_capture() override { stop(); }
 
@@ -65,12 +74,17 @@ class synthetic_capture : public capture_base {
   std::string backend() const override { return "synthetic"; }
   bool is_real() const override { return false; }
 
-  std::vector<display_info> displays() const override { return monitors_; }
+  std::vector<display_info> displays() const override {
+    std::lock_guard<std::mutex> lock(monitors_mutex_);
+    return monitors_;
+  }
   int current_display() const override { return current_.load(); }
   display_info current_display_info() const override {
+    std::lock_guard<std::mutex> lock(monitors_mutex_);
     return monitors_[static_cast<std::size_t>(current_.load())];
   }
   bool select_display(int index) override {
+    std::lock_guard<std::mutex> lock(monitors_mutex_);
     if (index < 0 || index >= static_cast<int>(monitors_.size())) return false;
     requested_display_.store(index);
     return true;
@@ -80,37 +94,93 @@ class synthetic_capture : public capture_base {
   /// Lay out the monitors this source publishes. Every extra monitor is
   /// narrower and shorter than the one before it, which keeps a switch visible
   /// in the frame size and in the welcome list without a display server.
-  void build_monitors() {
-    int count = options_.synthetic_displays;
+  static std::vector<display_info> make_monitors(const capture_options& options,
+                                                 int count) {
     if (count < 1) count = 1;
     if (count > 8) count = 8;
+    std::vector<display_info> monitors;
     int x = 0;
     for (int i = 0; i < count; ++i) {
       display_info info;
       info.index = i;
       info.name = "Synthetic " + std::to_string(i + 1);
       info.width = static_cast<uint16_t>(
-          std::max<int>(160, static_cast<int>(options_.synthetic_width) - i * 80));
+          std::max<int>(160, static_cast<int>(options.synthetic_width) - i * 80));
       info.height = static_cast<uint16_t>(
-          std::max<int>(120, static_cast<int>(options_.synthetic_height) - i * 40));
+          std::max<int>(120, static_cast<int>(options.synthetic_height) - i * 40));
       info.x = x;
       info.y = 0;
       info.input_width = info.width;
       info.input_height = info.height;
       info.primary = (i == 0);
       x += info.width;
-      monitors_.push_back(info);
+      monitors.push_back(info);
     }
-    int initial = options_.display_index;
-    if (initial < 0 || initial >= count) initial = 0;
-    current_.store(initial);
+    return monitors;
+  }
+
+  bool valid_monitor(int index) const {
+    std::lock_guard<std::mutex> lock(monitors_mutex_);
+    return index >= 0 && index < static_cast<int>(monitors_.size());
   }
 
   /// Point the pattern at one of the published monitors.
   void apply_monitor(int index) {
-    const display_info& info = monitors_[static_cast<std::size_t>(index)];
+    display_info info;
+    {
+      std::lock_guard<std::mutex> lock(monitors_mutex_);
+      info = monitors_[static_cast<std::size_t>(index)];
+    }
     pattern_.width = info.width;
     pattern_.height = info.height;
+  }
+
+  /// Re-read the hotplug control file, when one was configured, and apply a
+  /// new monitor count. Only the synthetic source uses this: it lets the
+  /// end-to-end probe unplug the captured monitor without a display server,
+  /// through the same display_change_notice path the real backends use.
+  bool poll_hotplug() {
+    if (hotplug_file_.empty()) return false;
+    std::ifstream input(hotplug_file_);
+    int count = 0;
+    if (!(input >> count)) return false;
+    display_change_notice notice;
+    int next_index = 0;
+    {
+      std::lock_guard<std::mutex> lock(monitors_mutex_);
+      if (count < 1) count = 1;
+      if (count > 8) count = 8;
+      if (count == static_cast<int>(monitors_.size())) return false;
+      const std::string current_name =
+          monitors_[static_cast<std::size_t>(current_.load())].name;
+      std::vector<display_info> monitor_list = make_monitors(options_, count);
+      std::vector<display_layout_entry> layout;
+      layout.reserve(monitor_list.size());
+      for (const display_info& item : monitor_list) {
+        display_layout_entry entry;
+        entry.name = item.name;
+        entry.x = item.x;
+        entry.y = item.y;
+        entry.width = item.width;
+        entry.height = item.height;
+        entry.primary = item.primary;
+        layout.push_back(entry);
+      }
+      next_index = next_display_index(layout, current_name);
+      monitors_ = std::move(monitor_list);
+      current_.store(next_index);
+      notice.displays = monitors_;
+      const display_info& shown =
+          monitors_[static_cast<std::size_t>(next_index)];
+      notice.index = next_index;
+      notice.width = shown.width;
+      notice.height = shown.height;
+      notice.primary = shown.primary;
+      notice.scale = shown.scale;
+    }
+    notice.reason = display_change_reason::hotplug;
+    note_display_change(std::move(notice));
+    return true;
   }
 
   void run() {
@@ -132,11 +202,23 @@ class synthetic_capture : public capture_base {
       // so the next frame has to be a keyframe: a delta built for the previous
       // monitor would be painted against the wrong canvas.
       const int requested = requested_display_.exchange(-1);
-      if (requested >= 0 && requested != current_.load()) {
+      if (requested >= 0 && requested != current_.load() &&
+          valid_monitor(requested)) {
         current_.store(requested);
         apply_monitor(requested);
         publish_one(seq++, /*force_keyframe=*/true);
         next = std::chrono::steady_clock::now();
+      }
+
+      if (!hotplug_file_.empty() &&
+          std::chrono::steady_clock::now() >= next_hotplug_poll_) {
+        next_hotplug_poll_ =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        if (poll_hotplug()) {
+          apply_monitor(current_.load());
+          publish_one(seq++, /*force_keyframe=*/true);
+          next = std::chrono::steady_clock::now();
+        }
       }
 
       publish_one(seq++);
@@ -245,11 +327,15 @@ class synthetic_capture : public capture_base {
   std::vector<uint8_t> pixels_;
   std::vector<uint8_t> previous_;
   bool have_previous_ = false;
-  /// Published monitors; fixed at construction, so the reader side needs no
-  /// lock. Only the pattern size and the current index move at runtime.
+  /// Published monitors. The synthetic hotplug path can re-enumerate them at
+  /// runtime, so readers take monitors_mutex_ (only current_ is atomic).
+  mutable std::mutex monitors_mutex_;
   std::vector<display_info> monitors_;
   std::atomic<int> current_{0};
   std::atomic<int> requested_display_{-1};
+  /// Control file for the simulated hotplug (empty when not configured).
+  std::string hotplug_file_;
+  std::chrono::steady_clock::time_point next_hotplug_poll_{};
   std::thread thread_;
 };
 

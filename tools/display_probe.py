@@ -24,7 +24,10 @@ Two sources are supported:
 
   `--source synthetic` (default) starts the core with `--no-capture
   --synthetic-displays N`; the synthetic source publishes N differently sized
-  monitors, so the whole path runs anywhere, including a headless runner.
+  monitors, so the whole path runs anywhere, including a headless runner. That
+  source also accepts a count in `$MOLINK_SYNTHETIC_HOTPLUG_FILE`, which the
+  probe rewrites to unplug the captured monitor and check the hotplug
+  broadcast and fallback to the primary monitor.
 
   `--source x11` uses the real X11 backend and splits the running X server's
   framebuffer into N monitors with `xrandr --setmonitor`. The monitors it
@@ -372,6 +375,8 @@ async def run(args) -> int:
         env_overrides.pop("WAYLAND_DISPLAY", None)
     else:
         extra = ["--no-capture", "--synthetic-displays", str(args.monitors)]
+        hotplug_file = os.path.join(workdir, "hotplug")
+        env_overrides["MOLINK_SYNTHETIC_HOTPLUG_FILE"] = hotplug_file
 
     core = None
     try:
@@ -510,6 +515,66 @@ async def run(args) -> int:
             seen = [m.get("index") for m in b.display_messages]
             check(seen == [1, 0],
                   f"viewer B saw each switch exactly once ({seen})")
+
+            if args.source == "synthetic":
+                # Unplug the captured monitor: the selector must move back to
+                # the primary panel, both viewers must be told why, the first
+                # frame must be a keyframe of the surviving monitor, and the
+                # statistics panel must follow the fallback.
+                a_frames, a_msg = len(a.frames), len(a.display_messages)
+                b_msg = len(b.display_messages)
+                await a.send({"type": "display", "index": 1})
+                check(await b.wait_display(1, args.timeout, b_msg) is not None,
+                      "viewer B sees the monitor selected before the hotplug")
+                check(await a.wait_frame(int(second["width"]), args.timeout,
+                                         a_frames) is not None,
+                      "viewer A captures the second monitor before the hotplug")
+                a_frames, a_msg = len(a.frames), len(a.display_messages)
+                b_msg = len(b.display_messages)
+                hotplug_started = time.monotonic()
+                with open(hotplug_file, "w", encoding="utf-8") as control:
+                    control.write("1\n")
+                hotplug = None
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline:
+                    for message in b.display_messages[b_msg:]:
+                        if (message.get("reason") == "hotplug"
+                                and message.get("index") == 0):
+                            hotplug = message
+                            break
+                    if hotplug is not None:
+                        break
+                    await asyncio.sleep(0.05)
+                hotplug_ms = (time.monotonic() - hotplug_started) * 1000
+                check(hotplug is not None,
+                      f"viewer B is told the captured monitor was unplugged "
+                      f"and the host fell back to index 0 ({hotplug_ms:.0f} ms)"
+                      + ("" if hotplug else
+                         f" (B saw {b.display_messages[b_msg:]})"))
+                check(len((hotplug or {}).get("displays") or []) == 1,
+                      "the hotplug broadcast carries the remaining monitor")
+                check((hotplug or {}).get("width") == int(first["width"]),
+                      f"the fallback monitor is the primary "
+                      f"({(hotplug or {}).get('width')} px)")
+                ack_hotplug = await a.wait_display(0, args.timeout, a_msg)
+                check(ack_hotplug is not None
+                      and ack_hotplug.get("reason") == "hotplug",
+                      "viewer A is told about the hotplug fallback")
+                fallback = await a.wait_frame(int(first["width"]), args.timeout,
+                                              a_frames)
+                check(fallback is not None,
+                      f"viewer A gets {first['width']}x{first['height']} from "
+                      f"the surviving monitor")
+                check((fallback or {}).get("keyframe", False),
+                      "the first frame after the hotplug is a keyframe")
+                stats_display = (http_json(port, "/api/stats", token=api_token)
+                                 .get("display") or {})
+                check(stats_display.get("current") == 0,
+                      f"/api/stats follows the hotplug fallback (current "
+                      f"{stats_display.get('current')})")
+                check(len(stats_display.get("items") or []) == 1,
+                      f"/api/stats lists the remaining monitor "
+                      f"({len(stats_display.get('items') or [])})")
 
             # An out-of-range index must be rejected, not silently accepted.
             await a.send({"type": "display", "index": 99})
