@@ -20,6 +20,8 @@
 
 #include <uv.h>
 
+#include "dial_settings.h"
+
 namespace molink::net {
 
 /// Why a dial attempt failed, at the stage that failed.
@@ -172,12 +174,15 @@ inline std::string tls_error_line(const dial_line& line,
   return out;
 }
 
-/// Resolution order, preserved exactly: the first address is the one the
-/// resolver ranked highest. Empty entries and duplicates are dropped, but no
-/// IPv6/IPv4 preference is imposed here - falling back means "try the next
-/// entry", not "reorder the list".
+inline std::atomic<int>& dial_family();
+
+/// Resolution order, preserved inside each family: the first address is the
+/// one the resolver ranked highest. Empty entries and duplicates are dropped.
+/// When IPv6 is disabled at runtime, every IPv6 literal is removed before the
+/// family preference is applied; the caller notices an emptied list and says
+/// "no usable address family (IPv6 disabled)" instead of failing silently.
 inline std::vector<std::string> dial_order(
-    const std::vector<std::string>& resolved, bool ipv6_first = true) {
+    const std::vector<std::string>& resolved, bool ipv6_first) {
   std::vector<std::string> out;
   for (const std::string& raw : resolved) {
     std::string address = raw;
@@ -186,6 +191,8 @@ inline std::vector<std::string> dial_order(
       address = address.substr(1, address.size() - 2);
     }
     if (address.empty()) continue;
+    const bool is_v6 = address.find(':') != std::string::npos;
+    if (is_v6 && !dial_ipv6_allowed()) continue;
     bool seen = false;
     for (const std::string& kept : out) {
       if (kept == address) {
@@ -196,12 +203,41 @@ inline std::vector<std::string> dial_order(
     if (!seen) out.push_back(std::move(address));
   }
   // Keep the resolver's ranking inside each family, just move the preferred
-  // family to the front: same addresses, different first attempt.
+  // family to the front: same addresses, different first attempt. An explicit
+  // ipv4/ipv6 preference from the runtime settings wins over the caller's
+  // hint; `auto` keeps the hint (which the dial loop derives from family
+  // memory and the probe counter).
+  bool prefer_v6 = ipv6_first;
+  if (!dial_ipv6_allowed()) {
+    prefer_v6 = false;
+  } else {
+    const dial_family_preference preference = dial_preference();
+    if (preference == dial_family_preference::ipv4) prefer_v6 = false;
+    if (preference == dial_family_preference::ipv6) prefer_v6 = true;
+  }
   std::stable_partition(out.begin(), out.end(),
-                        [ipv6_first](const std::string& a) {
-                          return (a.find(':') != std::string::npos) == ipv6_first;
+                        [prefer_v6](const std::string& a) {
+                          return (a.find(':') != std::string::npos) == prefer_v6;
                         });
   return out;
+}
+
+/// Order for the current runtime policy. `ipv4` puts IPv4 first, `ipv6` puts
+/// IPv6 first, and `auto` follows the remembered working family (IPv6 until
+/// IPv4 has proven to work). The periodic re-probe counter is left alone here;
+/// `dial_tries_ipv6_first()` owns that decision for the dial loop.
+inline std::vector<std::string> dial_order(
+    const std::vector<std::string>& resolved) {
+  bool prefer_v6 = true;
+  if (!dial_ipv6_allowed()) {
+    prefer_v6 = false;
+  } else if (dial_preference() == dial_family_preference::ipv4) {
+    prefer_v6 = false;
+  } else if (dial_preference() == dial_family_preference::automatic &&
+             dial_family().load() == 4) {
+    prefer_v6 = false;
+  }
+  return dial_order(resolved, prefer_v6);
 }
 
 /// Which family the directory currently lives on. `0` = no opinion (keep the
@@ -221,32 +257,44 @@ inline std::atomic<unsigned>& dial_counter() {
 }
 
 /// How often the IPv6 path is re-probed while IPv4 is in use (0 disables the
-/// re-probe: honour that by never preferring IPv6 again).
+/// re-probe: honour that by never preferring IPv6 again). Read per call so a
+/// test can change the environment without restarting the process.
 inline unsigned dial_probe_every() {
-  static const unsigned every = [] {
-    const char* raw = std::getenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
-    if (raw == nullptr || *raw == '\0') return 10u;
-    const long parsed = std::strtol(raw, nullptr, 10);
-    return parsed <= 0 ? 0u : static_cast<unsigned>(parsed);
-  }();
-  return every;
+  const char* raw = std::getenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
+  if (raw == nullptr || *raw == '\0') return 10u;
+  const long parsed = std::strtol(raw, nullptr, 10);
+  return parsed <= 0 ? 0u : static_cast<unsigned>(parsed);
 }
 
 /// Head start an IPv6 attempt gets when IPv4 is also available. A dial that
 /// has not connected by then yields to IPv4 instead of burning the caller's
 /// whole budget - a dead AAAA record must cost about a second, not five.
+///
+/// Only the `auto` policy uses the short head start. `ipv6` deliberately gives
+/// IPv6 the dial's full timeout (no head start line at all), and `ipv4` never
+/// starts on IPv6. `MOLINK_DIAL_IPV6_HEADSTART_MS` still tunes the `auto`
+/// window for tests.
 inline int dial_ipv6_headstart_ms() {
-  static const int head_start = [] {
-    const char* raw = std::getenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
-    if (raw == nullptr || *raw == '\0') return 1000;
-    const long parsed = std::strtol(raw, nullptr, 10);
-    return parsed < 0 ? 0 : static_cast<int>(parsed);
-  }();
-  return head_start;
+  if (!dial_ipv6_allowed()) return 0;
+  if (dial_preference() != dial_family_preference::automatic) return 0;
+  const char* raw = std::getenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
+  if (raw == nullptr || *raw == '\0') return 1000;
+  const long parsed = std::strtol(raw, nullptr, 10);
+  return parsed < 0 ? 0 : static_cast<int>(parsed);
 }
 
 /// True when this dial should give IPv6 the first attempt.
 inline bool dial_tries_ipv6_first() {
+  if (!dial_ipv6_allowed()) return false;
+  switch (dial_preference()) {
+    case dial_family_preference::ipv6:
+      return true;
+    case dial_family_preference::ipv4:
+      // Never try IPv6 first and never re-probe it.
+      return false;
+    case dial_family_preference::automatic:
+      break;
+  }
   if (dial_family().load() != 4) return true;
   const unsigned every = dial_probe_every();
   if (every == 0) return false;

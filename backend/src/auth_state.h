@@ -182,6 +182,11 @@ class auth_state {
   /// STUN server for ICE: "host[:port]", empty = built-in default,
   /// "none" disables STUN.
   bool set_stun_server(const std::string& value);
+  /// Runtime address-family policy: IPv6 switch and dial priority. An invalid
+  /// preference is rejected without changing anything; a valid change applies
+  /// to the next dial and ICE gather without a restart.
+  bool set_network_settings(bool ipv6_enabled,
+                            const std::string& family_preference);
 
  private:
   bool valid_session_locked(const std::string& token) const;

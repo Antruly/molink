@@ -44,6 +44,7 @@
 #include "discovery.h"
 #include "download_root.h"
 #include "identity.h"
+#include "net/dial_settings.h"
 #include "net/ip_allowlist.h"
 #include "p2p/p2p_manager.h"
 #include "platform/paths.h"
@@ -2849,18 +2850,27 @@ app.get("/api/state",
             const code_view code =
                 deps.auth ? deps.auth->view() : code_view{};
             if (deps.auth) deps.auth->refresh_daily();
-            j["device_name"] =
-                deps.auth ? deps.auth->settings().device_name : std::string();
-            j["avatar"] =
-                deps.auth ? deps.auth->settings().avatar : std::string();
+            const app_settings current_settings =
+                deps.auth ? deps.auth->settings() : app_settings{};
+            j["device_name"] = current_settings.device_name;
+            j["avatar"] = current_settings.avatar;
+            j["network"]["ipv6_enabled"] =
+                current_settings.net_ipv6_enabled;
+            j["network"]["family_preference"] =
+                current_settings.net_family_preference;
             j["platform"] = device_platform();
             j["addresses"] = uvcpp_json::array();
             for (const std::string& address : platform::local_ipv4_addresses()) {
               j["addresses"].push_back(address);
             }
             // IPv6 literal: the client brackets it when a port is appended.
-            for (const std::string& address : platform::local_ipv6_addresses()) {
-              j["addresses"].push_back(address);
+            // With IPv6 turned off, do not advertise a family we refuse to use.
+            if (current_settings.net_ipv6_enabled &&
+                !net::env_flag_off("MOLINK_NET_IPV6")) {
+              for (const std::string& address :
+                   platform::local_ipv6_addresses()) {
+                j["addresses"].push_back(address);
+              }
             }
             j["code"]["mode"] = code.mode;
             j["code"]["value"] = code.value;
@@ -3607,6 +3617,9 @@ app.get("/api/state",
             j["server_enabled"] = settings.server_enabled;
             j["server_insecure_tls"] = settings.server_insecure_tls;
             j["stun_server"] = settings.stun_server;
+            j["network"]["ipv6_enabled"] = settings.net_ipv6_enabled;
+            j["network"]["family_preference"] =
+                settings.net_family_preference;
             j["long_term_code"] = settings.long_term_code;
             j["audio_quality"] = settings.audio_quality;
             // The listener is always on the wildcard (`::`, dual-stack);
@@ -3616,7 +3629,7 @@ app.get("/api/state",
             resp.end();
           });
 
-  app.post("/api/settings",
+  const auto save_settings_handler =
            [deps](uvcpp_web_request& req, uvcpp_web_response& resp,
                   uvcpp_web_next) {
              if (!remote_ok(req, deps)) {
@@ -3630,6 +3643,115 @@ app.get("/api/state",
                return;
              }
              const app_settings before = deps.auth->settings();
+
+             // Address-family policy: accept the settings-file keys
+             // (`net_ipv6_enabled`, `net_family_preference`) and the bare
+             // API field names, from either the query string or a JSON body
+             // (`{network:{ipv6_enabled,family_preference}}`). Validate both
+             // before the first setter so a bad value changes nothing.
+             bool has_ipv6 = false;
+             bool has_preference = false;
+             std::string ipv6_text;
+             std::string preference_text;
+             auto network_value = [](const uvcpp_json& object, const char* key,
+                                     std::string& out, bool& present) {
+               if (!object.is_object()) return;
+               const auto it = object.find(key);
+               if (it == object.end() || it->is_null()) return;
+               if (it->is_boolean()) {
+                 out = it->get<bool>() ? "1" : "0";
+                 present = true;
+               } else if (it->is_string()) {
+                 out = it->get<std::string>();
+                 present = true;
+               } else {
+                 // Keep the value non-empty and invalid so validation rejects
+                 // it instead of silently treating the field as absent.
+                 out = "\x01";
+                 present = true;
+               }
+             };
+             if (req.body_size() > 0) {
+               try {
+                 const uvcpp_json body = uvcpp_json::parse(req.body_str());
+                 if (body.is_object()) {
+                   const auto network_it = body.find("network");
+                   if (network_it != body.end()) {
+                     network_value(*network_it, "ipv6_enabled", ipv6_text,
+                                   has_ipv6);
+                     network_value(*network_it, "family_preference",
+                                   preference_text, has_preference);
+                     network_value(*network_it, "net_ipv6_enabled", ipv6_text,
+                                   has_ipv6);
+                     network_value(*network_it, "net_family_preference",
+                                   preference_text, has_preference);
+                   }
+                   network_value(body, "net_ipv6_enabled", ipv6_text,
+                                 has_ipv6);
+                   network_value(body, "ipv6_enabled", ipv6_text, has_ipv6);
+                   network_value(body, "net_family_preference", preference_text,
+                                 has_preference);
+                   network_value(body, "family_preference", preference_text,
+                                 has_preference);
+                 }
+               } catch (...) {
+                 resp.status(400).json_str(R"({"code":"invalid_json"})");
+                 resp.end();
+                 return;
+               }
+             }
+             if (const std::string* value = req.query("net_ipv6_enabled")) {
+               ipv6_text = *value;
+               has_ipv6 = true;
+             } else if (const std::string* value = req.query("ipv6_enabled")) {
+               ipv6_text = *value;
+               has_ipv6 = true;
+             }
+             if (const std::string* value =
+                     req.query("net_family_preference")) {
+               preference_text = *value;
+               has_preference = true;
+             } else if (const std::string* value =
+                            req.query("family_preference")) {
+               preference_text = *value;
+               has_preference = true;
+             }
+             bool network_ipv6 = before.net_ipv6_enabled;
+             if (has_ipv6) {
+               std::string lower = ipv6_text;
+               for (char& c : lower) {
+                 if (c >= 'A' && c <= 'Z') {
+                   c = static_cast<char>(c - 'A' + 'a');
+                 }
+               }
+               if (lower == "1" || lower == "true" || lower == "yes" ||
+                   lower == "on") {
+                 network_ipv6 = true;
+               } else if (lower == "0" || lower == "false" || lower == "no" ||
+                          lower == "off") {
+                 network_ipv6 = false;
+               } else {
+                 resp.status(400).json_str(
+                     R"({"type":"error","code":"invalid_ipv6_enabled","error":"net_ipv6_enabled must be 0 or 1"})");
+                 resp.end();
+                 return;
+               }
+             }
+             std::string network_preference = before.net_family_preference;
+             if (has_preference) {
+               net::dial_family_preference parsed_preference =
+                   net::dial_family_preference::automatic;
+               if (!net::parse_dial_family_preference(preference_text,
+                                                      parsed_preference)) {
+                 resp.status(400).json_str(
+                     R"({"type":"error","code":"invalid_family_preference","error":"net_family_preference must be auto, ipv6 or ipv4"})");
+                 resp.end();
+                 return;
+               }
+               network_preference =
+                   net::dial_family_preference_name(parsed_preference);
+             }
+
              auto flag = [&req](const char* name, bool fallback) {
                const std::string* value = req.query(name);
                if (value == nullptr) return fallback;
@@ -3755,6 +3877,15 @@ app.get("/api/state",
              if (allowlist_text != nullptr) {
                deps.auth->set_ip_allowlist(*allowlist_text);
              }
+             if (has_ipv6 || has_preference) {
+               if (!deps.auth->set_network_settings(network_ipv6,
+                                                    network_preference)) {
+                 resp.status(400).json_str(
+                     R"({"type":"error","code":"invalid_family_preference"})");
+                 resp.end();
+                 return;
+               }
+             }
              const app_settings after = deps.auth->settings();
              if (!before.server_insecure_tls && after.server_insecure_tls) {
                // Turning certificate verification off weakens every later
@@ -3812,6 +3943,9 @@ app.get("/api/state",
              j["port_forward_enabled"] = after.port_forward_enabled;
              j["ip_allowlist"] = after.ip_allowlist;
              j["stun_server"] = after.stun_server;
+             j["network"]["ipv6_enabled"] = after.net_ipv6_enabled;
+             j["network"]["family_preference"] =
+                 after.net_family_preference;
              j["device_name"] = after.device_name;
              j["audio_quality"] = after.audio_quality;
              j["restart_required"] = false;
@@ -3853,13 +3987,20 @@ app.get("/api/state",
                   "port_forward_enabled");
              note(before.ip_allowlist == after.ip_allowlist, "ip_allowlist");
              note(before.stun_server == after.stun_server, "stun_server");
+             note(before.net_ipv6_enabled == after.net_ipv6_enabled,
+                  "net_ipv6_enabled");
+             note(before.net_family_preference ==
+                      after.net_family_preference,
+                  "net_family_preference");
              note(before.device_name == after.device_name, "device_name");
              note(before.audio_quality == after.audio_quality,
                   "audio_quality");
              log_remote_setting_change(req, changed.empty() ? "-" : changed);
              resp.set_header("Cache-Control", "no-store").json(j);
              resp.end();
-           });
+           };
+  app.post("/api/settings", save_settings_handler);
+  app.put("/api/settings", save_settings_handler);
 
   // Avatar update. The image data URL is too large for a query string, so the
   // local UI posts a small JSON object.

@@ -62,13 +62,21 @@ void expect_missing(const std::string& text, const char* needle,
   std::fprintf(stderr, "FAIL: %s (got \"%s\")\n", description, text.c_str());
 }
 
+std::string request_error(const std::string& url, int timeout_ms);
+
 using molink::net::classify_tcp_failure;
 using molink::net::classify_tls_failure;
 using molink::net::dial_failure;
 using molink::net::dial_failure_name;
 using molink::net::dial_line;
 using molink::net::dial_order;
+using molink::net::apply_dial_settings;
+using molink::net::dial_counter;
 using molink::net::dial_family;
+using molink::net::dial_family_preference;
+using molink::net::dial_ipv6_allowed;
+using molink::net::dial_ipv6_headstart_ms;
+using molink::net::dial_preference;
 using molink::net::dial_probe_every;
 using molink::net::dial_tries_ipv6_first;
 using molink::net::note_dial_family;
@@ -356,6 +364,121 @@ void test_fallback_order() {
          "backoff=0 disables the pause");
 }
 
+// The three address-family policies, driven through the runtime settings the
+// settings page writes. Environment variables can still pin the values.
+void test_network_family_policy() {
+  ::unsetenv("MOLINK_NET_IPV6");
+  ::unsetenv("MOLINK_NET_FAMILY_PREFERENCE");
+  ::unsetenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
+  ::unsetenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
+
+  const std::vector<std::string> resolved = {
+      "240e:390:9064:b582::e3c", "60.162.238.12"};
+  const std::vector<std::string> v4_first = {
+      "60.162.238.12", "240e:390:9064:b582::e3c"};
+  const std::vector<std::string> v6_only = {"240e:390:9064:b582::e3c"};
+
+  // auto: existing behavior - IPv6 first with a 1 s head start, family memory
+  // and a periodic re-probe while IPv4 carries the dial.
+  apply_dial_settings(true, "auto");
+  dial_family().store(0);
+  dial_counter().store(0);
+  expect(dial_preference() == dial_family_preference::automatic,
+         "auto is the runtime policy");
+  expect(dial_tries_ipv6_first(), "auto starts on IPv6 when no family is known");
+  expect(dial_ipv6_headstart_ms() == 1000,
+         "auto gives IPv6 the default 1 s head start");
+  expect(dial_order(resolved).front() == "240e:390:9064:b582::e3c",
+         "auto puts IPv6 first");
+  expect(dial_order(v4_first).front() == "240e:390:9064:b582::e3c",
+         "auto lifts IPv6 ahead of an IPv4-first resolver answer");
+
+  ::setenv("MOLINK_DIAL_IPV6_HEADSTART_MS", "250", 1);
+  expect(dial_ipv6_headstart_ms() == 250,
+         "the head start environment variable still overrides auto");
+  ::unsetenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
+
+  ::setenv("MOLINK_DIAL_IPV6_PROBE_EVERY", "4", 1);
+  note_dial_family(false);
+  dial_counter().store(0);
+  expect(!dial_tries_ipv6_first(), "IPv4 wins the attempt after it worked");
+  bool reprobe = false;
+  for (int i = 0; i < 4; ++i) {
+    reprobe = dial_tries_ipv6_first() || reprobe;
+  }
+  expect(reprobe, "auto re-probes IPv6 every configured number of dials");
+  ::unsetenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
+
+  // ipv6 priority: always IPv6 first, family memory is ignored, no short head
+  // start (the dial's full timeout is used), even if the env names one.
+  apply_dial_settings(true, "ipv6");
+  note_dial_family(false);
+  expect(dial_preference() == dial_family_preference::ipv6,
+         "ipv6 is the runtime policy");
+  expect(dial_tries_ipv6_first(),
+         "ipv6 preference ignores the remembered IPv4 family");
+  expect(dial_order(v4_first).front() == "240e:390:9064:b582::e3c",
+         "ipv6 preference puts IPv6 first");
+  expect(dial_ipv6_headstart_ms() == 0,
+         "ipv6 preference disables the short head start");
+  ::setenv("MOLINK_DIAL_IPV6_HEADSTART_MS", "500", 1);
+  expect(dial_ipv6_headstart_ms() == 0,
+         "an env head start cannot shorten the ipv6-preference timeout");
+  ::unsetenv("MOLINK_DIAL_IPV6_HEADSTART_MS");
+  ::setenv("MOLINK_DIAL_IPV6_PROBE_EVERY", "0", 1);
+  expect(dial_tries_ipv6_first(),
+         "ipv6 preference does not depend on the re-probe interval");
+  ::unsetenv("MOLINK_DIAL_IPV6_PROBE_EVERY");
+
+  // ipv4 priority: always IPv4 first and never re-probe IPv6.
+  apply_dial_settings(true, "ipv4");
+  note_dial_family(true);
+  expect(dial_preference() == dial_family_preference::ipv4,
+         "ipv4 is the runtime policy");
+  expect(dial_order(resolved).front() == "60.162.238.12",
+         "ipv4 preference puts IPv4 first");
+  expect(dial_order(resolved, true).front() == "60.162.238.12",
+         "ipv4 preference still filters/orders through the runtime policy");
+  expect(dial_ipv6_headstart_ms() == 0,
+         "ipv4 preference never uses an IPv6 head start");
+  bool ever_ipv6 = false;
+  for (int i = 0; i < 50; ++i) {
+    ever_ipv6 = dial_tries_ipv6_first() || ever_ipv6;
+  }
+  expect(!ever_ipv6, "ipv4 preference never re-probes IPv6");
+
+  // IPv6 disabled: IPv6 literals are filtered out, an IPv6-only resolution is
+  // emptied, and no IPv6 attempt or head start can be produced.
+  apply_dial_settings(false, "ipv6");
+  expect(!dial_ipv6_allowed(), "the runtime switch turns IPv6 off");
+  expect(!dial_tries_ipv6_first(), "IPv6 disabled never starts on IPv6");
+  expect(dial_ipv6_headstart_ms() == 0,
+         "IPv6 disabled has no IPv6 head start");
+  expect(dial_order(resolved).size() == 1 &&
+             dial_order(resolved).front() == "60.162.238.12",
+         "IPv6 literals are removed when IPv6 is disabled");
+  expect(dial_order(v6_only).empty(),
+         "an IPv6-only address list becomes empty when IPv6 is disabled");
+
+  ::setenv("MOLINK_NET_IPV6", "0", 1);
+  apply_dial_settings(true, "auto");
+  expect(!dial_ipv6_allowed(), "MOLINK_NET_IPV6=0 overrides the setting");
+  expect(dial_order(resolved).size() == 1 &&
+             dial_order(resolved).front() == "60.162.238.12",
+         "the environment pin also filters IPv6 literals");
+  ::unsetenv("MOLINK_NET_IPV6");
+
+  apply_dial_settings(false, "auto");
+  const std::string error = request_error("http://[::1]:9", 1500);
+  expect_contains(error, "no usable address family (IPv6 disabled)",
+                  "an IPv6-only target reports the explicit disabled error");
+
+  // Restore defaults for the live tests that follow.
+  apply_dial_settings(true, "auto");
+  dial_family().store(0);
+  dial_counter().store(0);
+}
+
 void test_settings_and_backoff() {
   dial_policy policy;
   expect(policy.handshake_timeout_ms == 10000,
@@ -587,6 +710,7 @@ int main() {
   test_loopback_retry();
   test_stage_split();
   test_fallback_order();
+  test_network_family_policy();
   test_settings_and_backoff();
   test_pending_stage_mapping();
   test_live_refused_writes_stage();

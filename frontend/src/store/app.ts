@@ -436,6 +436,8 @@ interface AppState {
     serverInsecureTls?: boolean
     terminalEnabled?: boolean
     showRemoteCursor?: boolean
+    ipv6Enabled?: boolean
+    familyPreference?: 'auto' | 'ipv6' | 'ipv4'
   }) => Promise<boolean>
   /// Saves the received-file storage root. Empty restores the platform
   /// default. Returns the core's error code (`bad_download_root`) and its

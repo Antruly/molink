@@ -76,7 +76,16 @@ export interface DeviceInfo {
   /// backend (or explain why sync is off) before any session exists.
   clipboard?: { available?: boolean; backend?: string; note?: string }
   addresses?: string[]
+  /// Address-family policy in the same shape `/api/settings` uses.
+  network?: NetworkSettings
   code?: AuthCode
+}
+
+export type FamilyPreference = 'auto' | 'ipv6' | 'ipv4'
+
+export interface NetworkSettings {
+  ipv6_enabled: boolean
+  family_preference: FamilyPreference
 }
 
 export interface AccessRequest {
@@ -644,6 +653,9 @@ export interface SecuritySettings {
   /// a server whose certificate the system trust store does not know.
   server_insecure_tls?: boolean
   stun_server?: string
+  /// Address-family policy: whether IPv6 may be used at all, and which
+  /// family is dialled first.
+  network?: NetworkSettings
   /// Whitespace-separated CIDR list for incoming peers. Empty means no
   /// restriction; loopback is always allowed.
   ip_allowlist?: string
@@ -730,6 +742,8 @@ export function postSettings(
     portForwardEnabled?: boolean
     terminalEnabled?: boolean
     showRemoteCursor?: boolean
+    ipv6Enabled?: boolean
+    familyPreference?: FamilyPreference
   },
 ): Promise<SecuritySettings> {
   // Only send what the caller changes: the core treats an absent flag as
@@ -775,6 +789,12 @@ export function postSettings(
   }
   if (values.showRemoteCursor !== undefined) {
     query.set('show_remote_cursor', values.showRemoteCursor ? '1' : '0')
+  }
+  if (values.ipv6Enabled !== undefined) {
+    query.set('net_ipv6_enabled', values.ipv6Enabled ? '1' : '0')
+  }
+  if (values.familyPreference !== undefined) {
+    query.set('net_family_preference', values.familyPreference)
   }
   return request<SecuritySettings>(
     `/api/settings?${query.toString()}`,
