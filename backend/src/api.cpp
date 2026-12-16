@@ -4597,6 +4597,15 @@ app.get("/api/state",
             }
             if (deps.capture) {
               j["capture"]["backend"] = deps.capture->backend();
+              // The same availability answer /api/state, /api/device and
+              // /healthz give: whether this is the platform's real grabber,
+              // not the synthetic fallback. Without it a monitor reading
+              // only /api/info cannot tell a working host from one that
+              // answered "synthetic" because the grant was missing.
+              j["capture"]["available"] = deps.capture->is_real();
+              if (!deps.capture_note.empty()) {
+                j["capture"]["note"] = deps.capture_note;
+              }
               j["capture"]["running"] = deps.capture->running();
               j["capture"]["tile_size"] = deps.tile_size;
               j["capture"]["change_threshold"] = deps.change_threshold;
@@ -4777,6 +4786,14 @@ app.get("/api/state",
             if (deps.capture) {
               const capture_stats stats = deps.capture->stats();
               j["capture"]["backend"] = deps.capture->backend();
+              // Same availability and reason pair /api/state, /api/device and
+              // /healthz carry: the stats card prints the backend name, and
+              // its hover tooltip needs to say whether this is the real
+              // grabber or why the host is on synthetic frames.
+              j["capture"]["available"] = deps.capture->is_real();
+              if (!deps.capture_note.empty()) {
+                j["capture"]["note"] = deps.capture_note;
+              }
               j["capture"]["running"] = deps.capture->running();
               // The expectation behind `pipeline.state`: when this is false
               // the thread is asleep on purpose, so no age can be read as a
