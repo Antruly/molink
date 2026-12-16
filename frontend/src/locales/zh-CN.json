@@ -932,6 +932,7 @@
     "uploadInterrupted": "传输中断。",
     "mkdirTimeout": "创建远程文件夹超时。",
     "renamedOnConflict": "目标目录已有同名文件，已保存为 {{name}}",
+    "sandboxDenied": "主机写入沙盒拒绝了此路径。允许的目录：{{roots}}",
     "incomplete": "文件未完整接收，未保存。",
     "downloadIncomplete": "文件未完整接收：已下载 {{received}} / {{size}}。已保留已下载的部分，可重试。",
     "downloadWriteFailed": "写入本机文件失败（已下载 {{received}}）。已保留可用的部分，可重试。",
