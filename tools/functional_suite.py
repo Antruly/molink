@@ -1704,6 +1704,14 @@ def main() -> int:
               f"/api/state clipboard repeats the /healthz clipboard note "
               f"({state_clipboard.get('note')!r} vs "
               f"{health_services.get('clipboard_note')!r})")
+        check(state_clipboard.get("backend", "") ==
+              health_services.get("clipboard", ""),
+              f"/api/state names the same clipboard backend as /healthz "
+              f"({state_clipboard.get('backend')!r} vs "
+              f"{health_services.get('clipboard')!r})")
+        check(isinstance(state_clipboard.get("available"), bool),
+              f"/api/state clipboard says whether it is available "
+              f"({state_clipboard.get('available')!r})")
         info_clipboard = info.get("clipboard") or {}
         check(info_clipboard.get("backend", "") ==
               health_services.get("clipboard", ""),
@@ -1713,6 +1721,11 @@ def main() -> int:
         check(isinstance(info_clipboard.get("available"), bool),
               f"/api/info clipboard says whether it is available "
               f"({info_clipboard.get('available')!r})")
+        check(state_clipboard.get("available") ==
+              info_clipboard.get("available"),
+              f"/api/state clipboard availability agrees with /api/info "
+              f"({state_clipboard.get('available')!r} vs "
+              f"{info_clipboard.get('available')!r})")
         check(info_clipboard.get("note", "") ==
               health_services.get("clipboard_note", ""),
               f"/api/info clipboard repeats the /healthz clipboard note "
@@ -1820,6 +1833,11 @@ def main() -> int:
         check(isinstance(device_clipboard.get("available"), bool),
               f"/api/device clipboard says whether it is available "
               f"({device_clipboard.get('available')!r})")
+        check(device_clipboard.get("available") ==
+              state_clipboard.get("available"),
+              f"/api/device clipboard.available matches /api/state "
+              f"({device_clipboard.get('available')!r} vs "
+              f"{state_clipboard.get('available')!r})")
         check(device_clipboard.get("available") ==
               device_caps.get("clipboard"),
               f"/api/device clipboard.available matches its capability flag "
@@ -2415,6 +2433,12 @@ def main() -> int:
                 check(np_state.get("note") == np_note,
                       f"no-clipboard host says why in /api/state "
                       f"({np_state.get('note')!r})")
+                check(np_state.get("backend") == "disabled",
+                      f"no-clipboard host names the switch in /api/state "
+                      f"({np_state.get('backend')!r})")
+                check(np_state.get("available") is False,
+                      f"no-clipboard host says its clipboard is unavailable "
+                      f"in /api/state ({np_state.get('available')!r})")
                 np_device = http_json(np_port, "/api/device")
                 np_token = np_device["code"]["value"]
                 np_api = np_device.get("token", "")

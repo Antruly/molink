@@ -961,13 +961,26 @@ app.get("/api/state",
               }
               j["capture"] = std::move(capture);
             }
-            // What the clipboard backend reaches in this session, or why it
-            // never came up (also when sync was switched off): a Wayland
-            // host's clipboard is the X11 selection, i.e. the compositor
-            // bridge, and neither the UI nor a bug report should have to
-            // infer that from the name or the host's stderr.
-            if (const std::string note = clipboard_note(); !note.empty()) {
-              j["clipboard"]["note"] = note;
+            // Clipboard backend, availability and the reach-or-reason note in
+            // the same shape /api/device, /api/info and /healthz use: backend
+            // is services.clipboard ("disabled" on --no-clipboard, "none"
+            // without a backend), note is services.clipboard_note (what it
+            // reaches in this session, or why it never came up). Neither the
+            // UI nor a bug report should have to infer that from the name or
+            // the host's stderr.
+            {
+              uvcpp_json clipboard;
+              clipboard["available"] =
+                  deps.clipboard != nullptr && deps.clipboard->available();
+              clipboard["backend"] =
+                  deps.clipboard
+                      ? deps.clipboard->backend()
+                      : (deps.clipboard_disabled ? std::string("disabled")
+                                                 : std::string("none"));
+              if (const std::string note = clipboard_note(); !note.empty()) {
+                clipboard["note"] = note;
+              }
+              j["clipboard"] = std::move(clipboard);
             }
             // The audio backend and its reason, same pair /healthz reports as
             // services.audio / services.audio_note. The page polls this

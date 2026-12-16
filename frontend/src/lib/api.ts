@@ -261,6 +261,11 @@ export interface ServerState {
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
   /// when screen sharing was granted but remote control was not.
   input?: { backend?: string; available?: boolean }
+  /// Clipboard backend, availability and the reach-or-reason note: the same
+  /// shape /api/device and /api/info use, with `backend` repeated from
+  /// /healthz's `services.clipboard` ("disabled" on --no-clipboard, "none"
+  /// without a backend) and `note` from `services.clipboard_note`.
+  clipboard?: { available?: boolean; backend?: string; note?: string }
   /// Host loopback audio. `backend` and `note` repeat `/healthz`'s
   /// `services.audio` / `services.audio_note`, so the page can explain a
   /// missing audio control before any session exists.
