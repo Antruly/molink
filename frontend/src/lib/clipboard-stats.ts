@@ -118,3 +118,25 @@ export function clipboardVerdict(
     imagesTooLarge: count(clipboard.images_dropped_too_large),
   }
 }
+
+/// What the home page's clipboard chip should say on hover, from the
+/// `clipboard` block `/api/device` carries: the backend that owns the host
+/// clipboard, or why sync is off. Null when the core does not report the block,
+/// or reports nothing worth printing (an available host without a backend
+/// name, an off host without a note) — the chip then stays a plain label
+/// instead of an empty tooltip.
+export function clipboardChipHint(
+  clipboard: HostClipboardCounts | null | undefined,
+): { kind: 'backend' | 'note'; value: string } | null {
+  if (!clipboard) return null
+  const backend =
+    typeof clipboard.backend === 'string' ? clipboard.backend.trim() : ''
+  const note = typeof clipboard.note === 'string' ? clipboard.note.trim() : ''
+  if (clipboard.available === true) {
+    // "none" is the host's placeholder for a missing backend, never a name.
+    return backend === '' || backend === 'none'
+      ? null
+      : { kind: 'backend', value: backend }
+  }
+  return note === '' ? null : { kind: 'note', value: note }
+}

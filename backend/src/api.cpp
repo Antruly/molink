@@ -2680,7 +2680,7 @@ app.get("/api/state",
            });
 
   app.get("/api/device",
-          [deps, virtual_clipboard_service,
+          [deps, virtual_clipboard_service, clipboard_note,
            device_public_id](uvcpp_web_request& req, uvcpp_web_response& resp,
                              uvcpp_web_next) {
             // Loopback-only, and the local UI is exempt from the idle lock.
@@ -2788,6 +2788,26 @@ app.get("/api/state",
                 audio["note"] = deps.audio_note;
               }
               j["audio"] = std::move(audio);
+            }
+            // The clipboard object in the same shape /api/state and /api/info
+            // carry: backend name (/healthz's services.clipboard, so "disabled"
+            // on --no-clipboard and "none" without a backend) and the
+            // reach-or-reason note, so the home page's clipboard chip can say
+            // what the host's clipboard reaches (or why it is off) before any
+            // session exists.
+            {
+              uvcpp_json clipboard;
+              clipboard["available"] =
+                  deps.clipboard != nullptr && deps.clipboard->available();
+              clipboard["backend"] =
+                  deps.clipboard
+                      ? deps.clipboard->backend()
+                      : (deps.clipboard_disabled ? std::string("disabled")
+                                                 : std::string("none"));
+              if (const std::string note = clipboard_note(); !note.empty()) {
+                clipboard["note"] = note;
+              }
+              j["clipboard"] = std::move(clipboard);
             }
             resp.set_header("Cache-Control", "no-store").json(j);
             resp.end();

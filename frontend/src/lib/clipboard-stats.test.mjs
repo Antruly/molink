@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { clipboardVerdict } from './clipboard-stats.ts'
+import { clipboardVerdict, clipboardChipHint } from './clipboard-stats.ts'
 
 test('a core without the block produces no row', () => {
   assert.equal(clipboardVerdict(undefined), null)
@@ -183,4 +183,44 @@ test('a core without the picture fields hides the row instead of printing 0', ()
   })
   assert.equal(fresh?.imageKnown, true)
   assert.equal(fresh?.images, 0)
+})
+
+test('the home clipboard chip names the backend the host reports', () => {
+  assert.deepEqual(
+    clipboardChipHint({ available: true, backend: ' x11-selection ' }),
+    { kind: 'backend', value: 'x11-selection' },
+  )
+})
+
+test('a working clipboard host without a backend name leaves the chip plain', () => {
+  assert.equal(clipboardChipHint({ available: true }), null)
+  assert.equal(clipboardChipHint({ available: true, backend: '  ' }), null)
+  // "none" is the host's placeholder for a missing backend, never a name.
+  assert.equal(clipboardChipHint({ available: true, backend: 'none' }), null)
+})
+
+test('the home clipboard chip explains why sync is off', () => {
+  assert.deepEqual(
+    clipboardChipHint({
+      available: false,
+      backend: 'disabled',
+      note: ' clipboard sync disabled by configuration ',
+    }),
+    { kind: 'note', value: 'clipboard sync disabled by configuration' },
+  )
+  assert.deepEqual(
+    clipboardChipHint({
+      available: false,
+      backend: 'x11-selection',
+      note: 'X11 selection bridged through XWayland',
+    }),
+    { kind: 'note', value: 'X11 selection bridged through XWayland' },
+  )
+})
+
+test('no clipboard block or no reason leaves the chip without a tooltip', () => {
+  assert.equal(clipboardChipHint(undefined), null)
+  assert.equal(clipboardChipHint(null), null)
+  assert.equal(clipboardChipHint({ available: false }), null)
+  assert.equal(clipboardChipHint({ available: false, backend: 'none' }), null)
 })
