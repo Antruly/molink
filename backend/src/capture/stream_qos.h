@@ -29,6 +29,9 @@ namespace molink {
 ///  * queueing delay is the preferred pressure signal; when it is not measured
 ///    the viewer's dropped-frame count is used instead, still requiring
 ///    consecutive bad windows;
+///  * frames the host's own egress queues discarded (the drops behind
+///    `stream-gap`) are pressure on their own, even when queueing delay is
+///    measured: they say the configured bitrate does not fit the link;
 ///  * at the floor the controller stops believing in quality control and
 ///    switches the encoder to CBR, then coarsens the QP in steps of 2;
 ///  * a static screen (no demand) never moves anything.
@@ -51,6 +54,11 @@ class stream_qos {
     /// Worst queueing delay over the window, in ms (capture-done to send).
     /// Zero means "not measured"; `dropped` is then the pressure signal.
     double queue_delay_ms = 0;
+    /// Frames the host's own egress queues discarded this window (the drops
+    /// that also trigger `stream-gap`). Unlike the viewer's report this is the
+    /// host saying the configured bitrate does not fit the link, so it counts
+    /// as pressure even when a queueing delay was measured.
+    int host_drops = 0;
     bool demand = false;     ///< The host produced frames in this window.
   };
 
@@ -90,9 +98,11 @@ class stream_qos {
     // `dropped` is the fallback when no queueing delay was measured. It still
     // has to persist for two windows, because one lost frame is normal.
     const bool dropped_bad = !queue_known && in.dropped > 0;
+    const bool host_drop_bad = in.host_drops > 0;
     const bool fps_bad = fps_ratio < 0.7;
     const bool rtt_bad = in.rtt_ms > 200.0;
-    const bool bad = queue_bad || dropped_bad || fps_bad || rtt_bad;
+    const bool bad =
+        queue_bad || host_drop_bad || dropped_bad || fps_bad || rtt_bad;
 
     const bool tight =
         !bad && ((queue_known && in.queue_delay_ms >= kQueueDelayGoodMs) ||
@@ -103,10 +113,13 @@ class stream_qos {
     const bool good = !bad && !tight && (queue_known || in.dropped == 0) &&
                       fps_ratio >= 0.9 && in.rtt_ms <= 120.0;
 
-    const char* reason = queue_bad  ? "queue"
-                         : dropped_bad ? "dropped"
-                         : fps_bad  ? "paint"
-                                    : "rtt";
+    // The host's own egress drops are named ahead of the queue delay they
+    // cause: the drop is the definitive local fact, the delay only its symptom.
+    const char* reason = host_drop_bad ? "egress"
+                         : queue_bad    ? "queue"
+                         : dropped_bad  ? "dropped"
+                         : fps_bad      ? "paint"
+                                        : "rtt";
 
     change kind = change::none;
     bool changed_state = false;
