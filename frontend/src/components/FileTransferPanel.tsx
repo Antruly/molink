@@ -1344,6 +1344,65 @@ export function FileTransferPanel({
     [abandonUploadOffer, t],
   )
 
+  /// A host that predates offer correlation tokens cannot say which attempt
+  /// an untagged reply belongs to. When the oldest outstanding offer is a
+  /// cancelled/timed-out attempt, treat the reply as stale, give the real
+  /// reply a short grace, and re-offer if none came.
+  const retryOfferAfterStaleReply = useCallback(
+    (waiter: UploadWaiter, why: string) => {
+      if (waiter.kind !== 'offer' || !waiter.request) return
+      window.setTimeout(() => {
+        if (uploadWaiter.current !== waiter) return
+        window.clearTimeout(waiter.timer)
+        uploadWaiter.current = null
+        takeUploadOffer(waiter.request)
+        waiter.resolve({ ok: false, retryOffer: true, message: why })
+      }, 120)
+    },
+    [takeUploadOffer],
+  )
+
+  /// Claim the outstanding offer an `accept`/`reject`/`error` answer belongs
+  /// to. Newer hosts echo our offer token; older hosts do not, so the oldest
+  /// ledger entry is the only ordering clue. Returning `none` means the reply
+  /// is stale or foreign and must not abort the current wait; `stale` already
+  /// scheduled a short re-offer grace for the current one.
+  const claimOfferReply = useCallback(
+    (
+      waiter: UploadWaiter,
+      request: string | undefined,
+    ): 'active' | 'stale' | 'none' => {
+      if (waiter.kind !== 'offer') return 'none'
+      const offers = uploadOffers.current
+      if (request !== undefined && request !== '') {
+        if (
+          waiter.request !== undefined &&
+          waiter.request !== request
+        ) {
+          // A reply for an earlier attempt: drop our own stale ledger entry
+          // and leave the current wait alone.
+          if (isFileUploadRequestToken(request)) takeUploadOffer(request)
+          return 'none'
+        }
+        takeUploadOffer(request)
+        return 'active'
+      }
+      const oldest = offers[0]
+      if (!oldest) return 'active'
+      if (oldest.abandoned) {
+        offers.shift()
+        retryOfferAfterStaleReply(waiter, t('files.uploadReplyTimeout'))
+        return 'stale'
+      }
+      if (waiter.request !== undefined && oldest.token !== waiter.request) {
+        return 'none'
+      }
+      offers.shift()
+      return 'active'
+    },
+    [retryOfferAfterStaleReply, takeUploadOffer, t],
+  )
+
   // -------------------------------------------------------- download queue
   const downloadSection = useRef<DownloadJob | null>(null)
   const downloadQueue = useRef<DownloadJob[]>([])
@@ -2239,6 +2298,31 @@ export function FileTransferPanel({
   const handleMessage = useCallback(
     (message: FileMessage) => {
       switch (message.action) {
+        case 'offer': {
+          // A host that cannot take the offer at all (for example a session
+          // without the files channel) answers in the offer's own action
+          // shape with ok=false instead of a `reject`. Resolve the waiter so
+          // the panel shows the reason immediately instead of timing out.
+          if (message.ok !== false) break
+          const waiter = uploadWaiter.current
+          if (waiter?.kind !== 'offer') break
+          if (claimOfferReply(waiter, message.request) !== 'active') break
+          resolveUpload({
+            ok: false,
+            code: message.code,
+            message: message.message ?? t('files.uploadRejected'),
+          }, 'offer', message.request)
+          break
+        }
+        case 'browse': {
+          if (message.ok === false) {
+            finishBrowseRef.current(
+              null,
+              message.message ?? t('files.error'),
+            )
+          }
+          break
+        }
         case 'accept': {
           const answer: UploadAnswer = {
             ok: true,
@@ -2369,22 +2453,7 @@ export function FileTransferPanel({
           // `done`/`mkdir` wait belonging to the current upload.
           const waiter = uploadWaiter.current
           if (waiter?.kind !== 'offer') break
-          // A newer host echoes our offer token, so a late reject for an
-          // earlier file cannot fail the one currently being offered.
-          if (
-            message.request !== undefined &&
-            message.request !== '' &&
-            waiter.request !== undefined &&
-            waiter.request !== message.request
-          ) {
-            // Drop a stale ledger entry for our own timed-out attempt; leave
-            // another flow's rejected offer alone.
-            if (isFileUploadRequestToken(message.request)) {
-              takeUploadOffer(message.request)
-            }
-            break
-          }
-          takeUploadOffer(message.request || waiter.request)
+          if (claimOfferReply(waiter, message.request) !== 'active') break
           resolveUpload(
             { ok: false, message: message.message },
             'offer',
@@ -2400,6 +2469,20 @@ export function FileTransferPanel({
             message: message.message,
           }, 'done')
           break
+        case 'complete': {
+          // Same action-shaped refusal as `offer` above (channel_off from a
+          // host that cannot take the completion).
+          if (message.ok !== false) break
+          const why = message.message ?? t('files.uploadFinishFailed')
+          if (message.id) uploadFailures.set(message.id, why)
+          resolveUpload({
+            ok: false,
+            code: message.code,
+            id: message.id,
+            message: why,
+          }, 'done')
+          break
+        }
         case 'mkdir':
           resolveUpload({
             ok: message.ok !== false,
@@ -2567,17 +2650,9 @@ export function FileTransferPanel({
           if (message.id) uploadFailures.set(message.id, why)
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer' || waiter?.kind === 'mkdir') {
-            if (
-              waiter.kind === 'offer' &&
-              message.request !== undefined &&
-              message.request !== '' &&
-              waiter.request !== undefined &&
-              waiter.request !== message.request
-            ) {
+            if (waiter.kind === 'offer' &&
+                claimOfferReply(waiter, message.request) !== 'active') {
               break
-            }
-            if (waiter.kind === 'offer') {
-              takeUploadOffer(message.request || waiter.request)
             }
             resolveUpload(
               { ok: false, code: 'forbidden_path', message: why },
@@ -2642,19 +2717,10 @@ export function FileTransferPanel({
           const why = message.message ?? t('files.error')
           if (message.id) uploadFailures.set(message.id, why)
           const waiter = uploadWaiter.current
-          if (
-            waiter?.kind === 'offer' &&
-            message.request !== undefined &&
-            message.request !== '' &&
-            waiter.request !== undefined &&
-            waiter.request !== message.request
-          ) {
-            // An error belonging to another offer/flow must not fail ours.
-            break
-          }
           if (waiter?.kind === 'offer') {
-            const token = message.request || waiter.request
-            if (token) takeUploadOffer(token)
+            // An error belonging to another offer/flow, or a late untagged
+            // failure for a previous attempt, must not fail ours.
+            if (claimOfferReply(waiter, message.request) !== 'active') break
           }
           const canResolve = waiter !== null && (
             waiter.kind !== 'done' ||
@@ -2707,6 +2773,7 @@ export function FileTransferPanel({
     [
       armDownloadTimeout,
       armEofGrace,
+      claimOfferReply,
       finishBrowse,
       patchChild,
       resolveUpload,
