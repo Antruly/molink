@@ -1180,6 +1180,9 @@ export interface TelegramBind {
   bound: boolean
   chat_id: string
   code: string
+  access_requests?: boolean
+  session_events?: boolean
+  alerts?: boolean
 }
 
 export function fetchTelegramBind(token: string): Promise<TelegramBind> {

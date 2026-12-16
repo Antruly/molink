@@ -2,6 +2,7 @@ import { Check, Copy, Loader2, RefreshCw, Send } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, fetchTelegramBind, type TelegramBind } from '../lib/api'
+import { telegramEventLabelKey, telegramEvents } from '../lib/telegram-stats'
 import { useAppStore } from '../store/app'
 
 type LoadState = 'loading' | 'ready' | 'error' | 'unsupported'
@@ -125,6 +126,17 @@ export function TelegramPanel({
       <p className="text-[12px] leading-relaxed text-muted">
         {t('telegram.hint')}
       </p>
+
+      {state === 'ready' && bind?.enabled ? (
+        <p className="text-[12px] text-muted">
+          {t('telegram.subscribed', {
+            events:
+              telegramEvents(bind)
+                .map((event) => t(telegramEventLabelKey(event)))
+                .join(' · ') || t('stats.telegramEventsNone'),
+          })}
+        </p>
+      ) : null}
 
       {state === 'ready' && bind && !bind.enabled ? (
         <p className="rounded-lg border border-line bg-panel/40 px-3 py-2 text-[12px] leading-relaxed text-muted">

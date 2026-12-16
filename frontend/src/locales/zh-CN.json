@@ -649,7 +649,8 @@
     "refresh": "刷新",
     "bound": "Telegram 通知已开启",
     "chat": "私聊 {{id}}",
-    "boundHint": "访问请求会推送到这个私聊，消息里的允许/拒绝按钮直接作用在本机。"
+    "boundHint": "访问请求会推送到这个私聊，消息里的允许/拒绝按钮直接作用在本机。",
+    "subscribed": "已订阅事件：{{events}}"
   },
   "stats": {
     "title": "运行统计",

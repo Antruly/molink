@@ -119,6 +119,10 @@ def main() -> int:
         check(state.get("chat_id") == "", "no chat id is reported yet")
         check(len(code) == 6 and code.isdigit(),
               f"the bind code is six digits ({code})")
+        check(state.get("access_requests") is True,
+              "the bind status names the access_request subscription")
+        check(state.get("session_events") is False and state.get("alerts") is False,
+              "unsubscribed events are reported off")
         print("bind state: " + json.dumps(state, ensure_ascii=False))
 
         startup = read(os.path.join(workdir, "core.log"))

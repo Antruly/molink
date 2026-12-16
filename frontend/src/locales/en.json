@@ -649,7 +649,8 @@
     "refresh": "Refresh",
     "bound": "Telegram alerts on",
     "chat": "chat {{id}}",
-    "boundHint": "Access requests are delivered to this chat, and the allow/deny buttons act on this host."
+    "boundHint": "Access requests are delivered to this chat, and the allow/deny buttons act on this host.",
+    "subscribed": "Subscribed events: {{events}}"
   },
   "stats": {
     "title": "Live statistics",
