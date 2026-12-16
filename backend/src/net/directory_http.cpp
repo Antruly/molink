@@ -1038,6 +1038,19 @@ bool directory_http_execute(const directory_http_request& request,
           steady_clock::now() + std::chrono::milliseconds(timeout_ms);
       const bool ipv6_first = net::dial_tries_ipv6_first();
       const std::vector<std::string> ordered = net::dial_order(addresses, ipv6_first);
+      if (ordered.empty()) {
+        const bool all_ipv6 =
+            !net::dial_ipv6_allowed() &&
+            std::any_of(addresses.begin(), addresses.end(),
+                        [](const std::string& a) {
+                          return a.find(':') != std::string::npos;
+                        });
+        error = all_ipv6 ? "no usable address family (IPv6 disabled)"
+                         : "could not resolve the server host";
+        tlog("dns=" + parsed.host + " dns_error (" + error + ")");
+        cached.reset();
+        return false;
+      }
       const bool both_families =
           std::any_of(ordered.begin(), ordered.end(),
                       [](const std::string& a) { return a.find(':') != std::string::npos; }) &&

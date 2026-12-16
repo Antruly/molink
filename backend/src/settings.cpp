@@ -9,6 +9,7 @@
 
 #include "download_root.h"
 #include "identity.h"
+#include "net/dial_settings.h"
 #include "platform/host.h"
 #include "platform/private_file.h"
 #include "util.h"
@@ -248,6 +249,14 @@ app_settings load_settings() {
       settings.server_insecure_tls = parse_bool(value, false);
     } else if (key == "stun_server") {
       settings.stun_server = value;
+    } else if (key == "net_ipv6_enabled") {
+      settings.net_ipv6_enabled = parse_bool(value, true);
+    } else if (key == "net_family_preference") {
+      net::dial_family_preference preference;
+      if (net::parse_dial_family_preference(value, preference)) {
+        settings.net_family_preference =
+            net::dial_family_preference_name(preference);
+      }
     } else if (key == "stream_enter_percent") {
       settings.stream_enter_percent = parse_int(value, 15);
     } else if (key == "video_mode") {
@@ -399,6 +408,17 @@ void save_settings(const app_settings& settings) {
   stream << "server_insecure_tls="
          << (settings.server_insecure_tls ? 1 : 0) << "\n";
   stream << "stun_server=" << settings.stun_server << "\n";
+  stream << "net_ipv6_enabled=" << (settings.net_ipv6_enabled ? 1 : 0)
+         << "\n";
+  {
+    net::dial_family_preference preference = net::dial_family_preference::automatic;
+    if (!net::parse_dial_family_preference(settings.net_family_preference,
+                                           preference)) {
+      preference = net::dial_family_preference::automatic;
+    }
+    stream << "net_family_preference="
+           << net::dial_family_preference_name(preference) << "\n";
+  }
   stream << "video_mode=" << settings.video_mode << "\n";
   stream << "stream_enter_percent=" << settings.stream_enter_percent << "\n";
   stream << "stream_codec=" << settings.stream_codec << "\n";

@@ -26,6 +26,7 @@ import {
   fetchAv1Settings,
   postAv1Settings,
   type Av1Settings,
+  type FamilyPreference,
   type SecuritySettings,
   type ServerState,
 } from '../lib/api'
@@ -199,6 +200,102 @@ function NetworkPortSettings({
       <p className="text-[11px] leading-relaxed text-muted">
         {t('settings.networkHint')}
       </p>
+    </div>
+  )
+}
+
+function NetworkFamilyControls({
+  security,
+  onSave,
+}: {
+  security: SecuritySettings
+  onSave: (values: {
+    ipv6Enabled?: boolean
+    familyPreference?: FamilyPreference
+  }) => Promise<boolean>
+}) {
+  const { t } = useTranslation()
+  const savedIpv6 = security.network?.ipv6_enabled !== false
+  const savedPreference: FamilyPreference =
+    security.network?.family_preference ?? 'auto'
+  const [ipv6Enabled, setIpv6Enabled] = useState(savedIpv6)
+  const [preference, setPreference] =
+    useState<FamilyPreference>(savedPreference)
+  const [note, setNote] = useState<string | null>(null)
+
+  useEffect(() => {
+    setIpv6Enabled(savedIpv6)
+  }, [savedIpv6])
+  useEffect(() => {
+    setPreference(savedPreference)
+  }, [savedPreference])
+
+  const apply = async (values: {
+    ipv6Enabled?: boolean
+    familyPreference?: FamilyPreference
+  }) => {
+    const ok = await onSave(values)
+    setNote(ok ? t('settings.applied') : t('error.settings_failed'))
+    return ok
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+        <Network size={14} className="text-accent" />
+        {t('settings.familyPolicy')}
+      </div>
+      <div className="space-y-3 rounded-lg border border-line bg-panel/60 p-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[12px] text-ink">
+              {t('settings.ipv6Enabled')}
+            </div>
+            <div className="mt-0.5 text-[11px] text-muted">
+              {t('settings.ipv6EnabledHint')}
+            </div>
+          </div>
+          <Toggle
+            checked={ipv6Enabled}
+            onChange={(value) => {
+              setIpv6Enabled(value)
+              void apply({ ipv6Enabled: value }).then((ok) => {
+                if (!ok) setIpv6Enabled(!value)
+              })
+            }}
+            label={t('settings.ipv6Enabled')}
+          />
+        </div>
+        <label className="block">
+          <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-muted">
+            {t('settings.familyPreference')}
+          </span>
+          <select
+            className="field h-8 w-full px-2 text-[11px]"
+            value={preference}
+            onChange={(event) => {
+              const next = event.target.value as FamilyPreference
+              const previous = preference
+              setPreference(next)
+              void apply({ familyPreference: next }).then((ok) => {
+                if (!ok) setPreference(previous)
+              })
+            }}
+          >
+            <option value="auto">{t('settings.familyAuto')}</option>
+            <option value="ipv6">{t('settings.familyIpv6')}</option>
+            <option value="ipv4">{t('settings.familyIpv4')}</option>
+          </select>
+        </label>
+        <p className="text-[11px] leading-relaxed text-muted">
+          {t('settings.familyHint')}
+        </p>
+        {note ? (
+          <div className="text-[11px] text-muted" role="status">
+            {note}
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 }
@@ -1146,6 +1243,13 @@ export function PreferencesControls({
             <Av1Controls token={token} local={localMode} />
           ) : null}
         </>
+      ) : null}
+
+      {showNetwork && security ? (
+        <NetworkFamilyControls
+          security={security}
+          onSave={saveSecurity}
+        />
       ) : null}
 
       {showNetwork && server ? (

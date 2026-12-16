@@ -15,6 +15,7 @@
 #include <string>
 
 #include "auth_state.h"
+#include "net/dial_settings.h"
 #include "settings.h"
 #include "util.h"
 
@@ -244,6 +245,92 @@ void test_one_setting_does_not_reset_another(const fs::path& dir) {  const fs::p
          "the terminal flag is not clobbered by the port-forward save");
 }
 
+// Address-family policy: old files without the two keys load as enabled/auto,
+// the new keys round-trip, and an invalid preference is rejected without
+// touching the persisted file.
+void test_network_family_settings(const fs::path& dir) {
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  set_config_dir(dir);
+  const fs::path settings_path = dir / "settings";
+  {
+    std::ofstream out(settings_path, std::ios::binary | std::ios::trunc);
+    out << "device_name=legacy-host\n";
+    out << "stun_server=stun.example:3478\n";
+  }
+
+  const molink::app_settings legacy = molink::load_settings();
+  expect(legacy.net_ipv6_enabled,
+         "an old settings file without net_ipv6_enabled defaults to enabled");
+  expect(legacy.net_family_preference == "auto",
+         "an old settings file without net_family_preference defaults to auto");
+  expect(legacy.device_name == "legacy-host" &&
+             legacy.stun_server == "stun.example:3478",
+         "reading an old file keeps its other keys");
+
+  molink::auth_state auth(legacy);
+  const std::string saved = read_text(settings_path);
+  expect(contains(saved, "net_ipv6_enabled=1\n"),
+         "the defaults are written explicitly");
+  expect(contains(saved, "net_family_preference=auto\n"),
+         "the default preference is written explicitly");
+  expect(contains(saved, "device_name=legacy-host\n"),
+         "rewriting the file keeps unrelated keys");
+
+  expect(auth.set_network_settings(false, "ipv4"),
+         "a valid network policy is accepted");
+  expect(!auth.settings().net_ipv6_enabled &&
+             auth.settings().net_family_preference == "ipv4",
+         "the setter updates the values GET returns");
+  expect(contains(read_text(settings_path), "net_ipv6_enabled=0\n"),
+         "disabling IPv6 is persisted");
+  expect(contains(read_text(settings_path), "net_family_preference=ipv4\n"),
+         "the family preference is persisted");
+  const molink::app_settings reloaded = molink::load_settings();
+  expect(!reloaded.net_ipv6_enabled &&
+             reloaded.net_family_preference == "ipv4",
+         "the network policy survives a save/load round trip");
+
+  const std::string before_bad = read_text(settings_path);
+  expect(!auth.set_network_settings(true, "v5"),
+         "an invalid family preference is rejected");
+  expect(!auth.settings().net_ipv6_enabled &&
+             auth.settings().net_family_preference == "ipv4",
+         "a rejected change leaves the live settings alone");
+  expect(read_text(settings_path) == before_bad,
+         "a rejected change does not rewrite the settings file");
+
+  molink::net::dial_family_preference parsed =
+      molink::net::dial_family_preference::automatic;
+  expect(molink::net::parse_dial_family_preference("v5", parsed) == false,
+         "the strict parser rejects an unknown spelling");
+  expect(molink::net::parse_dial_family_preference("auto", parsed) &&
+             parsed == molink::net::dial_family_preference::automatic &&
+             molink::net::parse_dial_family_preference("ipv6", parsed) &&
+             parsed == molink::net::dial_family_preference::ipv6 &&
+             molink::net::parse_dial_family_preference("ipv4", parsed) &&
+             parsed == molink::net::dial_family_preference::ipv4,
+         "the parser accepts exactly auto, ipv6 and ipv4");
+
+  // A malformed value already in the file falls back to auto rather than
+  // failing the load, and the other key still parses.
+  {
+    std::ofstream out(settings_path, std::ios::binary | std::ios::trunc);
+    out << "device_name=bad-pref\n";
+    out << "net_ipv6_enabled=0\n";
+    out << "net_family_preference=v5\n";
+  }
+  const molink::app_settings malformed = molink::load_settings();
+  expect(!malformed.net_ipv6_enabled,
+         "net_ipv6_enabled still loads when the sibling key is invalid");
+  expect(malformed.net_family_preference == "auto",
+         "an invalid stored preference falls back to auto");
+
+  // Leave the process-global runtime policy at its default for other tests.
+  molink::net::apply_dial_settings(true, "auto");
+}
+
 }  // namespace
 
 int main() {
@@ -255,6 +342,7 @@ int main() {
   test_one_setting_does_not_reset_another(dir);
   test_host_only_default_source();
   test_host_only_upgrade_and_opt_out();
+  test_network_family_settings(dir);
   std::error_code ec;
   fs::remove_all(dir, ec);
   std::printf("%d checks, %d failures\n", checks, failures);

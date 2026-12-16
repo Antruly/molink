@@ -54,6 +54,12 @@ constexpr std::size_t kLanTcpBacklogBytes = 8u * 1024u * 1024u;
 
 /// One token for the address family of a completed pair, so a log reader can
 /// tell a native IPv6 path from an IPv4 one without parsing the address.
+/// The ICE family follows the runtime IPv6 switch: when IPv6 is disabled no
+/// IPv6 host candidate may be gathered or offered to the peer.
+ice_family configured_ice_family() {
+  return net::dial_ipv6_allowed() ? ice_family::any : ice_family::ipv4;
+}
+
 const char* family_label(const net::endpoint& endpoint) {
   switch (endpoint.family) {
     case net::address_family::ipv6:
@@ -524,7 +530,8 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
       nullptr);
 
   std::string start_error;
-  if (!agent->start(stun_host_, stun_port_, start_error)) {
+  if (!agent->start(stun_host_, stun_port_, start_error,
+                    configured_ice_family())) {
     finish_outgoing(id, start_error);
   }
 }
@@ -1157,7 +1164,8 @@ void p2p_manager::start_incoming(const signal_session_info& session) {
       nullptr);
 
   std::string error;
-  if (!agent->start(stun_host_, stun_port_, error)) {
+  if (!agent->start(stun_host_, stun_port_, error,
+                    configured_ice_family())) {
     finish_incoming(session.connect_id, error);
     return;
   }

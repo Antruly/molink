@@ -150,6 +150,14 @@ struct app_settings {
   /// STUN server for ICE: "host[:port]", empty = built-in default,
   /// "none" disables server-reflexive candidates.
   std::string stun_server;
+  /// Address-family policy: disabling IPv6 removes every IPv6 address from
+  /// directory dials and ICE candidate gathering. Missing keys in an older
+  /// settings file default to enabled / "auto".
+  bool net_ipv6_enabled = true;
+  /// "auto" (IPv6 head start, then IPv4, periodic re-probe), "ipv6" (always
+  /// IPv6 first with the full timeout) or "ipv4" (always IPv4 first, no
+  /// re-probe).
+  std::string net_family_preference = "auto";
   /// "preset:<name>" or a small image data URL, synced to the directory.
   std::string avatar;
 

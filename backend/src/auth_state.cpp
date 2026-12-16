@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include "identity.h"
+#include "net/dial_settings.h"
 #include "platform/private_file.h"
 #include "totp.h"
 #include "util.h"
@@ -145,6 +146,16 @@ auth_state::auth_state(app_settings settings)
   }
   if (settings_.temp_uses < 1) settings_.temp_uses = 1;
   if (settings_.temp_uses > 10000) settings_.temp_uses = 10000;
+  {
+    net::dial_family_preference preference = net::dial_family_preference::automatic;
+    if (!net::parse_dial_family_preference(settings_.net_family_preference,
+                                           preference)) {
+      settings_.net_family_preference = "auto";
+      preference = net::dial_family_preference::automatic;
+    }
+    net::apply_dial_settings(settings_.net_ipv6_enabled,
+                             settings_.net_family_preference);
+  }
 
   std::string err;
   if (!valid_long_term(settings_.long_term_code, err)) {
@@ -697,6 +708,21 @@ bool auth_state::set_stun_server(const std::string& value) {
   }
   std::lock_guard<std::mutex> lock(mutex_);
   settings_.stun_server = trimmed;
+  persist_locked();
+  return true;
+}
+
+bool auth_state::set_network_settings(bool ipv6_enabled,
+                                      const std::string& family_preference) {
+  net::dial_family_preference parsed = net::dial_family_preference::automatic;
+  if (!net::parse_dial_family_preference(family_preference, parsed)) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  settings_.net_ipv6_enabled = ipv6_enabled;
+  settings_.net_family_preference = net::dial_family_preference_name(parsed);
+  net::apply_dial_settings(settings_.net_ipv6_enabled,
+                           settings_.net_family_preference);
   persist_locked();
   return true;
 }

@@ -10,6 +10,7 @@
 
 #include <chrono>
 
+#include "net/dial_settings.h"
 #include "platform/socket.h"
 
 namespace molink {
@@ -49,6 +50,16 @@ bool ice_agent::start(const std::string& stun_host, uint16_t stun_port,
   if (started_ || loop_ == nullptr) {
     error = "ICE agent already started";
     return false;
+  }
+  // The runtime IPv6 switch removes IPv6 from candidate gathering entirely:
+  // `any` degrades to IPv4-only, and an explicit IPv6 request is refused while
+  // the switch is off.
+  if (!net::dial_ipv6_allowed()) {
+    if (family == ice_family::ipv6) {
+      error = "IPv6 is disabled";
+      return false;
+    }
+    family = ice_family::ipv4;
   }
   // A fixed port is what a firewall rule can admit; libjuice never binds a
   // socket itself in external mode, so this is also the port it advertises
