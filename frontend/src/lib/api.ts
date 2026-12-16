@@ -48,6 +48,12 @@ export interface DeviceInfo {
   /// home page's screen chip can name what it grabs with (or why it cannot)
   /// before any session exists.
   capture?: { available?: boolean; backend?: string; note?: string }
+  /// Input injection backend in the same shape `/api/state` and `/api/info`
+  /// use: `backend`/`note` repeat `/healthz`'s `services.input` /
+  /// `services.input_note`, and `available` is false when the backend cannot
+  /// reach the desktop, so the home page's input chip can name it (or say why
+  /// it cannot inject) before any session exists.
+  input?: { available?: boolean; backend?: string; note?: string }
   /// Loopback audio in the same shape `/api/state` and `/api/info` use:
   /// `backend` and `note` repeat `/healthz`'s `services.audio` /
   /// `services.audio_note`, so the home page can name the backend (or explain
@@ -259,8 +265,10 @@ export interface ServerState {
   /// `note` repeats `/healthz`'s `services.capture_note` (why it fell back).
   capture?: { available?: boolean; backend?: string; note?: string }
   /// Active input backend ("wayland-portal", "xtest", ...). The two differ
-  /// when screen sharing was granted but remote control was not.
-  input?: { backend?: string; available?: boolean }
+  /// when screen sharing was granted but remote control was not. `available`
+  /// is false when the backend cannot reach the desktop and `note` repeats
+  /// `/healthz`'s `services.input_note` (the reason).
+  input?: { available?: boolean; backend?: string; note?: string }
   /// Clipboard backend, availability and the reach-or-reason note: the same
   /// shape /api/device and /api/info use, with `backend` repeated from
   /// /healthz's `services.clipboard` ("disabled" on --no-clipboard, "none"
