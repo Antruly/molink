@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""`tools/soak_launch.py` must give the probe an isolated host and clean up.
+
+A 24 h soak that reuses the desktop host's config directory or default port
+fails for reasons that have nothing to do with moLink (an app restart kills
+it; the host competes with the real one for a device id). The launcher exists
+to take those away, so the test pins the four things that make it isolated --
+settings written, dedicated port checked, code read from `/api/device`, host
+pid passed to the probe -- and runs the whole flow against a stub host and a
+stub probe so no real 24 h wait is needed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "tools" / "soak_launch.py"
+
+STUB_HOST = """#!{python}
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+port = int(sys.argv[sys.argv.index("--port") + 1])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            body = {{"ok": True}}
+        elif self.path == "/api/device":
+            body = {{"code": {{"value": "424242"}}, "token": "stub-token"}}
+        else:
+            self.send_error(404)
+            return
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+print(f"stub host listening on {{port}}", flush=True)
+server.serve_forever()
+"""
+
+STUB_PROBE = """#!{python}
+import sys
+
+print("stub probe argv: " + " ".join(sys.argv[1:]))
+"""
+
+
+def load_launcher():
+    spec = importlib.util.spec_from_file_location("soak_launch", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def write_executable(path: Path, text: str) -> None:
+    path.write_text(text.format(python=sys.executable), encoding="utf-8")
+    path.chmod(0o755)
+
+
+def main() -> int:
+    launcher = load_launcher()
+
+    # 1. Settings merge adds the soak keys and keeps unrelated ones.
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = Path(tmp) / "settings"
+        launcher.merge_settings(settings, {"a": "1", "b": "2"})
+        text = settings.read_text(encoding="utf-8")
+        check("a=1" in text and "b=2" in text, f"keys written: {text!r}")
+        settings.write_text("keep=yes\na=old\n# note\n", encoding="utf-8")
+        launcher.merge_settings(settings, {"a": "new", "c": "3"})
+        lines = settings.read_text(encoding="utf-8").splitlines()
+        check("keep=yes" in lines, "unrelated key is kept")
+        check("# note" in lines, "comment is kept")
+        check("a=new" in lines and "b=2" not in lines, "override replaces")
+        check("c=3" in lines, "missing key appended")
+        check(lines.count("a=new") == 1, "override is not duplicated")
+
+    # 2. The core is bound to the dedicated port and the probe gets pid/code.
+    core_argv = launcher.core_command(Path("/x/molink-core"), 28518, None)
+    check(core_argv[:3] == ["/x/molink-core", "--port", "28518"],
+          f"core argv: {core_argv}")
+    check("--no-capture" in core_argv, "soak host does not touch the screen")
+    joined_core = " ".join(core_argv)
+    for flag, value in (("--http3-port", "28519"), ("--quic-port", "28520"),
+                        ("--tcp-data-port", "28521"), ("--udp-port", "28522")):
+        check(f"{flag} {value}" in joined_core,
+              f"side port {flag} derived from --port: {joined_core}")
+    screen_argv = launcher.core_command(Path("/x/molink-core"), 28518, None,
+                                        "screen")
+    check("--no-capture" not in screen_argv, "screen capture stays opt-in")
+    check("--web-root" not in core_argv, "web root omitted when missing")
+    with tempfile.TemporaryDirectory() as tmp:
+        argv = launcher.core_command(Path("/x/molink-core"), 28518, Path(tmp))
+        check("--web-root" in argv and str(tmp) in argv, "web root passed")
+    argv = launcher.probe_command(Path("/t/soak_test.py"), "/usr/bin/python3",
+                                  28518, "424242", 4321, 86400.0, 600.0, 0.5)
+    joined = " ".join(argv)
+    for needle in ("--port 28518", "--code 424242", "--pid 4321",
+                   "--duration 86400", "--max-rss-mb 600",
+                   "--intent terminal"):
+        check(needle in joined, f"probe argv misses {needle}: {joined}")
+
+    # 3. Settings the soak host must carry.
+    for key, value in (("terminal_enabled", "1"), ("diag_logs_enabled", "0"),
+                       ("server_enabled", "0")):
+        check(launcher.SOAK_SETTINGS.get(key) == value,
+              f"soak settings must set {key}={value}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+
+        # 4. A missing core binary is named, not waited on.
+        missing = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(tmp_path / "nope")],
+            capture_output=True, text=True, timeout=30)
+        check(missing.returncode == 2 and "not executable" in missing.stderr,
+              f"missing core: {missing.stderr}")
+
+        # 5. A busy port is refused before anything is started.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+            held.bind(("0.0.0.0", 0))
+            held.listen(1)
+            busy_port = held.getsockname()[1]
+            busy = subprocess.run(
+                [sys.executable, str(SCRIPT), "--core", sys.executable,
+                 "--port", str(busy_port), "--workdir", str(tmp_path / "b")],
+                capture_output=True, text=True, timeout=30)
+            check(busy.returncode == 2 and "already in use" in busy.stderr,
+                  f"busy port: {busy.stderr}")
+
+        # 6. Whole flow against a stub host and a stub probe.
+        host = tmp_path / "stub-core"
+        probe = tmp_path / "stub_probe.py"
+        write_executable(host, STUB_HOST)
+        write_executable(probe, STUB_PROBE)
+        port = free_port()
+        workdir = tmp_path / "cfg"
+        log = tmp_path / "soak.log"
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(port),
+             "--workdir", str(workdir), "--log", str(log),
+             "--minutes", "1", "--no-report"],
+            capture_output=True, text=True, timeout=60)
+        check(done.returncode == 0,
+              f"stub run exits 0: {done.returncode} {done.stdout} {done.stderr}")
+        check("host pid=" in done.stdout and f"port={port}" in done.stdout,
+              f"launcher reports host pid and port: {done.stdout}")
+        pid = int(done.stdout.split("host pid=")[1].split()[0])
+        log_text = log.read_text(encoding="utf-8")
+        check("--code 424242" in log_text, f"code came from /api/device: {log_text}")
+        check(f"--pid {pid}" in log_text, f"host pid passed: {log_text}")
+        check("--max-rss-mb 600" in log_text, f"rss cap passed: {log_text}")
+        check("--duration 60" in log_text, f"1 minute became 60s: {log_text}")
+        settings = (workdir / "settings").read_text(encoding="utf-8")
+        check("terminal_enabled=1" in settings and "server_enabled=0" in settings,
+              f"isolated settings written: {settings}")
+        check(log.with_suffix(".log.host").is_file(), "host log kept beside probe log")
+        for _ in range(50):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.1)
+        check(not Path(f"/proc/{pid}").exists(),
+              f"stub host pid {pid} is cleaned up after the probe exits")
+
+    print("PASS: soak launch")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

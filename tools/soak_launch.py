@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Start a moLink host for a long soak and drive `tools/soak_test.py` at it.
+
+The 24 h acceptance run must not share anything with the desktop app the
+machine is being used for: a host that reads the user's `~/.config/molink`
+inherits their `terminal_enabled` state and their device id (so it competes
+with the real host for the directory server), and an app restart takes the
+soak host down with it -- a 6 h old run then ends with
+`FAIL: host pid N disappeared`, which says nothing about moLink stability.
+
+This launcher therefore owns one throwaway config directory (`settings` with
+`terminal_enabled=1`, `diag_logs_enabled=0` and no directory registration),
+binds a dedicated port, reads the one-time code from `/api/device` itself and
+hands the host pid to the probe for RSS sampling. When the probe exits the
+log goes through `tools/soak_report.py`, so one command answers the M4 item.
+
+    python3 tools/soak_launch.py --core build/molink-core \\
+        --port 28518 --workdir /home/zwy/molink-soak/cfg-28518 \\
+        --log /home/zwy/molink-soak/soak-$(date +%F).log --minutes 1440
+
+For an unattended run start it in a transient unit so it survives the shell
+that launched it:
+
+    systemd-run --user --unit molink-soak-$(date +%Y%m%d) \\
+        /usr/bin/python3 tools/soak_launch.py --core build/molink-core ...
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CORE = ROOT / "build" / "molink-core"
+DEFAULT_WEB_ROOT = ROOT / "frontend" / "dist"
+DEFAULT_PROBE = ROOT / "tools" / "soak_test.py"
+DEFAULT_REPORT = ROOT / "tools" / "soak_report.py"
+
+# What makes a throwaway host suitable for the soak: no terminal refusal,
+# no per-connection diagnostic file growth, and no directory registration
+# from a host that is about to be replaced by the real one.
+SOAK_SETTINGS: dict[str, str] = {
+    "terminal_enabled": "1",
+    "diag_logs_enabled": "0",
+    "server_enabled": "0",
+    "discovery_enabled": "0",
+    "allow_remote_access": "0",
+}
+
+
+class LaunchError(RuntimeError):
+    """A setup problem the launcher can name before the long wait starts."""
+
+
+def merge_settings(path: Path, overrides: dict[str, str]) -> None:
+    """Write `key=value` lines, keeping unrelated keys already in the file."""
+    existing: list[str] = []
+    seen: set[str] = set()
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                existing.append(line)
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            if key in overrides:
+                seen.add(key)
+                existing.append(f"{key}={overrides[key]}")
+            else:
+                existing.append(line)
+    for key, value in overrides.items():
+        if key not in seen:
+            existing.append(f"{key}={value}")
+    path.write_text("\n".join(existing) + "\n", encoding="utf-8")
+
+
+def core_command(core: Path, port: int, web_root: Path | None,
+                 capture: str = "synthetic") -> list[str]:
+    """Build the host argv.
+
+    The side ports are derived from --port so two hosts on one machine never
+    fight over the default 28419..28422 range. `--no-capture` keeps the soak
+    off the screen: a fresh config dir has no Wayland portal restore token, so
+    a real capture would sit in the share dialog and never print /healthz.
+    """
+    command = [
+        str(core),
+        "--port", str(port),
+        "--http3-port", str(port + 1),
+        "--quic-port", str(port + 2),
+        "--tcp-data-port", str(port + 3),
+        "--udp-port", str(port + 4),
+    ]
+    if capture == "synthetic":
+        command.append("--no-capture")
+    if web_root is not None and web_root.is_dir():
+        command += ["--web-root", str(web_root)]
+    return command
+
+
+def probe_command(probe: Path, python: str, port: int, code: str, pid: int,
+                  duration: float, max_rss_mb: float, pause: float) -> list[str]:
+    return [
+        python, str(probe),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--code", code,
+        "--intent", "terminal",
+        "--duration", f"{duration:g}",
+        "--pid", str(pid),
+        "--max-rss-mb", f"{max_rss_mb:g}",
+        "--pause", f"{pause:g}",
+    ]
+
+
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return True
+    return False
+
+
+def get_json(port: int, path: str, timeout: float = 2.0) -> dict:
+    url = f"http://127.0.0.1:{port}{path}"
+    with urllib.request.urlopen(url, timeout=timeout) as reply:
+        return json.loads(reply.read())
+
+
+def device_code(body: dict) -> str:
+    code = body.get("code")
+    if isinstance(code, dict):
+        value = code.get("value")
+    else:
+        value = code
+    if not isinstance(value, str) or not value:
+        raise LaunchError("/api/device did not return a verification code")
+    return value
+
+
+def wait_ready(port: int, host: subprocess.Popen, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        if host.poll() is not None:
+            raise LaunchError(f"host exited with code {host.returncode} "
+                              "before /healthz answered")
+        try:
+            get_json(port, "/healthz", timeout=1.0)
+            return
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            time.sleep(0.2)
+    raise LaunchError(f"/healthz did not answer within {timeout:g}s ({last})")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run a moLink host in a throwaway config dir and soak it.")
+    parser.add_argument("--core", default=str(DEFAULT_CORE))
+    parser.add_argument("--web-root", default=str(DEFAULT_WEB_ROOT))
+    parser.add_argument("--probe", default=str(DEFAULT_PROBE),
+                        help="probe script (default tools/soak_test.py)")
+    parser.add_argument("--port", type=int, default=28518,
+                        help="dedicated port, not the desktop default 28418")
+    parser.add_argument("--capture", choices=["synthetic", "screen"],
+                        default="synthetic",
+                        help="synthetic keeps the soak off the screen and "
+                             "away from the portal dialog (default)")
+    parser.add_argument("--workdir", default="",
+                        help="config dir for the soak host "
+                             "(default /tmp/molink-soak-cfg-<port>)")
+    parser.add_argument("--log", default="",
+                        help="probe log path "
+                             "(default <workdir>/soak-<date>.log)")
+    parser.add_argument("--minutes", type=float, default=1440.0,
+                        help="soak duration in minutes (default 1440 = 24h)")
+    parser.add_argument("--max-rss-mb", type=float, default=600.0)
+    parser.add_argument("--pause", type=float, default=0.5)
+    parser.add_argument("--ready-timeout", type=float, default=30.0)
+    parser.add_argument("--no-report", action="store_true",
+                        help="skip tools/soak_report.py on the finished log")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    core = Path(args.core).resolve()
+    web_root = Path(args.web_root).resolve()
+    probe = Path(args.probe).resolve()
+    if not core.is_file() or not os.access(core, os.X_OK):
+        print(f"launch: core binary not executable: {core}", file=sys.stderr)
+        return 2
+    if not probe.is_file():
+        print(f"launch: probe script not found: {probe}", file=sys.stderr)
+        return 2
+    if args.minutes <= 0:
+        print("launch: --minutes must be greater than zero", file=sys.stderr)
+        return 2
+
+    workdir = Path(args.workdir) if args.workdir else Path(
+        f"/tmp/molink-soak-cfg-{args.port}")
+    workdir = workdir.resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    merge_settings(workdir / "settings", SOAK_SETTINGS)
+    log_path = Path(args.log) if args.log else workdir / (
+        f"soak-{time.strftime('%Y-%m-%d')}.log")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if port_in_use(args.port):
+        print(f"launch: port {args.port} is already in use; pick another "
+              "--port", file=sys.stderr)
+        return 2
+
+    env = dict(os.environ, MOLINK_CONFIG_DIR=str(workdir))
+    host_log = open(log_path.with_suffix(log_path.suffix + ".host"), "wb")
+    host = subprocess.Popen(core_command(core, args.port, web_root,
+                                         args.capture),
+                            env=env, stdout=host_log,
+                            stderr=subprocess.STDOUT)
+    probe_proc: subprocess.Popen | None = None
+    try:
+        try:
+            wait_ready(args.port, host, args.ready_timeout)
+            code = device_code(get_json(args.port, "/api/device"))
+        except LaunchError as exc:
+            print(f"launch: {exc}", file=sys.stderr)
+            host_log.flush()
+            tail = (log_path.with_suffix(log_path.suffix + ".host")
+                    .read_text(encoding="utf-8", errors="replace")
+                    .splitlines()[-5:])
+            for line in tail:
+                print(f"  host: {line}", file=sys.stderr)
+            return 1
+
+        duration = args.minutes * 60.0
+        print(f"launch: host pid={host.pid} port={args.port} "
+              f"config={workdir}", flush=True)
+        print(f"launch: probe {duration / 3600:.1f}h -> {log_path}",
+              flush=True)
+
+        argv_probe = probe_command(probe, sys.executable or "/usr/bin/python3",
+                                   args.port, code, host.pid, duration,
+                                   args.max_rss_mb, args.pause)
+        with open(log_path, "wb") as out:
+            probe_proc = subprocess.Popen(argv_probe, stdout=out,
+                                          stderr=subprocess.STDOUT)
+            probe_proc.wait()
+        probe_rc = probe_proc.returncode
+
+        report_rc = 0
+        if not args.no_report and DEFAULT_REPORT.is_file():
+            report_rc = subprocess.call(
+                [sys.executable or "/usr/bin/python3",
+                 str(DEFAULT_REPORT), str(log_path)])
+        print(f"launch: probe exit={probe_rc} report exit={report_rc}",
+              flush=True)
+        print(f"launch: log={log_path} host_log={host_log.name}",
+              flush=True)
+        return probe_rc if probe_rc != 0 else report_rc
+    finally:
+        for proc in (probe_proc, host):
+            if proc is not None and proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        host_log.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
