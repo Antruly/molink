@@ -678,7 +678,8 @@ void file_transfer::fail_upload(upload& item, const std::string& why) {
 void file_transfer::offer(const std::string& name, uint64_t size,
                           const std::string& destination, int tag,
                           uint64_t offset, const std::string& digest,
-                          const std::string& resume) {
+                          const std::string& resume,
+                          const std::string& request) {
   sweep_orphans();
   if (uploads_.size() >= 8) {
     fail("reject", 0, "too many active uploads");
@@ -739,6 +740,7 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   item.id = id;
   item.tag = tag;
   item.name = base;
+  item.request = request;
   item.final_dir = path_to_utf8(final_dir);
   item.size = size;
   item.ident = upload_ident(resume, item.final_dir, base, size);
@@ -755,12 +757,14 @@ void file_transfer::offer(const std::string& name, uint64_t size,
   item.last_activity = clock::now();
   item.last_ack = item.last_activity;
   const uint64_t resumed_at = item.received;
+  const std::string request_echo = item.request;
   uploads_.emplace(id, std::move(item));
   uvcpp_json j;
   j["type"] = "file";
   j["action"] = "accept";
   j["ok"] = true;
   j["id"] = id;
+  if (!request_echo.empty()) j["request"] = request_echo;
   j["chunk"] = kChunkBytes;
   // A viewer that understands this paces its chunks and waits for
   // `file-ack`. Older viewers ignore it and keep the legacy fire-and-forget

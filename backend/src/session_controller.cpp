@@ -6271,6 +6271,7 @@ void session_controller::on_text(const std::string& text) {
       }
       const std::string digest = string_field(j, "digest");
       const std::string resume = string_field(j, "resume");
+      const std::string request = string_field(j, "request");
       // The delayed clipboard path tags the upload it asked for. An ordinary
       // offer carries no tag and the listener ignores it.
       int tag = -1;
@@ -6310,7 +6311,7 @@ void session_controller::on_text(const std::string& text) {
                   {"dest", destination},
                   {"offset", std::to_string(offset)}});
       files_->offer(string_field(j, "name"), size, destination, tag, offset,
-                    digest, resume);
+                    digest, resume, request);
       update_file_retry_timer();
     } else if (action == "clipboard-offer") {
       // The viewer copied files on its own machine. Register the descriptors

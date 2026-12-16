@@ -517,6 +517,10 @@ interface TransferTask {
 interface UploadAnswer {
   ok: boolean
   cancelled?: boolean
+  timedOut?: boolean
+  /// An old host's untagged accept was ambiguous after a cancelled offer;
+  /// send this file's offer again instead of failing.
+  retryOffer?: boolean
   id?: number
   chunk?: number
   dir?: string
@@ -525,12 +529,26 @@ interface UploadAnswer {
   code?: string
   /// On `accept`: the host's real contiguous offset. Older hosts omit it.
   offset?: number
+  /// The `request` token we put on the matching `offer` (newer hosts only).
+  request?: string
 }
 
 interface UploadWaiter {
   kind: 'offer' | 'done' | 'mkdir'
+  /// Correlation for an `accept`/`done` reply. `request` distinguishes one
+  /// offer attempt from a late answer to a cancelled one; `id` pins a `done`
+  /// reply to the upload we just completed.
+  request?: string
+  id?: number
   resolve: (answer: UploadAnswer) => void
   timer: number
+}
+
+/// One offer the panel actually put on the wire. New hosts echo its token in
+/// `accept`; old hosts do not, so the oldest unanswered attempt is assumed.
+interface UploadOfferAttempt {
+  token: string
+  abandoned: boolean
 }
 
 interface UploadRun {
@@ -1159,15 +1177,56 @@ export function FileTransferPanel({
 
   // ---------------------------------------------------------- upload waiter
   const uploadWaiter = useRef<UploadWaiter | null>(null)
+  const uploadOfferSeq = useRef(1)
+  const uploadOffers = useRef<UploadOfferAttempt[]>([])
+  const uploadRunActive = useRef(false)
+
+  const abandonUploadOffer = useCallback((token?: string) => {
+    if (!token) return
+    const attempt = uploadOffers.current.find((item) => item.token === token)
+    if (attempt) attempt.abandoned = true
+  }, [])
+
+  const takeUploadOffer = useCallback(
+    (token?: string): UploadOfferAttempt | null => {
+      const offers = uploadOffers.current
+      if (offers.length === 0) return null
+      const index = token
+        ? offers.findIndex((item) => item.token === token)
+        : 0
+      if (index < 0) return null
+      return offers.splice(index, 1)[0] ?? null
+    },
+    [],
+  )
 
   const resolveUpload = useCallback(
-    (answer: UploadAnswer, kind?: UploadWaiter['kind']): boolean => {
+    (
+      answer: UploadAnswer,
+      kind?: UploadWaiter['kind'],
+      request?: string,
+    ): boolean => {
       const waiter = uploadWaiter.current
       if (!waiter) return false
       // A clipboard or chat upload shares this socket and can emit a `done`
       // or `mkdir` reply while the panel waits for something else. Matching
-      // the waiter kind keeps a stray reply from completing the wrong step.
+      // the waiter kind and correlation token keeps a stray or late reply
+      // from completing the wrong step.
       if (kind !== undefined && waiter.kind !== kind) return false
+      if (
+        request !== undefined &&
+        waiter.request !== undefined &&
+        waiter.request !== request
+      ) {
+        return false
+      }
+      if (
+        answer.id !== undefined &&
+        waiter.id !== undefined &&
+        answer.id !== waiter.id
+      ) {
+        return false
+      }
       window.clearTimeout(waiter.timer)
       uploadWaiter.current = null
       waiter.resolve(answer)
@@ -1181,23 +1240,33 @@ export function FileTransferPanel({
       kind: UploadWaiter['kind'],
       timeout: number,
       timeoutMessage?: string,
+      match?: { request?: string; id?: number },
     ): Promise<UploadAnswer> =>
       new Promise((resolve) => {
         const why = timeoutMessage ?? t('files.timeout')
         const current = uploadWaiter.current
         if (current) {
           window.clearTimeout(current.timer)
-          current.resolve({ ok: false, message: why })
+          current.resolve({ ok: false, message: why, timedOut: true })
         }
         const timer = window.setTimeout(() => {
           if (uploadWaiter.current?.timer === timer) {
             uploadWaiter.current = null
-            resolve({ ok: false, message: why })
+            // Keep the abandoned offer in the ledger: a late `accept` must
+            // release its host slot instead of satisfying the next upload.
+            if (match?.request) abandonUploadOffer(match.request)
+            resolve({ ok: false, message: why, timedOut: true })
           }
         }, timeout)
-        uploadWaiter.current = { kind, resolve, timer }
+        uploadWaiter.current = {
+          kind,
+          request: match?.request,
+          id: match?.id,
+          resolve,
+          timer,
+        }
       }),
-    [t],
+    [abandonUploadOffer, t],
   )
 
   // -------------------------------------------------------- download queue
@@ -2044,6 +2113,12 @@ export function FileTransferPanel({
           } else {
             window.clearTimeout(waiter.timer)
             uploadWaiter.current = null
+            // A cancelled offer still gets an `accept` from a healthy host;
+            // mark it abandoned so that reply frees the host slot rather than
+            // being consumed by the next upload.
+            if (waiter.kind === 'offer' && waiter.request) {
+              abandonUploadOffer(waiter.request)
+            }
             waiter.resolve({
               ok: false,
               cancelled: true,
@@ -2079,7 +2154,7 @@ export function FileTransferPanel({
       }
       downloadQueue.current = kept
     },
-    [t, updateTask],
+    [abandonUploadOffer, t, updateTask],
   )
 
   // -------------------------------------------------------------- messages
@@ -2087,18 +2162,75 @@ export function FileTransferPanel({
     (message: FileMessage) => {
       switch (message.action) {
         case 'accept': {
-          const consumed = resolveUpload({
+          const answer: UploadAnswer = {
             ok: true,
             id: message.id,
             chunk: message.chunk,
             dir: message.dir,
             offset: message.offset,
-          }, 'offer')
+            request: message.request,
+          }
+          const request = message.request
+          if (request !== undefined && request !== '') {
+            // Newer hosts echo the offer token. Find the exact attempt so a
+            // late accept for a cancelled offer can neither finish this upload
+            // nor leave its host slot occupied.
+            const offers = uploadOffers.current
+            const index = offers.findIndex((item) => item.token === request)
+            if (index < 0) break
+            const attempt = offers[index]!
+            offers.splice(index, 1)
+            if (attempt.abandoned) {
+              if (message.id) {
+                connectionRef.current?.sendFileAction('cancel', {
+                  id: message.id,
+                })
+                logDiag('info', 'upload.cancelLate', `id=${message.id}`)
+              }
+              break
+            }
+            if (!resolveUpload(answer, 'offer', request) && message.id) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+            }
+            break
+          }
+          // Older hosts do not echo the token. The panel serialises offers,
+          // so the oldest outstanding attempt owns this accept.
+          const attempt = takeUploadOffer()
+          if (attempt?.abandoned) {
+            if (message.id) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+              logDiag('info', 'upload.cancelLate', `id=${message.id}`)
+            }
+            // An old host does not echo the token, so a late accept for the
+            // cancelled offer and a reply to the next offer look identical.
+            // Give the next reply a short grace, then re-offer if none came.
+            const waiting = uploadWaiter.current
+            if (waiting?.kind === 'offer' && waiting.request) {
+              window.setTimeout(() => {
+                if (uploadWaiter.current !== waiting) return
+                window.clearTimeout(waiting.timer)
+                uploadWaiter.current = null
+                takeUploadOffer(waiting.request)
+                waiting.resolve({
+                  ok: false,
+                  retryOffer: true,
+                  message: t('files.uploadReplyTimeout'),
+                })
+              }, 120)
+            }
+            break
+          }
+          const consumed = resolveUpload(answer, 'offer')
           if (!consumed && message.id) {
             const cancelling = [...uploadRuns.current.values()].some(
               (run) => run.cancelled,
             )
-            if (cancelling) {
+            if (attempt !== null || cancelling) {
               connectionRef.current?.sendFileAction('cancel', {
                 id: message.id,
               })
@@ -2134,9 +2266,13 @@ export function FileTransferPanel({
             for (const wake of waiters) wake(true)
           }
           break
-        case 'reject':
+        case 'reject': {
+          if (uploadWaiter.current?.kind === 'offer') {
+            takeUploadOffer(uploadWaiter.current.request)
+          }
           resolveUpload({ ok: false, message: message.message })
           break
+        }
         case 'done':
           resolveUpload({
             ok: message.ok !== false,
@@ -2287,11 +2423,15 @@ export function FileTransferPanel({
           break
         }
         case 'cancelled': {
+          // This answers our own `cancel {id}`. Only a `done` waiter belongs
+          // to that upload; a late `cancelled` from the previous transfer must
+          // not abort the next offer.
           resolveUpload({
             ok: false,
             cancelled: true,
+            id: message.id,
             message: t('files.cancelled'),
-          })
+          }, 'done')
           const job = downloadSection.current
           if (job && message.id && job.id === message.id) {
             finishDownloadRef.current(job, t('files.cancelled'), true)
@@ -2306,11 +2446,14 @@ export function FileTransferPanel({
               message.id,
               message.message ?? t('files.error'),
             )
+            const ack = uploadAcks.get(message.id)
+            if (ack) settleUploadAcks(message.id, ack.confirmed, true)
           }
           resolveUpload({
             ok: false,
+            id: message.id,
             message: message.message ?? t('files.error'),
-          })
+          }, 'done')
           break
         case 'file-failed':
           if (message.id) {
@@ -2318,19 +2461,32 @@ export function FileTransferPanel({
               message.id,
               message.message ?? t('files.error'),
             )
+            const ack = uploadAcks.get(message.id)
+            if (ack) settleUploadAcks(message.id, ack.confirmed, true)
           }
           resolveUpload({
             ok: false,
+            id: message.id,
             message: message.message ?? t('files.error'),
-          })
+          }, 'done')
           break
         case 'error': {
           const why = message.message ?? t('files.error')
           if (message.id) uploadFailures.set(message.id, why)
+          if (uploadWaiter.current?.kind === 'offer') {
+            takeUploadOffer(uploadWaiter.current.request)
+          } else if (
+            uploadWaiter.current === null &&
+            message.id === undefined &&
+            uploadOffers.current.length > 0
+          ) {
+            takeUploadOffer()
+          }
           const consumed = resolveUpload({
             ok: false,
             code: message.code,
             message: why,
+            id: message.id,
           })
           if (!consumed) {
             // A download waiting for `sending` must not sit until the stall
@@ -2374,6 +2530,7 @@ export function FileTransferPanel({
       patchChild,
       resolveUpload,
       t,
+      takeUploadOffer,
     ],
   )
 
@@ -3260,9 +3417,15 @@ export function FileTransferPanel({
       taskName: string
       walkTruncated?: boolean
     }) => {
+      if (uploadRunActive.current) {
+        setError(t('files.busy'))
+        return
+      }
+      uploadRunActive.current = true
       setUploadBusy(true)
       if (plan.files.length === 0 && plan.dirs.length === 0) {
         setError(t('files.nothingToSend'))
+        uploadRunActive.current = false
         setUploadBusy(false)
         return
       }
@@ -3385,14 +3548,26 @@ export function FileTransferPanel({
             // The host may restart mid-transfer. Wait for the session to be
             // authenticated again before offering, otherwise the offer is
             // refused and the panel stays busy until the reply timeout.
+            let sawOffline = false
             const live = await waitUntilLive(
               () => {
                 const current = connectionRef.current
-                return current !== null && current.isSessionLive()
+                if (current === null || !current.isSessionLive()) {
+                  sawOffline = true
+                  return false
+                }
+                return true
               },
               uploadReconnectMs,
               () => run.cancelled,
             )
+            if (sawOffline) {
+              // The previous socket is gone, so any abandoned offer on it can
+              // never be answered; do not let its slot confuse this session.
+              uploadOffers.current = uploadOffers.current.filter(
+                (item) => !item.abandoned,
+              )
+            }
             if (run.cancelled) {
               patchChild(taskKey, child.key, { status: 'cancelled' })
               cancelled = true
@@ -3404,33 +3579,58 @@ export function FileTransferPanel({
               failed = true
               break
             }
+            const requestToken = `u${uploadOfferSeq.current++}`
+            uploadOffers.current.push({
+              token: requestToken,
+              abandoned: false,
+            })
             const answerPromise = waitUpload(
               'offer',
               uploadReplyTimeoutMs,
               t('files.uploadReplyTimeout'),
+              { request: requestToken },
             )
             // Always send the stable resume key: the host includes it in the
             // `.part` identity, so a reconnect can adopt the same file even
-            // when the first attempt had no offset yet.
+            // when the first attempt had no offset yet. `request` lets a
+            // newer host tie its `accept` to this exact attempt.
             offerTarget.sendFileAction('offer', {
               name: file.path,
               size: file.size,
               dest,
               resume: resumeKey,
+              request: requestToken,
               ...(resumeFrom > 0 ? { offset: resumeFrom } : {}),
             })
             const answer = await answerPromise
+            if (answer.retryOffer && !run.cancelled) {
+              logDiag('info', 'upload.retryOffer', `attempt=${attempts}`, {
+                attempt: attempts,
+                name: child.name.slice(0, 80),
+              })
+              continue
+            }
             if (run.cancelled || answer.cancelled) {
               if (answer.id) {
+                takeUploadOffer(requestToken)
                 connectionRef.current?.sendFileAction('cancel', {
                   id: answer.id,
                 })
+              } else {
+                // Keep the abandoned attempt: its late `accept` will be
+                // answered with `cancel` instead of starting the next upload.
+                abandonUploadOffer(requestToken)
               }
               patchChild(taskKey, child.key, { status: 'cancelled' })
               cancelled = true
               break
             }
             if (!answer.ok || !answer.id) {
+              if (answer.timedOut) {
+                abandonUploadOffer(requestToken)
+              } else {
+                takeUploadOffer(requestToken)
+              }
               // A read-only or missing remote folder must say so instead of
               // leaving the failure buried in the task row.
               failChild(child, answer.message ?? t('files.uploadRejected'))
@@ -3630,9 +3830,14 @@ export function FileTransferPanel({
               'done',
               uploadDoneTimeoutMs,
               t('files.uploadDoneTimeout'),
+              { id },
             )
+            // Keep the id while waiting so cancelling during `complete` can
+            // release the host slot instead of leaking it until idle reclaim.
+            run.activeId = id
             target.sendFileAction('complete', { id })
             const done = await donePromise
+            run.activeId = 0
             const doneFailure = uploadFailures.get(id)
             uploadFailures.delete(id)
             if (done.ok) {
@@ -3701,6 +3906,7 @@ export function FileTransferPanel({
         } finally {
           // Always release the send button, even if finalising a task above
           // threw: a stuck busy flag blocks every later upload.
+          uploadRunActive.current = false
           setUploadBusy(false)
           const currentListing = listingRef.current
           if (currentListing) {
@@ -3712,6 +3918,7 @@ export function FileTransferPanel({
       }
     },
     [
+      abandonUploadOffer,
       appendNote,
       createTask,
       finalizeTask,
@@ -3719,6 +3926,7 @@ export function FileTransferPanel({
       patchProgress,
       requestListing,
       t,
+      takeUploadOffer,
       token,
       updateTask,
       waitUpload,
@@ -4265,6 +4473,10 @@ export function FileTransferPanel({
 
   const sendOver = useCallback(async () => {
     if (!source || listing === null || localSelection.size === 0) return
+    if (uploadRunActive.current) {
+      setError(t('files.busy'))
+      return
+    }
     const dest = listing.path
     setError(null)
     setUploadBusy(true)
