@@ -695,7 +695,9 @@ export function loadUploadOffset(
   }
   if (raw === null) return 0
   const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value <= 0 || value > size) return 0
+  // A complete offset leaves nothing to resume: start a fresh upload instead
+  // of offering the host the whole file size as a prefix hint.
+  if (!Number.isSafeInteger(value) || value <= 0 || value >= size) return 0
   return value
 }
 

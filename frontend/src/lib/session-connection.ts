@@ -1100,6 +1100,14 @@ export class SessionConnection {
     return this.client.isSessionLive()
   }
 
+  /// Changes whenever a reconnect/host restart hands us a new welcomed
+  /// session. File transfers use it to notice that their host-assigned upload
+  /// id is gone and re-offer from the confirmed offset instead of streaming
+  /// into a dead slot.
+  sessionEpoch(): number {
+    return this.client.sessionEpoch()
+  }
+
   /// The "host:port" this connection is pointed at. Resume bookkeeping keys
   /// its offsets by the target so two hosts never share one.
   targetAddress(): string {

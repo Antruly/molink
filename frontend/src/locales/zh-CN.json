@@ -949,6 +949,7 @@
     "saved": "已保存",
     "saving": "正在保存…",
     "saveFailed": "写入文件失败，未保存。",
+    "saveFailedReceived": "保存接收到的文件失败（已接收 {{received}}）；已保留已下载内容，请重试。",
     "dismiss": "不再显示",
     "receiveAll": "全部接收",
     "copyToClipboard": "复制到远程剪贴板",

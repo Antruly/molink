@@ -949,6 +949,7 @@
     "saved": "Saved",
     "saving": "Saving…",
     "saveFailed": "Could not write the file; nothing was saved.",
+    "saveFailedReceived": "Could not save the received file after {{received}}; the bytes were kept, please retry.",
     "dismiss": "Dismiss",
     "receiveAll": "Receive all",
     "copyToClipboard": "Copy to remote clipboard",
