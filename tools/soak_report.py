@@ -40,7 +40,8 @@ has not finished.
 A log stopped from outside (`<log>.stopped`) is likewise not still in flight:
 `--progress` names it `soak progress: stopped` and exits 6, freezes elapsed at
 the stop note's wall clock instead of letting it keep growing, and never calls
-the stopped file stalled.
+the stopped file stalled. A note older than the log itself belongs to an
+earlier run that used the same path and is ignored.
 """
 
 from __future__ import annotations
@@ -240,11 +241,24 @@ def apply_stop_note(log: SoakLog) -> None:
     """
     if not log.path or log.path.startswith("<"):
         return
+    stop_path = log.path + ".stopped"
     try:
-        with open(log.path + ".stopped", "r", encoding="utf-8",
+        with open(stop_path, "r", encoding="utf-8",
                   errors="replace") as fh:
             text = fh.read()
+        note_mtime = os.stat(stop_path).st_mtime
     except OSError:
+        return
+    try:
+        log_mtime = os.stat(log.path).st_mtime
+    except OSError:
+        log_mtime = note_mtime
+    if log_mtime > note_mtime:
+        # The log was written after the note was filed, so the note belongs to
+        # an earlier run that used the same path. A launcher clears stale
+        # sidecars before reusing a path; a hand-started log has no launcher,
+        # and without this check its --progress would report `stopped` (exit 6)
+        # from the first cycle on with the old run's frozen clock.
         return
     match = STOP_NOTE_RE.search(text)
     if not match:
