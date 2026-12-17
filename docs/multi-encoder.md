@@ -99,7 +99,8 @@
     `vp8`（90 帧 / 10722 B）两行，每个 viewer 的 `stream_frames`/`stream_bytes` 独立计数；
   - A 断开后宿主把已经在跑的 VP8 secondary 提升为 primary（日志
     `video.encoder codec=vp8-stream ... :: promoted`，`video.encoder` 里没有
-    `action=rebuild` 或 `:: switched`），B 在 17–18 ms 内继续收到 VP8，断开后的 92 帧全部
+    `action=rebuild` 或 `:: switched`），B 在 17–18 ms 内（CI 共享 runner 上 181 ms）继续收到 VP8，
+    断开后的 92 帧全部
     非关键帧（参考链未中断），`/api/stats` 只剩一行 `vp8` 且 `stream_frames` 从 90 增到 182。
   探针进每个 PR 的 `linux` 作业。它需要 X11 采集源（合成源 `--no-capture` 不构造第二路
   编码），所以 CI 用 `xvfb-run` 起虚拟显示。

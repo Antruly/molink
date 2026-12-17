@@ -72,8 +72,9 @@ jobs:
       # stay on its stream without a keyframe or an encoder rebuild.
       - name: Multi-viewer codec routing (VP9 + VP8 under Xvfb)
         run: |
-          xvfb-run -a python3 tools/multi_viewer_probe.py \
-            --core backend/build/molink-core --seconds 3
+          xvfb-run -a -s "-screen 0 640x480x24" \
+            python3 tools/multi_viewer_probe.py \
+            --core backend/build/molink-core --seconds 4
 
       # Xvfb gives the host a real X11 display, so capture is the real X11
       # backend (not the synthetic fallback) and --expect-desktop is honest.
