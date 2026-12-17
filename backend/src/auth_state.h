@@ -4,6 +4,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "settings.h"
 
@@ -101,6 +102,12 @@ class auth_state {
 
   code_view view() const;
   app_settings settings() const;
+  /// Settings this process booted with. Used by /api/settings to report the
+  /// keys whose stored value changed but can only apply on the next start.
+  app_settings boot_settings() const;
+  /// Keys in `restart_required` for the current settings (see
+  /// settings_apply.h). Empty once the process restarts.
+  std::vector<std::string> restart_required_keys() const;
 
   /// Empty @p value generates a strong long-term code. On failure returns an
   /// empty string and fills @p err.
@@ -213,6 +220,7 @@ class auth_state {
 
   mutable std::mutex mutex_;
   app_settings settings_;
+  app_settings boot_settings_;
   std::string local_session_;
   /// Session tokens and when they were issued (monotonic ms).
   std::deque<std::pair<std::string, uint64_t>> remote_sessions_;

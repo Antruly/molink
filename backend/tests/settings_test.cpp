@@ -17,6 +17,7 @@
 #include "auth_state.h"
 #include "net/dial_settings.h"
 #include "settings.h"
+#include "settings_apply.h"
 #include "util.h"
 
 namespace {
@@ -337,6 +338,95 @@ void test_network_family_settings(const fs::path& dir) {
   molink::net::apply_dial_settings(true, "auto");
 }
 
+
+// The settings apply audit: every managed settings key has a classification,
+// all three outcomes (a live, b applied on save, c restart required) are
+// represented, and the restart-required list tracks changed keys against the
+// boot snapshot.
+void test_settings_apply_audit() {
+  const auto& table = molink::settings_audit_table();
+  expect(table.size() >= 50, "the audit table lists the managed settings");
+
+  bool has_a = false;
+  bool has_b = false;
+  bool has_c = false;
+  bool keys_unique = true;
+  bool evidence_present = true;
+  for (std::size_t i = 0; i < table.size(); ++i) {
+    const molink::setting_audit_entry& entry = table[i];
+    expect(entry.key != nullptr && entry.key[0] != '\0',
+           "every audit row has a key");
+    expect(entry.evidence != nullptr && entry.evidence[0] != '\0',
+           "every audit row carries its evidence");
+    if (entry.evidence == nullptr || entry.evidence[0] == '\0') {
+      evidence_present = false;
+    }
+    if (entry.kind == molink::setting_apply_kind::a_immediate) has_a = true;
+    if (entry.kind == molink::setting_apply_kind::b_apply_on_save) has_b = true;
+    if (entry.kind == molink::setting_apply_kind::c_restart_required) has_c = true;
+    for (std::size_t j = i + 1; j < table.size(); ++j) {
+      if (std::string(entry.key) == table[j].key) keys_unique = false;
+    }
+  }
+  expect(has_a && has_b && has_c,
+         "the audit table covers a, b and c classifications");
+  expect(keys_unique, "audit keys are unique");
+  expect(evidence_present, "audit rows cite their code path");
+
+  const molink::setting_audit_entry* remote =
+      molink::find_setting_audit("allow_remote_access");
+  expect(remote != nullptr &&
+             remote->kind == molink::setting_apply_kind::a_immediate,
+         "allow_remote_access is classified as already immediate");
+  const molink::setting_audit_entry* cursor =
+      molink::find_setting_audit("show_remote_cursor");
+  expect(cursor != nullptr &&
+             cursor->kind == molink::setting_apply_kind::b_apply_on_save,
+         "show_remote_cursor is applied to capture on save");
+  const molink::setting_audit_entry* terminal =
+      molink::find_setting_audit("terminal_enabled");
+  expect(terminal != nullptr &&
+             terminal->kind == molink::setting_apply_kind::b_apply_on_save,
+         "terminal_enabled closes live terminals on save");
+  const molink::setting_audit_entry* encrypt_lan =
+      molink::find_setting_audit("encrypt_lan");
+  expect(encrypt_lan != nullptr &&
+             encrypt_lan->kind == molink::setting_apply_kind::c_restart_required,
+         "encrypt_lan requires a restart");
+  expect(molink::setting_needs_restart("encrypt_remote"),
+         "encrypt_remote requires a restart");
+  expect(!molink::setting_needs_restart("audio_quality"),
+         "audio_quality does not require a restart");
+
+  // Pending restart keys compare the stored value with the boot snapshot.
+  molink::app_settings boot;
+  expect(molink::pending_restart_keys(boot, boot).empty(),
+         "an unchanged configuration needs no restart");
+  molink::app_settings changed = boot;
+  changed.encrypt_lan = !boot.encrypt_lan;
+  const std::vector<std::string> pending =
+      molink::pending_restart_keys(changed, boot);
+  expect(pending.size() == 1 && pending.front() == "encrypt_lan",
+         "changing encrypt_lan lists only that key as pending");
+
+  const fs::path dir = make_temp_dir();
+  set_config_dir(dir);
+  molink::app_settings seed;
+  seed.device_name = "settings-test-restart";
+  seed.long_term_code = "Test1234";
+  molink::save_settings(seed);
+  molink::auth_state auth(molink::load_settings());
+  expect(auth.restart_required_keys().empty(),
+         "a freshly booted auth_state has no pending restart keys");
+  auth.set_transport_security(auth.settings().encrypt_remote,
+                              !auth.settings().encrypt_lan);
+  const std::vector<std::string> keys = auth.restart_required_keys();
+  expect(keys.size() == 1 && keys.front() == "encrypt_lan",
+         "auth_state reports encrypt_lan changed since boot");
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -349,6 +439,7 @@ int main() {
   test_host_only_default_source();
   test_host_only_upgrade_and_opt_out();
   test_network_family_settings(dir);
+  test_settings_apply_audit();
   std::error_code ec;
   fs::remove_all(dir, ec);
   std::printf("%d checks, %d failures\n", checks, failures);

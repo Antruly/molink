@@ -362,6 +362,48 @@ void test_idle_timeout_spares_watched_terminal() {
          "the reap log carries reason=idle");
 }
 
+
+/// Turning the remote terminal switch off mid-session must close every live
+/// PTY, notify attached viewers, and log why.
+void test_close_all_for_disable() {
+  using namespace std::chrono;
+  molink::terminal_service service(molink::terminal_service::kDefaultRingBytes,
+                                   hours(1));
+  const uint64_t viewer = service.register_viewer();
+  std::string error;
+  const uint64_t first =
+      service.open(viewer, "/bin/sh -c 'sleep 30'", 80, 24, error);
+  const uint64_t second =
+      service.open(viewer, "/bin/sh -c 'sleep 30'", 80, 24, error);
+  expect(first != 0 && second != 0, "two terminals are open");
+  if (first == 0 || second == 0) return;
+
+  int exit_events = 0;
+  uint64_t exited_id = 0;
+  const uint64_t listener = service.add_listener(
+      [](uint64_t, uint64_t, const uint8_t*, std::size_t) {},
+      [&exit_events, &exited_id](uint64_t id, int) {
+        ++exit_events;
+        exited_id = id;
+      });
+
+  expect(service.close_all("terminal_disabled") == 2,
+         "close_all closes every live session");
+  expect(service.session_count() == 0, "no terminal sessions remain");
+  expect(exit_events == 2, "attached viewers get an exit per session");
+  expect(exited_id == first || exited_id == second,
+         "the exit event names a live terminal");
+  service.remove_listener(listener);
+
+  const std::string log = molink::diag().tail(40);
+  expect(log.find("term.close") != std::string::npos,
+         "close_all logs term.close");
+  expect(log.find("reason=terminal_disabled") != std::string::npos,
+         "close_all records reason=terminal_disabled");
+  expect(service.close_all("terminal_disabled") == 0,
+         "a second close_all is a no-op");
+}
+
 }  // namespace
 
 int main() {
@@ -376,6 +418,7 @@ int main() {
   test_viewer_disconnect_reclaims();
   test_viewer_disconnect_keeps_attached_terminal();
   test_idle_timeout_spares_watched_terminal();
+  test_close_all_for_disable();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

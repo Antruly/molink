@@ -683,7 +683,20 @@ export interface SecuritySettings {
   download_root?: string
   /// The platform default, shown when the user wants to reset the choice.
   download_root_default?: string
-  restart_required: boolean
+  /// Keys whose stored value changed but only a core restart can apply
+  /// (listener/TLS changes, plus Wayland's portal cursor mode). Empty when
+  /// everything is live.
+  restart_required: string[]
+}
+
+/// Reads the restart key list defensively: an older core answered
+/// `restart_required: false` on /api/settings, which means "no restart needed".
+export function restartRequiredKeys(
+  settings: Pick<SecuritySettings, 'restart_required'> | null | undefined,
+): string[] {
+  const value = settings?.restart_required as unknown
+  if (!Array.isArray(value)) return []
+  return value.filter((key): key is string => typeof key === 'string')
 }
 
 export interface TwoFactorStatus {

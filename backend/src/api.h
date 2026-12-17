@@ -30,6 +30,7 @@ class uvcpp_web_app;
 namespace molink {
 
 class discovery_service;
+class terminal_service;
 class ui_store;
 
 struct api_deps {
@@ -88,6 +89,9 @@ struct api_deps {
   /// Host loopback audio, so the settings route can apply a quality change
   /// without waiting for a core restart.
   std::shared_ptr<audio_hub> audio;
+  /// Host terminal sessions, so turning `terminal_enabled` off closes the
+  /// live PTYs instead of leaving shells open behind the switch.
+  std::shared_ptr<terminal_service> terminal;
   std::shared_ptr<call_hub> call;
   std::shared_ptr<server_client> server;
   std::shared_ptr<discovery_service> discovery;

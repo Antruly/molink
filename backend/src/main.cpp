@@ -725,6 +725,21 @@ int main(int argc, char** argv) {
         prefs.keyframe_interval_seconds > 0
             ? prefs.keyframe_interval_seconds * 1000
             : 120000);
+    // Persisted host-level stream overrides. A viewer's session preset still
+    // owns these knobs once it connects, but a fresh host starts with the
+    // values from its settings file.
+    int format_override = -1;
+    tile_format parsed_format;
+    if (!prefs.stream_format.empty() &&
+        tile_format_from_name(prefs.stream_format, parsed_format)) {
+      format_override = static_cast<int>(parsed_format);
+    }
+    const int rate_mode = prefs.stream_rate_mode == "cq"
+                              ? 1
+                              : (prefs.stream_rate_mode == "cbr" ? 2 : 0);
+    capture->set_stream_overrides(prefs.stream_qp, prefs.stream_bitrate_kbps,
+                                  rate_mode, format_override);
+    if (prefs.stream_fps > 0) capture->set_target_fps(prefs.stream_fps);
   }
 
   if (!cfg.port_explicit) {
@@ -1029,6 +1044,7 @@ int main(int argc, char** argv) {
   // The manager is host-global so a viewer disconnect only detaches: the PTY
   // keeps running and its output keeps filling the ring for `term-attach`.
   auto terminal = std::make_shared<terminal_service>();
+  deps.terminal = terminal;
   session_opts.terminal = terminal;
   session_opts.terminal_enabled = [auth] {
     return auth->settings().terminal_enabled;
