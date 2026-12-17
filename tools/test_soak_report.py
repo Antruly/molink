@@ -542,6 +542,66 @@ def main() -> int:
     check(done_trend.returncode == 0 and "trend:" not in done_trend.stdout,
           f"a finished log keeps its summary slope only: {done_trend.stdout}")
 
+    # 26. A running log with no duration of its own still says how far it is
+    #     toward the verdict's time bar (--min-hours): legacy logs whose start
+    #     came from the .host capture and cycles-bounded runs get a `bar:` line
+    #     with the share, the time left and the wall clock the bar is reached
+    #     at, labelled as the bar, never as the probe's own end. Runs that
+    #     recorded a positive --duration keep their elapsed target/eta, and a
+    #     finished log, an unknown start or --min-hours 0 prints no bar. It is
+    #     a reading only: the exit code stays with stalled/budget.
+    bar_legacy = run(live_rows, "--progress", host_log=stamped_host)
+    check(bar_legacy.returncode == 0
+          and "bar: 5.0h of 24.0h (21%), 19.0h to go" in bar_legacy.stdout,
+          f"a legacy log shows progress toward the bar: {bar_legacy.stdout}")
+    reached = (began + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M")
+    check(f"(bar reached at {reached})" in bar_legacy.stdout,
+          f"the bar line names when the bar is reached: {bar_legacy.stdout}")
+    check("eta " not in bar_legacy.stdout,
+          "the bar line is not presented as the probe's own eta")
+    bar_cycles = run(marker.replace("duration=86400.0s", "duration=0.0s") + live_rows,
+                     "--progress")
+    check(bar_cycles.returncode == 0
+          and "bar: 6.0h of 24.0h (25%), 18.0h to go" in bar_cycles.stdout,
+          f"a cycles-bounded run shows progress toward the bar: {bar_cycles.stdout}")
+    bar_timed = run(marker + live_rows, "--progress")
+    check("bar:" not in bar_timed.stdout
+          and "elapsed: 6.0h of 24.0h (25%), eta " in bar_timed.stdout,
+          f"a run with its own duration keeps its elapsed target/eta: "
+          f"{bar_timed.stdout}")
+    bar_wide = run(live_rows, "--progress", "--min-hours", "40",
+                   host_log=stamped_host)
+    check(bar_wide.returncode == 0
+          and "bar: 5.0h of 40.0h (13%)" in bar_wide.stdout,
+          f"--min-hours moves the bar: {bar_wide.stdout}")
+    old_began = (datetime.now() - timedelta(hours=30)).replace(microsecond=0)
+    past_host = (
+        f"moLink Core 0.12.404 listening on [::]:28518\n"
+        f"{old_began.strftime('%Y-%m-%d %H:%M:%S')}.100 [INFO ] start\n"
+    )
+    bar_past = run(live_rows, "--progress", host_log=past_host)
+    check(bar_past.returncode == 0
+          and "bar: 30.0h of 24.0h (125%), past by 6.0h" in bar_past.stdout
+          and "to go" not in bar_past.stdout,
+          f"a run past the bar says by how much: {bar_past.stdout}")
+    check("bar:" not in old_rows.stdout
+          and "bar:" not in no_start.stdout,
+          "an unknown start prints no bar line")
+    bar_done = run(marker.replace("duration=86400.0s", "duration=0.0s") + clean_log(),
+                   "--progress")
+    check("bar:" not in bar_done.stdout,
+          f"a finished log prints no bar line: {bar_done.stdout}")
+    bar_zero = run(live_rows, "--progress", "--min-hours", "0",
+                   host_log=stamped_host)
+    check(bar_zero.returncode == 0 and "bar:" not in bar_zero.stdout,
+          f"--min-hours 0 disables the bar line: {bar_zero.stdout}")
+    bar_over = run(
+        rss_rows(3, 60.0, 0.1).replace("rss=  60.0MB", "rss= 720.0MB") + "",
+        "--progress", host_log=stamped_host,
+    )
+    check(bar_over.returncode == 4 and "bar: 5.0h of 24.0h" in bar_over.stdout,
+          f"the bar line does not change the exit code: {bar_over.stdout}")
+
     print("PASS: soak report")
     return 0
 
