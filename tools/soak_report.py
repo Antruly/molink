@@ -21,7 +21,9 @@ already exceeds --max-rss-mb (default 600), so a run that can no longer pass
 is called out at hour N rather than in a summary at hour 24. The same progress
 view prints the RSS trend of the window so far next to what it projects to at
 the target if the host holds its latest value, since the verdict's slope is
-read over the whole run.
+read over the whole run. For a run that records no duration of its own it
+also says how far elapsed is toward the --min-hours bar (`bar:`), as a
+reading only.
 `--artifact <core-binary>` hashes a preserved copy of the host binary and
 prints it with the report, so a log
 started before the launcher recorded a digest still names the bytes it ran;
@@ -408,6 +410,21 @@ def summary_lines(log: SoakLog) -> list[str]:
     return out
 
 
+def elapsed_span(
+    log: SoakLog, now: datetime | None = None
+) -> tuple[float, datetime] | None:
+    """Hours since the run began and that start time, None when unknown."""
+    started = log.start_at
+    if started is None:
+        return None
+    ref = now
+    if ref is None:
+        ref = datetime.now(started.tzinfo) if started.tzinfo else datetime.now()
+    elif started.tzinfo and ref.tzinfo is None:
+        ref = ref.replace(tzinfo=started.tzinfo)
+    return max(0.0, (ref - started).total_seconds() / 3600.0), started
+
+
 def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     """How far into the run an in-flight log is, by wall clock.
 
@@ -417,15 +434,10 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     lines in the sibling `.host` capture; when neither exists there is nothing
     honest to print.
     """
-    started = log.start_at
-    if started is None:
+    span = elapsed_span(log, now)
+    if span is None:
         return None
-    ref = now
-    if ref is None:
-        ref = datetime.now(started.tzinfo) if started.tzinfo else datetime.now()
-    elif started.tzinfo and ref.tzinfo is None:
-        ref = ref.replace(tzinfo=started.tzinfo)
-    hours = max(0.0, (ref - started).total_seconds() / 3600.0)
+    hours, started = span
     if log.duration_s and log.duration_s > 0:
         target_h = log.duration_s / 3600.0
         pct = hours / target_h * 100.0 if target_h else 0.0
@@ -435,6 +447,43 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     if log.start_source == "host-log":
         return f"  elapsed: {hours:.1f}h since {log.start_iso} (from host log)"
     return f"  elapsed: {hours:.1f}h since {log.start_iso}"
+
+
+def bar_line(
+    log: SoakLog,
+    target_hours: float = 24.0,
+    now: datetime | None = None,
+) -> str | None:
+    """How much of the verdict's time bar an in-flight run has covered.
+
+    `elapsed` can only give a share and an end time when the probe recorded
+    its own --duration; logs from older probes (start read from the `.host`
+    capture) and cycles-bounded runs have no target of their own, yet the
+    verdict still measures elapsed against --min-hours. Say how far the run
+    is toward that bar, labelled as the bar rather than a run duration: a run
+    launched to stop earlier is simply judged short, and the line never
+    claims when the probe will exit.
+    """
+    if log.duration_s and log.duration_s > 0:
+        return None
+    if target_hours <= 0:
+        return None
+    span = elapsed_span(log, now)
+    if span is None:
+        return None
+    hours, started = span
+    pct = hours / target_hours * 100.0
+    if hours < target_hours:
+        left = target_hours - hours
+        reached = started + timedelta(hours=target_hours)
+        return (
+            f"  bar: {hours:.1f}h of {target_hours:.1f}h ({pct:.0f}%), "
+            f"{left:.1f}h to go (bar reached at {reached:%Y-%m-%d %H:%M})"
+        )
+    return (
+        f"  bar: {hours:.1f}h of {target_hours:.1f}h ({pct:.0f}%), "
+        f"past by {hours - target_hours:.1f}h"
+    )
 
 
 def format_age(seconds: float) -> str:
@@ -549,6 +598,9 @@ def progress_lines(
         elapsed = elapsed_line(log)
         if elapsed:
             out.append(elapsed)
+        bar = bar_line(log, target_hours)
+        if bar:
+            out.append(bar)
         if log.age_s is not None:
             age = log.age_s
             out.append(f"  last write: {format_age(age)} ago")
