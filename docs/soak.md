@@ -95,6 +95,8 @@ python3 tools/soak_test.py --host 127.0.0.1 --port 28518 --code "$code" \
   机器可以把上限调低。
 - 每个周期一行，含 connect / welcome / work 耗时和当前 RSS；结尾汇总失败分类、
   welcome 延迟 p50/p95、RSS 起点/峰值/终点/增长与最小二乘斜率。
+- 开跑前探针先写一行 `soak start at=<ISO 时间> duration=<秒>s cycles=<上限> pause=<秒>s
+  intent=<意图>`。周期行本身没有时间戳，在跑的日志只有靠这一行才能算已跑多久。
 
 ## 3. 怎么读结果
 
@@ -132,12 +134,18 @@ python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原
 $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
 log: /home/zwy/molink-soak/soak-2026-12-17.log
 soak progress: running
+  elapsed: 7.0h of 24.0h (29%), eta 2026-12-18 01:43
   cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
   rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
 ```
 
+`elapsed` 由探针开跑前写的 `soak start at=… duration=…` 行按墙上时钟算出：`--duration`
+运行给已跑百分比和预计结束时间（时间到了探针还没停，百分比会超过 100%），`--cycles`
+计数的运行只显示 `elapsed: 0.2h since <起跑时间>`。没有这一行的旧日志（本轮 24h 的日志
+就是 0.12.404 起的）不显示 `elapsed`，也不猜起跑时间。
+
 周期行里的 `rss=` 逐条汇总成起点/当前/最小/峰值；出现失败或 `FAIL:` 行时一起列出，
-已结束的日志会改成 `soak progress: finished` 并附上三行摘要。
+已结束的日志会改成 `soak progress: finished` 并附上三行摘要（不再给 eta）。
 
 ## 4. 已知限制
 

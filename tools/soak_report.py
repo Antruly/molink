@@ -23,6 +23,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 CYCLE_RE = re.compile(r"^\[\s*(\d+)\]\s+(\S+)\s+(ok|FAIL)\b(.*)$")
 FAIL_DETAIL_RE = re.compile(r"FAIL\s*\(([^)]*)\)")
@@ -49,6 +50,10 @@ HOST_RE = re.compile(
 # The host prints this line once at startup; it is the only build marker an
 # older soak log (started before the launcher recorded a header) carries.
 HOST_LISTEN_RE = re.compile(r"^moLink Core (\S+) listening\b", re.M)
+# Wall-clock start written by the probe before the first cycle. Rows below it
+# have no timestamps, so this is the only way to tell how far into the run a
+# log read in flight is.
+START_RE = re.compile(r"^soak start at=(\S+) duration=([0-9.]+)s\b", re.M)
 
 
 @dataclass
@@ -87,6 +92,9 @@ class SoakLog:
     host_core: str | None = None
     host_sha256: str | None = None
     host_version_source: str = ""
+    start_iso: str | None = None
+    start_at: datetime | None = None
+    duration_s: float | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
 
@@ -151,6 +159,16 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
         log.host_platform = host.group(2)
         log.host_core = host.group(3).strip()
         log.host_sha256 = host.group(4)
+
+    start = START_RE.search(text)
+    if start:
+        iso = start.group(1)
+        log.start_iso = iso
+        log.duration_s = float(start.group(2))
+        try:
+            log.start_at = datetime.fromisoformat(iso)
+        except ValueError:
+            log.start_at = None
 
     log.fail_lines = [match.group(1).strip() for match in FAIL_RE.finditer(text)]
     return log
@@ -286,6 +304,31 @@ def summary_lines(log: SoakLog) -> list[str]:
     return out
 
 
+def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
+    """How far into the run an in-flight log is, by wall clock.
+
+    The probe's cycle rows carry no timestamps; only the `soak start` line it
+    prints before the first cycle says when the run began. Without that line
+    (logs from older builds) there is nothing honest to print.
+    """
+    started = log.start_at
+    if started is None:
+        return None
+    ref = now
+    if ref is None:
+        ref = datetime.now(started.tzinfo) if started.tzinfo else datetime.now()
+    elif started.tzinfo and ref.tzinfo is None:
+        ref = ref.replace(tzinfo=started.tzinfo)
+    hours = max(0.0, (ref - started).total_seconds() / 3600.0)
+    if log.duration_s and log.duration_s > 0:
+        target_h = log.duration_s / 3600.0
+        pct = hours / target_h * 100.0 if target_h else 0.0
+        eta = (started + timedelta(seconds=log.duration_s)).strftime("%Y-%m-%d %H:%M")
+        return (f"  elapsed: {hours:.1f}h of {target_h:.1f}h ({pct:.0f}%), "
+                f"eta {eta}")
+    return f"  elapsed: {hours:.1f}h since {log.start_iso}"
+
+
 def progress_lines(log: SoakLog) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
@@ -297,6 +340,10 @@ def progress_lines(log: SoakLog) -> list[str]:
         return out
     state = "finished" if log.cycles is not None else "running"
     out.append(f"soak progress: {state}")
+    if log.cycles is None:
+        elapsed = elapsed_line(log)
+        if elapsed:
+            out.append(elapsed)
     out.append(
         f"  cycles: {log.rows} rows, {log.ok_rows} ok, {log.fail_rows} failed "
         f"(last #{log.last_index} {log.last_status})"

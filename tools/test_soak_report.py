@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "tools", "soak_report.py")
@@ -277,6 +278,37 @@ def main() -> int:
     no_host = run(clean_log())
     check(no_host.returncode == 0 and "host: version=" not in no_host.stdout,
           "a log with neither header nor .host capture stays unattributed")
+
+    # 19. --progress says how far into the run an in-flight log is: the
+    #     probe's `soak start` line carries the wall-clock start the cycle rows
+    #     lack. Without it (older logs) no elapsed line is invented.
+    started = (datetime.now().astimezone() - timedelta(hours=6)).replace(microsecond=0)
+    marker = (f"soak start at={started.isoformat()} duration=86400.0s "
+              f"cycles=1000000 pause=0.5s intent=terminal\n")
+    live_rows = "".join(cycle(i) + "\n" for i in range(1, 4))
+    timed = run(header_sha + marker + live_rows, "--progress")
+    check(timed.returncode == 0, f"progress with start line exits 0: {timed.stdout}")
+    check("elapsed: 6.0h of 24.0h (25%)" in timed.stdout,
+          f"progress shows elapsed share of the target: {timed.stdout}")
+    eta = (started + timedelta(seconds=86400)).strftime("%Y-%m-%d %H:%M")
+    check(f"eta {eta}" in timed.stdout,
+          f"progress shows the wall-clock finish: {timed.stdout}")
+    check("soak report:" not in timed.stdout,
+          "elapsed line does not turn progress into a verdict")
+    short = run(marker.replace("duration=86400.0s", "duration=0.0s") + live_rows,
+                "--progress")
+    check(short.returncode == 0 and "h since " in short.stdout
+          and "eta " not in short.stdout,
+          f"a cycles-bounded run shows only time since start: {short.stdout}")
+    old_rows = run(live_rows, "--progress")
+    check("elapsed:" not in old_rows.stdout,
+          "a log without a start line invents no elapsed time")
+    finished = run(marker + clean_log(), "--progress")
+    check(finished.returncode == 0 and "elapsed:" not in finished.stdout,
+          f"a finished log reports its summary, not an eta: {finished.stdout}")
+    plain = run(marker + clean_log())
+    check(plain.returncode == 0 and "elapsed: 6" not in plain.stdout,
+          "the start line does not alter the verdict")
 
     print("PASS: soak report")
     return 0
