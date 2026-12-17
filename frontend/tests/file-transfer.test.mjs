@@ -17,6 +17,7 @@ import {
   loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
+  pruneStaleUploadOffers,
   pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
@@ -542,5 +543,34 @@ test('offers from a dead session cannot poison the FIFO ledger after reconnect',
   pruneUploadOffersForEpoch(legacy, 2)
   assert.equal(legacy.length, 1)
   pruneUploadOffersForEpoch(legacy, null)
+  assert.equal(legacy.length, 1)
+})
+
+test('abandoned offers expire once their reply window passed', () => {
+  // A cancelled offer may still be answered late by an old host (replies are
+  // FIFO), so a recent abandoned entry must stay in order and an active entry
+  // never expires.
+  const offers = [
+    { token: 'u1', abandoned: true, sentAt: 1000, epoch: 2 },
+    { token: 'u2', abandoned: false, sentAt: 500, epoch: 2 },
+  ]
+  pruneStaleUploadOffers(offers, 29_999, 30_000)
+  assert.deepEqual(offers, [
+    { token: 'u1', abandoned: true, sentAt: 1000, epoch: 2 },
+    { token: 'u2', abandoned: false, sentAt: 500, epoch: 2 },
+  ])
+  // Once the reply timeout has passed, the dead offer is retired while the
+  // active one stays.
+  pruneStaleUploadOffers(offers, 31_000, 30_000)
+  assert.deepEqual(offers, [
+    { token: 'u2', abandoned: false, sentAt: 500, epoch: 2 },
+  ])
+  // Entries without a timestamp (test doubles / older entries) keep the
+  // historical FIFO behaviour, and bogus bounds are a no-op.
+  const legacy = [{ token: 'u3', abandoned: true }]
+  pruneStaleUploadOffers(legacy, 100_000, 30_000)
+  assert.deepEqual(legacy, [{ token: 'u3', abandoned: true }])
+  pruneStaleUploadOffers(legacy, Number.NaN, 30_000)
+  pruneStaleUploadOffers(legacy, 100_000, -1)
   assert.equal(legacy.length, 1)
 })
