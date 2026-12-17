@@ -46,7 +46,10 @@ journal 轮转就找不回来，文件留在日志旁边则不会丢；判定 FA
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，
 不会让两个宿主共写一份配置；目标日志或同名 `.host` 已非空时以
 `log already has data: <path> (use --force to overwrite)` 退出 2，只有显式加 `--force`
-才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。
+才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。显式 `--force` 覆盖时，
+同名的 `.stopped` / `.report` / `.report.md` 会先被删掉并打印 `launch: cleared stale <路径>`：
+上一轮的 `.stopped` 会让新的一轮在 `--progress` 里从第一个周期起就被认成 `stopped`
+（退出 6），旧的 `.report` 也会被当成这一轮的判定。
 
 启动器收到 `SIGTERM` / `SIGINT` / `SIGHUP` 时先停探针再停宿主，退出码为 `128+信号`
 （`SIGTERM` 为 143），锁随之释放；这样停掉瞬态 unit 或关会话不会留下占着端口的孤儿宿主，
