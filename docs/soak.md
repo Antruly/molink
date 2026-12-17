@@ -23,8 +23,9 @@ core=<二进制路径> sha256=<二进制摘要>`（前两项取自宿主 `/healt
 后的绝对路径，摘要按启动前的二进制文件计算）。主线在 24 小时里会继续前进，开发构建还会
 就地重写同一个路径，所以版本和路径都不能单独锁定构建，`sha256` 才能把结论对回确切的那份
 二进制。`soak_report.py` 的判定、`--progress` 与 `--markdown` 都原样回显它。此前启动的
-日志没有这一行（或有行无摘要），报告里就不显示缺失的部分，版本要从同名的 `.log.host`
-里的 `moLink Core <版本> listening` 读。
+日志没有这一行（或有行无摘要）：报告先读同名的 `.log.host` 里宿主自己的
+`moLink Core <版本> listening` 行，显示成 `host: version=<版本> (read from <日志>.host)`，
+并标明平台、路径与摘要仍缺；两边都没有就不显示这一行，不臆造版本。
 
 启动器还带两道防误覆盖的保护：同一个配置目录上持有一把 `soak.lock`（flock，进程退出
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，

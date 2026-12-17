@@ -37,12 +37,17 @@ def clean_log(cycles: int = 40, elapsed: float = 86400.4) -> str:
     ])
 
 
-def run(log_text: str, *args: str) -> subprocess.CompletedProcess:
+def run(log_text: str, *args: str,
+        host_log: str | None = None) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile(
         "w", suffix=".log", delete=False, encoding="utf-8"
     ) as handle:
         handle.write(log_text)
         path = handle.name
+    host_path = path + ".host"
+    if host_log is not None:
+        with open(host_path, "w", encoding="utf-8") as handle:
+            handle.write(host_log)
     try:
         return subprocess.run(
             [sys.executable, SCRIPT, path, *args],
@@ -52,6 +57,8 @@ def run(log_text: str, *args: str) -> subprocess.CompletedProcess:
         )
     finally:
         os.unlink(path)
+        if host_log is not None:
+            os.unlink(host_path)
 
 
 def check(condition: bool, message: str) -> None:
@@ -238,6 +245,38 @@ def main() -> int:
     legacy = run(with_header)
     check(legacy.returncode == 0 and "sha256=" not in legacy.stdout,
           "a header without a digest invents none")
+
+    # 18. A log started before the launcher header existed still names its
+    #     build through the host's own startup line in the sibling `.host`
+    #     capture; a launcher header wins over it and neither invents one.
+    host_capture = (
+        "molink display: Wayland session uses xdg-desktop-portal\n"
+        "moLink Core 0.12.404 listening on [::]:28518\n"
+    )
+    fallback = run(clean_log(), host_log=host_capture)
+    check(fallback.returncode == 0, f"fallback version still passes: {fallback.stdout}")
+    check("host: version=0.12.404 (read from " in fallback.stdout
+          and ".log.host)" in fallback.stdout,
+          "host version is read from the sibling .host capture")
+    fallback_md = run(clean_log(), "--markdown", host_log=host_capture)
+    check(fallback_md.returncode == 0
+          and "host: version=0.12.404 (read from " in fallback_md.stdout,
+          "markdown carries the fallback host version")
+    fallback_live = run("".join(cycle(i) + "\n" for i in range(1, 4)),
+                        "--progress", host_log=host_capture)
+    check(fallback_live.returncode == 0
+          and "host: version=0.12.404 (read from " in fallback_live.stdout,
+          "progress carries the fallback host version")
+    headed = run(header + clean_log(), host_log="moLink Core 0.12.111 listening on [::]:1\n")
+    check(headed.returncode == 0 and "version=0.12.999 platform=linux" in headed.stdout
+          and "read from" not in headed.stdout,
+          "the launcher header wins over the sibling .host capture")
+    silent_host = run(clean_log(), host_log="no startup line here\n")
+    check(silent_host.returncode == 0 and "host: version=" not in silent_host.stdout,
+          "a .host capture without a startup line invents no version")
+    no_host = run(clean_log())
+    check(no_host.returncode == 0 and "host: version=" not in no_host.stdout,
+          "a log with neither header nor .host capture stays unattributed")
 
     print("PASS: soak report")
     return 0
