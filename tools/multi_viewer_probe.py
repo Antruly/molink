@@ -167,7 +167,6 @@ class Core:
             }
         )
         env.pop("WAYLAND_DISPLAY", None)
-        env.pop("XAUTHORITY", None)
         self.proc = subprocess.Popen(
             [
                 self.binary,
