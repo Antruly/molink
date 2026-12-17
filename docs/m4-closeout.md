@@ -179,6 +179,26 @@ PR 门禁固定为 `Functional`（linux / windows / drag）、`Platform gates`�
 与 28418 端口，跑满 6h52m 时随桌面壳重启一起消失（`FAIL: host pid ... disappeared`），
 计时重新开始，不能算作 24h 结果。
 
+### 2 小时预检（0.12.464，2026-12-17）
+
+24h 轮进行期间另起一轮 2h 预检，确认 0.12.445 之后主线 37 个提交没有引入回归：
+`tools/soak_launch.py --minutes 120`，宿主 `0.12.464`（sha256
+`5fc3bfe3aa8f0d5a17811ecc0dfadf686a7c8f624e7e113a7b6e31b0afc3088f`，副本
+`~/molink-soak/molink-core-0.12.464-5fc3bfe3`），独立配置目录与 28528 端口。探针结尾：
+
+```
+cycles=9727 ok=9727 failed=0 elapsed=7200.5s
+welcome latency p50=1ms p95=3ms
+host rss start=23.6MB peak=46.5MB end=34.0MB growth=+10.5MB slope=-8.93MB/h samples=9728
+```
+
+9727 个周期全部成功、宿主没有消失、峰值 46.5MB（预算 600MB）。这轮不是 24h 验收：
+启动器按默认 24h 门槛生成的 `.report` 判为 FAIL，列出的问题是
+`elapsed=7200.5s is short of 24h (86400s) by 79200s` 与
+`RSS slope -8.93MB/h exceeds ±1.00MB/h`；后者是内存单调回落（周期行 `rss` 从 43.0MB
+降到 34.0MB），不是增长，但按判定规则仍超 ±1MB/h，2 小时窗口也不能替代 24h 的结尾斜率。
+M4 的 24h 项仍以 0.12.445 与 0.12.464 两轮 24h 运行跑满后的判定为准。
+
 ## 7. 复核命令
 
 ```sh
