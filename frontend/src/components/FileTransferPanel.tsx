@@ -192,6 +192,10 @@ import {
   droppedTree,
   dropTarget,
   fileUploadRequestToken,
+  loadFileSort,
+  saveFileSort,
+  sortFileEntries,
+  toggleFileSort,
   isFileUploadRequestToken,
   isUnsupportedAction,
   joinPath,
@@ -221,6 +225,8 @@ import {
   uploadRetryLimitReached,
   type ChildStatus,
   type DownloadMode,
+  type FileSortKey,
+  type FileSortSpec,
   type TransferBlock,
   type UploadOfferAttempt,
 } from '../lib/file-transfer'
@@ -321,6 +327,16 @@ function formatBytes(bytes: number): string {
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   }
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+/// Compact local mtime for the file list column. Zero / missing metadata
+/// (volume rows, folders without a timestamp) shows a dash instead of 1970.
+function formatMtime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  const date = new Date(ms)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 /// The drawer's three download destinations. Logging the actual sink is what
@@ -540,6 +556,7 @@ interface HandleEntry {
   name: string
   dir: boolean
   size: number
+  mtime: number
   handle: FileSystemHandle
 }
 
@@ -554,6 +571,7 @@ interface LocalRow {
   rel: string
   dir: boolean
   size: number
+  mtime: number
   handle: FileSystemHandle | null
   file: File | null
 }
@@ -753,16 +771,19 @@ async function readDirectory(
   const entries: HandleEntry[] = []
   for await (const handle of directoryHandles(dir)) {
     if (handle.kind === 'directory') {
-      entries.push({ name: handle.name, dir: true, size: 0, handle })
+      entries.push({ name: handle.name, dir: true, size: 0, mtime: 0, handle })
       continue
     }
     let size = 0
+    let mtime = 0
     try {
-      size = (await (handle as FileSystemFileHandle).getFile()).size
+      const file = await (handle as FileSystemFileHandle).getFile()
+      size = file.size
+      mtime = file.lastModified
     } catch {
       size = 0
     }
-    entries.push({ name: handle.name, dir: false, size, handle })
+    entries.push({ name: handle.name, dir: false, size, mtime, handle })
   }
   return entries.sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1
@@ -1094,6 +1115,24 @@ export function FileTransferPanel({
 
   // ------------------------------------------------------- local pane state
   const [source, setSource] = useState<LocalSource | null>(null)
+  const [localSort, setLocalSort] = useState<FileSortSpec>(() =>
+    loadFileSort(resumeStore, 'local'),
+  )
+  const [remoteSort, setRemoteSort] = useState<FileSortSpec>(() =>
+    loadFileSort(resumeStore, 'remote'),
+  )
+  const changeSort = useCallback(
+    (pane: 'local' | 'remote', key: FileSortKey) => {
+      const apply = (current: FileSortSpec): FileSortSpec => {
+        const next = toggleFileSort(current, key)
+        saveFileSort(resumeStore, pane, next)
+        return next
+      }
+      if (pane === 'local') setLocalSort(apply)
+      else setRemoteSort(apply)
+    },
+    [],
+  )
   const [handleEntries, setHandleEntries] = useState<HandleEntry[]>([])
   const [handleLevels, setHandleLevels] = useState<HandleLevel[]>([])
   const [snapshotPath, setSnapshotPath] = useState('')
@@ -3376,6 +3415,7 @@ export function FileTransferPanel({
         rel: entry.name,
         dir: entry.dir,
         size: entry.size,
+        mtime: entry.mtime,
         handle: entry.handle,
         file: null,
       }))
@@ -3387,6 +3427,7 @@ export function FileTransferPanel({
         rel: entry.name,
         dir: entry.dir,
         size: entry.size,
+        mtime: entry.mtime ?? 0,
         handle: null,
         file: null,
       }))
@@ -3402,20 +3443,31 @@ export function FileTransferPanel({
             : entry.path.startsWith(snapshotPath + '/')
               ? entry.path.slice(snapshotPath.length + 1)
               : entry.name
+          const localFile = entry.dir ? undefined : fileByPath.get(entry.path)
           return {
             key: rel,
             name: entry.name,
             rel,
             dir: entry.dir,
             size: entry.size,
+            mtime: localFile?.file?.lastModified ?? 0,
             handle: null,
-            file: entry.dir ? null : fileByPath.get(entry.path)?.file ?? null,
+            file: localFile?.file ?? null,
           }
         },
       )
     }
     return []
   }, [fsEntries, handleEntries, snapshotPath, source])
+
+  const visibleLocalRows = useMemo(
+    () => sortFileEntries(localRows, localSort),
+    [localRows, localSort],
+  )
+  const visibleRemoteEntries = useMemo(
+    () => sortFileEntries(listing?.entries ?? [], remoteSort),
+    [listing, remoteSort],
+  )
 
   const currentHandle = source?.kind === 'handle'
     ? handleLevels.length > 0
@@ -5576,6 +5628,46 @@ export function FileTransferPanel({
 
   if (!open) return null
 
+  const renderSortHeader = (
+    pane: 'local' | 'remote',
+    sort: FileSortSpec,
+    withDownloadGap: boolean,
+  ) => {
+    const header = (key: FileSortKey, label: string, extra: string) => {
+      const active = sort.key === key
+      const arrow = active ? (sort.direction === 'asc' ? ' ▲' : ' ▼') : ''
+      return (
+        <button
+          type="button"
+          onClick={() => changeSort(pane, key)}
+          aria-pressed={active}
+          title={`${t(label)}${arrow}`}
+          className={
+            'min-w-0 truncate rounded px-0.5 text-[9px] transition hover:bg-panel ' +
+            (active
+              ? 'font-semibold text-accent'
+              : 'text-muted hover:text-ink') +
+            ' ' +
+            extra
+          }
+        >
+          {t(label)}{arrow}
+        </button>
+      )
+    }
+    return (
+      <div className="flex shrink-0 items-center gap-1 border-b border-line-soft px-1.5 py-0.5">
+        <span className="w-[33px] shrink-0" />
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {header('name', 'files.colName', 'flex-1 text-left')}
+          {header('size', 'files.colSize', 'w-16 shrink-0 text-right')}
+          {header('mtime', 'files.colModified', 'w-24 shrink-0 text-right')}
+        </div>
+        {withDownloadGap ? <span className="w-6 shrink-0" /> : null}
+      </div>
+    )
+  }
+
   const directionMode: DownloadMode = downloadModeFor(window)
   /// A browser-only page cannot read this machine's home folder through
   /// /api/fs/list, so it starts with the picker explanation instead of a
@@ -5863,6 +5955,7 @@ export function FileTransferPanel({
               </span>
             ) : null}
           </div>
+          {renderSortHeader('local', localSort, false)}
 
           <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5">
             {!source ? (
@@ -5885,7 +5978,7 @@ export function FileTransferPanel({
               </div>
             ) : (
               <ul className="space-y-0.5">
-                {localRows.map((row) => {
+                {visibleLocalRows.map((row) => {
                   const selected = localSelection.has(row.key)
                   return (
                     <li
@@ -5919,11 +6012,15 @@ export function FileTransferPanel({
                         <span className="min-w-0 flex-1 truncate text-[11px] text-ink">
                           {row.name}
                         </span>
-                        {row.dir ? null : (
-                          <span className="shrink-0 text-[9px] text-muted">
-                            {formatBytes(row.size)}
-                          </span>
-                        )}
+                        <span className="w-16 shrink-0 text-right text-[9px] text-muted">
+                          {row.dir ? '' : formatBytes(row.size)}
+                        </span>
+                        <span
+                          className="w-24 shrink-0 truncate text-right text-[9px] text-muted"
+                          title={formatMtime(row.mtime)}
+                        >
+                          {formatMtime(row.mtime)}
+                        </span>
                       </button>
                     </li>
                   )
@@ -6101,6 +6198,7 @@ export function FileTransferPanel({
               </span>
             ) : null}
           </div>
+          {renderSortHeader('remote', remoteSort, true)}
 
           {clipboardFiles.length > 0 ? (
             <div className="mx-1.5 mb-1 shrink-0 rounded-lg border border-accent/30 bg-accent-soft/60 p-1.5">
@@ -6183,7 +6281,7 @@ export function FileTransferPanel({
               </div>
             ) : (
               <ul className="space-y-0.5">
-                {listing.entries.map((entry) => {
+                {visibleRemoteEntries.map((entry) => {
                   const selected = remoteSelection.has(entry.name)
                   const rootsView = listing.path === ''
                   const entryPath = remoteEntryPath(listing.path, entry)
@@ -6244,11 +6342,15 @@ export function FileTransferPanel({
                             {rootKindText(t, entry.kind)}
                           </span>
                         ) : null}
-                        {entry.dir ? null : (
-                          <span className="shrink-0 text-[9px] text-muted">
-                            {formatBytes(entry.size)}
-                          </span>
-                        )}
+                        <span className="w-16 shrink-0 text-right text-[9px] text-muted">
+                          {entry.dir ? '' : formatBytes(entry.size)}
+                        </span>
+                        <span
+                          className="w-24 shrink-0 truncate text-right text-[9px] text-muted"
+                          title={formatMtime(entry.mtime)}
+                        >
+                          {formatMtime(entry.mtime)}
+                        </span>
                       </button>
                       {entry.dir ? null : (
                         <button

@@ -8,6 +8,118 @@
 
 import type { OffsetStore } from './download-state'
 
+/// Columns the file panel can sort by. Directories always stay ahead of
+/// files, so the column only orders rows inside each of those two groups.
+export type FileSortKey = 'name' | 'size' | 'mtime'
+export type FileSortDirection = 'asc' | 'desc'
+
+export interface FileSortSpec {
+  key: FileSortKey
+  direction: FileSortDirection
+}
+
+export const DEFAULT_FILE_SORT: FileSortSpec = { key: 'name', direction: 'asc' }
+
+/// Case-insensitive, numeric-aware name order (`file2` before `file10`).
+/// Ties on the collator (for example `A` and `a`) fall back to code points so
+/// the order never depends on the incoming array order.
+const fileListCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+})
+
+export function compareFileNames(a: string, b: string): number {
+  const collated = fileListCollator.compare(a, b)
+  if (collated !== 0) return collated
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export interface SortableFileEntry {
+  name: string
+  dir: boolean
+  size: number
+  mtime?: number
+}
+
+/// Sort a listing for display. Directories always come first, regardless of
+/// direction; inside each group the chosen column decides, and equal values
+/// fall back to ascending name so refreshes never shuffle ties.
+export function sortFileEntries<T extends SortableFileEntry>(
+  entries: readonly T[],
+  spec: FileSortSpec = DEFAULT_FILE_SORT,
+): T[] {
+  const sign = spec.direction === 'desc' ? -1 : 1
+  return [...entries].sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1
+    let order = 0
+    if (spec.key === 'name') {
+      order = compareFileNames(a.name, b.name) * sign
+    } else if (spec.key === 'size') {
+      order = (a.size - b.size) * sign
+    } else {
+      order = ((a.mtime ?? 0) - (b.mtime ?? 0)) * sign
+    }
+    if (order !== 0) return order
+    return spec.key === 'name' ? 0 : compareFileNames(a.name, b.name)
+  })
+}
+
+/// One click on a column header: same column flips the direction, another
+/// column starts ascending.
+export function toggleFileSort(
+  current: FileSortSpec,
+  key: FileSortKey,
+): FileSortSpec {
+  if (current.key === key) {
+    return { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+  }
+  return { key, direction: 'asc' }
+}
+
+export function fileSortStorageKey(pane: string): string {
+  return `molink.files.sort.${pane}`
+}
+
+function isFileSortKey(value: string): value is FileSortKey {
+  return value === 'name' || value === 'size' || value === 'mtime'
+}
+
+/// Parse the `key:direction` value remembered for a pane. Anything unknown
+/// falls back to the default rather than leaving the list unsorted.
+export function parseFileSort(raw: string | null | undefined): FileSortSpec {
+  if (raw) {
+    const [key, direction, extra] = raw.split(':')
+    if (extra === undefined && isFileSortKey(key ?? '') &&
+        (direction === 'asc' || direction === 'desc')) {
+      return { key: key as FileSortKey, direction }
+    }
+  }
+  return { ...DEFAULT_FILE_SORT }
+}
+
+export function loadFileSort(
+  store: Pick<OffsetStore, 'getItem'>,
+  pane: string,
+): FileSortSpec {
+  try {
+    return parseFileSort(store.getItem(fileSortStorageKey(pane)))
+  } catch {
+    return { ...DEFAULT_FILE_SORT }
+  }
+}
+
+export function saveFileSort(
+  store: Pick<OffsetStore, 'setItem'>,
+  pane: string,
+  spec: FileSortSpec,
+): void {
+  try {
+    store.setItem(fileSortStorageKey(pane), `${spec.key}:${spec.direction}`)
+  } catch {
+    // Storage can be disabled; sorting still works for this session.
+  }
+}
+
 export interface TransferEntry {
   /// Path relative to the local source root, slash separated.
   path: string
@@ -295,7 +407,7 @@ export function localEntriesAt(
   for (const file of files) add(file.path, false, file.size)
   return [...byName.values()].sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1
-    return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1
+    return compareFileNames(a.name, b.name)
   })
 }
 

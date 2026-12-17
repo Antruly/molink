@@ -10,6 +10,11 @@ import {
   downloadBlockReason,
   downloadModeFor,
   fileUploadRequestToken,
+  loadFileSort,
+  parseFileSort,
+  saveFileSort,
+  sortFileEntries,
+  toggleFileSort,
   isFileUploadRequestToken,
   isForeignUploadRequestToken,
   isReservedName,
@@ -662,4 +667,135 @@ test('late untagged accepts for superseded offers are cancelled once and expire'
   noteSupersededUntaggedOffer(state, Number.NaN, 30_000)
   assert.equal(state.pending, 0)
   assert.equal(consumeSupersededUntaggedOffer(state, Number.NaN), false)
+})
+
+test('file sorting keeps directories first and uses natural names', () => {
+  const entries = [
+    { name: 'file10.txt', dir: false, size: 1, mtime: 10 },
+    { name: 'File2.txt', dir: false, size: 2, mtime: 20 },
+    { name: 'zeta-dir', dir: true, size: 0, mtime: 5 },
+    { name: 'Alpha-dir', dir: true, size: 0, mtime: 50 },
+  ]
+  const asc = sortFileEntries(entries, { key: 'name', direction: 'asc' })
+  assert.deepEqual(
+    asc.map((entry) => [entry.name, entry.dir]),
+    [
+      ['Alpha-dir', true],
+      ['zeta-dir', true],
+      ['File2.txt', false],
+      ['file10.txt', false],
+    ],
+  )
+  const desc = sortFileEntries(entries, { key: 'name', direction: 'desc' })
+  assert.deepEqual(
+    desc.map((entry) => entry.name),
+    ['zeta-dir', 'Alpha-dir', 'file10.txt', 'File2.txt'],
+  )
+})
+
+test('file sorting orders sizes ascending and descending with directories first', () => {
+  const entries = [
+    { name: 'big.bin', dir: false, size: 300, mtime: 1 },
+    { name: 'small.bin', dir: false, size: 10, mtime: 3 },
+    { name: 'mid.bin', dir: false, size: 100, mtime: 2 },
+    { name: 'dir-b', dir: true, size: 0, mtime: 1 },
+    { name: 'dir-a', dir: true, size: 0, mtime: 9 },
+  ]
+  const asc = sortFileEntries(entries, { key: 'size', direction: 'asc' })
+  assert.deepEqual(
+    asc.map((entry) => entry.name),
+    ['dir-a', 'dir-b', 'small.bin', 'mid.bin', 'big.bin'],
+  )
+  assert.equal(asc[0].dir, true)
+  const desc = sortFileEntries(entries, { key: 'size', direction: 'desc' })
+  assert.deepEqual(
+    desc.map((entry) => entry.name),
+    ['dir-a', 'dir-b', 'big.bin', 'mid.bin', 'small.bin'],
+  )
+  assert.equal(desc[0].dir, true)
+})
+
+test('file sorting orders mtime ascending and descending with directories first', () => {
+  const entries = [
+    { name: 'old.txt', dir: false, size: 1, mtime: 100 },
+    { name: 'new.txt', dir: false, size: 1, mtime: 300 },
+    { name: 'mid.txt', dir: false, size: 1, mtime: 200 },
+    { name: 'folder', dir: true, size: 0, mtime: 999 },
+  ]
+  const asc = sortFileEntries(entries, { key: 'mtime', direction: 'asc' })
+  assert.deepEqual(
+    asc.map((entry) => entry.name),
+    ['folder', 'old.txt', 'mid.txt', 'new.txt'],
+  )
+  const desc = sortFileEntries(entries, { key: 'mtime', direction: 'desc' })
+  assert.deepEqual(
+    desc.map((entry) => entry.name),
+    ['folder', 'new.txt', 'mid.txt', 'old.txt'],
+  )
+})
+
+test('file sorting falls back to name for tied values', () => {
+  const entries = [
+    { name: 'c.txt', dir: false, size: 10, mtime: 50 },
+    { name: 'a.txt', dir: false, size: 10, mtime: 50 },
+    { name: 'B.txt', dir: false, size: 10, mtime: 50 },
+  ]
+  for (const direction of ['asc', 'desc']) {
+    for (const key of ['size', 'mtime']) {
+      assert.deepEqual(
+        sortFileEntries(entries, { key, direction }).map((e) => e.name),
+        ['a.txt', 'B.txt', 'c.txt'],
+      )
+    }
+  }
+})
+
+test('file sorting handles an empty list', () => {
+  assert.deepEqual(sortFileEntries([], { key: 'name', direction: 'asc' }), [])
+  assert.deepEqual(sortFileEntries([], { key: 'size', direction: 'desc' }), [])
+  assert.deepEqual(sortFileEntries([], { key: 'mtime', direction: 'asc' }), [])
+})
+
+test('clicking a sort header toggles direction and switches columns ascending', () => {
+  assert.deepEqual(
+    toggleFileSort({ key: 'name', direction: 'asc' }, 'name'),
+    { key: 'name', direction: 'desc' },
+  )
+  assert.deepEqual(
+    toggleFileSort({ key: 'name', direction: 'desc' }, 'name'),
+    { key: 'name', direction: 'asc' },
+  )
+  assert.deepEqual(
+    toggleFileSort({ key: 'size', direction: 'desc' }, 'mtime'),
+    { key: 'mtime', direction: 'asc' },
+  )
+})
+
+test('sort choice is remembered per pane and invalid values fall back', () => {
+  const map = new Map()
+  const store = {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, value),
+  }
+  assert.deepEqual(loadFileSort(store, 'remote'), {
+    key: 'name',
+    direction: 'asc',
+  })
+  saveFileSort(store, 'remote', { key: 'size', direction: 'desc' })
+  saveFileSort(store, 'local', { key: 'mtime', direction: 'asc' })
+  assert.deepEqual(loadFileSort(store, 'remote'), {
+    key: 'size',
+    direction: 'desc',
+  })
+  assert.deepEqual(loadFileSort(store, 'local'), {
+    key: 'mtime',
+    direction: 'asc',
+  })
+  assert.equal(map.get('molink.files.sort.remote'), 'size:desc')
+  assert.deepEqual(parseFileSort('bogus'), { key: 'name', direction: 'asc' })
+  assert.deepEqual(parseFileSort('size:sideways'), {
+    key: 'name',
+    direction: 'asc',
+  })
+  assert.deepEqual(parseFileSort(null), { key: 'name', direction: 'asc' })
 })
