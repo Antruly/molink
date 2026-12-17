@@ -213,6 +213,7 @@ import {
   taskStatusFromChildren,
   uploadBlockReason,
   uploadConflictName,
+  uploadReplyRequestToken,
   uploadResumeKey,
   type ChildStatus,
   type DownloadMode,
@@ -1276,20 +1277,19 @@ export function FileTransferPanel({
     (
       answer: UploadAnswer,
       kind?: UploadWaiter['kind'],
-      request?: string,
+      request?: string | null,
     ): boolean => {
       const waiter = uploadWaiter.current
       if (!waiter) return false
       // A clipboard or chat upload shares this socket and can emit a `done`
       // or `mkdir` reply while the panel waits for something else. Matching
       // the waiter kind and correlation token keeps a stray or late reply
-      // from completing the wrong step.
+      // from completing the wrong step. A null/empty token is an old untagged
+      // host and is matched by waiter kind only.
       if (kind !== undefined && waiter.kind !== kind) return false
-      if (
-        request !== undefined &&
-        waiter.request !== undefined &&
-        waiter.request !== request
-      ) {
+      const token = uploadReplyRequestToken(request)
+      if (token !== '' && waiter.request !== undefined &&
+          waiter.request !== token) {
         return false
       }
       if (
@@ -2286,6 +2286,24 @@ export function FileTransferPanel({
   )
 
   // -------------------------------------------------------------- messages
+  /// Record a host refusal only when this panel owns the upload id. The file
+  /// channel is shared with chat/clipboard flows and download ids come from
+  /// the same host counter, so a foreign error must not fail a later upload
+  /// that happens to reuse the id.
+  const noteUploadFailure = useCallback(
+    (id: number | undefined, why: string) => {
+      if (!id) return
+      const waiter = uploadWaiter.current
+      const tracked =
+        uploadAcks.has(id) ||
+        uploadAckKeys.has(id) ||
+        (waiter !== null && waiter.id === id) ||
+        [...uploadRuns.current.values()].some((run) => run.activeId === id)
+      if (tracked) uploadFailures.set(id, why)
+    },
+    [],
+  )
+
   const handleMessage = useCallback(
     (message: FileMessage) => {
       // Replies on a reconnected session can never own an offer from the
@@ -2331,8 +2349,8 @@ export function FileTransferPanel({
             offset: message.offset,
             request: message.request,
           }
-          const request = message.request
-          if (request !== undefined && request !== '') {
+          const request = uploadReplyRequestToken(message.request)
+          if (request !== '') {
             // Newer hosts echo the offer token. Find the exact attempt so a
             // late accept for a cancelled offer can neither finish this upload
             // nor leave its host slot occupied.
@@ -2464,7 +2482,7 @@ export function FileTransferPanel({
           if (message.ok !== false) break
           const why = fileRefusalText(
             t, message, t('files.uploadFinishFailed'))
-          if (message.id) uploadFailures.set(message.id, why)
+          if (message.id) noteUploadFailure(message.id, why)
           resolveUpload({
             ok: false,
             code: message.code,
@@ -2637,7 +2655,7 @@ export function FileTransferPanel({
           // the roots so the panel shows the real reason instead of waiting
           // out the reply timeout.
           const why = sandboxDeniedText(t, message)
-          if (message.id) uploadFailures.set(message.id, why)
+          noteUploadFailure(message.id, why)
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer' || waiter?.kind === 'mkdir') {
             if (waiter.kind === 'offer') {
@@ -2679,7 +2697,7 @@ export function FileTransferPanel({
           // A host-side write failure on an upload (out-of-order chunk,
           // disk error) arrives as `cancel`; it is not a user cancellation.
           if (message.id) {
-            uploadFailures.set(
+            noteUploadFailure(
               message.id,
               message.message ?? t('files.uploadInterrupted'),
             )
@@ -2694,7 +2712,7 @@ export function FileTransferPanel({
           break
         case 'file-failed':
           if (message.id) {
-            uploadFailures.set(
+            noteUploadFailure(
               message.id,
               message.message ?? t('files.uploadInterrupted'),
             )
@@ -2709,7 +2727,7 @@ export function FileTransferPanel({
           break
         case 'error': {
           const why = fileRefusalText(t, message, t('files.error'))
-          if (message.id) uploadFailures.set(message.id, why)
+          noteUploadFailure(message.id, why)
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer') {
             // An error belonging to another offer/flow, or a late untagged
@@ -2774,6 +2792,7 @@ export function FileTransferPanel({
       claimOfferReply,
       consumeStaleOfferReply,
       finishBrowse,
+      noteUploadFailure,
       patchChild,
       resolveUpload,
       t,
@@ -5072,10 +5091,12 @@ export function FileTransferPanel({
       ? selected[0]!.name
       : t('files.itemsCount', { count: selected.length })
     setError(null)
-    setBulkBusy(true)
     const taskKey = createTask('down', taskName, [])
     const run: DownloadRun = { taskKey, cancelled: false }
     downloadRuns.current.set(taskKey, run)
+    // Set busy only once the task exists: a throw in createTask above cannot
+    // leave "Receive back" disabled forever.
+    setBulkBusy(true)
 
     try {
       const files: RemotePlanFile[] = []

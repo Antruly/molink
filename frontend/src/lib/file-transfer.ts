@@ -549,16 +549,24 @@ export function uploadConflictName(
   return saved
 }
 
+/// The request token a host put on a reply. Old hosts omit the field, and a
+/// JSON bridge may spell the absence as `null`; both mean "untagged" (answer
+/// by FIFO order) rather than a token that can never match.
+export function uploadReplyRequestToken(request: unknown): string {
+  return typeof request === 'string' && request.trim() !== '' ? request : ''
+}
+
 /// Old hosts do not echo an upload's `request` token, so an untagged reply is
 /// the best correlation available; a tagged reply for another flow on the
 /// shared file channel (file panel, chat attachment, clipboard sync) must not
 /// complete this offer.
 export function uploadReplyMatchesRequest(
-  message: { request?: string },
+  message: { request?: string | null },
   request: string,
 ): boolean {
-  return message.request === undefined || message.request === '' ||
-    message.request === request
+  const got = uploadReplyRequestToken(message.request)
+  if (got === '') return true
+  return got === uploadReplyRequestToken(request)
 }
 
 /// Readable reason for a host refusal. Action-shaped refusals (`offer` /
@@ -743,11 +751,12 @@ export function pruneUploadOffersForEpoch(
 /// wrong host slot, making every later upload time out.
 export function consumeStaleUploadOfferReply(
   offers: UploadOfferAttempt[],
-  request: string | undefined,
+  request: string | null | undefined,
 ): void {
-  if (request !== undefined && request !== '') {
-    if (!isFileUploadRequestToken(request)) return
-    const index = offers.findIndex((item) => item.token === request)
+  const token = uploadReplyRequestToken(request)
+  if (token !== '') {
+    if (!isFileUploadRequestToken(token)) return
+    const index = offers.findIndex((item) => item.token === token)
     if (index >= 0) offers.splice(index, 1)
     return
   }
@@ -763,18 +772,19 @@ export function consumeStaleUploadOfferReply(
 export function claimUploadOfferReply(
   offers: UploadOfferAttempt[],
   waiter: { kind?: string; request?: string } | null | undefined,
-  request: string | undefined,
+  request: string | null | undefined,
 ): UploadOfferReplyClaim {
   if (waiter?.kind !== 'offer') {
     consumeStaleUploadOfferReply(offers, request)
     return 'none'
   }
-  if (request !== undefined && request !== '') {
-    if (waiter.request !== undefined && waiter.request !== request) {
-      consumeStaleUploadOfferReply(offers, request)
+  const token = uploadReplyRequestToken(request)
+  if (token !== '') {
+    if (waiter.request !== undefined && waiter.request !== token) {
+      consumeStaleUploadOfferReply(offers, token)
       return 'none'
     }
-    const index = offers.findIndex((item) => item.token === request)
+    const index = offers.findIndex((item) => item.token === token)
     if (index >= 0) offers.splice(index, 1)
     return 'active'
   }
