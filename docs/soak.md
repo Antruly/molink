@@ -27,6 +27,13 @@ core=<二进制路径> sha256=<二进制摘要>`（前两项取自宿主 `/healt
 `moLink Core <版本> listening` 行，显示成 `host: version=<版本> (read from <日志>.host)`，
 并标明平台、路径与摘要仍缺；两边都没有就不显示这一行，不臆造版本。
 
+启动器在探针启动前还会把 `--core` 的二进制复制到日志同目录，文件名
+`<core 名>-<版本>-<摘要前 8 位>`（如 `molink-core-0.12.404-527d84fc`，2026-12-17 这轮
+是手工从 `/proc/<pid>/exe` 留下的副本），并打印 `launch: preserved=<路径>`。复制先写
+临时文件、核对摘要与刚记录的 `sha256` 一致后再原子改名；摘要不符（启动前后二进制被重写）
+或复制失败会在探针启动前以退出码 1 停止，不浪费 24 小时。探针结束时启动器把这个路径作为
+`--artifact` 传给 `soak_report.py`，最终判定自动带上 `binary: sha256=… size=…` 一行。
+
 启动器还带两道防误覆盖的保护：同一个配置目录上持有一把 `soak.lock`（flock，进程退出
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，
 不会让两个宿主共写一份配置；目标日志或同名 `.host` 已非空时以
