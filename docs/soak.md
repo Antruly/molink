@@ -35,6 +35,13 @@ core=<二进制路径> sha256=<二进制摘要>`（前两项取自宿主 `/healt
 或复制失败会在探针启动前以退出码 1 停止，不浪费 24 小时。探针结束时启动器把这个路径作为
 `--artifact` 传给 `soak_report.py`，最终判定自动带上 `binary: sha256=… size=…` 一行。
 
+同一时刻启动器还把判定写到日志旁边：`<日志>.report` 是标准输出里的同一份文本报告，
+`<日志>.report.md` 是 `--markdown` 的三行摘要加未通过原因，可直接贴进收口记录，并打印
+`launch: report=<路径> markdown=<路径>`。瞬态 unit 的 stdout 只进 journal，unit 退出后
+journal 轮转就找不回来，文件留在日志旁边则不会丢；判定 FAIL 时原因（`problem:` 行）
+照样写进文件，写不了文件只打印 `launch: could not write report file <路径>` 并继续，
+不改变探针与报告的退出码（`--no-report` 仍跳过整个判定）。
+
 启动器还带两道防误覆盖的保护：同一个配置目录上持有一把 `soak.lock`（flock，进程退出
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，
 不会让两个宿主共写一份配置；目标日志或同名 `.host` 已非空时以
