@@ -166,7 +166,12 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 
 长稳还在写日志时用 `--progress` 看当前进度（不给通过/不通过判定，日志有周期行即退出 0；
 运行中的日志超过 `--stale-after` 秒没有新输出则打印 `stalled:` 并退出 3；已看到的内存峰值
-超过 `--max-rss-mb` 则打印 `budget: … exceeds by` 并退出 4）：
+超过 `--max-rss-mb` 则打印 `budget: … exceeds by` 并退出 4；探针写出 `FAIL:` 行后在打印
+结尾摘要之前就退出——例如宿主进程消失——是已经结束的失败而不是还在跑，状态改为
+`soak progress: failed` 并以退出码 5 结束，优先于 stalled 与越线；此时不再给 elapsed、
+bar、last write、budget、trend 这几行，`FAIL:` 行原样列出。对应地，判定对没有摘要的日志也会逐条列出
+`log reports: FAIL: …`，不再只说 `run has not finished`。已有完整摘要的日志不受影响，即使
+末尾带了 `FAIL:` 行仍按 `finished` 与原有判定处理）：
 
 ```
 $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
