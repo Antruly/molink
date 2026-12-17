@@ -27,6 +27,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 try:
     import websockets
@@ -235,6 +236,15 @@ class Soak:
         @p max_rss_mb are all reported as failures.
         """
         started = time.monotonic()
+        # Wall clock, not the monotonic loop timer: a log read while the run is
+        # still in flight needs to know when it began to say how far along the
+        # 24 h it is. Cycle rows carry no timestamps of their own.
+        print(
+            f"soak start at={datetime.now().astimezone().isoformat(timespec='seconds')}"
+            f" duration={duration:.1f}s cycles={cycles} pause={pause:g}s"
+            f" intent={self.intent}",
+            flush=True,
+        )
         deadline = started + duration if duration > 0 else 0.0
         results: list[CycleResult] = []
         rss_samples: list[tuple[float, int]] = []
