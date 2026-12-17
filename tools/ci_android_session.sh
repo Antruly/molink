@@ -16,10 +16,17 @@ if [ ! -f "$web_root/index.html" ]; then
   exit 1
 fi
 
-MOLINK_CONFIG_DIR="$host_dir" "$GITHUB_WORKSPACE/backend/build/molink-core" --port 28418 \
+# The host captures a real X11 display: the stream rungs (VP9/VP8) are built by
+# the X11 source, the synthetic fallback never constructs the second encoder.
+Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$host_dir/xvfb.log" 2>&1 &
+xvfb_pid=$!
+export DISPLAY=:99
+
+MOLINK_CONFIG_DIR="$host_dir" DISPLAY=:99 XDG_SESSION_TYPE=x11 \
+  "$GITHUB_WORKSPACE/backend/build/molink-core" --port 28418 \
   --web-root "$web_root" > "$host_dir/core.log" 2>&1 &
 host_pid=$!
-trap 'kill "$host_pid" 2>/dev/null || true' EXIT
+trap 'kill "$host_pid" "$xvfb_pid" 2>/dev/null || true' EXIT
 
 ready=0
 for _ in $(seq 1 60); do
@@ -39,3 +46,10 @@ echo "host core is up on 28418"
 cd "$GITHUB_WORKSPACE"
 apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
 python3 tools/android_functional.py --apk "$apk" --host 10.0.2.2 --port 28418
+
+# Android as a concurrent viewer on a stream rung beside a VP8/VP9 protocol
+# viewer. This starts its own host (stream mode, auto codec) on the same Xvfb
+# display and reaches it through `adb reverse`, so the WebView page runs on
+# 127.0.0.1 and its WebCodecs decoders are available.
+python3 tools/android_viewer_probe.py --apk "$apk" --display :99 \
+  --out android-viewer.png

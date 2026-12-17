@@ -701,7 +701,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
-            libssl-dev zlib1g-dev libuv1-dev
+            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev \
+            libxcb-damage0-dev libvpx-dev
           python3 -m pip install --user websockets
 
       # Same toolchain the standalone android workflow uses, so the APK this
@@ -720,7 +721,8 @@ jobs:
         run: |
           cmake -S backend -B backend/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
+            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp" \
+            -DMOLINK_ENABLE_VPX=ON -DMOLINK_REQUIRE_VPX=ON
           cmake --build backend/build --parallel
 
       # The Android shell is a WebView pointed at the host's own page, so a
@@ -769,7 +771,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-session
-          path: android-session.png
+          path: |
+            android-session.png
+            android-viewer.png
           if-no-files-found: ignore
 
       - name: Upload the host log

@@ -115,8 +115,18 @@
 - 顺手确认的边界：明文 http 的局域网地址不是安全上下文，页面里 `VideoDecoder` 不可用，
   hello 里的 `vp9=0 vp8=0`，宿主只能发瓦片（实测 `stream_codec=none`）。WebCodecs 流需要
   127.0.0.1/localhost 或 https；这也解释了局域网 http 页面为什么会回落到平铺。
-- **仍未验证**：Android 客户端作为第二个并发观看端同时解码出画；本探针的第二个观看端走
-  同一条会话协议、声明同样的解码能力，但 Android 自身的解码渲染不在其中。
+- **Android 观看端已由探针验证（0.12.469）**：`tools/android_viewer_probe.py` 把调试 APK
+  装到模拟器，用 `adb reverse` 让 WebView 通过 `127.0.0.1` 打开宿主页面（安全上下文，
+  WebCodecs 可用；明文 http 的局域网地址只能走瓦片），点连接后读 WebView 自己的
+  `window.__molinkFrameAges` 与 `molink.diag.v1`，同时接入一个只报另一编码档的协议观看端。
+  本机实测（0.12.469 APK，Xvfb 1280×800，Android 14 / WebView 113）：探针在 Xvfb 上画一红一
+  白两个矩形，宿主给 Android 页面选 `vp9`，帧龄采样 8 → 34、最后一帧 512 → 49 ms，
+  diag 26 条里有 `video.codec result=ok codec=vp9` 且无 `stream.decode`/`frame.decode`
+  错误，`/api/stats` 同时列出 `vp9`（28 帧 / 11921 B）与 `vp8`（24 帧 / 12375 B）两行，
+  日志有 `codec=vp9-stream ... :: built` 与 `codec=vp8-stream ... :: built secondary`，
+  模拟器截图 1080×2340（54739 B）里能直接看到红、白两个色块，不是黑屏。
+  探针进 `Functional` 的 `android` 作业（main / `android-functional` 标签触发），该作业
+  为此补装 `xvfb libvpx-dev` 与 X11 头文件、核心带 `MOLINK_ENABLE_VPX=ON` 构建。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 

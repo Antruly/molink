@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""End-to-end check that the Android shell decodes a stream beside a second viewer.
+
+`docs/multi-encoder.md` shows two protocol viewers and a desktop page
+(WebCodecs) decoding different rungs at once, and leaves one case unverified:
+the Android client as the second concurrent viewer. The Android shell is a
+WebView pointing at the host's own page, so the question is whether that
+WebView actually has WebCodecs and decodes the rung the host sends it.
+
+What this probe drives:
+
+  * a host on a real X11 capture (Xvfb in CI) with `video_mode=stream` and
+    `stream_codec=auto`, serving `frontend/dist`;
+  * the debug APK on a running emulator, launched through its own
+    `HostSetupActivity` extras and connected with a tap on the connect button;
+  * `adb reverse tcp:<port> tcp:<port>` so the app reaches the host through
+    `127.0.0.1`, which is a secure context — the page's WebCodecs decoders
+    are unavailable on a plain http LAN origin and it would fall back to
+    tiles, which would test nothing;
+  * the WebView's own page over its devtools socket: `window.__molinkFrameAges`
+    must grow with sane ages and `molink.diag.v1` must record the decoder
+    probe for the negotiated rung with no decode errors;
+  * a protocol viewer that advertises only the *other* rung: both sessions
+    stay on different rungs at once, `/api/stats` lists them separately with
+    their own `stream_frames` / `stream_bytes`, and the WebView keeps
+    decoding while the second viewer runs.
+
+Usage:
+  python3 tools/android_viewer_probe.py --core backend/build/molink-core \\
+      --web-root frontend/dist \\
+      --apk mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+Requires the `websockets` package, a running emulator (any AVD of API 34+),
+`adb`, an X display (`$DISPLAY` or `--display`), and a core built with
+`MOLINK_ENABLE_VPX=ON` and X11 capture.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import websockets  # noqa: F401 - imported by the sibling probes as well
+except ImportError:  # pragma: no cover - environment, not logic
+    sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import Cdp  # noqa: E402 - sys.path above
+from multi_viewer_probe import (  # noqa: E402
+    CODEC_VP8_STREAM,
+    CODEC_VP9_STREAM,
+    NO_CODE,
+    Viewer,
+    free_port,
+    http_json,
+    wait_for_host,
+)
+from page_viewer_probe import DIAG_JS, FRAME_AGES_JS, Host  # noqa: E402
+
+PACKAGE = "com.molink.remote"
+STREAM_CODECS = {"vp9": CODEC_VP9_STREAM, "vp8": CODEC_VP8_STREAM}
+
+
+def find_adb(explicit: str | None) -> str:
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if os.environ.get("ADB"):
+        candidates.append(os.environ["ADB"])
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(var)
+        if root:
+            candidates.append(str(Path(root) / "platform-tools" / "adb"))
+    candidates.append(str(Path.home() / ".local" / "android-sdk" / "platform-tools" / "adb"))
+    which = shutil.which("adb")
+    if which:
+        candidates.append(which)
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return candidate
+    sys.exit("adb was not found; pass --adb or set ANDROID_HOME")
+
+
+def pick_serial(adb: str, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    result = subprocess.run([adb, "devices"], capture_output=True, text=True)
+    devices = []
+    for line in result.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device":
+            devices.append(parts[0])
+    if not devices:
+        sys.exit("no adb device is attached; start an emulator first")
+    for device in devices:
+        if device.startswith("emulator-"):
+            return device
+    return devices[0]
+
+
+class Android:
+    """The emulator side: adb commands and the WebView's devtools socket."""
+
+    def __init__(self, adb: str, serial: str, apk: str) -> None:
+        self.adb = adb
+        self.serial = serial
+        self.apk = apk
+        self.reversed_port = 0
+        self.forwarded_port = 0
+        self.devtools_port = 0
+
+    def run(self, *args: str, check: bool = False) -> str:
+        result = subprocess.run(
+            [self.adb, "-s", self.serial, *args],
+            capture_output=True,
+            text=True,
+        )
+        if check and result.returncode != 0:
+            raise RuntimeError(f"adb {' '.join(args)}: {result.stderr.strip()}")
+        return result.stdout
+
+    def shell(self, *args: str) -> str:
+        return self.run("shell", *args)
+
+    def dump(self) -> str:
+        self.shell("rm", "-f", "/sdcard/ui.xml")
+        result = subprocess.run(
+            [self.adb, "-s", self.serial, "shell", "uiautomator", "dump", "/sdcard/ui.xml"],
+            capture_output=True,
+            text=True,
+        )
+        if "dumped to" not in result.stdout:
+            return ""
+        xml = self.shell("cat", "/sdcard/ui.xml")
+        return xml if "<hierarchy" in xml else ""
+
+    def connect(self, port: int, code: str) -> dict:
+        """Install, launch through the app's own extras and tap connect."""
+        # A device that already carries a build with a higher version code
+        # (an older release, or a different version scheme) refuses -r.
+        self.run("uninstall", PACKAGE)
+        self.run("install", "-r", "-g", str(self.apk), check=True)
+        self.run("reverse", f"tcp:{port}", f"tcp:{port}", check=True)
+        self.reversed_port = port
+        self.shell("am", "force-stop", PACKAGE)
+        self.shell(
+            "am", "start", "-n", f"{PACKAGE}/.HostSetupActivity",
+            "--es", "host", "127.0.0.1",
+            "--ei", "port", str(port),
+            "--es", "code", code,
+        )
+        deadline = time.time() + 30
+        bounds = None
+        while time.time() < deadline and bounds is None:
+            time.sleep(1.0)
+            xml = self.dump()
+            match = re.search(
+                r'resource-id="%s:id/button_connect"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+                % re.escape(PACKAGE), xml)
+            if match:
+                bounds = tuple(int(v) for v in match.groups())
+        if bounds is None:
+            raise RuntimeError("the connect button never appeared")
+        x1, y1, x2, y2 = bounds
+        self.shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        return {"button": bounds}
+
+    def devtools_url(self) -> str:
+        """Attach to the app's WebView page over its devtools socket."""
+        pids = self.shell("pidof", PACKAGE).split()
+        if not pids:
+            raise RuntimeError("the client process is not running")
+        socket = f"webview_devtools_remote_{pids[0]}"
+        self.devtools_port = free_port()
+        self.run("forward", f"tcp:{self.devtools_port}", f"localabstract:{socket}", check=True)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.devtools_port}/json", timeout=3
+                ) as response:
+                    targets = json.load(response)
+            except Exception:
+                targets = []
+            for target in targets:
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                    return target["webSocketDebuggerUrl"]
+            time.sleep(0.4)
+        raise RuntimeError("the WebView page never appeared on its devtools socket")
+
+    def close(self) -> None:
+        if self.reversed_port:
+            self.run("reverse", "--remove", f"tcp:{self.reversed_port}")
+        if self.forwarded_port:
+            self.run("forward", "--remove", f"tcp:{self.forwarded_port}")
+        if self.devtools_port:
+            self.run("forward", "--remove", f"tcp:{self.devtools_port}")
+
+
+def draw_desktop(display: str) -> None:
+    """Put two solid rectangles on the X display.
+
+    An Xvfb root window is plain black, so a decoded frame and a blank canvas
+    look the same in a screenshot. Two large blocks make the captured picture
+    visually checkable and give the capture a changing damage region.
+    """
+    try:
+        import ctypes
+    except ImportError:  # pragma: no cover - stdlib
+        return
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+    except OSError:
+        return
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+    x11.XCreateSimpleWindow.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+        ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong,
+    ]
+    x11.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    handle = x11.XOpenDisplay(display.encode())
+    if not handle:
+        return
+    root = x11.XDefaultRootWindow(handle)
+    red = x11.XCreateSimpleWindow(handle, root, 120, 100, 520, 300, 0, 0, 0xE53935)
+    white = x11.XCreateSimpleWindow(handle, root, 700, 460, 420, 280, 0, 0, 0xF5F5F5)
+    x11.XMapWindow(handle, red)
+    x11.XMapWindow(handle, white)
+    x11.XFlush(handle)
+    time.sleep(0.2)
+
+
+def stream_row(rows: list[dict]) -> dict:
+    for row in rows:
+        codec = row.get("stream_codec")
+        if codec in STREAM_CODECS:
+            return row
+    return {}
+
+
+async def run(args: argparse.Namespace) -> int:
+    workdir = Path(tempfile.mkdtemp(prefix="molink-android-viewer-"))
+    print(f"workdir: {workdir}", flush=True)
+    display = args.display or os.environ.get("DISPLAY") or ":99"
+    host = Host(args.core, args.web_root, workdir, args.capture_fps, display)
+    adb_path = find_adb(args.adb)
+    serial = pick_serial(adb_path, args.serial)
+    android = Android(adb_path, serial, args.apk)
+    failures: list[str] = []
+
+    def check(condition: bool, title: str) -> bool:
+        if condition:
+            print(f"ok: {title}", flush=True)
+        else:
+            failures.append(title)
+            print(f"FAIL: {title}", file=sys.stderr, flush=True)
+        return condition
+
+    viewer = None
+    try:
+        draw_desktop(display)
+        host.start()
+        if not wait_for_host(host.port, time.time() + 30):
+            print("FAIL: host did not answer /healthz", file=sys.stderr)
+            return 1
+        capture = host.ready.get("capture", "")
+        print(f"host capture: {capture} (DISPLAY={display})", flush=True)
+        if not capture.startswith("x11"):
+            print(f"FAIL: X11 capture was not used ({capture})", file=sys.stderr)
+            return 1
+        device = http_json(host.port, "/api/device")
+        api_token = device.get("token", "")
+
+        print(f"adb: {adb_path} device={serial} port={host.port}", flush=True)
+        android.connect(host.port, NO_CODE)
+
+        android_row: dict = {}
+        deadline = time.time() + args.timeout
+        while time.time() < deadline:
+            stats = http_json(host.port, "/api/stats", token=api_token)
+            rows = stats.get("sessions") or []
+            candidate = stream_row(rows)
+            if candidate and int(candidate.get("stream_frames") or 0) > 0:
+                android_row = candidate
+                break
+            await asyncio.sleep(0.3)
+        android_codec = android_row.get("stream_codec") or ""
+        print(
+            "android session: stream_codec=%s stream_frames=%s stream_bytes=%s" % (
+                android_codec, android_row.get("stream_frames"),
+                android_row.get("stream_bytes")),
+            flush=True,
+        )
+        check(android_codec in STREAM_CODECS,
+              f"the host routes the Android page on a stream rung ({android_codec or 'none'})")
+
+        # The WebView's own page: frame ages and diagnostic ring, read over
+        # the devtools socket the debug shell exposes.
+        ws_url = android.devtools_url()
+        cdp: Cdp = Cdp(ws_url)
+        await cdp.open()
+        await cdp.send("Runtime.enable")
+
+        ages = None
+        samples_before = 0
+        deadline = time.time() + args.timeout
+        while time.time() < deadline:
+            ages = await cdp.eval(FRAME_AGES_JS)
+            if ages and ages.get("count", 0) >= 8:
+                samples_before = ages["count"]
+                break
+            await asyncio.sleep(0.25)
+        if ages:
+            print(
+                "android frame ages: count=%d ignored=%d last=%.1f ms" % (
+                    ages.get("count", 0), ages.get("ignored", 0),
+                    ages.get("lastAgeMs", 0.0)),
+                flush=True,
+            )
+        check(bool(ages) and ages.get("count", 0) >= 8,
+              "the Android WebView decoded and applied stream frames")
+        check(bool(ages) and abs(ages.get("lastAgeMs", 1e9)) < 2000,
+              "the Android WebView's applied-frame age is sane")
+
+        # Second viewer: protocol client that advertises only the other rung.
+        other_codec = "vp9" if android_codec == "vp8" else "vp8"
+        viewer = await Viewer(host, NO_CODE, f"android-probe-{other_codec}",
+                              {other_codec}).start()
+        if not await viewer.wait_welcome(10):
+            print(f"FAIL: second viewer did not authenticate: {viewer.errors}",
+                  file=sys.stderr)
+            return 1
+        offered = viewer.welcome.get("stream_codecs") or []
+        print(f"second viewer ({other_codec}) welcome stream_codecs: {offered}", flush=True)
+        check(other_codec in offered and android_codec not in offered,
+              f"the second viewer is offered only {other_codec.upper()}")
+
+        first_other = await viewer.wait_frame(
+            lambda f: f["codec"] == STREAM_CODECS[other_codec], args.timeout)
+        check(first_other is not None and first_other["keyframe"],
+              f"the second viewer's first {other_codec.upper()} stream frame is a keyframe")
+
+        await asyncio.sleep(args.seconds)
+
+        ages_after = await cdp.eval(FRAME_AGES_JS)
+        if ages_after:
+            print(
+                "android frame ages after second viewer: count=%d ignored=%d "
+                "last=%.1f ms" % (
+                    ages_after.get("count", 0), ages_after.get("ignored", 0),
+                    ages_after.get("lastAgeMs", 0.0)),
+                flush=True,
+            )
+        check(bool(ages_after) and ages_after.get("count", 0) > samples_before,
+              f"the Android WebView keeps decoding {android_codec.upper()} beside the {other_codec.upper()} viewer")
+
+        diag = await cdp.eval(DIAG_JS) or []
+        codec_ok = any(
+            e.get("ev") == "video.codec"
+            and (e.get("data") or {}).get("result") == "ok"
+            and (e.get("data") or {}).get("codec") == android_codec
+            for e in diag
+        )
+        decode_errors = [
+            e for e in diag
+            if e.get("ev") == "stream.decode" or e.get("ev") == "frame.decode"
+        ]
+        print(f"android diag entries: {len(diag)}; decode errors: {len(decode_errors)}",
+              flush=True)
+        for entry in decode_errors[:5]:
+            print(f"  {entry.get('ev')}: {entry.get('msg')}", flush=True)
+        check(codec_ok,
+              f"the WebView diag records the {android_codec.upper()} decoder probe as ok")
+        check(not decode_errors, "the WebView diag has no decode errors")
+
+        stats = http_json(host.port, "/api/stats", token=api_token)
+        rows = stats.get("sessions") or []
+        by_codec = {s.get("stream_codec"): s for s in rows if s.get("stream_codec")}
+        print("stats while both connected: " + ", ".join(
+            f"{s.get('stream_codec')} frames={s.get('stream_frames')} "
+            f"bytes={s.get('stream_bytes')}" for s in rows), flush=True)
+        check(set(by_codec) == {android_codec, other_codec},
+              f"/api/stats lists two sessions on different rungs ({sorted(by_codec)})")
+        check(all(int(s.get("stream_frames") or 0) > 0 and
+                  int(s.get("stream_bytes") or 0) > 0 for s in by_codec.values()),
+              "each session counts its own stream frames and bytes")
+
+        first_index = next(
+            (i for i, f in enumerate(viewer.frames)
+             if f["codec"] == STREAM_CODECS[other_codec]), None)
+        other_frames = [f for f in viewer.frames
+                        if f["codec"] == STREAM_CODECS[other_codec]]
+        other_ok = first_index is not None and all(
+            f["codec"] == STREAM_CODECS[other_codec]
+            for f in viewer.frames[first_index:])
+        print(f"second viewer frames: {len(viewer.frames)} "
+              f"({other_codec}_stream={len(other_frames)})", flush=True)
+        check(other_ok and len(other_frames) >= 1,
+              f"the second viewer receives {other_codec.upper()} only after its first stream frame")
+
+        png = subprocess.run(
+            [adb_path, "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+        ).stdout
+        is_png = png[:8] == b"\x89PNG\r\n\x1a\n"
+        width = height = 0
+        if is_png and len(png) >= 24:
+            width, height = struct.unpack(">II", png[16:24])
+        out = Path(args.out)
+        out.write_bytes(png)
+        print(f"screenshot: {out} ({len(png)} bytes, {width}x{height})", flush=True)
+        check(is_png and width >= 100 and height >= 100 and len(png) > 2000,
+              f"a screenshot was captured ({len(png)} bytes, {width}x{height})")
+
+        logcat = android.shell("logcat", "-d", "-t", "400")
+        check("FATAL EXCEPTION" not in logcat, "no crash in logcat")
+        alive = android.shell("pidof", PACKAGE).strip()
+        check(bool(alive), f"client process is alive ({alive})")
+
+        text = host.diag_log().read_text(errors="replace")
+        encoder_lines = [line for line in text.splitlines()
+                         if "video.encoder" in line]
+        print(f"diag video.encoder lines: {len(encoder_lines)}", flush=True)
+        for line in encoder_lines:
+            print(f"  {line}", flush=True)
+        check(any(":: built secondary" in line and other_codec in line
+                  for line in encoder_lines),
+              f"the host built the {other_codec.upper()} secondary encoder beside {android_codec.upper()}")
+
+        if cdp.ws is not None:
+            await cdp.ws.close()
+        await viewer.close()
+        viewer = None
+    finally:
+        if viewer is not None:
+            await viewer.close()
+        android.close()
+        host.stop()
+        if not os.environ.get("MOLINK_PROBE_KEEP"):
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if failures:
+        print(f"ANDROID VIEWER PROBE: FAIL ({len(failures)} check(s))",
+              file=sys.stderr)
+        return 1
+    print("ANDROID VIEWER PROBE: PASS")
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", default="backend/build/molink-core")
+    parser.add_argument("--web-root", default="frontend/dist")
+    parser.add_argument("--apk",
+                        default="mobile/android/app/build/outputs/apk/debug/app-debug.apk")
+    parser.add_argument("--adb", default=None)
+    parser.add_argument("--serial", default=None)
+    parser.add_argument("--out", default="android-viewer.png")
+    parser.add_argument("--capture-fps", type=int, default=30)
+    parser.add_argument("--seconds", type=float, default=3.0)
+    parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument("--display", default="",
+                        help="X display for the X11 capture (default: $DISPLAY, then :99)")
+    args = parser.parse_args()
+    if not Path(args.apk).exists():
+        sys.exit(f"APK not found: {args.apk}")
+    sys.exit(asyncio.run(run(args)))
+
+
+if __name__ == "__main__":
+    main()
