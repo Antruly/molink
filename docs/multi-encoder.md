@@ -90,12 +90,22 @@
   不动（模式没变），留下来的 viewer 一帧都不掉。`stream_pair` 增加了这一段：
   编码器跑几帧后丢掉 primary 那一路，剩下的 vp8 链在同一个解码器上继续解，
   且不要求任何关键帧（`promotion asks for no keyframe`）。
-- **未验证**：两台真实客户端（页面 / Android）同时出画，以及「断开一个不影响另一个
-  码流」的端到端时序——需要桌面 portal 授权或真机；本机无人值守时 portal 拒绝
-  第二个实例的 ScreenCast（本轮实测 `SelectSources failed: Unavailable cursor
-  mode 1`，回落 XWayland）。编码器侧的两路并发与解码正确性已由 `stream_pair`
-  钉住（含提升后不插关键帧），选流、切换规则与每 viewer 字节已由 `stream_routing`
-  + `/api/sessions` 钉住，缺的只剩两台真实客户端接入时的观测。
+- **两台观看出画已由探针验证（0.12.467）**：`tools/multi_viewer_probe.py` 在真实 X11
+  宿主（CI 里是 `xvfb-run`，本机 `DISPLAY=:99` 的 Xvfb）上同时接入两个会话客户端：
+  A 在 hello 里只声明 VP9、B 只声明 VP8，解码能力互不重叠。实测两项同时成立：
+  - `welcome.stream_codecs` 分别是 `['vp9','tiles']` 与 `['vp8','tiles']`；A 只收到
+    `vp9_stream`（90 帧）、B 只收到 `vp8_stream`（90 帧），各自首帧为关键帧（此前各有
+    2 帧 `deflate_bgra` 引导瓦片）；`/api/stats` 同时列出 `vp9`（90 帧 / 10326 B）与
+    `vp8`（90 帧 / 10722 B）两行，每个 viewer 的 `stream_frames`/`stream_bytes` 独立计数；
+  - A 断开后宿主把已经在跑的 VP8 secondary 提升为 primary（日志
+    `video.encoder codec=vp8-stream ... :: promoted`，`video.encoder` 里没有
+    `action=rebuild` 或 `:: switched`），B 在 17–18 ms 内（CI 共享 runner 上 181 ms）继续收到 VP8，
+    断开后的 92 帧全部
+    非关键帧（参考链未中断），`/api/stats` 只剩一行 `vp8` 且 `stream_frames` 从 90 增到 182。
+  探针进每个 PR 的 `linux` 作业。它需要 X11 采集源（合成源 `--no-capture` 不构造第二路
+  编码），所以 CI 用 `xvfb-run` 起虚拟显示。
+- **仍未验证**：页面（WebCodecs）与 Android 客户端分别作为两个并发观看端同时解码出画；
+  本探针的观看端走同一条会话协议、声明同样的解码能力，但页面/Android 自身的解码渲染不在其中。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 
