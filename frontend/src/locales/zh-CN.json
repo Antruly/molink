@@ -921,6 +921,7 @@
     "refresh": "刷新",
     "empty": "此文件夹为空",
     "error": "传输失败",
+    "errorWithCode": "{{reason}}（{{code}}）",
     "uploadOffline": "会话未连接，无法上传。",
     "uploadReplyTimeout": "主机未响应上传请求，请稍后重试。",
     "uploadDoneTimeout": "主机未确认文件保存，请检查目标目录后重试。",
