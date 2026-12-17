@@ -284,3 +284,37 @@ AUDIO QUIC PROBE: PASS
 `wire_bytes=21220`（只算 32 字节包头加载荷）与 `stats_bytes=21220` 两个数相等。探针要
 PipeWire 工具、libopus 和 `aioquic`（缺后者时与 `quic_probe.py` 一样引导私有虚拟环境），
 不进 CI runner。
+
+## 9. 订阅生命周期与混合编码（0.12.476）
+
+以上探针都只量一个查看端在订阅期间的收包；`audio_hub` 声明的「Opus 与 PCM 同时订阅
+共用一次采集」「最后一个订阅退掉就停采集」此前只有进程内单测，没有真实宿主上的端到端
+验证。`tools/audio_lifecycle_probe.py` 在同一台播着 440 Hz 测试音的宿主上依次断言：
+
+- 查看端 A 声明 `audio.opus=true` 订阅，拿到 Opus 包（约 75 B/包）且能解出非静音；
+  `/api/stats.audio.listeners` 为 1；
+- 查看端 B 不声明 Opus 加入，A 仍收 Opus（75 B/包）、B 收 PCM（960 B/包 = 24 kHz
+  单声道 20 ms），listeners 变 2；
+- A `audio stop` 后 A 不再收包、B 继续收 PCM（各 1.5 s 窗口），listeners 回到 1；
+- B 也停止后 listeners 回到 0（采集停止）；A 再 `audio start` 恢复收包；
+- 两个会话都断开后 listeners 为 0，新会话 C 仍能在同一宿主上订阅并收包、断开后归零。
+
+本机实测（Ubuntu 26.10，0.12.476 构建）：
+
+```
+$ python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
+ok: viewer A (Opus) receives the stream (72 packets, avg 76 B/packet)
+ok: stats reports one audio listener
+ok: both viewers share one capture (A 74 Opus @75 B, B 74 PCM @960 B)
+ok: stats reports two audio listeners
+ok: audio stop on A left B running (74 PCM packets)
+ok: stats listener count dropped to one after A stopped
+ok: closing the last subscription stops the audio capture
+ok: audio start on A resumed the stream (75 packets)
+ok: closed sessions release their audio subscriptions
+ok: a new viewer can subscribe after everyone left (74 packets)
+AUDIO LIFECYCLE PROBE: PASS
+```
+
+探针要 PipeWire 工具（`pw-play` 等）与 libopus，不进 CI runner；宿主没有回环后端时以
+退出码 2 结束，与其他音频探针一致。

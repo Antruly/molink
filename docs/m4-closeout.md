@@ -76,6 +76,10 @@ QUIC 上，查看端 hello 声明 `audio` 通道与 `audio.opus=true`，从同�
 `0x13` 包（21220 B，107 B/包 = 32 B 包头加 Opus 载荷），libopus 解出 95040 个样本、峰值
 rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/api/stats` 记的
 包数与字节数与查看端一致（198 / 21220，`kbps=43`），见 `docs/linux-audio.md` §8。
+**订阅生命周期与混合编码（0.12.476）**：`tools/audio_lifecycle_probe.py` 在同一宿主上
+同时挂一个 Opus 查看端与一个 PCM 查看端，验证两者共用一次采集（Opus 仍 75 B/包、PCM
+960 B/包）、停掉一个不影响另一个、全部退订后 `/api/stats.audio.listeners` 归零、重新
+订阅与新会话都能恢复收包，见 `docs/linux-audio.md` §9。
 
 ## 2. 多显示器
 
@@ -284,6 +288,7 @@ python3 tools/test-release-notify.py
 # 有声卡的机器上：
 ./backend/build/molink-core-pulse-audio-test
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
+python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
