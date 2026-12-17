@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "capture/frame_encode.h"
+#include "capture/remote_cursor_gate.h"
 #include "platform/damage_region.h"
 #include "protocol/frame_packet.h"
 
@@ -43,7 +44,9 @@ uint64_t epoch_us() {
 class gdi_capture final : public capture_base {
  public:
   explicit gdi_capture(const capture_options& options)
-      : capture_base(options.fps), options_(options) {}
+      : capture_base(options.fps),
+        options_(options),
+        cursor_gate_(options.show_remote_cursor) {}
   ~gdi_capture() override { stop(); }
 
   bool start(std::string& err) override {
@@ -100,6 +103,11 @@ class gdi_capture final : public capture_base {
   /// /api/stats still reports it so a panel shows one vocabulary per host.
   std::string damage_mode() const override { return "timer-only"; }
   bool is_real() const override { return true; }
+  /// The cursor is reported separately; BitBlt SRCCOPY does not include it.
+  bool remote_cursor() const override { return cursor_gate_.enabled(); }
+  void set_show_remote_cursor(bool enabled) override {
+    cursor_gate_.set_enabled(enabled);
+  }
 
   std::vector<display_info> displays() const override {
     return {current_display_info()};
@@ -181,7 +189,6 @@ class gdi_capture final : public capture_base {
         const auto grab_end = std::chrono::steady_clock::now();
         note_grab(true, width_, height_);
         publish_frame();
-        update_cursor();
         if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
           static thread_local uint64_t last_log = 0;
           const auto frame_end = std::chrono::steady_clock::now();
@@ -198,6 +205,14 @@ class gdi_capture final : public capture_base {
                          grab_ms, frame_ms, target_fps());
           }
         }
+      }
+      // Cursor publishing follows the live setting: off clears the viewer's
+      // cursor once and stops sampling; on refreshes it every tick even when
+      // BitBlt failed (a hidden cursor must not linger).
+      if (cursor_gate_.take_clear_needed()) {
+        set_cursor(hidden_cursor_snapshot());
+      } else if (cursor_gate_.should_poll()) {
+        update_cursor();
       }
       next += std::chrono::milliseconds(1000 / std::max(1, target_fps()));
       auto now = std::chrono::steady_clock::now();
@@ -364,6 +379,7 @@ class gdi_capture final : public capture_base {
   }
 
   void update_cursor() {
+    if (!cursor_gate_.should_poll()) return;
     CURSORINFO info{};
     info.cbSize = sizeof(info);
     if (!GetCursorInfo(&info)) return;
@@ -390,6 +406,7 @@ class gdi_capture final : public capture_base {
       snapshot.hotspot_y = cursor_bitmap_.hotspot_y;
       snapshot.rgba = cursor_bitmap_.rgba;
     }
+    cursor_gate_.note_published();
     set_cursor(std::move(snapshot));
   }
 
@@ -459,6 +476,7 @@ class gdi_capture final : public capture_base {
   }
 
   capture_options options_;
+  remote_cursor_gate cursor_gate_;
   uint64_t capture_start_us_ = 0;
   uint64_t capture_done_us_ = 0;
   uint64_t trigger_us_ = 0;

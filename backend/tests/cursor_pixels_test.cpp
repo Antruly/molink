@@ -6,10 +6,12 @@
 #include <vector>
 
 #include "capture/cursor_pixels.h"
+#include "capture/remote_cursor_gate.h"
 
 namespace {
 
 using molink::cursor_shape_serial;
+using molink::remote_cursor_gate;
 using molink::rgba_from_premultiplied_bgra;
 
 int g_failures = 0;
@@ -118,6 +120,40 @@ void test_serial_tracks_the_painted_shape() {
          "a changed size changes the serial");
 }
 
+void test_remote_cursor_gate() {
+  // Off from startup: the capture loop must not sample the OS pointer and has
+  // nothing to clear, so update_cursor()/set_cursor() produce no snapshot.
+  remote_cursor_gate off(false);
+  expect(!off.should_poll(), "disabled gate does not poll the pointer");
+  expect(!off.take_clear_needed(), "disabled gate with nothing published sends nothing");
+
+  // Enabling starts producing snapshots; the viewer sees the remote cursor.
+  off.set_enabled(true);
+  expect(off.should_poll(), "enabled gate polls the pointer");
+  expect(!off.take_clear_needed(), "enabled gate never asks for a hide");
+  off.note_published();  // what update_cursor() does when it emits a snapshot
+
+  // Turning it off mid-session stops polling and asks for exactly one hidden
+  // snapshot so the viewer drops the cursor it was already painting.
+  off.set_enabled(false);
+  expect(!off.should_poll(), "turning the gate off stops polling");
+  expect(off.take_clear_needed(), "disabling after a publish hides the cursor once");
+  expect(!off.take_clear_needed(), "the hide is emitted only once");
+
+  // Disabling without a prior publish must not inject a stray hide.
+  remote_cursor_gate never(false);
+  never.set_enabled(true);
+  never.set_enabled(false);
+  expect(!never.take_clear_needed(), "never-published cursor needs no hide");
+
+  // Re-enabling after a hide resumes polling and can hide again later.
+  off.set_enabled(true);
+  expect(off.should_poll(), "re-enabled gate polls again");
+  off.note_published();
+  off.set_enabled(false);
+  expect(off.take_clear_needed(), "a second off toggle hides the new cursor");
+}
+
 }  // namespace
 
 int main() {
@@ -125,6 +161,7 @@ int main() {
   test_row_padding_is_not_read();
   test_rejects_bad_geometry();
   test_serial_tracks_the_painted_shape();
+  test_remote_cursor_gate();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d of %d cursor pixel checks failed\n", g_failures,

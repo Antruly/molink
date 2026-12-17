@@ -4,6 +4,11 @@
 /// loudly with a reason instead.
 export const kHandshakeDeadlineMs = 12000
 
+/// Once the local core reports `relay-progress` (the relay endpoint accepted
+/// our join and the two sides are pairing), the wait is no longer a dead
+/// socket: give the peer up to 45 seconds to attach.
+export const kRelayJoinDeadlineMs = 45000
+
 /// A welcome without a single picture is just as useless: the host may be
 /// locked on the Winlogon desktop, busy, or not allowed to capture.
 export const kFirstFrameDeadlineMs = 12000
@@ -69,6 +74,14 @@ export class ConnectWatchdog {
       this.handshakeHandle = null
       this.onExpire('handshake')
     }, ms)
+  }
+
+  /// Relay pairing is bidirectional: the endpoint acknowledged this side, so
+  /// extend the handshake window instead of treating the wait as a dead host.
+  /// Only an armed handshake is extended; after welcome the deadline is gone.
+  noteRelayProgress(ms: number = kRelayJoinDeadlineMs): void {
+    if (this.handshakeHandle === null) return
+    this.armHandshake(ms)
   }
 
   /// Called once the welcome arrives: the handshake half is done. A desktop

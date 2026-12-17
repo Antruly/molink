@@ -128,6 +128,10 @@ export interface SessionTab {
   /// Directory device ID; the connection then tries ICE through the local
   /// core before falling back to the direct address.
   deviceId?: string
+  /// Explicit transport policy for this session's connection (includes the
+  /// Windows 7 TCP-only override). Kept so reconnects in a secondary window
+  /// keep the same policy even if the window's stored setting differs.
+  forceRelay?: boolean
   phase: ClientPhase
   welcome: Welcome | null
   frame: Frame | null
@@ -149,6 +153,8 @@ export interface SessionTab {
   path?: string
   /// Wire protocol reported live: websocket | quic | udp | tcp.
   protocol?: string
+  /// The relay endpoint accepted this side and the host is joining.
+  relayJoining?: boolean
   /// The client core is decoding AV1 patches for this session.
   av1Active?: boolean
   /// Host is streaming H.264 for this tab (the low-delay stream).
@@ -290,9 +296,14 @@ interface AppState {
   /// In-memory only: the dialog was answered this page session. An
   /// unremembered answer silences it until the next launch.
   comboForwardAnswered: boolean
-  /// What the window's close button does while a session tab is open:
-  /// ask once, hide to the tray, or close the session tab.
-  windowCloseBehavior: 'ask' | 'tray' | 'tab'
+  /// What the window's close button does while session tabs are open once the
+  /// user has chosen "remember my choice": hide to the tray, close only the
+  /// current tab, or close every session tab and the window.
+  windowCloseBehavior: 'tray' | 'tab' | 'all'
+  /// Ask before closing a window that carries two or more remote session
+  /// tabs. On by default; checking "remember my choice" turns it off, and the
+  /// Settings switch restores it.
+  askOnCloseMultiple: boolean
   /// Default picture preset for a new session. Only affects this machine when
   /// it is the viewer/controller; a host:port with a remembered choice wins.
   defaultPreset: SessionPresetId
@@ -373,7 +384,15 @@ interface AppState {
   setComboForwardAsked: (choice: ComboForwardChoice | null) => void
   /// Marks the dialog answered for this page session; never persisted.
   markComboForwardAnswered: () => void
-  setWindowCloseBehavior: (behavior: 'ask' | 'tray' | 'tab') => void
+  setWindowCloseBehavior: (behavior: 'tray' | 'tab' | 'all') => void
+  setAskOnCloseMultiple: (ask: boolean) => void
+  /// Stores both "remember my choice" fields in one update so a concurrent
+  /// write cannot leave the old action paired with the new ask flag.
+  rememberCloseChoice: (behavior: 'tray' | 'tab' | 'all') => void
+  /// Re-read the close-preference fields from ui.json. A secondary window is a
+  /// separate process, so a Settings change made in the main window would not
+  /// otherwise reach its close dialog.
+  syncClosePreferences: () => Promise<void>
   /// Sets the default preset for future sessions (viewer-side only).
   setDefaultPreset: (preset: SessionPresetId) => void
   /// Changes one tab's preset and remembers it for that host:port.
@@ -468,6 +487,7 @@ interface AppState {
     deviceId?: string,
     platform?: string,
     avatar?: string,
+    forceRelay?: boolean,
   ) => string
   closeTab: (id: string) => void
   setActiveTab: (id: string) => void
@@ -496,6 +516,7 @@ const NEW_CONNECTION_MODE_KEY = 'molink.newConnectionMode'
 const REMOTE_CLIPBOARD_FILES_KEY = 'molink.remoteClipboardFiles'
 const CLIPBOARD_VIRTUAL_FILES_KEY = 'molink.clipboardVirtualFiles'
 const CLOSE_BEHAVIOR_KEY = 'molink.closeBehavior'
+const ASK_ON_CLOSE_KEY = 'molink.askOnCloseMultiple'
 const QUALITY_MODE_KEY = 'molink.qualityMode'
 const DEFAULT_PRESET_KEY = 'molink.defaultPreset'
 const RECENT_KEY = 'molink.recents'
@@ -891,6 +912,8 @@ export const useAppStore = create<AppState>((set, get) => {
     presets: get().presets,
     advancedQuality: get().advancedQuality,
     advanced: get().advanced,
+    windowCloseBehavior: get().windowCloseBehavior,
+    askOnCloseMultiple: get().askOnCloseMultiple,
     sessions: sessionStore.persistedRecords(),
   })
 
@@ -1004,7 +1027,18 @@ export const useAppStore = create<AppState>((set, get) => {
     comboForwardAnswered: false,
     windowCloseBehavior: (() => {
       const saved = readStorage(CLOSE_BEHAVIOR_KEY)
-      return saved === 'tray' || saved === 'tab' ? saved : 'ask'
+      return saved === 'tray' || saved === 'tab' || saved === 'all'
+        ? saved
+        : 'all'
+    })(),
+    askOnCloseMultiple: (() => {
+      const saved = readStorage(ASK_ON_CLOSE_KEY)
+      if (saved === '1') return true
+      if (saved === '0') return false
+      // Older builds stored only the remembered action; a remembered action
+      // means the user already chose "do not ask again".
+      const legacy = readStorage(CLOSE_BEHAVIOR_KEY)
+      return legacy !== 'tray' && legacy !== 'tab' && legacy !== 'all'
     })(),
     defaultPreset: initialDefaultPreset(),
     presets: initialPresets(),
@@ -1146,6 +1180,44 @@ export const useAppStore = create<AppState>((set, get) => {
     setWindowCloseBehavior: (behavior) => {
       writeStorage(CLOSE_BEHAVIOR_KEY, behavior)
       set({ windowCloseBehavior: behavior })
+      persistUiPreferencesNow()
+    },
+
+    setAskOnCloseMultiple: (ask) => {
+      writeStorage(ASK_ON_CLOSE_KEY, ask ? '1' : '0')
+      set({ askOnCloseMultiple: ask })
+      persistUiPreferencesNow()
+    },
+
+    rememberCloseChoice: (behavior) => {
+      writeStorage(CLOSE_BEHAVIOR_KEY, behavior)
+      writeStorage(ASK_ON_CLOSE_KEY, '0')
+      set({ windowCloseBehavior: behavior, askOnCloseMultiple: false })
+      persistUiPreferencesNow()
+    },
+
+    syncClosePreferences: async () => {
+      const token = get().token
+      if (!token || !get().localMode) return
+      try {
+        const prefs = await fetchUiPreferences(token)
+        const next: Partial<AppState> = {}
+        if (typeof prefs.askOnCloseMultiple === 'boolean') {
+          next.askOnCloseMultiple = prefs.askOnCloseMultiple
+          writeStorage(ASK_ON_CLOSE_KEY, prefs.askOnCloseMultiple ? '1' : '0')
+        }
+        if (
+          prefs.windowCloseBehavior === 'tray' ||
+          prefs.windowCloseBehavior === 'tab' ||
+          prefs.windowCloseBehavior === 'all'
+        ) {
+          next.windowCloseBehavior = prefs.windowCloseBehavior
+          writeStorage(CLOSE_BEHAVIOR_KEY, prefs.windowCloseBehavior)
+        }
+        if (Object.keys(next).length > 0) set(next)
+      } catch {
+        // Keep the local copy when the core is unavailable.
+      }
     },
 
     setDefaultPreset: (preset) => {
@@ -1369,6 +1441,18 @@ export const useAppStore = create<AppState>((set, get) => {
         sessionStore.applyStoredPreferences(remember, prefs.sessions)
         writeStorage(REMEMBER_DEVICE_KEY, remember ? '1' : '0')
         next.rememberDevice = remember
+        if (typeof prefs.askOnCloseMultiple === 'boolean') {
+          next.askOnCloseMultiple = prefs.askOnCloseMultiple
+          writeStorage(ASK_ON_CLOSE_KEY, prefs.askOnCloseMultiple ? '1' : '0')
+        }
+        if (
+          prefs.windowCloseBehavior === 'tray' ||
+          prefs.windowCloseBehavior === 'tab' ||
+          prefs.windowCloseBehavior === 'all'
+        ) {
+          next.windowCloseBehavior = prefs.windowCloseBehavior
+          writeStorage(CLOSE_BEHAVIOR_KEY, prefs.windowCloseBehavior)
+        }
         set(next)
       } catch {
         // Keep the local copy when the core is unavailable.
@@ -1840,7 +1924,8 @@ export const useAppStore = create<AppState>((set, get) => {
                     intent: SessionIntent = 'desktop',
                     deviceId,
                     platform,
-                    avatar) => {
+                    avatar,
+                    forceRelay?: boolean) => {
       const id = `session-${nextId++}`
       const trimmedToken = token.trim()
       const trimmedHost = host.trim()
@@ -1857,6 +1942,13 @@ export const useAppStore = create<AppState>((set, get) => {
       // create panes only when a drawer is opened.
       const paneId =
         intent === 'desktop' ? undefined : `pane-${nextPaneId++}`
+      // Windows 7's UDP stack and fragmentation path are not reliable for
+      // this app; keep that client on TCP (relay or direct WebSocket) and
+      // skip ICE entirely. The relay's file_data path is TCP too.
+      const windows7 =
+        typeof navigator !== 'undefined' &&
+        /Windows NT 6\.1/i.test(navigator.userAgent)
+      const relayOnly = (forceRelay ?? get().forceRelay) || windows7
       const tab: SessionTab = {
         id,
         label: label?.trim() || host,
@@ -1864,6 +1956,7 @@ export const useAppStore = create<AppState>((set, get) => {
         port,
         token: trimmedToken,
         deviceId,
+        forceRelay: relayOnly,
         preset,
         advanced,
         runtimeTabId: id,
@@ -1995,14 +2088,8 @@ export const useAppStore = create<AppState>((set, get) => {
           self.localMode ? self.device?.device_name ?? '' : ''
         const clientId =
           self.localMode ? self.device?.device_id ?? '' : ''
-        // Windows 7's UDP stack and fragmentation path are not reliable for
-        // this app; keep that client on TCP (relay or direct WebSocket) and
-        // skip ICE entirely. The relay's file_data path is TCP too.
-        const windows7 =
-          typeof navigator !== 'undefined' &&
-          /Windows NT 6\.1/i.test(navigator.userAgent)
         connection.connect(tab.host, port, trimmedToken, requestAccess,
-                           deviceId, self.forceRelay || windows7,
+                           deviceId, relayOnly,
                            clientName, clientId, self.twoFactorCode || '',
                            intent)
         if (trimmedToken !== '') {

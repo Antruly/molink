@@ -376,6 +376,32 @@ def main() -> int:
         check("previous run" not in log.read_text(encoding="utf-8"),
               "--force replaces the old log content")
 
+        # 7b. --force on a reused log path must not inherit the previous run's
+        # verdict files: a leftover `.stopped` makes --progress call the fresh
+        # run stopped (exit 6) from its first cycle on, and a leftover
+        # `.report` reads as this run's verdict before it has one.
+        stale_stop = log.with_name(log.name + ".stopped")
+        stale_report = log.with_name(log.name + ".report")
+        stale_md = log.with_name(log.name + ".report.md")
+        for sidecar in (stale_stop, stale_report, stale_md):
+            sidecar.write_text("previous verdict\n", encoding="utf-8")
+        log.write_text("previous run\n", encoding="utf-8")
+        cleared = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(free_port()),
+             "--workdir", str(workdir), "--log", str(log),
+             "--minutes", "1", "--no-report", "--force"],
+            capture_output=True, text=True, timeout=60)
+        check(cleared.returncode == 0,
+              f"--force with old sidecars runs: {cleared.returncode} "
+              f"{cleared.stdout} {cleared.stderr}")
+        leftover = [p.name for p in (stale_stop, stale_report, stale_md)
+                    if p.exists()]
+        check(not leftover,
+              f"old verdict files are removed from a reused log path: {leftover}")
+        check(f"cleared stale {stale_stop}" in cleared.stdout,
+              f"launcher names the cleared sidecar: {cleared.stdout}")
+
         held_lock = workdir / "soak.lock"
         with open(held_lock, "a+") as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -463,6 +489,67 @@ def main() -> int:
             if stopped.poll() is None:
                 stopped.kill()
                 stopped.wait()
+
+        # 8b. A run stopped from outside saves its verdict beside the log as
+        #     well: the stop note alone only says it was interrupted, and a
+        #     transient unit's stdout is the journal. The saved report reads
+        #     the note, so the reason names the signal without another run.
+        report_pidfile = tmp_path / "probe-report.pid"
+        report_stop_log = tmp_path / "stop-report.log"
+        env = dict(os.environ, SOAK_STUB_PROBE_PID=str(report_pidfile))
+        stopped_report = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(sleep_probe), "--port", str(free_port()),
+             "--workdir", str(tmp_path / "cfg-stop-report"),
+             "--log", str(report_stop_log),
+             "--minutes", "1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        assert stopped_report.stdout is not None
+        try:
+            host_pid = None
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                line = stopped_report.stdout.readline()
+                if not line:
+                    break
+                if "host pid=" in line:
+                    host_pid = int(line.split("host pid=")[1].split()[0])
+                    break
+            check(host_pid is not None,
+                  "reporting launcher reported the host pid")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not report_pidfile.exists():
+                time.sleep(0.1)
+            check(report_pidfile.exists(), "reporting run's probe started")
+            stopped_report.send_signal(signal.SIGTERM)
+            try:
+                rc = stopped_report.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                stopped_report.kill()
+                stopped_report.wait()
+                raise AssertionError(
+                    "reporting launcher did not exit on SIGTERM in 30s")
+            check(rc == 128 + signal.SIGTERM,
+                  f"reporting stop exit code: {rc}")
+            out = stopped_report.stdout.read()
+            stop_text = Path(str(report_stop_log) + ".report")
+            stop_md = Path(str(report_stop_log) + ".report.md")
+            text_body = (stop_text.read_text(encoding="utf-8")
+                         if stop_text.is_file() else "")
+            md_body = (stop_md.read_text(encoding="utf-8")
+                       if stop_md.is_file() else "")
+            check(stop_text.is_file() and "soak report: FAIL" in text_body
+                  and "run was stopped by SIGTERM" in text_body,
+                  f"stopped run saves its verdict: rc={rc} {text_body!r}")
+            check(md_body.startswith("soak report: FAIL")
+                  and "run was stopped by SIGTERM" in md_body,
+                  f"stopped run saves a paste-ready verdict: {md_body!r}")
+            check(f"report={stop_text} markdown={stop_md}" in out,
+                  f"launcher names the stopped run's report files: {out}")
+        finally:
+            if stopped_report.poll() is None:
+                stopped_report.kill()
+                stopped_report.wait()
 
     print("PASS: soak launch")
     return 0

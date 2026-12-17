@@ -44,6 +44,9 @@ class capture_switch final : public capture_source {
   bool running() const override;
   std::string backend() const override;
   std::string damage_mode() const override;
+  bool embedded_cursor() const override;
+  bool remote_cursor() const override;
+  void set_show_remote_cursor(bool enabled) override;
   tile_format frame_format() const override;
   std::shared_ptr<const captured_frame> latest() const override;
   std::shared_ptr<const captured_frame> find(uint32_t seq) const override;
@@ -112,6 +115,10 @@ class capture_switch final : public capture_source {
   // Settings cached so a freshly built backend starts in the same state as the
   // one it replaces.
   std::atomic<bool> active_{false};
+  /// Live cursor setting; only replayed once it was explicitly set, so a
+  /// freshly built source keeps the option the factory gave it.
+  std::atomic<bool> show_remote_cursor_{false};
+  std::atomic<bool> show_remote_cursor_set_{false};
   std::atomic<int> target_fps_{0};
   std::atomic<int> quality_{static_cast<int>(quality_mode::balanced)};
   std::atomic<bool> av1_allowed_{false};

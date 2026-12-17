@@ -58,6 +58,7 @@
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "session_controller.h"
+#include "video_mode.h"
 #include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
 #include "transport/dataplane.h"
@@ -3512,6 +3513,9 @@ app.get("/api/state",
                  before.keyframe_interval_seconds);
              const int stream_enter = query_int(
                  "stream_enter_percent", before.stream_enter_percent);
+             const bool video_choice_changed =
+                 req.query("video_mode") != nullptr ||
+                 req.query("stream_codec") != nullptr;
 
              if (speed != "auto" && speed != "fast" && speed != "balanced" &&
                  speed != "quality") {
@@ -3573,6 +3577,17 @@ app.get("/api/state",
                deps.capture->set_keyframe_interval_ms(
                    keyframe_interval > 0 ? keyframe_interval * 1000 : 120000);
                deps.capture->set_stream_enter_percent(stream_enter);
+               if (video_choice_changed) {
+                 // The settings page changes video_mode / stream_codec here.
+                 // Apply the same group of capture calls as the socket
+                 // video-mode/stream-codec messages, otherwise the stored
+                 // choice alone leaves the capture's forced/locked flags (and
+                 // codec allow bits) stale and the movement heuristic drops
+                 // "仅使用视频流" back to tiles.
+                 const app_settings after = deps.auth->settings();
+                 apply_video_choice(*deps.capture, after.video_mode,
+                                    after.stream_codec);
+               }
              }
              log_remote_setting_change(req, "encoding");
              resp.set_header("Cache-Control", "no-store").json(encoding_json());
@@ -3875,6 +3890,13 @@ app.get("/api/state",
              // switch applies immediately without a restart.
              deps.auth->set_server_insecure_tls(server_insecure_tls);
              deps.auth->set_show_remote_cursor(show_remote_cursor);
+             // Apply it to the live capture source now: the next capture tick
+             // stops polling the host pointer (and clears the viewer's
+             // cursor) or resumes reporting it, without restarting the
+             // session.
+             if (deps.capture) {
+               deps.capture->set_show_remote_cursor(show_remote_cursor);
+             }
              // The session controller reads this through a live callback, so
              // the next forward-open is refused or allowed without a restart.
              deps.auth->set_port_forward_enabled(port_forward_enabled);

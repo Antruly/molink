@@ -19,6 +19,7 @@
 #endif
 
 #include "protocol/frame_packet.h"
+#include "transport/relay_join_log.h"
 
 namespace molink {
 namespace {
@@ -61,6 +62,30 @@ void quic_relay_transport::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void quic_relay_transport::set_progress_handler(
+    std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+  if (join_acknowledged_ && !ready_ && progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void quic_relay_transport::notify_progress() {
+  if (progress_notified_) return;
+  progress_notified_ = true;
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void quic_relay_transport::log_join_failed(const std::string& reason) {
+  if (ready_ || join_failed_logged_) return;
+  join_failed_logged_ = true;
+  relay_join::failed(connect_id_, host_, port_, "quic", reason);
+}
+
 void quic_relay_transport::set_handlers(text_handler on_text,
                                         binary_handler on_binary,
                                         close_handler on_close) {
@@ -72,6 +97,7 @@ void quic_relay_transport::set_handlers(text_handler on_text,
 void quic_relay_transport::start() {
   if (started_) return;
   started_ = true;
+  relay_join::begin(connect_id_, host_, port_, "quic");
 #if !UVCPP_QUIC_ENABLE
   fail("this build has no QUIC");
 #else
@@ -138,8 +164,14 @@ void quic_relay_transport::on_connected(int status) {
   handshake["token"] = token_;
   std::string line = handshake.dump();
   line.push_back('\n');
-  write_bytes(reinterpret_cast<const uint8_t*>(line.data()), line.size(),
-              nullptr);
+  if (write_bytes(reinterpret_cast<const uint8_t*>(line.data()), line.size(),
+                  nullptr)) {
+    if (!closed_ && !join_acknowledged_) {
+      join_acknowledged_ = true;
+      relay_join::acknowledged(connect_id_, host_, port_, "quic");
+      notify_progress();
+    }
+  }
 }
 #else
 void quic_relay_transport::on_connected(int status) { (void)status; }
@@ -189,7 +221,9 @@ void quic_relay_transport::on_read(const uint8_t* data, std::size_t len) {
 }
 
 void quic_relay_transport::become_ready() {
+  if (ready_ || closed_) return;
   ready_ = true;
+  relay_join::ok(connect_id_, host_, port_, "quic");
   std::weak_ptr<quic_relay_transport> weak = weak_from_this();
   auto link = std::make_shared<stream_transport>(
       [weak](const uint8_t* data, std::size_t len) {
@@ -277,9 +311,9 @@ void quic_relay_transport::on_write(int status) {
 
 void quic_relay_transport::close(int code, const std::string& reason) {
   (void)code;
-  (void)reason;
   if (closed_) return;
   closed_ = true;
+  if (reason != "gone") log_join_failed(reason);
   fail_pending();
 #if UVCPP_QUIC_ENABLE
   if (client_ && client_->connection() != nullptr) {
@@ -303,6 +337,7 @@ void quic_relay_transport::deliver_close(int code,
 
 void quic_relay_transport::on_link_closed(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   fail_pending();
   deliver_close(transport_close::policy, reason);
@@ -310,6 +345,7 @@ void quic_relay_transport::on_link_closed(const std::string& reason) {
 
 void quic_relay_transport::fail(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   fail_pending();
 #if UVCPP_QUIC_ENABLE

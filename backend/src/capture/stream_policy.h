@@ -24,8 +24,11 @@ namespace molink {
 ///  * movement is averaged over `window_ms` (500 ms), not taken from one frame;
 ///  * entering needs an average at or above `enter_fraction` for
 ///    `enter_dwell_ms`;
-///  * leaving needs an average at or below `exit_fraction` (60 % of the enter
-///    threshold, a real hysteresis band) for `exit_dwell_ms` (2.5 s);
+///  * once streaming, a still picture stays on the stream (tiles are the
+///    pre-entry path and the no-encoder fallback); `stay_streaming = false`
+///    optionally restores the old exit hysteresis, where leaving needed an
+///    average at or below `exit_fraction` (60 % of the enter threshold) for
+///    `exit_dwell_ms` (2.5 s);
 ///  * no switch at all within `cooldown_ms` of the previous one;
 ///  * the caller may veto a switch (`allow_switch` false) while a pointer drag
 ///    is in flight, the send queue is backed up, or the encoder is blocking.
@@ -81,6 +84,12 @@ struct stream_policy {
   }
 
   bool streaming = false;
+  /// Once the stream is on, a still picture does not hand the picture back to
+  /// tiles: the movement heuristic only decides when to *enter* the stream.
+  /// Tiles remain the initial path before the first enter and the fallback
+  /// when no encoder is usable (the caller rolls the policy back in that
+  /// case). Set false only to restore the old still-screen exit hysteresis.
+  bool stay_streaming = true;
   /// True while the content is close to the enter threshold, so the caller can
   /// prepare the stream encoder.
   bool armed = false;
@@ -119,6 +128,10 @@ struct stream_policy {
       if (in_cooldown(now_ms)) return false;
       stream_switch(true, now_ms);
       return true;
+    }
+    if (stay_streaming) {
+      exiting = false;
+      return false;
     }
     if (average_ > exit_fraction) {
       exiting = false;

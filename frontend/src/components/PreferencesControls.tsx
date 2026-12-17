@@ -18,6 +18,7 @@ import {
   Timer,
   Volume2,
   Waves,
+  X,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -854,6 +855,10 @@ export function PreferencesControls({
   const setKeyboardGrab = useAppStore((state) => state.setKeyboardGrab)
   const localIme = useAppStore((state) => state.localIme)
   const setLocalIme = useAppStore((state) => state.setLocalIme)
+  const askOnCloseMultiple = useAppStore((state) => state.askOnCloseMultiple)
+  const setAskOnCloseMultiple = useAppStore(
+    (state) => state.setAskOnCloseMultiple,
+  )
   const comboForwardAsked = useAppStore((state) => state.comboForwardAsked)
   const grabApplicable = keyboardGrabApplicable()
   const [grabAvailable, setGrabAvailable] = useState(() =>
@@ -964,6 +969,23 @@ export function PreferencesControls({
                 setNewConnectionMode(enabled ? 'sessions' : 'tab')
               }
               label={t('settings.newConnectionWindow')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                <X size={14} className="text-accent" />
+                {t('settings.askOnCloseMultiple')}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-muted">
+                {t('settings.askOnCloseMultipleHint')}
+              </div>
+            </div>
+            <Toggle
+              checked={askOnCloseMultiple}
+              onChange={setAskOnCloseMultiple}
+              label={t('settings.askOnCloseMultiple')}
             />
           </div>
 

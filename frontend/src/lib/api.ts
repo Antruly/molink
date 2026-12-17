@@ -254,6 +254,10 @@ export interface UiPreferences {
   /// the native shell through ui.json so a restarted client can reconnect
   /// without spending another verification code.
   sessions?: Record<string, { token: string; savedAt: number }>
+  /// Remembered answer for closing a window with multiple session tabs.
+  windowCloseBehavior?: 'tray' | 'tab' | 'all'
+  /// Whether closing a window with two or more session tabs asks first.
+  askOnCloseMultiple?: boolean
 }
 
 export interface ServerState {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -140,6 +141,46 @@ inline void apply_video_mode(Capture& capture, const std::string& video_mode,
                             stream_always_for(video_mode, preference));
   capture.set_stream_locked(codec_available && stream_locked_for(preference));
   capture.set_stream_enter_percent(enter_percent);
+}
+
+/// Applies an explicit video path/codec choice (settings save, toolbar
+/// `video-mode`/`stream-codec` message) to a capture source in one step.
+///
+/// Both the HTTP settings route and the session socket route call this, so a
+/// choice made in one place behaves exactly like the same choice made in the
+/// other. It sets the forced/locked flags, the per-codec allowed flags (an
+/// explicit encoder enables just itself, "tiles" disables every stream codec),
+/// and nudges the capture into the stream for any non-tiles codec. Keeping
+/// the nudge and the flags together is what makes the settings page take
+/// effect immediately instead of waiting for the next supervisor tick.
+template <typename Capture>
+inline void apply_video_choice(Capture& capture, const std::string& video_mode,
+                               const std::string& codec,
+                               uint64_t request_ms = 15000) {
+  const std::string mode = normalize_video_mode(video_mode);
+  const std::string preference = codec.empty() ? "auto" : codec;
+  const bool stream_always = stream_always_for(mode, preference);
+  capture.set_stream_always(stream_always);
+  capture.set_stream_locked(stream_locked_for(preference));
+  if (preference != "auto") {
+    capture.set_av1_stream_allowed(preference == "av1");
+    capture.set_h264_stream_allowed(preference == "h264");
+    capture.set_vp9_stream_allowed(preference == "vp9");
+    capture.set_vp8_stream_allowed(preference == "vp8");
+  } else if (mode == "tiles") {
+    // The explicit tiles mode must not keep streaming until the supervisor's
+    // next tick: close every encoder right away.
+    capture.set_av1_stream_allowed(false);
+    capture.set_h264_stream_allowed(false);
+    capture.set_vp9_stream_allowed(false);
+    capture.set_vp8_stream_allowed(false);
+  }
+  // An explicit encoder overrides the tiles video mode, so it still gets the
+  // stream nudge; plain tiles never does.
+  if (preference != "tiles" &&
+      (mode != "tiles" || is_explicit_stream_codec(preference))) {
+    capture.request_stream(request_ms);
+  }
 }
 
 }  // namespace molink

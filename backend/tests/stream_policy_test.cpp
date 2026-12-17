@@ -45,8 +45,52 @@ void test_short_burst_does_not_enter() {
   expect(policy.epoch() == 0, "a rejected burst does not bump the epoch");
 }
 
-void test_leaves_after_exit_dwell() {
+void test_stream_mode_never_leaves_on_still() {
+  // "仅使用视频流": once the stream is forced on, a still picture (moving=0)
+  // must not hand the picture back to tiles.
   molink::stream_policy policy;
+  expect(policy.force(true, 0), "stream mode enters the stream");
+  expect(policy.streaming, "streaming");
+  for (uint64_t t = 100; t <= 10000; t += 100) {
+    expect(!policy.note(0.0, t), "stream mode ignores a still picture");
+  }
+  expect(policy.streaming, "stream mode stays streaming at moving=0");
+  expect(policy.epoch() == 1, "no switch happened after entering");
+}
+
+void test_auto_mode_stays_streaming_after_entry() {
+  // Auto still enters on movement, but once the stream is on a still screen
+  // does not send it back to tiles.
+  molink::stream_policy policy;
+  policy.note(0.40, 0);
+  policy.note(0.40, 500);  // enters
+  expect(policy.streaming, "auto entered the stream after the enter dwell");
+  for (uint64_t t = 600; t <= 12000; t += 100) {
+    expect(!policy.note(0.0, t),
+           "auto does not drop to tiles when the picture goes still");
+  }
+  expect(policy.streaming, "auto stays streaming at moving=0");
+  expect(policy.epoch() == 1, "staying streaming does not bump the epoch");
+}
+
+void test_tiles_mode_never_enters() {
+  // Tiles mode (or a viewer set with no decodable codec) feeds the policy
+  // with allow_switch=false: movement never enters the stream.
+  molink::stream_policy policy;
+  expect(policy.stay_streaming, "auto/stream default keeps an active stream");
+  for (uint64_t t = 0; t <= 5000; t += 100) {
+    expect(!policy.note(0.60, t, /*allow_switch=*/false),
+           "tiles mode ignores movement");
+  }
+  expect(!policy.streaming, "tiles mode stays on tiles");
+  expect(policy.epoch() == 0, "tiles mode never bumps the epoch");
+}
+
+void test_legacy_exit_hysteresis_still_available() {
+  // stay_streaming=false restores the old still-screen exit for callers that
+  // explicitly ask for it (the capture keeps the default on).
+  molink::stream_policy policy;
+  policy.stay_streaming = false;
   policy.note(0.40, 0);
   policy.note(0.40, 500);  // enters
   expect(policy.streaming, "streaming after the enter dwell");
@@ -57,10 +101,10 @@ void test_leaves_after_exit_dwell() {
       break;
     }
   }
-  expect(switched_at != 0, "the still picture eventually leaves the stream");
+  expect(switched_at != 0, "the opt-out still leaves the stream");
   expect(switched_at >= 3000 && switched_at <= 3500,
          "the exit waited for the 2.5 s dwell");
-  expect(!policy.streaming, "back on tiles");
+  expect(!policy.streaming, "back on tiles with the opt-out");
   expect(policy.epoch() == 2, "the exit bumped stream_epoch_id too");
 }
 
@@ -79,6 +123,7 @@ void test_hysteresis_keeps_the_stream() {
 
 void test_movement_resets_the_exit_clock() {
   molink::stream_policy policy;
+  policy.stay_streaming = false;
   policy.note(0.40, 0);
   policy.note(0.40, 500);
   for (uint64_t t = 600; t <= 3000; t += 100) {
@@ -94,6 +139,7 @@ void test_movement_resets_the_exit_clock() {
 
 void test_cooldown_blocks_an_immediate_switch_back() {
   molink::stream_policy policy;
+  policy.stay_streaming = false;
   policy.set_timing(500, 100, 100, 5000);
   policy.note(0.40, 0);
   expect(policy.note(0.40, 100), "enters quickly with a short dwell");
@@ -106,6 +152,7 @@ void test_cooldown_blocks_an_immediate_switch_back() {
 
 void test_veto_drops_the_dwell() {
   molink::stream_policy policy;
+  policy.stay_streaming = false;
   policy.note(0.40, 0);
   policy.note(0.40, 500);
   expect(policy.streaming, "entered the stream");
@@ -249,7 +296,10 @@ int main() {
   test_enters_after_enter_dwell();
   test_still_screen_never_enters();
   test_short_burst_does_not_enter();
-  test_leaves_after_exit_dwell();
+  test_stream_mode_never_leaves_on_still();
+  test_auto_mode_stays_streaming_after_entry();
+  test_tiles_mode_never_enters();
+  test_legacy_exit_hysteresis_still_available();
   test_hysteresis_keeps_the_stream();
   test_movement_resets_the_exit_clock();
   test_cooldown_blocks_an_immediate_switch_back();

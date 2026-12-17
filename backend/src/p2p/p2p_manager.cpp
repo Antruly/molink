@@ -385,7 +385,8 @@ std::shared_ptr<ice_agent> p2p_manager::make_agent() {
 }
 
 void p2p_manager::connect(const std::string& target, bool relay_only,
-                          ready_fn ready, error_fn error) {
+                          ready_fn ready, error_fn error,
+                          std::function<void()> progress) {
   refresh_stun();
   if (target.empty()) {
     error("target device id is empty");
@@ -400,6 +401,7 @@ void p2p_manager::connect(const std::string& target, bool relay_only,
   entry.created_ms = now_ms();
   entry.ready = std::move(ready);
   entry.error = std::move(error);
+  entry.progress = std::move(progress);
   entry.relay_only = relay_only;
   if (!relay_only) entry.agent = make_agent();
   outgoing_.emplace(id, std::move(entry));
@@ -632,14 +634,22 @@ std::shared_ptr<relay_session> p2p_manager::make_relay(
       });
 #endif
     } else if (endpoint.protocol == "websocket") {
+      plog("relay endpoint websocket " +
+           info.url.substr(0, info.url.find('?')));
       factories.push_back([info, post] {
-        return std::make_shared<relay_transport>(info.url, info.ca_path, post);
+        return std::make_shared<relay_transport>(
+            info.url, info.ca_path, post, /*relay_protocol=*/true,
+            info.connect_id);
       });
     }
   }
   if (factories.empty()) {
+    plog("relay endpoint websocket " +
+         info.url.substr(0, info.url.find('?')));
     factories.push_back([info, post] {
-      return std::make_shared<relay_transport>(info.url, info.ca_path, post);
+      return std::make_shared<relay_transport>(
+          info.url, info.ca_path, post, /*relay_protocol=*/true,
+          info.connect_id);
     });
   }
   return std::make_shared<relay_ladder>(loop_, std::move(factories));
@@ -992,6 +1002,18 @@ void p2p_manager::start_relay_outgoing(uint64_t id,
   it->second.relay = relay;
   it->second.switcher = switcher;
   relay->set_ready_handler([this, id] { on_outgoing_relay_ready(id); });
+  relay->set_progress_handler([this, id] {
+    auto found = outgoing_.find(id);
+    if (found == outgoing_.end() || found->second.finished ||
+        found->second.progress_delivered) {
+      return;
+    }
+    found->second.progress_delivered = true;
+    if (found->second.progress) {
+      std::function<void()> progress = found->second.progress;
+      progress();
+    }
+  });
   relay->start();
 }
 

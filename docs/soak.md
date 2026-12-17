@@ -46,7 +46,10 @@ journal 轮转就找不回来，文件留在日志旁边则不会丢；判定 FA
 即释放），第二个启动器会以 `another soak launcher is already using <workdir>` 退出 2，
 不会让两个宿主共写一份配置；目标日志或同名 `.host` 已非空时以
 `log already has data: <path> (use --force to overwrite)` 退出 2，只有显式加 `--force`
-才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。
+才会覆盖旧记录。正在跑的 24h 证据日志因此不会被次日重跑悄悄截断。显式 `--force` 覆盖时，
+同名的 `.stopped` / `.report` / `.report.md` 会先被删掉并打印 `launch: cleared stale <路径>`：
+上一轮的 `.stopped` 会让新的一轮在 `--progress` 里从第一个周期起就被认成 `stopped`
+（退出 6），旧的 `.report` 也会被当成这一轮的判定。
 
 启动器收到 `SIGTERM` / `SIGINT` / `SIGHUP` 时先停探针再停宿主，退出码为 `128+信号`
 （`SIGTERM` 为 143），锁随之释放；这样停掉瞬态 unit 或关会话不会留下占着端口的孤儿宿主，
@@ -57,7 +60,16 @@ at=<UTC 时刻>`，同时在 stdout 打印 `launch: stopped by <信号> after <�
 没有汇总行也没有 `FAIL:` 行，单看日志和仍在写的运行一模一样；`soak_report.py` 读到这个
 文件就会在判定里加一条 `problem: run was stopped by SIGTERM after 13.0h at cycle 56087,
 not finished`，`--progress` 的状态从 `running` 改成 `stopped` 并给出 `stopped:` 行。
-判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。
+被停掉的运行不会被当成仍在写：`--progress` 以 `at=` 时刻为准冻结 `elapsed` 并写成
+`stopped before the end`（不给 eta），不打印 `trend:`，日志放久了也不报 `stalled:`，
+退出码为 6（优先于 stalled=3）。`soak_report.py` 只认比日志本身新的注记：同一路径上换成
+新的一轮手工日志（没有启动器去清旧文件）时，旧的 `.stopped` 比日志还旧，会被忽略，
+`--progress` 按日志本身报 `running`，判定也不会写成被停掉。
+判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。被停掉的运行同样把
+判定写到日志旁边：`<日志>.report` 与 `<日志>.report.md`（保留的二进制还在时照常带
+`binary:` 行，`problem: run was stopped by …` 原样列出）并打印 `launch: report=… markdown=…`，
+不必事后再对日志跑一遍 `soak_report.py` 才知道为什么没有汇总；退出码仍是 `128+信号`，
+`--no-report` 照旧跳过整个判定。
 
 宿主用 `--host 127.0.0.1` 启动，只绑定回环。core 的默认 `--host` 是 `::`（双栈通配），
 设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
@@ -180,7 +192,9 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 超过 `--max-rss-mb` 则打印 `budget: … exceeds by` 并退出 4；探针写出 `FAIL:` 行后在打印
 结尾摘要之前就退出——例如宿主进程消失——是已经结束的失败而不是还在跑，状态改为
 `soak progress: failed` 并以退出码 5 结束，优先于 stalled 与越线；此时不再给 elapsed、
-bar、last write、budget、trend 这几行，`FAIL:` 行原样列出。对应地，判定对没有摘要的日志也会逐条列出
+bar、last write、budget、trend 这几行，`FAIL:` 行原样列出。被信号停掉的运行状态为
+`soak progress: stopped`、退出码 6：仍列出 `stopped:`、冻结的 elapsed（`stopped before
+the end`，无 eta）、cycles、rss 与 budget，不打印 trend，也不报 stalled。对应地，判定对没有摘要的日志也会逐条列出
 `log reports: FAIL: …`，不再只说 `run has not finished`。已有完整摘要的日志不受影响，即使
 末尾带了 `FAIL:` 行仍按 `finished` 与原有判定处理）：
 

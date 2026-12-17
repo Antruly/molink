@@ -412,6 +412,34 @@ def report_paths(log_path: Path) -> tuple[Path, Path]:
     return text, markdown
 
 
+def sidecar_paths(log_path: Path) -> list[Path]:
+    """Files kept beside a soak log: the stop note and the two verdicts."""
+    text, markdown = report_paths(log_path)
+    return [stop_note_path(log_path), text, markdown]
+
+
+def clear_stale_sidecars(log_path: Path) -> list[Path]:
+    """Remove verdict files a previous run left at the same log path.
+
+    The log itself is truncated (only with --force when it already holds a
+    run), but `.stopped`, `.report` and `.report.md` are separate files. A
+    leftover `.stopped` makes `soak_report.py --progress` call the fresh run
+    stopped (exit 6) from its first cycle on, and a leftover `.report` reads
+    as this run's verdict before it has one. A new run must start with no
+    verdict files beside it.
+    """
+    removed: list[Path] = []
+    for path in sidecar_paths(log_path):
+        try:
+            if path.is_file():
+                path.unlink()
+                removed.append(path)
+        except OSError as exc:
+            print(f"launch: could not remove stale {path}: {exc}",
+                  file=sys.stderr, flush=True)
+    return removed
+
+
 def write_report(report: Path, log_path: Path, preserved: Path | None,
                  out: Path, markdown: bool) -> tuple[int, bool]:
     """Run `soak_report.py` once, echo it, and save what it printed.
@@ -446,6 +474,31 @@ def write_report(report: Path, log_path: Path, preserved: Path | None,
         except OSError:
             pass
         return done.returncode, False
+
+
+def reports_enabled(args: argparse.Namespace) -> bool:
+    """Whether this run writes its verdict beside the log."""
+    return not args.no_report and DEFAULT_REPORT.is_file()
+
+
+def save_reports(log_path: Path, preserved: Path | None) -> int:
+    """Write the text and markdown verdicts beside the log.
+
+    Returns the text report's exit code. Both files are written even when the
+    verdict fails: the reasons are what a reader needs later.
+    """
+    report_file, report_md = report_paths(log_path)
+    report_rc, written = write_report(DEFAULT_REPORT, log_path, preserved,
+                                      report_file, markdown=False)
+    if written:
+        md_rc, _ = write_report(DEFAULT_REPORT, log_path, preserved,
+                                report_md, markdown=True)
+        if md_rc != report_rc:
+            print(f"launch: markdown report exit={md_rc} differs from "
+                  f"text report exit={report_rc}", file=sys.stderr,
+                  flush=True)
+    print(f"launch: report={report_file} markdown={report_md}", flush=True)
+    return report_rc
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -526,6 +579,8 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         print(f"launch: log already has data: {log_path} (use --force to "
               "overwrite)", file=sys.stderr)
         return 2
+    for stale in clear_stale_sidecars(log_path):
+        print(f"launch: cleared stale {stale}", flush=True)
     merge_settings(workdir / "settings", SOAK_SETTINGS)
 
     core_sha256 = file_sha256(core)
@@ -537,6 +592,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                             stderr=subprocess.STDOUT)
     probe_proc: subprocess.Popen | None = None
     probe_started: float | None = None
+    preserved: Path | None = None
     try:
         try:
             health = wait_ready(args.port, host, args.ready_timeout)
@@ -553,7 +609,6 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
 
         duration = args.minutes * 60.0
         header = host_identity(health, core, core_sha256)
-        preserved: Path | None = None
         if core_sha256 == "unknown":
             print("launch: core binary could not be hashed; no preserved copy",
                   file=sys.stderr, flush=True)
@@ -586,22 +641,8 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         probe_rc = probe_proc.returncode
 
         report_rc = 0
-        report_file: Path | None = None
-        report_md: Path | None = None
-        if not args.no_report and DEFAULT_REPORT.is_file():
-            report_file, report_md = report_paths(log_path)
-            report_rc, written = write_report(
-                DEFAULT_REPORT, log_path, preserved, report_file,
-                markdown=False)
-            if written:
-                md_rc, _ = write_report(DEFAULT_REPORT, log_path, preserved,
-                                        report_md, markdown=True)
-                if md_rc != report_rc:
-                    print(f"launch: markdown report exit={md_rc} differs from "
-                          f"text report exit={report_rc}", file=sys.stderr,
-                          flush=True)
-            print(f"launch: report={report_file} markdown={report_md}",
-                  flush=True)
+        if reports_enabled(args):
+            report_rc = save_reports(log_path, preserved)
         print(f"launch: probe exit={probe_rc} report exit={report_rc}",
               flush=True)
         print(f"launch: log={log_path} host_log={host_log.name}",
@@ -620,6 +661,12 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         if signum is not None and probe_started is not None:
             write_stop_note(log_path, signum,
                             time.monotonic() - probe_started)
+            # The stop note says the run was interrupted from outside; the
+            # verdict that reads it belongs beside the log the same way a
+            # finished run's does, since a transient unit's stdout is only
+            # the journal. The exit code stays 128+signal.
+            if reports_enabled(args):
+                save_reports(log_path, preserved)
         host_log.close()
 
 
