@@ -71,6 +71,13 @@ HOST_LISTEN_RE = re.compile(r"^moLink Core (\S+) listening\b", re.M)
 # have no timestamps, so this is the only way to tell how far into the run a
 # log read in flight is.
 START_RE = re.compile(r"^soak start at=(\S+) duration=([0-9.]+)s\b", re.M)
+# `<log>.stopped`, written by tools/soak_launch.py when a stop signal ends the
+# run: the log itself has no summary then, so only this file says it was ended
+# from outside rather than still running.
+STOP_NOTE_RE = re.compile(
+    r"^signal=(\S+) signum=(\d+) elapsed=([0-9.]+)s last_cycle=(\S+) at=(\S+)$",
+    re.M,
+)
 
 
 @dataclass
@@ -122,6 +129,11 @@ class SoakLog:
     # in-flight soak that stopped growing looks identical to a healthy one in
     # every counter, so the file's mtime is the only sign it has stalled.
     age_s: float | None = None
+    # Filled from `<log>.stopped` when the launcher ended the run on a signal.
+    stop_signal: str = ""
+    stop_elapsed_s: float | None = None
+    stop_cycle: int | None = None
+    stop_at: str = ""
 
 
 def parse_log(text: str, path: str = "<log>") -> SoakLog:
@@ -202,6 +214,32 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
 
     log.fail_lines = [match.group(1).strip() for match in FAIL_RE.finditer(text)]
     return log
+
+
+def apply_stop_note(log: SoakLog) -> None:
+    """Pick up `<log>.stopped` when the launcher ended this run on a signal.
+
+    Stopping the transient unit leaves the probe log without a summary line,
+    which on its own reads like a run still being written. The note records
+    the signal, how long it ran and the last cycle reached, so the verdict
+    can say the run was stopped instead of only "has not finished".
+    """
+    if not log.path or log.path.startswith("<"):
+        return
+    try:
+        with open(log.path + ".stopped", "r", encoding="utf-8",
+                  errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return
+    match = STOP_NOTE_RE.search(text)
+    if not match:
+        return
+    log.stop_signal = match.group(1)
+    log.stop_elapsed_s = float(match.group(3))
+    if match.group(4).isdigit():
+        log.stop_cycle = int(match.group(4))
+    log.stop_at = match.group(5)
 
 
 def host_log_version(log_path: str) -> str | None:
@@ -333,6 +371,15 @@ def verdict(
             )
         else:
             problems.append("no summary line and no cycle rows: empty or unrelated log")
+        if log.stop_signal:
+            elapsed = (f" after {log.stop_elapsed_s / 3600.0:.1f}h"
+                       if log.stop_elapsed_s is not None else "")
+            cycle = (f" at cycle {log.stop_cycle}"
+                     if log.stop_cycle is not None else "")
+            problems.append(
+                f"run was stopped by {log.stop_signal}{elapsed}{cycle}, "
+                "not finished"
+            )
         return problems
 
     # The summary is printed only after the loop exits, so a `FAIL:` line
@@ -592,9 +639,16 @@ def progress_lines(
     if not log.rows:
         out.append("soak progress: no cycle rows yet")
         return out
-    state = "finished" if log.cycles is not None else "running"
+    state = ("finished" if log.cycles is not None
+             else "stopped" if log.stop_signal else "running")
     out.append(f"soak progress: {state}")
     if log.cycles is None:
+        if log.stop_signal:
+            elapsed = (f" after {format_age(log.stop_elapsed_s)}"
+                       if log.stop_elapsed_s is not None else "")
+            cycle = (f" at cycle {log.stop_cycle}"
+                     if log.stop_cycle is not None else "")
+            out.append(f"  stopped: {log.stop_signal}{elapsed}{cycle}")
         elapsed = elapsed_line(log)
         if elapsed:
             out.append(elapsed)
@@ -792,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     log = parse_log(text, args.log)
+    apply_stop_note(log)
     try:
         log.age_s = max(0.0, time.time() - os.stat(args.log).st_mtime)
     except OSError:
