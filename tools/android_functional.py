@@ -42,8 +42,23 @@ def shell(adb: str, *args: str) -> str:
 
 
 def dump(adb: str) -> str:
-    shell(adb, "uiautomator", "dump", "/sdcard/ui.xml")
-    return shell(adb, "cat", "/sdcard/ui.xml")
+    """The current UI hierarchy, or "" when the dump did not succeed.
+
+    `uiautomator dump` can fail while the window is animating or the GPU
+    process is restarting; the old /sdcard/ui.xml would still be there and
+    `cat` would return a stale screen. Removing the file first and requiring
+    uiautomator's own success line keeps a stale or empty document from
+    standing in for the live UI.
+    """
+    shell(adb, "rm", "-f", "/sdcard/ui.xml")
+    result = subprocess.run(
+        [adb, "shell", "uiautomator", "dump", "/sdcard/ui.xml"],
+        capture_output=True, text=True,
+    )
+    if "dumped to" not in result.stdout:
+        return ""
+    xml = shell(adb, "cat", "/sdcard/ui.xml")
+    return xml if "<hierarchy" in xml else ""
 
 
 def bounds_of(xml: str, resource: str) -> tuple:
@@ -118,33 +133,56 @@ def main() -> int:
 
     deadline = time.time() + args.timeout
     ui_live = False
+    returned_to_setup = False
     host_sessions = 0
     while time.time() < deadline:
         time.sleep(2)
-        resumed = shell(args.adb, "dumpsys", "activity", "activities")
         xml = dump(args.adb)
-        if "MainActivity" in resumed and "input_address" not in xml:
+        if not xml:
+            continue
+        if "input_address" in xml or "button_connect" in xml:
+            # Still on the setup screen. If the session screen was on screen
+            # earlier and the app went back to setup, the session ended on
+            # its own -- stop waiting and report it rather than spinning
+            # until the timeout.
+            if ui_live:
+                returned_to_setup = True
+                break
+            continue
+        if "text_status" in xml:
             ui_live = True
+            if re.search(r'text="Ready"', xml) is not None:
+                break
         try:
             host_sessions = int(host_json(args.port, "/api/state").get("open_sessions", 0))
         except Exception:
             host_sessions = 0
-        if ui_live and host_sessions >= 1:
-            break
 
-    state = host_json(args.port, "/api/state") if host_sessions else {}
+    # Read the screen one last time: a Ready label seen earlier does not
+    # count if the client has since dropped back to the setup screen or the
+    # session status has changed. The host's /api/state open_sessions counter
+    # does not include a web client that connects over the same page it was
+    # served, so it is reported, not asserted.
+    xml = dump(args.adb)
+    on_setup = ("input_address" in xml or "button_connect" in xml) if xml else False
+    ready_text = (not on_setup) and re.search(r'text="Ready"', xml) is not None
+    if not ui_live:
+        ui_live = "text_status" in xml
+    try:
+        state = host_json(args.port, "/api/state")
+        host_sessions = int(state.get("open_sessions", 0))
+    except Exception:
+        state = {}
     capture = state.get("capture") or {}
 
-    check(ui_live, "the client left the setup screen (MainActivity in front)")
+    check(ui_live and not on_setup and not returned_to_setup,
+          "the client left the setup screen (MainActivity in front)")
 
     # The app's own status line is the authority on whether the session came
-    # up: it only reads "Ready" once frames are flowing. The host's
-    # /api/state open_sessions counter does not include a web client that
-    # connects over the same page it was served, so it is reported, not
-    # asserted.
-    xml = dump(args.adb)
-    ready_text = re.search(r'text="Ready"', xml) is not None
+    # up: it only reads "Ready" once frames are flowing.
     check(ready_text, "the client reports the session is Ready")
+    if returned_to_setup or (ui_live and on_setup and not ready_text):
+        print("note: the client was back on the setup screen when checked")
     print(f"note: host reports open_sessions={host_sessions} "
           f"capture.running={capture.get('running')}")
 
