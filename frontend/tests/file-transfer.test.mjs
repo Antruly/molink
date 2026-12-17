@@ -27,11 +27,14 @@ import {
   summarizeTask,
   taskStatusFromChildren,
   uploadBlockReason,
+  uploadAttemptLimit,
   uploadConflictName,
   uploadRefusalReason,
   uploadReplyMatchesRequest,
   uploadReplyRequestToken,
   uploadResumeKey,
+  uploadRetryLimitReached,
+  uploadStaleRetryLimit,
 } from '../src/lib/file-transfer.ts'
 
 test('relative paths are normalized and unsafe ones rejected', () => {
@@ -588,4 +591,46 @@ test('abandoned offers expire once their reply window passed', () => {
   pruneStaleUploadOffers(legacy, Number.NaN, 30_000)
   pruneStaleUploadOffers(legacy, 100_000, -1)
   assert.equal(legacy.length, 1)
+})
+
+test('untagged replies with no outstanding offer never claim the waiter', () => {
+  // A stray untagged reply from another flow sharing the file channel cannot
+  // be proven to belong to this offer when the ledger has no entry for it.
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, undefined),
+    'none',
+  )
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, ''),
+    'none',
+  )
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, null),
+    'none',
+  )
+  // A tagged reply for our own token is still accepted.
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, 'u9'),
+    'active',
+  )
+})
+
+test('old-host stale re-offers do not exhaust the ordinary retry budget', () => {
+  assert.equal(uploadAttemptLimit, 5)
+  assert.equal(uploadRetryLimitReached(1, 0), false)
+  assert.equal(uploadRetryLimitReached(uploadAttemptLimit, 0), false)
+  assert.equal(uploadRetryLimitReached(uploadAttemptLimit + 1, 0), true)
+  // Several cancelled offers may sit ahead of the current one in an old
+  // host's untagged FIFO; recovering from each must not fail the upload.
+  assert.equal(uploadRetryLimitReached(1, 12), false)
+  assert.equal(
+    uploadRetryLimitReached(1, uploadStaleRetryLimit),
+    false,
+  )
+  assert.equal(
+    uploadRetryLimitReached(1, uploadStaleRetryLimit + 1),
+    true,
+  )
+  // The stale budget never relaxes the ordinary attempt limit.
+  assert.equal(uploadRetryLimitReached(uploadAttemptLimit + 1, 1), true)
 })
