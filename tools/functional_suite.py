@@ -677,10 +677,12 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
                                       destination: str, timeout: float) -> dict:
     """Upload several files over one files-channel session.
 
-    The rounds cover consecutive transfers of different files and a second
-    upload whose name matches an earlier one. Every round must be accepted,
-    committed, byte-identical on disk, and the duplicate name must land under
-    its own path instead of failing or overwriting the first file.
+    The rounds cover consecutive transfers of different files and repeated
+    uploads whose name matches an earlier one, including a same-name upload
+    with the same byte length (so the host's resume identity is identical).
+    Every round must be accepted, committed, byte-identical on disk, and the
+    duplicate name must land under its own path instead of failing or
+    overwriting the first file.
     """
     result: dict[str, Any] = {"error": None, "uploads": []}
     url = f"ws://127.0.0.1:{port}/ws/session?token={token}"
@@ -688,6 +690,9 @@ async def files_upload_rounds_session(port: int, token: str, channels: list,
         ("functional-upload.txt", b"functional upload round one\n"),
         ("functional-upload-two.txt", b"functional upload round two\n"),
         ("functional-upload.txt", b"functional upload round three\n"),
+        # Same name and the same 28 bytes as round one: the host must not
+        # mistake this for the earlier upload's identity or a stale .part.
+        ("functional-upload.txt", b"functional upload round six\n"),
     ]
 
     async def recv_file(ws, deadline: float, wanted: set[str]) -> dict[str, Any]:
@@ -2711,12 +2716,12 @@ def main() -> int:
             check(uploaded["error"] is None,
                   f"files channel uploads in a row have no host error "
                   f"(round {round_index}: {uploaded['error']})")
-        check(len(uploads) == 8 and
+        check(len(uploads) == 10 and
               all(item.get("ok") and item.get("sha256") for item in uploads),
               f"files channel stores every upload byte-for-byte with a "
               f"matching SHA-256 across two rounds "
               f"({[(item.get('name'), item.get('ok'), item.get('sha256')) for item in uploads]})")
-        check(len({item.get("path") for item in uploads}) == 8,
+        check(len({item.get("path") for item in uploads}) == 10,
               f"a repeated upload name gets its own file and a cancelled "
               f"upload re-sends cleanly across rounds "
               f"({[item.get('path') for item in uploads]})")

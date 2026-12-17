@@ -4248,6 +4248,24 @@ export function FileTransferPanel({
           dest: dest.slice(-120),
         })
       } finally {
+        // A run that unwinds through an unexpected error must not leave a
+        // request waiter behind: a late reply for this run could otherwise
+        // satisfy the next upload's step (or keep the panel busy until the
+        // reply timeout). Mark any offer it was waiting on as abandoned so a
+        // late legacy `accept` still releases the host slot.
+        const staleWaiter = uploadWaiter.current
+        if (staleWaiter !== null) {
+          window.clearTimeout(staleWaiter.timer)
+          uploadWaiter.current = null
+          if (staleWaiter.kind === 'offer' && staleWaiter.request) {
+            abandonUploadOffer(staleWaiter.request)
+          }
+          staleWaiter.resolve({
+            ok: false,
+            message: t('files.uploadInterrupted'),
+            timedOut: true,
+          })
+        }
         // Always release the send button and the run guard, even when
         // building the task or finalising it above threw: a stuck busy flag
         // blocks every later upload.
