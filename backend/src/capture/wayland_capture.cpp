@@ -66,7 +66,9 @@ void copy_bgra_rows(const uint8_t* source, int stride, int width, int height,
 class wayland_capture final : public capture_base {
  public:
   explicit wayland_capture(const capture_options& options)
-      : capture_base(options.fps), options_(options) {}
+      : capture_base(options.fps),
+        options_(options),
+        show_remote_cursor_(options.show_remote_cursor) {}
 
   ~wayland_capture() override { stop(); }
 
@@ -103,6 +105,12 @@ class wayland_capture final : public capture_base {
   // the portal may have fallen back to a hidden or omitted cursor.
   bool embedded_cursor() const override { return cursor_embedded_.load(); }
   bool remote_cursor() const override { return cursor_embedded_.load(); }
+  /// The portal negotiates the cursor mode when its session starts, so a live
+  /// change is stored for the next start(); the current portal stream cannot
+  /// change it without a new screen-share session.
+  void set_show_remote_cursor(bool enabled) override {
+    show_remote_cursor_.store(enabled);
+  }
   std::string startup_note() const override { return startup_note_; }
 
   std::vector<display_info> displays() const override {
@@ -132,7 +140,7 @@ class wayland_capture final : public capture_base {
   void thread_main(std::promise<std::string>& ready) {
     std::string err;
     wayland::portal& portal = wayland::portal::instance();
-    portal.set_embed_cursor(options_.show_remote_cursor);
+    portal.set_embed_cursor(show_remote_cursor_.load());
     if (!portal.start(err)) {
       running_.store(false);
       ready.set_value(err);
@@ -555,6 +563,7 @@ class wayland_capture final : public capture_base {
   }
 
   capture_options options_;
+  std::atomic<bool> show_remote_cursor_{false};
   std::atomic<bool> cursor_embedded_{false};
   std::string startup_note_;
   wayland::portal_stream stream_;

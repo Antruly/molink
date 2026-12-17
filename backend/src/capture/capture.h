@@ -157,6 +157,14 @@ struct cursor_snapshot {
   std::vector<uint8_t> rgba;  ///< width * height * 4, non-premultiplied
 };
 
+/// A valid cursor snapshot with no shape: the viewer hides the remote cursor
+/// (used when `show_remote_cursor` turns off mid-session).
+inline cursor_snapshot hidden_cursor_snapshot() {
+  cursor_snapshot snapshot;
+  snapshot.valid = true;
+  return snapshot;
+}
+
 /// One selectable monitor as reported by the capture backend. `width/height`
 /// are capture pixels; `input_width/input_height` are the units the input
 /// injector uses (points on macOS, desktop pixels on X11/Windows). `scale` is
@@ -303,6 +311,12 @@ class capture_source {
   /// True when this capture reports the host pointer at all (embedded in the
   /// pixels or as a separate shape the page paints). Off by default.
   virtual bool remote_cursor() const { return false; }
+
+  /// Live update of the `show_remote_cursor` setting. Backends that report the
+  /// host pointer apply it on the next capture tick: off stops publishing and
+  /// clears the viewer's cursor, on resumes. Default no-op for sources that do
+  /// not report a cursor.
+  virtual void set_show_remote_cursor(bool enabled) { (void)enabled; }
 
   /// Why a source that did start is degraded (for example the Wayland portal
   /// accepted the session only without a cursor mode). Empty when it runs as

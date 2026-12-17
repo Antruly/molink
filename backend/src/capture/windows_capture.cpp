@@ -28,6 +28,7 @@
 #include "platform/display_layout.h"
 #include "capture/frame_encode.h"
 #include "capture/pipeline_stats.h"
+#include "capture/remote_cursor_gate.h"
 #include "diag_log.h"
 #include "protocol/frame_packet.h"
 
@@ -57,7 +58,9 @@ bool is_bgra(DXGI_FORMAT format) {
 class windows_capture final : public capture_base {
  public:
   explicit windows_capture(const capture_options& options)
-      : capture_base(options.fps), options_(options) {}
+      : capture_base(options.fps),
+        options_(options),
+        cursor_gate_(options.show_remote_cursor) {}
   ~windows_capture() override { stop(); }
 
   bool start(std::string& err) override {
@@ -86,6 +89,11 @@ class windows_capture final : public capture_base {
   /// changed, so the tile diff only compares the tiles it touches.
   std::string damage_mode() const override { return "dxgi"; }
   bool is_real() const override { return true; }
+  /// The cursor is a separate snapshot, never baked into the DXGI pixels.
+  bool remote_cursor() const override { return cursor_gate_.enabled(); }
+  void set_show_remote_cursor(bool enabled) override {
+    cursor_gate_.set_enabled(enabled);
+  }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -210,7 +218,16 @@ class windows_capture final : public capture_base {
                              : capture_trigger::change;
       const bool got = grab(pixels, changed, grab_error);
       capture_done_us_ = epoch_us();
-      update_cursor();
+      // A pointer-only DXGI frame carries no pixels (LastPresentTime is zero)
+      // and the cursor travels on its own channel, so the cursor snapshot is
+      // read here independently of `got` -- but only while the setting is on.
+      // Turning it off sends one hidden snapshot so the viewer drops the
+      // cursor it was already painting.
+      if (cursor_gate_.take_clear_needed()) {
+        set_cursor(hidden_cursor_snapshot());
+      } else if (cursor_gate_.should_poll()) {
+        update_cursor();
+      }
       if (got) {
         pixels_valid = true;
         last_grab_error.clear();
@@ -903,6 +920,7 @@ class windows_capture final : public capture_base {
   }
 
   void update_cursor() {
+    if (!cursor_gate_.should_poll()) return;
     CURSORINFO info{};
     info.cbSize = sizeof(info);
     if (!GetCursorInfo(&info)) return;
@@ -927,6 +945,7 @@ class windows_capture final : public capture_base {
       snapshot.hotspot_y = cursor_bitmap_.hotspot_y;
       snapshot.rgba = cursor_bitmap_.rgba;
     }
+    cursor_gate_.note_published();
     set_cursor(std::move(snapshot));
   }
 
@@ -1006,6 +1025,7 @@ class windows_capture final : public capture_base {
   }
 
   capture_options options_;
+  remote_cursor_gate cursor_gate_;
   uint64_t capture_start_us_ = 0;
   uint64_t capture_done_us_ = 0;
   uint64_t trigger_us_ = 0;

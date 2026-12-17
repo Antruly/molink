@@ -1,4 +1,5 @@
 #include "capture/capture.h"
+#include "capture/remote_cursor_gate.h"
 
 #if defined(__APPLE__)
 
@@ -33,7 +34,10 @@ uint64_t epoch_us() {
 
 class macos_capture final : public capture_base {
  public:
-  explicit macos_capture(const capture_options& options) : capture_base(options.fps), options_(options) {}
+  explicit macos_capture(const capture_options& options)
+      : capture_base(options.fps),
+        options_(options),
+        cursor_gate_(options.show_remote_cursor) {}
   ~macos_capture() override { stop(); }
 
   bool start(std::string& err) override {
@@ -63,7 +67,10 @@ class macos_capture final : public capture_base {
   /// The host pointer is reported as a separate shape (never baked into the
   /// frame), so the page paints it right at the controller's own pointer
   /// position instead of one frame late. Off unless the setting asks for it.
-  bool remote_cursor() const override { return options_.show_remote_cursor; }
+  bool remote_cursor() const override { return cursor_gate_.enabled(); }
+  void set_show_remote_cursor(bool enabled) override {
+    cursor_gate_.set_enabled(enabled);
+  }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -143,6 +150,9 @@ class macos_capture final : public capture_base {
       trigger_us_ = input_ready ? pending_input_us() : loop_start_us;
       trigger_ = input_ready ? capture_trigger::input
                              : capture_trigger::timer;
+      if (cursor_gate_.take_clear_needed()) {
+        set_cursor(hidden_cursor_snapshot());
+      }
       if (grab(pixels, grab_error)) {
         capture_done_us_ = epoch_us();
         const bool key = keyframe_requested_.exchange(false) || !have_previous_;
@@ -155,7 +165,7 @@ class macos_capture final : public capture_base {
         if (refresh_due) trigger_ = capture_trigger::keyframe;
         publish_frame(pixels, key || refresh_due);
         if (key || refresh_due) last_full = std::chrono::steady_clock::now();
-        if (options_.show_remote_cursor) update_cursor();
+        if (cursor_gate_.should_poll()) update_cursor();
       } else if (!grab_error.empty()) {
         std::fprintf(stderr, "molink capture: %s\n", grab_error.c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -381,6 +391,7 @@ class macos_capture final : public capture_base {
   /// host has to supply. Reading NSCursor off the main thread needs an
   /// autorelease pool; macos_cursor_shape owns one.
   void update_cursor() {
+    if (!cursor_gate_.should_poll()) return;
     const auto now = std::chrono::steady_clock::now();
     if (now - last_cursor_query_ < std::chrono::milliseconds(100)) return;
     last_cursor_query_ = now;
@@ -414,10 +425,12 @@ class macos_capture final : public capture_base {
     snapshot.valid = snapshot.x >= 0 && snapshot.y >= 0 &&
                      snapshot.x < static_cast<int>(width_) &&
                      snapshot.y < static_cast<int>(height_);
+    cursor_gate_.note_published();
     set_cursor(std::move(snapshot));
   }
 
   capture_options options_;
+  remote_cursor_gate cursor_gate_;
   uint64_t capture_start_us_ = 0;
   uint64_t capture_done_us_ = 0;
   uint64_t trigger_us_ = 0;

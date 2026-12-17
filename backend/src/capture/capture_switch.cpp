@@ -47,6 +47,9 @@ bool capture_switch::switch_desktop(bool secure_desktop) {
 
 void capture_switch::replay_settings(capture_source& source) const {
   source.set_active(active_.load());
+  if (show_remote_cursor_set_.load()) {
+    source.set_show_remote_cursor(show_remote_cursor_.load());
+  }
   if (target_fps_.load() > 0) source.set_target_fps(target_fps_.load());
   source.set_quality(static_cast<quality_mode>(quality_.load()));
   source.set_av1_allowed(av1_allowed_.load());
@@ -105,6 +108,28 @@ std::string capture_switch::damage_mode() const {
   std::string result;
   with([&result](const capture_source& s) { result = s.damage_mode(); });
   return result;
+}
+
+bool capture_switch::embedded_cursor() const {
+  bool result = false;
+  with([&result](const capture_source& s) {
+    result = s.embedded_cursor();
+  });
+  return result;
+}
+
+bool capture_switch::remote_cursor() const {
+  bool result = false;
+  with([&result](const capture_source& s) {
+    result = s.remote_cursor();
+  });
+  return result;
+}
+
+void capture_switch::set_show_remote_cursor(bool enabled) {
+  show_remote_cursor_.store(enabled);
+  show_remote_cursor_set_.store(true);
+  with([enabled](capture_source& s) { s.set_show_remote_cursor(enabled); });
 }
 
 tile_format capture_switch::frame_format() const {
