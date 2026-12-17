@@ -175,5 +175,43 @@ PASS: opus 29 kbps vs pcm 328 kbps
 选 Opus 播放器」这条规则。浏览器侧用无头 Chrome 的 WebCodecs 解同一批包，
 `configSupported=true`、12 包 → 11520 帧（= 12 × 20 ms × 24 kHz）。
 
-**还没验证**：真机上点开声音后扬声器实际出声。无头浏览器没有音频输出设备，
-这一层只能听到才算数。
+页面播放出声到输出设备由 §7 的 `tools/audio_page_probe.py` 验证；实体扬声器的听感
+（设备是否真有声音）仍只能人耳确认。
+
+## 7. 页面播放出声（浏览器端到端）
+
+此前「扬声器实际出声」只能手听：宿主回环到线上 Opus 由 `tools/audio_opus_probe.py`
+解码验证，页面 WebCodecs 只验证过把 Opus 解出 11520 帧。`tools/audio_page_probe.py`
+用 Chrome 的真实输出路径补上最后一段：
+
+- 新建一个 PipeWire null sink（`pw-cli create-node adapter ... support.null-audio-sink`），
+  只把 Chrome 的 `PULSE_SINK` 指过去，宿主默认 sink 不动——宿主回环仍采集默认输出上的
+  440 Hz 测试音；
+- 宿主带 `--no-capture`（合成帧，不需要 X 显示）与真实 `frontend/dist` 启动；页面用长效
+  验证码连接后按默认的「连接后自动播放声音」自己发 `audio action=start`，Chrome 带
+  `--autoplay-policy=no-user-gesture-required`，等同于用户点过连接后的自动播放；
+- 等 `/api/stats` 里该页面会话的 `audio_packets` 大于 0，同时用 `pw-record` 录 null sink
+  的 monitor，分析末尾 1.5 s：必须非静音且主频是 440 Hz（证明出来的是宿主的回环，不是
+  噪声或本地振荡器）。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，core 0.12.471）：
+
+```
+$ python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+null sink: molink_probe_audio_3214657 (id 118)
+host audio backend: pulse
+page: submitted connect (connecting:连接)
+page: connected to the host
+page session audio: packets=33 bytes=3557 kbps=None
+ok: the host sent audio packets to the page session
+browser output: 36000 frames @ 24000 Hz, peak 6708, rms 4603.6, tone 440.0 Hz
+ok: the browser wrote non-silent audio to the output sink
+ok: the browser output carries the 440 Hz host tone
+AUDIO PAGE PROBE: PASS
+```
+
+主频按过零点线性插值计算（判定 ±15 Hz，覆盖 PipeWire 在 24 kHz 页面采样率与输出设备
+之间的重采样误差；另一轮读数是 444.1 Hz）。探针要 PipeWire 工具（`pw-cli` / `pw-dump` /
+`pw-record` / `pw-play`）与 Chrome，不进 CI runner（无声音服务）；`--self-test` 只测录制
+分析（5 项）。这条证明的是页面把解码后的回环声音送到了输出设备；实体扬声器有没有插线、
+音量是否被人为调到 0 仍是手测，不再由「无头浏览器没有音频输出设备」来回绝。

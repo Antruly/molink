@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""End-to-end proof that the web page plays host loopback audio out of the browser.
+
+`docs/linux-audio.md` proved the host loopback reaches the wire (Opus packets),
+and `tools/audio_opus_probe.py` decodes them in-process. The one step no probe
+covered was the real page: welcome advertises `audio=true`, the page starts its
+`AudioContext` by itself, decodes the Opus packets with WebCodecs and schedules
+them on an output device. "No headless browser has an audio output device" was
+the reason the last audible link stayed a manual check.
+
+Chrome on Linux does have a PulseAudio output path. Pointing it at a private
+PipeWire null sink (`PULSE_SINK=<sink>`) and recording that sink's monitor turns
+"speakers actually make the sound" into a measurable claim:
+
+  * create a temporary null sink, keep the host's default sink untouched so the
+    host's loopback source still hears the tone this probe plays;
+  * start the core with synthetic frames (`--no-capture`) and the real web UI,
+    so no X server is needed; the welcome must report an audio backend;
+  * play a 440 Hz tone into the default sink, open the client page in headless
+    Chrome with `PULSE_SINK` pointing at the null sink and the autoplay policy
+    relaxed (the page's own auto-audio path creates the AudioContext after the
+    connect click, without a gesture);
+  * connect with the long-term code, wait until `/api/stats` counts audio packets
+    sent to this page's session, then record the null sink's monitor;
+  * the recording must be non-silent and its dominant frequency must be 440 Hz,
+    i.e. the page decoded and played back the host's loopback, not just noise
+    or a local oscillator.
+
+Usage:
+  python3 tools/audio_page_probe.py --core backend/build/molink-core \\
+      --web-root frontend/dist [--seconds 3] [--json out.json]
+  python3 tools/audio_page_probe.py --self-test
+
+Requires PipeWire (`pw-cli`, `pw-record`, `pw-play`), the `websockets` package
+and Chrome/Chromium. Exits 2 when the host has no audio loopback or the audio
+tools are missing; the recording analysis runs without hardware for
+`--self-test`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import wave
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import websockets  # noqa: F401 - drag_probe imports it as well
+except ImportError:  # pragma: no cover - environment, not logic
+    sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
+
+NO_CODE = "audiopageprobe0c0ffee5a5a5"
+TONE_HZ = 440.0
+RECORD_RATE = 24000
+
+CONNECT_JS = r"""
+(() => {
+  if (window.__pageProbeConnectLabel) return 'connecting:' + window.__pageProbeConnectLabel
+  // The connect form is the one with the (optional) verification-code field;
+  // the address field is its text input. Selecting by placeholder text breaks
+  // on any UI language but Chinese.
+  const form = [...document.querySelectorAll('form')]
+    .find((f) => f.querySelector('input[type=password]'))
+  if (!form) return 'no-connect-form'
+  // `input[type=text]` does not match: React omits the default type
+  // attribute, so select by the live property instead.
+  const input = [...form.querySelectorAll('input')]
+    .find((i) => i.type === 'text')
+  if (!input) return 'no-address-field'
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype, 'value').set
+  setter.call(input, %s)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  const code = form.querySelector('input[type=password]')
+  if (code) {
+    setter.call(code, %s)
+    code.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const button = form.querySelector('button.btn-primary')
+    || form.querySelector('button[type=submit]')
+  if (!button) return 'no-connect-button'
+  const label = (button.innerText || '').trim() || button.type
+  window.__pageProbeConnectLabel = label
+  button.click()
+  return 'connecting:' + label
+})()
+"""
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def http_json(port: int, path: str, timeout: float = 5.0,
+              token: str = "") -> dict:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        return json.loads(reply.read())
+
+
+def wait_for_host(port: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            http_json(port, "/healthz", timeout=1.0)
+            return True
+        except Exception:
+            time.sleep(0.1)
+    return False
+
+
+def write_settings(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "settings").write_text(
+        "\n".join(
+            [
+                "# moLink settings. Contains secrets; keep this file private.",
+                "allow_remote_access=1",
+                "host_only=0",
+                "allow_web_client=1",
+                "discovery_enabled=0",
+                "allow_access_requests=0",
+                "access_policy=full",
+                "encrypt_remote=0",
+                "encrypt_lan=0",
+                "diag_logs_enabled=1",
+                "server_enabled=0",
+                "long_term_code=" + NO_CODE,
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def write_tone(path: Path, seconds: float = 12.0) -> None:
+    rate = 48000
+    step = 2.0 * math.pi * TONE_HZ / rate
+    frames = bytearray()
+    for index in range(int(rate * seconds)):
+        sample = int(0.25 * 32767 * math.sin(step * index))
+        frames += struct.pack("<hh", sample, sample)
+    with wave.open(str(path), "wb") as sink:
+        sink.setnchannels(2)
+        sink.setsampwidth(2)
+        sink.setframerate(rate)
+        sink.writeframes(bytes(frames))
+
+
+def player_command() -> str | None:
+    for name in ("pw-play", "paplay", "aplay"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def missing_tools() -> list[str]:
+    return [name for name in ("pw-cli", "pw-dump", "pw-record")
+            if shutil.which(name) is None]
+
+
+def create_null_sink(name: str) -> int:
+    """Creates a PipeWire null sink and returns its object id."""
+    props = (
+        "{ factory.name=support.null-audio-sink "
+        f"node.name={name} node.description=\"moLink audio probe\" "
+        "media.class=Audio/Sink object.linger=true "
+        "audio.position=[FL,FR] }"
+    )
+    subprocess.run(["pw-cli", "create-node", "adapter", props],
+                   check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        dump = json.loads(subprocess.run(
+            ["pw-dump"], check=True, capture_output=True, text=True,
+            timeout=10).stdout or "[]")
+        for entry in dump:
+            info = entry.get("info") or {}
+            properties = info.get("props") or {}
+            if (properties.get("node.name") == name and
+                    properties.get("media.class") == "Audio/Sink"):
+                return int(entry["id"])
+        time.sleep(0.1)
+    raise RuntimeError(f"null sink {name} did not appear in pw-dump")
+
+
+def destroy_sink(node_id: int | None) -> None:
+    if node_id is None:
+        return
+    subprocess.run(["pw-cli", "destroy", str(node_id)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=10)
+
+
+def analyze_pcm(samples: list[int], rate: int) -> dict:
+    """RMS, peak and dominant frequency of a mono s16 buffer."""
+    count = len(samples)
+    if count == 0:
+        return {"frames": 0, "peak": 0, "rms": 0.0, "frequency": 0.0}
+    mean = sum(samples) / count
+    centered = [value - mean for value in samples]
+    peak = max(abs(value) for value in samples)
+    rms = math.sqrt(sum(value * value for value in centered) / count)
+    # Upward zero crossings with linear interpolation between samples: the
+    # tone is a single sine, so the crossing period is its period. (A plain
+    # autocorrelation picks the doubled period because a sine's correlation at
+    # two periods is just as strong as at one.)
+    crossings: list[float] = []
+    for index in range(1, count):
+        before = centered[index - 1]
+        after = centered[index]
+        if before < 0.0 <= after:
+            crossings.append(index - 1 + (-before) / (after - before))
+    if len(crossings) >= 2 and crossings[-1] > crossings[0]:
+        frequency = (len(crossings) - 1) * rate / (crossings[-1] - crossings[0])
+    else:
+        frequency = 0.0
+    return {
+        "frames": count,
+        "peak": peak,
+        "rms": round(rms, 1),
+        "frequency": round(frequency, 1),
+    }
+
+
+def read_wav(path: Path) -> tuple[list[int], int]:
+    with wave.open(str(path), "rb") as source:
+        rate = source.getframerate()
+        channels = source.getnchannels()
+        raw = source.readframes(source.getnframes())
+    values = list(struct.unpack("<%dh" % (len(raw) // 2), raw))
+    if channels > 1:
+        values = values[::channels]
+    return values, rate
+
+
+class Host:
+    def __init__(self, binary: str, web_root: str, workdir: Path) -> None:
+        self.binary = binary
+        self.web_root = web_root
+        self.workdir = workdir
+        self.port = free_port()
+        self.proc: subprocess.Popen[str] | None = None
+        self.ready: dict = {}
+        self.config = workdir / "config"
+        self.logs = workdir / "logs"
+
+    def start(self, timeout: float = 60.0) -> None:
+        write_settings(self.config)
+        self.logs.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update(
+            {
+                "MOLINK_CONFIG_DIR": str(self.config),
+                "MOLINK_DIAG_LOG_DIR": str(self.logs),
+            }
+        )
+        self.proc = subprocess.Popen(
+            [
+                self.binary,
+                "--host", "127.0.0.1",
+                "--port", str(self.port),
+                "--quic-port", str(self.port + 1),
+                "--tcp-data-port", str(self.port + 2),
+                "--udp-port", str(self.port + 3),
+                "--http3-port", str(self.port + 4),
+                "--no-capture",
+                "--no-input",
+                "--no-clipboard",
+                "--web-root", str(Path(self.web_root).resolve()),
+                "--print-ready",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert self.proc.stdout is not None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = self.proc.stdout.readline()
+            if not line:
+                break
+            start = line.find("{")
+            end = line.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            try:
+                candidate = json.loads(line[start : end + 1])
+            except ValueError:
+                continue
+            if candidate.get("event") == "ready":
+                self.ready = candidate
+                break
+        if not self.ready:
+            self.stop()
+            sys.exit("core never printed its ready line")
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+async def run(args: argparse.Namespace) -> int:
+    if args.self_test:
+        return self_test()
+    tools_missing = missing_tools()
+    if tools_missing:
+        print("missing PipeWire tools: " + ", ".join(tools_missing),
+              file=sys.stderr)
+        return 2
+    player = player_command()
+    if player is None:
+        print("no audio player on this machine; the host loopback cannot "
+              "be fed", file=sys.stderr)
+        return 2
+
+    workdir = Path(tempfile.mkdtemp(prefix="molink-audio-page-"))
+    print(f"workdir: {workdir}", flush=True)
+    tone = workdir / "tone.wav"
+    write_tone(tone)
+    sink_name = f"molink_probe_audio_{os.getpid()}"
+    recording = workdir / "browser-output.wav"
+    sink_id: int | None = None
+    recorder: subprocess.Popen | None = None
+    play: subprocess.Popen | None = None
+    chrome_proc: subprocess.Popen | None = None
+    host = Host(args.core, args.web_root, workdir)
+    failures: list[str] = []
+
+    def check(condition: bool, title: str) -> bool:
+        if condition:
+            print(f"ok: {title}", flush=True)
+        else:
+            failures.append(title)
+            print(f"FAIL: {title}", file=sys.stderr, flush=True)
+        return condition
+
+    try:
+        try:
+            sink_id = create_null_sink(sink_name)
+        except Exception as exc:  # noqa: BLE001 - report the environment gap
+            print(f"could not create a PipeWire null sink: {exc}",
+                  file=sys.stderr)
+            return 2
+        print(f"null sink: {sink_name} (id {sink_id})", flush=True)
+
+        host.start()
+        if not wait_for_host(host.port, time.time() + 30):
+            print("FAIL: host did not answer /healthz", file=sys.stderr)
+            return 1
+        audio_backend = host.ready.get("audio", "")
+        print(f"host audio backend: {audio_backend or 'none'}", flush=True)
+        if audio_backend in ("", "none"):
+            print("host has no audio loopback (no audio channel to test)",
+                  file=sys.stderr)
+            return 2
+        device = http_json(host.port, "/api/device")
+        api_token = device.get("token", "")
+
+        play = subprocess.Popen([player, str(tone)],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        await asyncio.sleep(0.5)
+
+        recorder = subprocess.Popen(
+            [
+                "pw-record", "--target", sink_name,
+                "-P", "{ stream.capture.sink = true }",
+                "--rate", str(RECORD_RATE), "--channels", "1",
+                "--format", "s16", str(recording),
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        await asyncio.sleep(0.3)
+
+        chrome = find_chrome(args.chrome)
+        profile = workdir / "chrome-profile"
+        env = dict(os.environ)
+        env["PULSE_SINK"] = sink_name
+        chrome_args = [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            f"--window-size={args.width},{args.height}",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={profile}",
+            "--lang=zh-CN",
+            "--autoplay-policy=no-user-gesture-required",
+            "about:blank",
+        ]
+        chrome_proc = subprocess.Popen(
+            chrome_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        port_file = profile / "DevToolsActivePort"
+
+        def devtools_port():
+            if not port_file.exists():
+                return None
+            try:
+                return int(port_file.read_text().splitlines()[0])
+            except (ValueError, IndexError):
+                return None
+
+        devtools = await wait_for(devtools_port, "Chrome DevTools port")
+
+        def page_target():
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{devtools}/json/list", timeout=3
+                ) as response:
+                    targets = json.load(response)
+            except Exception:
+                return None
+            for target in targets:
+                if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                    return target
+            return None
+
+        target = await wait_for(page_target, "page target")
+        cdp = Cdp(target["webSocketDebuggerUrl"])
+        await cdp.open()
+        await cdp.send("Runtime.enable")
+        await cdp.send("Page.enable")
+        origin = host.ready.get("ui_url") or f"http://127.0.0.1:{host.port}/"
+        await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval(
+                "document.readyState === 'complete'"),
+            "first page load", timeout=45,
+        )
+        await cdp.eval(
+            "(() => { try { localStorage.setItem('molink.lang', 'zh-CN'); }"
+            " catch (error) { return false; } return true; })()"
+        )
+        await cdp.send("Page.reload", {})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "reloaded page", timeout=45,
+        )
+
+        address = f"127.0.0.1:{host.port}"
+
+        async def connect_step():
+            value = await cdp.eval(
+                CONNECT_JS % (json.dumps(address), json.dumps(NO_CODE))
+            )
+            if isinstance(value, str) and value.startswith("connecting:"):
+                return value
+            return None
+
+        clicked = await wait_for(connect_step, "address field", timeout=45)
+        print(f"page: submitted connect ({clicked})", flush=True)
+        await wait_for(
+            lambda: cdp.eval("document.querySelector('canvas') !== null"),
+            "the session view", timeout=45,
+        )
+        print("page: connected to the host", flush=True)
+
+        row: dict = {}
+        deadline = time.time() + args.timeout
+        while time.time() < deadline:
+            stats = http_json(host.port, "/api/stats", token=api_token)
+            rows = stats.get("sessions") or []
+            if len(rows) == 1 and int(rows[0].get("audio_packets") or 0) > 0:
+                row = rows[0]
+                break
+            await asyncio.sleep(0.3)
+        print(
+            "page session audio: packets=%s bytes=%s kbps=%s" % (
+                row.get("audio_packets"), row.get("audio_bytes"),
+                row.get("audio_kbps")),
+            flush=True,
+        )
+        check(int(row.get("audio_packets") or 0) > 0,
+              "the host sent audio packets to the page session")
+
+        await asyncio.sleep(args.seconds)
+    finally:
+        if chrome_proc is not None:
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+        if recorder is not None:
+            recorder.terminate()
+            try:
+                recorder.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                recorder.kill()
+        if play is not None and play.poll() is None:
+            play.terminate()
+        host.stop()
+        destroy_sink(sink_id)
+
+    try:
+        if not recording.exists():
+            print("FAIL: no browser output recording was written",
+                  file=sys.stderr)
+            return 1
+        samples, rate = read_wav(recording)
+        # The page connects and auto-starts audio within the first seconds;
+        # the tail of the recording is the steady playback window.
+        window = samples[-int(rate * 1.5):]
+        analysis = analyze_pcm(window, rate)
+        print(
+            "browser output: %d frames @ %d Hz, peak %d, rms %.1f, tone %.1f Hz"
+            % (analysis["frames"], rate, analysis["peak"], analysis["rms"],
+               analysis["frequency"]),
+            flush=True,
+        )
+        check(analysis["peak"] > 500 and analysis["rms"] > 80,
+              "the browser wrote non-silent audio to the output sink")
+        check(abs(analysis["frequency"] - TONE_HZ) <= 15,
+              f"the browser output carries the {TONE_HZ:.0f} Hz host tone")
+        if args.json:
+            Path(args.json).write_text(json.dumps({
+                "version": host.ready.get("version"),
+                "audio_backend": audio_backend,
+                "session_audio_packets": row.get("audio_packets"),
+                "session_audio_bytes": row.get("audio_bytes"),
+                "browser_output": analysis,
+            }, indent=2, sort_keys=True) + "\n")
+    finally:
+        if not os.environ.get("MOLINK_PROBE_KEEP"):
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if failures:
+        print(f"AUDIO PAGE PROBE: FAIL ({len(failures)} check(s))",
+              file=sys.stderr)
+        return 1
+    print("AUDIO PAGE PROBE: PASS")
+    return 0
+
+
+def self_test() -> int:
+    rate = RECORD_RATE
+    frames = int(rate * 1.5)
+    tone = [int(0.3 * 32767 * math.sin(2.0 * math.pi * TONE_HZ * i / rate))
+            for i in range(frames)]
+    quiet = [0 for _ in range(frames)]
+    low_tone = [int(0.3 * 32767 * math.sin(2.0 * math.pi * 300.0 * i / rate))
+                for i in range(frames)]
+    checks = [
+        (abs(analyze_pcm(tone, rate)["frequency"] - TONE_HZ) <= 15,
+         "a 440 Hz tone is measured as 440 Hz"),
+        (analyze_pcm(tone, rate)["rms"] > 1000,
+         "a 440 Hz tone is not silent"),
+        (analyze_pcm(quiet, rate)["rms"] == 0 and
+         analyze_pcm(quiet, rate)["peak"] == 0,
+         "silence measures as silent"),
+        (abs(analyze_pcm(low_tone, rate)["frequency"] - 300.0) <= 15,
+         "a 300 Hz tone is measured as 300 Hz"),
+        (analyze_pcm([], rate)["frames"] == 0,
+         "an empty buffer is handled"),
+    ]
+    failed = 0
+    for ok, title in checks:
+        print(("ok: " if ok else "FAIL: ") + title)
+        if not ok:
+            failed += 1
+    print(f"{len(checks) - failed}/{len(checks)} checks passed")
+    return 0 if failed == 0 else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--core", default="backend/build/molink-core")
+    parser.add_argument("--web-root", default="frontend/dist")
+    parser.add_argument("--chrome", default=None)
+    parser.add_argument("--seconds", type=float, default=3.0)
+    parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=800)
+    parser.add_argument("--json", default="",
+                        help="write the numbers to this file")
+    parser.add_argument("--self-test", action="store_true",
+                        help="exercise the recording analysis without hardware")
+    args = parser.parse_args()
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

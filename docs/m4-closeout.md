@@ -58,7 +58,13 @@ ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note':
 ```
 
 即缺库/缺设备时明确说出原因，通道协商仍按 `audio_unavailable` 拒绝，不静默失败。
-**未验证**：真机扬声器实际听到声音（无头浏览器/CI 都没有音频输出设备，只能听感确认）。
+**页面播放出声（0.12.471）**：`tools/audio_page_probe.py` 把无头 Chrome 的
+`PULSE_SINK` 指到一个临时 PipeWire null sink，真实页面连接后自动起 `AudioContext`、
+用 WebCodecs 解宿主回环的 Opus 并把声音送到这个输出设备；录它的 monitor，末尾 1.5 s
+非静音且主频是宿主的 440 Hz 测试音。实测 `packets=33 bytes=3557`、`peak 6708`、
+`rms 4603.6`、`tone 440.0 Hz`，见 `docs/linux-audio.md` §7。**未验证**：实体扬声器
+实际发出声音（设备是否插线、音量是否为零）仍需人耳确认，但已不再是「无头浏览器
+没有音频输出设备」无法测的空白。
 
 ## 2. 多显示器
 
@@ -267,4 +273,5 @@ python3 tools/test-release-notify.py
 # 有声卡的机器上：
 ./backend/build/molink-core-pulse-audio-test
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
+python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 ```
