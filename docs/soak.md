@@ -1,8 +1,9 @@
 # 24 小时长稳（M4 验收）
 
 `tools/soak_test.py` 是黑盒探针：用和网页相同的 WebSocket 协议连接宿主，开终端执行命令、
-断开、再用宿主下发的 resume token 重连，如此循环。它同时按周期读宿主进程的 `VmRSS`，
-把「崩没崩」和「内存有没有一直涨」放在同一份输出里。
+断开、再用宿主下发的 resume token 重连，如此循环。它同时按周期读宿主进程的 RSS
+（Linux `/proc`、Windows `tasklist`、macOS `ps`），把「崩没崩」和「内存有没有一直涨」
+放在同一份输出里。
 
 ## 1. 起一个干净的宿主
 
@@ -96,8 +97,12 @@ python3 tools/soak_test.py --host 127.0.0.1 --port 28518 --code "$code" \
 
 - `--duration` 按时间截止，`--cycles` 只是保险上限（不传则默认 10；传了 duration 时默认
   100 万）。
-- `--pid` 每轮读一次 `/proc/<pid>/status:VmRSS`。非 Linux 宿主没有这个文件，探针会在
-  结尾打印 `rss: host pid N has no readable VmRSS`，协议检查照常进行。
+- `--pid` 每轮读一次该进程的 RSS：Linux 读 `/proc/<pid>/status:VmRSS`，Windows 调
+  `tasklist /FI "PID eq N" /FO CSV /NH` 取内存列（去掉本地化的千位分隔符与 `K`），
+  macOS 调 `ps -o rss= -p N`。`--pid` 指**探针所在机器**上的进程，探远程宿主时读不到
+  对端内存。读不到时探针会在结尾打印 `rss: host pid N ...`（Linux 仍是
+  `has no readable VmRSS`，Windows 是 `is not in tasklist output`，macOS 是
+  `is not in ps output`），协议检查照常进行。
 - `--max-rss-mb` 是硬上限；超过时退出码非 0。600 MB 对应方案里 4K60 的目标，1080p 的
   机器可以把上限调低。
 - 每个周期一行，含 connect / welcome / work 耗时和当前 RSS；结尾汇总失败分类、
@@ -208,8 +213,11 @@ soak progress: running
 
 ## 4. 已知限制
 
-- RSS 采样只覆盖 Linux；Windows 宿主需要另开 `tasklist /FI "PID eq N"` 或性能计数器
-  观察，探针仍能发现连接失败与进程退出（连接被拒）。
+- RSS 采样要求探针与宿主在同一台机器（Linux `/proc`、Windows `tasklist`、macOS `ps`
+  都只能看本机进程）；探针跑在另一台机器时即使宿主是 Linux 也读不到 RSS，只能发现
+  连接失败与进程退出（连接被拒）。Windows 的 `tasklist` 输出随系统语言变化（千位分隔符
+  可以是 `,` 或 `.`），解析时只取数字并要求带 `K` 单位；受保护进程的 `N/A` 记为读不到，
+  规则由 `tools/test_soak_rss.py` 固定。
 - 宿主自己也在 `/api/stats` 的 `totals` 里报当前值与启动以来的峰值
   （`rss_bytes` / `rss_peak_bytes`，Linux 取 `VmHWM`、Windows 取 `PeakWorkingSetSize`、
   macOS 取 `ru_maxrss`），可与探针的外部采样互相对照；它只覆盖 `/api/stats` 被轮询到的
