@@ -43,7 +43,8 @@ def clean_log(cycles: int = 40, elapsed: float = 86400.4) -> str:
 def run(log_text: str, *args: str,
         host_log: str | None = None,
         age_s: float | None = None,
-        stop_note: str | None = None) -> subprocess.CompletedProcess:
+        stop_note: str | None = None,
+        stop_note_age_s: float | None = None) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile(
         "w", suffix=".log", delete=False, encoding="utf-8"
     ) as handle:
@@ -60,6 +61,9 @@ def run(log_text: str, *args: str,
     if stop_note is not None:
         with open(stop_path, "w", encoding="utf-8") as handle:
             handle.write(stop_note)
+        if stop_note_age_s is not None:
+            stamp = time.time() - stop_note_age_s
+            os.utime(stop_path, (stamp, stamp))
     try:
         return subprocess.run(
             [sys.executable, SCRIPT, path, *args],
@@ -744,6 +748,27 @@ def main() -> int:
     check(done_with_note.returncode == 0
           and "soak report: PASS" in done_with_note.stdout,
           f"a complete run passes even with a stale note: {done_with_note.stdout}")
+
+    # A stop note from an earlier run that sits at the same path is older than
+    # the log now written there (hand-started runs have no launcher to clear
+    # it). Ignore it rather than calling the fresh run stopped and frozen.
+    stale_note_progress = run(stopped_started, "--progress",
+                              stop_note=stopped_at, stop_note_age_s=3600)
+    check(stale_note_progress.returncode == 0
+          and "soak progress: running" in stale_note_progress.stdout
+          and "stopped:" not in stale_note_progress.stdout,
+          f"an older stop note does not mark a fresh log stopped: "
+          f"{stale_note_progress.stdout}")
+    check("stopped before the end" not in stale_note_progress.stdout
+          and "  elapsed: " in stale_note_progress.stdout,
+          f"fresh log keeps its own clock: {stale_note_progress.stdout}")
+    stale_note_verdict = run(stopped_rows, stop_note=stopped_note,
+                             stop_note_age_s=3600)
+    check(stale_note_verdict.returncode == 1
+          and "run was stopped by" not in stale_note_verdict.stdout
+          and "run has not finished" in stale_note_verdict.stdout,
+          f"an older stop note does not shape the verdict: "
+          f"{stale_note_verdict.stdout}")
 
     # A crashed run has no summary either, but the probe's `FAIL:` line says
     # the run ended in failure rather than still being in flight: --progress
