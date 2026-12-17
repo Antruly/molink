@@ -4364,12 +4364,22 @@ export function FileTransferPanel({
               patchChild(taskKey, child.key, { status: 'cancelled' })
               cancelled = true
             } else {
-              failChild(
-                child,
-                doneFailure ??
-                  done.message ??
-                  t('files.uploadFinishFailed'),
-              )
+              // The host may still hold this upload slot when `complete`
+              // failed or timed out on a live session (for example the `done`
+              // reply was lost while the host kept the transfer open).
+              // Release it and its `.part` now before the next file starts:
+              // eight leaked slots would reject every later upload with
+              // "too many active uploads". A host that already committed the
+              // file ignores the unknown cancel id.
+              if (!epochChanged() && connectionRef.current?.isSessionLive()) {
+                connectionRef.current?.sendFileAction('cancel', { id })
+                logDiag('info', 'upload.cancelAfterDoneFailure', `id=${id}`)
+              }
+              clearUploadOffset(resumeStore, resumeKey)
+              const doneWhy =
+                (doneFailure ?? done.message ?? '').trim() ||
+                t('files.uploadFinishFailed')
+              failChild(child, doneWhy)
               failed = true
             }
           }
@@ -5456,6 +5466,12 @@ export function FileTransferPanel({
         if (run.activeId !== 0) {
           connection?.sendFileAction('cancel', { id: run.activeId })
           wakeUploadAckWaiters(run.activeId)
+          // The upload ids restart on every new session. Do not let a late
+          // ack/failure for this cancelled attempt match a fresh upload that
+          // reuses the same id after reconnect.
+          uploadAcks.delete(run.activeId)
+          uploadAckKeys.delete(run.activeId)
+          uploadFailures.delete(run.activeId)
         }
       }
       // Offers sent on the old connection can no longer be answered;
