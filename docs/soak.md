@@ -64,7 +64,10 @@ not finished`，`--progress` 的状态从 `running` 改成 `stopped` 并给出 `
 `stopped before the end`（不给 eta），不打印 `trend:`，日志放久了也不报 `stalled:`，
 退出码为 6（优先于 stalled=3）。`soak_report.py` 只认比日志本身新的注记：同一路径上换成
 新的一轮手工日志（没有启动器去清旧文件）时，旧的 `.stopped` 比日志还旧，会被忽略，
-`--progress` 按日志本身报 `running`，判定也不会写成被停掉。
+`--progress` 按日志本身报 `running`，判定也不会写成被停掉。注记的内容也要对得上：
+`last_cycle` 必须等于日志里最后一个周期行的序号（日志还没有周期行时注记必须写
+`none`），否则这份注记属于同路径上的另一轮运行——文件被复制、时间戳顺序还在但内容
+对不上时也按这一条忽略，不会把新一轮冻结在它没跑到的周期上。
 判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。被停掉的运行同样把
 判定写到日志旁边：`<日志>.report` 与 `<日志>.report.md`（保留的二进制还在时照常带
 `binary:` 行，`problem: run was stopped by …` 原样列出）并打印 `launch: report=… markdown=…`，

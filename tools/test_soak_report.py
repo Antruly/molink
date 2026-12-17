@@ -770,6 +770,41 @@ def main() -> int:
           f"an older stop note does not shape the verdict: "
           f"{stale_note_verdict.stdout}")
 
+    # The note names the cycle the probe had reached, so it carries the run's
+    # identity in its content: a note that names a different cycle was filed
+    # for another run at this path. Even when the note is the newer file (a
+    # copied log keeps its older timestamp), the mismatch must win, or the
+    # log is frozen at a cycle it never reached.
+    wrong_cycle_note = (stopped_note.replace("last_cycle=23", "last_cycle=17"))
+    wrong_cycle_progress = run(stopped_rows, "--progress",
+                               stop_note=wrong_cycle_note)
+    check(wrong_cycle_progress.returncode == 0
+          and "soak progress: running" in wrong_cycle_progress.stdout
+          and "stopped:" not in wrong_cycle_progress.stdout,
+          f"a note for another cycle does not stop this log: "
+          f"{wrong_cycle_progress.stdout}")
+    check("stopped before the end" not in wrong_cycle_progress.stdout,
+          f"clock is not frozen by a foreign note: "
+          f"{wrong_cycle_progress.stdout}")
+    wrong_cycle_verdict = run(stopped_rows, stop_note=wrong_cycle_note)
+    check(wrong_cycle_verdict.returncode == 1
+          and "run was stopped by" not in wrong_cycle_verdict.stdout
+          and "run has not finished" in wrong_cycle_verdict.stdout,
+          f"a note for another cycle does not shape the verdict: "
+          f"{wrong_cycle_verdict.stdout}")
+    no_cycle_note = stopped_note.replace("last_cycle=23", "last_cycle=none")
+    no_cycle_verdict = run(stopped_rows, stop_note=no_cycle_note)
+    check(no_cycle_verdict.returncode == 1
+          and "run was stopped by" not in no_cycle_verdict.stdout,
+          f"a note that saw no cycle does not stop a log with rows: "
+          f"{no_cycle_verdict.stdout}")
+    picked_no_cycle = run("", "--progress", stop_note=stopped_note)
+    check(picked_no_cycle.returncode == 1
+          and "no cycle rows yet" in picked_no_cycle.stdout
+          and "soak progress: stopped" not in picked_no_cycle.stdout,
+          f"a note naming a cycle does not stop an empty log: "
+          f"{picked_no_cycle.stdout}")
+
     # A crashed run has no summary either, but the probe's `FAIL:` line says
     # the run ended in failure rather than still being in flight: --progress
     # names it failed and exits 5 ahead of stall (3) and budget (4), and the
