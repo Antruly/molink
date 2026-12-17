@@ -17,6 +17,7 @@ import {
   loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
+  pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
   safeTargetSegments,
@@ -518,4 +519,36 @@ test('old-host offer replies advance the FIFO ledger without aborting the next u
   // A late tagged reply for our abandoned attempt still releases its entry.
   consumeStaleUploadOfferReply(offers, 'u5')
   assert.equal(offers.length, 0)
+})
+
+test('a reconnected session drops offers the old socket can never answer', () => {
+  // A cancelled/timed-out offer on the old socket stays in the ledger as
+  // abandoned. After reconnect the host has a new upload-id space and never
+  // answers it, so the new session's untagged accept would pop that stale
+  // entry, cancel the freshly accepted upload slot and leave every later
+  // upload one reply behind. Pruning the dead epoch keeps the FIFO aligned.
+  const offers = [
+    { token: 'u1', abandoned: true, epoch: 2 },
+    { token: 'u2', abandoned: false, epoch: 2 },
+  ]
+  pruneUploadOffersForEpoch(offers, 2)
+  assert.equal(offers.length, 2, 'same-session offers keep FIFO order')
+  pruneUploadOffersForEpoch(offers, 3)
+  assert.deepEqual(offers, [], 'offers from the previous epoch are dropped')
+
+  // After pruning, the new offer's untagged accept claims the right entry.
+  const current = [{ token: 'u3', abandoned: false, epoch: 3 }]
+  assert.equal(
+    claimUploadOfferReply(current, { kind: 'offer', request: 'u3' }, undefined),
+    'active',
+  )
+  assert.equal(current.length, 0)
+
+  // Connections without an epoch (test doubles / older implementations) keep
+  // the historical FIFO behaviour, and a missing epoch is a no-op.
+  const legacy = [{ token: 'u4', abandoned: true }]
+  pruneUploadOffersForEpoch(legacy, 4)
+  assert.equal(legacy.length, 1)
+  pruneUploadOffersForEpoch(legacy, null)
+  assert.equal(legacy.length, 1)
 })
