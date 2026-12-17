@@ -57,6 +57,9 @@ at=<UTC 时刻>`，同时在 stdout 打印 `launch: stopped by <信号> after <�
 没有汇总行也没有 `FAIL:` 行，单看日志和仍在写的运行一模一样；`soak_report.py` 读到这个
 文件就会在判定里加一条 `problem: run was stopped by SIGTERM after 13.0h at cycle 56087,
 not finished`，`--progress` 的状态从 `running` 改成 `stopped` 并给出 `stopped:` 行。
+被停掉的运行不会被当成仍在写：`--progress` 以 `at=` 时刻为准冻结 `elapsed` 并写成
+`stopped before the end`（不给 eta），不打印 `trend:`，日志放久了也不报 `stalled:`，
+退出码为 6（优先于 stalled=3）。
 判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。被停掉的运行同样把
 判定写到日志旁边：`<日志>.report` 与 `<日志>.report.md`（保留的二进制还在时照常带
 `binary:` 行，`problem: run was stopped by …` 原样列出）并打印 `launch: report=… markdown=…`，
@@ -184,7 +187,9 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 超过 `--max-rss-mb` 则打印 `budget: … exceeds by` 并退出 4；探针写出 `FAIL:` 行后在打印
 结尾摘要之前就退出——例如宿主进程消失——是已经结束的失败而不是还在跑，状态改为
 `soak progress: failed` 并以退出码 5 结束，优先于 stalled 与越线；此时不再给 elapsed、
-bar、last write、budget、trend 这几行，`FAIL:` 行原样列出。对应地，判定对没有摘要的日志也会逐条列出
+bar、last write、budget、trend 这几行，`FAIL:` 行原样列出。被信号停掉的运行状态为
+`soak progress: stopped`、退出码 6：仍列出 `stopped:`、冻结的 elapsed（`stopped before
+the end`，无 eta）、cycles、rss 与 budget，不打印 trend，也不报 stalled。对应地，判定对没有摘要的日志也会逐条列出
 `log reports: FAIL: …`，不再只说 `run has not finished`。已有完整摘要的日志不受影响，即使
 末尾带了 `FAIL:` 行仍按 `finished` 与原有判定处理）：
 

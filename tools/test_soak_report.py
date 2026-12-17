@@ -707,6 +707,29 @@ def main() -> int:
           f"progress says stopped, not running: {stopped_progress.stdout}")
     check("  stopped: SIGTERM after 13.0h at cycle 23" in stopped_progress.stdout,
           f"progress echoes signal and cycle: {stopped_progress.stdout}")
+    # A stopped run is over, not merely quiet: an old mtime must not turn it
+    # into "stalled" (exit 3), and elapsed must freeze at the stop note's
+    # wall clock instead of growing while the run sits there.
+    stopped_started = (
+        "soak start at=2026-12-17T00:00:00+08:00 duration=86400.0s "
+        "cycles=1000000 pause=0.5s intent=terminal\n"
+        + stopped_rows
+    )
+    stopped_at = ("signal=SIGTERM signum=15 elapsed=46819.0s "
+                  "last_cycle=23 at=2026-12-17T13:00:25+08:00\n")
+    old_stopped = run(stopped_started, "--progress", stop_note=stopped_at,
+                      age_s=300)
+    check(old_stopped.returncode == 6,
+          f"progress on an old stopped log exits 6: {old_stopped.stdout}")
+    check("stalled:" not in old_stopped.stdout,
+          f"a stopped log is not called stalled: {old_stopped.stdout}")
+    check("  elapsed: 13.0h of 24.0h (54%), stopped before the end"
+          in old_stopped.stdout,
+          f"elapsed freezes at the stop note time: {old_stopped.stdout}")
+    check("eta " not in old_stopped.stdout,
+          f"a stopped log has no eta: {old_stopped.stdout}")
+    check("  trend:" not in old_stopped.stdout,
+          f"a stopped log projects no trend: {old_stopped.stdout}")
     no_note = run(stopped_rows, "--progress")
     check("soak progress: running" in no_note.stdout
           and "stopped:" not in no_note.stdout,
