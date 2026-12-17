@@ -30,6 +30,7 @@ import {
   uploadConflictName,
   uploadRefusalReason,
   uploadReplyMatchesRequest,
+  uploadReplyRequestToken,
   uploadResumeKey,
 } from '../src/lib/file-transfer.ts'
 
@@ -447,12 +448,26 @@ test('upload resume offsets remember only a real partial prefix', () => {
 
 test('upload replies match old untagged hosts and reject foreign tokens', () => {
   // Old hosts (0.12.402) omit the request token; accept their reply FIFO.
+  // A JSON bridge may spell the missing field as null or blank instead.
+  assert.equal(uploadReplyRequestToken(undefined), '')
+  assert.equal(uploadReplyRequestToken(null), '')
+  assert.equal(uploadReplyRequestToken('   '), '')
+  assert.equal(uploadReplyRequestToken('u7'), 'u7')
   assert.equal(uploadReplyMatchesRequest({}, 'u7'), true)
   assert.equal(uploadReplyMatchesRequest({ request: '' }, 'u7'), true)
+  assert.equal(uploadReplyMatchesRequest({ request: null }, 'u7'), true)
   assert.equal(uploadReplyMatchesRequest({ request: 'u7' }, 'u7'), true)
   // A tagged reply from another flow on the shared file channel is not ours.
   assert.equal(uploadReplyMatchesRequest({ request: 'u6' }, 'u7'), false)
   assert.equal(uploadReplyMatchesRequest({ request: 'chat-1' }, 'u7'), false)
+  // The FIFO ledger treats a null token as untagged too, so an old-host
+  // accept still claims its own entry instead of waiting out the timeout.
+  const offers = [{ token: 'u7', abandoned: false }]
+  assert.equal(
+    claimUploadOfferReply(offers, { kind: 'offer', request: 'u7' }, null),
+    'active',
+  )
+  assert.equal(offers.length, 0)
 })
 
 test('host refusals keep a readable reason and name sandbox roots', () => {
