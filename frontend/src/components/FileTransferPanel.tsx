@@ -190,7 +190,6 @@ import {
   dropTarget,
   fileUploadRequestToken,
   isFileUploadRequestToken,
-  isForeignUploadRequestToken,
   isUnsupportedAction,
   joinPath,
   joinRelative,
@@ -570,6 +569,11 @@ interface UploadAnswer {
   /// An old host's untagged accept was ambiguous after a cancelled offer;
   /// send this file's offer again instead of failing.
   retryOffer?: boolean
+  /// The retry is caused by an ambiguous untagged reply on a live old-host
+  /// session, so the previous offer may still be answered. Keep its ledger
+  /// entry (marked abandoned) to preserve FIFO order and cancel its id when
+  /// the late accept finally arrives.
+  staleOffer?: boolean
   id?: number
   chunk?: number
   dir?: string
@@ -1369,11 +1373,19 @@ export function FileTransferPanel({
         if (uploadWaiter.current !== waiter) return
         window.clearTimeout(waiter.timer)
         uploadWaiter.current = null
-        takeUploadOffer(waiter.request)
-        waiter.resolve({ ok: false, retryOffer: true, message: why })
+        // Keep the attempt in the FIFO ledger as abandoned: the old host
+        // answers offers in order, so its late accept/reject must be consumed
+        // before the replacement offer's reply instead of matching it.
+        abandonUploadOffer(waiter.request)
+        waiter.resolve({
+          ok: false,
+          retryOffer: true,
+          staleOffer: true,
+          message: why,
+        })
       }, 120)
     },
-    [takeUploadOffer],
+    [abandonUploadOffer],
   )
 
   /// Claim the outstanding offer an `accept`/`reject`/`error` answer belongs
@@ -2359,7 +2371,7 @@ export function FileTransferPanel({
               // of leaking one of its eight slots. Another flow on the same
               // channel (chat attachments, clipboard sync) has its own token
               // namespace, so its accept must not be cancelled here.
-              if (!isForeignUploadRequestToken(request) && message.id) {
+              if (isFileUploadRequestToken(request) && message.id) {
                 connectionRef.current?.sendFileAction('cancel', {
                   id: message.id,
                 })
@@ -2407,10 +2419,14 @@ export function FileTransferPanel({
                 if (uploadWaiter.current !== waiting) return
                 window.clearTimeout(waiting.timer)
                 uploadWaiter.current = null
-                takeUploadOffer(waiting.request)
+                // Keep the pending offer in the FIFO ledger as abandoned so
+                // its late reply is cancelled in order, not mistaken for the
+                // replacement offer sent after this retry.
+                abandonUploadOffer(waiting.request)
                 waiting.resolve({
                   ok: false,
                   retryOffer: true,
+                  staleOffer: true,
                   message: t('files.uploadReplyTimeout'),
                 })
               }, 120)
@@ -3889,10 +3905,16 @@ export function FileTransferPanel({
             })
             const answer = await answerPromise
             if (answer.retryOffer && !run.cancelled) {
-              // The session was replaced while this offer was in flight.
-              // Drop the ledger entry: the old socket (and the host session
-              // behind it) is gone, so no late accept can arrive for it.
-              takeUploadOffer(requestToken)
+              if (answer.staleOffer) {
+                // Old-host FIFO reply was ambiguous; the offer is still live
+                // and its late accept must be cancelled in order.
+                abandonUploadOffer(requestToken)
+              } else {
+                // The session was replaced while this offer was in flight.
+                // Drop the ledger entry: the old socket (and the host session
+                // behind it) is gone, so no late accept can arrive for it.
+                takeUploadOffer(requestToken)
+              }
               logDiag('info', 'upload.retryOffer', `attempt=${attempts}`, {
                 attempt: attempts,
                 name: child.name.slice(0, 80),
