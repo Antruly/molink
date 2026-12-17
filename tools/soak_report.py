@@ -16,12 +16,16 @@ summary lines ready to paste into docs/soak.md. `--progress` reads a log that
 is still being written and prints the counters and host RSS seen so far
 without giving a verdict; it exits 3 when the log file has not grown for
 --stale-after seconds (default 120), so a hung probe is visible instead of
-looking like a run that is merely quiet.
+looking like a run that is merely quiet. `--artifact <core-binary>` hashes a
+preserved copy of the host binary and prints it with the report, so a log
+started before the launcher recorded a digest still names the bytes it ran;
+when the log header carries a digest the two must agree or the verdict fails.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -267,6 +271,43 @@ def host_line(log: SoakLog) -> str | None:
             f"platform={log.host_platform}{core}{sha256}")
 
 
+@dataclass
+class Artifact:
+    """A preserved copy of the core binary a soak ran against."""
+
+    path: str
+    sha256: str
+    size: int
+
+
+def digest_file(path: str) -> Artifact:
+    """Hash `path` in fixed blocks so a multi-hundred-MB core stays cheap."""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as handle:
+        while True:
+            block = handle.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+            size += len(block)
+    return Artifact(path=path, sha256=digest.hexdigest(), size=size)
+
+
+def artifact_line(artifact: Artifact) -> str:
+    return f"binary: sha256={artifact.sha256} size={artifact.size} ({artifact.path})"
+
+
+def artifact_problems(log: SoakLog, artifact: Artifact) -> list[str]:
+    """The preserved binary has to be the one the log header recorded."""
+    if log.host_sha256 and artifact.sha256 != log.host_sha256:
+        return [
+            f"binary artifact sha256={artifact.sha256} does not match the log "
+            f"header sha256={log.host_sha256}"
+        ]
+    return []
+
+
 def verdict(
     log: SoakLog,
     min_hours: float = 24.0,
@@ -407,12 +448,18 @@ def is_stalled(log: SoakLog, stale_after_s: float) -> bool:
     )
 
 
-def progress_lines(log: SoakLog, stale_after_s: float = 120.0) -> list[str]:
+def progress_lines(
+    log: SoakLog,
+    stale_after_s: float = 120.0,
+    artifact: Artifact | None = None,
+) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
     host = host_line(log)
     if host:
         out.append(f"  {host}")
+    if artifact is not None:
+        out.append(f"  {artifact_line(artifact)}")
     if not log.rows:
         out.append("soak progress: no cycle rows yet")
         return out
@@ -462,16 +509,23 @@ def progress_lines(log: SoakLog, stale_after_s: float = 120.0) -> list[str]:
     return out
 
 
-def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]:
+def report_lines(
+    log: SoakLog,
+    problems: list[str],
+    markdown: bool,
+    artifact: Artifact | None = None,
+) -> list[str]:
     passed = not problems
     out = [f"soak report: {'PASS' if passed else 'FAIL'}", f"log: {log.path}"]
     host = host_line(log)
     if markdown:
         lines = summary_lines(log) if log.cycles is not None else []
-        if host or lines:
+        if host or lines or artifact is not None:
             out.append("")
             if host:
                 out.append(host)
+            if artifact is not None:
+                out.append(artifact_line(artifact))
             out.extend(lines)
         if problems:
             out.append("")
@@ -481,6 +535,8 @@ def report_lines(log: SoakLog, problems: list[str], markdown: bool) -> list[str]
 
     if host:
         out.append(f"  {host}")
+    if artifact is not None:
+        out.append(f"  {artifact_line(artifact)}")
     if log.cycles is not None:
         out.extend(f"  {line}" for line in summary_lines(log))
     for problem in problems:
@@ -539,6 +595,13 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds without new log output before --progress calls a "
              "running soak stalled (default 120; 0 disables the check)",
     )
+    parser.add_argument(
+        "--artifact",
+        metavar="PATH",
+        help="preserved copy of the core binary the soak ran; its sha256 and "
+             "size are printed with the report and must match the log header "
+             "digest when the log has one",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -564,9 +627,20 @@ def main(argv: list[str] | None = None) -> int:
             log.start_at = host_start
             log.start_iso = host_start.strftime("%Y-%m-%d %H:%M:%S")
             log.start_source = "host-log"
+    artifact = None
+    artifact_error = None
+    if args.artifact:
+        try:
+            artifact = digest_file(args.artifact)
+        except OSError as error:
+            artifact_error = f"binary artifact cannot be read: {args.artifact}: {error}"
     if args.progress:
-        for line in progress_lines(log, stale_after_s=args.stale_after):
+        for line in progress_lines(
+            log, stale_after_s=args.stale_after, artifact=artifact
+        ):
             print(line)
+        if artifact_error is not None:
+            print(f"  problem: {artifact_error}")
         if not log.rows:
             return 1
         if is_stalled(log, args.stale_after):
@@ -580,7 +654,11 @@ def main(argv: list[str] | None = None) -> int:
         max_slope_mb_h=args.max_slope_mb_h,
         max_p95_ms=args.max_p95_ms,
     )
-    for line in report_lines(log, problems, args.markdown):
+    if artifact_error is not None:
+        problems.append(artifact_error)
+    if artifact is not None:
+        problems.extend(artifact_problems(log, artifact))
+    for line in report_lines(log, problems, args.markdown, artifact=artifact):
         print(line)
     return 0 if not problems else 1
 
