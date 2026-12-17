@@ -683,6 +683,11 @@ export interface UploadOfferAttempt {
   /// session and never answers offers from the previous socket, so an entry
   /// left over from an older epoch can never own a reply on the new one.
   epoch?: number
+  /// Wall-clock time the offer went on the wire. Used to retire an abandoned
+  /// entry after the reply timeout: a host that never answered it cannot be
+  /// keeping it in its FIFO order, and leaving it in the ledger would make
+  /// every later untagged reply look stale.
+  sentAt?: number
 }
 
 export type UploadOfferReplyClaim = 'active' | 'stale' | 'none'
@@ -702,6 +707,31 @@ export function pruneUploadOffersForEpoch(
     if (attemptEpoch !== undefined && attemptEpoch !== epoch) {
       offers.splice(index, 1)
     }
+  }
+}
+
+/// Drop abandoned attempts whose reply window already expired. Old hosts
+/// answer offers in order, so an abandoned entry normally stays in the ledger
+/// until its late reply arrives and can be consumed. If the host never
+/// received that offer (a dropped frame on a live session, a host-side reject
+/// that never came back), the entry would otherwise poison the FIFO ledger
+/// forever: the next untagged `accept` pops it, cancels the freshly accepted
+/// upload slot, and every later upload ends in the same timeout. Retiring
+/// only *abandoned* entries past `maxAgeMs` keeps recent cancelled offers in
+/// order while letting a wedged session recover. Entries without `sentAt`
+/// (test doubles / older entries) are left alone.
+export function pruneStaleUploadOffers(
+  offers: UploadOfferAttempt[],
+  now: number,
+  maxAgeMs: number,
+): void {
+  if (!Number.isFinite(now) || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    return
+  }
+  for (let index = offers.length - 1; index >= 0; index -= 1) {
+    const attempt = offers[index]!
+    if (!attempt.abandoned || attempt.sentAt === undefined) continue
+    if (now - attempt.sentAt >= maxAgeMs) offers.splice(index, 1)
   }
 }
 

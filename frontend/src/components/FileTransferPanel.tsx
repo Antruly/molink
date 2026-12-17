@@ -201,6 +201,7 @@ import {
   parentPath,
   pathCrumbs,
   pathFlavor,
+  pruneStaleUploadOffers,
   pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
@@ -1116,6 +1117,23 @@ export function FileTransferPanel({
   useEffect(() => {
     connectionRef.current = connection
   }, [connection])
+
+  // Pause the automatic clipboard file syncs while this panel is open. The
+  // pane wrapper sets the same flag once, but a files pane can mount before
+  // its session runtime exists and never re-runs that effect when the
+  // connection arrives. Leaving clipboard sync polling then puts a second
+  // offer on the shared file channel; an old host answers offers untagged in
+  // FIFO order, so the two flows steal each other's `accept` and the panel's
+  // uploads fail.
+  useEffect(() => {
+    if (!open || !connection) return
+    const target = connection as unknown as {
+      setFilePanelOpen?: (open: boolean) => void
+    }
+    if (typeof target.setFilePanelOpen !== 'function') return
+    target.setFilePanelOpen(true)
+    return () => target.setFilePanelOpen?.(false)
+  }, [connection, open])
 
   const [uploadBusy, setUploadBusy] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
@@ -3828,10 +3846,20 @@ export function FileTransferPanel({
             // FIFO ledger: on an old host the next untagged accept would pop
             // it and cancel this upload's slot instead of completing it.
             pruneUploadOffersForEpoch(uploadOffers.current, attemptEpoch)
+            // Same-session stale entries need retiring too: if an earlier
+            // offer was never answered by the host, keeping it as abandoned
+            // makes the next untagged `accept` pop it, cancel the new slot
+            // and fail every later upload.
+            pruneStaleUploadOffers(
+              uploadOffers.current,
+              Date.now(),
+              uploadReplyTimeoutMs,
+            )
             const requestToken = fileUploadRequestToken(uploadOfferSeq.current++)
             uploadOffers.current.push({
               token: requestToken,
               abandoned: false,
+              sentAt: Date.now(),
               ...(attemptEpoch !== null ? { epoch: attemptEpoch } : {}),
             })
             const answerPromise = waitUpload(
