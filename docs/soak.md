@@ -136,7 +136,7 @@ $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progr
 log: /home/zwy/molink-soak/soak-2026-12-17.log
 soak progress: running
   elapsed: 7.0h of 24.0h (29%), eta 2026-12-18 01:43
-  last write: 1s ago
+  last write: 1s ago   # 旧日志（无 soak start 行）显示 elapsed: 7.0h since … (from host log)
   cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
   rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
 ```
@@ -150,7 +150,11 @@ soak progress: running
 `elapsed` 由探针开跑前写的 `soak start at=… duration=…` 行按墙上时钟算出：`--duration`
 运行给已跑百分比和预计结束时间（时间到了探针还没停，百分比会超过 100%），`--cycles`
 计数的运行只显示 `elapsed: 0.2h since <起跑时间>`。没有这一行的旧日志（本轮 24h 的日志
-就是 0.12.404 起的）不显示 `elapsed`，也不猜起跑时间。
+就是 0.12.404 起的）改从同名 `.host` 里宿主启动时打印的第一条带日期时间戳的日志行取起跑
+时间，显示 `elapsed: 8.0h since 2026-12-17 01:43:26 (from host log)`；宿主日志没有时间戳
+且探针也没写 `soak start` 时不显示 `elapsed`，不猜起跑时间也不臆造总时长（因此这种旧日志
+没有百分比与 eta）。两种来源都有时以探针的 `soak start` 行为准；已结束的日志不显示
+`elapsed`。
 
 周期行里的 `rss=` 逐条汇总成起点/当前/最小/峰值；出现失败或 `FAIL:` 行时一起列出，
 已结束的日志会改成 `soak progress: finished` 并附上三行摘要（不再给 eta）。

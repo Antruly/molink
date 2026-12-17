@@ -339,6 +339,37 @@ def main() -> int:
           and "last write:" not in done.stdout,
           f"a finished log is not stalled: {done.stdout}")
 
+    # 21. A log started before the probe's `soak start` line (older build) gets
+    #     its elapsed time from the timestamped startup lines of the sibling
+    #     `.host` capture; the probe line wins when both exist, and a capture
+    #     with no timestamp invents nothing.
+    began = (datetime.now() - timedelta(hours=5)).replace(microsecond=0)
+    stamped_host = (
+        "molink display: Wayland session uses xdg-desktop-portal\n"
+        "moLink Core 0.12.404 listening on [::]:28518\n"
+        f"{began.strftime('%Y-%m-%d %H:%M:%S')}.273 [WARN ] first line\n"
+        f"{began.strftime('%Y-%m-%d %H:%M:%S')}.500 [INFO ] second line\n"
+    )
+    legacy_live = run(live_rows, "--progress", host_log=stamped_host)
+    check(legacy_live.returncode == 0,
+          f"legacy in-flight log with .host timing exits 0: {legacy_live.stdout}")
+    check("elapsed: 5.0h since " in legacy_live.stdout
+          and " (from host log)" in legacy_live.stdout,
+          f"elapsed comes from the .host capture: {legacy_live.stdout}")
+    check("eta " not in legacy_live.stdout,
+          "host-log timing does not invent a duration")
+    probe_wins = run(marker + live_rows, "--progress", host_log=stamped_host)
+    check("elapsed: 6.0h of 24.0h" in probe_wins.stdout
+          and "from host log" not in probe_wins.stdout,
+          f"the probe's start line wins over the .host capture: {probe_wins.stdout}")
+    unstamped = run(live_rows, "--progress", host_log=host_capture)
+    check("elapsed:" not in unstamped.stdout,
+          f"a .host capture without timestamps invents no elapsed time: {unstamped.stdout}")
+    with_finish = run(clean_log(), "--progress", host_log=stamped_host)
+    check("elapsed:" not in with_finish.stdout
+          and "soak progress: finished" in with_finish.stdout,
+          "host-log timing does not add an elapsed line to a finished log")
+
     print("PASS: soak report")
     return 0
 
