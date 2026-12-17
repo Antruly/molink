@@ -932,6 +932,8 @@
     "uploadAckTimeout": "The host stopped acknowledging data; upload aborted.",
     "uploadInterrupted": "Transfer interrupted.",
     "mkdirTimeout": "Creating the remote folder timed out.",
+    "mkdirFailed": "The host could not create the remote folder.",
+    "channelOff": "This session did not enable the file channel.",
     "renamedOnConflict": "A file with that name already exists; saved as {{name}}",
     "sandboxDenied": "The host's write sandbox refused this path. Allowed roots: {{roots}}",
     "incomplete": "The download was incomplete and was not saved.",

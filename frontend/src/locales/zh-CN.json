@@ -932,6 +932,8 @@
     "uploadAckTimeout": "主机长时间未确认接收，上传已中止。",
     "uploadInterrupted": "传输中断。",
     "mkdirTimeout": "创建远程文件夹超时。",
+    "mkdirFailed": "主机未能创建远程文件夹。",
+    "channelOff": "当前会话未启用文件通道。",
     "renamedOnConflict": "目标目录已有同名文件，已保存为 {{name}}",
     "sandboxDenied": "主机写入沙盒拒绝了此路径。允许的目录：{{roots}}",
     "incomplete": "文件未完整接收，未保存。",

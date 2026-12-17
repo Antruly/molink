@@ -18,6 +18,10 @@ import {
   suggestedFileName,
 } from './download-save'
 import type { SessionConnection } from './session-connection'
+import {
+  uploadRefusalReason,
+  uploadReplyMatchesRequest,
+} from './file-transfer'
 
 const FALLBACK_CHUNK = 256 * 1024
 /// The host's receive window (16 chunks); staying below it avoids a nack.
@@ -96,6 +100,27 @@ function fileMessageOf(event: SessionEvent): FileMessage | null {
   return event.kind === 'file' ? event.message : null
 }
 
+/// The socket is open *and* welcomed. Sending before the welcome makes the
+/// host close the session with 1008, which the page treats as final, so treat
+/// that window as offline instead.
+function sessionReady(connection: SessionConnection): boolean {
+  return typeof connection.isSessionLive === 'function'
+    ? connection.isSessionLive()
+    : connection.isLive()
+}
+
+/// Turn a host refusal into a readable reason. An action-shaped refusal
+/// (`offer`/`complete` with `ok:false`) and `forbidden_path` used to leave the
+/// chat upload waiting for its 30 s timeout; surface the host's message (and
+/// the sandbox roots) instead.
+function uploadRefusalOf(message: FileMessage): Error {
+  const fallback =
+    message.action === 'offer' || message.action === 'reject'
+      ? 'upload_rejected'
+      : 'upload_failed'
+  return new Error(uploadRefusalReason(message, fallback))
+}
+
 let uploadSeq = 0
 
 /// Opaque token for one chat attachment offer. The host echoes it on `accept`
@@ -117,7 +142,7 @@ export async function uploadChatFile(options: {
   signal?: AbortSignal
 }): Promise<ChatUploadResult> {
   const { connection, name, blob, onProgress, signal } = options
-  if (!connection.isLive()) throw offlineError()
+  if (!sessionReady(connection)) throw offlineError()
   if (signal?.aborted) throw abortedError()
 
   const request = nextUploadRequest()
@@ -157,13 +182,7 @@ export async function uploadChatFile(options: {
       case 'accept': {
         // A newer host echoes our offer token; a tagged accept for another
         // transfer (file panel, clipboard sync) is not ours.
-        if (
-          message.request !== undefined &&
-          message.request !== '' &&
-          message.request !== request
-        ) {
-          return
-        }
+        if (!uploadReplyMatchesRequest(message, request)) return
         if (accepted || !message.id) return
         accepted = true
         uploadId = message.id
@@ -175,26 +194,35 @@ export async function uploadChatFile(options: {
         return
       }
       case 'reject':
-        if (
-          message.request !== undefined &&
-          message.request !== '' &&
-          message.request !== request
-        ) {
+        if (!uploadReplyMatchesRequest(message, request)) return
+        fail(uploadRefusalOf(message))
+        return
+      case 'forbidden_path':
+        if (!uploadReplyMatchesRequest(message, request)) return
+        if (uploadId !== 0 && message.id !== undefined &&
+            message.id !== uploadId) {
           return
         }
-        fail(new Error(message.message ?? 'rejected'))
+        fail(uploadRefusalOf(message))
+        return
+      case 'offer':
+        // A host that cannot take the offer at all (no files channel, write
+        // sandbox) answers in the offer's own action shape. Resolve the wait
+        // immediately with its reason instead of timing out.
+        if (message.ok !== false) return
+        if (!uploadReplyMatchesRequest(message, request)) return
+        if (!accepted) fail(uploadRefusalOf(message))
+        return
+      case 'complete':
+        if (message.ok !== false || !accepted || uploadId === 0) return
+        if (message.id !== undefined && message.id !== uploadId) return
+        fail(uploadRefusalOf(message))
         return
       case 'error':
-        if (
-          message.request !== undefined &&
-          message.request !== '' &&
-          message.request !== request
-        ) {
-          return
-        }
+        if (!uploadReplyMatchesRequest(message, request)) return
         if (message.id === undefined || message.id === uploadId ||
             !accepted) {
-          fail(new Error(message.message ?? 'upload_failed'))
+          fail(uploadRefusalOf(message))
         }
         return
       case 'cancel':
@@ -218,7 +246,7 @@ export async function uploadChatFile(options: {
       case 'done':
         if (message.id === uploadId) {
           if (message.ok === false) {
-            fail(new Error(message.message ?? 'upload_failed'))
+            fail(uploadRefusalOf(message))
           } else {
             finished = true
             doneDeferred.resolve(message.path ?? '')
@@ -263,7 +291,7 @@ export async function uploadChatFile(options: {
     while (offset < blob.size) {
       if (failure) throw failure
       if (signal?.aborted) throw abortedError()
-      if (!connection.isLive()) throw offlineError()
+      if (!sessionReady(connection)) throw offlineError()
       const end = Math.min(blob.size, offset + chunkSize)
       const bytes = new Uint8Array(
         await blob.slice(offset, end).arrayBuffer(),
@@ -299,7 +327,7 @@ export async function uploadChatFile(options: {
     }
 
     if (failure) throw failure
-    if (!connection.isLive()) throw offlineError()
+    if (!sessionReady(connection)) throw offlineError()
     connection.sendFileAction('complete', { id: uploadId })
     const path = await withTimeout(
       doneDeferred.promise,
@@ -310,7 +338,7 @@ export async function uploadChatFile(options: {
     completed = true
     return { path }
   } finally {
-    if (!completed && uploadId !== 0 && connection.isLive()) {
+    if (!completed && uploadId !== 0 && sessionReady(connection)) {
       // Release the host's upload slot/file immediately when the page gave up
       // (or a chunk send failed) instead of waiting for its idle reclaim.
       connection.sendFileAction('cancel', { id: uploadId })
@@ -318,7 +346,7 @@ export async function uploadChatFile(options: {
     finished = true
     unsubscribe()
     signal?.removeEventListener('abort', onAbort)
-    if (!completed && uploadId === 0 && connection.isLive()) {
+    if (!completed && uploadId === 0 && sessionReady(connection)) {
       // We gave up before the offer was answered. A newer host echoes the
       // token on a late `accept`; cancel that id so the slot is not held
       // until its idle reclaim. Untagged accepts (old hosts) cannot be told
@@ -363,7 +391,7 @@ export async function downloadChatFile(options: {
   signal?: AbortSignal
 }): Promise<Blob> {
   const { connection, path, onProgress, signal } = options
-  if (!connection.isLive()) throw offlineError()
+  if (!sessionReady(connection)) throw offlineError()
   if (signal?.aborted) throw abortedError()
 
   const result = deferred<Blob>()

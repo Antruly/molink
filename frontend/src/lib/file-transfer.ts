@@ -549,6 +549,40 @@ export function uploadConflictName(
   return saved
 }
 
+/// Old hosts do not echo an upload's `request` token, so an untagged reply is
+/// the best correlation available; a tagged reply for another flow on the
+/// shared file channel (file panel, chat attachment, clipboard sync) must not
+/// complete this offer.
+export function uploadReplyMatchesRequest(
+  message: { request?: string },
+  request: string,
+): boolean {
+  return message.request === undefined || message.request === '' ||
+    message.request === request
+}
+
+/// Readable reason for a host refusal. Action-shaped refusals (`offer` /
+/// `complete` with `ok:false`) and `forbidden_path` carry the host's message;
+/// if a message is missing, name the sandbox roots or return the caller's
+/// fallback so the UI never shows an empty failure.
+export function uploadRefusalReason(
+  message: { action: string; message?: string; allowed_roots?: string[] },
+  fallback: string,
+): string {
+  const why = (message.message ?? '').trim()
+  if (message.action === 'forbidden_path') {
+    const roots = (message.allowed_roots ?? []).filter((root) => root !== '')
+    if (why !== '' && roots.length > 0) {
+      return `${why}: ${roots.join(' · ')}`
+    }
+    if (why !== '') return why
+    return roots.length > 0
+      ? `${fallback}: ${roots.join(' · ')}`
+      : fallback
+  }
+  return why !== '' ? why : fallback
+}
+
 /// One finished task's counters. `skipped` covers selection entries that were
 /// refused before a transfer started (unsafe names, files that vanished).
 export interface TaskSummary {
