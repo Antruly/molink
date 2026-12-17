@@ -412,6 +412,34 @@ def report_paths(log_path: Path) -> tuple[Path, Path]:
     return text, markdown
 
 
+def sidecar_paths(log_path: Path) -> list[Path]:
+    """Files kept beside a soak log: the stop note and the two verdicts."""
+    text, markdown = report_paths(log_path)
+    return [stop_note_path(log_path), text, markdown]
+
+
+def clear_stale_sidecars(log_path: Path) -> list[Path]:
+    """Remove verdict files a previous run left at the same log path.
+
+    The log itself is truncated (only with --force when it already holds a
+    run), but `.stopped`, `.report` and `.report.md` are separate files. A
+    leftover `.stopped` makes `soak_report.py --progress` call the fresh run
+    stopped (exit 6) from its first cycle on, and a leftover `.report` reads
+    as this run's verdict before it has one. A new run must start with no
+    verdict files beside it.
+    """
+    removed: list[Path] = []
+    for path in sidecar_paths(log_path):
+        try:
+            if path.is_file():
+                path.unlink()
+                removed.append(path)
+        except OSError as exc:
+            print(f"launch: could not remove stale {path}: {exc}",
+                  file=sys.stderr, flush=True)
+    return removed
+
+
 def write_report(report: Path, log_path: Path, preserved: Path | None,
                  out: Path, markdown: bool) -> tuple[int, bool]:
     """Run `soak_report.py` once, echo it, and save what it printed.
@@ -551,6 +579,8 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         print(f"launch: log already has data: {log_path} (use --force to "
               "overwrite)", file=sys.stderr)
         return 2
+    for stale in clear_stale_sidecars(log_path):
+        print(f"launch: cleared stale {stale}", flush=True)
     merge_settings(workdir / "settings", SOAK_SETTINGS)
 
     core_sha256 = file_sha256(core)

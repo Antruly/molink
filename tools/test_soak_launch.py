@@ -376,6 +376,32 @@ def main() -> int:
         check("previous run" not in log.read_text(encoding="utf-8"),
               "--force replaces the old log content")
 
+        # 7b. --force on a reused log path must not inherit the previous run's
+        # verdict files: a leftover `.stopped` makes --progress call the fresh
+        # run stopped (exit 6) from its first cycle on, and a leftover
+        # `.report` reads as this run's verdict before it has one.
+        stale_stop = log.with_name(log.name + ".stopped")
+        stale_report = log.with_name(log.name + ".report")
+        stale_md = log.with_name(log.name + ".report.md")
+        for sidecar in (stale_stop, stale_report, stale_md):
+            sidecar.write_text("previous verdict\n", encoding="utf-8")
+        log.write_text("previous run\n", encoding="utf-8")
+        cleared = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(probe), "--port", str(free_port()),
+             "--workdir", str(workdir), "--log", str(log),
+             "--minutes", "1", "--no-report", "--force"],
+            capture_output=True, text=True, timeout=60)
+        check(cleared.returncode == 0,
+              f"--force with old sidecars runs: {cleared.returncode} "
+              f"{cleared.stdout} {cleared.stderr}")
+        leftover = [p.name for p in (stale_stop, stale_report, stale_md)
+                    if p.exists()]
+        check(not leftover,
+              f"old verdict files are removed from a reused log path: {leftover}")
+        check(f"cleared stale {stale_stop}" in cleared.stdout,
+              f"launcher names the cleared sidecar: {cleared.stdout}")
+
         held_lock = workdir / "soak.lock"
         with open(held_lock, "a+") as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
