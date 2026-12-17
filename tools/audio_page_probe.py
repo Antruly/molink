@@ -26,9 +26,20 @@ PipeWire null sink (`PULSE_SINK=<sink>`) and recording that sink's monitor turns
     i.e. the page decoded and played back the host's loopback, not just noise
     or a local oscillator.
 
+Two page paths share the same recording check. On `http://127.0.0.1` the page
+is a secure context, so WebCodecs `AudioDecoder` exists and the page plays the
+host's Opus packets. With `--lan` the host binds all interfaces and the page is
+opened at its LAN IPv4 address over plain HTTP: `isSecureContext` is false,
+`AudioDecoder` is undefined, the hello stops advertising `audio.opus`, the host
+sends 960-byte PCM packets and the page plays them through Web Audio. That is
+what a browser on the LAN actually runs, so both codec paths are pinned by the
+packet size (`audio_bytes / audio_packets`) as well as by the recorded tone.
+
 Usage:
   python3 tools/audio_page_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist [--seconds 3] [--json out.json]
+  python3 tools/audio_page_probe.py --core backend/build/molink-core \\
+      --web-root frontend/dist --lan
   python3 tools/audio_page_probe.py --self-test
 
 Requires PipeWire (`pw-cli`, `pw-record`, `pw-play`), the `websockets` package
@@ -98,6 +109,27 @@ CONNECT_JS = r"""
   window.__pageProbeConnectLabel = label
   button.click()
   return 'connecting:' + label
+})()
+"""
+
+# A page opened on the LAN address is not the local machine, so it stops at
+# the access gate before showing the connect form. Same selectors as
+# tools/download_probe.py: React omits type=text, the gate is the form with
+# the password field.
+GATE_JS = r"""
+(() => {
+  const code = document.querySelector('input[type=password]');
+  if (!code) return 'no-gate';
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype, 'value').set;
+  setter.call(code, %s);
+  code.dispatchEvent(new Event('input', { bubbles: true }));
+  const form = code.closest('form') || document;
+  const button = form.querySelector('button[type=submit]')
+    || form.querySelector('button.btn-primary');
+  if (!button || button.disabled) return 'no-gate-button';
+  button.click();
+  return 'submitted';
 })()
 """
 
@@ -256,10 +288,12 @@ def read_wav(path: Path) -> tuple[list[int], int]:
 
 
 class Host:
-    def __init__(self, binary: str, web_root: str, workdir: Path) -> None:
+    def __init__(self, binary: str, web_root: str, workdir: Path,
+                 bind: str = "127.0.0.1") -> None:
         self.binary = binary
         self.web_root = web_root
         self.workdir = workdir
+        self.bind = bind
         self.port = free_port()
         self.proc: subprocess.Popen[str] | None = None
         self.ready: dict = {}
@@ -279,7 +313,7 @@ class Host:
         self.proc = subprocess.Popen(
             [
                 self.binary,
-                "--host", "127.0.0.1",
+                "--host", self.bind,
                 "--port", str(self.port),
                 "--quic-port", str(self.port + 1),
                 "--tcp-data-port", str(self.port + 2),
@@ -351,7 +385,8 @@ async def run(args: argparse.Namespace) -> int:
     recorder: subprocess.Popen | None = None
     play: subprocess.Popen | None = None
     chrome_proc: subprocess.Popen | None = None
-    host = Host(args.core, args.web_root, workdir)
+    host = Host(args.core, args.web_root, workdir,
+                bind="0.0.0.0" if args.lan else "127.0.0.1")
     failures: list[str] = []
 
     def check(condition: bool, title: str) -> bool:
@@ -383,6 +418,21 @@ async def run(args: argparse.Namespace) -> int:
             return 2
         device = http_json(host.port, "/api/device")
         api_token = device.get("token", "")
+        origin = host.ready.get("ui_url") or f"http://127.0.0.1:{host.port}/"
+        lan = ""
+        if args.lan:
+            for address in device.get("addresses") or []:
+                if ":" in address or address.startswith("127."):
+                    continue
+                lan = address
+                break
+            if not lan:
+                print("FAIL: the host published no LAN IPv4 address",
+                      file=sys.stderr)
+                return 2
+            origin = f"http://{lan}:{host.port}/"
+            print(f"page origin: {origin} (LAN HTTP, non-secure context)",
+                  flush=True)
 
         play = subprocess.Popen([player, str(tone)],
                                 stdout=subprocess.DEVNULL,
@@ -453,7 +503,6 @@ async def run(args: argparse.Namespace) -> int:
         await cdp.open()
         await cdp.send("Runtime.enable")
         await cdp.send("Page.enable")
-        origin = host.ready.get("ui_url") or f"http://127.0.0.1:{host.port}/"
         await cdp.send("Page.navigate", {"url": origin})
         await wait_for(
             lambda: cdp.eval(
@@ -470,7 +519,26 @@ async def run(args: argparse.Namespace) -> int:
             "reloaded page", timeout=45,
         )
 
-        address = f"127.0.0.1:{host.port}"
+        address = (f"{lan}:{host.port}" if args.lan
+                   else f"127.0.0.1:{host.port}")
+
+        if args.lan:
+            await wait_for(
+                lambda: cdp.eval(
+                    "document.querySelector('input[type=password]') !== null"),
+                "access gate", timeout=45,
+            )
+            submitted = await cdp.eval(GATE_JS % json.dumps(NO_CODE))
+            if submitted != "submitted":
+                raise RuntimeError(
+                    f"the access gate did not accept the code: {submitted}")
+            await wait_for(
+                lambda: cdp.eval(
+                    "document.querySelector('form') !== null &&"
+                    " document.querySelector('canvas') === null"),
+                "the home page after the gate", timeout=30,
+            )
+            print("page: passed the LAN access gate", flush=True)
 
         async def connect_step():
             value = await cdp.eval(
@@ -487,6 +555,31 @@ async def run(args: argparse.Namespace) -> int:
             "the session view", timeout=45,
         )
         print("page: connected to the host", flush=True)
+        context = await cdp.eval(
+            "(() => ({secure: window.isSecureContext,"
+            " audioDecoder: typeof AudioDecoder,"
+            " audioContext: typeof AudioContext}))()"
+        )
+        if isinstance(context, dict):
+            print(
+                "page context: secure=%s AudioDecoder=%s AudioContext=%s" % (
+                    context.get("secure"), context.get("audioDecoder"),
+                    context.get("audioContext")),
+                flush=True,
+            )
+            if args.lan:
+                check(context.get("secure") is False,
+                      "the page runs in a non-secure context on LAN HTTP")
+                check(context.get("audioDecoder") == "undefined",
+                      "WebCodecs AudioDecoder is unavailable, so the page "
+                      "falls back to PCM")
+            else:
+                check(context.get("secure") is True,
+                      "the loopback page is a secure context")
+                check(context.get("audioDecoder") == "function",
+                      "WebCodecs AudioDecoder is available for Opus playback")
+        else:
+            check(False, "the page reported its browser context")
 
         row: dict = {}
         deadline = time.time() + args.timeout
@@ -503,8 +596,20 @@ async def run(args: argparse.Namespace) -> int:
                 row.get("audio_kbps")),
             flush=True,
         )
-        check(int(row.get("audio_packets") or 0) > 0,
+        packets = int(row.get("audio_packets") or 0)
+        byte_count = int(row.get("audio_bytes") or 0)
+        check(packets > 0,
               "the host sent audio packets to the page session")
+        if packets > 0:
+            average = byte_count / packets
+            if args.lan:
+                check(average > 500,
+                      f"the host sends PCM packets to the LAN page "
+                      f"(avg {average:.0f} B/packet)")
+            else:
+                check(average < 500,
+                      f"the host sends Opus packets to the loopback page "
+                      f"(avg {average:.0f} B/packet)")
 
         await asyncio.sleep(args.seconds)
     finally:
@@ -549,6 +654,8 @@ async def run(args: argparse.Namespace) -> int:
             Path(args.json).write_text(json.dumps({
                 "version": host.ready.get("version"),
                 "audio_backend": audio_backend,
+                "origin": origin,
+                "page_context": context if isinstance(context, dict) else {},
                 "session_audio_packets": row.get("audio_packets"),
                 "session_audio_bytes": row.get("audio_bytes"),
                 "browser_output": analysis,
@@ -609,6 +716,9 @@ def main() -> int:
     parser.add_argument("--height", type=int, default=800)
     parser.add_argument("--json", default="",
                         help="write the numbers to this file")
+    parser.add_argument("--lan", action="store_true",
+                        help="open the page at the host's LAN IPv4 address "
+                             "over plain HTTP, exercising the PCM fallback")
     parser.add_argument("--self-test", action="store_true",
                         help="exercise the recording analysis without hardware")
     args = parser.parse_args()
