@@ -649,6 +649,51 @@ def main() -> int:
           and "soak report: PASS" in done_with_note.stdout,
           f"a complete run passes even with a stale note: {done_with_note.stdout}")
 
+    # A crashed run has no summary either, but the probe's `FAIL:` line says
+    # the run ended in failure rather than still being in flight: --progress
+    # names it failed and exits 5 ahead of stall (3) and budget (4), and the
+    # verdict carries the FAIL reason instead of only "has not finished".
+    crashed_rows = "\n".join(cycle(i) for i in range(1, 24)) + "\n"
+    crash = "FAIL: host pid 1234 disappeared at cycle 24; stopping\n"
+    crashed_progress = run(crashed_rows + crash, "--progress")
+    check(crashed_progress.returncode == 5,
+          f"progress on a crashed log exits 5: {crashed_progress.stdout}")
+    check("soak progress: failed" in crashed_progress.stdout,
+          f"progress says failed, not running: {crashed_progress.stdout}")
+    check("  FAIL: host pid 1234 disappeared at cycle 24; stopping"
+          in crashed_progress.stdout,
+          f"progress echoes the FAIL line: {crashed_progress.stdout}")
+    check("soak progress: running" not in crashed_progress.stdout
+          and "soak progress: stopped" not in crashed_progress.stdout,
+          f"a crashed run is not reported as running or stopped: "
+          f"{crashed_progress.stdout}")
+    stale_crash = run(crashed_rows + crash, "--progress", age_s=300)
+    check(stale_crash.returncode == 5,
+          f"a crashed log stays failed when old: {stale_crash.stdout}")
+    over_crash = run(
+        rss_rows(3, 60.0, 0.1).replace("rss=  60.0MB", "rss= 720.0MB") + crash,
+        "--progress",
+    )
+    check(over_crash.returncode == 5,
+          f"a crashed log with a high peak still exits 5: {over_crash.stdout}")
+    crashed_verdict = run(crashed_rows + crash)
+    check(crashed_verdict.returncode == 1,
+          f"a crashed log is not a pass: {crashed_verdict.stdout}")
+    check("log reports: FAIL: host pid 1234 disappeared at cycle 24; stopping"
+          in crashed_verdict.stdout,
+          f"the verdict names the FAIL reason: {crashed_verdict.stdout}")
+    with_note = run(crashed_rows + crash, "--progress", stop_note=stopped_note)
+    check(with_note.returncode == 5
+          and "soak progress: failed" in with_note.stdout,
+          f"a crash outranks a stop note: {with_note.stdout}")
+    # A FAIL line in a finished log keeps the finished verdict path; the
+    # crash state is only for a log that never reached its summary.
+    done_crash = run(clean_log() + crash, "--progress")
+    check(done_crash.returncode == 0
+          and "soak progress: finished" in done_crash.stdout,
+          f"a finished log with a FAIL line is still finished: "
+          f"{done_crash.stdout}")
+
     print("PASS: soak report")
     return 0
 

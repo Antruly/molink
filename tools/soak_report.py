@@ -28,6 +28,11 @@ reading only.
 prints it with the report, so a log
 started before the launcher recorded a digest still names the bytes it ran;
 when the log header carries a digest the two must agree or the verdict fails.
+A log whose probe wrote a `FAIL:` line and exited before any summary (the host
+process disappeared, for example) is not a run still in flight: `--progress`
+names it `soak progress: failed` and exits 5, before the stall and budget
+checks, and the verdict lists the `FAIL:` line instead of only saying the run
+has not finished.
 """
 
 from __future__ import annotations
@@ -371,6 +376,8 @@ def verdict(
             )
         else:
             problems.append("no summary line and no cycle rows: empty or unrelated log")
+        for line in log.fail_lines:
+            problems.append(f"log reports: FAIL: {line}")
         if log.stop_signal:
             elapsed = (f" after {log.stop_elapsed_s / 3600.0:.1f}h"
                        if log.stop_elapsed_s is not None else "")
@@ -640,9 +647,10 @@ def progress_lines(
         out.append("soak progress: no cycle rows yet")
         return out
     state = ("finished" if log.cycles is not None
+             else "failed" if log.fail_lines
              else "stopped" if log.stop_signal else "running")
     out.append(f"soak progress: {state}")
-    if log.cycles is None:
+    if log.cycles is None and not log.fail_lines:
         if log.stop_signal:
             elapsed = (f" after {format_age(log.stop_elapsed_s)}"
                        if log.stop_elapsed_s is not None else "")
@@ -675,7 +683,7 @@ def progress_lines(
             f"min={min(log.rss_values):.1f}MB peak={peak:.1f}MB "
             f"samples={len(log.rss_values)}"
         )
-        if log.cycles is None:
+        if log.cycles is None and not log.fail_lines:
             # A run that blows the memory cap at hour 20 is known to fail the
             # 24 h bar, so say it while it is still running instead of waiting
             # for a summary line that will only repeat the peak.
@@ -819,8 +827,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print counters, host RSS range and its trend from a log still "
              "being written (no verdict; exit 0 when the log has cycle rows, "
-             "3 when it stalled, 4 when its peak RSS already exceeds "
-             "--max-rss-mb)",
+             "3 when it stalled, 5 when it carries a FAIL line without a "
+             "summary, 4 when its peak RSS already exceeds --max-rss-mb)",
     )
     parser.add_argument(
         "--stale-after",
@@ -883,6 +891,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  problem: {artifact_error}")
         if not log.rows:
             return 1
+        if log.cycles is None and log.fail_lines:
+            return 5
         if is_stalled(log, args.stale_after):
             return 3
         if log.cycles is None and log.rss_values and max(log.rss_values) > args.max_rss_mb:
