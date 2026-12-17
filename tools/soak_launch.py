@@ -32,6 +32,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -40,6 +41,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -311,8 +313,10 @@ def install_stop_handlers():
     """
     signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     previous = {}
+    STOP_SIGNAL.clear()
 
     def stop(signum, _frame):
+        STOP_SIGNAL.append(signum)
         for sig in signals:
             signal.signal(sig, signal.SIG_IGN)
         raise SystemExit(128 + signum)
@@ -325,6 +329,73 @@ def install_stop_handlers():
 def restore_handlers(previous: dict) -> None:
     for sig, handler in previous.items():
         signal.signal(sig, handler)
+
+
+# Signal that ended the run, recorded by the handler above so the unwind path
+# can say why a log stops mid-cycle instead of leaving a summary-less file.
+STOP_SIGNAL: list[int] = []
+
+
+def stop_signal() -> int | None:
+    return STOP_SIGNAL[-1] if STOP_SIGNAL else None
+
+
+def stop_note_path(log_path: Path) -> Path:
+    return log_path.with_name(log_path.name + ".stopped")
+
+
+def last_cycle_index(log_path: Path) -> int | None:
+    """Highest cycle number in the tail of the log, None before any cycle."""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 65536))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    last: int | None = None
+    for line in tail.splitlines():
+        match = re.match(r"^\[\s*(\d+)\]", line)
+        if match:
+            last = int(match.group(1))
+    return last
+
+
+def write_stop_note(log_path: Path, signum: int, elapsed_s: float) -> Path | None:
+    """Record beside an interrupted log who stopped it and how far it got.
+
+    Stopping the transient unit (or a reboot) ends the probe mid-cycle: the
+    log then has no summary and no `FAIL:` row, which reads exactly like a run
+    that is still being written. Without the note a 13 h run stopped from
+    outside is indistinguishable from one still in flight, and the verdict
+    only says "run has not finished".
+    """
+    try:
+        name = signal.Signals(signum).name
+    except ValueError:
+        name = f"signal-{signum}"
+    cycle = last_cycle_index(log_path)
+    note = (
+        f"signal={name} signum={signum} elapsed={elapsed_s:.1f}s "
+        f"last_cycle={cycle if cycle is not None else 'none'} "
+        f"at={datetime.now(timezone.utc).isoformat(timespec='seconds')}\n"
+    )
+    path = stop_note_path(log_path)
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(note, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"launch: could not write stop note {path}: {exc}",
+              file=sys.stderr, flush=True)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    print(f"launch: stopped by {name} after {elapsed_s:.0f}s; note={path}",
+          flush=True)
+    return path
 
 
 def report_paths(log_path: Path) -> tuple[Path, Path]:
@@ -465,6 +536,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                             env=env, stdout=host_log,
                             stderr=subprocess.STDOUT)
     probe_proc: subprocess.Popen | None = None
+    probe_started: float | None = None
     try:
         try:
             health = wait_ready(args.port, host, args.ready_timeout)
@@ -507,6 +579,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         with open(log_path, "wb") as out:
             out.write((header + "\n").encode("utf-8"))
             out.flush()
+            probe_started = time.monotonic()
             probe_proc = subprocess.Popen(argv_probe, stdout=out,
                                           stderr=subprocess.STDOUT)
             probe_proc.wait()
@@ -543,6 +616,10 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+        signum = stop_signal()
+        if signum is not None and probe_started is not None:
+            write_stop_note(log_path, signum,
+                            time.monotonic() - probe_started)
         host_log.close()
 
 

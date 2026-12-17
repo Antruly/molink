@@ -74,6 +74,9 @@ path = os.environ.get("SOAK_STUB_PROBE_PID")
 if path:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
+print("[  1] terminal ok                                               "
+      "connect=     1ms welcome=     1ms work=   100ms rss=  50.0MB",
+      flush=True)
 time.sleep(120)
 """
 
@@ -445,6 +448,17 @@ def main() -> int:
                       f"stub {name} pid {pid} is stopped with the launcher")
             with open(stop_workdir / "soak.lock", "a+") as probe_lock:
                 fcntl.flock(probe_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # The interrupted run left a note beside its log: without it a
+            # stop from outside only looks like a log still being written.
+            note = Path(str(stop_log) + ".stopped")
+            check(note.exists(), "stop note is written beside the log")
+            note_text = note.read_text(encoding="utf-8") if note.exists() else ""
+            check("signal=SIGTERM signum=15" in note_text,
+                  f"stop note names the signal: {note_text!r}")
+            check("last_cycle=1 " in note_text,
+                  f"stop note records the last cycle in the log: {note_text!r}")
+            check("launch: stopped by SIGTERM" in stopped.stdout.read(),
+                  "launcher says it was stopped")
         finally:
             if stopped.poll() is None:
                 stopped.kill()

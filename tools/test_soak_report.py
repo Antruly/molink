@@ -42,7 +42,8 @@ def clean_log(cycles: int = 40, elapsed: float = 86400.4) -> str:
 
 def run(log_text: str, *args: str,
         host_log: str | None = None,
-        age_s: float | None = None) -> subprocess.CompletedProcess:
+        age_s: float | None = None,
+        stop_note: str | None = None) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile(
         "w", suffix=".log", delete=False, encoding="utf-8"
     ) as handle:
@@ -55,6 +56,10 @@ def run(log_text: str, *args: str,
     if host_log is not None:
         with open(host_path, "w", encoding="utf-8") as handle:
             handle.write(host_log)
+    stop_path = path + ".stopped"
+    if stop_note is not None:
+        with open(stop_path, "w", encoding="utf-8") as handle:
+            handle.write(stop_note)
     try:
         return subprocess.run(
             [sys.executable, SCRIPT, path, *args],
@@ -66,6 +71,8 @@ def run(log_text: str, *args: str,
         os.unlink(path)
         if host_log is not None:
             os.unlink(host_path)
+        if stop_note is not None:
+            os.unlink(stop_path)
 
 
 def check(condition: bool, message: str) -> None:
@@ -601,6 +608,46 @@ def main() -> int:
     )
     check(bar_over.returncode == 4 and "bar: 5.0h of 24.0h" in bar_over.stdout,
           f"the bar line does not change the exit code: {bar_over.stdout}")
+
+    # A run ended from outside has no summary, and the probe log alone cannot
+    # tell it from one still in flight. `<log>.stopped` names the signal, how
+    # long it ran and the last cycle reached; both the verdict and --progress
+    # say so instead of only "run has not finished" / "running".
+    stopped_rows = "\n".join(cycle(i) for i in range(1, 24)) + "\n"
+    stopped_note = ("signal=SIGTERM signum=15 elapsed=46819.0s "
+                    "last_cycle=23 at=2026-12-17T06:43:45+00:00\n")
+    stopped = run(stopped_rows, stop_note=stopped_note)
+    check(stopped.returncode == 1,
+          f"a stopped log is not a pass: {stopped.stdout}")
+    check("run was stopped by SIGTERM after 13.0h at cycle 23, not finished"
+          in stopped.stdout,
+          f"the verdict names the signal and last cycle: {stopped.stdout}")
+    check("run has not finished" in stopped.stdout,
+          f"the unfinished log is still called unfinished: {stopped.stdout}")
+    stopped_md = run(stopped_rows, "--markdown", stop_note=stopped_note)
+    check(stopped_md.returncode == 1
+          and "- run was stopped by SIGTERM after 13.0h at cycle 23, not finished"
+          in stopped_md.stdout,
+          f"markdown carries the stop reason: {stopped_md.stdout}")
+    stopped_progress = run(stopped_rows, "--progress", stop_note=stopped_note)
+    check("soak progress: stopped" in stopped_progress.stdout,
+          f"progress says stopped, not running: {stopped_progress.stdout}")
+    check("  stopped: SIGTERM after 13.0h at cycle 23" in stopped_progress.stdout,
+          f"progress echoes signal and cycle: {stopped_progress.stdout}")
+    no_note = run(stopped_rows, "--progress")
+    check("soak progress: running" in no_note.stdout
+          and "stopped:" not in no_note.stdout,
+          f"without the note the log is still running: {no_note.stdout}")
+    bad_note = run(stopped_rows, stop_note="garbage\n")
+    check(bad_note.returncode == 1
+          and "run was stopped" not in bad_note.stdout,
+          f"an unreadable stop note is ignored: {bad_note.stdout}")
+    # A finished run that was also signalled keeps its verdict: the note only
+    # explains a missing summary, it does not veto a complete run.
+    done_with_note = run(clean_log(), stop_note=stopped_note)
+    check(done_with_note.returncode == 0
+          and "soak report: PASS" in done_with_note.stdout,
+          f"a complete run passes even with a stale note: {done_with_note.stdout}")
 
     print("PASS: soak report")
     return 0
