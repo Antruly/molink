@@ -27,6 +27,11 @@ struct fake_capture {
   bool last_stream_always = false;
   bool last_stream_locked = false;
   int last_enter_percent = -1;
+  bool av1_allowed = false;
+  bool h264_allowed = false;
+  bool vp9_allowed = false;
+  bool vp8_allowed = false;
+  int request_stream_calls = 0;
 
   void set_stream_always(bool always) {
     ++stream_always_calls;
@@ -36,6 +41,11 @@ struct fake_capture {
   void set_stream_enter_percent(int percent) {
     last_enter_percent = percent;
   }
+  void set_av1_stream_allowed(bool allowed) { av1_allowed = allowed; }
+  void set_h264_stream_allowed(bool allowed) { h264_allowed = allowed; }
+  void set_vp9_stream_allowed(bool allowed) { vp9_allowed = allowed; }
+  void set_vp8_stream_allowed(bool allowed) { vp8_allowed = allowed; }
+  void request_stream(uint64_t) { ++request_stream_calls; }
 };
 
 void test_settings_values_normalise() {
@@ -190,6 +200,76 @@ void test_auto_releases_stream_always() {
          "tiles also releases the forced stream");
 }
 
+void test_apply_video_choice_matches_both_paths() {
+  using molink::apply_video_choice;
+
+  // Settings page "仅使用视频流" with auto codec: pins the stream and nudges
+  // it on, without locking a specific encoder.
+  fake_capture capture;
+  apply_video_choice(capture, "stream", "auto");
+  expect(capture.last_stream_always,
+         "stream mode pins stream_always through apply_video_choice");
+  expect(!capture.last_stream_locked,
+         "auto codec does not lock a specific encoder");
+  expect(capture.request_stream_calls == 1,
+         "a non-tiles choice requests the stream immediately");
+
+  // Picking an explicit encoder locks the stream and enables only that rung.
+  fake_capture pinned;
+  apply_video_choice(pinned, "stream", "vp9");
+  expect(pinned.last_stream_always && pinned.last_stream_locked,
+         "an explicit encoder pins and locks the stream");
+  expect(pinned.vp9_allowed && !pinned.av1_allowed &&
+             !pinned.h264_allowed && !pinned.vp8_allowed,
+         "only the pinned encoder is allowed");
+  expect(pinned.request_stream_calls == 1,
+         "the explicit encoder requests the stream");
+
+  // Auto keeps the movement heuristic in charge (stream_always false) but
+  // the settings save still applies the codec allow bits.
+  fake_capture auto_mode;
+  auto_mode.av1_allowed = auto_mode.h264_allowed = auto_mode.vp9_allowed =
+      auto_mode.vp8_allowed = true;
+  apply_video_choice(auto_mode, "auto", "auto");
+  expect(!auto_mode.last_stream_always && !auto_mode.last_stream_locked,
+         "auto leaves stream_always/locked false so tiles can start");
+  expect(auto_mode.av1_allowed && auto_mode.h264_allowed &&
+             auto_mode.vp9_allowed && auto_mode.vp8_allowed,
+         "auto codec keeps the supervisor's encoder set");
+  apply_video_choice(auto_mode, "auto", "h264");
+  expect(auto_mode.last_stream_always && auto_mode.last_stream_locked,
+         "an explicit codec wins even in auto mode");
+  expect(auto_mode.h264_allowed && !auto_mode.av1_allowed &&
+             !auto_mode.vp9_allowed && !auto_mode.vp8_allowed,
+         "auto + explicit h264 enables only h264");
+
+  // Tiles: no forced stream, every encoder closed, no stream nudge.
+  fake_capture tiles;
+  tiles.av1_allowed = tiles.h264_allowed = tiles.vp9_allowed =
+      tiles.vp8_allowed = true;
+  apply_video_choice(tiles, "tiles", "auto");
+  expect(!tiles.last_stream_always && !tiles.last_stream_locked,
+         "tiles mode releases the forced stream");
+  expect(!tiles.av1_allowed && !tiles.h264_allowed && !tiles.vp9_allowed &&
+             !tiles.vp8_allowed,
+         "tiles mode closes every stream encoder");
+  expect(tiles.request_stream_calls == 0,
+         "tiles mode does not request the stream");
+
+  // The explicit "tiles" codec preference wins over the stream mode.
+  fake_capture no_tiles;
+  no_tiles.av1_allowed = no_tiles.h264_allowed = no_tiles.vp9_allowed =
+      no_tiles.vp8_allowed = true;
+  apply_video_choice(no_tiles, "stream", "tiles");
+  expect(!no_tiles.last_stream_always && !no_tiles.last_stream_locked,
+         "the manual tiles codec wins over stream mode");
+  expect(!no_tiles.av1_allowed && !no_tiles.h264_allowed &&
+             !no_tiles.vp9_allowed && !no_tiles.vp8_allowed,
+         "the tiles codec disables every stream encoder");
+  expect(no_tiles.request_stream_calls == 0,
+         "the tiles codec does not request the stream");
+}
+
 void test_refused_codecs_name_the_downgrade() {
   using molink::refused_stream_codecs;
   using molink::stream_codec_capabilities;
@@ -253,6 +333,7 @@ int main() {
   test_stream_always_preference_overrides_mode();
   test_explicit_codec_locks_the_stream();
   test_auto_releases_stream_always();
+  test_apply_video_choice_matches_both_paths();
   test_rtc_track_needs_an_h264_encoder();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
