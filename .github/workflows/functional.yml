@@ -375,12 +375,29 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --json "$RUNNER_TEMP/download-report.json"
 
+      # Same page, but the host disappears mid-transfer: once the page has
+      # received 32 MiB the probe stops and restarts the host on the same port,
+      # so the page has to reconnect with its stored session token without a
+      # reload, log download.resume with an offset, and the restarted host has
+      # to seek to that same byte (file.resume). A resume that quietly began
+      # again at 0 fails the offset check even with a matching final sha256.
+      - name: Browser download reconnect-resume acceptance
+        run: |
+          python3 tools/download_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --bytes 268435456 --restart-at 33554432 --timeout 150 \
+            --json "$RUNNER_TEMP/download-resume-report.json"
+
       - name: Upload the download report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: download-report-linux
-          path: ${{ runner.temp }}/download-report.json
+          path: |
+            ${{ runner.temp }}/download-report.json
+            ${{ runner.temp }}/download-resume-report.json
           if-no-files-found: ignore
 
       # The page's own WebCodecs decoder, not just a protocol client: the

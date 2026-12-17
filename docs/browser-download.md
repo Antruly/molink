@@ -81,7 +81,8 @@ session transport.fallback reason=peer-not-quic (QUIC is served but the peer con
 设计上就是「整份收完再保存」，这也解释了为什么它没有、也不该有跨刷新的续传。
 
 同一个页面内连接断开再恢复（不刷新）是另一条路径，welcome 之后按已收偏移重发 `pull`，
-这条由 0.12.264 的「重连后等会话认证再续传」覆盖，本次没有单独复测。
+这条由 0.12.264 的「重连后等会话认证再续传」覆盖；0.12.470 起由
+`tools/download_probe.py --restart-at` 在真页面上自动复验，见 §5 的最后一段。
 
 ## 4. 未覆盖
 
@@ -89,7 +90,6 @@ session transport.fallback reason=peer-not-quic (QUIC is served but the peer con
   未验证；本次只证明协议与前端在当前 main 上按 2 GB 目标可用。
 - `fs`（File System Access）分支：需要 `https` 或 `localhost`，本次特意走局域网 http
   以复现用户环境，未复测该分支。
-- 下载中断（连接被掐、不刷新）后的自动续传：未单独计时。
 - macOS / Android 客户端：不涉及浏览器下载路径。
 
 ## 5. 自动化回归（`tools/download_probe.py`）
@@ -133,8 +133,57 @@ PASS: the saved file matches the source and the page logged the blob sink
 同一条命令加 `--bytes 67108864`（64 MiB）也是 PASS：2.0 s 传完，
 `sha256=603691fc8aba35929192b74a925d50a5d1ad5de5ad949f4aa8164b9dce275b20`，
 `download.progress x3`、`download.done wrote=67108864`。`--self-test` 用合成的判据做
-9 项检查（安全上下文、未出现保存按钮、短文件、哈希不符、sink 不是 blob、`wrote` 不符、
-无进度行、失败标志），在真机跑之前先跑。
+16 项检查（安全上下文、未出现保存按钮、短文件、哈希不符、sink 不是 blob、`wrote` 不符、
+无进度行、失败标志，以及续传模式的 6 项：宿主没被重启、没有 `download.resume` 行、
+从 0 重下、宿主没记 `file.resume`、两边偏移不一致、重连不是用会话令牌认证），
+在真机跑之前先跑。
+
+### 宿主重启后的重连续传（`--restart-at`，0.12.470 起）
+
+`--restart-at BYTES` 复用同一个页面：探针在页面自己的 `download.progress` 过了该偏移后
+`stop()` 并用同一端口、同一配置目录重新 `start()` 宿主，页面既不刷新也不重新点下载；
+判定要求四点同时成立——页面记下 `download.resume attempt=N offset=X`、重启后的宿主日志里
+有 `session.auth ... method=resume ok=1`（用已存会话令牌而不是验证码）与
+`file.resume id=.. offset=X`，且 X 与页面那个偏移逐字节相等；最后落盘文件的 sha256 与源
+一致。悄悄从 0 重来即使哈希碰对也会因偏移不符判失败。该步骤接在 `drag` 作业的普通下载
+之后（`--bytes 268435456 --restart-at 33554432 --timeout 150`），失败时报告与普通下载的
+报告一起作为工件上传。
+
+本机实跑（0.12.470 构建、`frontend/dist`，192.168.2.112 局域网地址，256 MiB 源文件）：
+
+```
+core ready  port=39613  input=none
+viewer url  http://192.168.2.112:39613/
+gate   isSecureContext=false showSaveFilePicker=undefined
+gate   accepted the long-term code
+panel  listed 1 file(s), pressing download on probe-download.bin
+restart  stopping the host at received=37224448 bytes of 268435456
+restart  host back on port 39613
+transfer  finished in 9.4s  summary=True
+file   probe-download.bin 268435456 bytes sha256=d6d32dcc9eda4600ffeea37676adb087816be94cf44a7569891260627e1fe2ac
+  resume   host restarted at received=37224448 bytes; page download.resume offset=59244544 attempt=1; host file.resume offsets=[59244544] auth_method_resume=true
+  log      download.start: mode=blob name=probe-download.bin size=268435456
+  log      download.progress: mode=blob bytes=262144 of 268435456
+  log      download.progress: mode=blob bytes=37224448 of 268435456
+  log      download.resume: attempt=1 offset=59244544
+  log      download.progress: mode=blob bytes=59506688 of 268435456
+  log      download.progress: mode=blob bytes=96993280 of 268435456
+  log      download.progress: mode=blob bytes=133693440 of 268435456
+  log      download.progress: mode=blob bytes=170393600 of 268435456
+  log      download.progress: mode=blob bytes=208142336 of 268435456
+  log      download.progress: mode=blob bytes=244842496 of 268435456
+  log      download.progress: mode=blob bytes=268435456 of 268435456
+  log      download.done: wrote=268435456 ms=9440
+PASS: the restarted host resumed at offset 59244544, the saved file matches the source and the page logged the blob sink
+```
+
+另一轮同参数、带 `--keep` 跑的宿主日志（该轮探针报告的偏移是 73924608，新会话 `KQY-4B5-9Q9`）：
+
+```
+session.auth peer=::ffff:192.168.2.112 method=resume ok=1 locked=0 :: hello accepted
+file.request peer=::ffff:192.168.2.112 session_id=KQY-4B5-9Q9 path=.../source/probe-download.bin
+file.resume id=1 offset=73924608 session_id=KQY-4B5-9Q9
+```
 
 鉴于是无头 Chrome + 临时下载目录，探针只覆盖 `blob` 这一路（`fs` 要安全上下文与系统
 选择框，`chunk` 要桌面客户端里的本地 core）。这两路的落盘与续传分别由

@@ -33,6 +33,17 @@ The default file is 8 MiB: enough to exercise the chunked pull loop, progress
 logging and the Blob assembly, small enough for every PR. `--bytes` raises it
 for a manual large-file run.
 
+`--restart-at BYTES` turns the same page into the reconnect-resume acceptance:
+once the page's own `download.progress` passes that offset, the probe stops
+the host and starts it again on the same port and config directory, so the
+page loses its socket mid-transfer without reloading. It must reconnect with
+the stored session token, log `download.resume attempt=.. offset=..`, and the
+restarted host must seek to that same offset (`file.resume ... offset=..`);
+the saved file still has to match the source byte for byte. A resume that
+quietly started over at 0 would fail the offset check even with a matching
+final hash. Run it with a larger `--bytes`: the transfer must not finish in
+the polling gap before the restart.
+
 Requirements: Chrome/Chromium, and a non-loopback IPv4 address on this host
 (the probe reads `/api/device`). No desktop session is needed: the host is
 started with `--no-capture --no-input --no-clipboard`.
@@ -41,6 +52,8 @@ Usage:
   python3 tools/download_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist
   python3 tools/download_probe.py --core ... --json /tmp/download.json
+  python3 tools/download_probe.py --core ... --bytes 134217728 \\
+      --restart-at 33554432 --timeout 120
   python3 tools/download_probe.py --self-test
 """
 
@@ -52,6 +65,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -263,6 +277,34 @@ def judge(facts: dict) -> tuple[bool, list[str]]:
         )
     if facts.get("diag_progress", 0) < 1:
         problems.append("no download.progress line was recorded")
+    if facts.get("restart_at"):
+        # Reconnect-resume run: the page had to come back without a reload
+        # and ask for the rest of the file from where it stopped.
+        if not facts.get("restart_happened"):
+            problems.append(
+                "the host was never restarted mid-transfer (raise --bytes or "
+                "lower --restart-at)"
+            )
+        resume = facts.get("diag_resume") or {}
+        offset = resume.get("offset")
+        if not isinstance(offset, (int, float)) or offset <= 0:
+            problems.append(
+                f"no download.resume line with an offset was recorded "
+                f"(offset={offset!r})"
+            )
+        host_offsets = facts.get("host_resume_offsets") or []
+        if not host_offsets:
+            problems.append("the restarted host logged no file.resume line")
+        elif isinstance(offset, (int, float)) and offset not in host_offsets:
+            problems.append(
+                f"the host resumed at {host_offsets}, the page asked for "
+                f"offset={offset}"
+            )
+        if not facts.get("host_resume_auth"):
+            problems.append(
+                "the reconnected session did not authenticate with the stored "
+                "token (no session.auth method=resume ok=1 line)"
+            )
     return (not problems), problems
 
 
@@ -283,11 +325,27 @@ def summary_lines(facts: dict, ok: bool, problems: list[str]) -> list[str]:
         f" download.progress x{facts.get('diag_progress', 0)}"
         f" download.done wrote={facts.get('diag_done', {}).get('wrote')}",
     ]
+    if facts.get("restart_at"):
+        resume = facts.get("diag_resume") or {}
+        lines.append(
+            f"  resume   host restarted at received={facts.get('restart_received')}"
+            f" bytes; page download.resume offset={resume.get('offset')}"
+            f" attempt={resume.get('attempt')}; host file.resume offsets="
+            f"{facts.get('host_resume_offsets')}"
+            f" auth_method_resume="
+            f"{str(bool(facts.get('host_resume_auth'))).lower()}"
+        )
     for line in (facts.get("diag_msgs") or []):
         lines.append(f"  log      {line}")
     if ok:
-        lines.append("PASS: the saved file matches the source and the page "
-                     "logged the blob sink")
+        if facts.get("restart_at"):
+            offset = (facts.get("diag_resume") or {}).get("offset")
+            lines.append("PASS: the restarted host resumed at offset "
+                         f"{offset}, the saved file matches the source and "
+                         "the page logged the blob sink")
+        else:
+            lines.append("PASS: the saved file matches the source and the page "
+                         "logged the blob sink")
     else:
         for problem in problems:
             lines.append(f"DOWNLOAD PROBE FAILED: {problem}")
@@ -334,11 +392,46 @@ def selftest() -> int:
             failures.append(f"{name}: accepted")
         elif not any(needle in p for p in problems):
             failures.append(f"{name}: wrong problem: {problems}")
+    resume_base = dict(base)
+    resume_base.update(
+        {
+            "restart_at": 512,
+            "restart_happened": True,
+            "restart_received": 512,
+            "diag_resume": {"attempt": 1, "offset": 768},
+            "host_resume_offsets": [768],
+            "host_resume_auth": True,
+        }
+    )
+    ok, problems = judge(resume_base)
+    if not ok:
+        failures.append(f"good resume facts rejected: {problems}")
+    resume_bad = [
+        ("no restart", {"restart_happened": False}, "never restarted"),
+        ("no page resume line", {"diag_resume": {}}, "download.resume"),
+        ("resume from zero", {"diag_resume": {"attempt": 1, "offset": 0}},
+         "offset=0"),
+        ("no host resume log", {"host_resume_offsets": []}, "file.resume"),
+        ("host resumed elsewhere",
+         {"host_resume_offsets": [0], "diag_resume": {"offset": 768}},
+         "host resumed at [0]"),
+        ("session not resumed by token", {"host_resume_auth": False},
+         "method=resume"),
+    ]
+    for name, override, needle in resume_bad:
+        facts = dict(resume_base)
+        facts.update(override)
+        good, problems = judge(facts)
+        if good:
+            failures.append(f"{name}: accepted")
+        elif not any(needle in p for p in problems):
+            failures.append(f"{name}: wrong problem: {problems}")
     if failures:
         for failure in failures:
             print(f"SELF-TEST FAILED: {failure}")
         return 1
-    print(f"download probe self-test: {len(bad_cases) + 1} checks passed")
+    total = len(bad_cases) + len(resume_bad) + 2
+    print(f"download probe self-test: {total} checks passed")
     return 0
 
 
@@ -553,8 +646,28 @@ async def run(args: argparse.Namespace) -> int:
 
         started = time.time()
         state = None
+        restarted = False
+        facts["restart_at"] = args.restart_at
         deadline = time.time() + args.timeout
         while time.time() < deadline:
+            if args.restart_at and not restarted:
+                # Watch the page's own progress ring; once enough bytes have
+                # arrived, pull the host out from under it. The transfer must
+                # still be running, otherwise the restart proves nothing.
+                seen = await cdp.eval(DIAG_JS) or []
+                progress = download_entries(seen, "download.progress")
+                received = max(
+                    (int((e.get("data") or {}).get("received") or 0)
+                     for e in progress), default=0)
+                if received >= args.restart_at and received < requested:
+                    facts["restart_received"] = received
+                    facts["restart_happened"] = True
+                    print(f"restart  stopping the host at received={received}"
+                          f" bytes of {requested}")
+                    core.stop()
+                    core.start(require_input=False)
+                    restarted = True
+                    print(f"restart  host back on port {core.port}")
             state = await cdp.eval(SAVE_STATE_JS)
             if state.get("failed"):
                 facts["failed"] = True
@@ -622,6 +735,30 @@ async def run(args: argparse.Namespace) -> int:
             ev = entry.get("ev") or ""
             if ev.startswith("download."):
                 facts["diag_msgs"].append(f"{ev}: {entry.get('msg')}")
+        if args.restart_at:
+            resumes = download_entries(entries, "download.resume")
+            facts["diag_resume"] = (
+                dict(resumes[-1].get("data") or {}) if resumes else {})
+            facts["diag_resume"]["msg"] = (
+                resumes[-1].get("msg") if resumes else None)
+            # The restarted host logs `file.resume id=.. offset=.. session_id=..`
+            # when a pull seeks and `session.auth ... method=resume` when the
+            # page came back with the stored session token. The first instance
+            # never resumed, so those lines came from the reconnect.
+            host_resume: list[int] = []
+            resume_auth = False
+            for path in sorted(core.logs.glob("molink-*.log")):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for line in text.splitlines():
+                    if " file.resume " in line:
+                        hit = re.search(r"\boffset=(\d+)", line)
+                        if hit:
+                            host_resume.append(int(hit.group(1)))
+                    elif (" session.auth " in line
+                          and "method=resume" in line and "ok=1" in line):
+                        resume_auth = True
+            facts["host_resume_offsets"] = host_resume
+            facts["host_resume_auth"] = resume_auth
     finally:
         if chrome_proc is not None:
             chrome_proc.terminate()
@@ -653,6 +790,10 @@ def main() -> int:
     parser.add_argument("--chrome")
     parser.add_argument("--code", default=DEFAULT_CODE)
     parser.add_argument("--bytes", type=int, default=DEFAULT_BYTES)
+    parser.add_argument(
+        "--restart-at", type=int, default=0,
+        help="restart the host once the page reports this many bytes "
+             "received, then require the download to resume from that offset")
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=900)
