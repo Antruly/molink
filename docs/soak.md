@@ -128,16 +128,24 @@ python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原
 `run has not finished` 并退出 1，不会被当成通过。规则自身的正反例见
 `python3 tools/test_soak_report.py`（`version-sources` 作业每个 PR 都跑）。
 
-长稳还在写日志时用 `--progress` 看当前进度（不给通过/不通过判定，日志有周期行即退出 0）：
+长稳还在写日志时用 `--progress` 看当前进度（不给通过/不通过判定，日志有周期行即退出 0；
+运行中的日志超过 `--stale-after` 秒没有新输出则打印 `stalled:` 并退出 3）：
 
 ```
 $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
 log: /home/zwy/molink-soak/soak-2026-12-17.log
 soak progress: running
   elapsed: 7.0h of 24.0h (29%), eta 2026-12-18 01:43
+  last write: 1s ago
   cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
   rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
 ```
+
+`last write` 取日志文件的 mtime，用来区分「正一轮轮在写」和「探针卡住、日志数字停在原地」：
+后者在计数器上与健康运行完全相同，只能从文件多久没变看出来。默认阈值 120 秒（正常一轮
+约 0.5 秒，连宿主失败也有超时上限），超时打印 `stalled: no new output for 3.0m
+(threshold 2.0m)` 并退出 3；`--stale-after <秒>` 可调，给 0 关闭这一检查。已结束的日志
+不显示 `last write`，也不会被判为 stalled。
 
 `elapsed` 由探针开跑前写的 `soak start at=… duration=…` 行按墙上时钟算出：`--duration`
 运行给已跑百分比和预计结束时间（时间到了探针还没停，百分比会超过 100%），`--cycles`
