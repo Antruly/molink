@@ -162,6 +162,14 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 `~/molink-soak/moLink-core-0.12.404-527d84fc`，上面的命令会打印
 `binary: sha256=527d84fc…cf863 size=120124368 (…)`。
 
+`--progress` 不带 `--artifact` 时不用手写副本路径：启动器把副本留在日志同目录，
+报告按日志头里的摘要找唯一一份文件名以 `<core 名>-` 开头、以 `-<摘要前 8 位>` 结尾的
+副本，找到就按 `--artifact` 同样的格式打印 `binary:` 行并对摘要（不符时同样在下面列
+`problem:`，退出码不变）。没有匹配（旧的运行没有留副本）或匹配到多份时不猜，不打印
+`binary:`；最终判定（不带 `--progress`）仍只认显式传入的 `--artifact`。本轮
+0.12.445 的副本 `~/molink-soak/molink-core-0.12.445-d9989a6d` 就是这样被
+`--progress` 带出来的。
+
 退出码 0 只在 `failed=0`、`elapsed ≥ 24h`、`peak ≤ 600MB`、`|slope| ≤ 1MB/h`
 （且斜率不是 `n/a`）同时成立时给出；还在跑的日志（没有结尾摘要）会报
 `run has not finished` 并退出 1，不会被当成通过。规则自身的正反例见

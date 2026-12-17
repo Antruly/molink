@@ -467,6 +467,71 @@ def main() -> int:
     finally:
         os.unlink(artifact_path)
 
+    # 23b. --progress finds the launcher's preserved copy next to the log by
+    #      the header digest, so a live run shows its binary without
+    #      --artifact. The verdict still needs it explicitly, and a tampered
+    #      or ambiguous copy is reported rather than silently trusted.
+    with tempfile.TemporaryDirectory() as soak_dir:
+        live_path = os.path.join(soak_dir, "soak-2026-12-17.log")
+        live_digest = hashlib.sha256(payload).hexdigest()
+        live_header = header.rstrip("\n") + f" sha256={live_digest}\n"
+        with open(live_path, "w", encoding="utf-8") as handle:
+            handle.write(live_header + live_rows)
+        copy_path = os.path.join(
+            soak_dir, f"molink-core-0.12.999-{live_digest[:8]}"
+        )
+        with open(copy_path, "wb") as handle:
+            handle.write(payload)
+        expected_auto = (
+            f"binary: sha256={live_digest} "
+            f"size={len(payload)} ({copy_path})"
+        )
+        auto = subprocess.run(
+            [sys.executable, SCRIPT, live_path, "--progress"],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(auto.returncode == 0 and expected_auto in auto.stdout
+              and "does not match" not in auto.stdout
+              and "soak report:" not in auto.stdout,
+              f"progress picks up the preserved copy by digest: {auto.stdout}")
+        auto_verdict = subprocess.run(
+            [sys.executable, SCRIPT, live_path],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(auto_verdict.returncode == 1
+              and "binary:" not in auto_verdict.stdout,
+              f"the verdict does not auto-discover a binary: "
+              f"{auto_verdict.stdout}")
+        with open(copy_path, "wb") as handle:
+            handle.write(b"other bytes")
+        tampered = subprocess.run(
+            [sys.executable, SCRIPT, live_path, "--progress"],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(tampered.returncode == 0
+              and "binary: sha256=" in tampered.stdout
+              and "does not match the log header" in tampered.stdout
+              and "soak report:" not in tampered.stdout,
+              f"a tampered copy is flagged during progress: {tampered.stdout}")
+        os.unlink(copy_path)
+        absent = subprocess.run(
+            [sys.executable, SCRIPT, live_path, "--progress"],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(absent.returncode == 0 and "binary:" not in absent.stdout,
+              f"no preserved copy adds no binary line: {absent.stdout}")
+        for version in ("0.12.998", "0.12.999"):
+            with open(os.path.join(soak_dir, f"molink-core-{version}-{live_digest[:8]}"),
+                      "wb") as handle:
+                handle.write(payload)
+        ambiguous = subprocess.run(
+            [sys.executable, SCRIPT, live_path, "--progress"],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(ambiguous.returncode == 0 and "binary:" not in ambiguous.stdout,
+              f"two candidate copies are not guessed between: "
+              f"{ambiguous.stdout}")
+
     # 24. --progress compares the peak RSS seen so far against the same cap the
     #     verdict uses: a live run that already blew it is visible at hour N
     #     instead of only in a summary that arrives at hour 24, and it exits 4
