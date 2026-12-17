@@ -67,4 +67,16 @@ uint32_t cursor_shape_serial(const uint8_t* rgba, std::size_t bytes,
   return hash == 0u ? 1u : hash;
 }
 
+uint32_t blank_cursor_shape(uint16_t& width, uint16_t& height,
+                            uint16_t& hotspot_x, uint16_t& hotspot_y,
+                            std::vector<uint8_t>& rgba) {
+  width = 1;
+  height = 1;
+  hotspot_x = 0;
+  hotspot_y = 0;
+  rgba.assign(4, 0);
+  return cursor_shape_serial(rgba.data(), rgba.size(), width, height,
+                             hotspot_x, hotspot_y);
+}
+
 }  // namespace molink

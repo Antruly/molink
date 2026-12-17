@@ -10,6 +10,7 @@
 
 namespace {
 
+using molink::blank_cursor_shape;
 using molink::cursor_shape_serial;
 using molink::remote_cursor_gate;
 using molink::rgba_from_premultiplied_bgra;
@@ -154,6 +155,36 @@ void test_remote_cursor_gate() {
   expect(off.take_clear_needed(), "a second off toggle hides the new cursor");
 }
 
+void test_blank_cursor_shape() {
+  // Windows hides the OS cursor (CURSOR_SHOWING off) while a page holds a
+  // pointer lock. The snapshot must still count as visible to the session
+  // layer so cursor-position keeps flowing: one transparent pixel, a stable
+  // non-zero serial, and no hotspot.
+  uint16_t width = 0;
+  uint16_t height = 0;
+  uint16_t hotspot_x = 99;
+  uint16_t hotspot_y = 99;
+  std::vector<uint8_t> rgba;
+  const uint32_t serial =
+      blank_cursor_shape(width, height, hotspot_x, hotspot_y, rgba);
+  expect(width == 1 && height == 1, "blank cursor is 1x1");
+  expect(hotspot_x == 0 && hotspot_y == 0, "blank cursor has no hotspot offset");
+  expect(rgba.size() == 4, "blank cursor carries one RGBA pixel");
+  expect(rgba.size() == 4 && rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 &&
+             rgba[3] == 0,
+         "blank cursor pixel is fully transparent");
+  expect(serial != 0, "blank cursor serial is non-zero");
+  expect(serial == cursor_shape_serial(rgba.data(), rgba.size(), 1, 1, 0, 0),
+         "blank cursor serial matches its shape");
+  uint16_t w2 = 0;
+  uint16_t h2 = 0;
+  uint16_t hx2 = 0;
+  uint16_t hy2 = 0;
+  std::vector<uint8_t> rgba2;
+  expect(blank_cursor_shape(w2, h2, hx2, hy2, rgba2) == serial,
+         "blank cursor serial is stable across polls");
+}
+
 }  // namespace
 
 int main() {
@@ -162,6 +193,7 @@ int main() {
   test_rejects_bad_geometry();
   test_serial_tracks_the_painted_shape();
   test_remote_cursor_gate();
+  test_blank_cursor_shape();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d of %d cursor pixel checks failed\n", g_failures,
