@@ -4984,17 +4984,7 @@ void session_controller::on_text(const std::string& text) {
         if (options_.capture) {
           const std::string mode =
               options_.auth ? options_.auth->settings().video_mode : "auto";
-          options_.capture->set_stream_always(
-              stream_always_for(mode, resolved.codec));
-          options_.capture->set_stream_locked(
-              stream_locked_for(resolved.codec));
-          options_.capture->set_av1_stream_allowed(resolved.codec == "av1");
-          options_.capture->set_h264_stream_allowed(resolved.codec == "h264");
-          options_.capture->set_vp9_stream_allowed(resolved.codec == "vp9");
-          options_.capture->set_vp8_stream_allowed(resolved.codec == "vp8");
-          if (resolved.codec != "tiles") {
-            options_.capture->request_stream(15000);
-          }
+          apply_video_choice(*options_.capture, mode, resolved.codec);
         }
         // The encoder is host-global; every tab's codec selector has to show
         // the value the advanced request just pinned.
@@ -5690,11 +5680,11 @@ void session_controller::on_text(const std::string& text) {
       // "stream" pins the video path and "tiles" disables it; "auto" leaves
       // stream_always_ false so the supervisor's stream_policy decides. A
       // tiles codec preference still wins over the stream mode: it is the
-      // viewer's manual choice from the toolbar. The supervisor applies the
-      // rest on its next tick.
+      // viewer's manual choice from the toolbar. Apply the whole choice here
+      // (flags, per-codec allow bits and the stream nudge) so it is
+      // equivalent to saving the same values on the settings page.
       const std::string preference = options_.auth->settings().stream_codec;
-      options_.capture->set_stream_always(stream_always_for(mode, preference));
-      options_.capture->set_stream_locked(stream_locked_for(preference));
+      apply_video_choice(*options_.capture, mode, preference);
     }
     uvcpp_json shared;
     shared["type"] = "video-mode";
@@ -5743,18 +5733,7 @@ void session_controller::on_text(const std::string& text) {
     // so it releases stream_always_ and skips the stream nudge.
     if (options_.capture) {
       const std::string mode = options_.auth->settings().video_mode;
-      options_.capture->set_stream_always(stream_always_for(mode, value));
-      // The explicit encoder locks the stream path immediately. The
-      // supervisor re-checks every viewer's decoder and clears the lock if
-      // one of them cannot take it.
-      options_.capture->set_stream_locked(stream_locked_for(value));
-      if (value != "auto") {
-        options_.capture->set_av1_stream_allowed(value == "av1");
-        options_.capture->set_h264_stream_allowed(value == "h264");
-        options_.capture->set_vp9_stream_allowed(value == "vp9");
-        options_.capture->set_vp8_stream_allowed(value == "vp8");
-      }
-      if (value != "tiles") options_.capture->request_stream(15000);
+      apply_video_choice(*options_.capture, mode, value);
     }
     // The preference is host-global: every tab has to show the same value or
     // the last writer wins forever.
