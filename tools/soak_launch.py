@@ -327,6 +327,56 @@ def restore_handlers(previous: dict) -> None:
         signal.signal(sig, handler)
 
 
+def report_paths(log_path: Path) -> tuple[Path, Path]:
+    """Where the post-run verdict lands beside the log.
+
+    Unattended runs start as a transient unit: its stdout goes to the journal,
+    which is not where the M4 closeout is written from and may be rotated by
+    the time a 24 h run finishes. Keeping the report in files next to the log
+    (and the paste-ready markdown next to it) means the verdict survives the
+    unit going inactive.
+    """
+    text = log_path.with_name(log_path.name + ".report")
+    markdown = log_path.with_name(log_path.name + ".report.md")
+    return text, markdown
+
+
+def write_report(report: Path, log_path: Path, preserved: Path | None,
+                 out: Path, markdown: bool) -> tuple[int, bool]:
+    """Run `soak_report.py` once, echo it, and save what it printed.
+
+    Returns (report exit code, whether `out` was written). A report that fails
+    its checks still prints the reasons, and those belong in the file too --
+    otherwise a failed 24 h run leaves an empty file that looks like no run.
+    """
+    argv = [sys.executable or "/usr/bin/python3", str(report), str(log_path)]
+    if markdown:
+        argv.append("--markdown")
+    if preserved is not None:
+        argv += ["--artifact", str(preserved)]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    body = done.stdout or done.stderr
+    if done.stdout and done.stderr:
+        body = done.stdout + ("\n" if not done.stdout.endswith("\n") else "")
+        body += done.stderr
+    if not markdown:
+        sys.stdout.write(body)
+        sys.stdout.flush()
+    tmp = out.with_name(f"{out.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, out)
+        return done.returncode, True
+    except OSError as exc:
+        print(f"launch: could not write report file {out}: {exc}",
+              file=sys.stderr, flush=True)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return done.returncode, False
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run a moLink host in a throwaway config dir and soak it.")
@@ -463,12 +513,22 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         probe_rc = probe_proc.returncode
 
         report_rc = 0
+        report_file: Path | None = None
+        report_md: Path | None = None
         if not args.no_report and DEFAULT_REPORT.is_file():
-            report_argv = [sys.executable or "/usr/bin/python3",
-                           str(DEFAULT_REPORT), str(log_path)]
-            if preserved is not None:
-                report_argv += ["--artifact", str(preserved)]
-            report_rc = subprocess.call(report_argv)
+            report_file, report_md = report_paths(log_path)
+            report_rc, written = write_report(
+                DEFAULT_REPORT, log_path, preserved, report_file,
+                markdown=False)
+            if written:
+                md_rc, _ = write_report(DEFAULT_REPORT, log_path, preserved,
+                                        report_md, markdown=True)
+                if md_rc != report_rc:
+                    print(f"launch: markdown report exit={md_rc} differs from "
+                          f"text report exit={report_rc}", file=sys.stderr,
+                          flush=True)
+            print(f"launch: report={report_file} markdown={report_md}",
+                  flush=True)
         print(f"launch: probe exit={probe_rc} report exit={report_rc}",
               flush=True)
         print(f"launch: log={log_path} host_log={host_log.name}",
