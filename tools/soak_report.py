@@ -46,6 +46,9 @@ HOST_RE = re.compile(
     r"^host: version=(\S+) platform=(\S+) core=(.+?)(?: sha256=([0-9a-f]{64}))?[ \t]*$",
     re.M,
 )
+# The host prints this line once at startup; it is the only build marker an
+# older soak log (started before the launcher recorded a header) carries.
+HOST_LISTEN_RE = re.compile(r"^moLink Core (\S+) listening\b", re.M)
 
 
 @dataclass
@@ -83,6 +86,7 @@ class SoakLog:
     host_platform: str | None = None
     host_core: str | None = None
     host_sha256: str | None = None
+    host_version_source: str = ""
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
 
@@ -152,12 +156,34 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
     return log
 
 
+def host_log_version(log_path: str) -> str | None:
+    """The host build named by the sibling `.host` capture, if there is one.
+
+    A launcher-written header is the primary answer; a log started before the
+    header existed only has the host's own `moLink Core <ver> listening` line
+    in `<log>.host`. That line is tied to this exact run, so the report can
+    name the build instead of leaving the verdict unattributed.
+    """
+    if not log_path or log_path.startswith("<"):
+        return None
+    try:
+        with open(log_path + ".host", "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    match = HOST_LISTEN_RE.search(text)
+    return match.group(1) if match else None
+
+
 def host_line(log: SoakLog) -> str | None:
     """The launcher's `host: version=... platform=... core=...` header.
 
-    Older logs (started before the launcher recorded it) have no such line;
-    then nothing is printed rather than inventing a build for the verdict.
+    Logs started before the launcher recorded it fall back to the version in
+    the sibling `.host` file and say where the version came from; with neither
+    source nothing is printed rather than inventing a build for the verdict.
     """
+    if log.host_version_source == "host-log":
+        return f"host: version={log.host_version} (read from {log.path}.host)"
     if log.host_version is None or log.host_platform is None:
         return None
     core = f" core={log.host_core}" if log.host_core else ""
@@ -371,6 +397,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     log = parse_log(text, args.log)
+    if log.host_version is None:
+        version = host_log_version(args.log)
+        if version:
+            log.host_version = version
+            log.host_version_source = "host-log"
     if args.progress:
         for line in progress_lines(log):
             print(line)
