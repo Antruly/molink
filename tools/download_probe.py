@@ -11,7 +11,9 @@ the same flow into one command:
   2. open the real web client in headless Chrome at the host's LAN address
      (plain http, so `window.isSecureContext === false` and the page must take
      the `blob` sink, the only one an http LAN viewer gets -- see
-     `downloadSinkFor()` in `frontend/src/lib/download-state.ts`);
+     `downloadSinkFor()` in `frontend/src/lib/download-state.ts`), pinning the
+     page language to zh-CN so the labels the probe presses do not depend on
+     the runner's locale;
   3. pass the access gate with the long-term code, connect to this host,
      open the file panel and the listed directory;
   4. press the row's download button, wait until the transfer finishes and
@@ -82,9 +84,10 @@ GATE_JS = r"""
     HTMLInputElement.prototype, 'value').set;
   setter.call(code, %s);
   code.dispatchEvent(new Event('input', { bubbles: true }));
-  const button = [...document.querySelectorAll('button')]
-    .find((b) => /验证并进入/.test(b.textContent || '') && !b.disabled);
-  if (!button) return 'no-gate-button';
+  const form = code.closest('form') || document;
+  const button = form.querySelector('button[type=submit]')
+    || form.querySelector('button.btn-primary');
+  if (!button || button.disabled) return 'no-gate-button';
   button.click();
   return 'submitted';
 })()
@@ -92,8 +95,9 @@ GATE_JS = r"""
 
 CONNECT_LOCAL_JS = r"""
 (() => {
+  const labels = ['远程本机', 'Control this machine'];
   const button = [...document.querySelectorAll('button')]
-    .find((b) => (b.textContent || '').trim() === '远程本机');
+    .find((b) => labels.includes((b.textContent || '').trim()));
   if (!button) return 'no-local-button';
   button.click();
   return 'clicked';
@@ -132,7 +136,8 @@ BROWSE_JS = r"""
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
   const browse = [...document.querySelectorAll('button')]
-    .find((b) => (b.innerText || '').trim() === '浏览' && !b.disabled);
+    .find((b) => ['浏览', 'Browse'].includes((b.innerText || '').trim())
+      && !b.disabled);
   if (!browse) return 'no-browse-button';
   browse.click();
   return 'browsing';
@@ -144,7 +149,7 @@ BROWSE_JS = r"""
 DOWNLOAD_ROW_JS = r"""
 (() => {
   const name = %s;
-  const buttons = [...document.querySelectorAll('button[aria-label="下载"]')];
+  const buttons = [...document.querySelectorAll('button[aria-label="下载"], button[aria-label="Download"]')];
   for (const button of buttons) {
     let node = button.parentElement;
     let text = '';
@@ -156,7 +161,7 @@ DOWNLOAD_ROW_JS = r"""
     if (!node || !text.includes(name)) continue;
     // The row may be a container holding the whole list; require it to name
     // only this file among the listed ones.
-    const others = [...document.querySelectorAll('button[aria-label="下载"]')]
+    const others = [...document.querySelectorAll('button[aria-label="下载"], button[aria-label="Download"]')]
       .filter((b) => b !== button && node.contains(b));
     if (others.length > 0) continue;
     const r = button.getBoundingClientRect();
@@ -448,6 +453,19 @@ async def run(args: argparse.Namespace) -> int:
                            {"behavior": "allow",
                             "downloadPath": str(downloads)})
         await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "first page load", timeout=45,
+        )
+        # The client follows localStorage's language and otherwise takes the
+        # browser's locale, which a CI runner leaves in English. Pin it so the
+        # labels the probe presses (文件 / 浏览 / 下载 / 保存) and the strings it
+        # reads (已完成, 成功 1) do not depend on the runner's locale.
+        await cdp.eval(
+            "(() => { try { localStorage.setItem('molink.lang', 'zh-CN'); }"
+            " catch (error) { return false; } return true; })()"
+        )
+        await cdp.send("Page.reload", {})
         await wait_for(
             lambda: cdp.eval("document.readyState === 'complete' &&"
                              " document.querySelector('input[type=password]')"
