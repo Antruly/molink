@@ -153,12 +153,13 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
 log: /home/zwy/molink-soak/soak-2026-12-17.log
 soak progress: running
-  elapsed: 7.0h of 24.0h (29%), eta 2026-12-18 01:43
-  last write: 1s ago   # 旧日志（无 soak start 行）显示 elapsed: 7.0h since … (from host log)
-  cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
-  rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
+  elapsed: 10.9h since 2026-12-17 01:43:26 (from host log)   # 0.12.404 起的这轮没有 soak start 行
+  last write: 0s ago
+  cycles: 47133 rows, 47133 ok, 0 failed (last #47133 ok)
+  rss: start=50.2MB current=34.9MB min=34.5MB peak=54.3MB samples=47133
   budget: peak 54.3MB of 600.0MB, 545.7MB headroom
-  welcome latency: p50=2ms p95=4ms ok=5048
+  trend: rss -1.02MB/h over 10.9h, -0.27MB/h projected at 24.0h (limit ±1.00MB/h, from 47133 cycle rows)
+  welcome latency: p50=2ms p95=4ms ok=47133
 ```
 
 `budget:` 把已跑到的 RSS 峰值和判定用的同一个上限（`--max-rss-mb`，默认 600MB）对照：
@@ -166,6 +167,17 @@ soak progress: running
 并以退出码 4 结束。这样第 20 小时才涨到上限之上的运行当场就能看出来，不用等 24 小时后的
 结尾摘要才后知后觉；峰值仍在预算内的正常运行码保持 0，`stalled`（3）优先于越线（4）。
 已结束的日志不打印 `budget:`，上限只由结尾摘要与判定规则负责。
+
+`trend:` 对周期行里的 `rss=` 做最小二乘拟合，并回答「按现在的位置跑满会是多少」：第一个数
+是已跑窗口的斜率，第二个数（`projected`）把最新 RSS 保持到目标时长——探针 `--duration`
+给了就用它，否则用 `--min-hours`（默认 24h）——再拟合一次，对上的正是判定里的
+`|slope| ≤ 1MB/h`。两个数都要给，是因为单看窗口斜率会误报：本轮 0.12.404 在 10.9h 时
+窗口斜率是 -1.02MB/h（启动后从 50.2MB 回落到 34.9MB 的那一步被算进了斜率），按当前值
+外推到 24h 则是 -0.27MB/h，才是结尾摘要会得到的结果。周期行没有时间戳，按与 `elapsed`
+相同的起跑时刻到当前时刻均匀铺开，因此两个数都是估计：`projected` 越线时改写为
+`exceeds ±1.00MB/h`，但只作读数、不改退出码（退出码仍由 stalled=3、budget=4 决定）。
+起跑未知时不打印；窗口不足 300 秒或样本少于 30 个（与探针的 `slope=n/a` 同一门槛）打印
+`trend: n/a (window too short)`；已结束的日志不打印 `trend:`，斜率只由结尾摘要与判定负责。
 
 `last write` 取日志文件的 mtime，用来区分「正一轮轮在写」和「探针卡住、日志数字停在原地」：
 后者在计数器上与健康运行完全相同，只能从文件多久没变看出来。默认阈值 120 秒（正常一轮

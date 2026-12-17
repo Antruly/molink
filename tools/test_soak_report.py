@@ -484,6 +484,64 @@ def main() -> int:
           and "budget:" not in done_over.stdout,
           f"a finished log stays with its summary: {done_over.stdout}")
 
+    # 25. --progress projects the RSS trend an in-flight run is on: the verdict
+    #     reads the slope of the whole run, so the window so far is shown
+    #     together with what it would be at the target if RSS held at its
+    #     latest value (early settling can push a partial window past the limit
+    #     while the full run stays inside). Both are estimates and a reading
+    #     only -- the exit code stays with stalled/budget, nothing is printed
+    #     without a start, and the probe's 300 s / 30 sample floor applies.
+    def rss_rows(count: int, first: float, step: float) -> str:
+        return "".join(
+            cycle(i).replace("rss=  89.4MB",
+                             f"rss={first + step * (i - 1):6.1f}MB") + "\n"
+            for i in range(1, count + 1)
+        )
+
+    ramp = run(marker + rss_rows(40, 60.0, 0.1), "--progress")
+    check(ramp.returncode == 0, f"ramp log exits 0: {ramp.stdout}")
+    check("trend: rss +0.65MB/h over 6.0h, +0.10MB/h projected at 24.0h "
+          "(limit ±1.00MB/h, from 40 cycle rows)" in ramp.stdout,
+          f"progress shows the trend and its projection: {ramp.stdout}")
+    steep = run(marker + rss_rows(40, 60.0, 1.0), "--progress")
+    check(steep.returncode == 0
+          and "trend: rss +6.50MB/h over 6.0h, +1.02MB/h projected at 24.0h "
+              "exceeds ±1.00MB/h (from 40 cycle rows)" in steep.stdout,
+          f"a projected leak is named as over the limit: {steep.stdout}")
+    check("soak report:" not in steep.stdout,
+          "a projected leak is still progress, not a verdict")
+    settled = run(marker + rss_rows(200, 60.0, 0.05), "--progress")
+    check(settled.returncode == 0
+          and "trend: rss +1.66MB/h over 6.0h, +0.26MB/h projected at 24.0h "
+              "(limit ±1.00MB/h, from 200 cycle rows)" in settled.stdout
+          and "exceeds" not in settled.stdout,
+          f"an early rise that settles is not called a leak: {settled.stdout}")
+    tight_slope = run(marker + rss_rows(40, 60.0, 0.1), "--progress",
+                      "--max-slope-mb-h", "0.05")
+    check(tight_slope.returncode == 0
+          and "exceeds ±0.05MB/h" in tight_slope.stdout,
+          f"--max-slope-mb-h moves the trend limit: {tight_slope.stdout}")
+    short_live = run(marker + rss_rows(3, 60.0, 0.1), "--progress")
+    check(short_live.returncode == 0
+          and "trend: n/a (window too short)" in short_live.stdout,
+          f"a small window reports no trend: {short_live.stdout}")
+    no_start = run(rss_rows(40, 60.0, 0.1), "--progress")
+    check(no_start.returncode == 0 and "trend:" not in no_start.stdout,
+          f"no start line means no trend: {no_start.stdout}")
+    old_started = started.strftime("%Y-%m-%d %H:%M:%S")
+    host_trend = run(
+        rss_rows(40, 60.0, 0.1), "--progress",
+        host_log=f"{old_started}.000 [info] moLink Core 0.12.404 listening on [::]:1\n",
+    )
+    check(host_trend.returncode == 0
+          and "from host log" in host_trend.stdout
+          and "projected at 24.0h" in host_trend.stdout,
+          f"a start from the .host capture still projects the trend: "
+          f"{host_trend.stdout}")
+    done_trend = run(marker + clean_log(), "--progress")
+    check(done_trend.returncode == 0 and "trend:" not in done_trend.stdout,
+          f"a finished log keeps its summary slope only: {done_trend.stdout}")
+
     print("PASS: soak report")
     return 0
 
