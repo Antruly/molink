@@ -55,5 +55,11 @@ jobs:
         # a dedicated port and the host pid, so its cases run here as well.
         run: python3 tools/test_soak_launch.py
 
+      - name: The soak probe reads host RSS on every desktop platform
+        # Windows and macOS hosts sample RSS through tasklist/ps; the parsers
+        # are pinned against real Windows tasklist output so the memory rule
+        # is not Linux-only in the matrix.
+        run: python3 tools/test_soak_rss.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh

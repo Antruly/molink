@@ -22,8 +22,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
+import io
 import json
+import os
+import re
 import struct
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -38,22 +43,96 @@ TERM_OUTPUT = 0x01
 TERM_INPUT = 0x02
 
 
-def host_rss_kb(pid: int) -> int | None:
-    """Resident set size of the host process, in KiB, or None.
-
-    Linux exposes it in /proc/<pid>/status. Other platforms have no portable
-    file to read, so the caller treats None as "not measurable" instead of
-    failing: RSS is an extra signal on top of the protocol checks, not the
-    reason the soak exists.
-    """
+def linux_rss_kb(pid: int) -> int | None:
+    """VmRSS in KiB from /proc/<pid>/status, or None."""
     try:
         with open(f"/proc/{pid}/status", "r", encoding="ascii", errors="replace") as fh:
             for line in fh:
                 if line.startswith("VmRSS:"):
                     return int(line.split()[1])
-    except (FileNotFoundError, ProcessLookupError, ValueError):
+    except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError):
         return None
     return None
+
+
+def parse_tasklist_rss_kb(output: str, pid: int) -> int | None:
+    """Memory column of `tasklist /FI "PID eq N" /FO CSV /NH` for @p pid.
+
+    The column is the last CSV field and carries a thousands separator chosen
+    by the Windows locale ("68,336 K", "68.336 K") plus the unit; strip
+    everything but the digits. A protected process prints "N/A", and a pid
+    with no match prints an INFO line instead of a row, so both mean None.
+    """
+    for row in csv.reader(io.StringIO(output or "")):
+        if len(row) < 5 or row[1].strip() != str(pid):
+            continue
+        field = row[-1].strip()
+        if field.upper() == "N/A" or "K" not in field.upper():
+            return None
+        digits = re.sub(r"[^0-9]", "", field)
+        return int(digits) if digits else None
+    return None
+
+
+def parse_ps_rss_kb(output: str) -> int | None:
+    """RSS in KiB from `ps -o rss= -p <pid>` (one bare number), or None."""
+    text = (output or "").strip()
+    if not text:
+        return None
+    try:
+        return int(text.split()[0])
+    except ValueError:
+        return None
+
+
+def _run_capture(args: list[str]) -> str:
+    kwargs = {"capture_output": True, "text": True, "timeout": 10}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run(args, **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def host_rss_kb(
+    pid: int,
+    platform: str | None = None,
+    run=None,
+) -> int | None:
+    """Resident set size of the host process, in KiB, or None.
+
+    Linux reads /proc/<pid>/status, Windows asks `tasklist` for the pid's
+    memory column and macOS asks `ps`; the probe must therefore run on the
+    host whose pid it samples. None means "not measurable" and the caller
+    treats it as a missing extra signal instead of failing: the soak exists
+    for the protocol checks, RSS is layered on top.
+    """
+    platform = sys.platform if platform is None else platform
+    if platform.startswith("linux"):
+        return linux_rss_kb(pid)
+    if platform == "win32" or os.name == "nt":
+        output = (run or _run_capture)(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"]
+        )
+        return parse_tasklist_rss_kb(output, pid)
+    if platform == "darwin":
+        output = (run or _run_capture)(["ps", "-o", "rss=", "-p", str(pid)])
+        return parse_ps_rss_kb(output)
+    return None
+
+
+def rss_problem_note(pid: int, platform: str | None = None) -> str:
+    """Why a pid produced no RSS reading, worded for the platform in use."""
+    platform = sys.platform if platform is None else platform
+    if platform.startswith("linux"):
+        return f"host pid {pid} has no readable VmRSS"
+    if platform == "win32" or os.name == "nt":
+        return f"host pid {pid} is not in tasklist output"
+    if platform == "darwin":
+        return f"host pid {pid} is not in ps output"
+    return f"host pid {pid} has no readable RSS"
 
 
 def rss_slope_mb_per_hour(samples: list[tuple[float, int]]) -> float:
@@ -258,7 +337,7 @@ class Soak:
                 return None
             kb = host_rss_kb(pid)
             if kb is None:
-                rss_problem = rss_problem or f"host pid {pid} has no readable VmRSS"
+                rss_problem = rss_problem or rss_problem_note(pid)
                 return None
             rss_samples.append((time.monotonic(), kb))
             return kb
@@ -273,9 +352,9 @@ class Soak:
             if pid > 0:
                 kb = sample_rss()
                 # Only a process that was readable and then vanished counts as
-                # lost. A pid that never had a readable VmRSS (wrong pid,
-                # non-Linux host) is reported once in the summary instead of
-                # aborting the protocol run.
+                # lost. A pid that never had a readable RSS (wrong pid,
+                # platform without a sampler) is reported once in the summary
+                # instead of aborting the protocol run.
                 if kb is None and rss_samples:
                     host_lost_at = index
                 rss_text = f" rss={(kb / 1024.0):6.1f}MB" if kb is not None else ""
@@ -362,7 +441,7 @@ def main() -> int:
         "--pid",
         type=int,
         default=0,
-        help="host pid to sample RSS from (Linux /proc; 0 = no sampling)",
+        help="host pid to sample RSS from (Linux /proc, Windows tasklist, macOS ps; 0 = no sampling)",
     )
     parser.add_argument(
         "--max-rss-mb",
