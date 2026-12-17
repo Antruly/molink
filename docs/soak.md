@@ -139,6 +139,7 @@ soak progress: running
   last write: 1s ago   # 旧日志（无 soak start 行）显示 elapsed: 7.0h since … (from host log)
   cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
   rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
+  welcome latency: p50=2ms p95=4ms ok=5048
 ```
 
 `last write` 取日志文件的 mtime，用来区分「正一轮轮在写」和「探针卡住、日志数字停在原地」：
@@ -156,8 +157,10 @@ soak progress: running
 没有百分比与 eta）。两种来源都有时以探针的 `soak start` 行为准；已结束的日志不显示
 `elapsed`。
 
-周期行里的 `rss=` 逐条汇总成起点/当前/最小/峰值；出现失败或 `FAIL:` 行时一起列出，
-已结束的日志会改成 `soak progress: finished` 并附上三行摘要（不再给 eta）。
+周期行里的 `rss=` 逐条汇总成起点/当前/最小/峰值； `welcome=` 取 ok 周期按探针同一套
+分位规则给出运行中的 p50/p95（失败周期带 `welcome=0ms`，不计入；行里没有 `welcome=`
+就不显示，不臆造）；出现失败或 `FAIL:` 行时一起列出，已结束的日志会改成
+`soak progress: finished` 并附上三行摘要（不再给 eta，也不重复打印推算的延迟行）。
 
 ## 4. 已知限制
 

@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 CYCLE_RE = re.compile(r"^\[\s*(\d+)\]\s+(\S+)\s+(ok|FAIL)\b(.*)$")
 FAIL_DETAIL_RE = re.compile(r"FAIL\s*\(([^)]*)\)")
 CYCLE_RSS_RE = re.compile(r"\brss=\s*([0-9.]+)MB\b")
+CYCLE_WELCOME_RE = re.compile(r"\bwelcome=\s*([0-9]+)ms\b")
 SUMMARY_RE = re.compile(
     r"^cycles=(\d+) ok=(\d+) failed=(\d+) elapsed=([0-9.]+)s[ \t]*$", re.M
 )
@@ -102,6 +103,9 @@ class SoakLog:
     duration_s: float | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
+    # Welcome latency of the ok cycles, so an in-flight run can show its
+    # latency spread the same way it already shows its RSS range.
+    welcome_values: list[int] = field(default_factory=list)
     # Seconds since the log file was last written; None when unknown. An
     # in-flight soak that stopped growing looks identical to a healthy one in
     # every counter, so the file's mtime is the only sign it has stalled.
@@ -134,6 +138,10 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
         rss = CYCLE_RSS_RE.search(match.group(4))
         if rss:
             log.rss_values.append(float(rss.group(1)))
+        if status == "ok":
+            welcome = CYCLE_WELCOME_RE.search(match.group(4))
+            if welcome:
+                log.welcome_values.append(int(welcome.group(1)))
 
     summary = SUMMARY_RE.search(text)
     if summary:
@@ -432,6 +440,18 @@ def progress_lines(log: SoakLog, stale_after_s: float = 120.0) -> list[str]:
             f"current={log.rss_values[-1]:.1f}MB "
             f"min={min(log.rss_values):.1f}MB peak={max(log.rss_values):.1f}MB "
             f"samples={len(log.rss_values)}"
+        )
+    if log.welcome_values and log.cycles is None:
+        # Same percentile rule the probe uses for its end-of-run summary, over
+        # the ok cycles only: failed cycles carry welcome=0ms and would drag
+        # the numbers down on a run that is already unhealthy. A finished log
+        # already prints the probe's own summary line below.
+        times = sorted(log.welcome_values)
+        p50 = times[len(times) // 2]
+        p95 = times[min(len(times) - 1, int(len(times) * 0.95))]
+        out.append(
+            f"  welcome latency: p50={p50}ms p95={p95}ms "
+            f"ok={len(times)}"
         )
     if log.cycles is not None:
         out.extend(f"  {line}" for line in summary_lines(log))

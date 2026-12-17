@@ -370,6 +370,37 @@ def main() -> int:
           and "soak progress: finished" in with_finish.stdout,
           "host-log timing does not add an elapsed line to a finished log")
 
+    # 22. --progress reports the welcome latency spread of the ok cycles so an
+    #     in-flight run can be read before its summary exists: p50/p95 use the
+    #     probe's percentile rule, failed cycles with welcome=0ms are left out,
+    #     and rows without a welcome field add no invented numbers.
+    lat_rows = "".join([
+        f"[{1:>3}] terminal {'ok':<48} connect=     1ms welcome=     5ms work=   150ms rss=  80.0MB\n",
+        f"[{2:>3}] terminal {'ok':<48} connect=     1ms welcome=    20ms work=   150ms rss=  80.5MB\n",
+        f"[{3:>3}] terminal {'FAIL (boom)':<48} connect=     0ms welcome=     0ms work=     0ms rss=  81.0MB\n",
+        f"[{4:>3}] terminal {'ok':<48} connect=     1ms welcome=    10ms work=   150ms rss=  81.5MB\n",
+        f"[{5:>3}] terminal {'ok':<48} connect=     1ms welcome=   200ms work=   150ms rss=  82.0MB\n",
+    ])
+    lat = run(lat_rows, "--progress")
+    check(lat.returncode == 0, f"progress with latency rows exits 0: {lat.stdout}")
+    check("welcome latency: p50=20ms p95=200ms ok=4" in lat.stdout,
+          f"progress shows live welcome latency over ok rows: {lat.stdout}")
+    no_welcome = run(
+        f"[{1:>3}] terminal {'ok':<48} connect=     1ms work=   150ms rss=  80.0MB\n",
+        "--progress",
+    )
+    check(no_welcome.returncode == 0
+          and "welcome latency:" not in no_welcome.stdout,
+          f"rows without welcome values add no latency line: {no_welcome.stdout}")
+    lat_done = run(lat_rows + "cycles=4 ok=4 failed=1 elapsed=86400.0s\n"
+                   + "welcome latency p50=7ms p95=60ms\n"
+                   + "host rss start=80.0MB peak=82.0MB end=82.0MB growth=+2.0MB "
+                     "slope=+0.00MB/h samples=5\n", "--progress")
+    check(lat_done.returncode == 0
+          and lat_done.stdout.count("welcome latency") == 1
+          and "p50=7ms p95=60ms" in lat_done.stdout,
+          f"a finished log keeps its probe summary only: {lat_done.stdout}")
+
     print("PASS: soak report")
     return 0
 
