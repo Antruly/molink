@@ -49,6 +49,67 @@ def check(condition: bool, message: str) -> bool:
     return False
 
 
+def flatten_windows_pointer_curve():
+    """Pins Windows' pointer curve to the linear mapping for one check.
+
+    A relative step becomes a real pointer move through `SendInput`, which is
+    the same call a physical mouse makes, so the host's "Enhance pointer
+    precision" curve applies. That is the honest behaviour for a remote
+    pointer (`windows_input.cpp` says so), but it makes "a 10% step moves the
+    pointer by 10% of the display" impossible to assert on the runner's
+    default curve. `pointerlock_probe.py` does the same thing for its
+    displacement check; the saved curve is restored by the second half.
+    Returns None on other platforms or when the setting cannot be flattened,
+    and prints a warning so the report says which curve the numbers came from.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+    user32.SystemParametersInfoW.restype = ctypes.c_int
+    get_mouse, set_mouse = 0x0003, 0x0004
+    get_speed, set_speed = 0x0070, 0x0071
+    curve = (ctypes.c_int * 3)()
+    speed = ctypes.c_int()
+    if not user32.SystemParametersInfoW(get_mouse, 0, ctypes.byref(curve), 0):
+        print("warning: could not read the pointer curve; the 10% step check "
+              "keeps the host's acceleration", file=sys.stderr)
+        return None
+    if not user32.SystemParametersInfoW(get_speed, 0, ctypes.byref(speed), 0):
+        print("warning: could not read the pointer speed; the 10% step check "
+              "keeps the host's acceleration", file=sys.stderr)
+        return None
+    saved = (user32, (int(curve[0]), int(curve[1]), int(curve[2])),
+             int(speed.value))
+    flat = (ctypes.c_int * 3)(0, 0, 0)
+    ok = bool(user32.SystemParametersInfoW(set_mouse, 0, ctypes.byref(flat), 0))
+    ok = ok and bool(user32.SystemParametersInfoW(
+        set_speed, 0, ctypes.c_void_p(10), 0))
+    if not ok:
+        print("warning: could not flatten the pointer curve; the 10% step "
+              "check keeps the host's acceleration", file=sys.stderr)
+        restore_windows_pointer_curve(saved)
+        return None
+    print("note: Windows pointer curve flattened for the 10% step check "
+          "(restored afterwards)")
+    return saved
+
+
+def restore_windows_pointer_curve(saved) -> None:
+    """Undoes `flatten_windows_pointer_curve`; no-op elsewhere."""
+    if saved is None:
+        return
+    user32, curve_values, speed = saved
+    import ctypes
+
+    curve = (ctypes.c_int * 3)(*curve_values)
+    user32.SystemParametersInfoW(0x0004, 0, ctypes.byref(curve), 0)
+    user32.SystemParametersInfoW(0x0071, 0, ctypes.c_void_p(speed), 0)
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -2762,8 +2823,10 @@ def main() -> int:
                   encoding="ascii") as rel_settings:
             rel_settings.write("allow_remote_access=1\nallow_web_client=1\n"
                                "show_remote_cursor=1\n")
-        rel_core = start_core(args.core, rel_dir, rel_port, ["--no-clipboard"])
+        saved_curve = flatten_windows_pointer_curve()
+        rel_core = None
         try:
+            rel_core = start_core(args.core, rel_dir, rel_port, ["--no-clipboard"])
             if check(wait_for_host(rel_port, time.time() + 20),
                      "the cursor-reporting host answers /healthz"):
                 relative = asyncio.run(
@@ -2793,11 +2856,13 @@ def main() -> int:
                           f"{relative['after']}, expected "
                           f"{relative['expected']} on {relative['size']})")
         finally:
-            rel_core.terminate()
-            try:
-                rel_core.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                rel_core.kill()
+            restore_windows_pointer_curve(saved_curve)
+            if rel_core is not None:
+                rel_core.terminate()
+                try:
+                    rel_core.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    rel_core.kill()
 
         token = http_json(port, "/api/device")["code"]["value"]
         gate = asyncio.run(channel_gate_session(
