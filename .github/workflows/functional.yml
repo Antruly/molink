@@ -231,7 +231,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
             libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev libxcb-damage0-dev \
-            ffmpeg
+            libvpx-dev ffmpeg
           python3 -m pip install --user websockets
 
       - name: Fetch prebuilt libuvcpp
@@ -241,7 +241,8 @@ jobs:
         run: |
           cmake -S backend -B backend/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp"
+            -DMOLINK_UVCPP_PREFIX="$RUNNER_TEMP/uvcpp" \
+            -DMOLINK_ENABLE_VPX=ON -DMOLINK_REQUIRE_VPX=ON
           cmake --build backend/build --parallel
 
       - uses: pnpm/action-setup@v4
@@ -381,6 +382,20 @@ jobs:
           name: download-report-linux
           path: ${{ runner.temp }}/download-report.json
           if-no-files-found: ignore
+
+      # The page's own WebCodecs decoder, not just a protocol client: the
+      # client-only page on localhost decodes VP9 while a second viewer takes
+      # the VP8 secondary rung from the same X11 capture. A plain http LAN
+      # origin is not a secure context and gets tiles only, so the probe uses
+      # the core's `?client=` url on 127.0.0.1.
+      - name: Page viewer plus second rung (WebCodecs under Xvfb)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 tools/page_viewer_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --seconds 3
 
   windows:
     runs-on: windows-latest
