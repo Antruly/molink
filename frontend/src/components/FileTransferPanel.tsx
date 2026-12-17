@@ -566,14 +566,9 @@ interface UploadAnswer {
   ok: boolean
   cancelled?: boolean
   timedOut?: boolean
-  /// An old host's untagged accept was ambiguous after a cancelled offer;
-  /// send this file's offer again instead of failing.
+  /// The session was replaced while the offer was in flight; send this
+  /// file's offer again on the new session instead of failing.
   retryOffer?: boolean
-  /// The retry is caused by an ambiguous untagged reply on a live old-host
-  /// session, so the previous offer may still be answered. Keep its ledger
-  /// entry (marked abandoned) to preserve FIFO order and cancel its id when
-  /// the late accept finally arrives.
-  staleOffer?: boolean
   id?: number
   chunk?: number
   dir?: string
@@ -1362,43 +1357,40 @@ export function FileTransferPanel({
     [abandonUploadOffer, t],
   )
 
-  /// A host that predates offer correlation tokens cannot say which attempt
-  /// an untagged reply belongs to. When the oldest outstanding offer is a
-  /// cancelled/timed-out attempt, treat the reply as stale, give the real
-  /// reply a short grace, and re-offer if none came.
-  const retryOfferAfterStaleReply = useCallback(
-    (waiter: UploadWaiter, why: string) => {
-      if (waiter.kind !== 'offer' || !waiter.request) return
-      window.setTimeout(() => {
-        if (uploadWaiter.current !== waiter) return
-        window.clearTimeout(waiter.timer)
-        uploadWaiter.current = null
-        // Keep the attempt in the FIFO ledger as abandoned: the old host
-        // answers offers in order, so its late accept/reject must be consumed
-        // before the replacement offer's reply instead of matching it.
-        abandonUploadOffer(waiter.request)
-        waiter.resolve({
-          ok: false,
-          retryOffer: true,
-          staleOffer: true,
-          message: why,
-        })
-      }, 120)
+  /// Consume a reply that can only belong to an abandoned attempt. Old hosts
+  /// answer offers in order, so an untagged `reject`/`error`/`forbidden_path`
+  /// that lands while no offer wait is active (the user cancelled and has not
+  /// started the next file yet) must still advance the ledger; otherwise the
+  /// stale attempt would be popped by the next file's `accept` and cancel the
+  /// wrong host slot, making every later upload time out.
+  const consumeStaleOfferReply = useCallback(
+    (request: string | undefined) => {
+      if (request !== undefined && request !== '') {
+        if (isFileUploadRequestToken(request)) takeUploadOffer(request)
+        return
+      }
+      const offers = uploadOffers.current
+      if (offers[0]?.abandoned) offers.shift()
     },
-    [abandonUploadOffer],
+    [takeUploadOffer],
   )
 
   /// Claim the outstanding offer an `accept`/`reject`/`error` answer belongs
-  /// to. Newer hosts echo our offer token; older hosts do not, so the oldest
-  /// ledger entry is the only ordering clue. Returning `none` means the reply
-  /// is stale or foreign and must not abort the current wait; `stale` already
-  /// scheduled a short re-offer grace for the current one.
+  /// to. Newer hosts echo our offer token; older hosts do not, but they answer
+  /// offers strictly in order on the socket, so the oldest ledger entry is the
+  /// exact owner of an untagged reply. Returning `stale` means the reply was
+  /// for an abandoned attempt (already popped); the current waiter must keep
+  /// waiting for its own reply instead of re-offering and leaking slots.
+  /// Returning `none` means the reply is foreign or does not match this wait.
   const claimOfferReply = useCallback(
     (
-      waiter: UploadWaiter,
+      waiter: UploadWaiter | null,
       request: string | undefined,
     ): 'active' | 'stale' | 'none' => {
-      if (waiter.kind !== 'offer') return 'none'
+      if (waiter?.kind !== 'offer') {
+        consumeStaleOfferReply(request)
+        return 'none'
+      }
       const offers = uploadOffers.current
       if (request !== undefined && request !== '') {
         if (
@@ -1417,7 +1409,6 @@ export function FileTransferPanel({
       if (!oldest) return 'active'
       if (oldest.abandoned) {
         offers.shift()
-        retryOfferAfterStaleReply(waiter, t('files.uploadReplyTimeout'))
         return 'stale'
       }
       if (waiter.request !== undefined && oldest.token !== waiter.request) {
@@ -1426,7 +1417,7 @@ export function FileTransferPanel({
       offers.shift()
       return 'active'
     },
-    [retryOfferAfterStaleReply, takeUploadOffer, t],
+    [consumeStaleOfferReply, takeUploadOffer],
   )
 
   // -------------------------------------------------------- download queue
@@ -2331,8 +2322,8 @@ export function FileTransferPanel({
           // the panel shows the reason immediately instead of timing out.
           if (message.ok !== false) break
           const waiter = uploadWaiter.current
-          if (waiter?.kind !== 'offer') break
           if (claimOfferReply(waiter, message.request) !== 'active') break
+          if (waiter?.kind !== 'offer') break
           resolveUpload({
             ok: false,
             code: message.code,
@@ -2404,32 +2395,16 @@ export function FileTransferPanel({
           const attempt = takeUploadOffer()
           if (attempt === null) break
           if (attempt.abandoned) {
+            // The oldest offer was cancelled/timed out and the host answers in
+            // order, so this accept belongs to that abandoned slot. Release it
+            // and leave the current waiter alone: its own accept is still on
+            // the wire behind this one. Re-offering here would race a slow
+            // host into sending duplicate offers and exhausting the retries.
             if (message.id) {
               connectionRef.current?.sendFileAction('cancel', {
                 id: message.id,
               })
               logDiag('info', 'upload.cancelLate', `id=${message.id}`)
-            }
-            // An old host does not echo the token, so a late accept for the
-            // cancelled offer and a reply to the next offer look identical.
-            // Give the next reply a short grace, then re-offer if none came.
-            const waiting = uploadWaiter.current
-            if (waiting?.kind === 'offer' && waiting.request) {
-              window.setTimeout(() => {
-                if (uploadWaiter.current !== waiting) return
-                window.clearTimeout(waiting.timer)
-                uploadWaiter.current = null
-                // Keep the pending offer in the FIFO ledger as abandoned so
-                // its late reply is cancelled in order, not mistaken for the
-                // replacement offer sent after this retry.
-                abandonUploadOffer(waiting.request)
-                waiting.resolve({
-                  ok: false,
-                  retryOffer: true,
-                  staleOffer: true,
-                  message: t('files.uploadReplyTimeout'),
-                })
-              }, 120)
             }
             break
           }
@@ -2482,8 +2457,8 @@ export function FileTransferPanel({
           // offer (or another file flow sharing the socket) must not abort a
           // `done`/`mkdir` wait belonging to the current upload.
           const waiter = uploadWaiter.current
-          if (waiter?.kind !== 'offer') break
           if (claimOfferReply(waiter, message.request) !== 'active') break
+          if (waiter?.kind !== 'offer') break
           resolveUpload(
             {
               ok: false,
@@ -2684,9 +2659,10 @@ export function FileTransferPanel({
           if (message.id) uploadFailures.set(message.id, why)
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer' || waiter?.kind === 'mkdir') {
-            if (waiter.kind === 'offer' &&
-                claimOfferReply(waiter, message.request) !== 'active') {
-              break
+            if (waiter.kind === 'offer') {
+              if (claimOfferReply(waiter, message.request) !== 'active') break
+            } else {
+              consumeStaleOfferReply(message.request)
             }
             resolveUpload(
               { ok: false, code: 'forbidden_path', message: why },
@@ -2695,6 +2671,7 @@ export function FileTransferPanel({
             )
             break
           }
+          consumeStaleOfferReply(message.request)
           const job = downloadSection.current
           if (
             job &&
@@ -2755,6 +2732,10 @@ export function FileTransferPanel({
             // An error belonging to another offer/flow, or a late untagged
             // failure for a previous attempt, must not fail ours.
             if (claimOfferReply(waiter, message.request) !== 'active') break
+          } else {
+            // Keep the FIFO ledger clean for a late failure of an abandoned
+            // offer while no offer wait is active.
+            consumeStaleOfferReply(message.request)
           }
           const canResolve = waiter !== null && (
             waiter.kind !== 'done' ||
@@ -2808,7 +2789,7 @@ export function FileTransferPanel({
       armDownloadTimeout,
       armEofGrace,
       claimOfferReply,
-      finishBrowse,
+      consumeStaleOfferReply,
       patchChild,
       resolveUpload,
       t,
@@ -3905,16 +3886,10 @@ export function FileTransferPanel({
             })
             const answer = await answerPromise
             if (answer.retryOffer && !run.cancelled) {
-              if (answer.staleOffer) {
-                // Old-host FIFO reply was ambiguous; the offer is still live
-                // and its late accept must be cancelled in order.
-                abandonUploadOffer(requestToken)
-              } else {
-                // The session was replaced while this offer was in flight.
-                // Drop the ledger entry: the old socket (and the host session
-                // behind it) is gone, so no late accept can arrive for it.
-                takeUploadOffer(requestToken)
-              }
+              // The session was replaced while this offer was in flight.
+              // Drop the ledger entry: the old socket (and the host session
+              // behind it) is gone, so no late accept can arrive for it.
+              takeUploadOffer(requestToken)
               logDiag('info', 'upload.retryOffer', `attempt=${attempts}`, {
                 attempt: attempts,
                 name: child.name.slice(0, 80),
