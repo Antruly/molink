@@ -456,6 +456,14 @@ def main() -> int:
               and "binary artifact cannot be read" in art_live_missing.stdout,
               f"progress reports an unreadable artifact without a verdict: "
               f"{art_live_missing.stdout}")
+        art_live_disagree = run(wrong_header + live_rows, "--progress",
+                                "--artifact", artifact_path)
+        check(art_live_disagree.returncode == 0
+              and "binary artifact sha256=" in art_live_disagree.stdout
+              and "does not match the log header" in art_live_disagree.stdout
+              and "soak report:" not in art_live_disagree.stdout,
+              f"progress reports a mismatched artifact without a verdict: "
+              f"{art_live_disagree.stdout}")
     finally:
         os.unlink(artifact_path)
 

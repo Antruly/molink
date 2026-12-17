@@ -155,7 +155,10 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 保留下来的宿主二进制副本流式算 sha256 与字节数，在普通、`--markdown`、`--progress` 三种
 输出里都加一行 `binary: sha256=… size=… (<路径>)`；日志头已有摘要时，两者不一致会把报告
 判为 FAIL（`binary artifact sha256=… does not match the log header sha256=…`），文件打不开
-也直接判 FAIL，不会被当成没传。本轮运行中的二进制已从 `/proc/<pid>/exe` 复制为
+也直接判 FAIL，不会被当成没传。`--progress` 也用同一个检查：摘要不匹配时在 `binary:` 行下面
+打印 `problem: binary artifact sha256=… does not match the log header sha256=…`，文件打不开则
+列出 `problem: binary artifact cannot be read: …`；两种都只是读数，不改变"不给判定"的约定与
+退出码（仍由 stalled/failed/budget 决定）。本轮运行中的二进制已从 `/proc/<pid>/exe` 复制为
 `~/molink-soak/moLink-core-0.12.404-527d84fc`，上面的命令会打印
 `binary: sha256=527d84fc…cf863 size=120124368 (…)`。
 
