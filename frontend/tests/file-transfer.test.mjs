@@ -3,7 +3,9 @@ import test from 'node:test'
 import {
   aggregateProgress,
   buildUploadPlan,
+  claimUploadOfferReply,
   clearUploadOffset,
+  consumeStaleUploadOfferReply,
   downloadBlockReason,
   downloadModeFor,
   fileUploadRequestToken,
@@ -482,4 +484,38 @@ test('host refusals keep a readable reason and name sandbox roots', () => {
     ),
     'forbidden: /home/u/moLink',
   )
+})
+
+test('old-host offer replies advance the FIFO ledger without aborting the next upload', () => {
+  // A cancelled/timed-out offer stays in the ledger as abandoned. When the
+  // old host's untagged reject arrives with no waiter active, it must pop
+  // that entry; otherwise the next upload's accept would cancel the wrong
+  // host slot and time out.
+  const offers = []
+  offers.push({ token: 'u1', abandoned: true })
+  claimUploadOfferReply(offers, null, undefined)
+  assert.equal(offers.length, 0)
+
+  // An abandoned entry at the head is consumed by its late untagged reject
+  // while the next upload's offer is waiting; the waiter keeps waiting and
+  // its ledger entry stays so the real reply can still claim it.
+  offers.push({ token: 'u2', abandoned: true })
+  offers.push({ token: 'u3', abandoned: false })
+  const waiter = { kind: 'offer', request: 'u3' }
+  assert.equal(claimUploadOfferReply(offers, waiter, undefined), 'stale')
+  assert.deepEqual(offers, [{ token: 'u3', abandoned: false }])
+  assert.equal(claimUploadOfferReply(offers, waiter, undefined), 'active')
+  assert.equal(offers.length, 0)
+
+  // Tagged replies from a newer host remove only their own entry, and a
+  // foreign flow's token leaves our ledger untouched.
+  offers.push({ token: 'u4', abandoned: false })
+  assert.equal(claimUploadOfferReply(offers, { kind: 'offer', request: 'u4' }, 'u4'), 'active')
+  assert.equal(offers.length, 0)
+  offers.push({ token: 'u5', abandoned: true })
+  claimUploadOfferReply(offers, { kind: 'offer', request: 'u5' }, 'chat-abc-1')
+  assert.deepEqual(offers, [{ token: 'u5', abandoned: true }])
+  // A late tagged reply for our abandoned attempt still releases its entry.
+  consumeStaleUploadOfferReply(offers, 'u5')
+  assert.equal(offers.length, 0)
 })

@@ -672,6 +672,69 @@ export function isForeignUploadRequestToken(
   return typeof token === 'string' && /^(chat|clipboard)-/.test(token)
 }
 
+/// One offer the file panel put on the wire. Hosts that echo the request token
+/// match by token; old hosts (for example 0.12.402) answer offers strictly in
+/// order without echoing it, so the oldest unanswered entry is the owner.
+export interface UploadOfferAttempt {
+  token: string
+  abandoned: boolean
+}
+
+export type UploadOfferReplyClaim = 'active' | 'stale' | 'none'
+
+/// Consume a reply that can only belong to an abandoned attempt. Old hosts
+/// answer offers in order, so a late `reject`/`error`/`forbidden_path` or an
+/// untagged `accept` that arrives while no offer wait is active still owns the
+/// oldest ledger entry. Dropping that entry matters: otherwise the next
+/// upload pops the stale attempt instead of its own reply and cancels the
+/// wrong host slot, making every later upload time out.
+export function consumeStaleUploadOfferReply(
+  offers: UploadOfferAttempt[],
+  request: string | undefined,
+): void {
+  if (request !== undefined && request !== '') {
+    if (!isFileUploadRequestToken(request)) return
+    const index = offers.findIndex((item) => item.token === request)
+    if (index >= 0) offers.splice(index, 1)
+    return
+  }
+  if (offers[0]?.abandoned) offers.shift()
+}
+
+/// Claim the outstanding offer an `accept`/`reject`/`error` answer belongs to.
+/// Returning `stale` means the reply belonged to an abandoned attempt (already
+/// popped); the current waiter keeps waiting for its own reply instead of
+/// re-offering, which would race a slow host into duplicate offers and burn
+/// the retry budget. Returning `none` means the reply is foreign or does not
+/// match this wait.
+export function claimUploadOfferReply(
+  offers: UploadOfferAttempt[],
+  waiter: { kind?: string; request?: string } | null | undefined,
+  request: string | undefined,
+): UploadOfferReplyClaim {
+  if (waiter?.kind !== 'offer') {
+    consumeStaleUploadOfferReply(offers, request)
+    return 'none'
+  }
+  if (request !== undefined && request !== '') {
+    if (waiter.request !== undefined && waiter.request !== request) {
+      consumeStaleUploadOfferReply(offers, request)
+      return 'none'
+    }
+    const index = offers.findIndex((item) => item.token === request)
+    if (index >= 0) offers.splice(index, 1)
+    return 'active'
+  }
+  const oldest = offers[0]
+  if (!oldest) return 'active'
+  offers.shift()
+  if (oldest.abandoned) return 'stale'
+  if (waiter.request !== undefined && oldest.token !== waiter.request) {
+    return 'stale'
+  }
+  return 'active'
+}
+
 /// Identity of one resumable upload. The host keeps a `.part` keyed by the
 /// same logical file: destination folder plus the relative path and size. The
 /// host address is included so two different hosts never share an offset.
