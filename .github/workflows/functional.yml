@@ -347,6 +347,31 @@ jobs:
             /tmp/molink-video-*/config/crashdumps/*.txt
           if-no-files-found: ignore
 
+      # Issue #91, the viewer's half: the page pulls a remote file and saves
+      # it to the viewer's disk. Chromium on the runner opens the host by a
+      # LAN address over plain http, which is not a secure context and leaves
+      # the in-memory blob plus its Save button as the only sink. The probe
+      # drives that real page end to end and judges from the saved bytes and
+      # the page's own download.start / download.done lines, not from the UI.
+      - name: Browser download acceptance self-test
+        run: python3 tools/download_probe.py --self-test
+
+      - name: Browser download acceptance (blob sink, real page)
+        run: |
+          python3 tools/download_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --json "$RUNNER_TEMP/download-report.json"
+
+      - name: Upload the download report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: download-report-linux
+          path: ${{ runner.temp }}/download-report.json
+          if-no-files-found: ignore
+
   windows:
     runs-on: windows-latest
     steps:

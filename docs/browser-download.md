@@ -92,8 +92,52 @@ session transport.fallback reason=peer-not-quic (QUIC is served but the peer con
 - 下载中断（连接被掐、不刷新）后的自动续传：未单独计时。
 - macOS / Android 客户端：不涉及浏览器下载路径。
 
-## 5. 下次要看的东西
+## 5. 自动化回归（`tools/download_probe.py`）
 
-这次是手工驱动的浏览器验收，没有进 CI。若要防回归，值得把上面的步骤固化成探针：
-起隔离 core → 无头 Chrome 打开局域网地址 → 登录 → 打开文件页 → 点下载 → 点保存 →
-比对 sha256。判据取本轮数字（2 GB、约 40 MB/s、哈希一致、`成功 1 · 失败 0`）。
+手工驱动的那套步骤已经固化成探针 `tools/download_probe.py`，跑在每个 PR 的 `drag` 作业里
+（该作业构建前端并带 Chrome）。探针做的是同一件事，只是每一步从页面上读出来：
+
+1. 用 `drag_probe.Core` 起一个隔离 core（`--no-capture --no-input --no-clipboard`），
+   在临时目录里生成 8 MiB 的确定性测试文件；
+2. 用 `/api/device` 里的局域网 IPv4 地址打开页面（明文 http，非安全上下文），因此
+   `isSecureContext=false`、`showSaveFilePicker=undefined`，页面只能走 `blob`；
+3. 过验证页 → 「远程本机」→ 快捷操作 → 「文件」→ 远端路径填测试目录 → 点该文件行的
+   「下载」→ 等「已完成」与「成功 1」→ 用真实鼠标事件点「保存」；
+4. 读 Chrome 下载目录里落盘的字节（大小 + sha256）与页面 `molink.diag.v1` 里的
+   `download.start` / `download.progress` / `download.done` 行。
+
+本机实跑（core 0.12.445 构建、`frontend/dist`，192.168.2.112 局域网地址）：
+
+```
+core ready  port=52889  input=none
+viewer url  http://192.168.2.112:52889/
+gate   isSecureContext=false showSaveFilePicker=undefined
+gate   accepted the long-term code
+panel  listed 1 file(s), pressing download on probe-download.bin
+transfer  finished in 0.4s  summary=True
+file   probe-download.bin 8388608 bytes sha256=361cbbca98544a189164578e9c945b99dd5b2908ce74c90113e7aadb1b83b2c7
+browser download acceptance
+  browser  isSecureContext=false showSaveFilePicker=false
+  panel    1 file row(s), probe-download.bin listed
+  transfer 8388608 bytes in 0.4s
+  save     button=true summary=true
+  file     saved=8388608 bytes sha256_match=true
+  diag     download.start mode=blob download.progress x2 download.done wrote=8388608
+  log      download.start: mode=blob name=probe-download.bin size=8388608
+  log      download.progress: mode=blob bytes=262144 of 8388608
+  log      download.progress: mode=blob bytes=8388608 of 8388608
+  log      download.done: wrote=8388608 ms=263
+PASS: the saved file matches the source and the page logged the blob sink
+```
+
+同一条命令加 `--bytes 67108864`（64 MiB）也是 PASS：2.0 s 传完，
+`sha256=603691fc8aba35929192b74a925d50a5d1ad5de5ad949f4aa8164b9dce275b20`，
+`download.progress x3`、`download.done wrote=67108864`。`--self-test` 用合成的判据做
+9 项检查（安全上下文、未出现保存按钮、短文件、哈希不符、sink 不是 blob、`wrote` 不符、
+无进度行、失败标志），在真机跑之前先跑。
+
+鉴于是无头 Chrome + 临时下载目录，探针只覆盖 `blob` 这一路（`fs` 要安全上下文与系统
+选择框，`chunk` 要桌面客户端里的本地 core）。这两路的落盘与续传分别由
+`download-save.test.mjs` / `download-resume.test.mjs` 与 `quic_probe.py --file-resume-mib`
+覆盖。
+

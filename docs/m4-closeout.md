@@ -261,6 +261,8 @@ python3 tools/check-platform-includes.py
 python3 tools/display_probe.py --core backend/build/molink-core --workdir /tmp/display
 python3 tools/telegram_probe.py --core backend/build/molink-core --workdir /tmp/tg
 python3 tools/telegram_bind_probe.py --core backend/build/molink-core --workdir /tmp/tg-bind
+python3 tools/download_probe.py --self-test
+python3 tools/download_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/test-release-notify.py
 # 有声卡的机器上：
 ./backend/build/molink-core-pulse-audio-test
