@@ -186,6 +186,7 @@ import {
   claimUploadOfferReply,
   clearUploadOffset,
   consumeStaleUploadOfferReply,
+  consumeSupersededUntaggedOffer,
   downloadBlockReason,
   downloadModeFor,
   droppedTree,
@@ -198,6 +199,7 @@ import {
   loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
+  noteSupersededUntaggedOffer,
   parentPath,
   pathCrumbs,
   pathFlavor,
@@ -1268,6 +1270,10 @@ export function FileTransferPanel({
   const uploadWaiter = useRef<UploadWaiter | null>(null)
   const uploadOfferSeq = useRef(1)
   const uploadOffers = useRef<UploadOfferAttempt[]>([])
+  /// Late `accept` replies for old-host offers that were superseded by a
+  /// retry while their ledger entry was already removed. See
+  /// `noteSupersededUntaggedOffer` in file-transfer.ts.
+  const supersededUntaggedOffers = useRef({ pending: 0, expiresAt: 0 })
   const uploadRunActive = useRef(false)
   /// Set while sendOver is walking the local tree to build its plan. Without
   /// it a drop or a second click could start another run before
@@ -2462,7 +2468,19 @@ export function FileTransferPanel({
           // outstanding offer this is a stray reply (possibly another flow
           // sharing the channel); never let it resolve our waiter.
           const attempt = takeUploadOffer()
-          if (attempt === null) break
+          if (attempt === null) {
+            // An old host's late accept for an offer we superseded on retry
+            // has no ledger entry left; release its host slot.
+            if (message.id && consumeSupersededUntaggedOffer(
+              supersededUntaggedOffers.current, Date.now())) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+              logDiag('info', 'upload.cancelSuperseded',
+                `id=${message.id}`)
+            }
+            break
+          }
           if (attempt.abandoned) {
             if (message.id) {
               connectionRef.current?.sendFileAction('cancel', {
@@ -3962,6 +3980,9 @@ export function FileTransferPanel({
               uploadOffers.current = uploadOffers.current.filter(
                 (item) => !item.abandoned,
               )
+              // A late accept can only arrive on the socket that carried the
+              // offer, and that socket is gone.
+              supersededUntaggedOffers.current = { pending: 0, expiresAt: 0 }
             }
             if (run.cancelled) {
               patchChild(taskKey, child.key, { status: 'cancelled' })
@@ -4024,6 +4045,16 @@ export function FileTransferPanel({
               // attempt's ledger entry must go: keeping it would make the
               // retry's own untagged accept pop it as stale and cancel the
               // fresh slot, repeating until the retry budget runs out.
+              if (answer.staleOffer) {
+                // The superseded offer may still reach the old host and earn
+                // a late accept after its ledger entry is gone; remember it
+                // so that accept is cancelled instead of leaking a host slot.
+                noteSupersededUntaggedOffer(
+                  supersededUntaggedOffers.current,
+                  Date.now(),
+                  uploadReplyTimeoutMs * 2,
+                )
+              }
               takeUploadOffer(requestToken)
               if (answer.staleOffer) {
                 // An old host's FIFO recovery re-offer is bookkeeping, not a
@@ -5497,6 +5528,7 @@ export function FileTransferPanel({
       // remembering them would let a reply on the new session be mistaken for
       // the stale attempt.
       uploadOffers.current = []
+      supersededUntaggedOffers.current = { pending: 0, expiresAt: 0 }
       const waiter = uploadWaiter.current
       if (waiter) {
         window.clearTimeout(waiter.timer)

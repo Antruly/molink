@@ -725,6 +725,47 @@ export function pruneStaleUploadOffers(
 
 export type UploadOfferReplyClaim = 'active' | 'stale' | 'none'
 
+/// Untagged hosts answer offers strictly in FIFO order, but a client that
+/// retries an offer after a stale reply removes the superseded attempt from
+/// the panel ledger. If that superseded offer had already reached the host,
+/// its delayed `accept` arrives later with no ledger entry to claim it. It
+/// must still be cancelled (by id), or the host keeps one of its eight upload
+/// slots and a `.part` file until idle reclaim; a few such leaks make every
+/// later upload fail with "too many active uploads".
+export interface SupersededUntaggedOffers {
+  pending: number
+  expiresAt: number
+}
+
+export function noteSupersededUntaggedOffer(
+  state: SupersededUntaggedOffers,
+  now: number,
+  ttlMs: number,
+): void {
+  if (!Number.isFinite(now) || !Number.isFinite(ttlMs) || ttlMs <= 0) return
+  if (now > state.expiresAt) state.pending = 0
+  state.pending += 1
+  state.expiresAt = now + ttlMs
+}
+
+/// True when an untagged `accept` with no ledger entry should be cancelled as
+/// the late answer to a superseded attempt. The window is bounded so a stray
+/// accept from another flow is never cancelled forever.
+export function consumeSupersededUntaggedOffer(
+  state: SupersededUntaggedOffers,
+  now: number,
+): boolean {
+  if (state.pending <= 0) return false
+  if (now > state.expiresAt) {
+    state.pending = 0
+    state.expiresAt = 0
+    return false
+  }
+  state.pending -= 1
+  if (state.pending === 0) state.expiresAt = 0
+  return true
+}
+
 /// Drop offer attempts sent on an earlier session. Must run before sending a
 /// new offer (and before matching an untagged reply): old hosts answer offers
 /// strictly in FIFO order, so a leftover abandoned entry would otherwise be
