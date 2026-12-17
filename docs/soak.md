@@ -57,7 +57,11 @@ at=<UTC 时刻>`，同时在 stdout 打印 `launch: stopped by <信号> after <�
 没有汇总行也没有 `FAIL:` 行，单看日志和仍在写的运行一模一样；`soak_report.py` 读到这个
 文件就会在判定里加一条 `problem: run was stopped by SIGTERM after 13.0h at cycle 56087,
 not finished`，`--progress` 的状态从 `running` 改成 `stopped` 并给出 `stopped:` 行。
-判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。
+判定只把它当「未完成」的证据，不因此拒绝一份已有汇总的完整日志。被停掉的运行同样把
+判定写到日志旁边：`<日志>.report` 与 `<日志>.report.md`（保留的二进制还在时照常带
+`binary:` 行，`problem: run was stopped by …` 原样列出）并打印 `launch: report=… markdown=…`，
+不必事后再对日志跑一遍 `soak_report.py` 才知道为什么没有汇总；退出码仍是 `128+信号`，
+`--no-report` 照旧跳过整个判定。
 
 宿主用 `--host 127.0.0.1` 启动，只绑定回环。core 的默认 `--host` 是 `::`（双栈通配），
 设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
