@@ -11,6 +11,7 @@ prevent.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -400,6 +401,56 @@ def main() -> int:
           and lat_done.stdout.count("welcome latency") == 1
           and "p50=7ms p95=60ms" in lat_done.stdout,
           f"a finished log keeps its probe summary only: {lat_done.stdout}")
+
+    # 23. --artifact hashes a preserved copy of the core binary so a log
+    #     started before the launcher recorded a digest still names the bytes
+    #     it ran; with a header digest the two must agree, and an unreadable
+    #     path fails the report instead of being ignored.
+    payload = b"molink-core-bytes-" * 1024
+    with tempfile.NamedTemporaryFile("wb", suffix=".bin", delete=False) as handle:
+        handle.write(payload)
+        artifact_path = handle.name
+    artifact_sha = hashlib.sha256(payload).hexdigest()
+    artifact_size = len(payload)
+    expected_line = f"binary: sha256={artifact_sha} size={artifact_size} ({artifact_path})"
+    try:
+        plain_art = run(clean_log(), "--artifact", artifact_path)
+        check(plain_art.returncode == 0, f"artifact report passes: {plain_art.stdout}")
+        check(expected_line in plain_art.stdout,
+              f"plain report names the preserved binary: {plain_art.stdout}")
+        md_art = run(clean_log(), "--markdown", "--artifact", artifact_path)
+        check(md_art.returncode == 0 and expected_line in md_art.stdout,
+              f"markdown report names the preserved binary: {md_art.stdout}")
+        agree_header = (
+            f"host: version=0.12.999 platform=linux core=/x sha256={artifact_sha}\n"
+        )
+        agree = run(agree_header + clean_log(), "--artifact", artifact_path)
+        check(agree.returncode == 0, f"matching header digest passes: {agree.stdout}")
+        check(f"binary: sha256={artifact_sha} size={artifact_size}" in agree.stdout
+              and "does not match" not in agree.stdout,
+              "artifact digest and header digest agree")
+        wrong_header = (
+            f"host: version=0.12.999 platform=linux core=/x sha256={'f' * 64}\n"
+        )
+        disagree = run(wrong_header + clean_log(), "--artifact", artifact_path)
+        check(disagree.returncode == 1
+              and "does not match the log header" in disagree.stdout,
+              f"mismatched artifact fails the verdict: {disagree.stdout}")
+        missing_art = run(clean_log(), "--artifact", "/nonexistent/molink-core-copy")
+        check(missing_art.returncode == 1
+              and "binary artifact cannot be read" in missing_art.stdout,
+              f"unreadable artifact fails the report: {missing_art.stdout}")
+        art_live = run(live_rows, "--progress", "--artifact", artifact_path)
+        check(art_live.returncode == 0 and expected_line in art_live.stdout
+              and "soak report:" not in art_live.stdout,
+              f"progress names the preserved binary: {art_live.stdout}")
+        art_live_missing = run(live_rows, "--progress", "--artifact", "/nonexistent/x")
+        check(art_live_missing.returncode == 0
+              and "binary artifact cannot be read" in art_live_missing.stdout,
+              f"progress reports an unreadable artifact without a verdict: "
+              f"{art_live_missing.stdout}")
+    finally:
+        os.unlink(artifact_path)
 
     print("PASS: soak report")
     return 0

@@ -121,7 +121,17 @@ host rss start=38.4MB peak=52.1MB end=44.7MB growth=+6.3MB slope=+0.09MB/h sampl
 ```
 python3 tools/soak_report.py /home/zwy/molink-soak/soak-$(date +%F).log
 python3 tools/soak_report.py <log> --markdown   # 三条摘要行 + 未通过原因
+python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>-<sha 前缀>
 ```
+
+`<log>` 的日志头没有 `sha256=`（2026-12-17 这轮 0.12.404 就是）时，结果没法从日志本身
+对回那一份二进制，而主线继续推进后同一个路径的构建会被就地覆盖。`--artifact <文件>` 对
+保留下来的宿主二进制副本流式算 sha256 与字节数，在普通、`--markdown`、`--progress` 三种
+输出里都加一行 `binary: sha256=… size=… (<路径>)`；日志头已有摘要时，两者不一致会把报告
+判为 FAIL（`binary artifact sha256=… does not match the log header sha256=…`），文件打不开
+也直接判 FAIL，不会被当成没传。本轮运行中的二进制已从 `/proc/<pid>/exe` 复制为
+`~/molink-soak/moLink-core-0.12.404-527d84fc`，上面的命令会打印
+`binary: sha256=527d84fc…cf863 size=120124368 (…)`。
 
 退出码 0 只在 `failed=0`、`elapsed ≥ 24h`、`peak ≤ 600MB`、`|slope| ≤ 1MB/h`
 （且斜率不是 `n/a`）同时成立时给出；还在跑的日志（没有结尾摘要）会报
