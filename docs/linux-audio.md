@@ -251,3 +251,36 @@ AUDIO PAGE PROBE: PASS
 `page context: secure=True AudioDecoder=function AudioContext=function`、
 `ok: the host sends Opus packets to the loopback page (avg 107 B/packet)`，
 录制 `packets=19 bytes=2030`、`peak 6722, rms 4603.2, tone 440.0 Hz`；`--self-test` 仍为 5 项。
+
+## 8. QUIC 直连会话的音频（原生壳路径）
+
+前面几节的音频都在 WebSocket 会话上验证；原生壳连的是直连 QUIC 监听端口，同一个流上
+同时走视频、文件、终端和音频，之前只有数据报/数据通道封装的进程内单测，没有真实宿主
+在 QUIC 上传过音频。`tools/audio_quic_probe.py` 补上这段端到端：
+
+- 起一个带 TLS 的宿主（没有 OpenSSL 的构建没有 QUIC，和 `tools/quic_probe.py` 一样以
+  退出码 77 / SKIP 收场），合成帧、真实回环、独立配置目录，往默认输出播 440 Hz 测试音；
+- 在 QUIC 会话监听上发 `intent=desktop` 的 hello，`channels` 带 `audio`、声明
+  `audio.opus=true`，收 `welcome` 后发 `{"type":"audio","action":"start"}`；
+- 从流上收 `0x13` 包 `--seconds` 秒，用宿主同一份 libopus 解码，要求非静音；宿主控制台
+  必须打出 `session transport=quic`，会话还开着时读 `/api/stats`，统计到的包数和字节数
+  不能少于查看端实际收到的（面板上「协商了通道却没有声音」才会被发现）。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，0.12.473 本机重编的带 TLS 构建）：
+
+```
+$ python3 tools/audio_quic_probe.py --core build-quic/molink-core --seconds 4
+probe: waiting for the host to advertise QUIC
+ok: /api/transports advertises quic on 127.0.0.1:36411
+host audio backend: pulse
+welcome audio=True codec=opus bitrate=32000 rate=24000 channels=1
+audio started: codec=opus rate=24000 channels=1
+quic audio: 198 packets, 21220 bytes (avg 107 B/packet), 95040 decoded samples @24 kHz, peak rms 5867
+/api/stats audio: packets=198 bytes=21220 kbps=43
+AUDIO QUIC PROBE: PASS
+```
+
+`--json` 同时留下 `transport: ["session transport=quic path=direct protocol=quic"]`、
+`wire_bytes=21220`（只算 32 字节包头加载荷）与 `stats_bytes=21220` 两个数相等。探针要
+PipeWire 工具、libopus 和 `aioquic`（缺后者时与 `quic_probe.py` 一样引导私有虚拟环境），
+不进 CI runner。

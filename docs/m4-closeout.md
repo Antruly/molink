@@ -70,6 +70,12 @@ ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note':
 `153 包 / 151776 B`（平均 992 B/包 = PCM，`kbps=400`），录 null sink monitor 得
 `peak 6550, rms 4631.5, tone 440.0 Hz`；默认 127.0.0.1 路径同轮断言 `secure=True`、
 `AudioDecoder=function` 与平均 107 B/包的 Opus，两条路都由包大小钉住协商结果。
+**QUIC 直连会话的音频（0.12.473）**：原生壳走的是直连 QUIC 监听端口，此前音频只在
+WebSocket 会话上端到端验证过。`tools/audio_quic_probe.py` 让真实宿主以带 TLS 的构建起在
+QUIC 上，查看端 hello 声明 `audio` 通道与 `audio.opus=true`，从同一条流上收到 198 个
+`0x13` 包（21220 B，107 B/包 = 32 B 包头加 Opus 载荷），libopus 解出 95040 个样本、峰值
+rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/api/stats` 记的
+包数与字节数与查看端一致（198 / 21220，`kbps=43`），见 `docs/linux-audio.md` §8。
 
 ## 2. 多显示器
 
@@ -280,4 +286,6 @@ python3 tools/test-release-notify.py
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
+# 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
+python3 tools/audio_quic_probe.py --core build-quic/molink-core
 ```
