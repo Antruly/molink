@@ -6,6 +6,7 @@ import {
   claimUploadOfferReply,
   clearUploadOffset,
   consumeStaleUploadOfferReply,
+  consumeSupersededUntaggedOffer,
   downloadBlockReason,
   downloadModeFor,
   fileUploadRequestToken,
@@ -17,6 +18,7 @@ import {
   loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
+  noteSupersededUntaggedOffer,
   pruneStaleUploadOffers,
   pruneUploadOffersForEpoch,
   relativeUnder,
@@ -633,4 +635,31 @@ test('old-host stale re-offers do not exhaust the ordinary retry budget', () => 
   )
   // The stale budget never relaxes the ordinary attempt limit.
   assert.equal(uploadRetryLimitReached(uploadAttemptLimit + 1, 1), true)
+})
+
+test('late untagged accepts for superseded offers are cancelled once and expire', () => {
+  const state = { pending: 0, expiresAt: 0 }
+  assert.equal(consumeSupersededUntaggedOffer(state, 1000), false)
+
+  noteSupersededUntaggedOffer(state, 1000, 30_000)
+  noteSupersededUntaggedOffer(state, 1000, 30_000)
+  assert.equal(consumeSupersededUntaggedOffer(state, 2000), true)
+  assert.equal(consumeSupersededUntaggedOffer(state, 2000), true)
+  assert.equal(consumeSupersededUntaggedOffer(state, 2000), false)
+
+  // A single superseded offer can only justify one late cancel.
+  noteSupersededUntaggedOffer(state, 5000, 30_000)
+  assert.equal(consumeSupersededUntaggedOffer(state, 6000), true)
+  assert.equal(consumeSupersededUntaggedOffer(state, 6000), false)
+
+  // Past the reply window a stray accept belongs to someone else and is not
+  // cancelled.
+  noteSupersededUntaggedOffer(state, 7000, 30_000)
+  assert.equal(consumeSupersededUntaggedOffer(state, 40_000), false)
+  assert.equal(state.pending, 0)
+
+  // Invalid clocks cannot create an immortal debt.
+  noteSupersededUntaggedOffer(state, Number.NaN, 30_000)
+  assert.equal(state.pending, 0)
+  assert.equal(consumeSupersededUntaggedOffer(state, Number.NaN), false)
 })
