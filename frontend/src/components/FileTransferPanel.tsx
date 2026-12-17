@@ -211,10 +211,12 @@ import {
   sourceFromInputFiles,
   summarizeTask,
   taskStatusFromChildren,
+  uploadAttemptLimit,
   uploadBlockReason,
   uploadConflictName,
   uploadReplyRequestToken,
   uploadResumeKey,
+  uploadRetryLimitReached,
   type ChildStatus,
   type DownloadMode,
   type TransferBlock,
@@ -3798,6 +3800,9 @@ export function FileTransferPanel({
       uploadRunActive.current = true
       setUploadBusy(true)
       try {
+        // A new run's outcome replaces whatever error a previous run left on
+        // the banner instead of carrying a stale failure into this upload.
+        setError(null)
         if (plan.files.length === 0 && plan.dirs.length === 0) {
           setError(t('files.nothingToSend'))
           return
@@ -3922,9 +3927,10 @@ export function FileTransferPanel({
           let cancelled = false
           let completed = false
           let attempts = 0
+          let staleRetries = 0
           while (!completed && !failed && !cancelled) {
             attempts += 1
-            if (attempts > 5) {
+            if (uploadRetryLimitReached(attempts, staleRetries)) {
               failChild(child, t('files.uploadInterrupted'))
               failed = true
               break
@@ -4019,11 +4025,24 @@ export function FileTransferPanel({
               // retry's own untagged accept pop it as stale and cancel the
               // fresh slot, repeating until the retry budget runs out.
               takeUploadOffer(requestToken)
+              if (answer.staleOffer) {
+                // An old host's FIFO recovery re-offer is bookkeeping, not a
+                // failed network attempt: do not charge it to the ordinary
+                // attempt budget. A handful of cancelled offers left in the
+                // ledger must not make the next file fail with "transfer
+                // interrupted" before its own accept arrives.
+                staleRetries += 1
+                attempts -= 1
+              }
               logDiag(
                 'info',
                 'upload.retryOffer',
                 `${answer.staleOffer ? 'stale ' : ''}attempt=${attempts}`,
-                { attempt: attempts, name: child.name.slice(0, 80) },
+                {
+                  attempt: attempts,
+                  staleRetries,
+                  name: child.name.slice(0, 80),
+                },
               )
               continue
             }
@@ -4049,7 +4068,7 @@ export function FileTransferPanel({
                 // the session to come back and offer again (the host either
                 // never saw it, or answers late and is cancelled above).
                 if (
-                  attempts < 5 &&
+                  attempts < uploadAttemptLimit &&
                   !connectionRef.current?.isSessionLive()
                 ) {
                   logDiag(

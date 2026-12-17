@@ -221,6 +221,29 @@ def main() -> int:
               and not Path(str(kept) + f".tmp-{os.getpid()}").exists(),
               "digest mismatch is refused without touching the kept copy")
 
+    # 3d. The report is saved beside the log, not only echoed to the journal
+    #     of a transient unit. A failing report keeps its reasons on disk.
+    with tempfile.TemporaryDirectory() as tmp:
+        stub_report = Path(tmp) / "stub_report.py"
+        stub_report.write_text(
+            "import sys\n"
+            "print('soak report: FAIL')\n"
+            "print('  problem: stub failure', file=sys.stderr)\n"
+            "sys.exit(1)\n", encoding="utf-8")
+        out = Path(tmp) / "x.log.report"
+        rc, written = launcher.write_report(
+            stub_report, Path(tmp) / "x.log", None, out, markdown=False)
+        body = out.read_text(encoding="utf-8") if out.is_file() else ""
+        check(rc == 1 and written and "soak report: FAIL" in body
+              and "problem: stub failure" in body,
+              f"failing report is still written: rc={rc} written={written} "
+              f"body={body!r}")
+        missing_dir = launcher.write_report(
+            stub_report, Path(tmp) / "x.log", None,
+            Path(tmp) / "no-such-dir" / "x.log.report", markdown=True)
+        check(missing_dir == (1, False),
+              f"unwritable report path returns instead of raising: {missing_dir}")
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
 
@@ -309,6 +332,19 @@ def main() -> int:
                   f"({report_kept})" in report_done.stdout,
               f"final report hashes the preserved binary: "
               f"{report_done.returncode} {report_done.stdout} {report_done.stderr}")
+        report_text = report_log.with_name(report_log.name + ".report")
+        report_md = report_log.with_name(report_log.name + ".report.md")
+        text_body = report_text.read_text(encoding="utf-8") if report_text.is_file() else ""
+        md_body = report_md.read_text(encoding="utf-8") if report_md.is_file() else ""
+        check("soak report: PASS" in text_body
+              and f"binary: sha256={host_digest}" in text_body,
+              f"text verdict saved beside the log: {text_body!r}")
+        check(md_body.startswith("soak report: PASS")
+              and "cycles=3 ok=3 failed=0 elapsed=86400.3s" in md_body
+              and f"binary: sha256={host_digest}" in md_body,
+              f"markdown verdict is paste-ready: {md_body!r}")
+        check(f"report={report_text} markdown={report_md}" in report_done.stdout,
+              f"launcher names the report files: {report_done.stdout}")
 
         # 7. A log that already holds a run is not silently truncated; --force
         # overwrites it, and the same workdir works again once the lock is

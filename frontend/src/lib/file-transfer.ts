@@ -789,13 +789,35 @@ export function claimUploadOfferReply(
     return 'active'
   }
   const oldest = offers[0]
-  if (!oldest) return 'active'
+  if (!oldest) {
+    // Every offer this panel sends is in the ledger before it goes on the
+    // wire. With no outstanding entry an untagged reply cannot be proven to
+    // belong to this wait (it may be a stray reply from another flow sharing
+    // the file channel), so keep waiting instead of failing or completing the
+    // current attempt by accident.
+    return 'none'
+  }
   offers.shift()
   if (oldest.abandoned) return 'stale'
   if (waiter.request !== undefined && oldest.token !== waiter.request) {
     return 'stale'
   }
   return 'active'
+}
+
+/// Budget for one upload's attempt loop. A genuine reconnect or timeout
+/// counts against `uploadAttemptLimit`. An old host's untagged FIFO reply that
+/// matched an abandoned offer causes a bookkeeping re-offer; several cancelled
+/// offers left in the ledger must not exhaust the ordinary retry budget
+/// before the current file gets its own accept, so those retries use their own
+/// (still bounded) budget.
+export const uploadAttemptLimit = 5
+export const uploadStaleRetryLimit = 256
+export function uploadRetryLimitReached(
+  attempts: number,
+  staleRetries = 0,
+): boolean {
+  return attempts > uploadAttemptLimit || staleRetries > uploadStaleRetryLimit
 }
 
 /// Identity of one resumable upload. The host keeps a `.part` keyed by the
