@@ -643,6 +643,8 @@ def progress_lines(
         out.append(f"  {host}")
     if artifact is not None:
         out.append(f"  {artifact_line(artifact)}")
+        for problem in artifact_problems(log, artifact):
+            out.append(f"  problem: {problem}")
     if not log.rows:
         out.append("soak progress: no cycle rows yet")
         return out
