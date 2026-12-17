@@ -37,6 +37,10 @@ process disappeared, for example) is not a run still in flight: `--progress`
 names it `soak progress: failed` and exits 5, before the stall and budget
 checks, and the verdict lists the `FAIL:` line instead of only saying the run
 has not finished.
+A log stopped from outside (`<log>.stopped`) is likewise not still in flight:
+`--progress` names it `soak progress: stopped` and exits 6, freezes elapsed at
+the stop note's wall clock instead of letting it keep growing, and never calls
+the stopped file stalled.
 """
 
 from __future__ import annotations
@@ -143,6 +147,7 @@ class SoakLog:
     stop_elapsed_s: float | None = None
     stop_cycle: int | None = None
     stop_at: str = ""
+    stop_at_dt: datetime | None = None
 
 
 def parse_log(text: str, path: str = "<log>") -> SoakLog:
@@ -249,6 +254,13 @@ def apply_stop_note(log: SoakLog) -> None:
     if match.group(4).isdigit():
         log.stop_cycle = int(match.group(4))
     log.stop_at = match.group(5)
+    iso = log.stop_at
+    if iso.endswith("Z"):
+        iso = iso[:-1] + "+00:00"
+    try:
+        log.stop_at_dt = datetime.fromisoformat(iso)
+    except ValueError:
+        log.stop_at_dt = None
 
 
 def host_log_version(log_path: str) -> str | None:
@@ -514,7 +526,11 @@ def elapsed_span(
     return max(0.0, (ref - started).total_seconds() / 3600.0), started
 
 
-def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
+def elapsed_line(
+    log: SoakLog,
+    now: datetime | None = None,
+    stopped: bool = False,
+) -> str | None:
     """How far into the run an in-flight log is, by wall clock.
 
     The probe's cycle rows carry no timestamps; only the `soak start` line it
@@ -530,6 +546,9 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     if log.duration_s and log.duration_s > 0:
         target_h = log.duration_s / 3600.0
         pct = hours / target_h * 100.0 if target_h else 0.0
+        if stopped:
+            return (f"  elapsed: {hours:.1f}h of {target_h:.1f}h ({pct:.0f}%), "
+                    "stopped before the end")
         eta = (started + timedelta(seconds=log.duration_s)).strftime("%Y-%m-%d %H:%M")
         return (f"  elapsed: {hours:.1f}h of {target_h:.1f}h ({pct:.0f}%), "
                 f"eta {eta}")
@@ -586,6 +605,7 @@ def format_age(seconds: float) -> str:
 def is_stalled(log: SoakLog, stale_after_s: float) -> bool:
     return (
         log.cycles is None
+        and not log.stop_signal
         and log.age_s is not None
         and stale_after_s > 0
         and log.age_s > stale_after_s
@@ -686,6 +706,13 @@ def progress_lines(
     state = ("finished" if log.cycles is not None
              else "failed" if log.fail_lines
              else "stopped" if log.stop_signal else "running")
+    stopped = state == "stopped"
+    stop_ref = None
+    if stopped:
+        stop_ref = log.stop_at_dt
+        if (stop_ref is None and log.start_at is not None
+                and log.stop_elapsed_s is not None):
+            stop_ref = log.start_at + timedelta(seconds=log.stop_elapsed_s)
     out.append(f"soak progress: {state}")
     if log.cycles is None and not log.fail_lines:
         if log.stop_signal:
@@ -694,12 +721,13 @@ def progress_lines(
             cycle = (f" at cycle {log.stop_cycle}"
                      if log.stop_cycle is not None else "")
             out.append(f"  stopped: {log.stop_signal}{elapsed}{cycle}")
-        elapsed = elapsed_line(log)
-        if elapsed:
-            out.append(elapsed)
-        bar = bar_line(log, target_hours)
-        if bar:
-            out.append(bar)
+        if not stopped or stop_ref is not None:
+            elapsed = elapsed_line(log, now=stop_ref, stopped=stopped)
+            if elapsed:
+                out.append(elapsed)
+            bar = bar_line(log, target_hours, now=stop_ref)
+            if bar:
+                out.append(bar)
         if log.age_s is not None:
             age = log.age_s
             out.append(f"  last write: {format_age(age)} ago")
@@ -740,7 +768,7 @@ def progress_lines(
             # past the limit). So show the trend now next to what it projects
             # to at the target if RSS holds; both are estimates, hence no
             # exit code.
-            if log.start_at is not None:
+            if log.start_at is not None and not stopped:
                 trend = rss_trend_mb_per_hour(log, target_hours=target_hours)
                 if trend is None:
                     out.append("  trend: n/a (window too short)")
@@ -865,7 +893,8 @@ def main(argv: list[str] | None = None) -> int:
         help="print counters, host RSS range and its trend from a log still "
              "being written (no verdict; exit 0 when the log has cycle rows, "
              "3 when it stalled, 5 when it carries a FAIL line without a "
-             "summary, 4 when its peak RSS already exceeds --max-rss-mb)",
+             "summary, 6 when it was stopped from outside, 4 when its peak "
+             "RSS already exceeds --max-rss-mb)",
     )
     parser.add_argument(
         "--stale-after",
@@ -942,6 +971,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if log.cycles is None and log.fail_lines:
             return 5
+        if log.cycles is None and log.stop_signal:
+            return 6
         if is_stalled(log, args.stale_after):
             return 3
         if log.cycles is None and log.rss_values and max(log.rss_values) > args.max_rss_mb:
