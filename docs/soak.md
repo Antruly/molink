@@ -146,7 +146,8 @@ python3 tools/soak_report.py <log> --artifact ~/molink-soak/moLink-core-<版本>
 `python3 tools/test_soak_report.py`（`version-sources` 作业每个 PR 都跑）。
 
 长稳还在写日志时用 `--progress` 看当前进度（不给通过/不通过判定，日志有周期行即退出 0；
-运行中的日志超过 `--stale-after` 秒没有新输出则打印 `stalled:` 并退出 3）：
+运行中的日志超过 `--stale-after` 秒没有新输出则打印 `stalled:` 并退出 3；已看到的内存峰值
+超过 `--max-rss-mb` 则打印 `budget: … exceeds by` 并退出 4）：
 
 ```
 $ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-17.log --progress
@@ -156,8 +157,15 @@ soak progress: running
   last write: 1s ago   # 旧日志（无 soak start 行）显示 elapsed: 7.0h since … (from host log)
   cycles: 5048 rows, 5048 ok, 0 failed (last #5048 ok)
   rss: start=50.2MB current=42.3MB min=42.3MB peak=54.3MB samples=5048
+  budget: peak 54.3MB of 600.0MB, 545.7MB headroom
   welcome latency: p50=2ms p95=4ms ok=5048
 ```
+
+`budget:` 把已跑到的 RSS 峰值和判定用的同一个上限（`--max-rss-mb`，默认 600MB）对照：
+还有余量时给剩余额度，越线时改写成 `budget: peak 720.0MB of 600.0MB exceeds by 120.0MB`
+并以退出码 4 结束。这样第 20 小时才涨到上限之上的运行当场就能看出来，不用等 24 小时后的
+结尾摘要才后知后觉；峰值仍在预算内的正常运行码保持 0，`stalled`（3）优先于越线（4）。
+已结束的日志不打印 `budget:`，上限只由结尾摘要与判定规则负责。
 
 `last write` 取日志文件的 mtime，用来区分「正一轮轮在写」和「探针卡住、日志数字停在原地」：
 后者在计数器上与健康运行完全相同，只能从文件多久没变看出来。默认阈值 120 秒（正常一轮

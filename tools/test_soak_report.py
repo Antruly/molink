@@ -452,6 +452,38 @@ def main() -> int:
     finally:
         os.unlink(artifact_path)
 
+    # 24. --progress compares the peak RSS seen so far against the same cap the
+    #     verdict uses: a live run that already blew it is visible at hour N
+    #     instead of only in a summary that arrives at hour 24, and it exits 4
+    #     (3 still wins, a stalled log is the more urgent reading).
+    live_budget = run(live_rows, "--progress")
+    check(live_budget.returncode == 0, f"live run under the cap exits 0: {live_budget.stdout}")
+    check("budget: peak 89.4MB of 600.0MB, 510.6MB headroom" in live_budget.stdout,
+          f"progress shows the remaining memory budget: {live_budget.stdout}")
+    over_rows = "".join(
+        f"[{i:>3}] terminal {'ok':<48} connect=     1ms welcome=     1ms "
+        f"work=   150ms rss= {rss}MB\n"
+        for i, rss in ((1, "  89.4"), (2, " 720.0"), (3, " 700.0"))
+    )
+    live_over = run(over_rows, "--progress")
+    check(live_over.returncode == 4,
+          f"a live run over the cap exits 4: {live_over.stdout}")
+    check("budget: peak 720.0MB of 600.0MB exceeds by 120.0MB" in live_over.stdout,
+          f"progress names the overrun: {live_over.stdout}")
+    check("soak report:" not in live_over.stdout,
+          "an over-budget live run is still progress, not a verdict")
+    tight = run(live_rows, "--progress", "--max-rss-mb", "50")
+    check(tight.returncode == 4 and "of 50.0MB exceeds by 39.4MB" in tight.stdout,
+          f"--max-rss-mb moves the live cap: {tight.stdout}")
+    stalled_over = run(over_rows, "--progress", age_s=300)
+    check(stalled_over.returncode == 3,
+          f"a stalled log keeps exit 3 even when over the cap: {stalled_over.stdout}")
+    done_over = run(clean_log().replace("peak=52.1MB", "peak=612.0MB"),
+                    "--progress", "--max-rss-mb", "600")
+    check(done_over.returncode == 0
+          and "budget:" not in done_over.stdout,
+          f"a finished log stays with its summary: {done_over.stdout}")
+
     print("PASS: soak report")
     return 0
 

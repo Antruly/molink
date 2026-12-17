@@ -16,8 +16,11 @@ summary lines ready to paste into docs/soak.md. `--progress` reads a log that
 is still being written and prints the counters and host RSS seen so far
 without giving a verdict; it exits 3 when the log file has not grown for
 --stale-after seconds (default 120), so a hung probe is visible instead of
-looking like a run that is merely quiet. `--artifact <core-binary>` hashes a
-preserved copy of the host binary and prints it with the report, so a log
+looking like a run that is merely quiet, and 4 when the peak RSS it has seen
+already exceeds --max-rss-mb (default 600), so a run that can no longer pass
+is called out at hour N rather than in a summary at hour 24.
+`--artifact <core-binary>` hashes a preserved copy of the host binary and
+prints it with the report, so a log
 started before the launcher recorded a digest still names the bytes it ran;
 when the log header carries a digest the two must agree or the verdict fails.
 """
@@ -452,6 +455,7 @@ def progress_lines(
     log: SoakLog,
     stale_after_s: float = 120.0,
     artifact: Artifact | None = None,
+    max_rss_mb: float = 600.0,
 ) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
@@ -482,12 +486,27 @@ def progress_lines(
         f"(last #{log.last_index} {log.last_status})"
     )
     if log.rss_values:
+        peak = max(log.rss_values)
         out.append(
             f"  rss: start={log.rss_values[0]:.1f}MB "
             f"current={log.rss_values[-1]:.1f}MB "
-            f"min={min(log.rss_values):.1f}MB peak={max(log.rss_values):.1f}MB "
+            f"min={min(log.rss_values):.1f}MB peak={peak:.1f}MB "
             f"samples={len(log.rss_values)}"
         )
+        if log.cycles is None:
+            # A run that blows the memory cap at hour 20 is known to fail the
+            # 24 h bar, so say it while it is still running instead of waiting
+            # for a summary line that will only repeat the peak.
+            if peak > max_rss_mb:
+                out.append(
+                    f"  budget: peak {peak:.1f}MB of {max_rss_mb:.1f}MB "
+                    f"exceeds by {peak - max_rss_mb:.1f}MB"
+                )
+            else:
+                out.append(
+                    f"  budget: peak {peak:.1f}MB of {max_rss_mb:.1f}MB, "
+                    f"{max_rss_mb - peak:.1f}MB headroom"
+                )
     if log.welcome_values and log.cycles is None:
         # Same percentile rule the probe uses for its end-of-run summary, over
         # the ok cycles only: failed cycles carry welcome=0ms and would drag
@@ -586,7 +605,8 @@ def main(argv: list[str] | None = None) -> int:
         "--progress",
         action="store_true",
         help="print counters and host RSS from a log still being written "
-             "(no verdict; exit 0 when the log has cycle rows, 3 when it stalled)",
+             "(no verdict; exit 0 when the log has cycle rows, 3 when it "
+             "stalled, 4 when its peak RSS already exceeds --max-rss-mb)",
     )
     parser.add_argument(
         "--stale-after",
@@ -636,7 +656,10 @@ def main(argv: list[str] | None = None) -> int:
             artifact_error = f"binary artifact cannot be read: {args.artifact}: {error}"
     if args.progress:
         for line in progress_lines(
-            log, stale_after_s=args.stale_after, artifact=artifact
+            log,
+            stale_after_s=args.stale_after,
+            artifact=artifact,
+            max_rss_mb=args.max_rss_mb,
         ):
             print(line)
         if artifact_error is not None:
@@ -645,6 +668,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if is_stalled(log, args.stale_after):
             return 3
+        if log.cycles is None and log.rss_values and max(log.rss_values) > args.max_rss_mb:
+            return 4
         return 0
 
     problems = verdict(
