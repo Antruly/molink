@@ -236,6 +236,13 @@ const downloadEofGraceMs = 30_000
 const browseTimeoutMs = 15_000
 const uploadReplyTimeoutMs = 30_000
 const uploadDoneTimeoutMs = 90_000
+/// After an old host's untagged accept/reject claims an abandoned offer while
+/// a newer offer is still waiting, give the newer offer's own reply this long
+/// to arrive before re-offering it. The host answers offers in FIFO order, so
+/// normally the real reply is already on the wire right behind the stale one;
+/// if it never comes (the abandoned offer was dropped before reaching the
+/// host), retrying immediately avoids waiting out the 30 s reply timeout.
+const uploadStaleReplyGraceMs = 200
 /// How long an interrupted upload waits for the session to come back before
 /// it gives up. The client retries a dead socket for about a minute and then
 /// once a minute, so five minutes covers a short host restart.
@@ -463,6 +470,12 @@ function fileRefusalText(
   const why = (message.message ?? '').trim()
   if (why !== '') return why
   if (message.code === 'channel_off') return t('files.channelOff')
+  if (message.code) {
+    return t('files.errorWithCode', {
+      reason: fallback,
+      code: message.code,
+    })
+  }
   return fallback
 }
 
@@ -572,9 +585,13 @@ interface UploadAnswer {
   ok: boolean
   cancelled?: boolean
   timedOut?: boolean
-  /// The session was replaced while the offer was in flight; send this
-  /// file's offer again on the new session instead of failing.
+  /// The session was replaced while the offer was in flight, or an old
+  /// host's untagged reply matched an abandoned offer instead of the current
+  /// one; send this file's offer again instead of failing.
   retryOffer?: boolean
+  /// The retry comes from a stale untagged reply on the same session rather
+  /// than from a replaced session (used for diagnostics).
+  staleOffer?: boolean
   id?: number
   chunk?: number
   dir?: string
@@ -596,6 +613,8 @@ interface UploadWaiter {
   id?: number
   resolve: (answer: UploadAnswer) => void
   timer: number
+  /// Pending short grace before re-offering after a stale untagged reply.
+  retryTimer?: number
 }
 
 interface UploadRun {
@@ -1300,6 +1319,10 @@ export function FileTransferPanel({
         return false
       }
       window.clearTimeout(waiter.timer)
+      if (waiter.retryTimer !== undefined) {
+        window.clearTimeout(waiter.retryTimer)
+        waiter.retryTimer = undefined
+      }
       uploadWaiter.current = null
       waiter.resolve(answer)
       return true
@@ -1319,6 +1342,10 @@ export function FileTransferPanel({
         const current = uploadWaiter.current
         if (current) {
           window.clearTimeout(current.timer)
+          if (current.retryTimer !== undefined) {
+            window.clearTimeout(current.retryTimer)
+            current.retryTimer = undefined
+          }
           if (current.kind === 'offer' && current.request) {
             abandonUploadOffer(current.request)
           }
@@ -1356,6 +1383,10 @@ export function FileTransferPanel({
             if (now === null || now === epoch) return
             window.clearInterval(monitor)
             window.clearTimeout(timer)
+            if (waiter.retryTimer !== undefined) {
+              window.clearTimeout(waiter.retryTimer)
+              waiter.retryTimer = undefined
+            }
             uploadWaiter.current = null
             // The old socket can never be answered again; drop its ledger
             // entries before the next session's untagged replies arrive.
@@ -1373,6 +1404,34 @@ export function FileTransferPanel({
         }
       }),
     [abandonUploadOffer, t],
+  )
+
+  /// An untagged reply on an old host matched an abandoned offer while a
+  /// newer offer is still waiting. Old hosts answer offers in order, so the
+  /// newer reply normally follows at once; if it never arrives (the abandoned
+  /// offer was dropped before reaching the host), re-offer after a short
+  /// grace instead of sitting out the 30 s offer timeout (and leaving the
+  /// send button disabled all that time).
+  const scheduleStaleOfferRetry = useCallback(
+    (waiter: UploadWaiter | null) => {
+      if (!waiter || waiter.kind !== 'offer') return
+      if (waiter.retryTimer !== undefined) return
+      waiter.retryTimer = window.setTimeout(() => {
+        waiter.retryTimer = undefined
+        if (uploadWaiter.current !== waiter) return
+        window.clearTimeout(waiter.timer)
+        uploadWaiter.current = null
+        logDiag('info', 'upload.offer.retry', 'stale untagged reply')
+        waiter.resolve({
+          ok: false,
+          message: t('files.uploadInterrupted'),
+          timedOut: true,
+          retryOffer: true,
+          staleOffer: true,
+        })
+      }, uploadStaleReplyGraceMs)
+    },
+    [t],
   )
 
   /// Consume a reply that can only belong to an abandoned attempt.
@@ -2240,6 +2299,10 @@ export function FileTransferPanel({
             }, 3_000)
           } else {
             window.clearTimeout(waiter.timer)
+            if (waiter.retryTimer !== undefined) {
+              window.clearTimeout(waiter.retryTimer)
+              waiter.retryTimer = undefined
+            }
             uploadWaiter.current = null
             // A cancelled offer still gets an `accept` from a healthy host;
             // mark it abandoned so that reply frees the host slot rather than
@@ -2322,7 +2385,11 @@ export function FileTransferPanel({
           // the panel shows the reason immediately instead of timing out.
           if (message.ok !== false) break
           const waiter = uploadWaiter.current
-          if (claimOfferReply(waiter, message.request) !== 'active') break
+          const claim = claimOfferReply(waiter, message.request)
+          if (claim !== 'active') {
+            if (claim === 'stale') scheduleStaleOfferRetry(waiter)
+            break
+          }
           if (waiter?.kind !== 'offer') break
           resolveUpload({
             ok: false,
@@ -2403,9 +2470,12 @@ export function FileTransferPanel({
             }
             // The oldest offer was cancelled/timed out and the host answers in
             // order, so this accept belongs to that abandoned slot. Release it
-            // and leave the current waiter alone: its own accept is still on
-            // the wire behind this one. Re-offering here would race a slow
-            // host into duplicate offers and exhaust the retry budget.
+            // and leave the current waiter alone: its own accept is normally
+            // already on the wire behind this one. If it never arrives (the
+            // abandoned offer was dropped before reaching the host), retry
+            // the current offer after a short grace instead of stalling for
+            // the full reply timeout with the send button disabled.
+            scheduleStaleOfferRetry(uploadWaiter.current)
             break
           }
           const consumed = resolveUpload(answer, 'offer')
@@ -2456,7 +2526,11 @@ export function FileTransferPanel({
           // offer (or another file flow sharing the socket) must not abort a
           // `done`/`mkdir` wait belonging to the current upload.
           const waiter = uploadWaiter.current
-          if (claimOfferReply(waiter, message.request) !== 'active') break
+          const claim = claimOfferReply(waiter, message.request)
+          if (claim !== 'active') {
+            if (claim === 'stale') scheduleStaleOfferRetry(waiter)
+            break
+          }
           if (waiter?.kind !== 'offer') break
           resolveUpload(
             {
@@ -2659,7 +2733,9 @@ export function FileTransferPanel({
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer' || waiter?.kind === 'mkdir') {
             if (waiter.kind === 'offer') {
-              if (claimOfferReply(waiter, message.request) !== 'active') {
+              const claim = claimOfferReply(waiter, message.request)
+              if (claim !== 'active') {
+                if (claim === 'stale') scheduleStaleOfferRetry(waiter)
                 break
               }
             } else {
@@ -2732,7 +2808,11 @@ export function FileTransferPanel({
           if (waiter?.kind === 'offer') {
             // An error belonging to another offer/flow, or a late untagged
             // failure for a previous attempt, must not fail ours.
-            if (claimOfferReply(waiter, message.request) !== 'active') break
+            const claim = claimOfferReply(waiter, message.request)
+            if (claim !== 'active') {
+              if (claim === 'stale') scheduleStaleOfferRetry(waiter)
+              break
+            }
           } else {
             // Keep the FIFO ledger clean for a late failure of an abandoned
             // offer while no offer wait is active.
@@ -2795,6 +2875,7 @@ export function FileTransferPanel({
       noteUploadFailure,
       patchChild,
       resolveUpload,
+      scheduleStaleOfferRetry,
       t,
       takeUploadOffer,
     ],
@@ -3904,14 +3985,19 @@ export function FileTransferPanel({
             })
             const answer = await answerPromise
             if (answer.retryOffer && !run.cancelled) {
-              // The session was replaced while this offer was in flight.
-              // Drop the ledger entry: the old socket (and the host session
-              // behind it) is gone, so no late accept can arrive for it.
+              // Either the session was replaced (the old socket can never be
+              // answered again) or an old host's untagged reply matched an
+              // abandoned offer instead of this one. In both cases this
+              // attempt's ledger entry must go: keeping it would make the
+              // retry's own untagged accept pop it as stale and cancel the
+              // fresh slot, repeating until the retry budget runs out.
               takeUploadOffer(requestToken)
-              logDiag('info', 'upload.retryOffer', `attempt=${attempts}`, {
-                attempt: attempts,
-                name: child.name.slice(0, 80),
-              })
+              logDiag(
+                'info',
+                'upload.retryOffer',
+                `${answer.staleOffer ? 'stale ' : ''}attempt=${attempts}`,
+                { attempt: attempts, name: child.name.slice(0, 80) },
+              )
               continue
             }
             if (run.cancelled || answer.cancelled) {
@@ -4300,6 +4386,10 @@ export function FileTransferPanel({
         const staleWaiter = uploadWaiter.current
         if (staleWaiter !== null) {
           window.clearTimeout(staleWaiter.timer)
+          if (staleWaiter.retryTimer !== undefined) {
+            window.clearTimeout(staleWaiter.retryTimer)
+            staleWaiter.retryTimer = undefined
+          }
           uploadWaiter.current = null
           if (staleWaiter.kind === 'offer' && staleWaiter.request) {
             abandonUploadOffer(staleWaiter.request)
@@ -5348,6 +5438,10 @@ export function FileTransferPanel({
       const waiter = uploadWaiter.current
       if (waiter) {
         window.clearTimeout(waiter.timer)
+        if (waiter.retryTimer !== undefined) {
+          window.clearTimeout(waiter.retryTimer)
+          waiter.retryTimer = undefined
+        }
         uploadWaiter.current = null
         waiter.resolve({
           ok: false,
