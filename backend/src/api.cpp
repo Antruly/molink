@@ -3890,6 +3890,13 @@ app.get("/api/state",
              // switch applies immediately without a restart.
              deps.auth->set_server_insecure_tls(server_insecure_tls);
              deps.auth->set_show_remote_cursor(show_remote_cursor);
+             // Apply it to the live capture source now: the next capture tick
+             // stops polling the host pointer (and clears the viewer's
+             // cursor) or resumes reporting it, without restarting the
+             // session.
+             if (deps.capture) {
+               deps.capture->set_show_remote_cursor(show_remote_cursor);
+             }
              // The session controller reads this through a live callback, so
              // the next forward-open is refused or allowed without a restart.
              deps.auth->set_port_forward_enabled(port_forward_enabled);

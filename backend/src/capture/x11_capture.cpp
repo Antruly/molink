@@ -28,6 +28,7 @@
 #include "platform/x11_damage.h"
 #include "platform/x11_threads.h"
 #include "platform/x11_ledger.h"
+#include "capture/remote_cursor_gate.h"
 #include "capture/frame_encode.h"
 #include "capture/frame_schedule.h"
 #include "diag_log.h"
@@ -192,7 +193,9 @@ bool convert_to_bgra(XImage* image, std::vector<uint8_t>& out,
 class x11_capture final : public capture_base {
  public:
   explicit x11_capture(const capture_options& options)
-      : capture_base(options.fps), options_(options) {}
+      : capture_base(options.fps),
+        options_(options),
+        cursor_gate_(options.show_remote_cursor) {}
   ~x11_capture() override { stop(); }
 
   bool start(std::string& err) override {
@@ -238,7 +241,10 @@ class x11_capture final : public capture_base {
   }
 
   bool is_real() const override { return true; }
-  bool remote_cursor() const override { return options_.show_remote_cursor; }
+  bool remote_cursor() const override { return cursor_gate_.enabled(); }
+  void set_show_remote_cursor(bool enabled) override {
+    cursor_gate_.set_enabled(enabled);
+  }
 
   std::vector<display_info> displays() const override {
     std::lock_guard<std::mutex> lock(displays_mutex_);
@@ -383,7 +389,13 @@ class x11_capture final : public capture_base {
 
       // With the setting off the pointer is not reported at all, so the page
       // keeps its own immediate cursor instead of painting a delayed one.
-      if (options_.show_remote_cursor) update_cursor();
+      // Turning it off mid-session clears the viewer's stale cursor once.
+      if (cursor_gate_.take_clear_needed()) {
+        set_cursor(hidden_cursor_snapshot());
+        have_published_cursor_ = false;
+      } else if (cursor_gate_.should_poll()) {
+        update_cursor();
+      }
 
       // Wait for the next sampling slot. Input wakes the wait; the minimum gap
       // the base class enforces then decides whether this tick may grab, so a
@@ -402,7 +414,7 @@ class x11_capture final : public capture_base {
       // While the frame slot is pending, wake on the pointer cadence: the
       // viewer's cursor is drawn locally from these positions, and a still
       // desktop would otherwise only publish one per idle grab.
-      const bool track_pointer = options_.show_remote_cursor && xfixes_available_;
+      const bool track_pointer = cursor_gate_.should_poll() && xfixes_available_;
       while (std::chrono::steady_clock::now() < deadline) {
         if (track_pointer) {
           const auto now = std::chrono::steady_clock::now();
@@ -874,6 +886,7 @@ class x11_capture final : public capture_base {
     snapshot.y = y;
     snapshot.valid = x >= 0 && y >= 0 && x < width_ && y < height_;
     snapshot.rgba = cursor_shape_.rgba;
+    cursor_gate_.note_published();
     set_cursor(std::move(snapshot));
     have_published_cursor_ = true;
     published_x_ = x;
@@ -885,7 +898,7 @@ class x11_capture final : public capture_base {
   /// shape change (an I-beam over a text field) still lands even when the
   /// pointer is still.
   void update_cursor() {
-    if (!xfixes_available_) return;
+    if (!cursor_gate_.should_poll() || !xfixes_available_) return;
     refresh_cursor_shape();
     int x = 0;
     int y = 0;
@@ -896,7 +909,10 @@ class x11_capture final : public capture_base {
   /// Position-only poll, run from the loop's wait slices. This is the path a
   /// still desktop uses: no screen grab, no image copy, just the pointer.
   void poll_cursor_position() {
-    if (!xfixes_available_ || !cursor_shape_.valid) return;
+    if (!cursor_gate_.should_poll() || !xfixes_available_ ||
+        !cursor_shape_.valid) {
+      return;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (now - last_cursor_poll_ < kCursorPollGap) return;
     last_cursor_poll_ = now;
@@ -1296,6 +1312,7 @@ class x11_capture final : public capture_base {
   }
 
   capture_options options_;
+  remote_cursor_gate cursor_gate_;
   /// Pipeline stamps for the frame currently being built on this thread.
   uint64_t capture_start_us_ = 0;
   uint64_t capture_done_us_ = 0;
