@@ -41,7 +41,9 @@ A log stopped from outside (`<log>.stopped`) is likewise not still in flight:
 `--progress` names it `soak progress: stopped` and exits 6, freezes elapsed at
 the stop note's wall clock instead of letting it keep growing, and never calls
 the stopped file stalled. A note older than the log itself belongs to an
-earlier run that used the same path and is ignored.
+earlier run that used the same path and is ignored; so is a note whose
+`last_cycle` disagrees with the last cycle row in the log, even when the
+message times cannot tell the two runs apart.
 """
 
 from __future__ import annotations
@@ -263,10 +265,20 @@ def apply_stop_note(log: SoakLog) -> None:
     match = STOP_NOTE_RE.search(text)
     if not match:
         return
+    note_cycle = int(match.group(4)) if match.group(4).isdigit() else None
+    # The note names the last cycle the probe had reached. A log that is on a
+    # different cycle (or has rows while the note says none) belongs to another
+    # run, even when the mtimes are too close to tell -- files copied around
+    # keep their ordering but not their run. Cross-check the content so a
+    # stale note cannot freeze a fresh log at somebody else's cycle.
+    if log.rows:
+        if note_cycle is None or note_cycle != log.last_index:
+            return
+    elif note_cycle is not None:
+        return
     log.stop_signal = match.group(1)
     log.stop_elapsed_s = float(match.group(3))
-    if match.group(4).isdigit():
-        log.stop_cycle = int(match.group(4))
+    log.stop_cycle = note_cycle
     log.stop_at = match.group(5)
     iso = log.stop_at
     if iso.endswith("Z"):
