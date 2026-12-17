@@ -448,6 +448,31 @@ def write_report(report: Path, log_path: Path, preserved: Path | None,
         return done.returncode, False
 
 
+def reports_enabled(args: argparse.Namespace) -> bool:
+    """Whether this run writes its verdict beside the log."""
+    return not args.no_report and DEFAULT_REPORT.is_file()
+
+
+def save_reports(log_path: Path, preserved: Path | None) -> int:
+    """Write the text and markdown verdicts beside the log.
+
+    Returns the text report's exit code. Both files are written even when the
+    verdict fails: the reasons are what a reader needs later.
+    """
+    report_file, report_md = report_paths(log_path)
+    report_rc, written = write_report(DEFAULT_REPORT, log_path, preserved,
+                                      report_file, markdown=False)
+    if written:
+        md_rc, _ = write_report(DEFAULT_REPORT, log_path, preserved,
+                                report_md, markdown=True)
+        if md_rc != report_rc:
+            print(f"launch: markdown report exit={md_rc} differs from "
+                  f"text report exit={report_rc}", file=sys.stderr,
+                  flush=True)
+    print(f"launch: report={report_file} markdown={report_md}", flush=True)
+    return report_rc
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run a moLink host in a throwaway config dir and soak it.")
@@ -537,6 +562,7 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                             stderr=subprocess.STDOUT)
     probe_proc: subprocess.Popen | None = None
     probe_started: float | None = None
+    preserved: Path | None = None
     try:
         try:
             health = wait_ready(args.port, host, args.ready_timeout)
@@ -553,7 +579,6 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
 
         duration = args.minutes * 60.0
         header = host_identity(health, core, core_sha256)
-        preserved: Path | None = None
         if core_sha256 == "unknown":
             print("launch: core binary could not be hashed; no preserved copy",
                   file=sys.stderr, flush=True)
@@ -586,22 +611,8 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         probe_rc = probe_proc.returncode
 
         report_rc = 0
-        report_file: Path | None = None
-        report_md: Path | None = None
-        if not args.no_report and DEFAULT_REPORT.is_file():
-            report_file, report_md = report_paths(log_path)
-            report_rc, written = write_report(
-                DEFAULT_REPORT, log_path, preserved, report_file,
-                markdown=False)
-            if written:
-                md_rc, _ = write_report(DEFAULT_REPORT, log_path, preserved,
-                                        report_md, markdown=True)
-                if md_rc != report_rc:
-                    print(f"launch: markdown report exit={md_rc} differs from "
-                          f"text report exit={report_rc}", file=sys.stderr,
-                          flush=True)
-            print(f"launch: report={report_file} markdown={report_md}",
-                  flush=True)
+        if reports_enabled(args):
+            report_rc = save_reports(log_path, preserved)
         print(f"launch: probe exit={probe_rc} report exit={report_rc}",
               flush=True)
         print(f"launch: log={log_path} host_log={host_log.name}",
@@ -620,6 +631,12 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
         if signum is not None and probe_started is not None:
             write_stop_note(log_path, signum,
                             time.monotonic() - probe_started)
+            # The stop note says the run was interrupted from outside; the
+            # verdict that reads it belongs beside the log the same way a
+            # finished run's does, since a transient unit's stdout is only
+            # the journal. The exit code stays 128+signal.
+            if reports_enabled(args):
+                save_reports(log_path, preserved)
         host_log.close()
 
 
