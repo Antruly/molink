@@ -201,6 +201,7 @@ import {
   parentPath,
   pathCrumbs,
   pathFlavor,
+  pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
   resolveRemotePath,
@@ -1338,6 +1339,9 @@ export function FileTransferPanel({
             window.clearInterval(monitor)
             window.clearTimeout(timer)
             uploadWaiter.current = null
+            // The old socket can never be answered again; drop its ledger
+            // entries before the next session's untagged replies arrive.
+            pruneUploadOffersForEpoch(uploadOffers.current, now)
             if (kind === 'offer' && match.request) {
               abandonUploadOffer(match.request)
             }
@@ -2266,6 +2270,14 @@ export function FileTransferPanel({
   // -------------------------------------------------------------- messages
   const handleMessage = useCallback(
     (message: FileMessage) => {
+      // Replies on a reconnected session can never own an offer from the
+      // previous epoch. Prune before matching (especially for old hosts whose
+      // replies carry no request token) so a stale FIFO entry cannot swallow
+      // this session's accept or reject.
+      const liveEpoch = sessionEpochOf(connectionRef.current)
+      if (liveEpoch !== null) {
+        pruneUploadOffersForEpoch(uploadOffers.current, liveEpoch)
+      }
       switch (message.action) {
         case 'offer': {
           // A host that cannot take the offer at all (for example a session
@@ -3811,12 +3823,17 @@ export function FileTransferPanel({
               failed = true
               break
             }
+            const attemptEpoch = sessionEpochOf(offerTarget)
+            // Never keep an abandoned attempt from a dead session in the
+            // FIFO ledger: on an old host the next untagged accept would pop
+            // it and cancel this upload's slot instead of completing it.
+            pruneUploadOffersForEpoch(uploadOffers.current, attemptEpoch)
             const requestToken = fileUploadRequestToken(uploadOfferSeq.current++)
             uploadOffers.current.push({
               token: requestToken,
               abandoned: false,
+              ...(attemptEpoch !== null ? { epoch: attemptEpoch } : {}),
             })
-            const attemptEpoch = sessionEpochOf(offerTarget)
             const answerPromise = waitUpload(
               'offer',
               uploadReplyTimeoutMs,
@@ -3914,10 +3931,18 @@ export function FileTransferPanel({
               ? answer.chunk
               : 256 * 1024
             // The host is authoritative: it says how much of the `.part` it
-            // really has, which may be less than what we offered.
+            // really has, which may be less than what we offered (for example
+            // zero after a host restart swept the old `.part`). Reset the
+            // hint to its answer instead of carrying a stale higher offset
+            // into the next reconnect's offer.
             let offset = Math.min(answer.offset ?? 0, file.size)
             let lastConfirmed = offset
-            resumeFrom = Math.max(resumeFrom, offset)
+            resumeFrom = offset
+            if (offset > 0) {
+              saveUploadOffset(resumeStore, resumeKey, offset, file.size)
+            } else {
+              clearUploadOffset(resumeStore, resumeKey)
+            }
             // A reconnect that wins the race with `isSessionLive()` still
             // changes the welcome epoch; the old host upload id is dead from
             // then on, so every checkpoint below treats it as a lost session.
