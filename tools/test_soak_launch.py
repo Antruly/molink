@@ -77,6 +77,19 @@ if path:
 time.sleep(120)
 """
 
+# A probe that writes a complete 24 h summary right away, so the launcher's
+# final `soak_report.py` invocation can be exercised without waiting.
+STUB_FINISHED_PROBE = """#!{python}
+print("soak start at=2026-01-01T00:00:00 duration=86400s "
+      "cycles=1000000 pause=0.5s intent=terminal")
+for index in range(1, 4):
+    print(f"[{{index:3d}}] terminal ok connect=1ms welcome=2ms work=100ms rss=40.0MB")
+print("cycles=3 ok=3 failed=0 elapsed=86400.3s")
+print("welcome latency p50=2ms p95=4ms")
+print("host rss start=40.0MB peak=45.0MB end=42.0MB growth=+2.0MB "
+      "slope=+0.10MB/h samples=3")
+"""
+
 
 def load_launcher():
     spec = importlib.util.spec_from_file_location("soak_launch", SCRIPT)
@@ -180,11 +193,33 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         sample = Path(tmp) / "core.bin"
         sample.write_bytes(b"molink core bytes" * 1000)
+        sample.chmod(0o755)
         expected = hashlib.sha256(sample.read_bytes()).hexdigest()
         check(launcher.file_sha256(sample) == expected,
               f"core digest matches hashlib: {launcher.file_sha256(sample)}")
         check(launcher.file_sha256(Path(tmp) / "absent") == "unknown",
               "unreadable core hashes as unknown")
+
+        # 3c. The launcher keeps a copy of the soaked binary next to the log
+        #     (a dev rebuild overwrites the path the header names), and
+        #     refuses a copy whose bytes no longer match the launched digest.
+        kept = launcher.preserved_core_path(
+            Path("/x/molink-core"), Path(tmp) / "soak.log", "9.9.9", expected)
+        check(kept == Path(tmp) / f"molink-core-9.9.9-{expected[:8]}",
+              f"preserved name names version and digest: {kept}")
+        check(launcher.preserve_core(sample, kept, expected)
+              and kept.read_bytes() == sample.read_bytes(),
+              "preserved copy holds the core bytes")
+        check(bool(kept.stat().st_mode & 0o111),
+              "preserved copy stays executable")
+        before = kept.stat().st_mtime_ns
+        check(launcher.preserve_core(sample, kept, expected)
+              and kept.stat().st_mtime_ns == before,
+              "identical preserved copy is not rewritten")
+        stale = launcher.preserve_core(sample, kept, "c" * 64)
+        check(not stale and kept.read_bytes() == sample.read_bytes()
+              and not Path(str(kept) + f".tmp-{os.getpid()}").exists(),
+              "digest mismatch is refused without touching the kept copy")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -249,6 +284,31 @@ def main() -> int:
             time.sleep(0.1)
         check(not Path(f"/proc/{pid}").exists(),
               f"stub host pid {pid} is cleaned up after the probe exits")
+        kept = log.parent / f"{host.name}-9.9.9-{host_digest[:8]}"
+        check(kept.is_file() and kept.read_bytes() == host.read_bytes()
+              and bool(kept.stat().st_mode & 0o111),
+              f"launcher preserves the soaked binary beside the log: {kept}")
+        check(f"preserved={kept}" in done.stdout,
+              f"launcher prints the preserved path: {done.stdout}")
+
+        # 6b. The report at the end receives the preserved binary, so a
+        #     future 24 h verdict carries the `binary:` line on its own.
+        finished_probe = tmp_path / "finished_probe.py"
+        write_executable(finished_probe, STUB_FINISHED_PROBE)
+        report_log = tmp_path / "report-soak.log"
+        report_done = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(finished_probe), "--port", str(free_port()),
+             "--workdir", str(tmp_path / "cfg-report"),
+             "--log", str(report_log), "--minutes", "1"],
+            capture_output=True, text=True, timeout=60)
+        report_kept = report_log.parent / f"{host.name}-9.9.9-{host_digest[:8]}"
+        check(report_done.returncode == 0
+              and "soak report: PASS" in report_done.stdout
+              and f"binary: sha256={host_digest} size={host.stat().st_size} "
+                  f"({report_kept})" in report_done.stdout,
+              f"final report hashes the preserved binary: "
+              f"{report_done.returncode} {report_done.stdout} {report_done.stderr}")
 
         # 7. A log that already holds a run is not silently truncated; --force
         # overwrites it, and the same workdir works again once the lock is
