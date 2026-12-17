@@ -104,8 +104,19 @@
     非关键帧（参考链未中断），`/api/stats` 只剩一行 `vp8` 且 `stream_frames` 从 90 增到 182。
   探针进每个 PR 的 `linux` 作业。它需要 X11 采集源（合成源 `--no-capture` 不构造第二路
   编码），所以 CI 用 `xvfb-run` 起虚拟显示。
-- **仍未验证**：页面（WebCodecs）与 Android 客户端分别作为两个并发观看端同时解码出画；
-  本探针的观看端走同一条会话协议、声明同样的解码能力，但页面/Android 自身的解码渲染不在其中。
+- **页面观看端已由探针验证（0.12.468）**：`tools/page_viewer_probe.py` 打开核心公布的
+  `?client=<token>` 页面（127.0.0.1，安全上下文），用连接表单连上同一宿主，再接入一个只报 VP8
+  的协议观看端。实测：`/api/stats` 两行同时在线——页面 `vp9`（83 帧 / 12813 B）、第二个观看端
+  `vp8`（74 帧 / 9117 B）；页面自己的 `window.__molinkFrameAges` 采样从 13 增到 86，最后一帧
+  capture→画面 14–18 ms，`molink.diag.v1` 有 `video.codec result=ok codec=vp9` 且没有
+  `stream.decode` / `frame.decode` 错误；宿主日志同时有
+  `video.encoder codec=vp9-stream ... :: built` 与 `codec=vp8-stream ... :: built secondary`。
+  探针进 `drag` 作业（该作业已有真实页面 + Xvfb + pnpm 构建，本次为它打开 VPX 构建开关）。
+- 顺手确认的边界：明文 http 的局域网地址不是安全上下文，页面里 `VideoDecoder` 不可用，
+  hello 里的 `vp9=0 vp8=0`，宿主只能发瓦片（实测 `stream_codec=none`）。WebCodecs 流需要
+  127.0.0.1/localhost 或 https；这也解释了局域网 http 页面为什么会回落到平铺。
+- **仍未验证**：Android 客户端作为第二个并发观看端同时解码出画；本探针的第二个观看端走
+  同一条会话协议、声明同样的解码能力，但 Android 自身的解码渲染不在其中。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 
