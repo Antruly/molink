@@ -26,6 +26,7 @@
 
 #include "platform/damage_region.h"
 #include "platform/display_layout.h"
+#include "capture/cursor_pixels.h"
 #include "capture/frame_encode.h"
 #include "capture/pipeline_stats.h"
 #include "capture/remote_cursor_gate.h"
@@ -944,6 +945,16 @@ class windows_capture final : public capture_base {
       snapshot.hotspot_x = cursor_bitmap_.hotspot_x;
       snapshot.hotspot_y = cursor_bitmap_.hotspot_y;
       snapshot.rgba = cursor_bitmap_.rgba;
+    } else {
+      // Windows clears CURSOR_SHOWING for the whole desktop while a page holds
+      // a pointer lock, but the host pointer keeps moving. A visible shape is
+      // what makes the session layer send `cursor-position`; a blank 1x1
+      // cursor keeps the viewer's remote cursor following the host pointer
+      // instead of freezing the moment the lock starts (X11 reports its
+      // blank cursor in the same situation).
+      snapshot.serial = blank_cursor_shape(
+          snapshot.width, snapshot.height, snapshot.hotspot_x,
+          snapshot.hotspot_y, snapshot.rgba);
     }
     cursor_gate_.note_published();
     set_cursor(std::move(snapshot));

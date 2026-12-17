@@ -34,4 +34,15 @@ uint32_t cursor_shape_serial(const uint8_t* rgba, std::size_t bytes,
                              uint16_t width, uint16_t height, uint16_t hotspot_x,
                              uint16_t hotspot_y);
 
+/// The shape published while the OS reports its pointer hidden but still
+/// gives the position: a single fully transparent pixel. Windows clears
+/// CURSOR_SHOWING for the whole desktop while a page holds a pointer lock;
+/// X11 reports its blank cursor in the same situation. Without a shape the
+/// session layer treats the pointer as invisible and never sends
+/// `cursor-position`, so the viewer's remote cursor freezes as soon as the
+/// lock starts. Returns the shape serial to accompany the snapshot.
+uint32_t blank_cursor_shape(uint16_t& width, uint16_t& height,
+                            uint16_t& hotspot_x, uint16_t& hotspot_y,
+                            std::vector<uint8_t>& rgba);
+
 }  // namespace molink
