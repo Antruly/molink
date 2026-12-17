@@ -166,6 +166,13 @@ file   probe-download.bin 268435456 bytes sha256=d6d32dcc9eda4600ffeea37676adb08
   log      download.progress: mode=blob bytes=262144 of 268435456
   log      download.progress: mode=blob bytes=37224448 of 268435456
   log      download.resume: attempt=1 offset=59244544
+  log      download.progress: mode=blob bytes=59506688 of 268435456
+  log      download.progress: mode=blob bytes=96993280 of 268435456
+  log      download.progress: mode=blob bytes=133693440 of 268435456
+  log      download.progress: mode=blob bytes=170393600 of 268435456
+  log      download.progress: mode=blob bytes=208142336 of 268435456
+  log      download.progress: mode=blob bytes=244842496 of 268435456
+  log      download.progress: mode=blob bytes=268435456 of 268435456
   log      download.done: wrote=268435456 ms=9440
 PASS: the restarted host resumed at offset 59244544, the saved file matches the source and the page logged the blob sink
 ```
