@@ -57,9 +57,6 @@ class capture_switch final : public capture_source {
   /// sleeping capture thread while a viewer is watching. `capture.active`
   /// feeds the liveness verdict, and `false` there reads as `paused`.
   bool active() const override { return active_.load(); }
-  bool embedded_cursor() const override;
-  bool remote_cursor() const override;
-  void set_show_remote_cursor(bool enabled) override;
   void set_target_fps(int fps) override;
   int target_fps() const override;
   uint64_t build_time_us() const override;
@@ -126,7 +123,6 @@ class capture_switch final : public capture_source {
   std::atomic<int> quality_{static_cast<int>(quality_mode::balanced)};
   std::atomic<bool> av1_allowed_{false};
   std::atomic<int> keyframe_interval_ms_{0};
-  std::atomic<bool> show_remote_cursor_{false};
   std::atomic<bool> pressure_{false};
   std::atomic<bool> av1_stream_allowed_{false};
   std::atomic<bool> h264_stream_allowed_{false};
