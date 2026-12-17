@@ -98,6 +98,7 @@ class SoakLog:
     host_version_source: str = ""
     start_iso: str | None = None
     start_at: datetime | None = None
+    start_source: str = ""
     duration_s: float | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
@@ -172,6 +173,7 @@ def parse_log(text: str, path: str = "<log>") -> SoakLog:
     if start:
         iso = start.group(1)
         log.start_iso = iso
+        log.start_source = "probe"
         log.duration_s = float(start.group(2))
         try:
             log.start_at = datetime.fromisoformat(iso)
@@ -199,6 +201,45 @@ def host_log_version(log_path: str) -> str | None:
         return None
     match = HOST_LISTEN_RE.search(text)
     return match.group(1) if match else None
+
+
+HOST_STAMP_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d+))?\s"
+)
+
+
+def host_log_start(log_path: str) -> datetime | None:
+    """Start wall clock of runs that predate the probe's `soak start` line.
+
+    The host's own capture (`<log>.host`) stamps its first log lines with the
+    moment the host came up, a second or so before the probe's first cycle.
+    That ties the clock to this exact run, so an in-flight log started by an
+    older build can still say how long it has been going. Only the head of the
+    file is read: a 24 h capture is tens of megabytes and the startup lines
+    are at the top. A capture with no timestamp yields None.
+    """
+    if not log_path or log_path.startswith("<"):
+        return None
+    try:
+        with open(log_path + ".host", "r", encoding="utf-8",
+                  errors="replace") as fh:
+            head = fh.read(64 * 1024)
+    except OSError:
+        return None
+    for line in head.splitlines():
+        match = HOST_STAMP_RE.match(line)
+        if not match:
+            continue
+        try:
+            stamp = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        if match.group(2):
+            stamp = stamp.replace(
+                microsecond=int((match.group(2) + "000000")[:6])
+            )
+        return stamp
+    return None
 
 
 def host_line(log: SoakLog) -> str | None:
@@ -316,8 +357,10 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     """How far into the run an in-flight log is, by wall clock.
 
     The probe's cycle rows carry no timestamps; only the `soak start` line it
-    prints before the first cycle says when the run began. Without that line
-    (logs from older builds) there is nothing honest to print.
+    prints before the first cycle says when the run began. Logs from older
+    builds lack that line, so their start comes from the timestamped startup
+    lines in the sibling `.host` capture; when neither exists there is nothing
+    honest to print.
     """
     started = log.start_at
     if started is None:
@@ -334,6 +377,8 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
         eta = (started + timedelta(seconds=log.duration_s)).strftime("%Y-%m-%d %H:%M")
         return (f"  elapsed: {hours:.1f}h of {target_h:.1f}h ({pct:.0f}%), "
                 f"eta {eta}")
+    if log.start_source == "host-log":
+        return f"  elapsed: {hours:.1f}h since {log.start_iso} (from host log)"
     return f"  elapsed: {hours:.1f}h since {log.start_iso}"
 
 
@@ -493,6 +538,12 @@ def main(argv: list[str] | None = None) -> int:
         if version:
             log.host_version = version
             log.host_version_source = "host-log"
+    if log.start_at is None:
+        host_start = host_log_start(args.log)
+        if host_start is not None:
+            log.start_at = host_start
+            log.start_iso = host_start.strftime("%Y-%m-%d %H:%M:%S")
+            log.start_source = "host-log"
     if args.progress:
         for line in progress_lines(log, stale_after_s=args.stale_after):
             print(line)
