@@ -2478,6 +2478,33 @@ export function FileTransferPanel({
             scheduleStaleOfferRetry(uploadWaiter.current)
             break
           }
+          const waiter = uploadWaiter.current
+          if (waiter?.kind !== 'offer') {
+            // No active offer wait owns this slot any more (for example it
+            // timed out or was cancelled just before the accept arrived).
+            // Release the host slot instead of leaking one of its eight
+            // upload slots, and never resolve a `done`/`mkdir` wait with it.
+            if (message.id) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+              logDiag('info', 'upload.cancelUnclaimed', `id=${message.id}`)
+            }
+            break
+          }
+          if (waiter.request !== undefined && attempt.token !== waiter.request) {
+            // An older active entry was at the head of the FIFO ledger. Its
+            // accept cannot belong to the offer we are waiting for; release
+            // its slot and let the current offer retry after the normal grace.
+            if (message.id) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+              logDiag('info', 'upload.cancelLate', `id=${message.id}`)
+            }
+            scheduleStaleOfferRetry(waiter)
+            break
+          }
           const consumed = resolveUpload(answer, 'offer')
           if (!consumed && message.id) {
             // No offer wait owns this slot any more (for example it timed out
