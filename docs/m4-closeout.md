@@ -3,8 +3,8 @@
 > 结论：M4 的四块（音频通道、多显示器、统计面板、Telegram 通知）功能已在 main 落地，
 > 每块都有可重跑的门禁或探针。**未完成**的是验收里的一项：24h 长稳还没有跑满过，
 > 仓库里没有任何一份 24 小时 `soak_test.py` 的输出，不能算通过；CI 矩阵只覆盖
-> Linux/Windows/Android 与 macOS 的编译面，真机项（音频实际出声、Wayland、Mint 22、
-> Windows 7、macOS TCC 授权）仍需人工验收。本文只记录「在哪实现、怎么验证、实测到什么」，
+> Linux/Windows/Android 与 macOS 的编译面，真机项（音频实际出声、Mint 22、
+> Windows 7、macOS TCC 授权）仍需人工验收；Wayland 会话的本机实测见 §5。本文只记录「在哪实现、怎么验证、实测到什么」，
 > 数字取自主分支 0.12.390 与 PR #717 的实际运行结果。
 
 ## 1. 音频通道
@@ -156,7 +156,7 @@ telegram bind probe: all checks passed
 
 | 平台 / 项 | 自动化覆盖 | 本轮证据 | 仍需真机 |
 | --- | --- | --- | --- |
-| Linux（CI `Functional` linux） | X11 采集、剪贴板、QUIC 3% 丢包、显示切换、Telegram 两探针、协议/终端/文件、音频通道协商与拒绝 | PR #717 `linux` 成功；main `v0.12.390` 推 main 后 `linux` 成功 | 音频出声、Wayland 会话、真实多显示器热插拔 |
+| Linux（CI `Functional` linux） | X11 采集、剪贴板、QUIC 3% 丢包、显示切换、Telegram 两探针、协议/终端/文件、音频通道协商与拒绝 | PR #717 `linux` 成功；main `v0.12.390` 推 main 后 `linux` 成功；Wayland 会话见下 | 音频出声、真实多显示器热插拔 |
 | Windows（CI `Functional` windows / drag-windows） | DXGI + SendInput + Win32 剪贴板；平台单测；协议/帧/终端；拖拽 | PR #717 `windows`、`drag` 成功；main `drag-windows` 成功 | WASAPI 回环出声（CI 无播放设备）、Windows 10/11 真机 |
 | macOS（tag CI `macos-core` / `macos-shell`） | 平台层编译链接、剪贴板运行时冒烟（`MOLINK_CLIPBOARD_MACOS_TEST=1`）、薄壳启动冒烟 | 见 `docs/macos.md`；不在 PR 门禁内 | 采集/注入 TCC 权限与真机被控 |
 | Windows 7 x86 | Release Desktop 的 `win7-codecs` 构建 | `v0.12.390` 发布运行 | 真机兼容层手测 |
@@ -166,6 +166,37 @@ telegram bind probe: all checks passed
 PR 门禁固定为 `Functional`（linux / windows / drag）、`Platform gates`、`Version sources`，
 改动 Android 或打标签时追加对应作业；`pointerlock-windows`、`drag-windows`、`android`
 在 PR 上要标签才跑，推 main 时全跑（`docs/release-policy.md` §2）。
+
+### Wayland 会话实测（本机 GNOME Wayland，2026-12-18）
+
+矩阵里 Linux 的「Wayland 会话」在本机 GNOME 会话上实测（`loginctl` 报 `Type=wayland`、
+`Active=yes`、`LockedHint=no`），宿主是桌面正在运行的 0.12.446 构建（`/opt/molink`）。
+`/healthz` 报 `capture=wayland-portal`、`input=wayland-portal`、`clipboard=x11-selection`、
+`audio=pulse`；`/api/state` 的 `session_type=wayland`，显示器一项 `Wayland (portal)`
+1920×1080。启动日志：
+
+```
+molink display: Wayland session uses xdg-desktop-portal for capture and input. ...
+molink portal: session started: streams=1 devices=3
+molink portal: cursor mode unavailable, continuing without cursor: SelectSources failed: Unavailable cursor mode 1；cursor mode 2 也不可用: SelectSources failed: Unavailable cursor mode 2
+```
+
+用 `tools/session_shot.py --url http://127.0.0.1:28418 --id 127.0.0.1:28418 --code <验证码>
+--out /tmp/wayland-session.png` 连上该宿主，拿到真实桌面首帧：
+
+```
+clicked=连接
+waiting: canvases=0 connected=False elapsed=0s
+canvas=1920x1080
+out=/tmp/wayland-session.png
+label=Remote screen canvases=1
+```
+
+截图 sha256 `4998a6de89581d6febd5f75ab719fa60d25ad009270b6ef97460e687aa2c8276`（1280×757，
+RGB 均值 61.6/62.5/76.4、标准差 79.7/76.6/73.2），画面是当前 GNOME 桌面的顶栏时钟
+（00:56，与抓图时间一致）、Dock 与正在运行的浏览器窗口，不是静态占位或黑屏。门户拒绝了
+光标模式，画面里没有宿主光标，与 `docs/wayland.md` 的降级说明一致；Wayland 输入注入与
+组合键不在本轮复测范围。
 
 ## 6. 24h 长稳（未完成）
 
