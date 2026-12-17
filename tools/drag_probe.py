@@ -185,7 +185,7 @@ class Core:
         self.config = workdir / "config"
         self.logs = workdir / "logs"
 
-    def start(self, timeout: float = 60.0) -> None:
+    def start(self, timeout: float = 60.0, require_input: bool = True) -> None:
         write_settings(self.config, self.code, self.extra_settings)
         self.logs.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
@@ -264,7 +264,7 @@ class Core:
             tail = "\n".join(self.recent) or "(no output)"
             self.stop()
             sys.exit(f"core never printed its ready line; last output:\n{tail}")
-        if not self.ready.get("input"):
+        if require_input and not self.ready.get("input"):
             self.stop()
             sys.exit(
                 "the host has no pointer injector; run this under Xvfb "
