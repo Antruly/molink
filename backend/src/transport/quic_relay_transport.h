@@ -53,6 +53,7 @@ class quic_relay_transport final
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
   void set_ready_handler(std::function<void()> ready) override;
+  void set_progress_handler(std::function<void()> progress) override;
   void start() override;
 
  private:
@@ -68,6 +69,8 @@ class quic_relay_transport final
   void become_ready();
   void deliver_close(int code, const std::string& reason);
   void fail(const std::string& reason);
+  void notify_progress();
+  void log_join_failed(const std::string& reason);
   bool write_bytes(const uint8_t* data, std::size_t len,
                    std::function<void(int)> done);
   void fail_pending();
@@ -92,11 +95,15 @@ class quic_relay_transport final
   bool started_ = false;
   bool closed_ = false;
   bool close_delivered_ = false;
+  bool join_acknowledged_ = false;
+  bool join_failed_logged_ = false;
+  bool progress_notified_ = false;
 
   text_handler text_;
   binary_handler binary_;
   close_handler on_close_;
   std::function<void()> ready_handler_;
+  std::function<void()> progress_handler_;
 };
 
 }  // namespace molink

@@ -13,6 +13,7 @@
 #include <uvcpp/uvcpp_config.h>
 
 #include "protocol/frame_packet.h"
+#include "transport/relay_join_log.h"
 
 namespace molink {
 namespace {
@@ -51,6 +52,30 @@ void relay_stream_transport::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void relay_stream_transport::set_progress_handler(
+    std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+  if (join_acknowledged_ && !ready_ && progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void relay_stream_transport::notify_progress() {
+  if (progress_notified_) return;
+  progress_notified_ = true;
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void relay_stream_transport::log_join_failed(const std::string& reason) {
+  if (ready_ || join_failed_logged_) return;
+  join_failed_logged_ = true;
+  relay_join::failed(connect_id_, host_, port_, protocol_, reason);
+}
+
 void relay_stream_transport::set_handlers(text_handler on_text,
                                           binary_handler on_binary,
                                           close_handler on_close) {
@@ -62,6 +87,7 @@ void relay_stream_transport::set_handlers(text_handler on_text,
 void relay_stream_transport::start() {
   if (started_) return;
   started_ = true;
+  relay_join::begin(connect_id_, host_, port_, protocol_);
   if (secure_) {
     tls_ = std::make_shared<uvcpp::uvcpp_ssl_context>(uvcpp::tls_mode::CLIENT);
     // PEER (chain only): the directory certificate is pinned through the CA
@@ -110,6 +136,11 @@ void relay_stream_transport::on_connected(int status) {
   std::string line = handshake.dump();
   line.push_back('\n');
   enqueue(std::move(line), nullptr);
+  if (!closed_ && !join_acknowledged_) {
+    join_acknowledged_ = true;
+    relay_join::acknowledged(connect_id_, host_, port_, protocol_);
+    notify_progress();
+  }
 }
 
 void relay_stream_transport::on_read(const uint8_t* data, std::size_t len) {
@@ -156,7 +187,9 @@ void relay_stream_transport::on_read(const uint8_t* data, std::size_t len) {
 }
 
 void relay_stream_transport::become_ready() {
+  if (ready_ || closed_) return;
   ready_ = true;
+  relay_join::ok(connect_id_, host_, port_, protocol_);
   std::weak_ptr<relay_stream_transport> weak = weak_from_this();
   auto link = std::make_shared<stream_transport>(
       [weak](const uint8_t* data, std::size_t len) {
@@ -203,9 +236,9 @@ bool relay_stream_transport::send_binary(const uint8_t* data, std::size_t len) {
 
 void relay_stream_transport::close(int code, const std::string& reason) {
   (void)code;
-  (void)reason;
   if (closed_) return;
   closed_ = true;
+  if (reason != "gone") log_join_failed(reason);
   fail_pending();
   if (client_) client_->close();
 }
@@ -225,6 +258,7 @@ void relay_stream_transport::deliver_close(int code,
 
 void relay_stream_transport::on_link_closed(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   if (inner_) {
     inner_->peer_closed(reason);
   } else {
@@ -234,6 +268,7 @@ void relay_stream_transport::on_link_closed(const std::string& reason) {
 
 void relay_stream_transport::fail(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   if (client_) client_->close();
   if (inner_) {

@@ -27,6 +27,10 @@ namespace molink {
 /// Threading: app loop only, like the transports it wraps.
 class relay_ladder final : public relay_session {
  public:
+  /// How long a relay attempt that has reached the endpoint (`relay: join
+  /// acknowledged`) keeps waiting for the peer to attach and pair.
+  static constexpr int kJoinWaitTimeoutMs = 45000;
+
   using factory = std::function<std::shared_ptr<relay_session>()>;
   /// Receives one structured line per attempt (`relay attempt
   /// protocol=... result=... reason=...`) and one when the ladder runs out.
@@ -54,14 +58,16 @@ class relay_ladder final : public relay_session {
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
   void set_ready_handler(std::function<void()> ready) override;
+  void set_progress_handler(std::function<void()> progress) override;
   void start() override;
 
  private:
   void try_next();
   void install_handlers();
   void on_active_ready();
+  void on_active_progress();
   void on_active_closed(int code, const std::string& reason);
-  void start_timer();
+  void start_timer(int timeout_ms = 0);
   void stop_timer();
   void deliver_close(int code, const std::string& reason);
   /// Parks an abandoned transport until the next loop tick.
@@ -101,6 +107,10 @@ class relay_ladder final : public relay_session {
   bool close_delivered_ = false;
   /// The attempt in flight already reported a `result=fail` line.
   bool attempt_logged_fail_ = false;
+  /// The attempt in flight reached the relay (`relay: join acknowledged`).
+  /// From then on the pairing is bidirectional and must be allowed to wait
+  /// for the peer instead of detaching on the short per-endpoint deadline.
+  bool attempt_acknowledged_ = false;
   /// The destructor is running: park transports, never arm the retire timer.
   bool destroying_ = false;
 
@@ -108,6 +118,7 @@ class relay_ladder final : public relay_session {
   binary_handler binary_;
   close_handler on_close_;
   std::function<void()> ready_handler_;
+  std::function<void()> progress_handler_;
 };
 
 }  // namespace molink

@@ -121,8 +121,10 @@ class p2p_manager {
   void stop();
 
   /// Called on the app loop. `target` is the 9-character device ID.
+  /// `progress` fires once the relay endpoint accepted our join and pairing
+  /// with the peer is still in flight.
   void connect(const std::string& target, bool relay_only, ready_fn ready,
-               error_fn error);
+               error_fn error, std::function<void()> progress = {});
 
  private:
   struct lan_attempt;
@@ -140,6 +142,8 @@ class p2p_manager {
     uint64_t created_ms = 0;
     ready_fn ready;
     error_fn error;
+    std::function<void()> progress;
+    bool progress_delivered = false;
     std::shared_ptr<relay_session> relay;
     std::shared_ptr<switchable_transport> switcher;
     std::shared_ptr<juice_transport> ice;

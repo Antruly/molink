@@ -380,6 +380,7 @@
   },
   "session": {
     "connecting": "Connecting…",
+    "establishingRelay": "Establishing relay…",
     "waiting": "Waiting for the first frame…",
     "synthetic": "Synthetic test pattern — screen capture is unavailable.",
     "syntheticShort": "TEST PATTERN",

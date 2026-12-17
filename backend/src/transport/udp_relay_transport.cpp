@@ -14,6 +14,7 @@
 #include "platform/socket.h"
 
 #include <uv.h>
+#include "transport/relay_join_log.h"
 
 #include <handle/uvcpp_loop.h>
 #include <handle/uvcpp_timer.h>
@@ -117,6 +118,30 @@ void udp_relay_transport::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void udp_relay_transport::set_progress_handler(
+    std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+  if (join_acknowledged_ && !ready_ && !closed_ && progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void udp_relay_transport::notify_progress() {
+  if (progress_notified_) return;
+  progress_notified_ = true;
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
+    handler();
+  }
+}
+
+void udp_relay_transport::log_join_failed(const std::string& reason) {
+  if (ready_ || join_failed_logged_) return;
+  join_failed_logged_ = true;
+  relay_join::failed(connect_id_, host_, port_, "udp", reason);
+}
+
 void udp_relay_transport::set_handlers(text_handler on_text,
                                        binary_handler on_binary,
                                        close_handler on_close) {
@@ -128,6 +153,7 @@ void udp_relay_transport::set_handlers(text_handler on_text,
 void udp_relay_transport::start() {
   if (started_) return;
   started_ = true;
+  relay_join::begin(connect_id_, host_, port_, "udp");
   if (loop_ == nullptr) {
     fail("relay UDP: no loop");
     return;
@@ -196,6 +222,11 @@ void udp_relay_transport::start() {
       },
       kHandshakeRetryMs, kHandshakeRetryMs);
   send_handshake();
+  if (!closed_ && !join_acknowledged_) {
+    join_acknowledged_ = true;
+    relay_join::acknowledged(connect_id_, host_, port_, "udp");
+    notify_progress();
+  }
 }
 
 void udp_relay_transport::send_handshake() {
@@ -289,6 +320,7 @@ void udp_relay_transport::handle_notice(const std::string& text) {
 void udp_relay_transport::become_ready() {
   if (ready_ || closed_) return;
   ready_ = true;
+  relay_join::ok(connect_id_, host_, port_, "udp");
   if (retry_) retry_->stop();
   if (ready_handler_) {
     std::function<void()> handler = ready_handler_;
@@ -478,6 +510,7 @@ bool udp_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
 
 void udp_relay_transport::close(int code, const std::string& reason) {
   if (closed_) return;
+  if (reason != "gone") log_join_failed(reason);
   if (retry_) retry_->stop();
   // Best effort: tell the other side the relay is gone. The server still
   // forwards datagrams from an attached peer, so a JSON notice reaches it.
@@ -493,7 +526,6 @@ void udp_relay_transport::close(int code, const std::string& reason) {
   if (pacer_) pacer_->stop();
   pacer_running_ = false;
   (void)code;
-  (void)reason;
 }
 
 void udp_relay_transport::deliver_close(int code, const std::string& reason) {
@@ -510,6 +542,7 @@ void udp_relay_transport::deliver_close(int code, const std::string& reason) {
 
 void udp_relay_transport::fail(const std::string& reason) {
   if (closed_ && close_delivered_) return;
+  log_join_failed(reason);
   closed_ = true;
   if (retry_) retry_->stop();
   deliver_close(transport_close::policy, reason);

@@ -460,6 +460,9 @@ export interface ClientHandlers {
   /// legacy "relay"/"p2p" flag; `path` and `protocol` are the two axes the UI
   /// labels separately.
   onTransport?: (mode: string, path?: string, protocol?: string) => void
+  /// The local core's relay endpoint accepted this side and is waiting for
+  /// the host to join the same relay session.
+  onRelayProgress?: (stage: string) => void
   /**
    * The client core decoded AV1 (wire and decoded byte counts). `fullFrame`
    * means the stream carries only AV1, without a tile image underneath.
@@ -574,6 +577,8 @@ interface ControlMessage {
   format?: string
   /// Wire protocol in a `transport` message (websocket | quic | udp | tcp).
   protocol?: string
+  /// Stage in a `relay-progress` message from the local core.
+  stage?: string
   /// Why a `stream-gap` notice was sent (currently "backpressure").
   reason?: string
   /// `display` broadcast after a hotplug/resize/rotate: the complete new
@@ -2831,6 +2836,22 @@ export class MolinkClient {
             file: typeof reply.file === 'string' ? reply.file : '',
           })
         }
+        break
+      }
+      case 'relay-progress':
+      case 'relay-join':
+      case 'relay-join-ack':
+      case 'relay-joined': {
+        const stage = typeof message.stage === 'string'
+          ? message.stage
+          : 'joining'
+        this.connectWatchdog.noteRelayProgress()
+        logDiag('info', 'session.relay', stage, {
+          target: this.lastConnect
+            ? `${this.lastConnect.host}:${this.lastConnect.port}`
+            : undefined,
+        })
+        this.handlers.onRelayProgress?.(stage)
         break
       }
       case 'transport':

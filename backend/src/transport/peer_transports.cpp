@@ -92,6 +92,7 @@ peer_transports probe_peer_transports(const std::string& host, int port,
   if (::getaddrinfo(host.c_str(), service.c_str(), &hints, &addresses) != 0 ||
       addresses == nullptr) {
     result.error = "could not resolve the peer address";
+    result.connect_failed = true;
     return result;
   }
 
@@ -99,6 +100,7 @@ peer_transports probe_peer_transports(const std::string& host, int port,
   ::freeaddrinfo(addresses);
   if (handle == invalid_socket) {
     result.error = "could not connect to the peer";
+    result.connect_failed = true;
     return result;
   }
 
@@ -108,6 +110,7 @@ peer_transports probe_peer_transports(const std::string& host, int port,
   if (!send_all(handle, request)) {
     close_socket(handle);
     result.error = "could not send the transport probe";
+    result.connect_failed = true;
     return result;
   }
 

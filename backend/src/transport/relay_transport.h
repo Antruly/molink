@@ -30,7 +30,8 @@ class relay_transport final : public relay_session {
   /// the transport is ready as soon as the socket opens and the
   /// relay-ready/relay-closed texts are ordinary messages.
   relay_transport(std::string url, std::string ca_path, post_fn post,
-                  bool relay_protocol = true);
+                  bool relay_protocol = true,
+                  std::string connect_id = std::string());
   ~relay_transport() override;
 
   /// The wire protocol to the relay endpoint, not the path: the relay will
@@ -57,10 +58,13 @@ class relay_transport final : public relay_session {
 
   /// Called on the app loop once the server has paired both sides.
   void set_ready_handler(std::function<void()> ready);
+  void set_progress_handler(std::function<void()> progress) override;
   void start();
 
  private:
   void thread_main();
+  void notify_progress();
+  void log_join_failed(const std::string& reason);
   /// @p chain_broken is set when the video budget policy discarded queued
   /// frames to make room; the caller must ask for a fresh baseline.
   bool enqueue(transport_channel channel, bool text, std::string data,
@@ -69,6 +73,9 @@ class relay_transport final : public relay_session {
 
   std::string url_;
   std::string ca_path_;
+  std::string connect_id_;
+  std::string endpoint_host_;
+  int endpoint_port_ = 0;
   bool relay_protocol_ = true;
   post_fn post_;
   std::thread thread_;
@@ -77,6 +84,9 @@ class relay_transport final : public relay_session {
   std::atomic<bool> closed_{false};
   std::atomic<bool> stop_requested_{false};
   std::atomic<bool> close_delivered_{false};
+  std::atomic<bool> join_acknowledged_{false};
+  std::atomic<bool> join_failed_logged_{false};
+  std::atomic<bool> progress_notified_{false};
 
   /// Count bytes awaiting write completion; relay_write_budget.h applies
   /// the shared window while reserving room for control and audio.
@@ -90,6 +100,7 @@ class relay_transport final : public relay_session {
   binary_handler binary_;
   close_handler close_;
   std::function<void()> ready_handler_;
+  std::function<void()> progress_handler_;
 };
 
 }  // namespace molink

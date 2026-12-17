@@ -380,6 +380,7 @@
   },
   "session": {
     "connecting": "连接中…",
+    "establishingRelay": "正在建立中继",
     "waiting": "等待第一帧…",
     "synthetic": "合成测试帧 —— 当前没有可用的屏幕捕获。",
     "syntheticShort": "测试帧",

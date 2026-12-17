@@ -153,6 +153,8 @@ export interface SessionTab {
   path?: string
   /// Wire protocol reported live: websocket | quic | udp | tcp.
   protocol?: string
+  /// The relay endpoint accepted this side and the host is joining.
+  relayJoining?: boolean
   /// The client core is decoding AV1 patches for this session.
   av1Active?: boolean
   /// Host is streaming H.264 for this tab (the low-delay stream).

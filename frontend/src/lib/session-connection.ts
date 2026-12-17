@@ -72,6 +72,8 @@ export interface TabPatch {
   transport?: string
   /// Data path the picture takes: direct | p2p | relay | webrtc.
   path?: string
+  /// The relay endpoint accepted this side; waiting for the host to join.
+  relayJoining?: boolean
   /// The client core decoded an AV1 patch within the last few seconds.
   av1Active?: boolean
   /// Host is sending its low-delay H.264 stream (no tile image underneath).
@@ -266,6 +268,7 @@ export class SessionConnection {
             notice: null,
             approvalDeadline: null,
             frame: null,
+            relayJoining: false,
           })
           return
         }
@@ -277,6 +280,7 @@ export class SessionConnection {
             error: null,
             errorCode: null,
             notice: 'connection_lost',
+            relayJoining: false,
           })
           return
         }
@@ -288,6 +292,7 @@ export class SessionConnection {
             notice: null,
             approvalDeadline: null,
             retryAt: null,
+            relayJoining: false,
           })
           this.startClipboardSync()
           if (!this.foreground) this.startBackgroundPull()
@@ -298,7 +303,7 @@ export class SessionConnection {
         this.sink.onPatch({
           phase,
           ...(phase === 'connecting'
-            ? { error: null, errorCode: null, notice: null }
+            ? { error: null, errorCode: null, notice: null, relayJoining: false }
             : {}),
         })
       },
@@ -312,6 +317,7 @@ export class SessionConnection {
           errorCode: null,
           notice: 'waiting_approval',
           approvalDeadline: Date.now() + 60_000,
+          relayJoining: false,
         })
       },
       onWelcome: (welcome) => {
@@ -498,9 +504,16 @@ export class SessionConnection {
         })
         this.sink.onPatch({
           transport: mode,
+          relayJoining: false,
           ...(path ? { path } : {}),
           ...(protocol ? { protocol } : {}),
         })
+      },
+      onRelayProgress: (stage) => {
+        logDiag('info', 'session.relay-progress', stage, {
+          target: this.target || undefined,
+        })
+        this.sink.onPatch({ relayJoining: true })
       },
       onCodec: (info) => {
         // Patches arrive continuously while a lossy preset is in use; the

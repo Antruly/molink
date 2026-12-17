@@ -69,6 +69,10 @@ void relay_ladder::set_ready_handler(std::function<void()> ready) {
   }
 }
 
+void relay_ladder::set_progress_handler(std::function<void()> progress) {
+  progress_handler_ = std::move(progress);
+}
+
 void relay_ladder::set_handlers(text_handler on_text,
                                 binary_handler on_binary,
                                 close_handler on_close) {
@@ -93,7 +97,9 @@ void relay_ladder::try_next() {
   }
   factory create = factories_[next_++];
   ++attempts_;
+  const std::size_t attempt_number = attempts_;
   attempt_logged_fail_ = false;
+  attempt_acknowledged_ = false;
   if (!create) {
     attempt_protocol_ = "none";
     log_attempt(attempt_protocol_, false, "no-factory");
@@ -111,10 +117,21 @@ void relay_ladder::try_next() {
   install_handlers();
   std::shared_ptr<relay_session> transport = active_;
   transport->set_ready_handler([this] { on_active_ready(); });
+  relay_session* current = active_.get();
+  transport->set_progress_handler([this, current] {
+    if (active_.get() != current) return;
+    on_active_progress();
+  });
   transport->start();
   // The last endpoint has nowhere to fall back to: let it wait for its peer
-  // instead of abandoning a slow but valid pairing.
-  if (next_ < factories_.size()) start_timer();
+  // instead of abandoning a slow but valid pairing. A transport that
+  // acknowledges synchronously during start (UDP) has already armed the
+  // longer pairing window; a synchronous failure may already have moved to
+  // the next attempt.
+  if (attempts_ == attempt_number && active_.get() == transport.get() &&
+      !attempt_acknowledged_ && next_ < factories_.size()) {
+    start_timer();
+  }
 }
 
 void relay_ladder::install_handlers() {
@@ -147,6 +164,21 @@ void relay_ladder::on_active_ready() {
   log_attempt(protocol_label(active_.get()), true, "ready");
   if (ready_handler_) {
     std::function<void()> handler = ready_handler_;
+    handler();
+  }
+}
+
+void relay_ladder::on_active_progress() {
+  if (closed_ || ready_ || !active_) return;
+  if (attempt_acknowledged_) return;
+  attempt_acknowledged_ = true;
+  // Pairing is by session token: the relay endpoint already accepted this
+  // side, so abandoning the attempt on the short connection timeout would
+  // detach and erase the session before the other side joins. Wait for the
+  // peer instead (45 s, refreshed from the acknowledgement).
+  start_timer(kJoinWaitTimeoutMs);
+  if (progress_handler_) {
+    std::function<void()> handler = progress_handler_;
     handler();
   }
 }
@@ -190,8 +222,8 @@ void relay_ladder::retire(std::shared_ptr<relay_session> transport) {
       [this](uvcpp::uvcpp_timer*) { retired_.clear(); }, 0, 0);
 }
 
-void relay_ladder::start_timer() {
-  if (timer_ == nullptr) return;
+void relay_ladder::start_timer(int timeout_ms) {
+  if (timer_ == nullptr || closed_ || ready_) return;
   timer_->stop();
   timer_->start(
       [this](uvcpp::uvcpp_timer*) {
@@ -206,7 +238,9 @@ void relay_ladder::start_timer() {
         }
         try_next();
       },
-      static_cast<std::uint64_t>(attempt_timeout_ms_), 0);
+      static_cast<std::uint64_t>(timeout_ms > 0 ? timeout_ms
+                                                : attempt_timeout_ms_),
+      0);
 }
 
 void relay_ladder::stop_timer() {

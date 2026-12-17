@@ -223,8 +223,10 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
     std::thread([weak, post, host = host_, port = port_] {
       const peer_transports info = probe_peer_transports(host, port);
       if (!info.reachable) {
-        std::fprintf(stderr, "direct proxy: transport probe failed: %s\n",
-                     info.error.c_str());
+        std::fprintf(stderr,
+                     "direct proxy: transport probe failed peer=%s:%d: %s\n",
+                     host.c_str(), port, info.error.c_str());
+        std::fflush(stderr);
       }
       post([weak, info] {
         if (auto self = weak.lock()) self->on_peer_transports(info);
@@ -235,6 +237,18 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
 
   void on_peer_transports(const peer_transports& info) {
     if (closed_) return;
+    if (!info.reachable && info.connect_failed) {
+      // The address itself is not reachable. Falling back to a WebSocket on
+      // the same address would just make the peer wait out the whole connect
+      // watchdog; fail now so the page can switch paths immediately.
+      std::fprintf(stderr,
+                   "direct proxy: peer %s:%d unreachable; aborting instead of "
+                   "dialing the same address again\n",
+                   host_.c_str(), port_);
+      std::fflush(stderr);
+      fail_unreachable(info.error);
+      return;
+    }
     tcp_port_ = info.tcp_port;
     http2_available_ = info.http2;
     if (!info.tls_cert.empty()) {
@@ -329,6 +343,20 @@ class direct_proxy final : public std::enable_shared_from_this<direct_proxy> {
       tcp_client_.reset();
       tcp_state_.reset();
       fallback_from_tcp();
+    }
+  }
+
+  void fail_unreachable(const std::string& reason) {
+    if (closed_) return;
+    closed_ = true;
+    detach_forward();
+    stop_worker();
+    if (browser_ != nullptr) {
+      const std::string text = "could not reach " + format_url_host(host_) +
+                               ":" + std::to_string(port_) +
+                               (reason.empty() ? std::string() : ": " + reason);
+      browser_->close(uvcpp::ws_close_code::POLICY_VIOLATION, text);
+      browser_ = nullptr;
     }
   }
 
