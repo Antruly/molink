@@ -201,6 +201,7 @@ import {
   parentPath,
   pathCrumbs,
   pathFlavor,
+  pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
   resolveRemotePath,
@@ -1338,6 +1339,9 @@ export function FileTransferPanel({
             window.clearInterval(monitor)
             window.clearTimeout(timer)
             uploadWaiter.current = null
+            // Offers sent on the dead socket can never be answered; drop them
+            // before the next session's untagged replies are matched.
+            pruneUploadOffersForEpoch(uploadOffers.current, now)
             if (kind === 'offer' && match.request) {
               abandonUploadOffer(match.request)
             }
@@ -2266,6 +2270,14 @@ export function FileTransferPanel({
   // -------------------------------------------------------------- messages
   const handleMessage = useCallback(
     (message: FileMessage) => {
+      // Replies on a reconnected session can never own an offer from the
+      // previous epoch. Prune before matching, especially for old hosts whose
+      // replies carry no request token, so a stale FIFO entry cannot swallow
+      // this session's accept/reject and cancel the wrong upload slot.
+      pruneUploadOffersForEpoch(
+        uploadOffers.current,
+        sessionEpochOf(connectionRef.current),
+      )
       switch (message.action) {
         case 'offer': {
           // A host that cannot take the offer at all (for example a session
@@ -2358,6 +2370,23 @@ export function FileTransferPanel({
             // and leave the current waiter alone: its own accept is still on
             // the wire behind this one. Re-offering here would race a slow
             // host into duplicate offers and exhaust the retry budget.
+            break
+          }
+          const waiting = uploadWaiter.current
+          if (
+            waiting?.kind === 'offer' &&
+            waiting.request !== undefined &&
+            attempt.token !== waiting.request
+          ) {
+            // The reply belongs to an older unanswered slot, not the offer
+            // currently waiting. Release that slot instead of completing the
+            // wrong upload with its id.
+            if (message.id) {
+              connectionRef.current?.sendFileAction('cancel', {
+                id: message.id,
+              })
+              logDiag('info', 'upload.cancelStale', `id=${message.id}`)
+            }
             break
           }
           const consumed = resolveUpload(answer, 'offer')
@@ -3811,12 +3840,18 @@ export function FileTransferPanel({
               failed = true
               break
             }
+            const attemptEpoch = sessionEpochOf(offerTarget)
+            // A reconnected session has a fresh host upload-id space and never
+            // answers offers from the previous socket. Drop those entries
+            // before queueing this one so an old host's untagged accept cannot
+            // pop a stale attempt and cancel this upload's slot.
+            pruneUploadOffersForEpoch(uploadOffers.current, attemptEpoch)
             const requestToken = fileUploadRequestToken(uploadOfferSeq.current++)
             uploadOffers.current.push({
               token: requestToken,
               abandoned: false,
+              ...(attemptEpoch !== null ? { epoch: attemptEpoch } : {}),
             })
-            const attemptEpoch = sessionEpochOf(offerTarget)
             const answerPromise = waitUpload(
               'offer',
               uploadReplyTimeoutMs,
@@ -3914,10 +3949,17 @@ export function FileTransferPanel({
               ? answer.chunk
               : 256 * 1024
             // The host is authoritative: it says how much of the `.part` it
-            // really has, which may be less than what we offered.
+            // really has, which may be less than what we offered (zero after
+            // a host restart swept the old `.part`). Reset the hint to its
+            // answer so a stale stored offset cannot poison the next resume.
             let offset = Math.min(answer.offset ?? 0, file.size)
             let lastConfirmed = offset
-            resumeFrom = Math.max(resumeFrom, offset)
+            resumeFrom = offset
+            if (offset > 0) {
+              saveUploadOffset(resumeStore, resumeKey, offset, file.size)
+            } else {
+              clearUploadOffset(resumeStore, resumeKey)
+            }
             // A reconnect that wins the race with `isSessionLive()` still
             // changes the welcome epoch; the old host upload id is dead from
             // then on, so every checkpoint below treats it as a lost session.

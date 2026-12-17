@@ -678,9 +678,34 @@ export function isForeignUploadRequestToken(
 export interface UploadOfferAttempt {
   token: string
   abandoned: boolean
+  /// Welcomed-session epoch this offer was sent on, when the connection
+  /// exposes one. The host restarts its upload-id counter on every new
+  /// session and the old socket can never answer an offer sent on it, so an
+  /// entry from an older epoch must not stay in the FIFO ledger: the next
+  /// session's untagged `accept` would pop it, cancel the new host slot and
+  /// leave the upload waiting until the reply timeout.
+  epoch?: number
 }
 
 export type UploadOfferReplyClaim = 'active' | 'stale' | 'none'
+
+/// Drop offer attempts sent on an earlier session. Called before sending a
+/// new offer and before matching any untagged reply, so `accept`/`reject`
+/// frames from a reconnected session are never claimed by a dead attempt.
+/// Entries without an epoch (test doubles or connections that do not track
+/// one) keep the historical FIFO behaviour.
+export function pruneUploadOffersForEpoch(
+  offers: UploadOfferAttempt[],
+  epoch: number | null | undefined,
+): void {
+  if (epoch === null || epoch === undefined) return
+  for (let index = offers.length - 1; index >= 0; index -= 1) {
+    const attemptEpoch = offers[index]!.epoch
+    if (attemptEpoch !== undefined && attemptEpoch !== epoch) {
+      offers.splice(index, 1)
+    }
+  }
+}
 
 /// Consume a reply that can only belong to an abandoned attempt. Old hosts
 /// answer offers in order, so a late `reject`/`error`/`forbidden_path` or an

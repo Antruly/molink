@@ -17,6 +17,7 @@ import {
   loadUploadOffset,
   localEntriesAt,
   normalizeRelativePath,
+  pruneUploadOffersForEpoch,
   relativeUnder,
   remoteEntryPath,
   safeTargetSegments,
@@ -518,4 +519,38 @@ test('old-host offer replies advance the FIFO ledger without aborting the next u
   // A late tagged reply for our abandoned attempt still releases its entry.
   consumeStaleUploadOfferReply(offers, 'u5')
   assert.equal(offers.length, 0)
+})
+
+test('offers from a dead session cannot poison the FIFO ledger after reconnect', () => {
+  // A cancelled/timed-out offer stays in the ledger as abandoned. After the
+  // session reconnects the host restarts upload ids and can never answer that
+  // offer, so a new session's untagged accept must not pop the stale entry and
+  // cancel the new upload's slot.
+  const offers = [
+    { token: 'u1', abandoned: true, epoch: 1 },
+    { token: 'u2', abandoned: false, epoch: 2 },
+  ]
+  pruneUploadOffersForEpoch(offers, 2)
+  assert.deepEqual(offers, [{ token: 'u2', abandoned: false, epoch: 2 }])
+  const waiter = { kind: 'offer', request: 'u2' }
+  assert.equal(claimUploadOfferReply(offers, waiter, undefined), 'active')
+  assert.equal(offers.length, 0)
+
+  // A stale reject arriving while no waiter is active is also dropped before
+  // it can consume the current session's entry.
+  const mixed = [
+    { token: 'u3', abandoned: true, epoch: 1 },
+    { token: 'u4', abandoned: false, epoch: 2 },
+  ]
+  pruneUploadOffersForEpoch(mixed, 2)
+  claimUploadOfferReply(mixed, null, undefined)
+  assert.deepEqual(mixed, [{ token: 'u4', abandoned: false, epoch: 2 }])
+
+  // Entries without an epoch (test doubles / older connections) keep the
+  // historical FIFO behaviour; a missing epoch is a no-op.
+  const legacy = [{ token: 'u5', abandoned: true }]
+  pruneUploadOffersForEpoch(legacy, 3)
+  assert.equal(legacy.length, 1)
+  pruneUploadOffersForEpoch(legacy, null)
+  assert.equal(legacy.length, 1)
 })
