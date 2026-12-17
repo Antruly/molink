@@ -30,6 +30,7 @@ import {
   type FamilyPreference,
   type SecuritySettings,
   type ServerState,
+  restartRequiredKeys,
 } from '../lib/api'
 import {
   SESSION_PRESETS,
@@ -1084,6 +1085,11 @@ export function PreferencesControls({
               <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
                 <MousePointer2 size={14} className="text-accent" />
                 {t('settings.showRemoteCursor')}
+                {restartRequiredKeys(security).includes('show_remote_cursor') ? (
+                  <span className="rounded border border-warn/40 bg-warn/10 px-1 py-0.5 text-[9px] leading-none text-warn">
+                    {t('settings.restartRequired')}
+                  </span>
+                ) : null}
               </div>
               <div className="mt-1 text-[11px] leading-relaxed text-muted">
                 {t('settings.showRemoteCursorHint')}

@@ -110,6 +110,12 @@ class terminal_service {
   /// Kill the process (if it is still alive) and forget the session.
   bool close(uint64_t id, const char* reason);
 
+  /// Close every live terminal session (used when `terminal_enabled` is
+  /// switched off mid-session). Each session is killed, logged as term.close
+  /// with @p reason, and its attached viewers are notified before the map is
+  /// cleared. Returns the number of sessions closed.
+  std::size_t close_all(const char* reason);
+
   /// Drain PTY output, notice child exits and reap unwatched idle sessions.
   /// Call from a short-period timer on the event loop.
   void poll();

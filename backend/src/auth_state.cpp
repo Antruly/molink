@@ -14,6 +14,7 @@
 #include "config.h"
 #include "identity.h"
 #include "net/dial_settings.h"
+#include "settings_apply.h"
 #include "platform/private_file.h"
 #include "totp.h"
 #include "util.h"
@@ -139,7 +140,9 @@ std::string load_or_create_totp_key() {
 }  // namespace
 
 auth_state::auth_state(app_settings settings)
-    : settings_(std::move(settings)), local_session_(generate_token()) {
+    : settings_(std::move(settings)),
+      boot_settings_(settings_),
+      local_session_(generate_token()) {
   if (settings_.device_name.empty()) settings_.device_name = default_device_name();
   if (settings_.temp_mode != "single" && settings_.temp_mode != "multi") {
     settings_.temp_mode = "single";
@@ -510,6 +513,16 @@ app_settings auth_state::settings() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return settings_;
 }
+app_settings auth_state::boot_settings() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return boot_settings_;
+}
+
+std::vector<std::string> auth_state::restart_required_keys() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return pending_restart_keys(settings_, boot_settings_);
+}
+
 
 std::string auth_state::set_long_term(const std::string& value,
                                       std::string& err) {

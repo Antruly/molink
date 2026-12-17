@@ -315,6 +315,31 @@ bool terminal_service::close(uint64_t id, const char* reason) {
   return true;
 }
 
+std::size_t terminal_service::close_all(const char* reason) {
+  std::size_t closed = 0;
+  for (auto it = sessions_.begin(); it != sessions_.end();) {
+    const uint64_t id = it->first;
+    entry& value = *it->second;
+    const bool was_live = value.session && !value.session->exited();
+    int code = value.session ? value.session->exit_code() : -1;
+    if (was_live) pty_kill(value.session->handle());
+    code = value.session ? value.session->exit_code() : code;
+    if (was_live) {
+      std::vector<diag_field> fields;
+      fields.push_back({"id", std::to_string(id)});
+      fields.push_back({"code", std::to_string(code)});
+      if (reason != nullptr && reason[0] != '\0') {
+        fields.push_back({"reason", reason});
+      }
+      diag().log(diag_level::info, "term.close", std::string(), fields);
+    }
+    ++closed;
+    it = sessions_.erase(it);
+    notify_exit(id, code);
+  }
+  return closed;
+}
+
 void terminal_service::poll() {
   const auto now = std::chrono::steady_clock::now();
   for (auto it = sessions_.begin(); it != sessions_.end();) {

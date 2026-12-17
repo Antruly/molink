@@ -24,6 +24,7 @@ import {
   fetchTwoFactor,
   postServerConfig,
   publicDeviceId,
+  restartRequiredKeys,
   type AuthCode,
   type SecuritySettings,
   type ServerConfig,
@@ -164,6 +165,16 @@ function SecurityControls({
   }
   const [customValue, setCustomValue] = useState('')
   const [note, setNote] = useState<string | null>(null)
+  const restartKeys = new Set(restartRequiredKeys(settings))
+  const restartBadge = (key: string) =>
+    restartKeys.has(key) ? (
+      <span
+        className="ml-1 inline-flex items-center rounded border border-warn/40 bg-warn/10 px-1 py-0.5 align-middle text-[9px] leading-none text-warn"
+        data-restart-required={key}
+      >
+        {t('settings.restartRequired')}
+      </span>
+    ) : null
 
   const persist = async (values: {
     allowRemote?: boolean
@@ -336,6 +347,7 @@ function SecurityControls({
           <div>
             <div className="text-[12px] text-ink">
               {t('settings.encryptRemote')}
+              {restartBadge('encrypt_remote')}
             </div>
             <div className="mt-0.5 text-[11px] text-muted">
               {t('settings.encryptRemoteHint')}
@@ -354,6 +366,7 @@ function SecurityControls({
           <div>
             <div className="text-[12px] text-ink">
               {t('settings.encryptLan')}
+              {restartBadge('encrypt_lan')}
             </div>
             <div className="mt-0.5 text-[11px] text-muted">
               {t('settings.encryptLanHint')}
@@ -465,7 +478,7 @@ function SecurityControls({
           >
             {t('settings.apply')}
           </button>
-          {settings.restart_required ? (
+          {restartKeys.size > 0 ? (
             <span className="text-[11px] text-warn">
               {t('settings.restartRequired')}
             </span>
@@ -1271,7 +1284,7 @@ export function SettingsPanel() {
             {section === 'security' ? (
               security ? (
                 <SecurityControls
-                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.terminal_enabled}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
+                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.terminal_enabled}:${security.show_remote_cursor}:${security.encrypt_remote}:${security.encrypt_lan}:${restartRequiredKeys(security).join(',')}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
                   settings={security}
                   onSave={saveSecurity}
                   onLongTerm={setLongTermCode}

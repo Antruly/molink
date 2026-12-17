@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -39,8 +40,12 @@ class terminal_connection final
  public:
   terminal_connection(uvcpp::uvcpp_ws_connection* conn,
                       std::shared_ptr<terminal_service> service,
-                      uint64_t viewer)
-      : conn_(conn), service_(std::move(service)), viewer_(viewer) {}
+                      uint64_t viewer,
+                      std::function<bool()> enabled)
+      : conn_(conn),
+        service_(std::move(service)),
+        viewer_(viewer),
+        enabled_(std::move(enabled)) {}
 
   ~terminal_connection() { cleanup(); }
 
@@ -192,7 +197,19 @@ class terminal_connection final
     return static_cast<int>(value);
   }
 
+  bool terminal_enabled() const { return !enabled_ || enabled_(); }
+
   void handle_open(const uvcpp::uvcpp_json& request) {
+    if (!terminal_enabled()) {
+      // The host switched the remote terminal off while this socket was
+      // open: refuse new PTYs and say why, matching the connect-time reject.
+      diag().log(diag_level::warn, "term.rejected",
+                 "the host has not enabled the remote terminal",
+                 {{"reason", "disabled"}, {"err_code", "terminal_disabled"}});
+      send_error("terminal_disabled",
+                 "the host has not enabled the remote terminal");
+      return;
+    }
     const int cols = read_dimension(request, "cols", 80);
     const int rows = read_dimension(request, "rows", 24);
     std::string shell =
@@ -223,6 +240,11 @@ class terminal_connection final
   }
 
   void handle_attach(const uvcpp::uvcpp_json& request) {
+    if (!terminal_enabled()) {
+      send_error("terminal_disabled",
+                 "the host has not enabled the remote terminal");
+      return;
+    }
     uint64_t id = 0;
     if (!read_id(request, id)) return;
     long long raw_seq = 0;
@@ -286,6 +308,7 @@ class terminal_connection final
   uvcpp::uvcpp_ws_connection* conn_ = nullptr;
   std::shared_ptr<terminal_service> service_;
   uint64_t viewer_ = 0;
+  std::function<bool()> enabled_;
   uint64_t listener_ = 0;
   std::set<uint64_t> attached_;
   bool closed_ = false;
@@ -339,7 +362,8 @@ uvcpp::uvcpp_web_ws_handler make_terminal_handler(
     }
 
     auto connection = std::make_shared<terminal_connection>(
-        conn, service, service->register_viewer());
+        conn, service, service->register_viewer(),
+        [auth] { return auth->settings().terminal_enabled; });
     connection->start();
   };
 }
