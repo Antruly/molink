@@ -18,7 +18,10 @@ without giving a verdict; it exits 3 when the log file has not grown for
 --stale-after seconds (default 120), so a hung probe is visible instead of
 looking like a run that is merely quiet, and 4 when the peak RSS it has seen
 already exceeds --max-rss-mb (default 600), so a run that can no longer pass
-is called out at hour N rather than in a summary at hour 24.
+is called out at hour N rather than in a summary at hour 24. The same progress
+view prints the RSS trend of the window so far next to what it projects to at
+the target if the host holds its latest value, since the verdict's slope is
+read over the whole run.
 `--artifact <core-binary>` hashes a preserved copy of the host binary and
 prints it with the report, so a log
 started before the launcher recorded a digest still names the bytes it ran;
@@ -451,11 +454,84 @@ def is_stalled(log: SoakLog, stale_after_s: float) -> bool:
     )
 
 
+def least_squares_slope(
+    times: list[float], values: list[float]
+) -> float | None:
+    """Slope of values over times (hours -> MB/h), None when undefined."""
+    if len(times) < 2:
+        return None
+    n = float(len(times))
+    mean_t = sum(times) / n
+    mean_v = sum(values) / n
+    denominator = sum((t - mean_t) ** 2 for t in times)
+    if denominator <= 0:
+        return None
+    return sum((t - mean_t) * (v - mean_v)
+               for t, v in zip(times, values)) / denominator
+
+
+def rss_trend_mb_per_hour(
+    log: SoakLog,
+    now: datetime | None = None,
+    target_hours: float = 24.0,
+) -> tuple[float, float, float, float, int] | None:
+    """RSS trend now and where it lands if the host stays where it is.
+
+    Cycle rows carry no timestamps, so each row is placed at uniform spacing
+    between the run start and now, the same assumption the elapsed line makes.
+    The verdict reads the slope of the finished run, and an early window is
+    dominated by startup settling that later averages out, so the second
+    number extends the series at the latest RSS until the target duration and
+    asks what the verdict's slope would be then. Both are estimates, so the
+    caller prints them as readings and leaves the exit code alone.
+
+    Returns (slope_now, span_hours, projected, target_hours, samples), or None
+    when the start is unknown or before the probe's own 300 s / 30 sample
+    floor.
+    """
+    started = log.start_at
+    values = log.rss_values
+    if started is None or len(values) < 2:
+        return None
+    ref = now
+    if ref is None:
+        ref = datetime.now(started.tzinfo) if started.tzinfo else datetime.now()
+    elif started.tzinfo and ref.tzinfo is None:
+        ref = ref.replace(tzinfo=started.tzinfo)
+    span_s = max(0.0, (ref - started).total_seconds())
+    if span_s < 300.0 or len(values) < 30:
+        return None
+    span_h = span_s / 3600.0
+    times = [span_h * i / (len(values) - 1) for i in range(len(values))]
+    slope_now = least_squares_slope(times, values)
+    if slope_now is None:
+        return None
+    if log.duration_s and log.duration_s > 0:
+        target = log.duration_s / 3600.0
+    else:
+        target = target_hours
+    target = max(target, span_h)
+    if target - span_h < 1e-9:
+        return slope_now, span_h, slope_now, span_h, len(values)
+    # Hold the latest reading for the rest of the run; the synthetic rows keep
+    # the same cadence as the real ones so the least-squares fit weighs both
+    # stretches by their duration.
+    extra = max(1, int(round(len(values) * (target - span_h) / span_h)))
+    ext_times = times + [
+        span_h + (target - span_h) * (i + 1) / extra for i in range(extra)
+    ]
+    ext_values = list(values) + [values[-1]] * extra
+    projected = least_squares_slope(ext_times, ext_values)
+    return slope_now, span_h, projected if projected is not None else slope_now, target, len(values)
+
+
 def progress_lines(
     log: SoakLog,
     stale_after_s: float = 120.0,
     artifact: Artifact | None = None,
     max_rss_mb: float = 600.0,
+    max_slope_mb_h: float = 1.0,
+    target_hours: float = 24.0,
 ) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
@@ -507,6 +583,37 @@ def progress_lines(
                     f"  budget: peak {peak:.1f}MB of {max_rss_mb:.1f}MB, "
                     f"{max_rss_mb - peak:.1f}MB headroom"
                 )
+            # Peak says how big it got, not whether it is still climbing, and
+            # the verdict's slope is read over the whole run, not over the
+            # window so far (startup settling alone can push an early window
+            # past the limit). So show the trend now next to what it projects
+            # to at the target if RSS holds; both are estimates, hence no
+            # exit code.
+            if log.start_at is not None:
+                trend = rss_trend_mb_per_hour(log, target_hours=target_hours)
+                if trend is None:
+                    out.append("  trend: n/a (window too short)")
+                else:
+                    slope, span_h, projected, target_h, samples = trend
+                    if target_h - span_h < 1e-9:
+                        head = (
+                            f"  trend: rss {slope:+.2f}MB/h over {span_h:.1f}h"
+                        )
+                    else:
+                        head = (
+                            f"  trend: rss {slope:+.2f}MB/h over {span_h:.1f}h, "
+                            f"{projected:+.2f}MB/h projected at {target_h:.1f}h"
+                        )
+                    if abs(projected) > max_slope_mb_h:
+                        out.append(
+                            f"{head} exceeds ±{max_slope_mb_h:.2f}MB/h "
+                            f"(from {samples} cycle rows)"
+                        )
+                    else:
+                        out.append(
+                            f"{head} (limit ±{max_slope_mb_h:.2f}MB/h, "
+                            f"from {samples} cycle rows)"
+                        )
     if log.welcome_values and log.cycles is None:
         # Same percentile rule the probe uses for its end-of-run summary, over
         # the ok cycles only: failed cycles carry welcome=0ms and would drag
@@ -604,9 +711,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--progress",
         action="store_true",
-        help="print counters and host RSS from a log still being written "
-             "(no verdict; exit 0 when the log has cycle rows, 3 when it "
-             "stalled, 4 when its peak RSS already exceeds --max-rss-mb)",
+        help="print counters, host RSS range and its trend from a log still "
+             "being written (no verdict; exit 0 when the log has cycle rows, "
+             "3 when it stalled, 4 when its peak RSS already exceeds "
+             "--max-rss-mb)",
     )
     parser.add_argument(
         "--stale-after",
@@ -660,6 +768,8 @@ def main(argv: list[str] | None = None) -> int:
             stale_after_s=args.stale_after,
             artifact=artifact,
             max_rss_mb=args.max_rss_mb,
+            max_slope_mb_h=args.max_slope_mb_h,
+            target_hours=args.min_hours,
         ):
             print(line)
         if artifact_error is not None:
