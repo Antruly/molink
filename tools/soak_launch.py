@@ -233,6 +233,54 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def preserved_core_path(core: Path, log_path: Path, version: str,
+                        sha256: str) -> Path:
+    """Where the launcher keeps a copy of the soaked binary.
+
+    The log header pins the SHA-256, but a dev rebuild rewrites the same
+    `build/molink-core` path, so 24 hours later the bytes named in the header
+    can be gone. Keeping a copy next to the log (same naming as the manual
+    `~/molink-soak/moLink-core-0.12.404-527d84fc`) gives `soak_report.py
+    --artifact` something permanent to hash.
+    """
+    short = sha256[:8] if len(sha256) == 64 else "unknown"
+    return log_path.parent / f"{core.name}-{_identity_token(version)}-{short}"
+
+
+def preserve_core(core: Path, destination: Path, expected_sha256: str) -> bool:
+    """Copy `core` to `destination`, verifying the bytes that were launched.
+
+    A rebuild between computing the digest and starting the host would make
+    the header name bytes the copy no longer holds; hashing the copy before
+    renaming it into place turns that into a loud failure before a 24 h wait
+    instead of a verdict that cannot be traced back to a binary.
+    """
+    if expected_sha256 == "unknown":
+        return False
+    try:
+        if destination.is_file() and file_sha256(destination) == expected_sha256:
+            return True
+    except OSError:
+        pass
+    tmp = destination.with_name(destination.name + f".tmp-{os.getpid()}")
+    try:
+        shutil.copy2(core, tmp)
+        if file_sha256(tmp) != expected_sha256:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return False
+        os.replace(tmp, destination)
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
 def host_identity(health: dict, core: Path, sha256: str = "") -> str:
     """First line of a soak log: which build a 24 h verdict actually ran.
 
@@ -383,9 +431,23 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
 
         duration = args.minutes * 60.0
         header = host_identity(health, core, core_sha256)
+        preserved: Path | None = None
+        if core_sha256 == "unknown":
+            print("launch: core binary could not be hashed; no preserved copy",
+                  file=sys.stderr, flush=True)
+        else:
+            preserved = preserved_core_path(core, log_path,
+                                            health.get("version", "unknown"),
+                                            core_sha256)
+            if not preserve_core(core, preserved, core_sha256):
+                print(f"launch: could not preserve the core binary at "
+                      f"{preserved}", file=sys.stderr, flush=True)
+                return 1
         print(f"launch: host pid={host.pid} port={args.port} "
               f"config={workdir}", flush=True)
         print(f"launch: {header}", flush=True)
+        if preserved is not None:
+            print(f"launch: preserved={preserved}", flush=True)
         print(f"launch: probe {duration / 3600:.1f}h -> {log_path}",
               flush=True)
 
@@ -402,9 +464,11 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
 
         report_rc = 0
         if not args.no_report and DEFAULT_REPORT.is_file():
-            report_rc = subprocess.call(
-                [sys.executable or "/usr/bin/python3",
-                 str(DEFAULT_REPORT), str(log_path)])
+            report_argv = [sys.executable or "/usr/bin/python3",
+                           str(DEFAULT_REPORT), str(log_path)]
+            if preserved is not None:
+                report_argv += ["--artifact", str(preserved)]
+            report_rc = subprocess.call(report_argv)
         print(f"launch: probe exit={probe_rc} report exit={report_rc}",
               flush=True)
         print(f"launch: log={log_path} host_log={host_log.name}",
