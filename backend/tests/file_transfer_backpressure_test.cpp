@@ -913,6 +913,16 @@ void test_consecutive_uploads_in_one_session() {
   expect(upload("first.txt", repeated, "req-3", repeated_path),
          "a third upload reusing the first name succeeds in the same session");
 
+  // Same name and exactly the same byte length as the first upload: the
+  // resume identity collides, yet the completed first file must not make the
+  // host refuse or overwrite the second.
+  const std::string same_size("first upload payloaX\n");
+  std::string same_size_path;
+  expect(same_size.size() == first.size(),
+         "the same-size duplicate fixture matches the first payload size");
+  expect(upload("first.txt", same_size, "req-4", same_size_path),
+         "a same-name same-size upload succeeds in the same session");
+
   auto path_of = [](const std::string& done) -> std::string {
     const std::string key = "\"path\":";
     const std::size_t at = done.find(key);
@@ -926,10 +936,14 @@ void test_consecutive_uploads_in_one_session() {
   const std::string first_saved = path_of(first_path);
   const std::string second_saved = path_of(second_path);
   const std::string repeated_saved = path_of(repeated_path);
+  const std::string same_size_saved = path_of(same_size_path);
 
   expect(!first_saved.empty() && first_saved != second_saved &&
              first_saved != repeated_saved &&
-             second_saved != repeated_saved,
+             second_saved != repeated_saved &&
+             first_saved != same_size_saved &&
+             second_saved != same_size_saved &&
+             repeated_saved != same_size_saved,
          "each consecutive upload gets its own final path");
   const std::string on_disk_first =
       read_file(molink::path_from_utf8(first_saved));
@@ -937,6 +951,8 @@ void test_consecutive_uploads_in_one_session() {
       read_file(molink::path_from_utf8(second_saved));
   const std::string on_disk_repeated =
       read_file(molink::path_from_utf8(repeated_saved));
+  const std::string on_disk_same_size =
+      read_file(molink::path_from_utf8(same_size_saved));
   expect(on_disk_first == first &&
              molink::sha256_hex(on_disk_first) == molink::sha256_hex(first),
          "the first stored file matches the source bytes and SHA-256");
@@ -947,6 +963,10 @@ void test_consecutive_uploads_in_one_session() {
              molink::sha256_hex(on_disk_repeated) ==
                  molink::sha256_hex(repeated),
          "the repeated-name stored file matches its source bytes and SHA-256");
+  expect(on_disk_same_size == same_size &&
+             molink::sha256_hex(on_disk_same_size) ==
+                 molink::sha256_hex(same_size),
+         "the same-name same-size stored file matches its source bytes and SHA-256");
   expect(count_partials(home) == 0,
          "consecutive uploads leave no temporary .part behind");
 
