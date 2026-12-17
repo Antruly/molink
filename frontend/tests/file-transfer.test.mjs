@@ -24,6 +24,8 @@ import {
   taskStatusFromChildren,
   uploadBlockReason,
   uploadConflictName,
+  uploadRefusalReason,
+  uploadReplyMatchesRequest,
   uploadResumeKey,
 } from '../src/lib/file-transfer.ts'
 
@@ -437,4 +439,47 @@ test('upload resume offsets remember only a real partial prefix', () => {
   saveUploadOffset(store, key, 50, 100)
   clearUploadOffset(store, key)
   assert.equal(loadUploadOffset(store, key, 100), 0)
+})
+
+test('upload replies match old untagged hosts and reject foreign tokens', () => {
+  // Old hosts (0.12.402) omit the request token; accept their reply FIFO.
+  assert.equal(uploadReplyMatchesRequest({}, 'u7'), true)
+  assert.equal(uploadReplyMatchesRequest({ request: '' }, 'u7'), true)
+  assert.equal(uploadReplyMatchesRequest({ request: 'u7' }, 'u7'), true)
+  // A tagged reply from another flow on the shared file channel is not ours.
+  assert.equal(uploadReplyMatchesRequest({ request: 'u6' }, 'u7'), false)
+  assert.equal(uploadReplyMatchesRequest({ request: 'chat-1' }, 'u7'), false)
+})
+
+test('host refusals keep a readable reason and name sandbox roots', () => {
+  assert.equal(
+    uploadRefusalReason(
+      { action: 'offer', message: 'too many active uploads' },
+      'upload_rejected',
+    ),
+    'too many active uploads',
+  )
+  // An action-shaped refusal with no message still names a reason.
+  assert.equal(
+    uploadRefusalReason({ action: 'offer' }, 'upload_rejected'),
+    'upload_rejected',
+  )
+  assert.equal(
+    uploadRefusalReason(
+      {
+        action: 'forbidden_path',
+        message: 'write sandbox: path is outside the allowed roots',
+        allowed_roots: ['/home/u/moLink', '/tmp/out'],
+      },
+      'forbidden',
+    ),
+    'write sandbox: path is outside the allowed roots: /home/u/moLink · /tmp/out',
+  )
+  assert.equal(
+    uploadRefusalReason(
+      { action: 'forbidden_path', allowed_roots: ['/home/u/moLink'] },
+      'forbidden',
+    ),
+    'forbidden: /home/u/moLink',
+  )
 })

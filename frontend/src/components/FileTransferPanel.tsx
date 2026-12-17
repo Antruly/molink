@@ -447,6 +447,20 @@ function sandboxDeniedText(t: TFunction, message: FileMessage): string {
   })
 }
 
+/// The host's reason for refusing a file action. Action-shaped refusals
+/// (`offer`/`complete` with ok=false) sometimes carry only a code, so map the
+/// ones a viewer can act on instead of falling back to a bare "failed".
+function fileRefusalText(
+  t: TFunction,
+  message: FileMessage,
+  fallback: string,
+): string {
+  const why = (message.message ?? '').trim()
+  if (why !== '') return why
+  if (message.code === 'channel_off') return t('files.channelOff')
+  return fallback
+}
+
 interface RemoteListing {
   /// Empty while the host is showing its volume/root list.
   path: string
@@ -2310,7 +2324,7 @@ export function FileTransferPanel({
           resolveUpload({
             ok: false,
             code: message.code,
-            message: message.message ?? t('files.uploadRejected'),
+            message: fileRefusalText(t, message, t('files.uploadRejected')),
           }, 'offer', message.request)
           break
         }
@@ -2455,7 +2469,10 @@ export function FileTransferPanel({
           if (waiter?.kind !== 'offer') break
           if (claimOfferReply(waiter, message.request) !== 'active') break
           resolveUpload(
-            { ok: false, message: message.message },
+            {
+              ok: false,
+              message: fileRefusalText(t, message, t('files.uploadRejected')),
+            },
             'offer',
             message.request,
           )
@@ -2473,7 +2490,8 @@ export function FileTransferPanel({
           // Same action-shaped refusal as `offer` above (channel_off from a
           // host that cannot take the completion).
           if (message.ok !== false) break
-          const why = message.message ?? t('files.uploadFinishFailed')
+          const why = fileRefusalText(
+            t, message, t('files.uploadFinishFailed'))
           if (message.id) uploadFailures.set(message.id, why)
           resolveUpload({
             ok: false,
@@ -2714,7 +2732,7 @@ export function FileTransferPanel({
           }, 'done')
           break
         case 'error': {
-          const why = message.message ?? t('files.error')
+          const why = fileRefusalText(t, message, t('files.error'))
           if (message.id) uploadFailures.set(message.id, why)
           const waiter = uploadWaiter.current
           if (waiter?.kind === 'offer') {
@@ -3754,10 +3772,13 @@ export function FileTransferPanel({
             if (isUnsupportedAction(answer.code, answer.message)) {
               unsupportedDirs = true
               appendNote(taskKey, t('files.unsupportedDirs'))
-            } else if ((answer.message ?? '').trim() !== '') {
+            } else {
               // Surface the host's reason (sandbox refusal, missing parent,
-              // timeout) instead of only counting a failed folder.
-              const mkdirWhy = (answer.message ?? '').trim()
+              // timeout) instead of only counting a failed folder. A refusal
+              // with no message still gets a readable note rather than a bare
+              // "failed" task row.
+              const mkdirWhy =
+                (answer.message ?? '').trim() || t('files.mkdirFailed')
               appendNote(taskKey, mkdirWhy)
               setError(mkdirWhy)
               onError?.(mkdirWhy)
