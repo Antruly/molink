@@ -28,6 +28,10 @@ reading only.
 prints it with the report, so a log
 started before the launcher recorded a digest still names the bytes it ran;
 when the log header carries a digest the two must agree or the verdict fails.
+With `--progress` and no explicit `--artifact`, the copy `soak_launch.py` left
+next to the log (its name ends in the header digest's first 8 hex digits) is
+picked up automatically; zero or several candidates name none rather than
+guess, and the verdict still takes only the explicit `--artifact`.
 A log whose probe wrote a `FAIL:` line and exited before any summary (the host
 process disappeared, for example) is not a run still in flight: `--progress`
 names it `soak progress: failed` and exits 5, before the stall and budget
@@ -347,6 +351,37 @@ def digest_file(path: str) -> Artifact:
 
 def artifact_line(artifact: Artifact) -> str:
     return f"binary: sha256={artifact.sha256} size={artifact.size} ({artifact.path})"
+
+
+def preserved_artifact_path(
+    log_path: str,
+    core: str | None,
+    sha256: str | None,
+) -> str | None:
+    """Find the launcher's copy of the soaked binary next to the log.
+
+    tools/soak_launch.py keeps `<core name>-<version>-<sha256[:8]>` in the log
+    directory, so --progress on a running log need not be told the path by
+    hand: the digest in the log header says which copy belongs to the run.
+    Only a single match counts -- no match (an older run) or several
+    (ambiguous) leave the artifact unnamed rather than guessing.
+    """
+    if not core or not sha256 or len(sha256) != 64:
+        return None
+    directory = os.path.dirname(os.path.abspath(log_path))
+    base = os.path.basename(core)
+    suffix = f"-{sha256[:8]}"
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return None
+    matches = [
+        os.path.join(directory, name)
+        for name in names
+        if name.startswith(base + "-") and name.endswith(suffix)
+        and os.path.isfile(os.path.join(directory, name))
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def artifact_problems(log: SoakLog, artifact: Artifact) -> list[str]:
@@ -844,7 +879,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help="preserved copy of the core binary the soak ran; its sha256 and "
              "size are printed with the report and must match the log header "
-             "digest when the log has one",
+             "digest when the log has one (--progress with no --artifact "
+             "uses the single copy next to the log that matches the header)",
     )
     args = parser.parse_args(argv)
 
@@ -874,11 +910,22 @@ def main(argv: list[str] | None = None) -> int:
             log.start_source = "host-log"
     artifact = None
     artifact_error = None
-    if args.artifact:
+    artifact_path = args.artifact
+    if artifact_path is None and args.progress:
+        # A live log is read by hand while the run is still going; the copy
+        # the launcher left next to it is the one the header digest names.
+        # The verdict below stays explicit: a final PASS/FAIL quotes the
+        # --artifact it was given, not one found by name.
+        artifact_path = preserved_artifact_path(
+            args.log, log.host_core, log.host_sha256
+        )
+    if artifact_path:
         try:
-            artifact = digest_file(args.artifact)
+            artifact = digest_file(artifact_path)
         except OSError as error:
-            artifact_error = f"binary artifact cannot be read: {args.artifact}: {error}"
+            artifact_error = (
+                f"binary artifact cannot be read: {artifact_path}: {error}"
+            )
     if args.progress:
         for line in progress_lines(
             log,
