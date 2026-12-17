@@ -64,7 +64,12 @@ ok: /healthz reports the four platform services ({'audio': 'none', 'audio_note':
 非静音且主频是宿主的 440 Hz 测试音。实测 `packets=33 bytes=3557`、`peak 6708`、
 `rms 4603.6`、`tone 440.0 Hz`，见 `docs/linux-audio.md` §7。**未验证**：实体扬声器
 实际发出声音（设备是否插线、音量是否为零）仍需人耳确认，但已不再是「无头浏览器
-没有音频输出设备」无法测的空白。
+没有音频输出设备」无法测的空白。**局域网明文 HTTP 的 PCM 路径（0.12.472）**：
+`tools/audio_page_probe.py --lan` 让宿主绑 `0.0.0.0`、用局域网 IPv4 明文 HTTP 打开页面
+（`isSecureContext=false`、`AudioDecoder=undefined`），过验证码闸门后连上，会话音频
+`153 包 / 151776 B`（平均 992 B/包 = PCM，`kbps=400`），录 null sink monitor 得
+`peak 6550, rms 4631.5, tone 440.0 Hz`；默认 127.0.0.1 路径同轮断言 `secure=True`、
+`AudioDecoder=function` 与平均 107 B/包的 Opus，两条路都由包大小钉住协商结果。
 
 ## 2. 多显示器
 
@@ -274,4 +279,5 @@ python3 tools/test-release-notify.py
 ./backend/build/molink-core-pulse-audio-test
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 ```

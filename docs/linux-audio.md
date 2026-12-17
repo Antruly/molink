@@ -215,3 +215,39 @@ AUDIO PAGE PROBE: PASS
 `pw-record` / `pw-play`）与 Chrome，不进 CI runner（无声音服务）；`--self-test` 只测录制
 分析（5 项）。这条证明的是页面把解码后的回环声音送到了输出设备；实体扬声器有没有插线、
 音量是否被人为调到 0 仍是手测，不再由「无头浏览器没有音频输出设备」来回绝。
+
+### 局域网明文 HTTP 的 PCM 路径（`--lan`）
+
+上面的默认跑法访问 `http://127.0.0.1`，是安全上下文，页面有 WebCodecs `AudioDecoder`，
+走 Opus。局域网里浏览器访问 `http://192.168.x.x:<端口>` 时 `isSecureContext=false`、
+`AudioDecoder` 不存在，hello 不再声明 `audio.opus`，宿主改发 24 kHz 单声道 16-bit PCM
+（每包 960 字节载荷），页面用 Web Audio 的 `PcmPlayer` 播放——这是局域网直连用户实际
+走的路。`tools/audio_page_probe.py --lan` 让宿主监听 `0.0.0.0`、用 `/api/device` 公布的
+局域网 IPv4 明文 HTTP 打开页面（先过验证码闸门），其余录制与主频判定不变。两种路径都按
+`audio_bytes / audio_packets` 钉住协商结果（Opus 约 108 B/包，PCM 约 992 B/包），不再
+只靠「页面有声音」判断。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，core 0.12.472）：
+
+```
+$ python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
+page origin: http://192.168.2.112:56987/ (LAN HTTP, non-secure context)
+page: passed the LAN access gate
+page: submitted connect (connecting:连接)
+page: connected to the host
+page context: secure=False AudioDecoder=undefined AudioContext=function
+ok: the page runs in a non-secure context on LAN HTTP
+ok: WebCodecs AudioDecoder is unavailable, so the page falls back to PCM
+page session audio: packets=153 bytes=151776 kbps=400
+ok: the host sent audio packets to the page session
+ok: the host sends PCM packets to the LAN page (avg 992 B/packet)
+browser output: 36000 frames @ 24000 Hz, peak 6550, rms 4631.5, tone 440.0 Hz
+ok: the browser wrote non-silent audio to the output sink
+ok: the browser output carries the 440 Hz host tone
+AUDIO PAGE PROBE: PASS
+```
+
+默认（127.0.0.1，Opus）同一条探针也复核协商与上下文：
+`page context: secure=True AudioDecoder=function AudioContext=function`、
+`ok: the host sends Opus packets to the loopback page (avg 107 B/packet)`，
+录制 `packets=19 bytes=2030`、`peak 6722, rms 4603.2, tone 440.0 Hz`；`--self-test` 仍为 5 项。
