@@ -32,6 +32,7 @@ import {
   uploadReplyMatchesRequest,
   uploadReplyRequestToken,
   uploadResumeKey,
+  uploadRetryLimitReached,
 } from '../src/lib/file-transfer.ts'
 
 test('relative paths are normalized and unsafe ones rejected', () => {
@@ -588,4 +589,35 @@ test('abandoned offers expire once their reply window passed', () => {
   pruneStaleUploadOffers(legacy, Number.NaN, 30_000)
   pruneStaleUploadOffers(legacy, 100_000, -1)
   assert.equal(legacy.length, 1)
+})
+
+
+test('untagged replies with no outstanding offer never claim the waiter', () => {
+  // A stray untagged reject/error from another flow sharing the file channel
+  // cannot be proven to belong to our offer when the ledger is empty.
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, undefined),
+    'none',
+  )
+  // The same rule holds for a blank or null token from an old JSON bridge.
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, ''),
+    'none',
+  )
+  assert.equal(
+    claimUploadOfferReply([], { kind: 'offer', request: 'u9' }, null),
+    'none',
+  )
+})
+
+test('old-host stale re-offers do not exhaust the ordinary retry budget', () => {
+  assert.equal(uploadRetryLimitReached(1, 0), false)
+  assert.equal(uploadRetryLimitReached(5, 0), false)
+  assert.equal(uploadRetryLimitReached(6, 0), true)
+  // Several cancelled offers may sit ahead of the current one in an old
+  // host's untagged FIFO; recovering from each must not fail the upload.
+  assert.equal(uploadRetryLimitReached(1, 12), false)
+  assert.equal(uploadRetryLimitReached(1, 24), false)
+  assert.equal(uploadRetryLimitReached(1, 25), true)
+  assert.equal(uploadRetryLimitReached(6, 1), true)
 })
