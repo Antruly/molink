@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,12 +40,16 @@ def clean_log(cycles: int = 40, elapsed: float = 86400.4) -> str:
 
 
 def run(log_text: str, *args: str,
-        host_log: str | None = None) -> subprocess.CompletedProcess:
+        host_log: str | None = None,
+        age_s: float | None = None) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile(
         "w", suffix=".log", delete=False, encoding="utf-8"
     ) as handle:
         handle.write(log_text)
         path = handle.name
+    if age_s is not None:
+        stamp = time.time() - age_s
+        os.utime(path, (stamp, stamp))
     host_path = path + ".host"
     if host_log is not None:
         with open(host_path, "w", encoding="utf-8") as handle:
@@ -309,6 +314,30 @@ def main() -> int:
     plain = run(marker + clean_log())
     check(plain.returncode == 0 and "elapsed: 6" not in plain.stdout,
           "the start line does not alter the verdict")
+
+    # 20. A running log that stopped growing is called out by --progress and
+    #     exits 3, while a fresh one stays at 0; a finished log is never
+    #     called stalled and 0 disables the check.
+    fresh = run(live_rows, "--progress")
+    check(fresh.returncode == 0 and "last write:" in fresh.stdout
+          and "stalled:" not in fresh.stdout,
+          f"a fresh running log shows its last write without a stall: {fresh.stdout}")
+    old = run(live_rows, "--progress", age_s=300)
+    check(old.returncode == 3, f"a stale running log exits 3: {old.stdout}")
+    check("stalled: no new output for 5.0m (threshold 2.0m)" in old.stdout,
+          f"stale log names the age and threshold: {old.stdout}")
+    check("soak progress: running" in old.stdout and "soak report:" not in old.stdout,
+          "a stalled log is still progress, not a verdict")
+    within = run(live_rows, "--progress", "--stale-after", "600", age_s=300)
+    check(within.returncode == 0 and "stalled:" not in within.stdout,
+          f"--stale-after moves the threshold: {within.stdout}")
+    off = run(live_rows, "--progress", "--stale-after", "0", age_s=300)
+    check(off.returncode == 0 and "stalled:" not in off.stdout,
+          "0 disables the stall check")
+    done = run(clean_log(), "--progress", age_s=300)
+    check(done.returncode == 0 and "stalled:" not in done.stdout
+          and "last write:" not in done.stdout,
+          f"a finished log is not stalled: {done.stdout}")
 
     print("PASS: soak report")
     return 0

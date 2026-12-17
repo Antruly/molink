@@ -14,14 +14,18 @@ log whose summary has not been written yet, which is how a still-running soak
 is reported without pretending it passed). `--markdown` prints the three
 summary lines ready to paste into docs/soak.md. `--progress` reads a log that
 is still being written and prints the counters and host RSS seen so far
-without giving a verdict.
+without giving a verdict; it exits 3 when the log file has not grown for
+--stale-after seconds (default 120), so a hung probe is visible instead of
+looking like a run that is merely quiet.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -97,6 +101,10 @@ class SoakLog:
     duration_s: float | None = None
     fail_lines: list[str] = field(default_factory=list)
     rss_values: list[float] = field(default_factory=list)
+    # Seconds since the log file was last written; None when unknown. An
+    # in-flight soak that stopped growing looks identical to a healthy one in
+    # every counter, so the file's mtime is the only sign it has stalled.
+    age_s: float | None = None
 
 
 def parse_log(text: str, path: str = "<log>") -> SoakLog:
@@ -329,7 +337,24 @@ def elapsed_line(log: SoakLog, now: datetime | None = None) -> str | None:
     return f"  elapsed: {hours:.1f}h since {log.start_iso}"
 
 
-def progress_lines(log: SoakLog) -> list[str]:
+def format_age(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f}s"
+    if seconds < 5400:
+        return f"{seconds / 60.0:.1f}m"
+    return f"{seconds / 3600.0:.1f}h"
+
+
+def is_stalled(log: SoakLog, stale_after_s: float) -> bool:
+    return (
+        log.cycles is None
+        and log.age_s is not None
+        and stale_after_s > 0
+        and log.age_s > stale_after_s
+    )
+
+
+def progress_lines(log: SoakLog, stale_after_s: float = 120.0) -> list[str]:
     """What an in-flight log has shown so far; no verdict is implied."""
     out = [f"log: {log.path}"]
     host = host_line(log)
@@ -344,6 +369,14 @@ def progress_lines(log: SoakLog) -> list[str]:
         elapsed = elapsed_line(log)
         if elapsed:
             out.append(elapsed)
+        if log.age_s is not None:
+            age = log.age_s
+            out.append(f"  last write: {format_age(age)} ago")
+            if is_stalled(log, stale_after_s):
+                out.append(
+                    f"  stalled: no new output for {format_age(age)} "
+                    f"(threshold {format_age(stale_after_s)})"
+                )
     out.append(
         f"  cycles: {log.rows} rows, {log.ok_rows} ok, {log.fail_rows} failed "
         f"(last #{log.last_index} {log.last_status})"
@@ -432,7 +465,14 @@ def main(argv: list[str] | None = None) -> int:
         "--progress",
         action="store_true",
         help="print counters and host RSS from a log still being written "
-             "(no verdict; exit 0 when the log has cycle rows)",
+             "(no verdict; exit 0 when the log has cycle rows, 3 when it stalled)",
+    )
+    parser.add_argument(
+        "--stale-after",
+        type=float,
+        default=120.0,
+        help="seconds without new log output before --progress calls a "
+             "running soak stalled (default 120; 0 disables the check)",
     )
     args = parser.parse_args(argv)
 
@@ -444,15 +484,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     log = parse_log(text, args.log)
+    try:
+        log.age_s = max(0.0, time.time() - os.stat(args.log).st_mtime)
+    except OSError:
+        log.age_s = None
     if log.host_version is None:
         version = host_log_version(args.log)
         if version:
             log.host_version = version
             log.host_version_source = "host-log"
     if args.progress:
-        for line in progress_lines(log):
+        for line in progress_lines(log, stale_after_s=args.stale_after):
             print(line)
-        return 0 if log.rows else 1
+        if not log.rows:
+            return 1
+        if is_stalled(log, args.stale_after):
+            return 3
+        return 0
 
     problems = verdict(
         log,
