@@ -561,3 +561,46 @@ AUDIO QUALITY UI PROBE: PASS
 ```
 
 连跑两次结果一致。
+
+## 16. 观看端工具栏显示主机音频质量（0.12.483）
+
+设置页能改档位、统计面板能看档位之后，这两处都只在本机页面：观看端工具栏的扬声器
+悬停只有音频后端，远程用户不知道当前听到的是哪一档，主机在会话中切换档位后界面也
+不会变。现在：
+
+- `welcome` 在音频可用时新增 `audio_quality`（`high`/`balanced`/`low`，与 `/api/settings`
+  同源，旧宿主不带）；
+- `{"type":"audio","action":"resume"}` 标记新增 `quality` 字段，与 `rate`/`channels`/`codec`
+  同一行；在线切档时随第一条恢复标记送达；
+- 前端 `welcomeAudioQuality`（`frontend/src/lib/audio-stats.ts`）校验三档，旧核缺字段或
+  值未知时整项隐藏；`SessionView` 的扬声器 `title`/`aria-label` 写成
+  「关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡」，并在 `audio-resume` 事件上
+  即时更新（同一连接，不重连）。两语言新增 `session.audioQualityHint`，`audio-stats.test.mjs`
+  覆盖三档、缺失/未知值以及两语言占位符。
+
+`tools/audio_quality_probe.py` 断言初始 welcome 的档位与每次切换的 `resume` 标记档位；
+`tools/audio_quality_restart_probe.py` 断言重启后新会话 welcome 的档位；
+`tools/audio_quality_page_probe.py` 收起工具栏后点开「快捷操作」读扬声器标题，每档断言
+其中的档位文字。0.12.483 本机实测：
+
+```
+$ python3 tools/audio_quality_probe.py --core backend/build/molink-core
+ok: the welcome names the audio quality profile (balanced)
+ok: low: one resume marker (codec=opus 16000/1, quality=low) preceded the only flagged packet; ...
+ok: high: one resume marker (codec=opus 48000/2, quality=high) preceded the only flagged packet; ...
+ok: balanced: one resume marker (codec=opus 24000/1, quality=balanced) preceded the only flagged packet; ...
+AUDIO QUALITY PROBE: PASS
+
+$ python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core
+ok: run 1 default: welcome names the audio quality profile balanced
+ok: run 2 persisted low: welcome names the audio quality profile low
+ok: run 3 persisted high: welcome names the audio quality profile high
+AUDIO QUALITY RESTART PROBE: PASS
+
+$ python3 tools/audio_quality_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+ok: balanced: the speaker tooltip names the profile ('关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡')
+ok: low: the speaker tooltip names the profile ('关闭远程声音 · 回环音频后端：pulse · 音频质量：低')
+ok: high: the speaker tooltip names the profile ('关闭远程声音 · 回环音频后端：pulse · 音频质量：高')
+ok: balanced: the speaker tooltip names the profile ('关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡')
+AUDIO QUALITY PAGE PROBE: PASS
+```

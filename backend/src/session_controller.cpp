@@ -2636,6 +2636,10 @@ void send_welcome(session_transport* transport, const session_info& session,
     // and `clipboard_backend` already travel with the welcome; a viewer that
     // wants to name the recorder no longer has to query /api/stats.
     j["audio_backend"] = opt.audio->backend();
+    // The profile the hub is encoding at (high/balanced/low). The viewer's
+    // audio tooltip names it next to the backend, and a live change follows
+    // through the audio resume marker; older hosts omit the field.
+    j["audio_quality"] = opt.audio->quality();
     j["audio_format"]["sample_rate"] = format.sample_rate;
     // `rate` is the name the page reads first; sample_rate stays for older
     // clients that already know the field.
@@ -3948,6 +3952,10 @@ void session_controller::send_audio_payload(const uint8_t* bytes,
     // the hub later lost the library; naming it per stretch keeps a decoder
     // from reading a PCM packet as Opus.
     marker["codec"] = codec;
+    // The quality profile this stretch was encoded at. A viewer showing the
+    // profile in its audio tooltip updates from here when the host switches
+    // it live; the field is additive, so older viewers ignore it.
+    if (options_.audio) marker["quality"] = options_.audio->quality();
     send_json(transport.get(), marker);
   }
   const uint16_t flags = resume ? protocol::kPacketFlagAudioResume : 0;

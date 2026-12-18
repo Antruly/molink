@@ -220,7 +220,7 @@ async def change_stretch(viewer: QualityViewer, core: Core, api_token: str,
         "quality": quality, "expected_rate": want_rate,
         "expected_channels": want_channels, "latency_ms": round(latency_ms, 1),
         "flagged_packets": len(flagged), "markers": [
-            {k: m.get(k) for k in ("codec", "rate", "channels")}
+            {k: m.get(k) for k in ("codec", "rate", "channels", "quality")}
             for m in markers
         ],
         "packets": packet_count, "avg_bytes": round(avg, 1),
@@ -244,6 +244,9 @@ async def change_stretch(viewer: QualityViewer, core: Core, api_token: str,
             fail(f"{quality}: resume marker said "
                  f"{marker.get('rate')}/{marker.get('channels')}, expected "
                  f"{want_rate}/{want_channels}")
+        elif marker.get("quality") != quality:
+            fail(f"{quality}: resume marker said "
+                 f"quality={marker.get('quality')!r}, expected {quality!r}")
         elif marker["_at"] > first_at:
             fail(f"{quality}: the resume marker came after the flagged packet "
                  f"({(marker['_at'] - first_at) * 1000:.0f} ms later)")
@@ -292,8 +295,9 @@ async def change_stretch(viewer: QualityViewer, core: Core, api_token: str,
             int(markers[0].get("channels") or 0) == want_channels and \
             packet_count >= 15 and avg <= 500 and viewer.rms >= 50:
         ok(f"{quality}: one resume marker (codec=opus {want_rate}/"
-           f"{want_channels}) preceded the only flagged packet; "
-           f"{packet_count} Opus packets @{avg:.0f} B, rms {viewer.rms:.0f}")
+           f"{want_channels}, quality={quality}) preceded the only flagged "
+           f"packet; {packet_count} Opus packets @{avg:.0f} B, "
+           f"rms {viewer.rms:.0f}")
     if stats_quality == quality and stats_rate == want_rate and \
             stats_channels == want_channels and listeners == 1 and \
             stats_kbps > 5.0:
@@ -346,6 +350,12 @@ async def run(args: argparse.Namespace) -> int:
             print(f"this host has no audio loopback ({note}); nothing to "
                   "measure", file=sys.stderr)
             return 2
+        welcome_quality = viewer.welcome.get("audio_quality")
+        if welcome_quality != "balanced":
+            fail(f"welcome audio_quality said {welcome_quality!r}, "
+                 "expected 'balanced' at the default profile")
+        else:
+            ok("the welcome names the audio quality profile (balanced)")
         started = await viewer.start()
         if started.get("codec") != "opus":
             fail(f"viewer started as {started.get('codec')!r}, not opus")

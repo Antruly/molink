@@ -110,6 +110,12 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 rms 4586–4605，`/api/settings` 与 `/api/stats.audio` 跟随（16000/1、24000/1、48000/2），
 线路包长低/均衡 106–107 B、高 177–178 B，页面标记与唯一会话保持不变，见
 `docs/linux-audio.md` §14。
+**观看端工具栏显示音频质量（0.12.483）**：此前只有主机本机页面能看到档位，观看端扬声器
+悬停只列音频后端。`welcome` 新增 `audio_quality`，`audio` 的 `resume` 标记新增 `quality`，
+工具栏标题写成「关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡」并随在线切换即时更新；
+旧宿主不带字段时整项隐藏。`audio_quality_page_probe.py` 每档断言页面标题里的档位文字，
+`audio_quality_probe.py` / `audio_quality_restart_probe.py` 断言 welcome 与 resume 标记的
+档位，见 `docs/linux-audio.md` §16。
 
 ## 2. 多显示器
 

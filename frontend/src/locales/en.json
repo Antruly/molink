@@ -515,6 +515,7 @@
     "audioVolume": "Volume",
     "audioUnavailable": "No audio on this host",
     "audioBackendHint": "Loopback backend: {{backend}}",
+    "audioQualityHint": "Audio quality: {{quality}}",
     "captureBackendHint": "Capture backend: {{backend}}",
     "displaySummary": "{{count}} monitor(s) · {{width}}×{{height}}",
     "clipboardBackendHint": "Clipboard backend: {{backend}}",

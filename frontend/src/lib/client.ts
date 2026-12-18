@@ -208,6 +208,10 @@ export interface Welcome {
    *  `/healthz`'s `services.audio`. Present only when `audio` is true; older
    *  hosts omit the field. */
   audio_backend?: string
+  /** The host audio quality profile (high/balanced/low), the same value the
+   *  settings page and stats card show. Present only when `audio` is true;
+   *  older hosts omit the field. */
+  audio_quality?: string
   /** Why the host has no loopback audio (no sound server, no default output).
    *  Present only when the host itself lacks a backend and `audio` is false;
    *  the same string `/healthz` reports as `services.audio_note`. */
@@ -421,7 +425,15 @@ export type SessionEvent =
   /// The host's silence gate just reopened (or the audio format changed):
   /// flush scheduled silence and reset the jitter buffer. `rate`/`channels`
   /// are absent on the packet-flag path.
-  | { kind: 'audio-resume'; rate?: number; channels?: number; codec?: string }
+  | {
+      kind: 'audio-resume'
+      rate?: number
+      channels?: number
+      codec?: string
+      /// The host's quality profile for this stretch (high/balanced/low);
+      /// absent on hosts that predate the field.
+      quality?: string
+    }
   | {
       kind: 'call'
       action: string
@@ -603,9 +615,11 @@ interface ControlMessage {
   build_ms?: number
   active?: boolean
   state?: string
-  /// `audio` resume marker: the PCM format of the packet that follows.
+  /// `audio` resume marker: the PCM/Opus format of the packet that follows
+  /// and, on 0.12.483+, the host quality profile it was encoded at.
   rate?: number
   channels?: number
+  quality?: string
   /// `session-preset` reply: the host acknowledged and reports the actual
   /// encoder values. `preset` is informational only.
   applied?: boolean
@@ -2692,6 +2706,12 @@ export class MolinkClient {
             codec:
               typeof message.codec === 'string' && message.codec.length > 0
                 ? message.codec
+                : undefined,
+            // The profile the host is encoding at, so a toolbar that names
+            // it follows a live change without waiting for a reconnect.
+            quality:
+              typeof message.quality === 'string' && message.quality.length > 0
+                ? message.quality
                 : undefined,
           })
         }

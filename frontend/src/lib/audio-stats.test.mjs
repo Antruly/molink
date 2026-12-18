@@ -12,6 +12,7 @@ import {
   statsAudioQuality,
   welcomeAudioBackend,
   welcomeAudioNote,
+  welcomeAudioQuality,
 } from './audio-stats.ts'
 
 test('a core without the block produces no row', () => {
@@ -118,6 +119,41 @@ test('both locales have the toolbar backend hint with its placeholder', () => {
     const hint = catalog.session.audioBackendHint
     assert.equal(typeof hint, 'string', `${file} has session.audioBackendHint`)
     assert.match(hint, /\{\{backend\}\}/, `${file} keeps {{backend}}`)
+  }
+})
+
+test('a welcome with working audio names the host quality profile', () => {
+  assert.equal(
+    welcomeAudioQuality({ audio: true, audio_quality: 'high' }),
+    'high',
+  )
+  assert.equal(
+    welcomeAudioQuality({ audio: true, audio_quality: 'balanced' }),
+    'balanced',
+  )
+  assert.equal(
+    welcomeAudioQuality({ audio: true, audio_quality: 'low' }),
+    'low',
+  )
+})
+
+test('a welcome without audio or with an unknown profile names no quality', () => {
+  assert.equal(welcomeAudioQuality({ audio: false, audio_quality: 'high' }), '')
+  assert.equal(welcomeAudioQuality({ audio: true }), '')
+  assert.equal(welcomeAudioQuality({ audio: true, audio_quality: 'ultra' }), '')
+  assert.equal(welcomeAudioQuality({ audio: true, audio_quality: 7 }), '')
+  assert.equal(welcomeAudioQuality(null), '')
+  assert.equal(welcomeAudioQuality(undefined), '')
+})
+
+test('both locales have the toolbar quality hint with its placeholder', () => {
+  for (const file of ['zh-CN.json', 'en.json']) {
+    const catalog = JSON.parse(
+      readFileSync(new URL(`../locales/${file}`, import.meta.url), 'utf8'),
+    )
+    const hint = catalog.session.audioQualityHint
+    assert.equal(typeof hint, 'string', `${file} has session.audioQualityHint`)
+    assert.match(hint, /\{\{quality\}\}/, `${file} keeps {{quality}}`)
   }
 })
 
