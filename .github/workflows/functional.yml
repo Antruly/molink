@@ -296,6 +296,16 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --seconds 10 --json "$RUNNER_TEMP/scroll-report.json"
 
+      # The monitor selector in the session toolbar, through the real page:
+      # two synthetic monitors (640x360 / 560x320), pick the second one in the
+      # select and require the host stats and the canvas to follow, then back.
+      - name: Display selector acceptance (page toolbar, synthetic monitors)
+        run: |
+          xvfb-run -a python3 tools/display_page_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)"
+
       # The pointer-lock row: a locked page must really move the host pointer.
       # The verdict is read from the X server (XQueryPointer), not from what the
       # page or the host says about itself, so "the client sent rel" and "the

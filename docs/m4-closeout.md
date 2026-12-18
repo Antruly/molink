@@ -182,6 +182,37 @@ ok: /api/stats lists the remaining monitor (1)
 `640x360`、统计跟着回到 `current 0`，热插拔回退 456 ms 内到达。`--source x11 --display :0`
 走真实 XRandR 分屏，是真机验收路径；CI 跑合成源。
 
+**工具栏显示器选择器端到端验收（0.12.488）**：`tools/display_page_probe.py` 在真实宿主 +
+无头 Chrome 上走页面路径：宿主以 `--no-capture --synthetic-displays 2` 起两个
+640x360 / 560x320 合成显示器，页面连上后打开快捷操作栏，断言选择器列出
+`Synthetic 1` / `Synthetic 2`、当前值 `0`、`/api/stats.display` 为 `current 0 / 640x360`、
+canvas 为 640x360；选第二台后宿主 `current 1 / 560x320`、选择器值 `1`、canvas 变为
+560x320；再选回第一台后全部回到 `0 / 640x360`，页面 JS 标记仍在、宿主只有一条会话。
+本机实测（0.12.488 构建）：
+
+```
+selector: {'value': '0', 'options': [{'value': '0', 'text': 'Synthetic 1'}, {'value': '1', 'text': 'Synthetic 2'}]}
+ok: the host advertises two monitors (count=2)
+ok: the toolbar selector lists both monitors (['Synthetic 1', 'Synthetic 2'])
+ok: before the switch the page and host are on monitor 0 (display=0 640x360, select=0)
+ok: before the switch the canvas is 640x360 ({'width': 640, 'height': 360})
+ok: the toolbar selector could be set to monitor 1 ('dispatched')
+ok: the host switched to monitor 1 (current=1)
+ok: the host capture follows the second monitor (560x320, got 560x320)
+ok: the selector shows monitor 1 and keeps both options (value=1)
+ok: the page canvas resized to the second monitor (560x320, got {'width': 560, 'height': 320})
+ok: the toolbar selector could be set back to monitor 0 ('dispatched')
+ok: the host switched back to monitor 0 (current=0)
+ok: the host capture is back to 640x360 (got 640x360)
+ok: the selector shows monitor 0 again (value=0)
+ok: the page canvas is back to 640x360 (got {'width': 640, 'height': 360})
+ok: the same page object stayed connected through both switches
+ok: both switches stayed on the host's one page session (sessions=1)
+DISPLAY PAGE PROBE: PASS
+```
+
+工具链与页面探针相同（Chrome + `websockets`），在 `drag` 作业里每个 PR 跑一次。
+
 ## 3. 统计面板
 
 - 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`
