@@ -81,8 +81,9 @@ capture
       没有这一层调度器的预算在 relay 路径上不生效。
 - [x] 写窗口给文件通道留保底份额：`relay_write_fits()` 的 `file_share` 从 bulk 窗口里
       扣出一块视频够不到的额度（`relay_transport` 传 128 KiB），视频饱和时文件分块仍有
-      在途空间；直接 WebSocket 路径没有这个调度器，但页面回传 `frame_ack` 时由推送窗口
-      压住在途（文件份额 47–81%），不回帧确认的客户端仍只有 ~4%，见 2026-12-18 条目。
+      在途空间；直接 WebSocket 路径没有这个调度器，改由 `ws_transport::pending_bytes()`
+      把内核发送队列算进在途，并用控制 `ping` 队列探针约束不发 `frame_ack` 的观众
+      （文件份额 56–78%），见 2026-12-18 条目。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -278,6 +279,39 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-18（直连 WebSocket 给文件留份额：内核发送队列计入窗口 + 队列探针）
+
+- 上一条记录留下的下一步是「不回帧确认的观众在直连路径仍是 4% 份额」。两处根因：
+  1. `ws_transport::pending_bytes()` 只数 libuvcpp 自己的写队列；一帧写完就离开队列，
+     数据落在内核 socket 发送缓冲里（实测可堆到 ~12 MiB），384 KiB 窗口看不到它；
+  2. 即使窗口看到内核缓冲，接收端内核的接收缓冲也会先 ACK 再等应用读取（0.5 MiB/s 时
+     堆到 ~6.8 MiB），发送端任何字节计数都看不见。
+- 改法：
+  - `platform/socket.h` 增加 `socket_send_queue_bytes()`：Linux `ioctl(SIOCOUTQ)`、
+    macOS `SO_NWRITE`，Windows 返回 0（保持原窗口）；`ws_transport::pending_bytes()`
+    把 libuvcpp 队列与内核发送队列相加（经 `get_tcp_client()->get_tcp()->fileno()` 取
+    fd，模板探测保证旧版 libuvcpp 仍能编译）。
+  - 宿主对不发 `frame_ack` 的观众每 100 ms 发一个 `ping` 队列探针
+    （`capture/replay_policy.h` 的 `link_probe_due()` / `link_probe_holds_video()`）；
+    `pong` 回来时记录最小往返作为基线，探针未回音超过「基线 + 100 ms」就跳过这一拍的
+    视频帧，把接收端缓冲也排空。从不回 `pong` 的客户端（例如不处理 `ping` 的 Android
+    客户端）永不触发，行为不变。
+- 证据（本机 `--synthetic --size-mib 4`）：
+  - `relay_slow_consumer.py --rates 1.5,4` 退出码 0：1.5 MiB/s 文件 4194304/4194304
+    字节、sha256 一致，份额从 4.0% 升到 67.6%，控制中位 338 ms、最大 722 ms
+    （改前中位 6024 ms、最大 7962 ms），积压估计 11.9 MiB → 1.1 MiB；4.0 MiB/s 份额
+    67.6%、控制最大 192 ms。多次重复 1.5 MiB/s 份额 55.6–78.1%、控制最大 718–929 ms。
+  - 0.5 MiB/s（额外慢档）：份额 6.2% → 73.5%，积压估计 6.8 MiB → 1.1 MiB，
+    下载时长 133.6 s → 13.1 s。
+  - `--viewer-feedback` 回归：1.5 MiB/s 份额 83.3%、控制最大 338 ms；
+    4.0 MiB/s 份额 58.2%、最大 242 ms。
+  - `ctest --test-dir build-quic` 141 项全过（1 项 skip）：新增 `platform_socket`
+    的 `test_send_queue_bytes`（写满未读 socket 时内核队列 >0，读走后归零）与
+    `replay_policy` 的 `test_link_probe`（8 项检查）。
+  - `relay_slow_consumer.py` 的 fits 控制时延上界与 `--viewer-feedback` 一致改为
+    1000 ms，并给默认静默模式也加了文件份额 ≥ 25% 的断言。
+- 版本 0.12.495。
 
 ### 2026-12-18（慢接收端按页面方式回传绘制反馈：直连 WebSocket 文件份额 4% → 47–81%）
 

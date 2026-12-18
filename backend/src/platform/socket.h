@@ -28,6 +28,10 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/sockios.h>
+#include <sys/ioctl.h>
+#endif
 #endif
 
 #include <cstddef>
@@ -204,6 +208,49 @@ inline void set_send_timeout(socket_handle fd, int milliseconds) {
 #endif
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
                reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+/// Whether socket_send_queue_bytes() reports the kernel's send queue here.
+///
+/// Linux (SIOCOUTQ) and macOS (SO_NWRITE) expose it; Winsock has no cheap
+/// equivalent, so Windows reports 0 and callers keep their own window only.
+inline constexpr bool socket_send_queue_supported() {
+#if defined(_WIN32)
+  return false;
+#else
+  return true;
+#endif
+}
+
+/// Bytes a connected TCP socket still holds for the peer: written by the
+/// application, not yet acknowledged. The websocket transport's own queue
+/// drops a frame the moment its write completes, so on a slow link the bytes
+/// pile up in the kernel's socket buffer unseen. Counting them lets the write
+/// window bound what the viewer has actually yet to receive instead of only
+/// what the library has not handed to the kernel.
+///
+/// Best effort: returns 0 when the query is unavailable or the socket is gone.
+inline std::size_t socket_send_queue_bytes(socket_handle fd) {
+#if defined(_WIN32)
+  (void)fd;
+  return 0;
+#elif defined(__APPLE__)
+  int queued = 0;
+  socklen_t length = sizeof(queued);
+  if (::getsockopt(fd, SOL_SOCKET, SO_NWRITE,
+                   reinterpret_cast<char*>(&queued), &length) != 0 ||
+      queued <= 0) {
+    return 0;
+  }
+  return static_cast<std::size_t>(queued);
+#elif defined(__linux__)
+  int queued = 0;
+  if (::ioctl(fd, SIOCOUTQ, &queued) != 0 || queued <= 0) return 0;
+  return static_cast<std::size_t>(queued);
+#else
+  (void)fd;
+  return 0;
+#endif
 }
 
 // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "diag_log.h"
+#include "platform/socket.h"
 #include "transport/relay_write_budget.h"
 #include "util.h"
 
@@ -30,6 +31,43 @@ template <typename Connection>
 std::size_t connection_pending_bytes(const Connection& conn) {
   if constexpr (exposes_pending_send_bytes<Connection>::value) {
     return conn.pending_send_bytes();
+  }
+  return 0;
+}
+
+/// Does this libuvcpp release let us reach the TCP socket under the websocket
+/// connection? The same 1.9 line has no get_tcp_client(); there the kernel's
+/// send queue stays untracked, as it was before.
+template <typename Connection, typename = void>
+struct exposes_socket_fileno : std::false_type {};
+template <typename Connection>
+struct exposes_socket_fileno<
+    Connection,
+    std::void_t<
+        decltype(std::declval<Connection&>().get_tcp_client()),
+        decltype(std::declval<Connection&>().get_tcp_client()->get_tcp()),
+        decltype(std::declval<Connection&>()
+                     .get_tcp_client()
+                     ->get_tcp()
+                     ->fileno(std::declval<uv_os_sock_t&>()))>>
+    : std::true_type {};
+
+/// Bytes already handed to the kernel that the peer has not confirmed yet.
+/// A websocket write completes as soon as the kernel accepts the bytes, so on
+/// a slow link megabytes of video can sit in the socket send buffer while the
+/// library's own queue is empty. The write window has to see them or it does
+/// not bound the delay a viewer (and a file chunk behind the video) pays.
+template <typename Connection>
+std::size_t connection_kernel_queue_bytes(Connection& conn) {
+  if constexpr (exposes_socket_fileno<Connection>::value) {
+    uvcpp::uvcpp_tcp_client* client = conn.get_tcp_client();
+    if (client == nullptr) return 0;
+    uvcpp::uvcpp_tcp* tcp = client->get_tcp();
+    if (tcp == nullptr) return 0;
+    uv_os_sock_t sock = 0;
+    if (tcp->fileno(sock) != 0) return 0;
+    return platform::socket_send_queue_bytes(
+        static_cast<platform::socket_handle>(sock));
   }
   return 0;
 }
@@ -104,11 +142,15 @@ std::size_t ws_transport::pending_bytes() const {
   uvcpp::uvcpp_ws_connection* conn =
       link_->conn.load(std::memory_order_acquire);
   if (conn == nullptr || !conn->is_open()) return 0;
-  if constexpr (exposes_pending_send_bytes<
-                    uvcpp::uvcpp_ws_connection>::value) {
-    return connection_pending_bytes(*conn);
-  }
-  return 0;
+  const std::size_t queued =
+      exposes_pending_send_bytes<uvcpp::uvcpp_ws_connection>::value
+          ? connection_pending_bytes(*conn)
+          : 0;
+  // Frames a write already completed for are only in the kernel's send
+  // buffer, where connection_pending_bytes() cannot see them. Count them too:
+  // otherwise a viewer that reads slowly lets megabytes of video queue in the
+  // kernel ahead of every control message and file chunk.
+  return queued + connection_kernel_queue_bytes(*conn);
 }
 
 bool ws_transport::send_bytes(bool text, const char* data, std::size_t len) {

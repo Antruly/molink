@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include "platform/socket.h"
 
@@ -301,6 +302,57 @@ void test_readiness() {
             "the next read reports EOF");
 }
 
+// A slow peer leaves bytes in the kernel's send buffer after the library's
+// own write queue has emptied. Reading them back must lower the figure, or
+// the websocket window built on it would never reopen.
+void test_send_queue_bytes() {
+  socket_pair pair;
+  if (!connect_loopback(pair)) {
+    expect(false, "send-queue test has a connection");
+    return;
+  }
+  expect_eq(static_cast<long long>(
+                platform::socket_send_queue_bytes(pair.server)),
+            0, "a fresh connection has nothing queued in the kernel");
+
+  platform::set_nonblocking(pair.server, true);
+  platform::set_nonblocking(pair.client, true);
+  std::string block(256 * 1024, 'q');
+  std::size_t sent = 0;
+  while (sent < block.size()) {
+    const auto wrote =
+        ::send(pair.server, block.data() + sent, block.size() - sent, 0);
+    if (wrote <= 0) break;
+    sent += static_cast<std::size_t>(wrote);
+  }
+  const std::size_t queued = platform::socket_send_queue_bytes(pair.server);
+  if (platform::socket_send_queue_supported()) {
+    expect(sent > 0, "the kernel accepted bytes for an unread peer");
+    expect(queued > 0, "unread bytes show up in the kernel send queue");
+  } else {
+    expect_eq(static_cast<long long>(queued), 0,
+              "an unsupported platform reports no kernel send queue");
+  }
+
+  std::string buffer(64 * 1024, '\0');
+  for (;;) {
+    const auto got = ::recv(pair.client, buffer.data(), buffer.size(), 0);
+    if (got <= 0) break;
+  }
+  if (platform::socket_send_queue_supported()) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    std::size_t after = queued;
+    while (std::chrono::steady_clock::now() < deadline) {
+      after = platform::socket_send_queue_bytes(pair.server);
+      if (after == 0) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    expect_eq(static_cast<long long>(after), 0,
+              "reading the peer drains the kernel send queue");
+  }
+}
+
 // A relay endpoint given as a name may resolve to both families while the
 // directory is reachable over IPv4 only. The helper keeps the first attempt on
 // the family the directory was reached over, and must leave literals alone --
@@ -329,6 +381,7 @@ int main() {
   test_pending_socket_error();
   test_timeout_and_shutdown();
   test_readiness();
+  test_send_queue_bytes();
   test_prefer_ipv4_literal();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

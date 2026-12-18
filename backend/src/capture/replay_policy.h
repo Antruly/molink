@@ -186,4 +186,39 @@ inline void viewer_prune_acked(std::deque<int64_t>& sent, int64_t acked_seq) {
   while (!sent.empty() && sent.front() <= acked_seq) sent.pop_front();
 }
 
+/// How the host learns that a viewer which sends no `viewer-frames` is still
+/// falling behind: it sends a small `ping` and times the `pong`.
+///
+/// The viewer's application only answers after it has read through everything
+/// queued ahead of the probe, so the round trip is the delay the viewer is
+/// really paying -- including data sitting in its kernel receive buffer,
+/// which is already acknowledged and therefore invisible to any sender-side
+/// byte count. One probe is outstanding at a time; a viewer that answers
+/// regularly gets its video held while a probe is overdue, which stops the
+/// host feeding frames into a queue the viewer cannot drain.
+///
+/// A viewer that never answers (`answered` false) is never held back, so an
+/// older client keeps receiving video exactly as before.
+constexpr uint64_t kLinkProbeIntervalMs = 100;
+constexpr uint64_t kLinkProbeStaleMs = 5000;
+constexpr double kLinkQueueAllowanceMs = 100.0;
+
+/// True when the next probe is due: never probed yet, or the interval since
+/// the last probe has elapsed.
+inline bool link_probe_due(uint64_t last_probe_ms, uint64_t now_ms) {
+  if (last_probe_ms == 0) return true;
+  return now_ms >= last_probe_ms &&
+         now_ms - last_probe_ms >= kLinkProbeIntervalMs;
+}
+
+/// True when an outstanding probe has waited longer than the viewer's own base
+/// latency plus the queue allowance. `base_rtt_ms` is the smallest round trip
+/// measured so far; 0 is treated as an unmeasured baseline.
+inline bool link_probe_holds_video(uint64_t probe_sent_ms, bool answered,
+                                   double base_rtt_ms, uint64_t now_ms) {
+  if (!answered || probe_sent_ms == 0 || now_ms < probe_sent_ms) return false;
+  const double waited = static_cast<double>(now_ms - probe_sent_ms);
+  return waited >= base_rtt_ms + kLinkQueueAllowanceMs;
+}
+
 }  // namespace molink

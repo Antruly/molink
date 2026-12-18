@@ -599,6 +599,28 @@ void send_pong(session_transport* transport, const uvcpp_json& request) {
   send_json(transport, j);
 }
 
+/// Ask a viewer that sends no frame acknowledgements whether it is keeping up:
+/// a small `ping` whose `pong` comes back after the queue in front of the
+/// viewer. One probe is outstanding at a time, at most one per
+/// kLinkProbeIntervalMs; a probe left unanswered for kLinkProbeStaleMs is
+/// dropped, so a client that ignores pings (or has stopped reading entirely)
+/// is never probed forever.
+void maybe_send_link_probe(session_transport* transport, session_info& live,
+                           uint64_t now_ms) {
+  if (live.link_probe_ms != 0) {
+    if (now_ms < live.link_probe_ms + kLinkProbeStaleMs) return;
+    live.link_probe_ms = 0;
+  }
+  if (!link_probe_due(live.link_probe_last_ms, now_ms)) return;
+  uvcpp_json j;
+  j["type"] = "ping";
+  live.link_probe_stamp = static_cast<double>(now_ms);
+  j["t"] = live.link_probe_stamp;
+  send_json(transport, j);
+  live.link_probe_ms = now_ms != 0 ? now_ms : 1;
+  live.link_probe_last_ms = now_ms;
+}
+
 bool number_field(const uvcpp_json& j, const char* key, double& out) {
   const auto it = j.find(key);
   if (it == j.end() || !it->is_number()) return false;
@@ -4709,7 +4731,25 @@ void session_controller::on_text(const std::string& text) {
   }
 
   if (type == "pong") {
-    // Reply to the supervisor's heartbeat. There is nothing to answer.
+    // Reply to the supervisor's heartbeat or to the queue probe. The probe
+    // rides behind the same queue as everything else, so the time until the
+    // viewer's application echoes it back is the delay the viewer is paying.
+    double stamp = 0;
+    if (session && session->link_probe_ms != 0 &&
+        number_field(j, "t", stamp) && stamp == session->link_probe_stamp) {
+      const uint64_t now = now_ms();
+      const double rtt =
+          now > session->link_probe_ms
+              ? static_cast<double>(now - session->link_probe_ms)
+              : 0.0;
+      if (!session->link_probe_answered ||
+          session->link_probe_base_ms <= 0 ||
+          rtt < session->link_probe_base_ms) {
+        session->link_probe_base_ms = rtt;
+      }
+      session->link_probe_answered = true;
+      session->link_probe_ms = 0;
+    }
     return;
   }
 
@@ -7592,6 +7632,21 @@ void session_supervisor::run_push_clock() {
         // in the first second of an 18 s run). The first send is the reference
         // for that grace window; a viewer that never acknowledges falls back to
         // the old behaviour after kViewerAckStaleMs.
+        // A viewer that sends no frame acknowledgements is measured with the
+        // queue probe instead: while a probe has been waiting longer than the
+        // viewer's base latency plus the allowance, the next picture is held
+        // back. That drains the receiver's socket buffer -- already
+        // acknowledged, so no sender-side byte count sees it -- and keeps a
+        // file chunk from sitting behind megabytes of video.
+        if (!live->frame_ack) {
+          maybe_send_link_probe(transport.get(), *live, now_ms);
+          if (link_probe_holds_video(live->link_probe_ms,
+                                     live->link_probe_answered,
+                                     live->link_probe_base_ms, now_ms)) {
+            tally->held.fetch_add(1, std::memory_order_relaxed);
+            continue;
+          }
+        }
         uint64_t ack_ref_ms = viewer_window_reference_ms(
             live->viewer_ack_ms, live->viewer_first_send_ms,
             live->unpainted_sent_frames);

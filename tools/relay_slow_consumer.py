@@ -42,11 +42,15 @@ Usage:
         --viewer-feedback --rates 1.5,4 --size-mib 4
 
 By default the viewer gives the host no feedback at all, which is the worst
-case the host has to survive. `--viewer-feedback` makes the probe answer like
+case the host has to survive. The host still bounds that case from its own
+side: video is held to a window that includes the kernel's socket send queue,
+and a small control `ping` acts as a queue probe (the probe answers it like
+the page does), holding the next picture while the reply is overdue. The file
+channel therefore keeps a real share of a throttled link instead of queueing
+behind megabytes of video. `--viewer-feedback` makes the probe answer like
 the page does: acknowledge every painted frame (`viewer-frames`) and report
 its paint rate once a second (`viewer`). The host's push clock then holds its
-unsent window to the paint cadence, and the file channel keeps a real share
-of a throttled link instead of queueing behind megabytes of video.
+unsent window to the paint cadence.
 """
 
 from __future__ import annotations
@@ -503,25 +507,25 @@ def report(args: argparse.Namespace, rate: float, result: dict,
               f"{args.max_queue_mib:.1f} MiB on a full link "
               f"(~{queued_mib:.1f} MiB at the worst pong)")
     else:
-        # A viewer that acknowledges its paints (--viewer-feedback) lets the
-        # host hold a paint window of three pictures plus the file chunk on
-        # the wire, so even a link with room to spare legitimately carries a
-        # few hundred milliseconds of queue; 500 ms was the bar for a host
-        # that was never told the viewer is behind.
-        fits_control_ms = args.fits_control_ms
-        if args.viewer_feedback:
-            fits_control_ms = max(fits_control_ms, 1000.0)
+        # The host holds a bounded window in both feedback paths: a page's
+        # paint window (--viewer-feedback) or the queue probe's measured base
+        # latency plus its allowance (the default; the host pings a viewer
+        # that sends no paint samples and holds video while a probe is
+        # overdue). A few hundred milliseconds of queue is the design, plus
+        # one message's own pacing while the probe holds the socket, so the
+        # bar matches the page-feedback branch at 1000 ms.
+        fits_control_ms = max(args.fits_control_ms, 1000.0)
         check(slow_max <= fits_control_ms,
               f"{label}: control stayed under {fits_control_ms:.0f} ms "
               f"when the traffic fits the link (max {slow_max:.0f} ms)")
-    if args.viewer_feedback:
-        # What the page's feedback buys: the host stops feeding the socket
-        # faster than the viewer paints, so the file is no longer stuck behind
-        # megabytes of queued video (measured 47-81% at 1.5 MiB/s against 4%
-        # for a viewer that keeps silent).
-        check(share >= 25.0,
-              f"{label}: the file channel kept its share of the link "
-              f"({share:.1f}% with page-like viewer feedback)")
+    # What the bounded window buys: the host stops feeding the socket faster
+    # than the viewer consumes, so the file is no longer stuck behind
+    # megabytes of queued video. The queue probe does this for a viewer that
+    # gives no feedback at all, as the page's paint window does with
+    # --viewer-feedback (measured 56-78% at 1.5 MiB/s against 4% before).
+    check(share >= 25.0,
+          f"{label}: the file channel kept its share of the link "
+          f"({share:.1f}%)")
     # Synthetic frames only exist to stress the link, so their video asserts
     # apply on a saturated link: when the traffic fits, the download can
     # finish before the host has a reason to drop a frame.
