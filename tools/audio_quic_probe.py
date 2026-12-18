@@ -139,7 +139,7 @@ async def run(args: argparse.Namespace) -> int:
                 break
             if kind != "binary":
                 continue
-            ptype, data = payload
+            ptype, data, _flags = payload
             if ptype != PACKET_AUDIO:
                 continue
             result["packets"] += 1

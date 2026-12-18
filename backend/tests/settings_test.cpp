@@ -427,6 +427,21 @@ void test_settings_apply_audit() {
   fs::remove_all(dir, ec);
 }
 
+void test_session_close_on_lan_disable() {
+  expect(!molink::session_closed_on_lan_disable("quic", "quic"),
+         "a QUIC session with no peer address survives a settings save");
+  expect(!molink::session_closed_on_lan_disable("127.0.0.1", "websocket"),
+         "a loopback WebSocket session survives a settings save");
+  expect(!molink::session_closed_on_lan_disable("::1", "websocket"),
+         "an IPv6 loopback session survives a settings save");
+  expect(!molink::session_closed_on_lan_disable("", "websocket"),
+         "an empty peer address is not treated as a LAN peer");
+  expect(molink::session_closed_on_lan_disable("192.168.1.20", "websocket"),
+         "a LAN WebSocket session is closed when remote access is off");
+  expect(molink::session_closed_on_lan_disable("192.168.1.20", "quic"),
+         "a QUIC session that does carry a LAN address is closed");
+}
+
 }  // namespace
 
 int main() {
@@ -440,6 +455,7 @@ int main() {
   test_host_only_upgrade_and_opt_out();
   test_network_family_settings(dir);
   test_settings_apply_audit();
+  test_session_close_on_lan_disable();
   std::error_code ec;
   fs::remove_all(dir, ec);
   std::printf("%d checks, %d failures\n", checks, failures);

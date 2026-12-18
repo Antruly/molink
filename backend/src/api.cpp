@@ -58,6 +58,7 @@
 #include "protocol/hello_version.h"
 #include "server_status_json.h"
 #include "session_controller.h"
+#include "settings_apply.h"
 #include "video_mode.h"
 #include "stats/cpu_usage.h"
 #include "stats/host_stats.h"
@@ -3938,13 +3939,16 @@ app.get("/api/state",
                // Close active non-loopback WebSocket sessions immediately;
                // new TCP connections are rejected by the connection hook.
                for (const session_info& session : deps.registry->snapshot()) {
-                 if (!is_loopback_peer(session.peer_ip)) {
-                   const std::shared_ptr<session_transport> transport =
-                       session.transport.lock();
-                   if (transport) {
-                     transport->close(transport_close::going_away,
-                                      "LAN access disabled");
-                   }
+                 const std::shared_ptr<session_transport> transport =
+                     session.transport.lock();
+                 if (!transport) continue;
+                 // `session_closed_on_lan_disable` skips a transport that
+                 // cannot name its peer (the direct QUIC stream): its listener
+                 // rebind in on_access_changed drops those sessions instead.
+                 if (session_closed_on_lan_disable(session.peer_ip,
+                                                   transport->name())) {
+                   transport->close(transport_close::going_away,
+                                    "LAN access disabled");
                  }
                }
              }
