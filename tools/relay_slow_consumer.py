@@ -104,7 +104,8 @@ def wait_for_host(port: int, timeout: float) -> bool:
     return False
 
 
-def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
+def start_core(core: str, workdir: str, port: int,
+               synthetic: bool = False) -> subprocess.Popen:
     env = dict(os.environ)
     env["MOLINK_CONFIG_DIR"] = workdir
     args = [
@@ -115,6 +116,8 @@ def start_core(core: str, workdir: str, port: int) -> subprocess.Popen:
         "--udp-port", str(port + 3),
         "--http3-port", str(port + 4),
     ]
+    if synthetic:
+        args += ["--no-capture", "--synthetic-displays", "1"]
     web_root = os.path.join(os.path.dirname(core), "web")
     if os.path.isdir(web_root):
         args += ["--web-root", web_root]
@@ -433,7 +436,10 @@ def report(args: argparse.Namespace, rate: float, result: dict,
         check(slow_max <= args.fits_control_ms,
               f"{label}: control stayed under {args.fits_control_ms:.0f} ms "
               f"when the traffic fits the link (max {slow_max:.0f} ms)")
-    if args.motion:
+    # Synthetic frames only exist to stress the link, so their video asserts
+    # apply on a saturated link: when the traffic fits, the download can
+    # finish before the host has a reason to drop a frame.
+    if args.motion or (args.synthetic and saturated):
         check(slow.video_bytes > 0,
               f"{label}: video shared the throttled link "
               f"({slow.video_bytes} bytes)")
@@ -447,8 +453,10 @@ def report(args: argparse.Namespace, rate: float, result: dict,
 async def main_async(args: argparse.Namespace) -> int:
     workdir = tempfile.mkdtemp(prefix="molink-slow-consumer-")
     port = free_port()
-    core = start_core(args.core, workdir, port)
-    motion = start_motion() if args.motion else None
+    core = start_core(args.core, workdir, port, synthetic=args.synthetic)
+    motion = None
+    if args.motion and not args.synthetic:
+        motion = start_motion()
     source = os.path.join(os.path.expanduser("~"),
                           f".molink-slow-consumer-{os.getpid()}.bin")
     source_bytes = args.size_mib * MIB
@@ -475,11 +483,7 @@ async def main_async(args: argparse.Namespace) -> int:
                                   source_bytes))
         full = [row for row in reports if row["saturated"]]
         if full and len(reports) > 1:
-            # The share the file channel got on a full link is reported, not
-            # asserted: the scheduler drains video before files, so video wins
-            # the spare bandwidth. A run that hides this would make the next
-            # fix invisible.
-            print(f"note: on a full link the file channel received "
+            print(f"on a full link the file channel received "
                   f"{min(row['share'] for row in full):.1f}% of the bytes",
                   flush=True)
         code = 1 if FAILURES else 0
@@ -582,6 +586,8 @@ def main() -> int:
                         help="control budget when the traffic fits the link")
     parser.add_argument("--motion", action="store_true",
                         help="put a moving picture on the capture display")
+    parser.add_argument("--synthetic", action="store_true",
+                        help="run the host on synthetic frames (no X11/ffplay)")
     args = parser.parse_args()
     if args.self_test:
         return selftest()

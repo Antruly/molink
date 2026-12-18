@@ -14,6 +14,7 @@
 
 #include "p2p/ice_grace.h"
 #include "protocol/frame_packet.h"
+#include "transport/channel_scheduler.h"
 #include "transport/switchable_transport.h"
 #include "transport/relay_write_budget.h"
 
@@ -374,6 +375,65 @@ void test_asymmetric_peer_switch_preserves_control_once() {
          "switching sends each control action on exactly one path");
 }
 
+
+// The relay writer drains video before file and gates each channel through
+// relay_write_fits(). With one shared bulk setpoint, video refills every freed
+// slot and the pull-driven file channel only gets scraps. This drives the real
+// scheduler and the real budget function together: video frames are queued as
+// the video channel does, 256 KiB file chunks as the file channel does, and
+// completed writes free 256 KiB per round. A reserved file share has to turn
+// the file channel's share of delivered bytes from near zero into a real slice
+// without stopping video altogether.
+struct schedule_result {
+  std::size_t file_bytes = 0;
+  std::size_t video_bytes = 0;
+};
+
+schedule_result simulate_relay_drain(std::size_t file_share) {
+  constexpr std::size_t window = 1024 * 1024;
+  constexpr std::size_t reserved = 256 * 1024;
+  constexpr std::size_t drain_per_round = 256 * 1024;
+  constexpr int rounds = 400;
+  molink::channel_scheduler scheduler;
+  std::vector<uint8_t> video_frame(64 * 1024, 0x2a);
+  std::vector<uint8_t> file_chunk(256 * 1024, 0x17);
+  std::size_t inflight = 0;
+  schedule_result result;
+  auto feed = [&]() {
+    while (scheduler.queued_bytes(transport_channel::video) + video_frame.size() <=
+           4 * 1024 * 1024) {
+      scheduler.enqueue(transport_channel::video, video_frame.data(),
+                        video_frame.size());
+    }
+    while (scheduler.queued_bytes(transport_channel::file) + file_chunk.size() <=
+           4 * 1024 * 1024) {
+      scheduler.enqueue(transport_channel::file, file_chunk.data(),
+                        file_chunk.size());
+    }
+  };
+  feed();
+  for (int round = 0; round < rounds; ++round) {
+    feed();
+    scheduler.drain(
+        [&](const molink::channel_scheduler::message& message) {
+          if (!molink::relay_write_fits(message.channel, message.data.size(),
+                                        inflight, window, reserved,
+                                        file_share)) {
+            return false;
+          }
+          inflight += message.data.size();
+          if (message.channel == transport_channel::file) {
+            result.file_bytes += message.data.size();
+          } else if (message.channel == transport_channel::video) {
+            result.video_bytes += message.data.size();
+          }
+          return true;
+        },
+        64);
+    inflight = inflight > drain_per_round ? inflight - drain_per_round : 0;
+  }
+  return result;
+}
 void test_relay_write_budget_reserves_control_space() {
   using molink::transport_channel;
   expect(molink::relay_write_fits(transport_channel::control, 1024, 0),
@@ -394,6 +454,25 @@ void test_relay_write_budget_reserves_control_space() {
          "an oversized video frame is refused once the queue has other data");
   expect(molink::relay_write_fits(transport_channel::file, 512 * 1024, 0),
          "a file block fits the reserved share");
+  // With a file share carved out of the bulk window, video stops below the
+  // bulk limit and leaves room for file chunks even when the link is full.
+  constexpr std::size_t file_share = 128 * 1024;
+  expect(!molink::relay_write_fits(transport_channel::video, 64 * 1024,
+                                   640 * 1024, 1024 * 1024, 256 * 1024,
+                                   file_share),
+         "video stops at the bulk window minus the file share");
+  expect(molink::relay_write_fits(transport_channel::file, 64 * 1024,
+                                  640 * 1024, 1024 * 1024, 256 * 1024,
+                                  file_share),
+         "a file chunk still fits while video is at its share limit");
+  expect(!molink::relay_write_fits(transport_channel::file, 64 * 1024,
+                                   768 * 1024, 1024 * 1024, 256 * 1024,
+                                   file_share),
+         "a full bulk window still refuses file chunks");
+  expect(molink::relay_write_fits(transport_channel::control, 1024,
+                                  768 * 1024, 1024 * 1024, 256 * 1024,
+                                  file_share),
+         "the file share does not eat the control/audio reserve");
   // A websocket send queue holds whole messages, so it gets a tighter latency
   // budget than the relay writer: the same frame that fits 1 MiB is refused
   // once a third of that is already waiting.
@@ -411,6 +490,27 @@ void test_relay_write_budget_reserves_control_space() {
   expect(molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024,
                                   1024, ws_window, ws_reserved) == false,
          "a websocket frame above the video share waits for an empty queue");
+}
+
+void test_relay_scheduler_keeps_file_share_under_video_load() {
+  const schedule_result without_share = simulate_relay_drain(0);
+  const schedule_result with_share = simulate_relay_drain(128 * 1024);
+  const std::size_t without_total =
+      without_share.file_bytes + without_share.video_bytes;
+  const std::size_t with_total = with_share.file_bytes + with_share.video_bytes;
+  std::printf("relay drain: no share file %.1f%% (%zu B), share file %.1f%% (%zu B)\n",
+              without_total ? 100.0 * without_share.file_bytes / without_total : 0.0,
+              without_share.file_bytes,
+              with_total ? 100.0 * with_share.file_bytes / with_total : 0.0,
+              with_share.file_bytes);
+  expect(without_share.file_bytes * 100 <= without_total * 5,
+         "without a file share video starves the file channel");
+  expect(with_share.file_bytes * 100 >= with_total * 25,
+         "a 128 KiB file share gives the file channel a real slice");
+  expect(with_share.video_bytes > 0,
+         "reserving the file share still lets video through");
+  expect(with_share.file_bytes > without_share.file_bytes,
+         "the file share increases delivered file bytes");
 }
 
 // A dead ICE pair has to reach the viewer as its own close code. The viewer
@@ -451,6 +551,7 @@ int main() {
   test_relay_loss_does_not_send_files_on_ice();
   test_asymmetric_peer_switch_preserves_control_once();
   test_relay_write_budget_reserves_control_space();
+  test_relay_scheduler_keeps_file_share_under_video_load();
   test_ice_failure_close_code_reaches_viewer();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
