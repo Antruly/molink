@@ -3872,6 +3872,42 @@ if(MOLINK_BUILD_CORE AND UNIX AND OpenSSL_FOUND AND UVP_UVCPP_TARGET)
   add_test(NAME id_source_of_truth COMMAND molink-core-id-source-test)
 endif()
 
+# The raw-stream relay queue keeps video inside its share and leaves room for
+# one file chunk and control traffic; a refused video frame must not close the
+# link. Real loopback TCP relay endpoint, no browser.
+if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
+  add_executable(molink-core-relay-stream-backlog-test
+    tests/relay_stream_backlog_test.cpp
+    src/transport/relay_stream_transport.cpp
+    src/transport/stream_transport.cpp
+    src/protocol/frame_packet.cpp
+    src/diag_log.cpp
+  )
+  target_include_directories(molink-core-relay-stream-backlog-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-relay-stream-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-relay-stream-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-relay-stream-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-relay-stream-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-relay-stream-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-relay-stream-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME relay_stream_backlog
+    COMMAND molink-core-relay-stream-backlog-test)
+endif()
+
 # Slow-receiver pressure on the real relay transport: a loopback WebSocket
 # server stops reading while file traffic is pushed, and the transport has to
 # apply backpressure instead of growing the client's send queue.

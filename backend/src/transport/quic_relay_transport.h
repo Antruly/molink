@@ -48,7 +48,12 @@ class quic_relay_transport final
 
   bool is_open() const override;
   bool send_text(const std::string& text) override;
+  bool send_text(transport_channel channel, const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
+  bool send_binary(transport_channel channel, const uint8_t* data,
+                   std::size_t len) override;
+  uint64_t take_video_drops() override;
+  std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -59,6 +64,7 @@ class quic_relay_transport final
  private:
   struct pending_write {
     std::size_t size = 0;
+    transport_channel channel = transport_channel::control;
     std::function<void(int)> done;
   };
 
@@ -71,8 +77,8 @@ class quic_relay_transport final
   void fail(const std::string& reason);
   void notify_progress();
   void log_join_failed(const std::string& reason);
-  bool write_bytes(const uint8_t* data, std::size_t len,
-                   std::function<void(int)> done);
+  bool write_bytes(transport_channel channel, const uint8_t* data,
+                   std::size_t len, std::function<void(int)> done);
   void fail_pending();
 
   std::string host_;
@@ -89,6 +95,7 @@ class quic_relay_transport final
   std::shared_ptr<stream_transport> inner_;
   std::deque<pending_write> writes_;
   std::size_t queued_ = 0;
+  std::size_t video_queued_ = 0;
 
   std::string handshake_;
   bool ready_ = false;

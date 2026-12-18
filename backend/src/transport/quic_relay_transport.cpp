@@ -20,11 +20,12 @@
 
 #include "protocol/frame_packet.h"
 #include "transport/relay_join_log.h"
+#include "transport/relay_write_budget.h"
 
 namespace molink {
 namespace {
 
-constexpr std::size_t kMaxBacklogBytes = 8u * 1024u * 1024u;
+constexpr std::size_t kMaxBacklogBytes = kRelayStreamBacklogBytes;
 constexpr std::size_t kMaxHandshakeBytes = 4096;
 
 }  // namespace
@@ -164,7 +165,8 @@ void quic_relay_transport::on_connected(int status) {
   handshake["token"] = token_;
   std::string line = handshake.dump();
   line.push_back('\n');
-  if (write_bytes(reinterpret_cast<const uint8_t*>(line.data()), line.size(),
+  if (write_bytes(transport_channel::control,
+                  reinterpret_cast<const uint8_t*>(line.data()), line.size(),
                   nullptr)) {
     if (!closed_ && !join_acknowledged_) {
       join_acknowledged_ = true;
@@ -226,10 +228,11 @@ void quic_relay_transport::become_ready() {
   relay_join::ok(connect_id_, host_, port_, "quic");
   std::weak_ptr<quic_relay_transport> weak = weak_from_this();
   auto link = std::make_shared<stream_transport>(
-      [weak](const uint8_t* data, std::size_t len) {
+      [weak](transport_channel channel, const uint8_t* data,
+             std::size_t len) {
         auto self = weak.lock();
         if (!self || self->closed_) return false;
-        return self->write_bytes(data, len, nullptr);
+        return self->write_bytes(channel, data, len, nullptr);
       },
       [weak](int, const std::string& reason) {
         auto self = weak.lock();
@@ -263,14 +266,36 @@ bool quic_relay_transport::send_text(const std::string& text) {
   return inner_->send_text(text);
 }
 
+bool quic_relay_transport::send_text(transport_channel channel,
+                                     const std::string& text) {
+  if (channel != transport_channel::control) return false;
+  return send_text(text);
+}
+
 bool quic_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
   if (!ready_ || closed_ || !inner_) return false;
   return inner_->send_binary(data, len);
 }
 
-bool quic_relay_transport::write_bytes(const uint8_t* data, std::size_t len,
+bool quic_relay_transport::send_binary(transport_channel channel,
+                                       const uint8_t* data, std::size_t len) {
+  if (!ready_ || closed_ || !inner_) return false;
+  return inner_->send_binary(channel, data, len);
+}
+
+uint64_t quic_relay_transport::take_video_drops() {
+  return inner_ ? inner_->take_video_drops() : 0;
+}
+
+std::size_t quic_relay_transport::video_backlog_bytes() const {
+  return video_queued_;
+}
+
+bool quic_relay_transport::write_bytes(transport_channel channel,
+                                       const uint8_t* data, std::size_t len,
                                        std::function<void(int)> done) {
 #if !UVCPP_QUIC_ENABLE
+  (void)channel;
   (void)data;
   (void)len;
   if (done) done(-1);
@@ -282,8 +307,17 @@ bool quic_relay_transport::write_bytes(const uint8_t* data, std::size_t len,
     if (done) done(-1);
     return false;
   }
-  if (queued_ + len > kMaxBacklogBytes) {
+  if (!relay_write_fits(channel, len, queued_, kMaxBacklogBytes,
+                        kRelayStreamReserveBytes,
+                        kRelayStreamFileShareBytes)) {
     if (done) done(-1);
+    // Video is obsolete once the queue drains and a file chunk is retried by
+    // the pull loop; refusing either must keep the relay session up. Only a
+    // reliable channel crossing the whole window is a dead peer.
+    if (channel == transport_channel::video ||
+        channel == transport_channel::file) {
+      return false;
+    }
     fail("relay send backlog exceeded");
     return false;
   }
@@ -295,7 +329,8 @@ bool quic_relay_transport::write_bytes(const uint8_t* data, std::size_t len,
     return false;
   }
   queued_ += len;
-  writes_.push_back({len, std::move(done)});
+  if (channel == transport_channel::video) video_queued_ += len;
+  writes_.push_back({len, channel, std::move(done)});
   return true;
 #endif
 }
@@ -305,6 +340,9 @@ void quic_relay_transport::on_write(int status) {
   pending_write write = std::move(writes_.front());
   writes_.pop_front();
   queued_ -= write.size;
+  if (write.channel == transport_channel::video) {
+    video_queued_ -= write.size;
+  }
   if (write.done) write.done(status);
   if (status != 0) fail("relay write failed");
 }
@@ -360,6 +398,7 @@ void quic_relay_transport::fail_pending() {
   std::deque<pending_write> writes;
   writes.swap(writes_);
   queued_ = 0;
+  video_queued_ = 0;
   for (pending_write& write : writes) {
     if (write.done) write.done(-1);
   }

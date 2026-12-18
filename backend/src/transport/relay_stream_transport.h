@@ -51,7 +51,12 @@ class relay_stream_transport final : public relay_session,
 
   bool is_open() const override;
   bool send_text(const std::string& text) override;
+  bool send_text(transport_channel channel, const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
+  bool send_binary(transport_channel channel, const uint8_t* data,
+                   std::size_t len) override;
+  uint64_t take_video_drops() override;
+  std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -63,6 +68,7 @@ class relay_stream_transport final : public relay_session,
   struct link_state;
   struct outbound {
     std::string bytes;
+    transport_channel channel = transport_channel::control;
     std::function<void(int)> done;
   };
 
@@ -76,7 +82,8 @@ class relay_stream_transport final : public relay_session,
   void notify_progress();
   void log_join_failed(const std::string& reason);
 
-  void enqueue(std::string bytes, std::function<void(int)> done);
+  bool enqueue(transport_channel channel, std::string bytes,
+               std::function<void(int)> done);
   void pump();
   void fail_pending();
 
@@ -97,6 +104,7 @@ class relay_stream_transport final : public relay_session,
 
   std::deque<outbound> queue_;
   std::size_t queued_ = 0;
+  std::size_t video_queued_ = 0;
   bool writing_ = false;
   std::string handshake_;
   bool ready_ = false;

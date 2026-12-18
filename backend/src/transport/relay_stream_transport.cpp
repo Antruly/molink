@@ -14,11 +14,12 @@
 
 #include "protocol/frame_packet.h"
 #include "transport/relay_join_log.h"
+#include "transport/relay_write_budget.h"
 
 namespace molink {
 namespace {
 
-constexpr std::size_t kMaxBacklogBytes = 8u * 1024u * 1024u;
+constexpr std::size_t kMaxBacklogBytes = kRelayStreamBacklogBytes;
 constexpr std::size_t kMaxHandshakeBytes = 4096;
 
 }  // namespace
@@ -135,7 +136,7 @@ void relay_stream_transport::on_connected(int status) {
   handshake["token"] = token_;
   std::string line = handshake.dump();
   line.push_back('\n');
-  enqueue(std::move(line), nullptr);
+  enqueue(transport_channel::control, std::move(line), nullptr);
   if (!closed_ && !join_acknowledged_) {
     join_acknowledged_ = true;
     relay_join::acknowledged(connect_id_, host_, port_, protocol_);
@@ -192,12 +193,13 @@ void relay_stream_transport::become_ready() {
   relay_join::ok(connect_id_, host_, port_, protocol_);
   std::weak_ptr<relay_stream_transport> weak = weak_from_this();
   auto link = std::make_shared<stream_transport>(
-      [weak](const uint8_t* data, std::size_t len) {
+      [weak](transport_channel channel, const uint8_t* data,
+             std::size_t len) {
         auto self = weak.lock();
         if (!self || self->closed_) return false;
-        self->enqueue(std::string(reinterpret_cast<const char*>(data), len),
-                      nullptr);
-        return true;
+        return self->enqueue(
+            channel, std::string(reinterpret_cast<const char*>(data), len),
+            nullptr);
       },
       [weak](int, const std::string& reason) {
         auto self = weak.lock();
@@ -229,9 +231,30 @@ bool relay_stream_transport::send_text(const std::string& text) {
   return inner_->send_text(text);
 }
 
+bool relay_stream_transport::send_text(transport_channel channel,
+                                       const std::string& text) {
+  if (channel != transport_channel::control) return false;
+  return send_text(text);
+}
+
 bool relay_stream_transport::send_binary(const uint8_t* data, std::size_t len) {
   if (!ready_ || closed_ || !inner_) return false;
   return inner_->send_binary(data, len);
+}
+
+bool relay_stream_transport::send_binary(transport_channel channel,
+                                         const uint8_t* data,
+                                         std::size_t len) {
+  if (!ready_ || closed_ || !inner_) return false;
+  return inner_->send_binary(channel, data, len);
+}
+
+uint64_t relay_stream_transport::take_video_drops() {
+  return inner_ ? inner_->take_video_drops() : 0;
+}
+
+std::size_t relay_stream_transport::video_backlog_bytes() const {
+  return video_queued_;
 }
 
 void relay_stream_transport::close(int code, const std::string& reason) {
@@ -278,20 +301,34 @@ void relay_stream_transport::fail(const std::string& reason) {
   }
 }
 
-void relay_stream_transport::enqueue(std::string bytes,
+bool relay_stream_transport::enqueue(transport_channel channel,
+                                     std::string bytes,
                                      std::function<void(int)> done) {
   if (closed_ || client_ == nullptr) {
     if (done) done(-1);
-    return;
+    return false;
   }
-  if (queued_ + bytes.size() > kMaxBacklogBytes) {
+  if (!relay_write_fits(channel, bytes.size(), queued_, kMaxBacklogBytes,
+                        kRelayStreamReserveBytes,
+                        kRelayStreamFileShareBytes)) {
     if (done) done(-1);
+    // Video is obsolete by the time the queue drains and a file chunk is
+    // retried by the pull loop, so neither may tear the relay session down.
+    // Only a reliable channel crossing the whole window means the peer
+    // stopped reading.
+    if (channel == transport_channel::video ||
+        channel == transport_channel::file) {
+      return false;
+    }
     fail("relay send backlog exceeded");
-    return;
+    return false;
   }
-  queued_ += bytes.size();
-  queue_.push_back({std::move(bytes), std::move(done)});
+  const std::size_t size = bytes.size();
+  queued_ += size;
+  if (channel == transport_channel::video) video_queued_ += size;
+  queue_.push_back({std::move(bytes), channel, std::move(done)});
   pump();
+  return true;
 }
 
 void relay_stream_transport::pump() {
@@ -302,15 +339,19 @@ void relay_stream_transport::pump() {
   const std::size_t size = entry.bytes.size();
   auto bytes = std::make_shared<std::string>(std::move(entry.bytes));
   auto done = std::move(entry.done);
+  const transport_channel channel = entry.channel;
   std::weak_ptr<relay_stream_transport> weak = weak_from_this();
   const int status = client_->write(
       bytes->data(), bytes->size(),
-      [weak, bytes, size, done](int write_status) {
+      [weak, bytes, size, channel, done](int write_status) {
         if (done) done(write_status);
         auto self = weak.lock();
         if (!self) return;
         self->writing_ = false;
         self->queued_ -= size;
+        if (channel == transport_channel::video) {
+          self->video_queued_ -= size;
+        }
         if (write_status != 0) {
           self->fail("relay write failed");
           return;
@@ -320,6 +361,7 @@ void relay_stream_transport::pump() {
   if (status != 0) {
     writing_ = false;
     queued_ -= size;
+    if (channel == transport_channel::video) video_queued_ -= size;
     if (done) done(status);
     fail("relay write failed");
   }
@@ -329,6 +371,7 @@ void relay_stream_transport::fail_pending() {
   std::deque<outbound> pending;
   pending.swap(queue_);
   queued_ = 0;
+  video_queued_ = 0;
   for (outbound& entry : pending) {
     if (entry.done) entry.done(-1);
   }
