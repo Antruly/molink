@@ -7,7 +7,7 @@ import {
   type HostStats,
   type HostStatsSession,
 } from '../lib/api'
-import { audioVerdict } from '../lib/audio-stats'
+import { audioVerdict, statsAudioQuality } from '../lib/audio-stats'
 import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
@@ -93,7 +93,7 @@ function Metric({
   hint?: string
 }) {
   return (
-    <div className="min-w-0" title={hint}>
+    <div className="min-w-0" title={hint} data-metric={label}>
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted">
         {label}
       </div>
@@ -169,6 +169,15 @@ export function HostStatsCard() {
   // how many kept their formatting, and why the rest lost it.
   const clipboard = clipboardVerdict(stats.clipboard)
   const audio = audioVerdict(stats.audio)
+  const audioQuality = statsAudioQuality(stats.audio?.quality)
+  const audioQualityLabel =
+    audioQuality === 'high'
+      ? t('stats.audioQualityHigh')
+      : audioQuality === 'low'
+        ? t('stats.audioQualityLow')
+        : audioQuality === 'balanced'
+          ? t('stats.audioQualityBalanced')
+          : ''
   const hostInput = inputVerdict(stats.input)
   // The capture backend line says the same words as the home page's screen
   // chip: the real grabber's name, or why the host is on synthetic frames.
@@ -339,6 +348,15 @@ export function HostStatsCard() {
               label={t('stats.audioBitrate')}
               value={formatKbps(stats.audio?.kbps ?? 0)}
             />
+            {audioQualityLabel ? (
+              // Which profile the hub is encoding at; the row above shows the
+              // resulting format, so a profile the core did not report hides
+              // instead of being guessed as the default.
+              <Metric
+                label={t('stats.audioQuality')}
+                value={audioQualityLabel}
+              />
+            ) : null}
           </>
         ) : null}
         {audio?.off ? (

@@ -15,7 +15,10 @@ This probe drives the real web UI in headless Chrome against a real core:
   * reload the page and reopen the same tab: the select still shows `low`
     (it reads the saved value, not a local state copy);
   * pick `high` and back to `balanced`; each step is confirmed through
-    `/api/settings` and the settings file, ending at the default.
+    `/api/settings` and the settings file, ending at the default;
+  * when the host has loopback audio, the home page stats card shows the
+    matching audio quality row (高 / 均衡 / 低), including after the reload.
+    A host without audio prints a note and skips that check.
 
 Usage:
   python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core \\
@@ -123,6 +126,16 @@ async def open_settings(cdp: Cdp) -> None:
     )
 
 
+STATS_QUALITY_JS = r"""
+(() => {
+  const row = document.querySelector('[data-metric="音频质量"]');
+  if (!row) return null;
+  const value = row.children[1];
+  return value ? (value.textContent || '').trim() : null;
+})()
+"""
+
+
 async def select_quality(cdp: Cdp, quality: str) -> str:
     return await cdp.eval(CHANGE_SELECT_JS % json.dumps(quality))
 
@@ -155,6 +168,11 @@ async def run(args: argparse.Namespace) -> int:
             sys.exit("the ready line carried no session token")
         origin = core.ui_url
         print(f"viewer url: {origin}", flush=True)
+        stats_audio = get_json(core.port, "/api/stats", token).get("audio") or {}
+        audio_available = stats_audio.get("available") is True
+        if not audio_available:
+            print("note: stats card audio quality row not exercised "
+                  "(host audio is unavailable on this machine)", flush=True)
 
         chrome = find_chrome(args.chrome)
         profile = workdir / "chrome-profile"
@@ -240,6 +258,26 @@ async def run(args: argparse.Namespace) -> int:
         ok("the settings page shows the host audio quality select "
            "(default balanced)")
 
+        async def expect_stats_quality(quality: str, title: str) -> None:
+            if not audio_available:
+                return
+            label = {"high": "高", "balanced": "均衡", "low": "低"}[quality]
+
+            async def stats_matches() -> bool:
+                return await cdp.eval(STATS_QUALITY_JS) == label
+
+            try:
+                await wait_for(
+                    stats_matches,
+                    f"{title}: the stats card shows audio quality {label}",
+                    timeout=10,
+                )
+            except Exception as error:  # noqa: BLE001 - reported as failure
+                fail(f"{title}: the stats card audio quality did not settle "
+                     f"on {label} ({error})")
+                return
+            ok(f"{title}: the stats card shows audio quality {label}")
+
         async def expect_quality(quality: str, title: str) -> None:
             chosen = await select_quality(cdp, quality)
             if chosen != quality:
@@ -272,6 +310,7 @@ async def run(args: argparse.Namespace) -> int:
                 ),
                 f"{title}: the select settles on {quality}", timeout=8,
             )
+            await expect_stats_quality(quality, title)
 
         await expect_quality("low", "low")
         await expect_quality("high", "high")
@@ -294,6 +333,7 @@ async def run(args: argparse.Namespace) -> int:
         else:
             fail(f"after a page reload the select shows "
                  f"{(reloaded or {}).get('value')!r}, not high")
+        await expect_stats_quality("high", "after reload")
 
         await expect_quality("balanced", "restore balanced")
 

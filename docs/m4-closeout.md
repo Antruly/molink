@@ -163,9 +163,11 @@ ok: /api/stats lists the remaining monitor (1)
   `stats/drop_rate.cpp`。`/api/stats` 仅回环可读，与 `/healthz`、`/api/state`、`/api/device`、
   `/api/info` 共用同一份平台服务描述与显示器布局。
 - 面板：`frontend/src/components/HostStatsCard.tsx`，展示采集后端/状态与耗时、输入注入后端、
-  剪贴板、音频（采样率、码率、静音）、显示器、会话行（承载 transport/path 与回落原因、
+  剪贴板、音频（采样率、码率、质量档位、静音）、显示器、会话行（承载 transport/path 与回落原因、
   视频/音频包数与 kbps、请求/被拒通道、断开按钮）；「宿主内存」悬停显示启动以来峰值
-  （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。
+  （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
+  `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
+  旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
 - 纯逻辑抽在 `frontend/src/lib/{capture,audio,clipboard,display,input,transport}-stats.ts`
   与 `host-congestion.ts` / `host-stream.ts`，各有 `.test.mjs` 单测；宿主运行统计的算术在
   `backend/tests/host_stats_test.cpp`、`pipeline_stats_test.cpp`、`stream_rate_test.cpp`、
