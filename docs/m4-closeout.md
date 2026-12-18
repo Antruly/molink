@@ -103,6 +103,13 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 `balanced`、选 `low` 与 `high` 后 `/api/settings` 与设置文件一致、刷新页面后仍显示
 保存的 `high`、最后回到 `balanced`，见 `docs/linux-audio.md` §13；探针加入
 `Functional` 的 `drag` 作业。
+**页面运行中切换音频质量（0.12.481）**：页面收到 `audio-resume` 后重建 `OpusPlayer`
+的路径此前没有在真实浏览器里验证过。`tools/audio_quality_page_probe.py` 用真实宿主 +
+440 Hz 测试音 + 无头 Chrome 私有 null sink，在一次连接上经设置接口走
+`balanced → low → high → balanced`，每档录制 2 s 浏览器输出：四档均为 440.0 Hz、
+rms 4586–4605，`/api/settings` 与 `/api/stats.audio` 跟随（16000/1、24000/1、48000/2），
+线路包长低/均衡 106–107 B、高 177–178 B，页面标记与唯一会话保持不变，见
+`docs/linux-audio.md` §14。
 
 ## 2. 多显示器
 
@@ -318,6 +325,7 @@ python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core
 python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
+python3 tools/audio_quality_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
 python3 tools/audio_quic_probe.py --core build-quic/molink-core
 ```
