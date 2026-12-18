@@ -83,7 +83,8 @@ capture
       扣出一块视频够不到的额度（`relay_transport` 传 128 KiB），视频饱和时文件分块仍有
       在途空间；直接 WebSocket 路径没有这个调度器，改由 `ws_transport::pending_bytes()`
       把内核发送队列算进在途，并用控制 `ping` 队列探针约束不发 `frame_ack` 的观众
-      （文件份额 56–78%），见 2026-12-18 条目。
+      （文件份额 56–78%），见 2026-12-18 条目。直连 TCP 的主机侧与观众侧队列也按同一口径
+      限额（视频让出 256 KiB 文件份额、控制预留 256 KiB），见 2026-12-18 条目。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -279,6 +280,26 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-18（直接 TCP 写队列按通道限额：视频让出 256 KiB 文件份额，控制预留 256 KiB）
+
+- relay（0.12.493）、直连 WebSocket（0.12.495）、QUIC 直连流（0.12.496）之后，四条有界写入
+  路径里只剩直连 TCP：主机侧 `tcp_listener` 只按总字节 8 MiB 拒绝并把连接关掉（视频也能把
+  队列打满），观众侧 `direct_proxy` 的 `tcp_backlog_admit()` 虽会丢视频，但视频仍能占满整个
+  8 MiB，没有给文件分块留份额，慢链路上文件会撞上 `fail_link`。
+- `tcp_backlog_policy.h` 的 `tcp_backlog_admit()` 改成和其他写入方同一口径：
+  - 新增 `kTcpControlReserveBytes` / `kTcpFileShareBytes`（各 256 KiB）；
+  - control/audio 可用满整个窗口；文件上限 = `窗口 − 256 KiB`；视频上限 = `窗口 − 512 KiB`；
+  - 单帧超过自己份额的视频只在队列为空时放行（大关键帧规则），文件块不享受例外；
+  - `tcp_listener` 改用带通道的写入回调，视频超过份额时返回 false（由会话层请求关键帧），
+    只有可靠通道越过整个窗口才关闭连接。
+- 证据：
+  - `build-quic/molink-core-tcp-backlog-test`：16 项检查 0 失败，新增「视频份额上限 / 视频打满后
+    整个 256 KiB 文件块仍可入队 / 控制预留仍可用 / 音频可用满窗口 / 空队列大视频帧放行」；
+  - 反向验证：把 `kTcpFileShareBytes` 置 0 重编，同一测试 2 项失败（「the file share is 256 KiB」、
+    「video is dropped once its slice is full」），恢复后 16/0；
+  - `ctest --test-dir build-quic -j4` 141 项全过（1 项 skip），`molink-core --version` 报 0.12.497。
+- 版本 0.12.497。
 
 ### 2026-12-18（QUIC 直连流写入窗口按通道限额：控制预留 256 KiB，视频让出 256 KiB 文件份额）
 

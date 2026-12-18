@@ -14,13 +14,17 @@
 #include <net/uvcpp_tcp_server.h>
 #include <ssl/uvcpp_ssl_context.h>
 
+#include "transport/tcp_backlog_policy.h"
+
 namespace molink {
 
 namespace {
 
 /// A slow reader must not make the host buffer an unbounded stream: the
 /// session would rather close (the client reconnects and negotiates another
-/// transport) than grow until the process is OOM-killed.
+/// transport) than grow until the process is OOM-killed. Video is dropped at
+/// its share instead of closing, and part of the window is kept for file and
+/// control traffic (see tcp_backlog_admit).
 constexpr std::size_t kMaxSendBacklogBytes = 8u * 1024u * 1024u;
 
 }  // namespace
@@ -152,25 +156,35 @@ bool tcp_listener::start(const std::string& ip, int port, std::string& error) {
 
         std::shared_ptr<stream_transport> link =
             std::make_shared<stream_transport>(
-                [state](const uint8_t* data, std::size_t len) {
+                [state](transport_channel channel, const uint8_t* data,
+                        std::size_t len) {
                   if (state->closed || state->client == nullptr) return false;
-                  if (state->queued + len > kMaxSendBacklogBytes) {
-                    // Close asynchronously; the pending close callback tells
-                    // the session why.
-                    state->closed = true;
-                    state->queue.clear();
-                    state->queued = 0;
-                    uvcpp::uvcpp_tcp_client* slow = state->client;
-                    state->client = nullptr;
-                    if (slow != nullptr) {
-                      slow->close([state] {
-                        if (state->link) {
-                          state->link->peer_closed(
-                              "TCP send backlog exceeded");
-                        }
-                      });
+                  switch (tcp_backlog_admit(channel, state->queued, len,
+                                            kMaxSendBacklogBytes)) {
+                    case tcp_backlog_action::accept:
+                      break;
+                    case tcp_backlog_action::drop_video:
+                      // The frame is stale by the time the backlog drains;
+                      // the session layer asks the capture for a fresh one.
+                      return false;
+                    case tcp_backlog_action::fail_link: {
+                      // Close asynchronously; the pending close callback
+                      // tells the session why.
+                      state->closed = true;
+                      state->queue.clear();
+                      state->queued = 0;
+                      uvcpp::uvcpp_tcp_client* slow = state->client;
+                      state->client = nullptr;
+                      if (slow != nullptr) {
+                        slow->close([state] {
+                          if (state->link) {
+                            state->link->peer_closed(
+                                "TCP send backlog exceeded");
+                          }
+                        });
+                      }
+                      return false;
                     }
-                    return false;
                   }
                   state->queue.emplace_back(
                       reinterpret_cast<const char*>(data), len);
