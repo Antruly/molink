@@ -205,6 +205,48 @@ void test_newest_keyframe() {
          "a keyframe inside the bound is found");
 }
 
+/// The queue probe for a viewer without frame acknowledgements: due at the
+/// interval, and a probe is held only after its own base latency plus the
+/// allowance; a viewer that never answers is left alone.
+void test_link_probe() {
+  using molink::kLinkProbeIntervalMs;
+  using molink::kLinkQueueAllowanceMs;
+  using molink::link_probe_due;
+  using molink::link_probe_holds_video;
+  constexpr uint64_t now = 200000;
+  expect(link_probe_due(0, now), "a viewer probed never before is due at once");
+  expect(!link_probe_due(now - (kLinkProbeIntervalMs - 1), now),
+         "a probe inside the interval waits its turn");
+  expect(link_probe_due(now - kLinkProbeIntervalMs, now),
+         "a probe exactly at the interval is due");
+  expect(!link_probe_due(now + 1, now),
+         "a probe stamp from the future is not trusted");
+
+  const double base = 5.0;
+  expect(!link_probe_holds_video(0, true, base, now),
+         "no outstanding probe never holds");
+  expect(!link_probe_holds_video(now - 100, false, base, now),
+         "a viewer that never answers is never held");
+  expect(!link_probe_holds_video(
+             now - static_cast<uint64_t>(base + kLinkQueueAllowanceMs) + 1,
+             true, base, now),
+         "a probe inside the allowance does not hold");
+  expect(link_probe_holds_video(
+             now - static_cast<uint64_t>(base + kLinkQueueAllowanceMs), true,
+             base, now),
+         "an overdue probe holds the next picture");
+  expect(!link_probe_holds_video(now + 1, true, base, now),
+         "a probe stamp from the future never holds");
+  expect(!link_probe_holds_video(
+             now - static_cast<uint64_t>(100.0 + kLinkQueueAllowanceMs) + 1,
+             true, 100.0, now),
+         "a link with a slow base latency gets more room");
+  expect(link_probe_holds_video(
+             now - static_cast<uint64_t>(100.0 + kLinkQueueAllowanceMs), true,
+             100.0, now),
+         "the base latency plus the allowance is the limit");
+}
+
 }  // namespace
 
 int main() {
@@ -216,6 +258,7 @@ int main() {
   test_window_holds_send();
   test_ack_window_from_cadence();
   test_window_reference();
+  test_link_probe();
   test_newest_keyframe();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

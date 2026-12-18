@@ -156,6 +156,16 @@ struct session_info {
   /// first ack was in flight -- 30 pictures in the first second of an 18 s
   /// measurement, which is the overshoot the ack window exists to prevent.
   uint64_t viewer_first_send_ms = 0;
+  /// Queue probe for a viewer that does not acknowledge frames: when the
+  /// outstanding `ping` went out (0 = none waiting), the stamp it carried so
+  /// the echoed `pong` can be matched, when the last probe was sent, the
+  /// viewer's smallest measured round trip (its base latency) and whether it
+  /// has ever answered. A viewer that never answers is not held back.
+  uint64_t link_probe_ms = 0;
+  uint64_t link_probe_last_ms = 0;
+  double link_probe_stamp = 0;
+  double link_probe_base_ms = 0;
+  bool link_probe_answered = false;
   /// Identity the client reported in hello; lets a shared chat label who sent
   /// each message when several viewers are connected.
   std::string client_name;
