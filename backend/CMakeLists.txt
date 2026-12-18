@@ -4001,8 +4001,8 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
     src/protocol/frame_packet.cpp
     src/diag_log.cpp
     src/util.cpp
-    src/net/endpoint.cpp
   )
+  molink_link_endpoint_text(molink-core-ws-transport-backlog-test)
   target_include_directories(molink-core-ws-transport-backlog-test PRIVATE src)
   if(UVP_UVCPP_PREFIX)
     target_include_directories(molink-core-ws-transport-backlog-test PRIVATE
