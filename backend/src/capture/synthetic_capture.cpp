@@ -46,7 +46,7 @@ class synthetic_capture : public capture_base {
     }
     monitors_ = make_monitors(options_.synthetic_displays,
                               options_.synthetic_width,
-                              options_.synthetic_height);
+                              options_.synthetic_height, rotation_);
     int initial = options_.display_index;
     if (initial < 0 || initial >= static_cast<int>(monitors_.size())) initial = 0;
     current_.store(initial);
@@ -97,20 +97,25 @@ class synthetic_capture : public capture_base {
   /// Lay out the monitors this source publishes. Every extra monitor is
   /// narrower and shorter than the one before it, which keeps a switch visible
   /// in the frame size and in the welcome list without a display server.
+  /// A quarter-turn rotation swaps width and height, the same way a rotated
+  /// panel reports its rotated mode.
   static std::vector<display_info> make_monitors(int count, int base_width,
-                                                 int base_height) {
+                                                 int base_height,
+                                                 int rotation) {
     if (count < 1) count = 1;
     if (count > 8) count = 8;
+    const bool quarter_turn = rotation == 90 || rotation == 270;
     std::vector<display_info> monitors;
     int x = 0;
     for (int i = 0; i < count; ++i) {
       display_info info;
       info.index = i;
       info.name = "Synthetic " + std::to_string(i + 1);
-      info.width = static_cast<uint16_t>(
-          std::max<int>(160, base_width - i * 80));
-      info.height = static_cast<uint16_t>(
-          std::max<int>(120, base_height - i * 40));
+      int width = std::max<int>(160, base_width - i * 80);
+      int height = std::max<int>(120, base_height - i * 40);
+      if (quarter_turn) std::swap(width, height);
+      info.width = static_cast<uint16_t>(width);
+      info.height = static_cast<uint16_t>(height);
       info.x = x;
       info.y = 0;
       info.input_width = info.width;
@@ -120,6 +125,20 @@ class synthetic_capture : public capture_base {
       monitors.push_back(info);
     }
     return monitors;
+  }
+
+  /// Rotation comes from the hotplug file as `rot=<degrees>` or a bare
+  /// degree value; an absent token means the panels are upright.
+  static int parse_rotation(const std::string& token, int fallback) {
+    if (token.empty()) return 0;
+    std::string text = token;
+    if (text.rfind("rot=", 0) == 0) text = text.substr(4);
+    int degrees = 0;
+    if (std::sscanf(text.c_str(), "%d", &degrees) != 1) return fallback;
+    if (degrees == 0 || degrees == 90 || degrees == 180 || degrees == 270) {
+      return degrees;
+    }
+    return fallback;
   }
 
   bool valid_monitor(int index) const {
@@ -143,10 +162,13 @@ class synthetic_capture : public capture_base {
   /// end-to-end probe unplug the captured monitor without a display server,
   /// through the same display_change_notice path the real backends use.
   ///
-  /// The file holds `<count>` or `<count> <width>x<height>`. The optional
-  /// geometry sets the size of the first monitor (the others keep their
-  /// per-index shrink), so the same file can drive a resize — same monitors,
-  /// new mode — and the notice carries `resize` instead of `hotplug`.
+  /// The file holds `<count>` or `<count> <width>x<height>` with an optional
+  /// trailing `rot=<degrees>` (0/90/180/270). The optional geometry sets the
+  /// size of the first monitor (the others keep their per-index shrink), and
+  /// the rotation applies to every synthetic panel: a quarter turn swaps its
+  /// width and height. That lets the same file drive a resize (notice carries
+  /// `resize`) or a rotation (notice carries `rotate`, the more specific
+  /// reason even when the dimensions change too).
   bool poll_hotplug() {
     if (hotplug_file_.empty()) return false;
     std::ifstream input(hotplug_file_);
@@ -154,6 +176,8 @@ class synthetic_capture : public capture_base {
     if (!(input >> count)) return false;
     std::string geometry;
     input >> geometry;
+    std::string rotation_token;
+    input >> rotation_token;
     int base_width = static_cast<int>(options_.synthetic_width);
     int base_height = static_cast<int>(options_.synthetic_height);
     if (!geometry.empty()) {
@@ -167,9 +191,10 @@ class synthetic_capture : public capture_base {
     }
     if (count < 1) count = 1;
     if (count > 8) count = 8;
+    const int next_rotation = parse_rotation(rotation_token, rotation_);
 
     std::vector<display_info> monitor_list =
-        make_monitors(count, base_width, base_height);
+        make_monitors(count, base_width, base_height, next_rotation);
     std::vector<display_layout_entry> next_layout;
     next_layout.reserve(monitor_list.size());
     for (const display_info& item : monitor_list) {
@@ -179,6 +204,7 @@ class synthetic_capture : public capture_base {
       entry.y = item.y;
       entry.width = item.width;
       entry.height = item.height;
+      entry.rotation = next_rotation;
       entry.primary = item.primary;
       next_layout.push_back(entry);
     }
@@ -196,6 +222,7 @@ class synthetic_capture : public capture_base {
         entry.y = item.y;
         entry.width = item.width;
         entry.height = item.height;
+        entry.rotation = rotation_;
         entry.primary = item.primary;
         layout.push_back(entry);
       }
@@ -206,6 +233,7 @@ class synthetic_capture : public capture_base {
           monitors_[static_cast<std::size_t>(current_.load())].name;
       next_index = next_display_index(next_layout, current_name);
       monitors_ = std::move(monitor_list);
+      rotation_ = next_rotation;
       current_.store(next_index);
       notice.displays = monitors_;
       const display_info& shown =
@@ -369,6 +397,9 @@ class synthetic_capture : public capture_base {
   /// runtime, so readers take monitors_mutex_ (only current_ is atomic).
   mutable std::mutex monitors_mutex_;
   std::vector<display_info> monitors_;
+  /// Rotation the current monitors were published with; only the layout
+  /// comparison and the hotplug file see it.
+  int rotation_ = 0;
   std::atomic<int> current_{0};
   std::atomic<int> requested_display_{-1};
   /// Control file for the simulated hotplug (empty when not configured).

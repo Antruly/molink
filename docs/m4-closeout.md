@@ -241,6 +241,19 @@ index 1（按屏名保留）、canvas 620x360、选择器值 `1`；再改写为 
 53 项检查全过；`tools/display_probe.py` 原有用例（切屏、热插拔回退、首帧关键帧）不变通过；
 `ctest` 135 项 `100% tests passed`。
 
+**显示器旋转（rotate）的页面跟随（0.12.492）**：合成源的 `MOLINK_SYNTHETIC_HOTPLUG_FILE`
+再接受可选的第三段 `rot=<0|90|180|270>`（如 `2 680x400 rot=90`），旋转按真实面板的方式做：
+90/270 度把每台屏的宽高对调，布局项同时带上旋转值，经同一个 `compare_display_layouts`
+比较后发出 `reason=rotate`（旋转比单纯的尺寸变化更具体，优先于 `resize`）。
+`tools/display_page_probe.py` 追加一段：在第二台屏被选中、几何为 680x400 / 600x360 时改写为
+`2 680x400 rot=90`，断言广播 `reason=rotate`、`index=1`、`width=360 height=600`、`displays`
+两台宽度 400 / 360，`/api/stats.display.items` 列出 400x680 与 360x600，页面选择器保持 `1`、
+canvas 变 360x600。本机实测（0.12.492 构建）`DISPLAY PAGE PROBE: PASS`，60 项检查全过
+（新增 7 项）；把 `compare_display_layouts` 的判断顺序改成先 `resize` 后 `rotate` 的变异让探针
+报 `FAIL: the host classifies the quarter turn as reason=rotate (reason=resize)`，改回后
+`DISPLAY PAGE PROBE: PASS`。`env -u LD_LIBRARY_PATH ctest` 135 项 `100% tests passed`（6 项
+skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
+
 ## 3. 统计面板
 
 - 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`

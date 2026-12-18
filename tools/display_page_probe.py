@@ -34,7 +34,10 @@ headless Chrome, connects, opens the quick toolbar, and drives the selector:
     `2 700x400` and `2 680x400` on the selected second monitor): the count
     stays two, the selector keeps its selection, `/api/stats` lists the new
     geometry, the canvas follows the captured monitor and a second viewer
-    sees the broadcast with `reason=resize`.
+    sees the broadcast with `reason=resize`;
+  * rotate the monitors (`2 680x400 rot=90`): a quarter turn swaps the width
+    and height, the selector keeps monitor 1, the canvas follows the rotated
+    mode and the broadcast says `reason=rotate` rather than `resize`.
 
 Usage:
   python3 tools/display_page_probe.py --core backend/build/molink-core \\
@@ -800,6 +803,72 @@ async def run(args: argparse.Namespace) -> int:
                   and int(shape.get("width") or 0) == 600
                   and int(shape.get("height") or 0) == 360,
                   f"the page canvas is 600x360 after the resize (got {shape})")
+
+            # --- rotate: quarter turn, same monitors and sizes swapped ---
+            # A mode change and a rotation both change the reported size, so
+            # the layout comparison has to prefer `rotate` over `resize`; the
+            # page only learns about it from the broadcast and must follow the
+            # rotated canvas while keeping monitor 1 selected.
+            seen = len(resize_viewer.display_messages)
+            host.hotplug_file.write_text("2 680x400 rot=90\n", encoding="utf-8")
+            block, stats, sel, shape = await wait_display(
+                1, 360, 600, (360, 600), timeout=15.0)
+            note = await resize_viewer.wait_display(1, args.timeout, seen)
+            items = (stats.get("display") or {}).get("items") or []
+            print(
+                "after rotating both monitors by 90 degrees: display "
+                "count=%s current=%s %sx%s, select=%s, canvas=%s, reason=%s, "
+                "items=%s"
+                % (block.get("count"), block.get("current"), block.get("width"),
+                   block.get("height"), sel, shape,
+                   (note or {}).get("reason"),
+                   [(i.get("name"), i.get("width"), i.get("height"))
+                    for i in items]),
+                flush=True,
+            )
+            result["phases"]["rotate"] = {
+                "selector": sel, "display": block, "canvas": shape,
+                "broadcast": note, "items": items,
+            }
+            check(isinstance(note, dict) and note.get("reason") == "rotate",
+                  "the host classifies the quarter turn as reason=rotate "
+                  f"(reason={(note or {}).get('reason')})")
+            check(isinstance(note, dict)
+                  and as_int(note.get("index")) == 1
+                  and as_int(note.get("width")) == 360
+                  and as_int(note.get("height")) == 600,
+                  "the rotate broadcast carries the swapped geometry of the "
+                  f"captured monitor ({(note or {}).get('width')}x"
+                  f"{(note or {}).get('height')})")
+            check(isinstance(note, dict)
+                  and len(note.get("displays") or []) == 2
+                  and [int(d.get("width") or 0)
+                       for d in note.get("displays") or []] == [400, 360],
+                  "the rotate broadcast lists both rotated monitors "
+                  f"({[d.get('width') for d in (note or {}).get('displays') or []]})")
+            check(as_int(block.get("count")) == 2
+                  and as_int(block.get("current")) == 1
+                  and int(block.get("width") or 0) == 360
+                  and int(block.get("height") or 0) == 600,
+                  "the host keeps two monitors and captures monitor 1 rotated "
+                  f"(count={block.get('count')} current={block.get('current')} "
+                  f"{block.get('width')}x{block.get('height')})")
+            check(len(items) == 2
+                  and int(items[0].get("width") or 0) == 400
+                  and int(items[0].get("height") or 0) == 680
+                  and int(items[1].get("width") or 0) == 360
+                  and int(items[1].get("height") or 0) == 600,
+                  "/api/stats lists the rotated geometry of both monitors "
+                  f"(items={[(i.get('name'), i.get('width'), i.get('height')) for i in items]})")
+            check(isinstance(sel, dict) and str(sel.get("value")) == "1"
+                  and [o.get("text") for o in sel.get("options") or []]
+                  == ["Synthetic 1", "Synthetic 2"],
+                  "the page selector stays on monitor 1 through the rotation "
+                  f"(selector={sel})")
+            check(isinstance(shape, dict)
+                  and int(shape.get("width") or 0) == 360
+                  and int(shape.get("height") or 0) == 600,
+                  f"the page canvas follows the rotated monitor (got {shape})")
     except Exception as error:  # noqa: BLE001 - reported in the verdict
         check(False, f"{type(error).__name__}: {error}")
     finally:
