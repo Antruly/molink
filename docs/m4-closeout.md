@@ -228,6 +228,19 @@ DISPLAY PAGE PROBE: PASS
 会话。这条路径覆盖的是「页面只从宿主广播得知切屏」的情况，若选择器只读本地状态会
 停在旧值。本机实测（0.12.490 构建）`DISPLAY PAGE PROBE: PASS`，36 项检查全过。
 
+**显示器分辨率变化（resize）的页面跟随（0.12.491）**：合成源的 `MOLINK_SYNTHETIC_HOTPLUG_FILE`
+此前只识别显示器数量（`2`），只覆盖拔插；现在同一份文件可写 `<数量> <W>x<H>`（如 `2 720x420`，
+第一台屏的基准尺寸，其余仍按索引递减），并用 `compare_display_layouts` 判定原因为
+`hotplug` 还是 `resize`，走 X11 / Windows 后端相同的 `display_change_notice` → `display` 广播
+路径。`tools/display_page_probe.py` 在该文件上追加三段：两台屏改写为 720x420 / 640x380，
+宿主 `count=2 current=0`、`/api/stats.display.items` 列出新尺寸、canvas 变 720x420、选择器仍列
+`Synthetic 1` / `Synthetic 2` 且值 `0`；经选择器切到第二台后改写为 700x400，捕获仍停在
+index 1（按屏名保留）、canvas 620x360、选择器值 `1`；再改写为 680x400 并另开一个协议观看端，
+广播 `reason=resize`、`index=1`、`width=600 height=360`、`displays` 两台宽度 680 / 600，
+页面选择器保持 `1`、canvas 600x360。本机实测（0.12.491 构建）`DISPLAY PAGE PROBE: PASS`，
+53 项检查全过；`tools/display_probe.py` 原有用例（切屏、热插拔回退、首帧关键帧）不变通过；
+`ctest` 135 项 `100% tests passed`。
+
 ## 3. 统计面板
 
 - 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`

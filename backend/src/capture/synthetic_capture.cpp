@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -43,7 +44,9 @@ class synthetic_capture : public capture_base {
     if (const char* path = std::getenv("MOLINK_SYNTHETIC_HOTPLUG_FILE")) {
       if (*path) hotplug_file_ = path;
     }
-    monitors_ = make_monitors(options_, options_.synthetic_displays);
+    monitors_ = make_monitors(options_.synthetic_displays,
+                              options_.synthetic_width,
+                              options_.synthetic_height);
     int initial = options_.display_index;
     if (initial < 0 || initial >= static_cast<int>(monitors_.size())) initial = 0;
     current_.store(initial);
@@ -94,8 +97,8 @@ class synthetic_capture : public capture_base {
   /// Lay out the monitors this source publishes. Every extra monitor is
   /// narrower and shorter than the one before it, which keeps a switch visible
   /// in the frame size and in the welcome list without a display server.
-  static std::vector<display_info> make_monitors(const capture_options& options,
-                                                 int count) {
+  static std::vector<display_info> make_monitors(int count, int base_width,
+                                                 int base_height) {
     if (count < 1) count = 1;
     if (count > 8) count = 8;
     std::vector<display_info> monitors;
@@ -105,9 +108,9 @@ class synthetic_capture : public capture_base {
       info.index = i;
       info.name = "Synthetic " + std::to_string(i + 1);
       info.width = static_cast<uint16_t>(
-          std::max<int>(160, static_cast<int>(options.synthetic_width) - i * 80));
+          std::max<int>(160, base_width - i * 80));
       info.height = static_cast<uint16_t>(
-          std::max<int>(120, static_cast<int>(options.synthetic_height) - i * 40));
+          std::max<int>(120, base_height - i * 40));
       info.x = x;
       info.y = 0;
       info.input_width = info.width;
@@ -136,27 +139,57 @@ class synthetic_capture : public capture_base {
   }
 
   /// Re-read the hotplug control file, when one was configured, and apply a
-  /// new monitor count. Only the synthetic source uses this: it lets the
+  /// new monitor list. Only the synthetic source uses this: it lets the
   /// end-to-end probe unplug the captured monitor without a display server,
   /// through the same display_change_notice path the real backends use.
+  ///
+  /// The file holds `<count>` or `<count> <width>x<height>`. The optional
+  /// geometry sets the size of the first monitor (the others keep their
+  /// per-index shrink), so the same file can drive a resize — same monitors,
+  /// new mode — and the notice carries `resize` instead of `hotplug`.
   bool poll_hotplug() {
     if (hotplug_file_.empty()) return false;
     std::ifstream input(hotplug_file_);
     int count = 0;
     if (!(input >> count)) return false;
+    std::string geometry;
+    input >> geometry;
+    int base_width = static_cast<int>(options_.synthetic_width);
+    int base_height = static_cast<int>(options_.synthetic_height);
+    if (!geometry.empty()) {
+      int width = 0;
+      int height = 0;
+      if (std::sscanf(geometry.c_str(), "%dx%d", &width, &height) == 2 &&
+          width > 0 && height > 0) {
+        base_width = width;
+        base_height = height;
+      }
+    }
+    if (count < 1) count = 1;
+    if (count > 8) count = 8;
+
+    std::vector<display_info> monitor_list =
+        make_monitors(count, base_width, base_height);
+    std::vector<display_layout_entry> next_layout;
+    next_layout.reserve(monitor_list.size());
+    for (const display_info& item : monitor_list) {
+      display_layout_entry entry;
+      entry.name = item.name;
+      entry.x = item.x;
+      entry.y = item.y;
+      entry.width = item.width;
+      entry.height = item.height;
+      entry.primary = item.primary;
+      next_layout.push_back(entry);
+    }
+
     display_change_notice notice;
     int next_index = 0;
     {
       std::lock_guard<std::mutex> lock(monitors_mutex_);
-      if (count < 1) count = 1;
-      if (count > 8) count = 8;
-      if (count == static_cast<int>(monitors_.size())) return false;
-      const std::string current_name =
-          monitors_[static_cast<std::size_t>(current_.load())].name;
-      std::vector<display_info> monitor_list = make_monitors(options_, count);
       std::vector<display_layout_entry> layout;
-      layout.reserve(monitor_list.size());
-      for (const display_info& item : monitor_list) {
+      layout.reserve(monitors_.size());
+      for (const display_info& item : monitors_) {
         display_layout_entry entry;
         entry.name = item.name;
         entry.x = item.x;
@@ -166,7 +199,12 @@ class synthetic_capture : public capture_base {
         entry.primary = item.primary;
         layout.push_back(entry);
       }
-      next_index = next_display_index(layout, current_name);
+      const display_change_reason reason =
+          compare_display_layouts(layout, next_layout);
+      if (reason == display_change_reason::none) return false;
+      const std::string current_name =
+          monitors_[static_cast<std::size_t>(current_.load())].name;
+      next_index = next_display_index(next_layout, current_name);
       monitors_ = std::move(monitor_list);
       current_.store(next_index);
       notice.displays = monitors_;
@@ -177,8 +215,8 @@ class synthetic_capture : public capture_base {
       notice.height = shown.height;
       notice.primary = shown.primary;
       notice.scale = shown.scale;
+      notice.reason = reason;
     }
-    notice.reason = display_change_reason::hotplug;
     note_display_change(std::move(notice));
     return true;
   }
