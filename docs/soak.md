@@ -258,6 +258,17 @@ soak progress: running
 就不显示，不臆造）；出现失败或 `FAIL:` 行时一起列出，已结束的日志会改成
 `soak progress: finished` 并附上三行摘要（不再给 eta，也不重复打印推算的延迟行）。
 
+### 探针读超时留出宿主卡顿余量（0.12.486）
+
+`soak_test.py` 的健康周期约 0.2 s；各阶段等待上限只用来判定「宿主真的不再应答」。
+2026-12-18 两轮 24h（0.12.445 与 0.12.464）在同一时刻各失败了一个周期
+（`[...] terminal FAIL (terminal TimeoutError: )`）：本机并行编译占满磁盘 IO，
+宿主日志出现约 3.5 s 的 WS 升级停顿，旧探针的终端输出读超时 3 s 先到，
+两台存活宿主被记成失败；之后又都是正常周期。现在每次读等 10 s、每阶段上限 20 s
+（欢迎阶段 30 s），仍能在单个周期内发现真挂死。`tools/test_soak_timeouts.py`
+用本地假宿主固定两个方向：4.0 s 终端停顿通过、终端永不 `term-opened` 失败；
+该测试在 `version-sources` 作业每个 PR 运行。
+
 ## 4. 已知限制
 
 - RSS 采样要求探针与宿主在同一台机器（Linux `/proc`、Windows `tasklist`、macOS `ps`
