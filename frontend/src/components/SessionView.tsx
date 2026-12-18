@@ -652,11 +652,18 @@ export function SessionView({
     audioBackend === ''
       ? ''
       : t('session.audioBackendHint', { backend: audioBackend })
-  // The host's audio quality profile: starts from the welcome and follows the
-  // host's audio resume markers when the profile is switched while connected.
-  const [audioQuality, setAudioQuality] = useState<AudioQuality | ''>(() =>
-    welcomeAudioQuality(welcome),
-  )
+  // The host's audio quality profile: the welcome names it at connect; a live
+  // switch arrives as an audio resume marker and is remembered against the
+  // profile the welcome announced, so a reconnect re-anchors on the new welcome.
+  const welcomeQuality = welcomeAudioQuality(welcome)
+  const [audioQualityLive, setAudioQualityLive] = useState<{
+    base: AudioQuality | ''
+    quality: AudioQuality
+  } | null>(null)
+  const audioQuality =
+    audioQualityLive !== null && audioQualityLive.base === welcomeQuality
+      ? audioQualityLive.quality
+      : welcomeQuality
   const audioQualityLabel =
     audioQuality === 'high'
       ? t('stats.audioQualityHigh')
@@ -842,20 +849,19 @@ export function SessionView({
     () => sessionConnection(tab.id),
     [tab.id],
   )
-  // The welcome names the profile at connect; a live switch reaches the page
-  // as an audio resume marker, which carries the new profile name.
-  useEffect(() => {
-    setAudioQuality(welcomeAudioQuality(welcome))
-  }, [welcome])
+  // A live switch reaches the page as an audio resume marker, which carries
+  // the new profile name.
   useEffect(() => {
     const conn = connection()
     if (!conn) return
     return conn.addListener((event) => {
       if (event.kind !== 'audio-resume' || event.quality === undefined) return
       const next = statsAudioQuality(event.quality)
-      if (next !== '') setAudioQuality(next)
+      if (next !== '') {
+        setAudioQualityLive({ base: welcomeQuality, quality: next })
+      }
     })
-  }, [connection, tab.phase])
+  }, [connection, tab.phase, welcomeQuality])
   /// The queue outlives reconnects (same tab id); its send callback resolves
   /// the live connection every time so a reconnect needs no new queue.
   const pointerInput = useCallback(() => {
