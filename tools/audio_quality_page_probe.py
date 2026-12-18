@@ -87,6 +87,25 @@ SIZE_BOUNDS = {
     "high": (150.0, 230.0),
 }
 EXPECTED_FORMAT = {"low": (16000, 1), "balanced": (24000, 1), "high": (48000, 2)}
+QUALITY_LABEL = {"high": "高", "balanced": "均衡", "low": "低"}
+# The speaker button's tooltip names backend and quality profile. The session
+# toolbar starts collapsed to a floating "quick actions" button; click it (a
+# no-op when the audio button is already mounted) and let the next poll read
+# the title. The page is opened with the zh-CN locale so the label is fixed.
+AUDIO_TOOLTIP_JS = (
+    "(() => {"
+    " const hasTitle = (el) =>"
+    "  (el.getAttribute('title') || '').includes('音频质量：');"
+    " let found = Array.from(document.querySelectorAll('button')).find(hasTitle);"
+    " if (!found) {"
+    "  const opener = Array.from(document.querySelectorAll('button')).find("
+    "   (el) => (el.getAttribute('title') || '') === '快捷操作');"
+    "  if (opener) opener.click();"
+    " }"
+    " found = Array.from(document.querySelectorAll('button')).find(hasTitle);"
+    " return found ? (found.getAttribute('title') || '') : '';"
+    "})()"
+)
 
 
 def steady_analysis(samples: list[int], rate: int, block_seconds: float = 0.125) -> dict:
@@ -338,6 +357,18 @@ async def run(args: argparse.Namespace) -> int:
                 f"the page session never sent audio (sessions={len(rows)})")
         session_name = rows[0].get("session") or ""
 
+        async def tooltip_for(want: str, timeout: float = 5.0) -> str:
+            deadline = time.monotonic() + timeout
+            last = ""
+            while time.monotonic() < deadline:
+                value = await cdp.eval(AUDIO_TOOLTIP_JS)
+                if isinstance(value, str):
+                    last = value
+                    if f"音频质量：{want}" in value:
+                        return value
+                await asyncio.sleep(0.1)
+            return last
+
         for index, quality in enumerate(LADDER):
             if index > 0:
                 reply = post_settings(host.port, api_token,
@@ -402,6 +433,10 @@ async def run(args: argparse.Namespace) -> int:
             settings = http_json(host.port, "/api/settings", token=api_token)
             check(settings.get("audio_quality") == quality,
                   f"{quality}: /api/settings reports audio_quality={quality}")
+            tooltip = await tooltip_for(QUALITY_LABEL[quality])
+            check(f"音频质量：{QUALITY_LABEL[quality]}" in (tooltip or ""),
+                  f"{quality}: the speaker tooltip names the profile "
+                  f"({tooltip!r})")
             want_rate, want_channels = EXPECTED_FORMAT[quality]
             check(audio.get("quality") == quality
                   and int(audio.get("sample_rate") or 0) == want_rate

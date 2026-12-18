@@ -106,6 +106,12 @@ async def segment(core: Core, quality: str, label: str, result: dict,
         fmt = viewer.welcome.get("audio_format") or {}
         got_rate = int(fmt.get("rate") or 0)
         got_channels = int(fmt.get("channels") or 0)
+        got_quality = viewer.welcome.get("audio_quality")
+        if got_quality != quality:
+            fail(f"{label}: welcome audio_quality said {got_quality!r}, "
+                 f"expected {quality!r}")
+        else:
+            ok(f"{label}: welcome names the audio quality profile {quality}")
         started = await viewer.start()
         if got_rate != want_rate or got_channels != want_channels:
             fail(f"{label}: welcome audio_format said {got_rate}/{got_channels}, "
@@ -123,6 +129,7 @@ async def segment(core: Core, quality: str, label: str, result: dict,
         record = {
             "label": label, "quality": quality,
             "welcome_format": {"rate": got_rate, "channels": got_channels},
+            "welcome_quality": got_quality,
             "codec": started.get("codec"),
             "packets": packets, "avg_bytes": round(avg, 1),
             "frames": viewer.frames, "rms": round(viewer.rms, 1),

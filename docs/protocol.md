@@ -433,7 +433,7 @@ Web 前端按标签页的用途声明，不再依赖旧客户端默认值（0.12
 | type | 字段 | 说明 |
 |---|---|---|
 | `hello_required` | `protocol`, `protocol_min`, `protocol_max`, `service`, `version` | 等待鉴权；`protocol_min..protocol_max` 是主机能服务的版本区间 |
-| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合；采集不是原生后端时另有 `capture_note`（原因，与 `/healthz` 同源）；本机没有可用的回环音频后端时 `audio` 为 `false` 并另有 `audio_note`（原因，与 `/healthz` 的 `services.audio_note` 同源）；音频可用时另有 `audio_backend`（采集后端名，与 `/healthz` 的 `services.audio` 相同） |
+| `welcome` | `session`, `session_id`, `session_token`, `protocol`, `service`, `version`, `transport`, `transport_path`, `transports`, `transport_ports`, `tiles`, `displays`, `display_index`, `channels`, `channels_declared` | 鉴权成功；`transport` 是线路协议（websocket/quic/udp），`transport_path` 是数据通路（direct/p2p/relay），两者独立；`displays` 为可切换显示器列表；`session_token` 用于重连免扣验证码次数；`channels` 是本会话实际可用的通道集合；采集不是原生后端时另有 `capture_note`（原因，与 `/healthz` 同源）；本机没有可用的回环音频后端时 `audio` 为 `false` 并另有 `audio_note`（原因，与 `/healthz` 的 `services.audio_note` 同源）；音频可用时另有 `audio_backend`（采集后端名，与 `/healthz` 的 `services.audio` 相同）、`audio_quality`（当前主机音频质量档位 `high`/`balanced`/`low`，与 `/api/settings` 同源；旧宿主不带） |
 | `ping` | `t` | 应用层心跳，每 15 秒 |
 | `pong` | `t`, `server_ms` | 对客户端 ping 的回应 |
 | `access-requested` | `id` | 已登记免密请求，等待本机用户审批 |
@@ -988,6 +988,7 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
 - 客户端 → 核心：`{"type":"audio","action":"start"}` / `{"type":"audio","action":"stop"}`；
   start 回复 `{"type":"audio","action":"started","sample_rate":48000,"channels":2,"bits":16,"codec":"opus"}`。
 - welcome 中 `audio` 表示能力，`audio_format` 给出 `sample_rate` / `channels` / `bits` / `codec`。
+  音频可用时 welcome 另带 `audio_quality`（当前档位，0.12.483 起）。
   包类型 `0x13` 携带裸音频：`codec=pcm` 时是交错 16-bit PCM，`codec=opus` 时是
   20 ms 一个的 Opus 包（`audio_format.frame_ms=20`，`bitrate` 为编码目标）。
 - **Opus 协商**：客户端在 hello 里声明 `capabilities.audio.opus=true`（或扁平
@@ -995,7 +996,8 @@ X11 的屏幕抓取**不包含鼠标光标**，服务端单独发送形状与位
   libopus 可用、且当前采样率/声道是 Opus 能表示的组合时才回 `codec=opus`，否则
   照旧发 PCM。老客户端什么都不发，因此行为不变。
 - 静音门重开或音质档变化时，宿主先发一条 `{"type":"audio","action":"resume",
-  "rate":..,"channels":..,"codec":"opus"}` 再发第一个包；包上的 resume 标志与
+  "rate":..,"channels":..,"codec":"opus","quality":"high|balanced|low"}` 再发第一个包
+  （`quality` 自 0.12.483 起带上，旧宿主不带）；包上的 resume 标志与
   这条消息等价。客户端按 `codec` 换播放器（PCM→AudioBuffer，Opus→`AudioDecoder`）。
 - 采集后端：Windows WASAPI 渲染回环、Linux PulseAudio/PipeWire monitor；macOS
   仍是空实现（`audio=false`）。

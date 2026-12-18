@@ -89,7 +89,13 @@ import { keyToCode, normalizeKeyCode } from '../lib/key-code'
 import { splitImeText } from '../lib/ime-text'
 import { FADE_OPACITY_CLASS } from '../lib/proximity-fade'
 import { hostCaptureStalled } from '../lib/capture-liveness'
-import { welcomeAudioBackend, welcomeAudioNote } from '../lib/audio-stats'
+import {
+  statsAudioQuality,
+  welcomeAudioBackend,
+  welcomeAudioNote,
+  welcomeAudioQuality,
+} from '../lib/audio-stats'
+import type { AudioQuality } from '../lib/audio-quality'
 import { useProximityFade } from '../lib/use-proximity-fade'
 import { Codec, codecName } from '../lib/protocol'
 import { needsReconnect, type SessionToast } from '../lib/session-alerts'
@@ -646,9 +652,27 @@ export function SessionView({
     audioBackend === ''
       ? ''
       : t('session.audioBackendHint', { backend: audioBackend })
+  // The host's audio quality profile: starts from the welcome and follows the
+  // host's audio resume markers when the profile is switched while connected.
+  const [audioQuality, setAudioQuality] = useState<AudioQuality | ''>(() =>
+    welcomeAudioQuality(welcome),
+  )
+  const audioQualityLabel =
+    audioQuality === 'high'
+      ? t('stats.audioQualityHigh')
+      : audioQuality === 'balanced'
+        ? t('stats.audioQualityBalanced')
+        : audioQuality === 'low'
+          ? t('stats.audioQualityLow')
+          : ''
+  const audioQualityHint =
+    audioQualityLabel === ''
+      ? ''
+      : t('session.audioQualityHint', { quality: audioQualityLabel })
   const audioToggleLabel =
     (audioOn ? t('session.audioOff') : t('session.audioOn')) +
-    (audioBackendHint === '' ? '' : ` · ${audioBackendHint}`)
+    (audioBackendHint === '' ? '' : ` · ${audioBackendHint}`) +
+    (audioQualityHint === '' ? '' : ` · ${audioQualityHint}`)
   // A manual mute sticks for this connection; the preference only decides
   // what happens when a session comes up.
   const audioMutedRef = useRef(false)
@@ -818,6 +842,20 @@ export function SessionView({
     () => sessionConnection(tab.id),
     [tab.id],
   )
+  // The welcome names the profile at connect; a live switch reaches the page
+  // as an audio resume marker, which carries the new profile name.
+  useEffect(() => {
+    setAudioQuality(welcomeAudioQuality(welcome))
+  }, [welcome])
+  useEffect(() => {
+    const conn = connection()
+    if (!conn) return
+    return conn.addListener((event) => {
+      if (event.kind !== 'audio-resume' || event.quality === undefined) return
+      const next = statsAudioQuality(event.quality)
+      if (next !== '') setAudioQuality(next)
+    })
+  }, [connection, tab.phase])
   /// The queue outlives reconnects (same tab id); its send callback resolves
   /// the live connection every time so a reconnect needs no new queue.
   const pointerInput = useCallback(() => {

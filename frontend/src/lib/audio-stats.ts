@@ -59,6 +59,18 @@ export function statsAudioQuality(quality: unknown): AudioQuality | '' {
     : ''
 }
 
+/// A session's `welcome.audio_quality`: the host's loopback profile
+/// (high/balanced/low), as the viewer toolbar names it. Empty when `audio` is
+/// not true, or when an older host omits the field or sends a profile this
+/// build does not know — the toolbar then leaves the quality out instead of
+/// claiming the default `balanced`.
+export function welcomeAudioQuality(
+  welcome: { audio?: boolean; audio_quality?: unknown } | null | undefined,
+): AudioQuality | '' {
+  if (!welcome || welcome.audio !== true) return ''
+  return statsAudioQuality(welcome.audio_quality)
+}
+
 /// Null when the core does not report the block at all.
 export function audioVerdict(
   audio: HostAudioCounts | null | undefined,
