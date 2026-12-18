@@ -84,7 +84,9 @@ capture
       在途空间；直接 WebSocket 路径没有这个调度器，改由 `ws_transport::pending_bytes()`
       把内核发送队列算进在途，并用控制 `ping` 队列探针约束不发 `frame_ack` 的观众
       （文件份额 56–78%），见 2026-12-18 条目。直连 TCP 的主机侧与观众侧队列也按同一口径
-      限额（视频让出 256 KiB 文件份额、控制预留 256 KiB），见 2026-12-18 条目。
+      限额（视频让出 256 KiB 文件份额、控制预留 256 KiB），见 2026-12-18 条目。直连
+      WebSocket 的 file/control/audio 写入同样按通道限额（视频 256 KiB、文件份额 256 KiB、
+      控制预留 128 KiB），见 2026-12-19 条目。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -280,6 +282,38 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-19（直连 WebSocket 写入窗口按通道限额：视频 256 KiB、文件份额 256 KiB、控制预留 128 KiB）
+
+- 0.12.493 起 relay、QUIC 流、直连 TCP、raw-stream 中继和直连 WebSocket 都收紧了视频窗口，但
+  直连 WebSocket（`ws_transport`，`/ws/session` 路径）的 `send_binary(channel)` 只检查 video：
+  file 分块、control 与 audio 仍绕过窗口直接进 libuvcpp 写队列，观众停止读取时队列可以无限
+  增长（文件分块和终端/控制消息一起排在后面）。
+- `ws_transport` 现在按和其他写入方同一口径限额（`relay_write_budget.h` 新增
+  `kRelayWebSocketWindowBytes` = 640 KiB、`kRelayWebSocketReserveBytes` = 128 KiB）：
+  - control/audio 可用满 640 KiB 窗口；文件上限 = 512 KiB；视频上限 = 256 KiB（与改前相同，
+    窗口的增量正好是 256 KiB 文件份额）；单帧超过份额的视频仍只在空队列时放行（大关键帧
+    规则），文件块不享受例外；
+  - `send_binary(channel)` 与新增的 `send_text(channel, text)` 都先过 `admit_channel()`：
+    视频被拒时计入 `take_video_drops()`，文件分块被拒时返回 false 由拉取循环重试同一偏移；
+    control/audio 连整个窗口都放不下时按 TCP/relay 的语义以 1008 关闭会话（对端已不读）。
+- 证据：
+  - 新增 `backend/tests/ws_transport_backlog_test.cpp`：真实 loopback WebSocket 对端（握手后
+    客户端停掉事件循环不读），由 `ws_transport` 在宿主循环线程上依次发送，`ws backlog:
+    video 4 frames (258048 B), drops 1`、`ws transport backlog: 0 failure(s)`，0 失败；断言
+    视频恰好填到 256 KiB 份额、下一帧被拒、整块 256 KiB 文件仍入队、第二个文件块被拒、控制
+    文本与音频仍可发，恢复读取后全部送达。
+  - 反向验证：把 `send_binary(channel)` 改回只拦 video 重编，同一用例 5 项失败（下一文件块
+    未被拒、控制/音频/控制消息送达等）并退出 1；恢复后 0 失败。
+  - `molink-core-switchable-test`：57 项检查 0 失败（`relay_write_fits` 的 WebSocket 拆分新增
+    7 项：视频份额仍 256 KiB、文件 256 KiB 分块在视频打满时可入、文件停在 512 KiB bulk 上限、
+    控制预留仍可用、audio 可用剩余窗口）。
+  - 端到端 `relay_slow_consumer.py --synthetic --rates 1.5 --size-mib 4` 退出码 0：文件
+    4194304/4194304 字节、sha256 一致、份额 75.8%，控制中位 236 ms / 最大 872 ms。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：144 项全过（1 项 skip：
+    `update_network`），18.72 s；`tools/check-version-sources.sh` 报 0.12.501；platform
+    branches / includes 两项通过。
+- 版本 0.12.501。
 
 ### 2026-12-19（WebSocket 中继写窗口的文件份额与其余写入路径统一为 256 KiB）
 

@@ -15,10 +15,18 @@ namespace molink {
 inline constexpr std::size_t kRelayStreamBacklogBytes = 8u * 1024u * 1024u;
 inline constexpr std::size_t kRelayStreamReserveBytes = 256u * 1024u;
 inline constexpr std::size_t kRelayStreamFileShareBytes = 256u * 1024u;
-/// File share of the WebSocket relay writer's 1 MiB window. Same 256 KiB file
-/// share as the direct TCP / QUIC / stream writers so one file chunk fits
-/// while video saturates the link.
+/// File share of the WebSocket writers (the direct `ws_transport` session and
+/// the 1 MiB WebSocket relay). Same 256 KiB file share as the direct TCP /
+/// QUIC / stream writers so one file chunk fits while video saturates the link.
 inline constexpr std::size_t kRelayWebSocketFileShareBytes = 256u * 1024u;
+/// Direct WebSocket writer window (`ws_transport`). A websocket write queue
+/// holds whole messages, so it passes a tighter latency budget than the relay
+/// writer: control and audio keep a 128 KiB reserve, video stops at the remaining
+/// 256 KiB (about one keyframe), and the 256 KiB file share is carved out of
+/// video's reach so one file chunk still fits while video saturates the link.
+/// Control and audio may use the whole window.
+inline constexpr std::size_t kRelayWebSocketWindowBytes = 640u * 1024u;
+inline constexpr std::size_t kRelayWebSocketReserveBytes = 128u * 1024u;
 
 // Leave space for control/audio on a shared TCP write queue. A legal video
 // frame larger than the normal window is allowed only with no writes pending;

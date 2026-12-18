@@ -488,20 +488,53 @@ void test_relay_write_budget_reserves_control_space() {
   // A websocket send queue holds whole messages, so it gets a tighter latency
   // budget than the relay writer: the same frame that fits 1 MiB is refused
   // once a third of that is already waiting.
-  constexpr std::size_t ws_window = 384 * 1024;
-  constexpr std::size_t ws_reserved = 128 * 1024;
+  constexpr std::size_t ws_window = molink::kRelayWebSocketWindowBytes;
+  constexpr std::size_t ws_reserved = molink::kRelayWebSocketReserveBytes;
+  constexpr std::size_t ws_file_share = molink::kRelayWebSocketFileShareBytes;
   expect(molink::relay_write_fits(transport_channel::video, 64 * 1024, 0,
-                                  ws_window, ws_reserved),
+                                  ws_window, ws_reserved, ws_file_share),
          "a websocket frame fits an empty queue");
   expect(!molink::relay_write_fits(transport_channel::video, 64 * 1024,
-                                  200 * 1024, ws_window, ws_reserved),
+                                  200 * 1024, ws_window, ws_reserved,
+                                  ws_file_share),
          "a websocket frame is refused once the queue is backed up");
   expect(molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024, 0,
-                                  ws_window, ws_reserved),
+                                  ws_window, ws_reserved, ws_file_share),
          "a large keyframe still goes out on an empty websocket queue");
-  expect(molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024,
-                                  1024, ws_window, ws_reserved) == false,
+  expect(!molink::relay_write_fits(transport_channel::video, 2 * 1024 * 1024,
+                                   1024, ws_window, ws_reserved,
+                                   ws_file_share),
          "a websocket frame above the video share waits for an empty queue");
+  // The direct websocket keeps video at the same 256 KiB as before (the window
+  // grew by the file share) and gates file/control on the same split as the
+  // other writers: one 256 KiB file chunk fits beside saturated video and
+  // control still has its 128 KiB reserve above the 512 KiB bulk limit.
+  expect(ws_window - ws_reserved - ws_file_share == 256 * 1024,
+         "direct websocket video share stays 256 KiB");
+  expect(!molink::relay_write_fits(transport_channel::video, 64 * 1024,
+                                   256 * 1024, ws_window, ws_reserved,
+                                   ws_file_share),
+         "websocket video stops at its 256 KiB share");
+  expect(molink::relay_write_fits(transport_channel::file, 256 * 1024,
+                                  256 * 1024, ws_window, ws_reserved,
+                                  ws_file_share),
+         "a 256 KiB websocket file chunk fits while video saturates");
+  expect(!molink::relay_write_fits(transport_channel::file, 256 * 1024,
+                                   512 * 1024, ws_window, ws_reserved,
+                                   ws_file_share),
+         "websocket file writes stop at the bulk limit");
+  expect(molink::relay_write_fits(transport_channel::control, 1024,
+                                  512 * 1024, ws_window, ws_reserved,
+                                  ws_file_share),
+         "websocket control still fits after video and a file chunk");
+  expect(!molink::relay_write_fits(transport_channel::control, 1024,
+                                   640 * 1024, ws_window, ws_reserved,
+                                   ws_file_share),
+         "websocket control is refused only when the whole window is full");
+  expect(molink::relay_write_fits(transport_channel::audio, 1024,
+                                  639 * 1024, ws_window, ws_reserved,
+                                  ws_file_share),
+         "websocket audio may use the rest of the window");
 }
 
 void test_relay_scheduler_keeps_file_share_under_video_load() {
