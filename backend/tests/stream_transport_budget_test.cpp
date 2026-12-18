@@ -30,6 +30,13 @@ void expect(bool condition, const char* what) {
 using namespace molink;
 
 constexpr std::size_t kWindow = 4u * 1024u * 1024u;
+// What the transport keeps free inside a bounded window: control/audio keep
+// their reserve and video leaves the file share alone. The constants are read
+// from the class so the test cannot drift from the implementation.
+constexpr std::size_t kControlReserve = stream_transport::kControlReserveBytes;
+constexpr std::size_t kFileShare = stream_transport::kFileShareBytes;
+constexpr std::size_t kFileLimit = kWindow - kControlReserve;
+constexpr std::size_t kVideoLimit = kWindow - kControlReserve - kFileShare;
 
 std::vector<uint8_t> make_packet(protocol::packet_type type, std::size_t body) {
   protocol::packet packet;
@@ -86,16 +93,16 @@ int main() {
     expect(packet_size == chunk, "test chunk has the intended size");
 
     std::size_t sent = 0;
-    while (sent + packet_size <= kWindow) {
+    while (sent + packet_size <= kFileLimit) {
       expect(link.send_binary(transport_channel::file, packet.data(),
                               packet.size()),
-             "file chunks inside the window are accepted");
+             "file chunks inside the file limit are accepted");
       sent += packet_size;
     }
     expect(link.inflight_bytes() == sent, "in-flight equals the accepted bytes");
     expect(!link.send_binary(transport_channel::file, packet.data(),
                              packet.size()),
-           "a chunk past the window is refused");
+           "a chunk past the file limit is refused");
     expect(link.inflight_bytes() == sent, "a refused write changes nothing");
 
     // Control and file are separate channels but one window; a refused chunk
@@ -115,6 +122,53 @@ int main() {
     expect(link.is_open(), "draining does not close the link");
     (void)open;
     (void)written;
+  }
+
+  // Video saturating the link cannot spend the whole window: it stops at its
+  // slice, so a whole 256 KiB file chunk still fits (the file share) and a
+  // control message still fits (the control reserve).
+  {
+    stream_transport link(
+        [](const uint8_t*, std::size_t) { return true; },
+        [](int, const std::string&) {},
+        "quic", "peer", 0, kWindow);
+    const std::size_t frame = 64u * 1024u;
+    const std::vector<uint8_t> picture = make_packet(
+        protocol::packet_type::frame, frame - protocol::kPacketHeaderSize);
+    expect(picture.size() == frame, "test frame has the intended size");
+    std::size_t frames = 0;
+    while (link.send_binary(transport_channel::video, picture.data(),
+                            picture.size())) {
+      frames += 1;
+    }
+    expect(frames * frame == kVideoLimit,
+           "video stops at its slice, leaving the file share in reach");
+    expect(link.inflight_bytes() == kVideoLimit,
+           "the video slice is what sits in flight");
+
+    const std::size_t chunk = 256u * 1024u;
+    const std::vector<uint8_t> file_chunk = make_packet(
+        protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
+    expect(link.send_binary(transport_channel::file, file_chunk.data(),
+                            file_chunk.size()),
+           "a full file chunk fits while video is saturated");
+    expect(link.inflight_bytes() == kVideoLimit + chunk,
+           "the file chunk is counted in the window");
+    expect(!link.send_binary(transport_channel::file, file_chunk.data(),
+                             file_chunk.size()),
+           "the file channel stops at the window minus the control reserve");
+    expect(!link.send_binary(transport_channel::video, picture.data(),
+                             picture.size()),
+           "video waits once its slice is full");
+    expect(link.send_text(std::string(48u * 1024u, 'c')),
+           "a control message still fits in the control reserve");
+
+    // Drain everything: the video slice is usable again from empty.
+    for (std::size_t i = 0; i < frames + 2; ++i) link.note_write(0);
+    expect(link.inflight_bytes() == 0, "the window drains completely");
+    expect(link.send_binary(transport_channel::video, picture.data(),
+                            picture.size()),
+           "video sends again once the window is empty");
   }
 
   // Control text shares the same budget: the QUIC connection reports each
@@ -200,12 +254,20 @@ int main() {
     const std::vector<uint8_t> filler = make_packet(
         protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
     std::size_t filled = 0;
-    while (filled + filler.size() <= kWindow) {
+    while (filled + filler.size() <= kFileLimit) {
       expect(link.send_binary(transport_channel::file, filler.data(),
                               filler.size()),
-             "filler occupies the window");
+             "filler occupies the file limit");
       filled += filler.size();
     }
+    // The control reserve is still free; one control message spends it so the
+    // window is truly full before the held messages are sent.
+    const std::string topup(
+        kWindow - filled - protocol::kPacketHeaderSize - 64, 't');
+    expect(link.send_text(topup), "a control message tops up the window");
+    const std::size_t filled_all = link.inflight_bytes();
+    expect(filled_all <= kWindow && kWindow - filled_all < 128,
+           "the window is full to within a few bytes");
     const std::size_t written_before = writes.size();
     const std::string first(900, '1');
     const std::string second(700, '2');
@@ -214,13 +276,13 @@ int main() {
     expect(link.send_text(second), "a second control message is held as well");
     expect(writes.size() == written_before,
            "no control bytes are written while the window is full");
-    expect(link.inflight_bytes() == filled,
+    expect(link.inflight_bytes() == filled_all,
            "held control bytes do not charge the window");
 
     link.note_write(0);
     const std::size_t held = 2 * protocol::kPacketHeaderSize + first.size() +
                              second.size();
-    expect(link.inflight_bytes() == filled - chunk + held,
+    expect(link.inflight_bytes() == filled_all - chunk + held,
            "one completion frees a chunk and the held messages take it");
     expect(writes.size() == written_before + 2,
            "both held messages leave once there is room");
@@ -249,11 +311,15 @@ int main() {
     const std::size_t chunk = 256u * 1024u;
     const std::vector<uint8_t> filler = make_packet(
         protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
-    while (link.inflight_bytes() + filler.size() <= kWindow) {
+    while (link.inflight_bytes() + filler.size() <= kFileLimit) {
       expect(link.send_binary(transport_channel::file, filler.data(),
                               filler.size()),
-             "filler occupies the window");
+             "filler occupies the file limit");
     }
+    const std::size_t topup_len = kWindow - link.inflight_bytes() -
+                                  protocol::kPacketHeaderSize - 64;
+    expect(link.send_text(std::string(topup_len, 'z')),
+           "a control message tops up the window");
     const std::string earlier(1200, 'a');
     expect(link.send_text(earlier), "the first control message is held");
 
@@ -303,10 +369,10 @@ int main() {
     const std::vector<uint8_t> filler = make_packet(
         protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
     std::size_t outstanding = 0;
-    while (outstanding + filler.size() <= kWindow) {
+    while (outstanding + filler.size() <= kFileLimit) {
       expect(link.send_binary(transport_channel::file, filler.data(),
                               filler.size()),
-             "filler occupies the window again");
+             "filler occupies the file limit again");
       outstanding += filler.size();
     }
     const std::size_t before = writes.size();
@@ -347,7 +413,7 @@ int main() {
     const std::size_t chunk = 256u * 1024u;
     const std::vector<uint8_t> filler = make_packet(
         protocol::packet_type::file_data, chunk - protocol::kPacketHeaderSize);
-    while (link.inflight_bytes() + filler.size() <= kWindow) {
+    while (link.inflight_bytes() + filler.size() <= kFileLimit) {
       link.send_binary(transport_channel::file, filler.data(), filler.size());
     }
     const std::vector<uint8_t> burst =
