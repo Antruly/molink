@@ -694,3 +694,66 @@ AUDIO QUALITY QUIC PROBE: PASS
 
 同一构建上 `tools/audio_quic_probe.py`（基线）与 `tools/audio_quality_probe.py`（WebSocket
 混合查看端）仍为 PASS。
+
+## 19. 观看端扬声器按钮关闭与恢复订阅（0.12.487）
+
+§7 验证了页面自动起播，§9 用裸 WebSocket 查看端验证了退订/重订，但会话工具栏上的
+扬声器按钮（`frontend/src/components/SessionView.tsx` 的 `toggleAudio`）这条用户路径
+一直没有端到端覆盖：按钮只翻转图标而宿主不退订，或者退订后再点一次页面不再出声，
+两种缺陷在 HTTP 接口与线路上看起来都「正常」。这条路径发的是
+`{"type":"audio","action":"stop"}` / `start`，页面侧的播放器也要跟着停掉与重建。
+
+`tools/audio_toggle_page_probe.py` 起真实宿主（`--no-capture`）、往默认输出播 440 Hz
+测试音、无头 Chrome 打开真实页面连上，录私有 PipeWire null sink 的 monitor，然后点两次
+扬声器按钮：
+
+- 点之前：monitor 上是 440 Hz 测试音，`/api/stats.audio.listeners=1`，按钮
+  `aria-pressed=true`、tooltip 为「关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡」；
+- 第一次点击后：按钮 `aria-pressed=false`、tooltip 换成「开启远程声音 …」，
+  `listeners` 降到 0，同一会话的 `audio_packets` 在 1.2 s 窗口内不再增长（120 → 120），
+  monitor 录到的窗口峰值 0、rms 0.0（播放器真的停掉，不是把增益压低）；
+- 第二次点击后：按钮回到 `aria-pressed=true`，`listeners` 回到 1，`audio_packets`
+  在同一会话上继续增长（120 → 217，+97），monitor 重新录到 440 Hz 测试音；
+- 全程页面 JS 标记仍在、宿主只有一条页面会话，说明两次切换都在同一条连接上，
+  不是重连或刷新。
+
+本机实测（Ubuntu 26.10，0.12.487 构建，PipeWire 1.6.8）：
+
+```
+$ python3 tools/audio_toggle_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+...
+before toggle: browser 35813 frames @ 24000 Hz, peak 6687, rms 4603.9 (median over 11 blocks), tone 440.0 Hz
+before click: button pressed=true label='关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡' listeners=1 packets=85
+ok: before the toggle the page plays the 440 Hz tone
+ok: before the toggle the host has one audio listener (listeners=1)
+ok: before the toggle the speaker button shows it is on ('关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡')
+ok: the speaker button could be clicked to switch audio off
+ok: after the first click the button reports off ('开启远程声音 · 回环音频后端：pulse · 音频质量：均衡')
+after click off: button pressed=false label='开启远程声音 · 回环音频后端：pulse · 音频质量：均衡' listeners=0
+ok: the host dropped the audio subscription after the click (listeners=0)
+ok: the host stopped sending audio packets to the page (120 -> 120)
+while off: browser 35813 frames @ 24000 Hz, peak 0, rms 0.0 (median over 11 blocks), tone 0.0 Hz
+ok: the output sink is silent while the toggle is off (peak 0, rms 0.0)
+ok: the speaker button could be clicked to switch audio back on
+ok: after the second click the button reports on ('关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡')
+ok: the host re-subscribed the page after the second click (listeners=1)
+after toggling back on: browser 35557 frames @ 24000 Hz, peak 6709, rms 4606.5 (median over 11 blocks), tone 440.0 Hz
+after click on: button pressed=true label='关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡' listeners=1 packets 120 -> 217
+ok: after toggling back on the page plays the 440 Hz tone again
+ok: the host resumed sending audio packets to the session (+97)
+ok: the host still has exactly one audio listener after the resume (listeners=1)
+ok: the same page object stayed connected through both clicks
+ok: both toggles stayed on the host's one page session
+AUDIO TOGGLE PAGE PROBE: PASS
+```
+
+0.12.487 上连跑三次都是 PASS。两个方向的变异都被探针抓住：
+`toggleAudio` 里去掉 `conn.stopAudio()`（按钮变灰但不退订）→
+`FAIL: the host dropped the audio subscription after the click (listeners=1)`、
+`FAIL: the host stopped sending audio packets to the page (524 -> 584)`、
+`FAIL: the output sink is silent while the toggle is off (peak 6720, rms 4602.9)`；
+去掉恢复分支的 `conn.startAudio()` → 5 项失败，含
+`FAIL: the host re-subscribed the page after the second click (listeners=0)` 与
+`FAIL: after toggling back on the page plays the 440 Hz tone again`。
+`--self-test` 的 6 项只验证静音/测试音判定（复用 §14 的分块中位数分析）；
+探针需要 PipeWire 工具、Chrome、`websockets` 与 libopus，不进 CI runner。

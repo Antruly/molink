@@ -125,8 +125,17 @@ rms 4586–4605，`/api/settings` 与 `/api/stats.audio` 跟随（16000/1、2400
 的构建上连一个 QUIC 查看端走 `balanced → low → high → balanced`，每档断言 `audio resume`
 标记（`quality`/`rate`/`channels`）先于唯一带 `0x10` 的首包到达、解码器重建后仍有 440 Hz
 声音、`/api/stats.audio` 与 `/api/settings` 跟随；探针同时暴露并修复了「设置保存以
-`LAN access disabled` 关掉同机 QUIC 会话」的缺陷（对端地址回落成协议名 `quic` 被当成 LAN
+`LAN access disabled` 关掉同机 QUIC 会话）的缺陷（对端地址回落成协议名 `quic` 被当成 LAN
 对端），修复在 `session_closed_on_lan_disable()`，见 `docs/linux-audio.md` §18。
+**观看端扬声器按钮关闭与恢复订阅（0.12.487）**：`tools/audio_toggle_page_probe.py` 在真实宿主 +
+440 Hz 测试音 + 无头 Chrome（私有 PipeWire null sink）上连上页面，点两次工具栏扬声器按钮：
+第一次点击后按钮 `aria-pressed=false`、tooltip 换成「开启远程声音 …」、
+`/api/stats.audio.listeners` 从 1 降到 0、会话 `audio_packets` 在 1.2 s 内不再增长
+（120 → 120）、monitor 窗口峰值 0 / rms 0.0；第二次点击后 `listeners` 回到 1、
+`audio_packets` 在同一会话上继续增长（120 → 217）、monitor 重新录到 440 Hz 测试音
+（peak 6709、rms 4606.5）；页面 JS 标记与唯一会话保持不变，说明是同一条连接上的切换。
+去掉 `conn.stopAudio()` 或 `conn.startAudio()` 的变异分别让探针报 3 项 / 5 项失败，
+见 `docs/linux-audio.md` §19。
 
 ## 2. 多显示器
 
@@ -354,6 +363,7 @@ python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core --web-r
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 python3 tools/audio_quality_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+python3 tools/audio_toggle_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
 python3 tools/audio_quic_probe.py --core build-quic/molink-core
 python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core
