@@ -213,6 +213,13 @@ DISPLAY PAGE PROBE: PASS
 
 工具链与页面探针相同（Chrome + `websockets`），在 `drag` 作业里每个 PR 跑一次。
 
+**工具栏选择器跟随热插拔（0.12.489）**：`tools/display_page_probe.py` 追加了页面上的
+热插拔用例：切到第二台显示器后改写 `MOLINK_SYNTHETIC_HOTPLUG_FILE` 拔掉它，断言宿主
+154 ms 内回退主屏（`count=1 current=0 640x360`）、页面 canvas 回到 640x360、只剩一台
+时工具栏的显示器选择器整体隐藏；写回两台后选择器重新出现、列出 `Synthetic 1` /
+`Synthetic 2` 且值保持 `0`，canvas 仍为 640x360，全程仍是同一条会话（`sessions=1`）。
+本机实测（0.12.489 构建）`DISPLAY PAGE PROBE: PASS`，26 项检查全过。
+
 ## 3. 统计面板
 
 - 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`
