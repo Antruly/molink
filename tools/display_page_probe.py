@@ -20,7 +20,11 @@ headless Chrome, connects, opens the quick toolbar, and drives the selector:
   * select the second monitor: the host switches to current 1 / 560x320, the
     selector reads "1" and the canvas becomes 560x320;
   * select the first monitor again: everything returns to 0 / 640x360 on the
-    same page object and the host's single session.
+    same page object and the host's single session;
+  * switch back to the second monitor and unplug it through the synthetic
+    hotplug file: the host falls back to the primary (640x360), the page
+    canvas follows and the selector disappears because only one monitor is
+    left; plugging it back in brings the selector back with both options.
 
 Usage:
   python3 tools/display_page_probe.py --core backend/build/molink-core \\
@@ -118,6 +122,7 @@ class DisplayHost:
         self.ready: dict = {}
         self.config = workdir / "config"
         self.logs = workdir / "logs"
+        self.hotplug_file = workdir / "hotplug"
 
     def start(self, timeout: float = 60.0) -> None:
         write_settings(self.config)
@@ -127,6 +132,7 @@ class DisplayHost:
             {
                 "MOLINK_CONFIG_DIR": str(self.config),
                 "MOLINK_DIAG_LOG_DIR": str(self.logs),
+                "MOLINK_SYNTHETIC_HOTPLUG_FILE": str(self.hotplug_file),
             }
         )
         self.proc = subprocess.Popen(
@@ -423,6 +429,115 @@ async def run(args: argparse.Namespace) -> int:
               and int(shape.get("width") or 0) == 640
               and int(shape.get("height") or 0) == 360,
               "the page canvas is back to 640x360 "
+              f"(got {shape})")
+
+        # --- hotplug: unplug the captured monitor from under the page ---
+        chosen = await cdp.eval(CHOOSE_JS % json.dumps("1"))
+        check(chosen == "dispatched",
+              "the toolbar selector could be set to monitor 1 for the hotplug "
+              f"check ({chosen!r})")
+        block, stats, sel, shape = await wait_display(1, 560, 320, (560, 320))
+        check(as_int(block.get("current")) == 1,
+              "the host is on the second monitor before the hotplug "
+              f"(current={block.get('current')})")
+
+        async def wait_hotplug(count: int, expect_selector: bool):
+            deadline = time.monotonic() + 15.0
+            block: dict = {}
+            stats: dict = {}
+            sel = None
+            shape = None
+            while time.monotonic() < deadline:
+                block, stats = display_block(host.port, api_token)
+                sel = await selector_state()
+                shape = await cdp.eval(CANVAS_JS)
+                if expect_selector:
+                    sel_ok = (
+                        isinstance(sel, dict)
+                        and str(sel.get("value")) == "0"
+                        and [o.get("text") for o in sel.get("options") or []]
+                        == ["Synthetic 1", "Synthetic 2"]
+                    )
+                else:
+                    sel_ok = sel is None
+                if (
+                    as_int(block.get("count")) == count
+                    and as_int(block.get("current")) == 0
+                    and int(block.get("width") or 0) == 640
+                    and int(block.get("height") or 0) == 360
+                    and sel_ok
+                    and isinstance(shape, dict)
+                    and int(shape.get("width") or 0) == 640
+                    and int(shape.get("height") or 0) == 360
+                ):
+                    return block, stats, sel, shape
+                await asyncio.sleep(0.15)
+            return block, stats, sel, shape
+
+        hotplug_started = time.monotonic()
+        host.hotplug_file.write_text("1\n", encoding="utf-8")
+        block, stats, sel, shape = await wait_hotplug(1, False)
+        hotplug_ms = (time.monotonic() - hotplug_started) * 1000
+        print(
+            "after unplugging monitor 1: display count=%s current=%s %sx%s, "
+            "select=%s, canvas=%s" % (block.get("count"), block.get("current"),
+                                      block.get("width"), block.get("height"),
+                                      sel, shape),
+            flush=True,
+        )
+        result["phases"]["unplug"] = {
+            "selector": sel, "display": block, "canvas": shape,
+        }
+        check(as_int(block.get("count")) == 1,
+              "the host reports one monitor after the unplug "
+              f"(count={block.get('count')})")
+        check(as_int(block.get("current")) == 0
+              and int(block.get("width") or 0) == 640
+              and int(block.get("height") or 0) == 360,
+              "the host fell back to the primary monitor "
+              f"(current={block.get('current')} "
+              f"{block.get('width')}x{block.get('height')}, "
+              f"{hotplug_ms:.0f} ms)")
+        check(sel is None,
+              "the toolbar selector hides when only one monitor is left "
+              f"(selector={sel})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 640
+              and int(shape.get("height") or 0) == 360,
+              "the page canvas fell back to the primary monitor "
+              f"(640x360, got {shape})")
+
+        host.hotplug_file.write_text("2\n", encoding="utf-8")
+        block, stats, sel, shape = await wait_hotplug(2, True)
+        print(
+            "after plugging monitor 2 back: display count=%s current=%s "
+            "%sx%s, select=%s, canvas=%s"
+            % (block.get("count"), block.get("current"), block.get("width"),
+               block.get("height"), sel, shape),
+            flush=True,
+        )
+        result["phases"]["replug"] = {
+            "selector": sel, "display": block, "canvas": shape,
+        }
+        check(as_int(block.get("count")) == 2,
+              "the host reports both monitors again after the replug "
+              f"(count={block.get('count')})")
+        check(as_int(block.get("current")) == 0
+              and int(block.get("width") or 0) == 640
+              and int(block.get("height") or 0) == 360,
+              "the host stays on the primary monitor after the replug "
+              f"(current={block.get('current')} "
+              f"{block.get('width')}x{block.get('height')})")
+        check(isinstance(sel, dict)
+              and str(sel.get("value")) == "0"
+              and [o.get("text") for o in sel.get("options") or []]
+              == ["Synthetic 1", "Synthetic 2"],
+              "the toolbar selector is back with both monitors "
+              f"(selector={sel})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 640
+              and int(shape.get("height") or 0) == 360,
+              f"the page canvas stays 640x360 after the replug "
               f"(got {shape})")
 
         marker = await cdp.eval("typeof window.__probeDisplay !== 'undefined'")
