@@ -244,10 +244,49 @@ python3 tools/telegram_shutdown_alert_probe.py --core build/molink-core --workdi
 （假 Bot API）一步的固定门禁，每个 PR 都会跑：都只连回环、不访问外网，runner 上不需要
 真 token。
 
+设置页展示探针（真实宿主 + 假 Bot API + 无头 Chrome，三态走一遍）：
+
+```
+python3 tools/telegram_ui_probe.py --core build/molink-core --web-root frontend/dist
+```
+
+覆盖：无 token 的宿主上导航圆点 `data-telegram-state=disabled`（悬停「未启用」）、面板
+标题未启用并写明缺 `MOLINK_TELEGRAM_BOT_TOKEN`、不显示绑定码、按「刷新」仍停在未启用；
+只给 token 的宿主上导航圆点 `waiting`（悬停「等待绑定」）、面板显示与
+`/api/telegram/bind` 相同的六位码、`/bind <code>` 提示、控制台副本提示与
+「已订阅事件：访问请求 · 会话事件」；经假 Bot API 私聊发送 `/bind <code>` 后宿主实际绑定
+到 chat 777，按面板「刷新」按钮后标题变为「Telegram 通知已开启」、显示「私聊 777」与
+绑定说明、绑定码区块消失，导航圆点变为 `bound`（悬停「私聊 777」）。本机实测
+（0.12.502 构建，`TELEGRAM UI PROBE: PASS`，22 项检查全过）：
+
+```
+ok: /api/telegram/bind says telegram is disabled without a token
+ok: the settings nav dot is disabled with the 未启用 tooltip
+ok: the panel says 未启用 and names the missing environment variable
+ok: no bind code is shown while telegram is disabled
+ok: refreshing keeps the panel and nav dot disabled
+ok: /api/telegram/bind says a token-only core is waiting to bind
+ok: the panel shows the host's bind code 457067
+ok: the waiting hint names the command to send
+ok: the panel lists the subscribed access_request and session_event
+ok: the core confirmed the bind in Telegram
+ok: after 刷新 the panel heading says Telegram 通知已开启
+ok: the panel shows the bound chat (私聊 777)
+ok: the bind code block is gone once bound
+ok: the settings nav dot turns bound
+ok: the bound nav tooltip says 私聊 777
+```
+
+反向验证：把 `TelegramPanel` 的已绑定标题改回「等待绑定」重编前端，同一探针报
+`FAIL: the bound heading is missing` 并输出 `TELEGRAM UI PROBE: FAIL`，恢复后通过。
+探针放进 `Functional` 的 `drag` 作业（该作业构建 `frontend/dist` 并有 Chrome），
+排在设置页音频质量验收之后，每个 PR 都跑。
+
 ## 4. 当前覆盖与后续切片
 
 - 设置页展示已完成：`TelegramPanel` 挂在设置页「Telegram」页签上，按 §2.4 的
   `GET /api/telegram/bind` 展示未启用 / 等待绑定 / 已绑定三态、六位绑定码与复制按钮；
+  三态与导航圆点的真实页面路径由 `tools/telegram_ui_probe.py` 验收（§3）；
   侧栏「Telegram」项带状态点（未启用灰、等待绑定琥珀、已绑定绿），悬停显示 chat id
   或对应状态提示，状态判定抽在 `lib/telegram-status.ts` 并有单测；远程会话打开该页签
   只看到「仅限本机」，侧栏也不显示状态点。接口字段、启动日志与 §3 的探针断言均未变化。
