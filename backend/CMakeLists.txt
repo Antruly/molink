@@ -3990,6 +3990,45 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
   set_tests_properties(relay_channel_pressure PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# Direct WebSocket writer under a stalled viewer: a real loopback ws pair
+# whose client stops reading, driven through ws_transport. Video keeps its
+# 256 KiB share, one 256 KiB file chunk still fits, the next is refused, and
+# control/audio keep their reserve without the link closing.
+if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
+  add_executable(molink-core-ws-transport-backlog-test
+    tests/ws_transport_backlog_test.cpp
+    src/transport/ws_transport.cpp
+    src/protocol/frame_packet.cpp
+    src/diag_log.cpp
+    src/util.cpp
+  )
+  molink_link_endpoint_text(molink-core-ws-transport-backlog-test)
+  target_include_directories(molink-core-ws-transport-backlog-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-ws-transport-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-ws-transport-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-ws-transport-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-ws-transport-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-ws-transport-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-ws-transport-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME ws_transport_backlog
+    COMMAND molink-core-ws-transport-backlog-test)
+  set_tests_properties(ws_transport_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Relay endpoint fallback is pure sequencing; it links libuvcpp only because
 # the ladder owns the per-attempt timer.
 if(MOLINK_BUILD_CORE)

@@ -59,10 +59,14 @@ class ws_transport final
   bool is_open() const override;
   bool send_text(const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
-  /// Video-aware send: refuses a frame when the websocket's write queue is
-  /// already backed up, so control messages are not stuck behind it.
+  /// Channel-aware send: each channel has its own share of the websocket
+  /// write window (video is refused and counted as a drop, a file chunk is
+  /// refused so the pull loop retries it, control/audio may use the whole
+  /// window), so control messages are not stuck behind a saturated bulk queue.
   bool send_binary(transport_channel channel, const uint8_t* data,
                    std::size_t len) override;
+  /// Channel-aware text send for control messages on the same window.
+  bool send_text(transport_channel channel, const std::string& text) override;
   /// Bytes still queued inside libuvcpp (in flight plus not yet written).
   std::size_t video_backlog_bytes() const override;
   uint64_t take_video_drops() override;
@@ -78,6 +82,11 @@ class ws_transport final
     std::atomic<bool> closed{false};
   };
 
+  /// Whether one message of @p channel and @p len bytes fits the websocket
+  /// write window. Refuses video (counted as a drop), file chunks (retried by
+  /// the pull loop) and, when the whole window is full, a reliable control or
+  /// audio message (the peer stopped reading, so the session is closed).
+  bool admit_channel(transport_channel channel, std::size_t len);
   bool send_bytes(bool text, const char* data, std::size_t len);
   /// Bytes queued inside the connection, or zero when it is gone. Mirrors the
   /// guard order of send_bytes(): latch, pointer, is_open(), then use.
