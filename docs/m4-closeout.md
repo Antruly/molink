@@ -80,6 +80,11 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 同时挂一个 Opus 查看端与一个 PCM 查看端，验证两者共用一次采集（Opus 仍 75 B/包、PCM
 960 B/包）、停掉一个不影响另一个、全部退订后 `/api/stats.audio.listeners` 归零、重新
 订阅与新会话都能恢复收包，见 `docs/linux-audio.md` §9。
+**静音门停发与恢复标记（0.12.477）**：静音门此前只有进程内单测。`tools/audio_gate_probe.py`
+在真实宿主上停掉测试音，验证门 ~110 ms 内关闭、其后 1.5 s 静音窗口查看端 0 包且
+`/api/stats.audio` 为 `sent_packets=0 muted_packets=75 kbps=0 listeners=1`；重播后 ~40 ms
+收到唯一带 `0x10` 恢复标记的包，它前面有一条 `audio action=resume` 标记（`codec=opus
+24000/1`），解码 rms ~5865；同一查看端第二轮再次关门与恢复，见 `docs/linux-audio.md` §10。
 
 ## 2. 多显示器
 
@@ -289,6 +294,7 @@ python3 tools/test-release-notify.py
 ./backend/build/molink-core-pulse-audio-test
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
 python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
+python3 tools/audio_gate_probe.py --core backend/build/molink-core
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
