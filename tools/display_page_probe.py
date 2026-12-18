@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""End-to-end proof that the session toolbar's monitor selector switches the
+host display and the page follows.
+
+`tools/display_probe.py` covers the protocol (two viewers, broadcast, keyframe
+and hotplug fallback) but stops at the wire. The user path is the `<select
+aria-label="显示器">` in the quick toolbar (`frontend/src/components/
+SessionView.tsx`): it appears only when `welcome.displays` has more than one
+monitor and sends `{"type":"display","index":N}`; the canvas then has to follow
+the host's new capture size. A selector that renders the second monitor's name
+but never sends the message, or a page that keeps painting the old size after
+the ack, is invisible to the protocol probe.
+
+This probe starts a real host with `--no-capture --synthetic-displays 2`
+(two differently sized monitors, 640x360 and 560x320), opens the real web UI in
+headless Chrome, connects, opens the quick toolbar, and drives the selector:
+
+  * before the switch: two options, value "0", host `/api/stats.display`
+    reports current 0 / 640x360 and the canvas is 640x360;
+  * select the second monitor: the host switches to current 1 / 560x320, the
+    selector reads "1" and the canvas becomes 560x320;
+  * select the first monitor again: everything returns to 0 / 640x360 on the
+    same page object and the host's single session.
+
+Usage:
+  python3 tools/display_page_probe.py --core backend/build/molink-core \\
+      --web-root frontend/dist
+  python3 tools/display_page_probe.py --core ... --json /tmp/display-page.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import websockets  # noqa: F401 - drag_probe imports it as well
+except ImportError:  # pragma: no cover - environment, not logic
+    sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from audio_page_probe import (  # noqa: E402
+    CONNECT_JS,
+    NO_CODE,
+    free_port,
+    http_json,
+    wait_for_host,
+    write_settings,
+)
+from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
+
+# zh-CN locale is forced before connecting; the selector is labelled by
+# `session.display` and each option shows the host's monitor name.
+SELECT_JS = r"""
+(() => {
+  const find = () =>
+    document.querySelector('select[aria-label="显示器"]');
+  let select = find();
+  if (!select) {
+    const opener = Array.from(document.querySelectorAll('button'))
+      .find((el) => (el.getAttribute('title') || '') === '快捷操作');
+    if (opener) opener.click();
+    select = find();
+  }
+  if (!select) return null;
+  return {
+    value: select.value,
+    options: Array.from(select.options).map((option) => ({
+      value: option.value,
+      text: (option.textContent || '').trim(),
+    })),
+  };
+})()
+"""
+
+CHOOSE_JS = r"""
+(() => {
+  const select = document.querySelector('select[aria-label="显示器"]');
+  if (!select) return 'no-select';
+  const value = %s;
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLSelectElement.prototype, 'value').set;
+  setter.call(select, value);
+  select.dispatchEvent(new Event('input', { bubbles: true }));
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  return 'dispatched';
+})()
+"""
+
+CANVAS_JS = r"""
+(() => {
+  const canvas = document.querySelector('canvas');
+  if (!canvas) return null;
+  return { width: canvas.width, height: canvas.height };
+})()
+"""
+
+
+class DisplayHost:
+    """Core with two synthetic monitors and the real web root."""
+
+    def __init__(self, binary: str, web_root: str, workdir: Path) -> None:
+        self.binary = binary
+        self.web_root = web_root
+        self.workdir = workdir
+        self.port = free_port()
+        self.proc: subprocess.Popen[str] | None = None
+        self.ready: dict = {}
+        self.config = workdir / "config"
+        self.logs = workdir / "logs"
+
+    def start(self, timeout: float = 60.0) -> None:
+        write_settings(self.config)
+        self.logs.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update(
+            {
+                "MOLINK_CONFIG_DIR": str(self.config),
+                "MOLINK_DIAG_LOG_DIR": str(self.logs),
+            }
+        )
+        self.proc = subprocess.Popen(
+            [
+                self.binary,
+                "--host", "127.0.0.1",
+                "--port", str(self.port),
+                "--quic-port", str(self.port + 1),
+                "--tcp-data-port", str(self.port + 2),
+                "--udp-port", str(self.port + 3),
+                "--http3-port", str(self.port + 4),
+                "--no-capture",
+                "--synthetic-displays", "2",
+                "--no-input",
+                "--no-clipboard",
+                "--web-root", str(Path(self.web_root).resolve()),
+                "--print-ready",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert self.proc.stdout is not None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = self.proc.stdout.readline()
+            if not line:
+                break
+            start = line.find("{")
+            end = line.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            try:
+                candidate = json.loads(line[start:end + 1])
+            except ValueError:
+                continue
+            if candidate.get("event") == "ready":
+                self.ready = candidate
+                break
+        if not self.ready:
+            self.stop()
+            sys.exit("core never printed its ready line")
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+def display_block(port: int, token: str) -> tuple[dict, dict]:
+    stats = http_json(port, "/api/stats", token=token)
+    return stats.get("display") or {}, stats
+
+
+def as_int(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+async def run(args: argparse.Namespace) -> int:
+    workdir = Path(tempfile.mkdtemp(prefix="molink-display-page-"))
+    print(f"workdir: {workdir}", flush=True)
+    chrome_proc: subprocess.Popen | None = None
+    host = DisplayHost(args.core, args.web_root, workdir)
+    failures: list[str] = []
+    result: dict = {"phases": {}, "failures": failures}
+
+    def check(condition: bool, title: str) -> bool:
+        if condition:
+            print(f"ok: {title}", flush=True)
+        else:
+            failures.append(title)
+            print(f"FAIL: {title}", file=sys.stderr, flush=True)
+        return condition
+
+    try:
+        host.start()
+        if not wait_for_host(host.port, time.time() + 30):
+            raise RuntimeError("host did not answer /healthz")
+        device = http_json(host.port, "/api/device")
+        api_token = device.get("token", "")
+        origin = host.ready.get("ui_url") or f"http://127.0.0.1:{host.port}/"
+
+        chrome = find_chrome(args.chrome)
+        profile = workdir / "chrome-profile"
+        chrome_proc = subprocess.Popen(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                f"--window-size={args.width},{args.height}",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={profile}",
+                "--lang=zh-CN",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        port_file = profile / "DevToolsActivePort"
+
+        def devtools_port():
+            if not port_file.exists():
+                return None
+            try:
+                return int(port_file.read_text().splitlines()[0])
+            except (ValueError, IndexError):
+                return None
+
+        devtools = await wait_for(devtools_port, "Chrome DevTools port")
+
+        def page_target():
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{devtools}/json/list", timeout=3
+                ) as response:
+                    targets = json.load(response)
+            except Exception:
+                return None
+            for target in targets:
+                if target.get("type") == "page" and target.get(
+                    "webSocketDebuggerUrl"
+                ):
+                    return target
+            return None
+
+        target = await wait_for(page_target, "page target")
+        cdp = Cdp(target["webSocketDebuggerUrl"])
+        await cdp.open()
+        await cdp.send("Runtime.enable")
+        await cdp.send("Page.enable")
+        await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "first page load", timeout=45,
+        )
+        await cdp.eval(
+            "(() => { try { localStorage.setItem('molink.lang', 'zh-CN'); }"
+            " catch (error) { return false; } return true; })()"
+        )
+        await cdp.send("Page.reload", {})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "reloaded page", timeout=45,
+        )
+
+        address = f"127.0.0.1:{host.port}"
+
+        async def connect_step():
+            value = await cdp.eval(
+                CONNECT_JS % (json.dumps(address), json.dumps(NO_CODE))
+            )
+            if isinstance(value, str) and value.startswith("connecting:"):
+                return value
+            return None
+
+        clicked = await wait_for(connect_step, "address field", timeout=45)
+        print(f"page: submitted connect ({clicked})", flush=True)
+        await wait_for(
+            lambda: cdp.eval("document.querySelector('canvas') !== null"),
+            "the session view", timeout=45,
+        )
+        await cdp.eval("window.__probeDisplay = 1; true")
+        print("page: connected to the host", flush=True)
+
+        async def selector_state():
+            return await cdp.eval(SELECT_JS)
+
+        state = await wait_for(selector_state, "the monitor selector",
+                               timeout=15)
+        print(f"selector: {state}", flush=True)
+
+        async def wait_display(current: int, width: int, height: int,
+                               canvas: tuple[int, int],
+                               timeout: float = 10.0):
+            deadline = time.monotonic() + timeout
+            block: dict = {}
+            stats: dict = {}
+            sel = None
+            shape = None
+            while time.monotonic() < deadline:
+                block, stats = display_block(host.port, api_token)
+                sel = await selector_state()
+                shape = await cdp.eval(CANVAS_JS)
+                if (
+                    as_int(block.get("current")) == current
+                    and int(block.get("width") or 0) == width
+                    and int(block.get("height") or 0) == height
+                    and isinstance(sel, dict)
+                    and str(sel.get("value")) == str(current)
+                    and isinstance(shape, dict)
+                    and int(shape.get("width") or 0) == canvas[0]
+                    and int(shape.get("height") or 0) == canvas[1]
+                ):
+                    return block, stats, sel, shape
+                await asyncio.sleep(0.15)
+            return block, stats, sel, shape
+
+        # --- before the switch ---
+        block, stats = display_block(host.port, api_token)
+        shape = await cdp.eval(CANVAS_JS)
+        options = (state or {}).get("options") or []
+        result["phases"]["before"] = {
+            "selector": state, "display": block, "canvas": shape,
+        }
+        check(isinstance(state, dict) and int(block.get("count") or 0) == 2,
+              "the host advertises two monitors "
+              f"(count={block.get('count')})")
+        check(len(options) == 2
+              and [o.get("text") for o in options]
+              == ["Synthetic 1", "Synthetic 2"],
+              "the toolbar selector lists both monitors "
+              f"({[o.get('text') for o in options]})")
+        check(str((state or {}).get("value")) == "0"
+              and int(block.get("current") or 0) == 0
+              and int(block.get("width") or 0) == 640
+              and int(block.get("height") or 0) == 360,
+              "before the switch the page and host are on monitor 0 "
+              f"(display={block.get('current')} {block.get('width')}x"
+              f"{block.get('height')}, select={(state or {}).get('value')})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 640
+              and int(shape.get("height") or 0) == 360,
+              "before the switch the canvas is 640x360 "
+              f"({shape})")
+
+        # --- switch to the second monitor through the toolbar ---
+        chosen = await cdp.eval(CHOOSE_JS % json.dumps("1"))
+        check(chosen == "dispatched",
+              f"the toolbar selector could be set to monitor 1 ({chosen!r})")
+        block, stats, sel, shape = await wait_display(1, 560, 320, (560, 320))
+        print(
+            "after choosing 1: display current=%s %sx%s, select=%s, "
+            "canvas=%s" % (block.get("current"), block.get("width"),
+                           block.get("height"), (sel or {}).get("value"),
+                           shape),
+            flush=True,
+        )
+        result["phases"]["second"] = {
+            "selector": sel, "display": block, "canvas": shape,
+        }
+        check(as_int(block.get("current")) == 1,
+              "the host switched to monitor 1 "
+              f"(current={block.get('current')})")
+        check(int(block.get("width") or 0) == 560
+              and int(block.get("height") or 0) == 320,
+              "the host capture follows the second monitor (560x320, got "
+              f"{block.get('width')}x{block.get('height')})")
+        check(isinstance(sel, dict) and str(sel.get("value")) == "1"
+              and len(sel.get("options") or []) == 2,
+              "the selector shows monitor 1 and keeps both options "
+              f"(value={(sel or {}).get('value')})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 560
+              and int(shape.get("height") or 0) == 320,
+              "the page canvas resized to the second monitor (560x320, got "
+              f"{shape})")
+
+        # --- switch back ---
+        chosen = await cdp.eval(CHOOSE_JS % json.dumps("0"))
+        check(chosen == "dispatched",
+              f"the toolbar selector could be set back to monitor 0 ({chosen!r})")
+        block, stats, sel, shape = await wait_display(0, 640, 360, (640, 360))
+        print(
+            "after choosing 0: display current=%s %sx%s, select=%s, "
+            "canvas=%s" % (block.get("current"), block.get("width"),
+                           block.get("height"), (sel or {}).get("value"),
+                           shape),
+            flush=True,
+        )
+        result["phases"]["back"] = {
+            "selector": sel, "display": block, "canvas": shape,
+        }
+        check(as_int(block.get("current")) == 0,
+              "the host switched back to monitor 0 "
+              f"(current={block.get('current')})")
+        check(int(block.get("width") or 0) == 640
+              and int(block.get("height") or 0) == 360,
+              "the host capture is back to 640x360 "
+              f"(got {block.get('width')}x{block.get('height')})")
+        check(isinstance(sel, dict) and str(sel.get("value")) == "0",
+              "the selector shows monitor 0 again "
+              f"(value={(sel or {}).get('value')})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 640
+              and int(shape.get("height") or 0) == 360,
+              "the page canvas is back to 640x360 "
+              f"(got {shape})")
+
+        marker = await cdp.eval("typeof window.__probeDisplay !== 'undefined'")
+        check(marker is True,
+              "the same page object stayed connected through both switches")
+        _, final_stats = display_block(host.port, api_token)
+        rows = final_stats.get("sessions") or []
+        check(len(rows) == 1,
+              "both switches stayed on the host's one page session "
+              f"(sessions={len(rows)})")
+    except Exception as error:  # noqa: BLE001 - reported in the verdict
+        check(False, f"{type(error).__name__}: {error}")
+    finally:
+        if chrome_proc is not None and chrome_proc.poll() is None:
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+        host.stop()
+        if args.json:
+            result["version"] = host.ready.get("version")
+            Path(args.json).write_text(
+                json.dumps(result, indent=2, sort_keys=True) + "\n")
+        if not os.environ.get("MOLINK_PROBE_KEEP"):
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if failures:
+        print(f"DISPLAY PAGE PROBE: FAIL ({len(failures)} check(s))",
+              file=sys.stderr)
+        return 1
+    print("DISPLAY PAGE PROBE: PASS")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--core", default="backend/build/molink-core")
+    parser.add_argument("--web-root", default="frontend/dist")
+    parser.add_argument("--chrome", default=None)
+    parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=800)
+    parser.add_argument("--json", default="",
+                        help="write the measurements to this file")
+    args = parser.parse_args()
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
