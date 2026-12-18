@@ -486,3 +486,48 @@ AUDIO QUALITY UI PROBE: PASS
 
 该探针只需要无头 Chrome 与核心，不需要声卡或 libopus，已加入 `Functional` 的 `drag`
 作业（与页面观看、下载等无头浏览器验收同一步）作为每个 PR 的门禁。
+
+## 14. 运行中切换音频质量时页面保持出声（0.12.481）
+
+`tools/audio_quality_probe.py` 用裸 WebSocket 查看端量线路格式，`tools/audio_page_probe.py`
+量真实页面播放回环，但两者之间还差一步：设置页改档位时，页面自己的 `audio-resume` 处理
+（`frontend/src/lib/session-connection.ts` 里停掉旧 `OpusPlayer`、按新 `rate/channels/codec`
+重建）从未在真实浏览器里验证过。重建错了的表现正是「设置页显示 `low`、浏览器却不出声」，
+只查 HTTP 或只查线路都看不到。`tools/audio_quality_page_probe.py` 用真实宿主、440 Hz 测试音、
+无头 Chrome 与私有 PipeWire null sink 把这条链路串起来：连接一次后经
+`POST /api/settings?audio_quality=...` 依次走 `balanced → low → high → balanced`，每档录
+2 s 浏览器输出（按 125 ms 分块取中位数，避开 null sink 偶发的短时毛刺）：
+
+- 每档窗口都非静音且主频 440 Hz（±15 Hz），说明页面解码器按新格式重建后仍在出声；
+- `/api/settings` 与 `/api/stats.audio` 的 `quality`/`sample_rate`/`channels` 跟着档位
+  （`low` 16000/1、`balanced` 24000/1、`high` 48000/2），`listeners=1`；
+- 线路平均包长（含 32 B 包头）低/均衡约 106–107 B、高约 177 B，仍是 Opus 而不是 PCM
+  （PCM 同等节奏为 992 / 1922 B）；
+- 页面里的 JS 标记和宿主唯一的会话在四档之间保持不变，证明是同一连接现场切换而不是
+  重连或刷新页面。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，0.12.480 构建上开发、提交版本 0.12.481）：
+
+```
+$ python3 tools/audio_quality_page_probe.py --core backend/build/molink-core --web-root frontend/dist
+quality=balanced: browser 47589 frames @ 24000 Hz, peak 6709, rms 4604.7 (median over 15 blocks), tone 440.0 Hz; wire 107 B/packet over 100 packets
+ok: balanced: the page played non-silent audio to the sink
+ok: balanced: the page output still carries the 440 Hz host tone
+ok: balanced: /api/settings reports audio_quality=balanced
+ok: balanced: /api/stats.audio follows (balanced, 24000 Hz, 1 ch)
+ok: balanced: the page is still subscribed (listeners=1)
+ok: balanced: wire payload stays Opus at this profile (107 B/packet in 90-140)
+ok: balanced: the same page object stayed connected
+ok: balanced: the host kept exactly one page session
+quality=low: browser 47589 frames @ 24000 Hz, peak 6676, rms 4586.3 (median over 15 blocks), tone 440.0 Hz; wire 106 B/packet over 101 packets
+...
+quality=high: browser 47589 frames @ 24000 Hz, peak 6619, rms 4607.9 (median over 15 blocks), tone 440.0 Hz; wire 177 B/packet over 100 packets
+...
+quality=balanced: browser 47589 frames @ 24000 Hz, peak 7165, rms 4600.9 (median over 15 blocks), tone 440.0 Hz; wire 107 B/packet over 100 packets
+...
+AUDIO QUALITY PAGE PROBE: PASS
+```
+
+连跑三次都是 PASS（四档均 440.0 Hz、rms 4586–4605、低/均衡 106–107 B、高 177–178 B）。
+探针需要 PipeWire 工具、Chrome、`websockets` 与 libopus，不进 CI runner；`--self-test`
+的 6 项只验证分块中位数分析（含一个放大一倍的毛刺块不改变主频）。
