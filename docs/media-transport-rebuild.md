@@ -281,6 +281,27 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（WebSocket 中继写窗口的文件份额与其余写入路径统一为 256 KiB）
+
+- 0.12.493 给 `relay_transport` 的 1 MiB 写窗口留了 128 KiB 文件份额，之后 0.12.496–498
+  把直连 WebSocket、QUIC 直连流、直连 TCP、raw-stream 中继都统一成「控制预留 256 KiB、
+  文件份额 256 KiB（视频上限 = 窗口 − 512 KiB）」，只剩 WebSocket 中继还是 128 KiB。
+  链路饱和时视频能把文件上限压到 640 KiB、文件只剩 128 KiB 的空隙，和其余路径不一致。
+- `relay_transport.cpp` 的 `kFileShareBytes` 改为 256 KiB：视频上限 512 KiB，文件上限
+  仍为 768 KiB，控制/音频照旧可用满 1 MiB 窗口；`switchable_transport_test.cpp` 的调度
+  压测改成 256 KiB 份额，并新增两条 `relay_write_fits` 检查（512 KiB 处视频拒绝、
+  512 KiB 处在途时整块 256 KiB 文件可入）。
+- 证据：
+  - `build-quic/molink-core-switchable-test`：50 项检查 0 失败（新增 2 项），调度压测
+    的文件份额从 128 KiB 份额的 66.7% 升到 256 KiB 份额的 99.8%。
+  - 反向验证：把 `kRelayWebSocketFileShareBytes` 改回 `128 * 1024` 重编，新增的
+    「512 KiB 处视频拒绝」断言失败（`FAIL: relay video stops at the window minus
+    256 KiB reserve and 256 KiB file share`）并退出 1；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：143 项全过（1 项 skip：
+    `update_network`），17.92 s；`tools/check-version-sources.sh` 报 0.12.500；
+    platform gates 两项通过。
+- 版本 0.12.500。
+
 ### 2026-12-19（QUIC 中继写队列的通道限额补上本地端点回归）
 
 - 0.12.498 把 `quic_relay_transport` 与 `relay_stream_transport` 一起接入

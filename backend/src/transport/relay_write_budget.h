@@ -15,6 +15,10 @@ namespace molink {
 inline constexpr std::size_t kRelayStreamBacklogBytes = 8u * 1024u * 1024u;
 inline constexpr std::size_t kRelayStreamReserveBytes = 256u * 1024u;
 inline constexpr std::size_t kRelayStreamFileShareBytes = 256u * 1024u;
+/// File share of the WebSocket relay writer's 1 MiB window. Same 256 KiB file
+/// share as the direct TCP / QUIC / stream writers so one file chunk fits
+/// while video saturates the link.
+inline constexpr std::size_t kRelayWebSocketFileShareBytes = 256u * 1024u;
 
 // Leave space for control/audio on a shared TCP write queue. A legal video
 // frame larger than the normal window is allowed only with no writes pending;

@@ -20,7 +20,7 @@ namespace {
 
 /// Part of the bulk write window kept out of video's reach so a file chunk
 /// stays in flight on a saturated link instead of waiting for video to stop.
-constexpr std::size_t kFileShareBytes = 128 * 1024;
+constexpr std::size_t kFileShareBytes = kRelayWebSocketFileShareBytes;
 
 /// The untyped send path still carries whole sessions: the browser proxies
 /// forward page traffic through it. Classify by packet header so those bytes
