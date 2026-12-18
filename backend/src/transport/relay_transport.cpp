@@ -18,6 +18,10 @@
 namespace molink {
 namespace {
 
+/// Part of the bulk write window kept out of video's reach so a file chunk
+/// stays in flight on a saturated link instead of waiting for video to stop.
+constexpr std::size_t kFileShareBytes = 128 * 1024;
+
 /// The untyped send path still carries whole sessions: the browser proxies
 /// forward page traffic through it. Classify by packet header so those bytes
 /// land in the channel whose budget and drain order they belong to instead of
@@ -393,8 +397,10 @@ void relay_transport::thread_main() {
             // queue. Count the bytes until the write completes and stop
             // handing over messages past the cap: that is what lets
             // backpressure reach the scheduler and the file transfer offset.
-            if (!relay_write_fits(message.channel, size,
-                    inflight_bytes_.load(std::memory_order_relaxed))) {
+            if (!relay_write_fits(
+                    message.channel, size,
+                    inflight_bytes_.load(std::memory_order_relaxed),
+                    1024 * 1024, 256 * 1024, kFileShareBytes)) {
               return false;
             }
             auto settle = [this, size](int) {

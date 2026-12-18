@@ -3298,6 +3298,7 @@ add_test(NAME tcp_backlog COMMAND molink-core-tcp-backlog-test)
 add_executable(molink-core-switchable-test
   tests/switchable_transport_test.cpp
   src/transport/switchable_transport.cpp
+  src/transport/channel_scheduler.cpp
   src/protocol/frame_packet.cpp
 )
 target_include_directories(molink-core-switchable-test PRIVATE src)

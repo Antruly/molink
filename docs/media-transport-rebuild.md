@@ -79,6 +79,9 @@ capture
 - [x] 旧接口按 MOLK 包头分类到通道，未迁移调用方（浏览器代理）不再挤进 control 队列。
 - [x] `relay_transport` 按在途字节数做背压：libuvcpp 的 ws 客户端本身无界入队且永远返回成功，
       没有这一层调度器的预算在 relay 路径上不生效。
+- [x] 写窗口给文件通道留保底份额：`relay_write_fits()` 的 `file_share` 从 bulk 窗口里
+      扣出一块视频够不到的额度（`relay_transport` 传 128 KiB），视频饱和时文件分块仍有
+      在途空间；直接 WebSocket 路径暂无此调度器，仍靠后续限速方案。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -275,6 +278,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-18（relay 写窗口给文件通道留 128 KiB 保底份额）
+
+- 2026-12-15 慢接收端记录留下的下一步：`relay_transport` 的写窗口 1 MiB、其中 256 KiB 留给
+  control/audio，其余 768 KiB 由视频和文件共用。调度器每轮按 control→audio→video→file
+  顺序发送，视频在同轮里把刚释放的空位填满，链路饱和时文件分块只剩零头。
+- `relay_write_fits()` 增加 `file_share` 参数（默认 0，其余调用方行为不变）；`relay_transport`
+  传 `kFileShareBytes = 128 KiB`，视频上限 768→640 KiB，文件仍可用到 768 KiB，控制/音频的
+  256 KiB 不动。视频被窗口挡住后调度器仍会尝试文件，保底份额因此真正落在文件通道上。
+- 证据：
+  - `molink-core-switchable-test` 新增 `test_relay_scheduler_keeps_file_share_under_video_load`：
+    用真实 `channel_scheduler` + `relay_write_fits`，持续灌 64 KiB 视频帧与 256 KiB 文件块、
+    每轮按 256 KiB 结算写完成，400 轮后文件份额从不留份额的 0.5%（524288 B）升到 66.7%
+    （70254592 B），视频仍有送达；48 项检查 0 失败。
+  - 真实 `relay_transport` 压测 `molink-core-relay-channel-pressure-test`（`build-quic`，
+    带 OpenSSL）通过：stalled receiver 接受 138 个 64 KiB 文件包（8.6 MiB）后拒绝，
+    背压期间控制消息仍可入队，恢复后 138 个按序逐字节到达。
+  - `tools/relay_slow_consumer.py` 增加 `--synthetic`（合成画面，不依赖 Xvfb/ffplay）并在
+    流量装得下时不再要求必须有丢帧；本机 `--synthetic --rates 1.5,4 --size-mib 4` 退出码 0：
+    1.5 MiB/s 饱和时文件 4194304/4194304 字节且 sha256 一致、排队约 12.0 MiB、视频
+    stream-gap 9；4 MiB/s 时文件同样完整、control 最大 241 ms。
+  - 直接 WebSocket 会话（浏览器连本机 core 的 `/ws/session`）不走 relay_transport 的调度器，
+    探针在同一轮测到文件份额仍约 3.8%，只报告不设保底断言；直连路径的保底需后续按观众
+    排队时延 / stream-gap 限速视频，列为下一步。
+- 版本 0.12.493。
+
 ### 2026-12-16（宿主出站丢弃计入流 QoS 压力信号）
 
 - 2026-12-15 慢接收端记录留下的下一步之一：「按 stream-gap / 观众落后反馈降目标码率」。
@@ -295,7 +323,8 @@ capture
   `action=down scale=0.719 reason=egress dwell_ms=3001` 与回升的
   `action=up ... reason=healthy`，每次 `reason=egress` 前 1 s 内都有
   `video.drop reason=budget frames=...` 行。
-- 仍未做：给文件通道保底份额（同一条记录里的另一个下一步）。
+- 仍未做：给文件通道保底份额（同一条记录里的另一个下一步；2026-12-18 在 relay 写窗口完成，
+  直接 WebSocket 路径尚未覆盖，见文末该日条目）。
 
 ### 2026-12-15（Phase 1 验收：慢接收端端到端）
 

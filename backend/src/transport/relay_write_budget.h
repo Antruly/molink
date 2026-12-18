@@ -16,16 +16,28 @@ namespace molink {
 // now waits behind all of it. A websocket connection (which queues whole
 // messages inside libuvcpp) therefore passes a tighter window than the relay
 // writer, whose own queue drains into the socket in bulk.
+//
+// `file_share` carves part of the bulk window out of video's reach so a file
+// transfer keeps in-flight headroom even while video saturates the link. The
+// scheduler tries video before file in every drain round; without this reserve
+// video refills each freed slot first and the file crawls on the leftovers.
 inline bool relay_write_fits(transport_channel channel, std::size_t size,
                              std::size_t inflight,
                              std::size_t window = 1024 * 1024,
-                             std::size_t reserved = 256 * 1024) {
+                             std::size_t reserved = 256 * 1024,
+                             std::size_t file_share = 0) {
   constexpr std::size_t max_packet =
       protocol::kMaxPayloadBytes + protocol::kPacketHeaderSize;
   if (size > max_packet) return false;
   const bool latency_sensitive = channel == transport_channel::control ||
                                  channel == transport_channel::audio;
-  const auto limit = latency_sensitive ? window : window - reserved;
+  std::size_t limit = latency_sensitive
+                          ? window
+                          : (window > reserved ? window - reserved : 0);
+  if (!latency_sensitive && channel == transport_channel::video &&
+      file_share > 0) {
+    limit = limit > file_share ? limit - file_share : 0;
+  }
   if (size > limit) {
     return channel == transport_channel::video && inflight == 0;
   }
