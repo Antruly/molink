@@ -36,6 +36,17 @@ Usage:
 
     relay_slow_consumer.py --core build/molink-core --motion \
         [--rates 1.5,4 --size-mib 8 --baseline 2 --timeout 240]
+
+    # what the page sees on a slow link (frame acks + paint-rate samples):
+    relay_slow_consumer.py --core build/molink-core --synthetic \
+        --viewer-feedback --rates 1.5,4 --size-mib 4
+
+By default the viewer gives the host no feedback at all, which is the worst
+case the host has to survive. `--viewer-feedback` makes the probe answer like
+the page does: acknowledge every painted frame (`viewer-frames`) and report
+its paint rate once a second (`viewer`). The host's push clock then holds its
+unsent window to the paint cadence, and the file channel keeps a real share
+of a throttled link instead of queueing behind megabytes of video.
 """
 
 from __future__ import annotations
@@ -215,6 +226,11 @@ class Link:
         self.file_hasher = hashlib.sha256()
         self.file_done = False
         self.asked = False
+        self.last_rtt_ms = 0.0
+        self.feedback_at = 0.0
+        self.feedback_bytes = 0
+        self.feedback_frames = 0
+        self.acked_seq = -1
 
     async def ping_if_due(self, window: Window, interval_ms: float) -> None:
         now = time.monotonic()
@@ -230,10 +246,43 @@ class Link:
         end = time.monotonic() + seconds
         while True:
             await self.ping_if_due(window, self.args.ping_interval_ms)
+            await self.report_paint_rate(window)
             left = end - time.monotonic()
             if left <= 0:
                 return
             await asyncio.sleep(min(0.05, left))
+
+    async def report_paint_rate(self, window: Window) -> None:
+        """Tell the host what this viewer managed to paint, once a second.
+
+        This is the `viewer` sample the page sends: frames painted per second,
+        bytes received and the round trip it measures. The host's QoS and
+        frame-rate controller read it, so without it the host believes a slow
+        viewer is healthy and keeps sending at the configured rate.
+        """
+        if not self.args.viewer_feedback:
+            return
+        now = time.monotonic()
+        if self.feedback_at == 0.0:
+            self.feedback_at = now
+            self.feedback_bytes = window.bytes
+            self.feedback_frames = window.video_messages
+            return
+        elapsed = now - self.feedback_at
+        if elapsed < 1.0:
+            return
+        rx = (window.bytes - self.feedback_bytes) / elapsed
+        fps = (window.video_messages - self.feedback_frames) / elapsed
+        self.feedback_at = now
+        self.feedback_bytes = window.bytes
+        self.feedback_frames = window.video_messages
+        await self.ws.send(json.dumps({
+            "type": "viewer",
+            "fps": max(0, int(round(fps))),
+            "dropped": 0,
+            "rx": max(0, int(round(rx))),
+            "rtt": max(0, int(round(self.last_rtt_ms))),
+        }))
 
     async def pump(self, window: Window) -> bool:
         """Wait for one message, dispatch it, and pay its bandwidth cost."""
@@ -244,6 +293,7 @@ class Link:
             return False
         cost = len(raw)
         window.bytes += cost
+        painted_seq = -1
         if isinstance(raw, (bytes, bytearray)):
             if len(raw) >= PACKET_HEADER_BYTES and raw[:4] == b"MOLK":
                 if raw[5] == PACKET_FILE_DATA:
@@ -251,6 +301,9 @@ class Link:
                 elif raw[5] == PACKET_FRAME:
                     window.video_bytes += cost
                     window.video_messages += 1
+                    if len(raw) >= PACKET_HEADER_BYTES + 4:
+                        painted_seq = struct.unpack_from(
+                            "<I", raw, PACKET_HEADER_BYTES)[0]
         else:
             try:
                 message = json.loads(raw)
@@ -260,6 +313,16 @@ class Link:
                 await self.on_json(message, window)
         if window.rate > 0:
             await self.pace(window, cost / (window.rate * MIB))
+        # The picture is on screen now. A page answers with `viewer-frames` so
+        # the host holds its push clock to the paint cadence instead of the
+        # configured frame rate; this probe only does so when asked to behave
+        # like the page (--viewer-feedback), the default stays a viewer that
+        # gives no feedback at all.
+        if (painted_seq >= 0 and self.args.viewer_feedback and
+                painted_seq > self.acked_seq):
+            self.acked_seq = painted_seq
+            await self.ws.send(json.dumps({"type": "viewer-frames",
+                                           "acked": painted_seq}))
         return True
 
     async def on_json(self, message: dict, window: Window) -> None:
@@ -270,7 +333,9 @@ class Link:
         if kind == "pong":
             stamp = self.pending.pop(int(message.get("t") or 0), None)
             if stamp is not None:
-                window.rtts.append((time.monotonic() - stamp) * 1000.0)
+                rtt = (time.monotonic() - stamp) * 1000.0
+                self.last_rtt_ms = rtt
+                window.rtts.append(rtt)
             return
         if kind == "ping":
             await self.ws.send(json.dumps({"type": "pong",
@@ -335,6 +400,11 @@ async def measure(args: argparse.Namespace, port: int, source: str,
         "video_push": True,
         "capabilities": {"channels": ["video", "files"]},
     }
+    if args.viewer_feedback:
+        # The page advertises frame acknowledgements and reports its paint
+        # rate; a probe that wants to measure what a page sees must do both.
+        hello["capabilities"]["video"] = {"video_push": True,
+                                          "frame_ack": True}
     if resume:
         # The first socket spends the one-shot code; every later socket uses
         # the session token the welcome handed back.
@@ -433,9 +503,25 @@ def report(args: argparse.Namespace, rate: float, result: dict,
               f"{args.max_queue_mib:.1f} MiB on a full link "
               f"(~{queued_mib:.1f} MiB at the worst pong)")
     else:
-        check(slow_max <= args.fits_control_ms,
-              f"{label}: control stayed under {args.fits_control_ms:.0f} ms "
+        # A viewer that acknowledges its paints (--viewer-feedback) lets the
+        # host hold a paint window of three pictures plus the file chunk on
+        # the wire, so even a link with room to spare legitimately carries a
+        # few hundred milliseconds of queue; 500 ms was the bar for a host
+        # that was never told the viewer is behind.
+        fits_control_ms = args.fits_control_ms
+        if args.viewer_feedback:
+            fits_control_ms = max(fits_control_ms, 1000.0)
+        check(slow_max <= fits_control_ms,
+              f"{label}: control stayed under {fits_control_ms:.0f} ms "
               f"when the traffic fits the link (max {slow_max:.0f} ms)")
+    if args.viewer_feedback:
+        # What the page's feedback buys: the host stops feeding the socket
+        # faster than the viewer paints, so the file is no longer stuck behind
+        # megabytes of queued video (measured 47-81% at 1.5 MiB/s against 4%
+        # for a viewer that keeps silent).
+        check(share >= 25.0,
+              f"{label}: the file channel kept its share of the link "
+              f"({share:.1f}% with page-like viewer feedback)")
     # Synthetic frames only exist to stress the link, so their video asserts
     # apply on a saturated link: when the traffic fits, the download can
     # finish before the host has a reason to drop a frame.
@@ -536,9 +622,13 @@ def selftest() -> int:
     class FakeWs:
         def __init__(self) -> None:
             self.sent: list[str] = []
+            self.inbox: list[bytes | str] = []
 
         async def send(self, text: str) -> None:
             self.sent.append(text)
+
+        async def recv(self) -> bytes | str:
+            return self.inbox.pop(0)
 
     async def parse() -> tuple[int, str, list[str]]:
         link = Link(FakeWs(), argparse.Namespace(ping_interval_ms=250.0))
@@ -559,6 +649,27 @@ def selftest() -> int:
          "a 0x12 packet is hashed at its own offset")
     note(len(sent) == 1 and json.loads(sent[0])["offset"] == 6,
          "the next chunk is pulled from the byte that just arrived")
+
+    async def paint_ack(feedback: bool) -> list[dict]:
+        link = Link(FakeWs(), argparse.Namespace(
+            ping_interval_ms=250.0, viewer_feedback=feedback))
+        frame = bytearray(PACKET_HEADER_BYTES + 16)
+        frame[0:4] = b"MOLK"
+        frame[5] = PACKET_FRAME
+        struct.pack_into("<I", frame, 24, 16)
+        struct.pack_into("<I", frame, PACKET_HEADER_BYTES, 41)
+        link.ws.inbox.append(bytes(frame))
+        window = Window("selftest", 0.0)
+        await link.pump(window)
+        return [json.loads(text) for text in link.ws.sent]
+
+    quiet = asyncio.run(paint_ack(False))
+    note(not any(m.get("type") == "viewer-frames" for m in quiet),
+         "a silent viewer sends no paint acknowledgement")
+    loud = [m for m in asyncio.run(paint_ack(True))
+            if m.get("type") == "viewer-frames"]
+    note(len(loud) == 1 and loud[0].get("acked") == 41,
+         "a viewer with feedback acks the frame sequence it painted")
     return 0 if all(outcomes) else 1
 
 
@@ -588,6 +699,11 @@ def main() -> int:
                         help="put a moving picture on the capture display")
     parser.add_argument("--synthetic", action="store_true",
                         help="run the host on synthetic frames (no X11/ffplay)")
+    parser.add_argument("--viewer-feedback", action="store_true",
+                        help="behave like the page: advertise frame_ack, "
+                             "acknowledge each painted frame and send the "
+                             "once-a-second `viewer` sample (default: a "
+                             "viewer that gives the host no feedback)")
     args = parser.parse_args()
     if args.self_test:
         return selftest()
