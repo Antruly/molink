@@ -280,6 +280,32 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-18（QUIC 直连流写入窗口按通道限额：控制预留 256 KiB，视频让出 256 KiB 文件份额）
+
+- relay（0.12.493）与直连 WebSocket（0.12.495）之后，有界写入路径里只剩 QUIC 直连会话的
+  `stream_transport`（`quic_listener` 给的 8 MiB 在途窗口）还是一个窗口所有通道共用：
+  视频先把 8 MiB 填满，256 KiB 的文件分块在窗口里找不到位置，要等完成回来重试。
+- `stream_transport::write_fits()` 按通道限额（`stream_transport.h` 里新增两个公开常量，
+  测试直接引用它们）：
+  - `kControlReserveBytes` = 256 KiB 留给 control/audio，这两个通道仍可用满整个窗口；
+  - `kFileShareBytes` = 256 KiB（一个文件分块）从视频份额里扣掉：视频最多占
+    `窗口 − 256 KiB − 256 KiB`，文件可到 `窗口 − 256 KiB`，于是视频打满时一个整块
+    文件分块仍放得下，控制消息也还有自己的 256 KiB；
+  - 单帧超过自己份额的视频仍只在窗口为空时整帧发出（保留"大关键帧不拆"），文件块与其它
+    可靠通道不享受这个例外；无界传输（TCP、进程内写入）不受影响。
+- 证据：
+  - `build-quic/molink-core-stream-budget-test`：137 项检查 0 失败。新增「视频打满份额后
+    整个 256 KiB 文件块仍可入窗」「文件停在 窗口−预留」「视频份额满后等待」「排空后
+    视频恢复可发」；原有填充循环改按文件/控制的上限重写。
+  - 反向验证：把 `kControlReserveBytes` / `kFileShareBytes` 置 0 且 `stream_transport.cpp`
+    换回改前实现，同一测试在「视频不再整窗填满」的断言处中止（`std::length_error`，
+    测试不再通过）；恢复实现后 137/0。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：141 项全过（1 项 skip：
+    `update_network`），总耗时 18.69 s。
+  - `tools/check-version-sources.sh` 报 0.12.496；`check-platform-branches.py` /
+    `check-platform-includes.py` 通过。
+- 版本 0.12.496。
+
 ### 2026-12-18（直连 WebSocket 给文件留份额：内核发送队列计入窗口 + 队列探针）
 
 - 上一条记录留下的下一步是「不回帧确认的观众在直连路径仍是 4% 份额」。两处根因：

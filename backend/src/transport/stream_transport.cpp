@@ -226,7 +226,27 @@ bool stream_transport::write_fits(transport_channel channel,
             channel == transport_channel::control) &&
            inflight == 0;
   }
-  return inflight <= max_inflight_ - len;
+  // Bulk traffic cannot spend the whole window: the latency-sensitive channels
+  // (control, audio) keep a reserve, and video leaves a share of the rest to
+  // the file channel. Senders try video before file, so without that share
+  // video refills every freed slot first and a file transfer crawls on the
+  // leftovers until it looks stalled.
+  std::size_t limit = max_inflight_;
+  const bool latency_sensitive = channel == transport_channel::control ||
+                                 channel == transport_channel::audio;
+  if (!latency_sensitive) {
+    limit = limit > kControlReserveBytes ? limit - kControlReserveBytes : 0;
+    if (channel == transport_channel::video) {
+      limit = limit > kFileShareBytes ? limit - kFileShareBytes : 0;
+    }
+  }
+  if (len > limit) {
+    // A single frame larger than its slice is still sent when nothing else
+    // is outstanding (a lossless keyframe can be bigger than a slice); a
+    // reliable message on the file channel never bypasses its limit.
+    return channel == transport_channel::video && inflight == 0;
+  }
+  return inflight <= limit && len <= limit - inflight;
 }
 
 bool stream_transport::send_binary(transport_channel channel,

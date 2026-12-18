@@ -54,6 +54,15 @@ class stream_transport final : public session_transport {
   /// would be worse than closing with a reason.
   static constexpr std::size_t kControlBacklogBytes = 16u * 1024u * 1024u;
 
+  /// Part of a bounded window kept for the latency-sensitive channels
+  /// (control, audio), so a reliable message still fits while bulk traffic is
+  /// draining. Mirrors the relay writer's reserve.
+  static constexpr std::size_t kControlReserveBytes = 256u * 1024u;
+
+  /// Part of a bounded window kept out of video's reach, so a file chunk
+  /// (256 KiB) still fits when video saturates the link.
+  static constexpr std::size_t kFileShareBytes = 256u * 1024u;
+
   stream_transport(write_fn write, close_fn close,
                    const char* protocol = "quic",
                    std::string peer_ip = std::string(),
