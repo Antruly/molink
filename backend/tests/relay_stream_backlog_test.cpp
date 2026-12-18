@@ -13,11 +13,6 @@
 //   * a control message still fits inside its reserve;
 //   * the refused video frame is counted as a drop for the pipeline summary.
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -31,6 +26,7 @@
 
 #include <handle/uvcpp_loop.h>
 
+#include "platform/socket.h"
 #include "protocol/frame_packet.h"
 #include "transport/relay_stream_transport.h"
 #include "transport/relay_write_budget.h"
@@ -69,24 +65,23 @@ std::vector<uint8_t> make_packet(protocol::packet_type type,
   return bytes;
 }
 
-int make_listener(int* port_out) {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) return -1;
-  int one = 1;
-  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+platform::socket_handle make_listener(int* port_out) {
+  platform::socket_handle fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd == platform::invalid_socket) return platform::invalid_socket;
+  platform::set_reuse_address(fd);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = 0;
   if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
       ::listen(fd, 1) != 0) {
-    ::close(fd);
-    return -1;
+    platform::close_socket(fd);
+    return platform::invalid_socket;
   }
-  socklen_t len = sizeof(addr);
+  platform::socket_length len = sizeof(addr);
   if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
-    ::close(fd);
-    return -1;
+    platform::close_socket(fd);
+    return platform::invalid_socket;
   }
   *port_out = ntohs(addr.sin_port);
   return fd;
@@ -95,26 +90,27 @@ int make_listener(int* port_out) {
 /// Accepts one relay connection, reads the JSON handshake line, answers
 /// `relay-ready`, then only holds the socket open without reading: the client
 /// kernel buffers fill and the transport's own queue has to bound the rest.
-void serve_relay(int listen_fd, std::atomic<bool>& stop) {
+void serve_relay(platform::socket_handle listen_fd, std::atomic<bool>& stop) {
   sockaddr_in peer{};
-  socklen_t peer_len = sizeof(peer);
-  const int client = ::accept(listen_fd, reinterpret_cast<sockaddr*>(&peer),
-                              &peer_len);
-  if (client < 0) return;
+  platform::socket_length peer_len = sizeof(peer);
+  const platform::socket_handle client =
+      ::accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+  if (client == platform::invalid_socket) return;
   std::string line;
   char buffer[512];
   while (line.find('\n') == std::string::npos) {
-    const ssize_t got = ::recv(client, buffer, sizeof(buffer), 0);
+    const int got = static_cast<int>(
+        ::recv(client, buffer, static_cast<int>(sizeof(buffer)), 0));
     if (got <= 0) break;
     line.append(buffer, static_cast<std::size_t>(got));
     if (line.size() > 4096) break;
   }
   const char ready[] = "{\"type\":\"relay-ready\"}\n";
-  ::send(client, ready, sizeof(ready) - 1, 0);
+  ::send(client, ready, static_cast<int>(sizeof(ready) - 1), 0);
   while (!stop.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
-  ::close(client);
+  platform::close_socket(client);
 }
 
 }  // namespace
@@ -126,9 +122,15 @@ int main() {
     return 1;
   }
 
+  if (!platform::socket_system_ready()) {
+    std::fprintf(stderr, "FAIL: socket subsystem unavailable\n");
+    loop.loop_close();
+    return 1;
+  }
+
   int port = 0;
-  const int listen_fd = make_listener(&port);
-  if (listen_fd < 0) {
+  const platform::socket_handle listen_fd = make_listener(&port);
+  if (listen_fd == platform::invalid_socket) {
     std::fprintf(stderr, "FAIL: cannot listen on loopback\n");
     loop.loop_close();
     return 1;
@@ -212,8 +214,8 @@ int main() {
   }
 
   stop.store(true);
-  ::shutdown(listen_fd, SHUT_RDWR);
-  ::close(listen_fd);
+  platform::shutdown_socket(listen_fd);
+  platform::close_socket(listen_fd);
   server.join();
   loop.loop_close();
   std::printf("relay stream backlog: %d failure(s)\n", g_failures);

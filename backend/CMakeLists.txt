@@ -3892,6 +3892,9 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
   endif()
   target_link_libraries(molink-core-relay-stream-backlog-test PRIVATE
     ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  if(WIN32)
+    target_link_libraries(molink-core-relay-stream-backlog-test PRIVATE ws2_32)
+  endif()
   set_target_properties(molink-core-relay-stream-backlog-test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
