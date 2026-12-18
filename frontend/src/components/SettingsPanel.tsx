@@ -33,6 +33,11 @@ import {
 import { useAppStore } from '../store/app'
 import { settingsFailureNoteKey } from '../lib/settings-failure'
 import { telegramNavStatus } from '../lib/telegram-status'
+import {
+  AUDIO_QUALITY_OPTIONS,
+  currentAudioQuality,
+  type AudioQuality,
+} from '../lib/audio-quality'
 import { AboutPanel } from './AboutPanel'
 import { DiagLogPanel } from './DiagLogPanel'
 import { PortMapPanel } from './PortMapPanel'
@@ -100,6 +105,7 @@ function SecurityControls({
     name: string
     stunServer?: string
     ipAllowlist?: string
+    audioQuality?: AudioQuality
     terminalEnabled?: boolean
   }) => Promise<boolean>
   onLongTerm: (value: string) => Promise<boolean>
@@ -135,6 +141,9 @@ function SecurityControls({
   const [name, setName] = useState(settings.device_name)
   const [stunServer, setStunServer] = useState(settings.stun_server ?? '')
   const [ipAllowlist, setIpAllowlist] = useState(settings.ip_allowlist ?? '')
+  const [audioQuality, setAudioQuality] = useState<AudioQuality>(
+    currentAudioQuality(settings),
+  )
   /// Set while the user is editing the field after a refused save, so the
   /// stale "entry N is not a valid CIDR" note does not follow their typing.
   const [allowlistDirty, setAllowlistDirty] = useState(false)
@@ -188,6 +197,7 @@ function SecurityControls({
     name?: string
     stunServer?: string
     ipAllowlist?: string
+    audioQuality?: AudioQuality
     terminalEnabled?: boolean
   }) => {
     const nextRemote = values.allowRemote ?? allowRemote
@@ -205,6 +215,7 @@ function SecurityControls({
       name: values.name ?? settings.device_name,
       stunServer: values.stunServer ?? stunServer,
       ipAllowlist: values.ipAllowlist ?? ipAllowlist,
+      audioQuality: values.audioQuality,
       terminalEnabled: values.terminalEnabled ?? terminalEnabled,
     })
     setNote(ok ? t('settings.saved') : t('error.settings_failed'))
@@ -434,6 +445,30 @@ function SecurityControls({
                 : t('settings.ipAllowlistInvalid')}
             </span>
           ) : null}
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-muted">
+            {t('settings.audioQuality')}
+          </span>
+          <select
+            className="field h-8 w-full px-2 text-[11px]"
+            value={audioQuality}
+            aria-label={t('settings.audioQuality')}
+            onChange={(event) => {
+              const next = event.target.value as AudioQuality
+              setAudioQuality(next)
+              void persist({ audioQuality: next })
+            }}
+          >
+            {AUDIO_QUALITY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {t(option.labelKey)}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1 block text-[10px] leading-relaxed text-muted">
+            {t('settings.audioQualityHint')}
+          </span>
         </label>
         <label className="block">
           <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-muted">
@@ -1284,7 +1319,7 @@ export function SettingsPanel() {
             {section === 'security' ? (
               security ? (
                 <SecurityControls
-                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.terminal_enabled}:${security.show_remote_cursor}:${security.encrypt_remote}:${security.encrypt_lan}:${restartRequiredKeys(security).join(',')}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
+                  key={`${security.allow_remote_access}:${security.allow_web_client}:${security.discovery_enabled}:${security.allow_sync_between_sessions}:${security.terminal_enabled}:${security.show_remote_cursor}:${security.encrypt_remote}:${security.encrypt_lan}:${security.audio_quality ?? 'balanced'}:${restartRequiredKeys(security).join(',')}:${security.device_name}:${security.long_term_code}:${security.ip_allowlist ?? ''}`}
                   settings={security}
                   onSave={saveSecurity}
                   onLongTerm={setLongTermCode}

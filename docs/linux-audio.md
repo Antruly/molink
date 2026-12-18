@@ -456,3 +456,33 @@ AUDIO QUALITY RESTART PROBE: PASS
 连跑三次都是 PASS（每档 71–74 包，@75–76 / @65 / @133 B，rms 5839–5906）。探针要 PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环
 后端时以退出码 2 结束。`--json` 记下每段欢迎格式/包数/包长/rms、两次重启的 ready 行与
 `/api/settings`、非法档位的 HTTP 状态以及最终设置文件行。
+
+## 13. 设置页的主机音频质量选择（0.12.480）
+
+`POST /api/settings?audio_quality=...` 与重启保持此前已能工作，但设置页没有这个控件：
+`audio_quality` 只存在于 `postSettings` 的调用参数里，用户改档位只能手写 HTTP 请求。
+现在「偏好设置 → 安全」里有一项「主机音频质量」下拉框（高 48 kHz 立体声 / 均衡 24 kHz
+单声道，默认 / 低 16 kHz 单声道），选项与当前值来自 `lib/audio-quality.ts`；选择后走
+同一份 `POST /api/settings?audio_quality=...`，立即对在线会话生效并写进设置文件，改档
+不需要重启。宿主返回的 `audio_quality` 缺失或不是三档之一时，下拉框显示默认 `balanced`，
+不会把未知值显示出来。
+
+`tools/audio_quality_ui_probe.py` 用真实宿主 + 真实无头 Chrome 页面验收：打开本地页面、
+进入「偏好设置 → 安全」，确认下拉框初始为 `balanced`，依次选 `low`、`high`，每步等
+`/api/settings` 与设置文件里的唯一一行 `audio_quality=<档位>` 一致且下拉框停在该值；
+刷新页面后重新进入设置，下拉框仍显示保存的 `high`（说明它读回的是宿主设置，不是页面
+内的临时状态）；最后选回 `balanced`，设置文件回到默认。本机实测（0.12.480 构建）：
+
+```
+$ python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core --web-root frontend/dist
+ok: the settings page shows the host audio quality select (default balanced)
+ok: low: /api/settings and the settings file both carry audio_quality=low
+ok: high: /api/settings and the settings file both carry audio_quality=high
+ok: after a page reload the select still shows the saved high
+ok: restore balanced: /api/settings and the settings file both carry audio_quality=balanced
+ok: the settings page leaves the host back on balanced
+AUDIO QUALITY UI PROBE: PASS
+```
+
+该探针只需要无头 Chrome 与核心，不需要声卡或 libopus，已加入 `Functional` 的 `linux`
+作业作为每个 PR 的门禁。

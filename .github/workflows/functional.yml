@@ -414,6 +414,19 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --seconds 3
 
+      # The host audio quality profile is exposed in the settings page
+      # (偏好设置 -> 安全): changing the select must post to /api/settings,
+      # persist to the settings file and survive a page reload. Headless
+      # Chrome only; no audio device is needed since this checks the control
+      # and the saved setting, not playback (audio_quality_probe does that on
+      # a host with PipeWire).
+      - name: Settings page audio quality acceptance
+        run: |
+          xvfb-run -a python3 tools/audio_quality_ui_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)"
+
   windows:
     runs-on: windows-latest
     steps:

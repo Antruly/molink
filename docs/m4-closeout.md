@@ -96,6 +96,13 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 `quality low`、新会话未再调接口便以 `16000/1` 被欢迎（74 包 @65 B，rms 5839）；非法档位
 `ultra` 回 400 且设置文件不变；再切 `high` 重启以 `48000/2`（73 包 @133 B，rms 5906）被
 欢迎（73 包 @133 B，rms 5906），最后切回 `balanced`，见 `docs/linux-audio.md` §12。
+**设置页选择音频质量（0.12.480）**：设置页此前没有这个控件，只能手写 HTTP 请求。
+「偏好设置 → 安全」新增「主机音频质量」下拉框（高 / 均衡 / 低），选择后经
+`POST /api/settings?audio_quality=...` 立即生效并写入设置文件。
+`tools/audio_quality_ui_probe.py` 用真实宿主 + 无头 Chrome 打开设置页，验证初始
+`balanced`、选 `low` 与 `high` 后 `/api/settings` 与设置文件一致、刷新页面后仍显示
+保存的 `high`、最后回到 `balanced`，见 `docs/linux-audio.md` §13；探针加入
+`Functional` 的 `linux` 作业。
 
 ## 2. 多显示器
 
@@ -308,6 +315,7 @@ python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
 python3 tools/audio_gate_probe.py --core backend/build/molink-core
 python3 tools/audio_quality_probe.py --core backend/build/molink-core
 python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core
+python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：

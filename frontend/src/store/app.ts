@@ -451,6 +451,7 @@ interface AppState {
     name?: string
     stunServer?: string
     ipAllowlist?: string
+    audioQuality?: 'high' | 'balanced' | 'low'
     portForwardEnabled?: boolean
     serverInsecureTls?: boolean
     terminalEnabled?: boolean
