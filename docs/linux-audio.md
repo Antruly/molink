@@ -318,3 +318,47 @@ AUDIO LIFECYCLE PROBE: PASS
 
 探针要 PipeWire 工具（`pw-play` 等）与 libopus，不进 CI runner；宿主没有回环后端时以
 退出码 2 结束，与其他音频探针一致。
+
+## 10. 静音门：停发、静音与恢复标记（0.12.477）
+
+`audio_hub` 的静音门（连续 5 个 20 ms 包低于 -60 dBFS 后停发，重新出声的首包带
+`kPacketFlagAudioResume` 并在前面发 `{"type":"audio","action":"resume"}` 标记）此前
+只有进程内单测 `backend/tests/audio_test.cpp`，真实宿主上的线上行为没有量过：
+`/api/stats.audio` 的 `muted_packets`、静音期间查看端确实收不到包、恢复首包的标记
+与顺序。`tools/audio_gate_probe.py` 起一个真实宿主、往默认输出播 440 Hz 测试音、
+开一个 Opus 查看端，在同一宿主上走两轮「出声 → 停音 → 重新出声」：
+
+- 出声基线：1.5 s 收到约 75 个 Opus 包（~76 B/包），解码 rms ~5860，**没有**任何包带
+  恢复标记（门开着时不应误标）；
+- 停音：终止播放器后 0.5 s 内不再有新包，门关闭耗时约 110 ms；其后 1.5 s 静音窗口里
+  查看端收 0 包，同一窗口的 `/api/stats.audio` 是 `sent_packets=0`、
+  `muted_packets=75`（门仍在按 20 ms 计数被压掉的包）、`kbps=0`、`listeners=1`
+  （订阅还开着，只是没有声音）；
+- 重新出声：重播测试音后 ~40 ms 收到带 `0x10` 标记的包；恢复段里**只有**这一包带标记，
+  且它之前到达一条 `audio action=resume` 标记（`codec=opus 24000/1`，与 welcome 的
+  `audio_format` 一致）；段内约 61 个 Opus 包（~80 B/包），rms ~5865 非静音，
+  `/api/stats.audio` 的 `sent_packets` 与 `listeners` 跟着走；
+- 第二轮在同一个查看端上重复停音与恢复，门必须再次关闭（约 106 ms）并再次带标记恢复，
+  证明状态机不是只关一次。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，0.12.476 构建上开发、提交版本 0.12.477）：
+
+```
+$ python3 tools/audio_gate_probe.py --core backend/build/molink-core
+ok: audible baseline: 72 Opus packets @76 B, rms 5861, no resume flag
+ok: cycle 1: the gate closed 118 ms after the tone stopped (no packet for 500 ms)
+ok: cycle 1: silent window sent 0 packets to the viewer; stats sent_packets=0 muted_packets=75 kbps=0 listeners=1
+ok: cycle 1: the resumed stream arrived 38 ms after the tone restarted (flags=0x10)
+ok: cycle 1: one resume marker (codec=opus 24000/1) preceded the only flagged packet; 61 Opus packets @80 B, rms 5866
+ok: cycle 1: /api/stats.audio follows the resumed stream (sent_packets=61, listeners=1, kbps=31)
+ok: cycle 2: the gate closed 106 ms after the tone stopped (no packet for 500 ms)
+ok: cycle 2: silent window sent 0 packets to the viewer; stats sent_packets=0 muted_packets=74 kbps=0 listeners=1
+ok: cycle 2: the resumed stream arrived 44 ms after the tone restarted (flags=0x10)
+ok: cycle 2: one resume marker (codec=opus 24000/1) preceded the only flagged packet; 62 Opus packets @80 B, rms 5869
+ok: cycle 2: /api/stats.audio follows the resumed stream (sent_packets=62, listeners=1, kbps=32)
+AUDIO GATE PROBE: PASS
+```
+
+连跑两次都是 PASS（第二轮 73 包 / 75 B、关门 105 与 115 ms、恢复 35 与 36 ms）。探针要
+PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环后端时以退出码 2 结束。
+`--json` 记下每轮的 `close_ms`、静音窗口包数与 `stats` 四个字段。
