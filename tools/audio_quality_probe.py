@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Live audio-quality switching acceptance on a real host.
+
+`audio_hub::set_quality` is applied without a restart: a live viewer must be
+told the wire format changed, rebuild its decoder, and keep hearing the host
+tone at the new rate/channels. Until now that path only had an in-process unit
+test (`backend/tests/audio_test.cpp`) which calls `set_quality` on a fake
+source; the HTTP route (`POST /api/settings?audio_quality=...`) that a user
+actually hits and what an Opus viewer sees on the wire were never measured on
+a real host with the real PulseAudio loopback.
+
+The probe starts a core (default `balanced` = 24 kHz mono), plays a 440 Hz tone
+into the default output, opens one Opus viewer, and then walks the quality
+ladder through the settings API while the stream is running:
+
+  * baseline `balanced`: Opus packets arrive, decode non-silent at 24000/1 and
+    carry no resume flag; `/api/stats.audio` agrees (`quality=balanced`,
+    `sample_rate=24000`, `channels=1`);
+  * switch to `low`: the next audible packet carries the resume flag, an
+    `{"type":"audio","action":"resume"}` marker with `codec=opus 16000/1`
+    arrives before it, the viewer's rebuilt decoder hears the tone at 16 kHz
+    and `/api/stats.audio` + `/api/settings` follow;
+  * switch to `high`: same, with `48000/2` and 64 kbps stereo packets;
+  * switch back to `balanced`: same again at `24000/1`, proving the encoder is
+    rebuilt down as well as up and the state machine is not one-way.
+
+Exit codes: 0 pass, 2 no audio loopback or no player on this machine, 1 any
+assertion failed.
+
+Usage:
+  python3 tools/audio_quality_probe.py --core backend/build/molink-core
+  python3 tools/audio_quality_probe.py --core backend/build/molink-core --json /tmp/quality.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from audio_lifecycle_probe import (  # noqa: E402
+    MOLK_HEADER, Viewer, audio_stats, is_audio_packet, make_tone,
+)
+from audio_opus_probe import (  # noqa: E402
+    Core, OpusDecoder, player_command,
+)
+
+try:
+    import websockets
+except ImportError:  # pragma: no cover - environment, not logic
+    sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+RESUME_FLAG = 0x10
+BASELINE_SECONDS = 1.5
+SETTLE_SECONDS = 1.2
+RESUME_TIMEOUT = 3.0
+# The 440 Hz tone is generated as 48 kHz stereo, matching the default output
+# device the loopback captures (`source format: 48000 Hz, 2 ch, 16 bit`).
+SOURCE_RATE = 48000
+SOURCE_CHANNELS = 2
+
+
+def packet_flags(packet: bytes) -> int:
+    return int.from_bytes(packet[6:8], "little")
+
+
+class QualityViewer(Viewer):
+    """A Viewer that keeps packet flags, markers and rebuilds its decoder."""
+
+    def __init__(self, name: str, opus: bool) -> None:
+        super().__init__(name, opus)
+        self.arrivals: list[tuple[float, int, int]] = []
+        self.markers: list[dict] = []
+        self.decoder_format: tuple[int, int] | None = None
+
+    async def _reader(self) -> None:
+        assert self.ws is not None
+        try:
+            async for incoming in self.ws:
+                if isinstance(incoming, (bytes, bytearray)):
+                    packet = bytes(incoming)
+                    if not is_audio_packet(packet):
+                        continue
+                    payload = packet[MOLK_HEADER:]
+                    flags = packet_flags(packet)
+                    self.arrivals.append(
+                        (time.monotonic(), flags, len(payload)))
+                    self.packets += 1
+                    self.bytes += len(payload)
+                    self.sizes.append(len(payload))
+                    if self.opus:
+                        if self.decoder is None:
+                            fmt = self.welcome.get("audio_format") or {}
+                            self.decoder = OpusDecoder(
+                                int(fmt.get("rate") or 24000),
+                                int(fmt.get("channels") or 1),
+                            )
+                            self.decoder_format = (
+                                self.decoder.rate, self.decoder.channels)
+                        frames, rms = self.decoder.decode(payload)
+                        self.frames += frames
+                        self.rms = max(self.rms, rms)
+                    continue
+                data = json.loads(incoming)
+                if data.get("type") == "audio" and \
+                        data.get("action") == "resume":
+                    self.markers.append({**data, "_at": time.monotonic()})
+                    # A viewer rebuilds its player from the marker: the next
+                    # packets belong to the announced format, not the welcome.
+                    rate = int(data.get("rate") or 0)
+                    channels = int(data.get("channels") or 0)
+                    if self.opus and rate > 0 and channels > 0 and \
+                            (rate, channels) != self.decoder_format:
+                        if self.decoder is not None:
+                            self.decoder.close()
+                        self.decoder = OpusDecoder(rate, channels)
+                        self.decoder_format = (rate, channels)
+                await self.events.put(data)
+        except Exception as error:  # noqa: BLE001 - recorded for the verdict
+            await self.events.put({"type": "_closed", "error": str(error)})
+
+    def reset_window(self) -> None:
+        self.arrivals = []
+        self.markers = []
+        self.reset_counters()
+        self.frames = 0
+        self.rms = 0.0
+
+    async def wait_flagged(self, timeout: float = RESUME_TIMEOUT
+                           ) -> tuple[float, int, int] | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for arrival in self.arrivals:
+                if arrival[1] & RESUME_FLAG:
+                    return arrival
+            await asyncio.sleep(0.02)
+        return None
+
+
+def post_settings(port: int, token: str, **params: str) -> dict:
+    query = urllib.parse.urlencode(params)
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/settings?{query}",
+        data=b"",
+        method="POST",
+    )
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5.0) as reply:
+        return json.loads(reply.read())
+
+
+def get_settings(port: int, token: str) -> dict:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/settings")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5.0) as reply:
+        return json.loads(reply.read())
+
+
+def expected_format(quality: str) -> tuple[int, int]:
+    """The hub's downmix rule for the 48 kHz stereo source (audio.cpp)."""
+    if quality == "high":
+        return SOURCE_RATE, SOURCE_CHANNELS
+    wanted = 16000 if quality == "low" else 24000
+    ratio = max(1, (SOURCE_RATE + wanted // 2) // wanted)
+    return SOURCE_RATE // ratio, 1
+
+
+async def change_stretch(viewer: QualityViewer, core: Core, api_token: str,
+                         quality: str, index: int, result: dict,
+                         ok, fail) -> None:
+    """Request a live quality switch and verify what the viewer receives."""
+    want_rate, want_channels = expected_format(quality)
+    # Open a fresh peek window so the kbps reading covers the new stretch.
+    audio_stats(core.port, api_token)
+    viewer.reset_window()
+    started_at = time.monotonic()
+    try:
+        reply = post_settings(core.port, api_token, audio_quality=quality)
+    except Exception as error:  # noqa: BLE001
+        fail(f"{quality}: POST /api/settings failed: {error}")
+        return
+    if reply.get("audio_quality") != quality:
+        fail(f"{quality}: POST /api/settings answered "
+             f"audio_quality={reply.get('audio_quality')!r}")
+
+    arrival = await viewer.wait_flagged()
+    if arrival is None:
+        fail(f"{quality}: no packet with the resume flag within "
+             f"{RESUME_TIMEOUT:.0f} s of the quality change "
+             f"({len(viewer.arrivals)} packets arrived)")
+        return
+    first_at, flags, _size = arrival
+    latency_ms = (first_at - started_at) * 1000.0
+    if latency_ms > 1500.0:
+        fail(f"{quality}: the first flagged packet took {latency_ms:.0f} ms "
+             f"after the switch, expected <= 1500 ms")
+    else:
+        ok(f"{quality}: switched live; the resume flag arrived {latency_ms:.0f}"
+           f" ms after the request (flags=0x{flags:02x})")
+
+    # Let the new format run so packet sizes and decoded samples mean something
+    # beyond the first packet.
+    await asyncio.sleep(SETTLE_SECONDS)
+    flagged = [a for a in viewer.arrivals if a[1] & RESUME_FLAG]
+    markers = viewer.markers
+    packet_count = viewer.packets
+    avg = viewer.bytes / max(packet_count, 1)
+    record = {
+        "quality": quality, "expected_rate": want_rate,
+        "expected_channels": want_channels, "latency_ms": round(latency_ms, 1),
+        "flagged_packets": len(flagged), "markers": [
+            {k: m.get(k) for k in ("codec", "rate", "channels")}
+            for m in markers
+        ],
+        "packets": packet_count, "avg_bytes": round(avg, 1),
+        "frames": viewer.frames, "rms": round(viewer.rms, 1),
+    }
+    result["changes"].append(record)
+
+    if len(flagged) != 1:
+        fail(f"{quality}: {len(flagged)} packets carried the resume flag in "
+             f"the stretch after the switch, expected exactly the first one")
+    if len(markers) != 1:
+        fail(f"{quality}: {len(markers)} audio resume markers after the "
+             f"switch, expected 1")
+    else:
+        marker = markers[0]
+        if marker.get("codec") != "opus":
+            fail(f"{quality}: resume marker said "
+                 f"codec={marker.get('codec')!r}, expected 'opus'")
+        if int(marker.get("rate") or 0) != want_rate or \
+                int(marker.get("channels") or 0) != want_channels:
+            fail(f"{quality}: resume marker said "
+                 f"{marker.get('rate')}/{marker.get('channels')}, expected "
+                 f"{want_rate}/{want_channels}")
+        elif marker["_at"] > first_at:
+            fail(f"{quality}: the resume marker came after the flagged packet "
+                 f"({(marker['_at'] - first_at) * 1000:.0f} ms later)")
+    if packet_count < 15:
+        fail(f"{quality}: only {packet_count} packets in the new stretch")
+    if avg > 500:
+        fail(f"{quality}: packets average {avg:.0f} B, not Opus")
+    packet_frames = want_rate // 50
+    if viewer.frames < 0.5 * packet_count * packet_frames:
+        fail(f"{quality}: decoded {viewer.frames} frames from {packet_count} "
+             f"packets, expected whole {packet_frames}-frame packets at "
+             f"{want_rate} Hz")
+    if viewer.rms < 50:
+        fail(f"{quality}: audio decoded silent after the switch "
+             f"(rms {viewer.rms:.0f}, {viewer.frames} frames)")
+
+    block = audio_stats(core.port, api_token)["audio"]
+    stats_rate = int(block.get("sample_rate") or 0)
+    stats_channels = int(block.get("channels") or 0)
+    stats_kbps = float(block.get("kbps") or 0.0)
+    stats_quality = block.get("quality")
+    listeners = int(block.get("listeners") or 0)
+    record["stats"] = {
+        "quality": stats_quality, "sample_rate": stats_rate,
+        "channels": stats_channels, "kbps": round(stats_kbps, 1),
+        "listeners": listeners,
+    }
+    record["settings_quality"] = get_settings(
+        core.port, api_token).get("audio_quality")
+    if stats_quality != quality or stats_rate != want_rate or \
+            stats_channels != want_channels or listeners != 1:
+        fail(f"{quality}: /api/stats.audio reported quality="
+             f"{stats_quality!r} {stats_rate} Hz {stats_channels} ch "
+             f"listeners={listeners}, expected {quality!r} {want_rate} Hz "
+             f"{want_channels} ch listeners=1")
+    if stats_kbps <= 5.0:
+        fail(f"{quality}: /api/stats.audio.kbps={stats_kbps:.1f} after the "
+             f"switch, expected the new stream to carry bits")
+    if record["settings_quality"] != quality:
+        fail(f"{quality}: /api/settings reports audio_quality="
+             f"{record['settings_quality']!r}")
+
+    if len(flagged) == 1 and len(markers) == 1 and \
+            markers[0].get("codec") == "opus" and \
+            int(markers[0].get("rate") or 0) == want_rate and \
+            int(markers[0].get("channels") or 0) == want_channels and \
+            packet_count >= 15 and avg <= 500 and viewer.rms >= 50:
+        ok(f"{quality}: one resume marker (codec=opus {want_rate}/"
+           f"{want_channels}) preceded the only flagged packet; "
+           f"{packet_count} Opus packets @{avg:.0f} B, rms {viewer.rms:.0f}")
+    if stats_quality == quality and stats_rate == want_rate and \
+            stats_channels == want_channels and listeners == 1 and \
+            stats_kbps > 5.0:
+        ok(f"{quality}: /api/stats.audio and /api/settings follow the switch "
+           f"(quality={quality}, {stats_rate} Hz, {stats_channels} ch, "
+           f"kbps={stats_kbps:.0f}, listeners=1)")
+
+
+async def run(args: argparse.Namespace) -> int:
+    workdir = Path(tempfile.mkdtemp(prefix="molink-audio-quality-"))
+    tone = workdir / "tone.wav"
+    make_tone(tone, 40.0)
+    player = player_command()
+    if player is None:
+        print("no audio player on this machine; the loopback cannot be fed",
+              file=sys.stderr)
+        return 2
+
+    core = Core(args.core, workdir)
+    play: subprocess.Popen | None = None
+    viewer: QualityViewer | None = None
+    result: dict = {"version": None, "changes": [], "steps": [],
+                    "failures": []}
+
+    def fail(message: str) -> None:
+        result["failures"].append(message)
+        print(f"FAIL: {message}", file=sys.stderr, flush=True)
+
+    def ok(message: str) -> None:
+        result["steps"].append(message)
+        print(f"ok: {message}", flush=True)
+
+    try:
+        core.start()
+        result["version"] = core.ready.get("version")
+        code = core.ready.get("token", "")
+        if not code:
+            sys.exit("the ready line carried no session token")
+        play = subprocess.Popen(
+            [*player, str(tone)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        await asyncio.sleep(0.8)
+
+        viewer = QualityViewer("audio-quality", opus=True)
+        await viewer.connect(core.session_url(), code)
+        viewer.welcome = await viewer.wait_event("welcome")
+        if viewer.welcome.get("audio") is not True:
+            note = viewer.welcome.get("audio_note") or ""
+            print(f"this host has no audio loopback ({note}); nothing to "
+                  "measure", file=sys.stderr)
+            return 2
+        started = await viewer.start()
+        if started.get("codec") != "opus":
+            fail(f"viewer started as {started.get('codec')!r}, not opus")
+
+        # Baseline: balanced = 24 kHz mono, Opus, gate open, no resume flag.
+        viewer.reset_window()
+        await asyncio.sleep(BASELINE_SECONDS)
+        baseline = viewer.arrivals
+        base_rate, base_channels = expected_format("balanced")
+        block = audio_stats(core.port, code)["audio"]
+        if len(baseline) < 15:
+            fail(f"viewer only received {len(baseline)} Opus packets in "
+                 f"{BASELINE_SECONDS:.1f} s")
+        else:
+            avg = viewer.bytes / max(viewer.packets, 1)
+            ok(f"audible baseline: {len(baseline)} Opus packets @{avg:.0f} B, "
+               f"rms {viewer.rms:.0f}, no resume flag")
+            if avg > 500:
+                fail(f"baseline packets average {avg:.0f} B, not Opus")
+        if viewer.frames <= 0 or viewer.rms < 50:
+            fail(f"baseline audio decoded silent (rms {viewer.rms:.0f})")
+        if any(a[1] & RESUME_FLAG for a in baseline):
+            fail("a baseline packet carried the resume flag while the quality "
+                 "had not changed")
+        if any(m.get("action") == "resume" for m in viewer.markers):
+            fail("a baseline audio resume marker arrived before any change")
+        if int(block.get("sample_rate") or 0) != base_rate or \
+                int(block.get("channels") or 0) != base_channels or \
+                block.get("quality") != "balanced":
+            fail(f"/api/stats.audio baseline reported {block.get('quality')!r} "
+                 f"{block.get('sample_rate')}/{block.get('channels')}, "
+                 f"expected balanced {base_rate}/{base_channels}")
+        result["baseline"] = {
+            "packets": len(baseline),
+            "rms": round(viewer.rms, 1),
+            "stats": {
+                "quality": block.get("quality"),
+                "sample_rate": block.get("sample_rate"),
+                "channels": block.get("channels"),
+            },
+        }
+
+        # balanced -> low -> high -> balanced, all on the same live session.
+        for index, quality in enumerate(("low", "high", "balanced"), start=1):
+            await change_stretch(viewer, core, code, quality, index, result,
+                                 ok, fail)
+            if result["failures"]:
+                break
+    except Exception as error:  # noqa: BLE001 - report, then judge below
+        fail(f"{type(error).__name__}: {error}")
+    finally:
+        if viewer is not None:
+            await viewer.close()
+        if play is not None and play.poll() is None:
+            play.terminate()
+            try:
+                play.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                play.kill()
+        core.stop()
+
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps(result, indent=2, sort_keys=True) + "\n")
+    if result["failures"]:
+        print("AUDIO QUALITY PROBE: FAIL", file=sys.stderr)
+        return 1
+    if not result["steps"]:
+        print("no audio channel on this host (nothing to measure)",
+              file=sys.stderr)
+        return 2
+    print("AUDIO QUALITY PROBE: PASS")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", default="backend/build/molink-core")
+    parser.add_argument("--json", default="", help="write the result here")
+    return asyncio.run(run(parser.parse_args(argv)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
