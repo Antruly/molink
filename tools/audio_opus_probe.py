@@ -79,7 +79,8 @@ def write_settings(directory: Path) -> None:
 
 
 class Core:
-    def __init__(self, binary: str, workdir: Path) -> None:
+    def __init__(self, binary: str, workdir: Path,
+                 preserve_settings: bool = False) -> None:
         self.binary = binary
         self.workdir = workdir
         self.port = free_port()
@@ -87,9 +88,13 @@ class Core:
         self.ready: dict = {}
         self.config = workdir / "config"
         self.logs = workdir / "logs"
+        # A restart probe starts the host on the settings file the previous
+        # run left behind instead of seeding a fresh one.
+        self.preserve_settings = preserve_settings
 
     def start(self, timeout: float = 60.0) -> None:
-        write_settings(self.config)
+        if not self.preserve_settings or not (self.config / "settings").exists():
+            write_settings(self.config)
         self.logs.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env.update(
