@@ -29,7 +29,12 @@ headless Chrome, connects, opens the quick toolbar, and drives the selector:
     back: the page's selector and canvas follow the host's `display`
     broadcast without any local input, the page keeps its own host-side
     session, and only the page session remains after the second viewer
-    disconnects.
+    disconnects;
+  * resize the monitors through the same hotplug file (`2 720x420`, then
+    `2 700x400` and `2 680x400` on the selected second monitor): the count
+    stays two, the selector keeps its selection, `/api/stats` lists the new
+    geometry, the canvas follows the captured monitor and a second viewer
+    sees the broadcast with `reason=resize`.
 
 Usage:
   python3 tools/display_page_probe.py --core backend/build/molink-core \\
@@ -650,6 +655,151 @@ async def run(args: argparse.Namespace) -> int:
               and {row.get("id") for row in rows_after} == page_ids,
               "the page is the only session left after the second viewer "
               f"disconnected (sessions={len(rows_after)})")
+
+        # --- resize: the existing monitors change mode, the count stays ---
+        # A desktop mode change reaches the page through the same `display`
+        # broadcast as a hotplug, but with the count unchanged and new sizes.
+        # The synthetic source takes the base geometry after the count in the
+        # control file (`2 720x420`), so the page learns about it only from
+        # the host: the selector must stay on monitor 0, the monitor list must
+        # carry the new sizes and the canvas must follow the captured one.
+        host.hotplug_file.write_text("2 720x420\n", encoding="utf-8")
+        block, stats, sel, shape = await wait_display(
+            0, 720, 420, (720, 420), timeout=15.0)
+        items = (stats.get("display") or {}).get("items") or []
+        print(
+            "after resizing monitor 1 to 720x420: display count=%s current=%s "
+            "%sx%s, select=%s, canvas=%s, items=%s"
+            % (block.get("count"), block.get("current"), block.get("width"),
+               block.get("height"), sel, shape,
+               [(i.get("name"), i.get("width"), i.get("height"))
+                for i in items]),
+            flush=True,
+        )
+        result["phases"]["resize"] = {
+            "selector": sel, "display": block, "canvas": shape,
+            "items": items,
+        }
+        check(as_int(block.get("count")) == 2
+              and as_int(block.get("current")) == 0,
+              "the host keeps both monitors and monitor 0 after the resize "
+              f"(count={block.get('count')} current={block.get('current')})")
+        check(int(block.get("width") or 0) == 720
+              and int(block.get("height") or 0) == 420,
+              "the captured monitor reports the new mode "
+              f"({block.get('width')}x{block.get('height')})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 720
+              and int(shape.get("height") or 0) == 420,
+              f"the page canvas follows the resize (got {shape})")
+        check(isinstance(sel, dict) and str(sel.get("value")) == "0"
+              and [o.get("text") for o in sel.get("options") or []]
+              == ["Synthetic 1", "Synthetic 2"],
+              "the toolbar selector stays on monitor 0 with both monitors "
+              f"after the resize (selector={sel})")
+        check(len(items) == 2
+              and int(items[0].get("width") or 0) == 720
+              and int(items[0].get("height") or 0) == 420
+              and int(items[1].get("width") or 0) == 640
+              and int(items[1].get("height") or 0) == 380,
+              "/api/stats lists the resized geometry of both monitors "
+              f"(items={[(i.get('name'), i.get('width'), i.get('height')) for i in items]})")
+
+        # Switch to the second monitor, then resize that one: the capture
+        # target is picked by name, so a mode change on the captured monitor
+        # must keep the selection and only change the canvas size.
+        chosen = await cdp.eval(CHOOSE_JS % json.dumps("1"))
+        check(chosen == "dispatched",
+              "the toolbar selector could be set to the resized monitor 1 "
+              f"({chosen!r})")
+        block, stats, sel, shape = await wait_display(1, 640, 380,
+                                                      (640, 380), timeout=15.0)
+        check(as_int(block.get("current")) == 1
+              and int(block.get("width") or 0) == 640
+              and int(block.get("height") or 0) == 380,
+              "the host captures the resized second monitor (640x380, got "
+              f"{block.get('width')}x{block.get('height')})")
+        host.hotplug_file.write_text("2 700x400\n", encoding="utf-8")
+        block, stats, sel, shape = await wait_display(1, 620, 360,
+                                                      (620, 360), timeout=15.0)
+        print(
+            "after resizing the captured monitor to 620x360: display "
+            "count=%s current=%s %sx%s, select=%s, canvas=%s"
+            % (block.get("count"), block.get("current"), block.get("width"),
+               block.get("height"), sel, shape),
+            flush=True,
+        )
+        result["phases"]["resize_selected"] = {
+            "selector": sel, "display": block, "canvas": shape,
+        }
+        check(as_int(block.get("current")) == 1
+              and int(block.get("width") or 0) == 620
+              and int(block.get("height") or 0) == 360,
+              "the captured monitor keeps its selection through the resize "
+              f"(current={block.get('current')} "
+              f"{block.get('width')}x{block.get('height')})")
+        check(isinstance(sel, dict) and str(sel.get("value")) == "1"
+              and len(sel.get("options") or []) == 2,
+              "the toolbar selector stays on monitor 1 after the resize "
+              f"(selector={sel})")
+        check(isinstance(shape, dict)
+              and int(shape.get("width") or 0) == 620
+              and int(shape.get("height") or 0) == 360,
+              f"the page canvas follows the resized selected monitor "
+              f"(got {shape})")
+        check(len(((stats.get("display") or {}).get("items")) or []) == 2,
+              "the monitor list stays at two entries through the resize")
+
+        # The reason matters: a mode change must be classified as `resize`
+        # rather than `hotplug`. A second viewer watches the broadcast while
+        # the page follows the same event.
+        code_value = (
+            http_json(host.port, "/api/device").get("code") or {}
+        ).get("value", "")
+        async with Viewer(host.port, code_value, "display-resize") as resize_viewer:
+            welcomed = await resize_viewer.wait_welcome(args.timeout)
+            check(welcomed, "the resize viewer authenticated")
+            seen = len(resize_viewer.display_messages)
+            host.hotplug_file.write_text("2 680x400\n", encoding="utf-8")
+            block, stats, sel, shape = await wait_display(
+                1, 600, 360, (600, 360), timeout=15.0)
+            note = await resize_viewer.wait_display(1, args.timeout, seen)
+            print(
+                "after resizing the captured monitor to 600x360: display "
+                "count=%s current=%s %sx%s, select=%s, canvas=%s, reason=%s"
+                % (block.get("count"), block.get("current"), block.get("width"),
+                   block.get("height"), sel, shape,
+                   (note or {}).get("reason")),
+                flush=True,
+            )
+            result["phases"]["resize_reason"] = {
+                "selector": sel, "display": block, "canvas": shape,
+                "broadcast": note,
+            }
+            check(isinstance(note, dict) and note.get("reason") == "resize",
+                  "the host broadcasts the mode change as reason=resize "
+                  f"(reason={(note or {}).get('reason')})")
+            check(isinstance(note, dict)
+                  and as_int(note.get("width")) == 600
+                  and as_int(note.get("height")) == 360
+                  and as_int(note.get("index")) == 1,
+                  "the broadcast carries the resized monitor's geometry "
+                  f"({(note or {}).get('width')}x{(note or {}).get('height')})")
+            check(isinstance(note, dict)
+                  and len(note.get("displays") or []) == 2
+                  and [int(d.get("width") or 0)
+                       for d in note.get("displays") or []] == [680, 600],
+                  "the broadcast lists both resized monitors "
+                  f"({[d.get('width') for d in (note or {}).get('displays') or []]})")
+            check(isinstance(sel, dict) and str(sel.get("value")) == "1"
+                  and [o.get("text") for o in sel.get("options") or []]
+                  == ["Synthetic 1", "Synthetic 2"],
+                  "the page selector stays on monitor 1 through the resize "
+                  f"(selector={sel})")
+            check(isinstance(shape, dict)
+                  and int(shape.get("width") or 0) == 600
+                  and int(shape.get("height") or 0) == 360,
+                  f"the page canvas is 600x360 after the resize (got {shape})")
     except Exception as error:  # noqa: BLE001 - reported in the verdict
         check(False, f"{type(error).__name__}: {error}")
     finally:
