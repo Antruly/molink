@@ -531,3 +531,33 @@ AUDIO QUALITY PAGE PROBE: PASS
 连跑三次都是 PASS（四档均 440.0 Hz、rms 4586–4605、低/均衡 106–107 B、高 177–178 B）。
 探针需要 PipeWire 工具、Chrome、`websockets` 与 libopus，不进 CI runner；`--self-test`
 的 6 项只验证分块中位数分析（含一个放大一倍的毛刺块不改变主频）。
+
+## 15. 统计面板显示音频质量（0.12.482）
+
+设置页可以改档位后，主页「运行统计」卡片的音频区仍只有采样率/声道、码率与听众数，
+`/api/stats.audio.quality` 没有出口，改完档位在面板上看不出当前是哪个档位。现在卡片在
+音频区加一行「音频质量」（高 / 均衡 / 低），值经 `statsAudioQuality`
+（`frontend/src/lib/audio-stats.ts`）从 `/api/stats.audio.quality` 读；旧核不带 `quality`
+或值不在三档之内时整行隐藏，不把缺失当成默认的 `balanced`。两语言的文案键、
+三种档位与缺失/未知值的处理由 `audio-stats.test.mjs` 覆盖。
+
+`tools/audio_quality_ui_probe.py` 在设置页流程每一步（`low → high → 刷新 → balanced`）之后，
+再从页面 DOM 读 `data-metric="音频质量"` 的值，断言与当前档位一致（宿主无音频时打印
+note 跳过，CI 的无声音 runner 仍按原样跑设置页部分）。本机 0.12.482 实测：
+
+```
+$ python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core --web-root frontend/dist
+ok: the settings page shows the host audio quality select (default balanced)
+ok: low: /api/settings and the settings file both carry audio_quality=low
+ok: low: the stats card shows audio quality 低
+ok: high: /api/settings and the settings file both carry audio_quality=high
+ok: high: the stats card shows audio quality 高
+ok: after a page reload the select still shows the saved high
+ok: after reload: the stats card shows audio quality 高
+ok: restore balanced: /api/settings and the settings file both carry audio_quality=balanced
+ok: restore balanced: the stats card shows audio quality 均衡
+ok: the settings page leaves the host back on balanced
+AUDIO QUALITY UI PROBE: PASS
+```
+
+连跑两次结果一致。

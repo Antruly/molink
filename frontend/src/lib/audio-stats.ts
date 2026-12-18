@@ -1,4 +1,6 @@
-// Loopback audio state as the stats card reads it off `/api/stats`.
+import type { AudioQuality } from './audio-quality.ts'
+
+/// Loopback audio state as the stats card reads it off `/api/stats`.
 //
 // `available: false` means the host has no audio backend; the core also sends
 // `note` with the reason (no sound server, no default output, or the device's
@@ -45,6 +47,16 @@ export function welcomeAudioBackend(
   if (!welcome || welcome.audio !== true) return ''
   const backend = welcome.audio_backend
   return typeof backend === 'string' ? backend.trim() : ''
+}
+
+/// The host audio quality profile `/api/stats.audio.quality` reports, as the
+/// stats card shows it. Empty when an older core omits the field or sends a
+/// profile this build does not know — the row is then hidden instead of
+/// claiming `balanced`, which is only the settings default.
+export function statsAudioQuality(quality: unknown): AudioQuality | '' {
+  return quality === 'high' || quality === 'balanced' || quality === 'low'
+    ? quality
+    : ''
 }
 
 /// Null when the core does not report the block at all.

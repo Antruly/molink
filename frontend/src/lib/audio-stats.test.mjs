@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import {
   audioChipHint,
   audioVerdict,
+  statsAudioQuality,
   welcomeAudioBackend,
   welcomeAudioNote,
 } from './audio-stats.ts'
@@ -144,4 +145,35 @@ test('no audio block or no reason leaves the chip without a tooltip', () => {
   assert.equal(audioChipHint(null), null)
   assert.equal(audioChipHint({ available: false }), null)
   assert.equal(audioChipHint({ available: false, note: 7 }), null)
+})
+
+test('the stats card shows each quality profile the core reports', () => {
+  assert.equal(statsAudioQuality('high'), 'high')
+  assert.equal(statsAudioQuality('balanced'), 'balanced')
+  assert.equal(statsAudioQuality('low'), 'low')
+})
+
+test('an older core without a profile leaves the stats row hidden', () => {
+  assert.equal(statsAudioQuality(undefined), '')
+  assert.equal(statsAudioQuality(null), '')
+  assert.equal(statsAudioQuality(''), '')
+  assert.equal(statsAudioQuality('ultra'), '')
+  assert.equal(statsAudioQuality(7), '')
+})
+
+test('both locales name the stats audio quality row and its profiles', () => {
+  for (const file of ['zh-CN.json', 'en.json']) {
+    const catalog = JSON.parse(
+      readFileSync(new URL(`../locales/${file}`, import.meta.url), 'utf8'),
+    )
+    for (const key of [
+      'audioQuality',
+      'audioQualityHigh',
+      'audioQualityBalanced',
+      'audioQualityLow',
+    ]) {
+      assert.equal(typeof catalog.stats[key], 'string', `${file} stats.${key}`)
+      assert.notEqual(catalog.stats[key].trim(), '', `${file} stats.${key}`)
+    }
+  }
 })
