@@ -85,6 +85,12 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 `/api/stats.audio` 为 `sent_packets=0 muted_packets=75 kbps=0 listeners=1`；重播后 ~40 ms
 收到唯一带 `0x10` 恢复标记的包，它前面有一条 `audio action=resume` 标记（`codec=opus
 24000/1`），解码 rms ~5865；同一查看端第二轮再次关门与恢复，见 `docs/linux-audio.md` §10。
+**运行中切换音频质量（0.12.478）**：`set_quality` 的即时生效此前只有假源单测。
+`tools/audio_quality_probe.py` 经 `POST /api/settings` 在同一会话上切
+`balanced → low → high → balanced`，验证每档都在 5–31 ms 内以唯一的 `0x10` 首包和
+`audio resume` 标记（`codec=opus` 16000/1、48000/2、24000/1）宣告新格式，查看端按标记
+重建解码器后非静音（rms 5838–5875），包长 ~64 / ~130 / ~76 B 与 `/api/stats.audio`
+的 `quality`/`sample_rate`/`channels`/`kbps`（26 / 52 / 30）一致，见 `docs/linux-audio.md` §11。
 
 ## 2. 多显示器
 
@@ -295,6 +301,7 @@ python3 tools/test-release-notify.py
 python3 tools/audio_opus_probe.py --core backend/build/molink-core
 python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
 python3 tools/audio_gate_probe.py --core backend/build/molink-core
+python3 tools/audio_quality_probe.py --core backend/build/molink-core
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root frontend/dist --lan
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：

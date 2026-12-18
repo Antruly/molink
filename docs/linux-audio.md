@@ -362,3 +362,45 @@ AUDIO GATE PROBE: PASS
 连跑两次都是 PASS（第二轮 73 包 / 75 B、关门 105 与 115 ms、恢复 35 与 36 ms）。探针要
 PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环后端时以退出码 2 结束。
 `--json` 记下每轮的 `close_ms`、静音窗口包数与 `stats` 四个字段。
+
+## 11. 运行中切换音频质量（0.12.478）
+
+`audio_hub::set_quality()` 决定的是在线路上的采样率与声道：设置页改 `audio_quality`
+会立即经 `POST /api/settings` 调到这里，不重启会话。此前这条路径只有
+`backend/tests/audio_test.cpp` 在假源上的进程内断言（`set_quality("low")` 后首包带
+resume、格式 16000/1），真实宿主上的 HTTP 路由与查看端收到的标记、编码器重建都没量过。
+`tools/audio_quality_probe.py` 起一个真实宿主、播 440 Hz 测试音、开一个 Opus 查看端，
+通过设置接口在同一会话上依次切 `balanced → low → high → balanced`：
+
+- 基线 `balanced`：72 个 Opus 包（~76 B/包）、解码 24 kHz 单声道 rms ~5861，没有
+  resume 标记；`/api/stats.audio` 报 `quality=balanced sample_rate=24000 channels=1`；
+- 每次切换后 5–31 ms 内收到带 `0x10` 标记的包，它前面**恰好一条**
+  `{"type":"audio","action":"resume"}` 标记，`codec=opus` 且 `rate/channels` 是新格式
+  （`low` 16000/1、`high` 48000/2、回到 `balanced` 24000/1）；查看端按标记重建 Opus
+  解码器后能解出非静音（rms 5842–5875），段内只有第一个包带标记；
+- 包大小随质量档变化：`low` ~64 B/包（16 kHz 单声道 32 kbps）、`high` ~130 B/包
+  （48 kHz 立体声 64 kbps）、`balanced` ~76 B/包，都不是 PCM；
+- `/api/stats.audio` 的 `quality`/`sample_rate`/`channels` 与 `/api/settings` 的
+  `audio_quality` 跟着切换，`listeners=1`、`kbps` 26 → 52 → 30 与包大小一致。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，0.12.478 构建）：
+
+```
+$ python3 tools/audio_quality_probe.py --core backend/build/molink-core
+ok: audible baseline: 72 Opus packets @76 B, rms 5861, no resume flag
+ok: low: switched live; the resume flag arrived 5 ms after the request (flags=0x10)
+ok: low: one resume marker (codec=opus 16000/1) preceded the only flagged packet; 61 Opus packets @64 B, rms 5838
+ok: low: /api/stats.audio and /api/settings follow the switch (quality=low, 16000 Hz, 1 ch, kbps=26, listeners=1)
+ok: high: switched live; the resume flag arrived 7 ms after the request (flags=0x10)
+ok: high: one resume marker (codec=opus 48000/2) preceded the only flagged packet; 62 Opus packets @130 B, rms 5842
+ok: high: /api/stats.audio and /api/settings follow the switch (quality=high, 48000 Hz, 2 ch, kbps=53, listeners=1)
+ok: balanced: switched live; the resume flag arrived 21 ms after the request (flags=0x10)
+ok: balanced: one resume marker (codec=opus 24000/1) preceded the only flagged packet; 61 Opus packets @76 B, rms 5870
+ok: balanced: /api/stats.audio and /api/settings follow the switch (quality=balanced, 24000 Hz, 1 ch, kbps=30, listeners=1)
+AUDIO QUALITY PROBE: PASS
+```
+
+连跑三次都是 PASS（RESUME 延迟 5–25 ms、每档 61–62 包、`low` 64 B 与 `high` 130 B
+包大小稳定）。探针要 PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环后端时以
+退出码 2 结束。`--json` 记下基线与每档的延迟、标记、包数、平均包长、解码帧数/rms 和
+`stats` 字段。
