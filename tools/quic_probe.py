@@ -132,6 +132,7 @@ class MolkParser:
         self.buffer = bytearray()
 
     def feed(self, data: bytes):
+        """Yields `(flags, type, payload)` for every whole packet buffered."""
         self.buffer.extend(data)
         while len(self.buffer) >= HEADER.size:
             if self.buffer[:4] != MAGIC:
@@ -142,7 +143,8 @@ class MolkParser:
                 break
             packet = bytes(self.buffer[:total])
             del self.buffer[:total]
-            yield packet[5], packet[HEADER.size:]
+            flags = struct.unpack_from("<H", packet, 6)[0]
+            yield flags, packet[5], packet[HEADER.size:]
 
 
 def file_data_of(payload: bytes):
@@ -579,7 +581,7 @@ class QuicSession:
         self._pending = asyncio.Queue()
 
     def _on_stream(self, event) -> None:
-        for ptype, payload in self.parser.feed(event.data):
+        for flags, ptype, payload in self.parser.feed(event.data):
             if ptype == PACKET_CONTROL:
                 item = payload.decode("utf-8", "replace")
                 self.controls.put_nowait(item)
@@ -613,7 +615,9 @@ class QuicSession:
                 self.frames += 1
                 self.frame_bytes += len(payload)
             else:
-                self._pending.put_nowait(("binary", (ptype, payload)))
+                # Flags ride along so a probe can see the audio resume bit
+                # (0x10) without parsing the 32-byte header a second time.
+                self._pending.put_nowait(("binary", (ptype, payload, flags)))
         if event.end_stream:
             self.closed = True
 
@@ -682,13 +686,16 @@ def quic_protocol_class():
 
 
 async def run_quic_session(port: int, hello: dict, body=None,
-                           remote_host: str | None = None):
+                           remote_host: str | None = None,
+                           session_class=None):
     """Open one QUIC connection, send `hello`, and run `body(session, welcome)`.
 
     Returns `(welcome, ready_ms)`; `ready_ms` is measured from opening the
     connection to the welcome, which is what a reconnect is judged on before
     the session can move bytes again. `remote_host` is the address the host
     advertised; only its absence falls back to the probe's own loopback value.
+    `session_class` lets a probe subclass `QuicSession` to keep more of what
+    arrives (a probe reading audio flags, say) without changing this one.
     """
     from aioquic.asyncio.client import connect
     from aioquic.quic.configuration import QuicConfiguration
@@ -704,7 +711,7 @@ async def run_quic_session(port: int, hello: dict, body=None,
     async with connect(remote_host or CLIENT_HOST, port, configuration=config,
                        create_protocol=protocol_class) as protocol:
         stream_id = protocol._quic.get_next_available_stream_id()
-        session = QuicSession(protocol, stream_id)
+        session = (session_class or QuicSession)(protocol, stream_id)
         protocol.session = session
         session.send_json(hello)
         welcome = await session.recv_json("welcome", timeout=10.0)
@@ -1510,7 +1517,7 @@ class WsSession:
                     if isinstance(decoded, dict):
                         self.messages.append(decoded)
                     continue
-                for ptype, payload in self.parser.feed(message):
+                for _flags, ptype, payload in self.parser.feed(message):
                     if ptype == PACKET_CONTROL:
                         item = payload.decode("utf-8", "replace")
                         await self.controls.put(item)

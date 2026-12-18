@@ -645,3 +645,52 @@ ok: balanced: one resume marker (codec=opus 24000/1, quality=balanced) preceded 
 ok: balanced: /api/stats.audio and /api/settings follow the switch (quality=balanced, 24000 Hz, 1 ch, kbps=413, listeners=2)
 AUDIO QUALITY PROBE: PASS
 ```
+
+## 18. QUIC 直连会话上运行中切换音频质量（0.12.485）
+
+`docs/linux-audio.md` §11–§17 的质量档位切换都在 WebSocket 会话上验证；原生壳走的
+QUIC 直连路径只有基线 Opus 流（§8）测过。档位切换对 QUIC 会话是否同样生效——新格式的
+`audio action=resume` 标记、带 `0x10` 恢复标记的首包、按新采样率重建的解码器与
+`/api/stats.audio`——此前没有端到端覆盖。
+
+`tools/audio_quality_quic_probe.py` 在带 TLS 的构建（`build-quic/molink-core`）上起真实宿主，
+以 `audio.opus=true` 连一个 QUIC 查看端，走 `balanced → low → high → balanced`：每档要求
+唯一一条 `audio resume` 标记（`codec=opus`、新 `rate`/`channels`/`quality`）在唯一带 `0x10`
+的包之前已被解析、解码器按标记重建后仍解出 440 Hz 测试音（rms > 50）、包长符合 Opus
+（63 / 131 / 76 B）、`/api/stats.audio` 与 `/api/settings` 一致，宿主日志有
+`session transport=quic`。`tools/quic_probe.py` 的 `MolkParser` 改为随包给出包头 flags，
+`run_quic_session` 增加 `session_class=` 供探针读取 flags。
+
+**探针首先暴露了一个真实缺陷**：`POST /api/settings` 在 `allow_remote_access=false` 时会把
+所有非回环会话以 `LAN access disabled` 关掉；直连 QUIC 传输拿不到对端地址，
+`stream_transport` 把 `peer_ip` 回落成协议名 `quic`，`is_loopback_peer("quic")` 为假，
+于是任何设置保存（哪怕只改音频质量）都会踢掉同机原生壳的 QUIC 会话
+（`/api/stats` 里该会话 `transport.reason=carrier-closed`，`audio_packets` 停在切换前的值）。
+修复：`session_closed_on_lan_disable()`（`backend/src/settings_apply.h`）把「无法给出对端地址」
+（`peer_ip` 为空或等于传输名）的会话排除在这次关闭之外——关掉远程访问时 QUIC 监听器由
+`on_access_changed` 停止并重绑回环，本来就会断开其会话；回归用例在
+`backend/tests/settings_test.cpp`。0.12.485 本机实测：
+
+```
+$ python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core
+ok: /api/transports advertises quic on 127.0.0.1:44905
+host audio backend: pulse
+ok: the welcome names the audio quality profile (balanced)
+ok: audio started over QUIC as opus (rate=24000 channels=1)
+ok: baseline: 75 QUIC audio packets @76 B, 36000 decoded samples, rms 5859, no resume flag
+ok: stats reports the QUIC listener (1)
+ok: low: switched live; the resume flag arrived 20 ms after the request (flags=0x10)
+ok: low: one resume marker (codec=opus 16000/1, quality=low) preceded the only flagged packet on the QUIC stream; 61 Opus packets @63 B, 19520 decoded samples, rms 5842
+ok: low: /api/stats.audio and /api/settings follow the switch (quality=low, 16000 Hz, 1 ch, kbps=25, listeners=1)
+ok: high: switched live; the resume flag arrived 14 ms after the request (flags=0x10)
+ok: high: one resume marker (codec=opus 48000/2, quality=high) preceded the only flagged packet on the QUIC stream; 60 Opus packets @131 B, 57600 decoded samples, rms 5845
+ok: high: /api/stats.audio and /api/settings follow the switch (quality=high, 48000 Hz, 2 ch, kbps=52, listeners=1)
+ok: balanced: switched live; the resume flag arrived 23 ms after the request (flags=0x10)
+ok: balanced: one resume marker (codec=opus 24000/1, quality=balanced) preceded the only flagged packet on the QUIC stream; 61 Opus packets @76 B, 29280 decoded samples, rms 5861
+ok: balanced: /api/stats.audio and /api/settings follow the switch (quality=balanced, 24000 Hz, 1 ch, kbps=31, listeners=1)
+ok: the host console logs the session as transport=quic
+AUDIO QUALITY QUIC PROBE: PASS
+```
+
+同一构建上 `tools/audio_quic_probe.py`（基线）与 `tools/audio_quality_probe.py`（WebSocket
+混合查看端）仍为 PASS。

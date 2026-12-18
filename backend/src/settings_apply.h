@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "settings.h"
+#include "util.h"
 
 namespace molink {
 
@@ -197,6 +198,25 @@ inline std::vector<std::string> pending_restart_keys(
     keys.push_back("encrypt_lan");
   }
   return keys;
+}
+
+/// Whether a live session must be closed after a settings save left
+/// `allow_remote_access` off. @p peer_ip is `session_info::peer_ip` and
+/// @p transport_name is `session_transport::name()`.
+///
+/// A transport that cannot name its peer fills `peer_ip` with its protocol
+/// name (the direct QUIC stream reports "quic"). That placeholder is not a
+/// LAN peer: while remote access is off the QUIC listener is bound to
+/// loopback, and when the switch flips `on_access_changed` stops and rebinds
+/// that listener, dropping its sessions already. Treating the placeholder as
+/// a remote address closed the host's own QUIC shell with "LAN access
+/// disabled" on every settings save, even one that only changed the audio
+/// profile.
+inline bool session_closed_on_lan_disable(const std::string& peer_ip,
+                                          const char* transport_name) {
+  if (peer_ip.empty()) return false;
+  if (transport_name != nullptr && peer_ip == transport_name) return false;
+  return !is_loopback_peer(peer_ip);
 }
 
 }  // namespace molink

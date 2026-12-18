@@ -121,6 +121,12 @@ rms 4586–4605，`/api/settings` 与 `/api/stats.audio` 跟随（16000/1、2400
 `balanced → low → high → balanced` 每档断言两者各收到唯一恢复标记首包与对应 `resume`
 标记（`codec=opus`/`codec=pcm`、`rate`/`channels`/`quality`），PCM 包长 640 / 3840 / 960 B
 并解出 440 Hz 测试音，`/api/stats.audio.listeners` 保持 2，见 `docs/linux-audio.md` §17。
+**QUIC 直连会话上运行中切换音频质量（0.12.485）**：`tools/audio_quality_quic_probe.py` 在带 TLS
+的构建上连一个 QUIC 查看端走 `balanced → low → high → balanced`，每档断言 `audio resume`
+标记（`quality`/`rate`/`channels`）先于唯一带 `0x10` 的首包到达、解码器重建后仍有 440 Hz
+声音、`/api/stats.audio` 与 `/api/settings` 跟随；探针同时暴露并修复了「设置保存以
+`LAN access disabled` 关掉同机 QUIC 会话」的缺陷（对端地址回落成协议名 `quic` 被当成 LAN
+对端），修复在 `session_closed_on_lan_disable()`，见 `docs/linux-audio.md` §18。
 
 ## 2. 多显示器
 
@@ -341,4 +347,5 @@ python3 tools/audio_page_probe.py --core backend/build/molink-core --web-root fr
 python3 tools/audio_quality_page_probe.py --core backend/build/molink-core --web-root frontend/dist
 # 带 TLS 的构建（没有 OpenSSL 的构建没有 QUIC，探针以 77/SKIP 退出）：
 python3 tools/audio_quic_probe.py --core build-quic/molink-core
+python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core
 ```
