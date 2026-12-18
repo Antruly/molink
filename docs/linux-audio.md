@@ -404,3 +404,55 @@ AUDIO QUALITY PROBE: PASS
 包大小稳定）。探针要 PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环后端时以
 退出码 2 结束。`--json` 记下基线与每档的延迟、标记、包数、平均包长、解码帧数/rms 和
 `stats` 字段。
+
+## 12. 音频质量跨重启保持（0.12.479）
+
+设置页选的 `audio_quality` 要写到设置文件并在下次启动时直接生效，否则用户关掉宿主
+再打开就悄悄回到默认 `balanced`。此前只有 `settings_test.cpp` 的键值往返与
+`set_quality` 的进程内断言，没有在真实宿主上跨进程验证过。
+`tools/audio_quality_restart_probe.py` 用同一份临时配置目录连续起三次宿主：
+
+- 首启 `balanced`：ready 行 `48000 Hz, 2 ch, quality balanced`，设置文件只有一条
+  `audio_quality=balanced`，新会话以 `24000/1` 被欢迎（72 包 @75 B，rms 5869）；
+- 经 `POST /api/settings?audio_quality=low` 切到 `low` 后停宿主，第二次启动保留
+  同一设置文件不重写：ready 行报 `quality low`，`/api/settings` 为 `low`，**未再调用
+  切换接口**的新会话 welcome 就是 `16000/1`，74 包 @65 B、解码非静音（rms 5839），
+  `/api/stats.audio` 为 `low 16000 Hz 1 ch`；
+- `POST audio_quality=ultra` 被拒（400 `invalid_audio_quality`），设置文件保持
+  `audio_quality=low` 不变；
+- 切到 `high` 再重启：ready 行 `quality high`，新会话 welcome `48000/2`，74 包
+  @133 B，解码 rms 5906，`/api/stats.audio` 为 `high 48000 Hz 2 ch`；
+- 最后切回 `balanced`，设置文件回到 `audio_quality=balanced`。
+
+本机实测（Ubuntu 26.10，PipeWire 1.6.8，0.12.479 构建）：
+
+```
+$ python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core
+ok: first boot ready line reports the default: 48000 Hz, 2 ch, quality balanced
+ok: settings file seeds audio_quality=balanced once
+ok: run 1 default: fresh session is welcomed at 24000/1 (balanced) before any switch
+ok: run 1 default: 72 Opus packets @75 B
+ok: run 1 default: decoded non-silent (rms 5869, 34560 frames)
+ok: run 1 default: /api/stats.audio agrees (balanced, 24000 Hz, 1 ch, listeners=1)
+ok: POST low replies low and writes audio_quality=low once
+ok: restart ready line reports the persisted profile: 48000 Hz, 2 ch, quality low
+ok: restart keeps /api/settings and the file at low
+ok: run 2 persisted low: fresh session is welcomed at 16000/1 (low) before any switch
+ok: run 2 persisted low: 74 Opus packets @65 B
+ok: run 2 persisted low: decoded non-silent (rms 5839, 23680 frames)
+ok: run 2 persisted low: /api/stats.audio agrees (low, 16000 Hz, 1 ch, listeners=1)
+ok: invalid profile ultra is rejected with 400 and does not touch the settings file
+ok: POST high replies high and writes audio_quality=high once
+ok: second restart ready line reports the persisted profile: 48000 Hz, 2 ch, quality high
+ok: second restart keeps /api/settings and the file at high
+ok: run 3 persisted high: fresh session is welcomed at 48000/2 (high) before any switch
+ok: run 3 persisted high: 73 Opus packets @133 B
+ok: run 3 persisted high: decoded non-silent (rms 5906, 70080 frames)
+ok: run 3 persisted high: /api/stats.audio agrees (high, 48000 Hz, 2 ch, listeners=1)
+ok: POST balanced restores the default in the settings file
+AUDIO QUALITY RESTART PROBE: PASS
+```
+
+连跑三次都是 PASS（每档 71–74 包，@75–76 / @65 / @133 B，rms 5839–5906）。探针要 PipeWire 播放器与 libopus，不进 CI runner；宿主没有回环
+后端时以退出码 2 结束。`--json` 记下每段欢迎格式/包数/包长/rms、两次重启的 ready 行与
+`/api/settings`、非法档位的 HTTP 状态以及最终设置文件行。
