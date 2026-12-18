@@ -102,7 +102,7 @@ rms 5867；宿主日志 `session transport=quic path=direct protocol=quic`，`/a
 `tools/audio_quality_ui_probe.py` 用真实宿主 + 无头 Chrome 打开设置页，验证初始
 `balanced`、选 `low` 与 `high` 后 `/api/settings` 与设置文件一致、刷新页面后仍显示
 保存的 `high`、最后回到 `balanced`，见 `docs/linux-audio.md` §13；探针加入
-`Functional` 的 `linux` 作业。
+`Functional` 的 `drag` 作业。
 
 ## 2. 多显示器
 

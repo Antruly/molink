@@ -484,5 +484,5 @@ ok: the settings page leaves the host back on balanced
 AUDIO QUALITY UI PROBE: PASS
 ```
 
-该探针只需要无头 Chrome 与核心，不需要声卡或 libopus，已加入 `Functional` 的 `linux`
-作业作为每个 PR 的门禁。
+该探针只需要无头 Chrome 与核心，不需要声卡或 libopus，已加入 `Functional` 的 `drag`
+作业（与页面观看、下载等无头浏览器验收同一步）作为每个 PR 的门禁。
