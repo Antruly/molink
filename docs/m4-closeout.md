@@ -220,6 +220,14 @@ DISPLAY PAGE PROBE: PASS
 `Synthetic 2` 且值保持 `0`，canvas 仍为 640x360，全程仍是同一条会话（`sessions=1`）。
 本机实测（0.12.489 构建）`DISPLAY PAGE PROBE: PASS`，26 项检查全过。
 
+**另一观看端切屏时页面选择器跟随（0.12.490）**：同一探针再追加一个协议层第二观看端
+（`display_probe.Viewer`），在页面连着的同一条宿主上发 `{"type":"display","index":1}`
+和 `index:0`：宿主回 `display` ack 后本页在没有本地输入的情况下选择器变成 `1`、canvas
+变为 560x320，`/api/stats` 列出页面与原会话 id 不变的两条会话（`[1]` → `[1, 2]`）；
+第二观看端切回 `0` 后页面选择器与 canvas 回到 `640x360`，断开后只剩页面这一条
+会话。这条路径覆盖的是「页面只从宿主广播得知切屏」的情况，若选择器只读本地状态会
+停在旧值。本机实测（0.12.490 构建）`DISPLAY PAGE PROBE: PASS`，36 项检查全过。
+
 ## 3. 统计面板
 
 - 后端数据源：`stats/host_stats.{h,cpp}`（速率/会话/通道裁剪）、`capture/pipeline_stats.cpp`

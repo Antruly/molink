@@ -24,7 +24,12 @@ headless Chrome, connects, opens the quick toolbar, and drives the selector:
   * switch back to the second monitor and unplug it through the synthetic
     hotplug file: the host falls back to the primary (640x360), the page
     canvas follows and the selector disappears because only one monitor is
-    left; plugging it back in brings the selector back with both options.
+    left; plugging it back in brings the selector back with both options;
+  * a second protocol viewer switches the shared display to monitor 1 and
+    back: the page's selector and canvas follow the host's `display`
+    broadcast without any local input, the page keeps its own host-side
+    session, and only the page session remains after the second viewer
+    disconnects.
 
 Usage:
   python3 tools/display_page_probe.py --core backend/build/molink-core \\
@@ -61,6 +66,7 @@ from audio_page_probe import (  # noqa: E402
     wait_for_host,
     write_settings,
 )
+from display_probe import Viewer  # noqa: E402
 from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
 
 # zh-CN locale is forced before connecting; the selector is labelled by
@@ -548,6 +554,102 @@ async def run(args: argparse.Namespace) -> int:
         check(len(rows) == 1,
               "both switches stayed on the host's one page session "
               f"(sessions={len(rows)})")
+
+        # --- another viewer switches the display; this page follows ---
+        # The toolbar selector's own change handler is covered above. A
+        # second viewer switching the shared display is the path where the
+        # page learns about the switch only from the host's `display`
+        # broadcast; if the selector read its value from local state alone,
+        # it would show monitor 0 while the host captures monitor 1.
+        page_ids = {row.get("id") for row in rows}
+        code_value = (
+            http_json(host.port, "/api/device").get("code") or {}
+        ).get("value", "")
+        async with Viewer(host.port, code_value, "display-remote") as viewer:
+            welcomed = await viewer.wait_welcome(args.timeout)
+            check(welcomed, "the second viewer authenticated")
+            if welcomed:
+                first_seen = len(viewer.display_messages)
+                await viewer.send({"type": "display", "index": 1})
+                ack = await viewer.wait_display(1, args.timeout,
+                                                start=first_seen)
+                check(ack is not None,
+                      f"the second viewer got the display ack ({ack})")
+                block, stats, sel, shape = await wait_display(
+                    1, 560, 320, (560, 320))
+                print(
+                    "after a second viewer chose 1: display current=%s "
+                    "%sx%s, select=%s, canvas=%s"
+                    % (block.get("current"), block.get("width"),
+                       block.get("height"), (sel or {}).get("value"), shape),
+                    flush=True,
+                )
+                result["phases"]["remote_second"] = {
+                    "selector": sel, "display": block, "canvas": shape,
+                }
+                check(as_int(block.get("current")) == 1,
+                      "the host switched to monitor 1 from the second viewer "
+                      f"(current={block.get('current')})")
+                check(isinstance(sel, dict) and str(sel.get("value")) == "1"
+                      and len(sel.get("options") or []) == 2,
+                      "the page selector followed the second viewer without "
+                      f"local input (value={(sel or {}).get('value')})")
+                check(isinstance(shape, dict)
+                      and int(shape.get("width") or 0) == 560
+                      and int(shape.get("height") or 0) == 320,
+                      "the page canvas followed the second viewer (560x320, "
+                      f"got {shape})")
+                rows_now = stats.get("sessions") or []
+                ids_now = {row.get("id") for row in rows_now}
+                check(bool(page_ids) and page_ids <= ids_now,
+                      "the page kept its own host-side session when the "
+                      f"second viewer joined (before={sorted(page_ids)}, "
+                      f"now={sorted(ids_now)})")
+                check(len(rows_now) == 2,
+                      "the host reports the page session and the second "
+                      f"viewer (sessions={len(rows_now)})")
+
+                second_seen = len(viewer.display_messages)
+                await viewer.send({"type": "display", "index": 0})
+                ack_back = await viewer.wait_display(0, args.timeout,
+                                                     start=second_seen)
+                check(ack_back is not None,
+                      f"the second viewer got the ack back to monitor 0 "
+                      f"({ack_back})")
+                block, stats, sel, shape = await wait_display(
+                    0, 640, 360, (640, 360))
+                print(
+                    "after the second viewer chose 0: display current=%s "
+                    "%sx%s, select=%s, canvas=%s"
+                    % (block.get("current"), block.get("width"),
+                       block.get("height"), (sel or {}).get("value"), shape),
+                    flush=True,
+                )
+                result["phases"]["remote_back"] = {
+                    "selector": sel, "display": block, "canvas": shape,
+                }
+                check(isinstance(sel, dict) and str(sel.get("value")) == "0"
+                      and isinstance(shape, dict)
+                      and int(shape.get("width") or 0) == 640
+                      and int(shape.get("height") or 0) == 360,
+                      "the page selector and canvas returned to monitor 0 "
+                      f"(select={(sel or {}).get('value')}, canvas={shape})")
+            else:
+                for error in viewer.errors:
+                    print(f"  viewer error: {error}", file=sys.stderr)
+
+        deadline = time.monotonic() + 10.0
+        rows_after: list = []
+        while time.monotonic() < deadline:
+            _, after_stats = display_block(host.port, api_token)
+            rows_after = after_stats.get("sessions") or []
+            if len(rows_after) == 1:
+                break
+            await asyncio.sleep(0.15)
+        check(len(rows_after) == 1
+              and {row.get("id") for row in rows_after} == page_ids,
+              "the page is the only session left after the second viewer "
+              f"disconnected (sessions={len(rows_after)})")
     except Exception as error:  # noqa: BLE001 - reported in the verdict
         check(False, f"{type(error).__name__}: {error}")
     finally:
