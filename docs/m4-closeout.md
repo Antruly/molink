@@ -116,6 +116,11 @@ rms 4586–4605，`/api/settings` 与 `/api/stats.audio` 跟随（16000/1、2400
 旧宿主不带字段时整项隐藏。`audio_quality_page_probe.py` 每档断言页面标题里的档位文字，
 `audio_quality_probe.py` / `audio_quality_restart_probe.py` 断言 welcome 与 resume 标记的
 档位，见 `docs/linux-audio.md` §16。
+**混合查看端同时切换音频质量（0.12.484）**：`audio_quality_probe.py` 此前只连一个 Opus
+查看端；现在同时连一个 Opus 与一个 `audio.opus=false` 的 PCM 查看端共享同一次采集，
+`balanced → low → high → balanced` 每档断言两者各收到唯一恢复标记首包与对应 `resume`
+标记（`codec=opus`/`codec=pcm`、`rate`/`channels`/`quality`），PCM 包长 640 / 3840 / 960 B
+并解出 440 Hz 测试音，`/api/stats.audio.listeners` 保持 2，见 `docs/linux-audio.md` §17。
 
 ## 2. 多显示器
 

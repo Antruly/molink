@@ -604,3 +604,44 @@ ok: high: the speaker tooltip names the profile ('关闭远程声音 · 回环�
 ok: balanced: the speaker tooltip names the profile ('关闭远程声音 · 回环音频后端：pulse · 音频质量：均衡')
 AUDIO QUALITY PAGE PROBE: PASS
 ```
+
+## 17. 混合查看端同时切换音频质量（0.12.484）
+
+此前的 `tools/audio_quality_probe.py` 只连一个 Opus 查看端；不改协议的能力协商之外，还有不
+解 Opus、走 PCM 的查看端（旧页面/旧客户端）可能与 Opus 查看端共用同一次回环采集。质量档位
+是 hub 级设置，切换时两者都必须收到新格式，不能只保证 Opus 那一路。
+
+探针现在同时连一个 Opus 查看端与一个声明 `audio.opus=false` 的 PCM 查看端，共用一次采集：
+
+- 基线 `balanced`：PCM 查看端的 `welcome` 为 `codec=pcm`、`24000/1`、`audio_quality=balanced`；
+  两个查看端各收到 ~73 个包（Opus ~75 B/包、PCM 960 B/包 = 20 ms 单声道 16 位），PCM 解码
+  出 440 Hz 测试音（零交叉估算 437 Hz，容差 400–480 Hz）、rms 5768；`/api/stats.audio` 的
+  `listeners` 为 2，两个查看端共享一次采集。
+- `balanced → low → high → balanced` 每一档：两个查看端都恰好收到一个带 `0x10` 恢复标记的
+  首包，前面各有一条 `audio action=resume` 标记（Opus 查看端 `codec=opus`，PCM 查看端
+  `codec=pcm`），标记里的 `rate`/`channels`/`quality` 与新档位一致；PCM 包长随档位变为
+  640 B（16 kHz 单声道）/ 3840 B（48 kHz 立体声）/ 960 B（24 kHz 单声道），按标记重建后的
+  采样率解码仍是 440 Hz、rms ~5785–5791；`/api/stats.audio` 与 `/api/settings` 跟随切换，
+  `listeners` 保持 2。两次连跑输出一致。0.12.484 本机实测：
+
+```
+$ python3 tools/audio_quality_probe.py --core backend/build/molink-core
+ok: the welcome names the audio quality profile (balanced)
+ok: the PCM viewer is welcomed with codec=pcm 24000/1 and quality=balanced
+ok: audible baseline: 73 Opus packets @75 B, rms 5869, no resume flag
+ok: PCM baseline: 73 packets @960 B, rms 5768, tone 437 Hz, no resume flag
+ok: stats reports both listeners sharing one capture (2)
+ok: low: switched live; the resume flag arrived 12 ms after the request (flags=0x10)
+ok: low: the PCM viewer on the same capture also switched (one resume marker codec=pcm 16000/1, quality=low; 61 packets @640 B, rms 5786, tone 440 Hz)
+ok: low: one resume marker (codec=opus 16000/1, quality=low) preceded the only flagged packet; 61 Opus packets @64 B, rms 5840
+ok: low: /api/stats.audio and /api/settings follow the switch (quality=low, 16000 Hz, 1 ch, kbps=280, listeners=2)
+ok: high: switched live; the resume flag arrived 12 ms after the request (flags=0x10)
+ok: high: the PCM viewer on the same capture also switched (one resume marker codec=pcm 48000/2, quality=high; 61 packets @3840 B, rms 5791, tone 440 Hz)
+ok: high: one resume marker (codec=opus 48000/2, quality=high) preceded the only flagged packet; 61 Opus packets @130 B, rms 5848
+ok: high: /api/stats.audio and /api/settings follow the switch (quality=high, 48000 Hz, 2 ch, kbps=1604, listeners=2)
+ok: balanced: switched live; the resume flag arrived 19 ms after the request (flags=0x10)
+ok: balanced: the PCM viewer on the same capture also switched (one resume marker codec=pcm 24000/1, quality=balanced; 61 packets @960 B, rms 5789, tone 440 Hz)
+ok: balanced: one resume marker (codec=opus 24000/1, quality=balanced) preceded the only flagged packet; 62 Opus packets @77 B, rms 5865
+ok: balanced: /api/stats.audio and /api/settings follow the switch (quality=balanced, 24000 Hz, 1 ch, kbps=413, listeners=2)
+AUDIO QUALITY PROBE: PASS
+```
