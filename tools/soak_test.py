@@ -42,6 +42,25 @@ except ImportError:  # pragma: no cover - operator hint
 TERM_OUTPUT = 0x01
 TERM_INPUT = 0x02
 
+# Read waits and phase deadlines, in seconds. A healthy cycle takes ~0.2 s, so
+# these only bound a host that truly stops answering; they must still leave
+# room for a busy machine. On 2026-12-18 both 24 h runs failed one cycle at the
+# same moment: unrelated compiles saturated this host's disk, the hosts and
+# probes stalled ~3.5 s, and the old 3 s output read timeout counted that as a
+# failed cycle on two live hosts. Ten seconds per read and twenty per phase
+# absorb such a stall while a real hang still surfaces within one cycle.
+CONNECT_TIMEOUT = 10
+CLOSE_TIMEOUT = 10
+WELCOME_READ_TIMEOUT = 10
+WELCOME_DEADLINE = 30
+TERMINAL_CONNECT_TIMEOUT = 10
+TERMINAL_OPEN_READ_TIMEOUT = 10
+TERMINAL_OPEN_DEADLINE = 20
+TERMINAL_OUTPUT_READ_TIMEOUT = 10
+TERMINAL_OUTPUT_DEADLINE = 20
+DESKTOP_READ_TIMEOUT = 10
+DESKTOP_DEADLINE = 20
+
 
 def linux_rss_kb(pid: int) -> int | None:
     """VmRSS in KiB from /proc/<pid>/status, or None."""
@@ -183,7 +202,10 @@ class Soak:
         started = time.monotonic()
         try:
             async with websockets.connect(
-                self.url(), max_size=None, open_timeout=10, close_timeout=3
+                self.url(),
+                max_size=None,
+                open_timeout=CONNECT_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT,
             ) as ws:
                 result.connect_ms = (time.monotonic() - started) * 1000
                 hello = {
@@ -220,10 +242,10 @@ class Soak:
         return result
 
     async def _await_welcome(self, ws, result: CycleResult) -> dict | None:
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + WELCOME_DEADLINE
         while time.monotonic() < deadline:
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=4)
+                message = await asyncio.wait_for(ws.recv(), timeout=WELCOME_READ_TIMEOUT)
             except asyncio.TimeoutError:
                 result.error = "welcome timeout"
                 return None
@@ -244,12 +266,19 @@ class Soak:
         url = f"ws://{self.host}:{self.port}/ws/terminal?token={token}"
         marker = f"soak{int(time.time() * 1000)}"
         try:
-            async with websockets.connect(url, max_size=None, open_timeout=8) as term:
+            async with websockets.connect(
+                url,
+                max_size=None,
+                open_timeout=TERMINAL_CONNECT_TIMEOUT,
+                close_timeout=CLOSE_TIMEOUT,
+            ) as term:
                 await term.send(json.dumps({"type": "term-open", "cols": 80, "rows": 24}))
                 term_id = None
-                deadline = time.monotonic() + 8
+                deadline = time.monotonic() + TERMINAL_OPEN_DEADLINE
                 while term_id is None and time.monotonic() < deadline:
-                    message = await asyncio.wait_for(term.recv(), timeout=4)
+                    message = await asyncio.wait_for(
+                        term.recv(), timeout=TERMINAL_OPEN_READ_TIMEOUT
+                    )
                     if isinstance(message, str):
                         data = json.loads(message)
                         if data.get("type") == "term-opened":
@@ -263,9 +292,11 @@ class Soak:
                 payload = bytes([TERM_INPUT]) + struct.pack("<Q", term_id)
                 await term.send(payload + f"echo {marker}\r".encode())
                 seen = b""
-                deadline = time.monotonic() + 8
+                deadline = time.monotonic() + TERMINAL_OUTPUT_DEADLINE
                 while time.monotonic() < deadline:
-                    message = await asyncio.wait_for(term.recv(), timeout=3)
+                    message = await asyncio.wait_for(
+                        term.recv(), timeout=TERMINAL_OUTPUT_READ_TIMEOUT
+                    )
                     if isinstance(message, (bytes, bytearray)) and message[0] == TERM_OUTPUT:
                         seen += bytes(message[1:])
                         if marker.encode() in seen and seen.count(marker.encode()) >= 2:
@@ -280,11 +311,11 @@ class Soak:
     async def _desktop_work(self, ws, result: CycleResult) -> None:
         """Ask for a keyframe and confirm at least one frame arrives."""
         await ws.send(json.dumps({"type": "keyframe"}))
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + DESKTOP_DEADLINE
         frames = 0
         while time.monotonic() < deadline:
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=2)
+                message = await asyncio.wait_for(ws.recv(), timeout=DESKTOP_READ_TIMEOUT)
             except asyncio.TimeoutError:
                 break
             if isinstance(message, (bytes, bytearray)):

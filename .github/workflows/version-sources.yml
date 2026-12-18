@@ -61,5 +61,14 @@ jobs:
         # is not Linux-only in the matrix.
         run: python3 tools/test_soak_rss.py
 
+      - name: The soak probe tolerates a busy host but still fails a hung one
+        # A loaded machine stalled two healthy hosts ~3.5 s during the 24 h
+        # runs and the old 3 s terminal read timeout counted both as failures.
+        # The fake host proves a 4 s stall now passes and a dead terminal
+        # still fails the cycle.
+        run: |
+          python3 -m pip install --user websockets
+          python3 tools/test_soak_timeouts.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh
