@@ -281,6 +281,41 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-18（raw-stream 中继写队列按通道限额：视频让出 256 KiB 文件份额，控制预留 256 KiB）
+
+- 之前几轮分别收紧了 relay WebSocket（0.12.493）、直连 WebSocket（0.12.495）、QUIC 直连流
+  （0.12.496）和直连 TCP（0.12.497），但 relay 还有两条 **raw-stream 中继**路径没有覆盖：
+  `relay_ladder` 优先尝试的 `quic_relay_transport`（QUIC 中继）和 `relay_stream_transport`
+  （TCP 中继）。两者的发送队列仍是单一 8 MiB 总窗口，视频或文件把队列填满后直接
+  `fail("relay send backlog exceeded")` 结束整个中继会话；视频能占满全部窗口，文件分块没有
+  独立份额，控制消息也只能排在视频之后。
+- `relay_write_budget.h` 新增共用常量 `kRelayStreamBacklogBytes`（8 MiB）、
+  `kRelayStreamReserveBytes` / `kRelayStreamFileShareBytes`（各 256 KiB），两条 raw-stream
+  中继都改为带通道的写入回调并按 `relay_write_fits()` 口径入队：
+  - control/audio 可用满 8 MiB 窗口；
+  - 文件上限 = 窗口 − 256 KiB，视频上限 = 窗口 − 512 KiB；
+  - 视频/文件超过自己的份额时分别返回 false（会话层请求关键帧 / 文件拉取重试同一偏移），
+    不再关闭中继链接；只有可靠通道越过整个窗口才按原语义断链；
+  - 两条中继补上 `send_binary(channel)` / `send_text(channel)` 显式通道路由与
+    `take_video_drops()` / `video_backlog_bytes()` 统计，内层 `stream_transport` 用
+    `channel_write_fn` 保留通道信息。
+- 证据：
+  - 新增 `relay_stream_backlog_test`（真实 loopback TCP 中继端点）：握手应答后停止读取，
+    验证视频只填满 `8 MiB − 256 KiB − 256 KiB` = 15 个 512 KiB 帧、视频队列等于 7.5 MiB、
+    被拒视频帧不关闭链路、随后整个 256 KiB 文件块仍入队、控制消息仍可发、拒收计入
+    `take_video_drops()`；`build-quic/molink-core-relay-stream-backlog-test` 0 失败。
+  - 反向验证：把视频/文件的继续分支去掉（改回溢出即 `fail()`）重编，同一测试 5 项失败：
+    「video backlog equals the accepted frames」「a refused video frame does not close the
+    relay link」「a 256 KiB file chunk fits beside saturated video」「control still fits after
+    video and the file chunk」「refusing video never tears the relay session down」，并打印
+    `relay closed early: relay send backlog exceeded`；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：142 项全过（1 项 skip：
+    `update_network`），19.08 s；`molink-core --version` 报 0.12.498；
+    `tools/check-version-sources.sh` 报 0.12.498，platform gates 两项通过。
+  - 限制：QUIC 中继分支只验证了编译与共用策略（无本地 QUIC 中继端点测试），
+    TCP 中继有上面的真实端点用例。
+- 版本 0.12.498。
+
 ### 2026-12-18（直接 TCP 写队列按通道限额：视频让出 256 KiB 文件份额，控制预留 256 KiB）
 
 - relay（0.12.493）、直连 WebSocket（0.12.495）、QUIC 直连流（0.12.496）之后，四条有界写入

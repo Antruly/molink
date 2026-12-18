@@ -7,6 +7,15 @@
 
 namespace molink {
 
+/// Shared write window of the raw-stream relay queues (`relay_stream_transport`
+/// for TCP and `quic_relay_transport` for QUIC). One queue carries every
+/// channel of the session, so the split matches the direct writers: control
+/// and audio may use the whole window, files keep the last 256 KiB free of
+/// video's reach so one file chunk still fits while video saturates the link.
+inline constexpr std::size_t kRelayStreamBacklogBytes = 8u * 1024u * 1024u;
+inline constexpr std::size_t kRelayStreamReserveBytes = 256u * 1024u;
+inline constexpr std::size_t kRelayStreamFileShareBytes = 256u * 1024u;
+
 // Leave space for control/audio on a shared TCP write queue. A legal video
 // frame larger than the normal window is allowed only with no writes pending;
 // otherwise a large lossless baseline would remain at the queue head forever.
