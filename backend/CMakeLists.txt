@@ -3911,6 +3911,49 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
     COMMAND molink-core-relay-stream-backlog-test)
 endif()
 
+# The QUIC leg of the raw-stream relay queue shares the same channel budget as
+# the TCP leg. A real loopback QUIC relay endpoint answers the handshake with
+# relay-ready and then stops reading, so video has to stop at its share while a
+# file chunk and control traffic still fit and a refused video frame keeps the
+# link open. Exits 77 when libuvcpp has no QUIC.
+if(MOLINK_BUILD_CORE AND OpenSSL_FOUND AND NOT WIN32)
+  add_executable(molink-core-quic-relay-backlog-test
+    tests/quic_relay_backlog_test.cpp
+    src/transport/quic_relay_transport.cpp
+    src/transport/stream_transport.cpp
+    src/protocol/frame_packet.cpp
+    src/tls_identity.cpp
+    src/shutdown_flag.cpp
+    src/diag_log.cpp
+  )
+  target_include_directories(molink-core-quic-relay-backlog-test PRIVATE src)
+  target_compile_definitions(molink-core-quic-relay-backlog-test PRIVATE
+    MOLINK_HAVE_OPENSSL=1)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-quic-relay-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-quic-relay-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-quic-relay-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-quic-relay-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-quic-relay-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-quic-relay-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME quic_relay_backlog
+    COMMAND molink-core-quic-relay-backlog-test)
+  set_tests_properties(quic_relay_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Slow-receiver pressure on the real relay transport: a loopback WebSocket
 # server stops reading while file traffic is pushed, and the transport has to
 # apply backpressure instead of growing the client's send queue.

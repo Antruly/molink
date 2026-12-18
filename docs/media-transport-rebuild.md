@@ -281,6 +281,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（QUIC 中继写队列的通道限额补上本地端点回归）
+
+- 0.12.498 把 `quic_relay_transport` 与 `relay_stream_transport` 一起接入
+  `relay_write_fits()`，但只给了 TCP 中继一块真实 loopback 端点的用例，QUIC 中继那条腿
+  仅验证过编译与共用策略。本轮补上真实 QUIC 中继端点的单测
+  （`backend/tests/quic_relay_backlog_test.cpp`）：测试用 `uvcpp_quic_server` 在 127.0.0.1
+  起一条 ALPN 为 `molink-relay` 的端点，回答 `relay-ready` 握手后不再读取流；客户端
+  `quic_relay_transport` 用同一份生成的设备证书连接，断言与 TCP 中继同一口径的四件事：
+  视频只填满 `8 MiB − 256 KiB − 256 KiB = 7.5 MiB`（30 个 256 KiB 帧）后的下一帧被拒、
+  拒收视频不关闭中继连接、随后整个 256 KiB 文件块仍可入队、控制消息仍可发，且拒收计入
+  `take_video_drops()`。
+- 证据：
+  - `build-quic/molink-core-quic-relay-backlog-test`：`quic relay backlog: 0 failure(s)`，
+    退出码 0。
+  - 反向验证：把 `quic_relay_transport.cpp` 传给 `relay_write_fits()` 的
+    `kRelayStreamFileShareBytes` 改成 `0` 重编，同一用例 3 项失败（video 份额、视频队列
+    字节数、256 KiB 文件块入队）并退出 1；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：143 项全过（1 项 skip：
+    `update_network`），共 18.05 s；`tools/check-version-sources.sh` 报 0.12.499；
+    platform branches / includes 两项通过。
+  - 该用例只在非 Windows + 带 OpenSSL 的构建里登记（与 `quic_loopback` 同一条件）；无
+    QUIC 的 libuvcpp 打印 SKIP 并退出 77。
+- 版本 0.12.499。
+
 ### 2026-12-18（raw-stream 中继写队列按通道限额：视频让出 256 KiB 文件份额，控制预留 256 KiB）
 
 - 之前几轮分别收紧了 relay WebSocket（0.12.493）、直连 WebSocket（0.12.495）、QUIC 直连流
