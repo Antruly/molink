@@ -469,6 +469,18 @@ void test_relay_write_budget_reserves_control_space() {
                                    768 * 1024, 1024 * 1024, 256 * 1024,
                                    file_share),
          "a full bulk window still refuses file chunks");
+  // The websocket relay now uses the same 256 KiB file share as the direct
+  // TCP / QUIC / stream writers: video stops at 512 KiB of the 1 MiB window
+  // and a file chunk still fits up to the 768 KiB bulk limit.
+  constexpr std::size_t relay_share = molink::kRelayWebSocketFileShareBytes;
+  expect(!molink::relay_write_fits(transport_channel::video, 64 * 1024,
+                                   512 * 1024, 1024 * 1024, 256 * 1024,
+                                   relay_share),
+         "relay video stops at the window minus 256 KiB reserve and 256 KiB file share");
+  expect(molink::relay_write_fits(transport_channel::file, 256 * 1024,
+                                  512 * 1024, 1024 * 1024, 256 * 1024,
+                                  relay_share),
+         "a whole 256 KiB file chunk fits while relay video is saturated");
   expect(molink::relay_write_fits(transport_channel::control, 1024,
                                   768 * 1024, 1024 * 1024, 256 * 1024,
                                   file_share),
@@ -494,7 +506,8 @@ void test_relay_write_budget_reserves_control_space() {
 
 void test_relay_scheduler_keeps_file_share_under_video_load() {
   const schedule_result without_share = simulate_relay_drain(0);
-  const schedule_result with_share = simulate_relay_drain(128 * 1024);
+  const schedule_result with_share = simulate_relay_drain(
+      molink::kRelayWebSocketFileShareBytes);
   const std::size_t without_total =
       without_share.file_bytes + without_share.video_bytes;
   const std::size_t with_total = with_share.file_bytes + with_share.video_bytes;
@@ -506,7 +519,7 @@ void test_relay_scheduler_keeps_file_share_under_video_load() {
   expect(without_share.file_bytes * 100 <= without_total * 5,
          "without a file share video starves the file channel");
   expect(with_share.file_bytes * 100 >= with_total * 25,
-         "a 128 KiB file share gives the file channel a real slice");
+         "a 256 KiB file share gives the file channel a real slice");
   expect(with_share.video_bytes > 0,
          "reserving the file share still lets video through");
   expect(with_share.file_bytes > without_share.file_bytes,
