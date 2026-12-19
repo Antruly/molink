@@ -284,6 +284,33 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（h2 中继传输写入窗口：与直连 h1/h2/h3 共用通道份额）
+
+- 0.12.506 给宿主的 web/h2/h3 websocket 写入路径加了通道份额，但 relay ladder 的 h2 腿
+  `h2_relay_transport`（观看端经 h2 扩展 CONNECT 连 `/v1/relay`）只覆盖了
+  `send_binary(data, len)`，按通道的 `send_binary(channel)` / `send_text(channel)` 落到基类
+  默认直通 libuvcpp：视频、文件、控制在同一条 h2 流上无界入队，中继对端停止读取时控制与
+  文件块排在整个视频积压之后。
+- `h2_relay_transport` 覆盖按通道的 `send_binary`/`send_text`，复用 `ws_send_window.h` 的
+  `ws_write_admit()` 与同一 640 KiB 窗口（control/audio 可用满、文件上限 512 KiB、视频上限
+  256 KiB，空队列时单帧超份额视频仍放行）；被拒视频计为 drop，文件块拒收由拉取循环重试，
+  control/audio 连整窗都放不下时以 1008 关闭（`http2 relay send backlog exceeded`）。
+  积压量来自 `connection_pending_send_bytes()`，旧 libuvcpp 归档上按 0 计、行为不变。
+  `h3_relay_transport`（HTTP/3 腿）同一模式，尚未覆盖，留待单独切片。
+- 证据：
+  - 新增 `h2_relay_backlog_test`：loopback h2c 假中继接受 extended CONNECT、回
+    `relay-ready` 后停转事件循环，真实 `h2_relay_transport` 依次发送：
+    `h2 relay backlog: video 5 frames, drops 1, queued 520367 B`、
+    `h2 relay transport backlog: 0 failure(s)`；仅 256 KiB 文件块可入、下一块被拒、控制文本与
+    音频仍可发、积压 520367 B > 0，恢复读取后全部送达。反向验证：把 `admit_channel()` 改回
+    放行，同一用例 5 项失败并退出 1（`video 64 frames, drops 0, queued 4064657 B`）。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-webws -j4`：136 项 100% 通过（3 项 skip：
+    `update_network`、`nvenc`、`nvenc_stream`），8.76 s；其中
+    `h2_relay_backlog|h2_ws_backlog|web_ws_backlog|ws_send_window` 4 项 0.46 s 全过。
+  - 旧归档（`molink-deps/uvcpp`）的 `build-quic` 上同一目标编译通过并按设计 SKIP（77，
+    `SKIP: this libuvcpp has no h2 ws pending_send_bytes() probe`）。
+  - `check-version-sources.sh`、`check-platform-branches.py`、`check-platform-includes.py` 全过；版本 0.12.508。
+
 ### 2026-12-19（宿主侧 h2/h3 浏览器会话共用写入窗口：`web_ws_transport`）
 
 - 0.12.504 给 h2/h3 连接适配器（`h2_ws_transport` / `h3_ws_transport`）加了通道份额，但宿主

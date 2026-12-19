@@ -24,6 +24,7 @@
 #endif
 
 #include "transport/relay_join_log.h"
+#include "transport/ws_send_window.h"
 
 namespace molink {
 namespace {
@@ -287,6 +288,52 @@ bool h2_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
   (void)len;
   return false;
 #endif
+}
+
+bool h2_relay_transport::send_binary(transport_channel channel,
+                                     const uint8_t* data, std::size_t len) {
+  if (!admit_channel(channel, len)) return false;
+  return send_binary(data, len);
+}
+
+bool h2_relay_transport::send_text(transport_channel channel,
+                                   const std::string& text) {
+  if (!admit_channel(channel, text.size())) return false;
+  return send_text(text);
+}
+
+std::size_t h2_relay_transport::video_backlog_bytes() const {
+  return pending_bytes();
+}
+
+uint64_t h2_relay_transport::take_video_drops() {
+  return dropped_video_.exchange(0, std::memory_order_relaxed);
+}
+
+std::size_t h2_relay_transport::pending_bytes() const {
+#if MOLINK_HAVE_H2_WS
+  if (!is_open() || ws_ == nullptr) return 0;
+  return connection_pending_send_bytes(*ws_);
+#else
+  return 0;
+#endif
+}
+
+bool h2_relay_transport::admit_channel(transport_channel channel,
+                                       std::size_t len) {
+  switch (ws_write_admit(channel, len, pending_bytes())) {
+    case ws_write_action::accept:
+      return true;
+    case ws_write_action::drop_video:
+      dropped_video_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    case ws_write_action::refuse_file:
+      return false;
+    case ws_write_action::close_policy:
+      close(transport_close::policy, "http2 relay send backlog exceeded");
+      return false;
+  }
+  return false;
 }
 
 void h2_relay_transport::close(int code, const std::string& reason) {
