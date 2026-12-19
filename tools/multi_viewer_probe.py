@@ -22,9 +22,16 @@ encoder:
     and the diagnostic log records `video.encoder ... :: promoted` without a
     rebuild or switch.
 
+The probe is a protocol client on `/ws/session` (no browser), so both viewers
+ride the plain WebSocket. It still reads the host diagnostic log for the
+carrier those sessions actually used, prints `  transport websocket|webtransport`
+in the summary and fails when the log recorded no session at all -- a report
+that does not say which path it exercised cannot be read as coverage of either.
+
 Usage:
   xvfb-run -a python3 tools/multi_viewer_probe.py [--core build/molink-core]
                                                   [--seconds 3]
+  python3 tools/multi_viewer_probe.py --self-test
 
 Requires the `websockets` package, an X display (`$DISPLAY` or `--display`),
 and a core built with MOLINK_ENABLE_VPX=ON and X11 capture available; without
@@ -47,10 +54,14 @@ import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 try:
     import websockets
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 PACKET_MAGIC = b"MOLK"
 PACKET_TYPE_FRAME = 0x02
@@ -394,6 +405,69 @@ def codec_name(codec: int) -> str:
     return CODEC_NAMES.get(codec, f"codec{codec}")
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect; expected websocket or "
+        "webtransport)"
+    )
+
+
+def selftest() -> int:
+    """The carrier reading, on synthetic host log lines (no core)."""
+    failures: list[str] = []
+    ws_only = [
+        "2026-12-20T07:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T07:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+        "2026-12-20T07:00:00.150+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44373 proto=websocket path=direct",
+        "2026-12-20T07:00:00.160+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000002",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T07:00:00.300+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    checks = [
+        ("WebSocket-only log with two viewers",
+         session_transport(ws_only) == "websocket"),
+        ("log with a WebTransport session.connect",
+         session_transport(with_wt) == "webtransport"),
+        ("a recorded carrier is accepted",
+         transport_problem("websocket") is None
+         and transport_problem("webtransport") is None),
+        ("a missing carrier is refused",
+         transport_problem(None) is not None),
+        ("an unknown carrier is refused",
+         transport_problem("unknown") is not None),
+    ]
+    with tempfile.TemporaryDirectory(prefix="multi-viewer-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        checks.append(("a log without session lines has no carrier",
+                       not host_session_seen(empty)))
+        checks.append(("a log with session.connect has a carrier",
+                       host_session_seen(seen)))
+    for name, passed in checks:
+        if not passed:
+            failures.append(name)
+    if failures:
+        for failure in failures:
+            print(f"SELF-TEST FAILED: {failure}")
+        return 1
+    print(f"multi-viewer probe self-test: {len(checks)} checks passed")
+    return 0
+
+
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-multi-viewer-"))
     print(f"workdir: {workdir}", flush=True)
@@ -557,6 +631,9 @@ async def run(args: argparse.Namespace) -> int:
         encoder_lines = [line for line in text.splitlines()
                          if "video.encoder" in line]
         print(f"diag video.encoder lines: {len(encoder_lines)}", flush=True)
+        carrier = (session_transport(text.splitlines())
+                   if host_session_seen(core.logs) else None)
+        print(f"  transport {carrier or 'unknown'}", flush=True)
         for line in encoder_lines:
             print(f"  {line}", flush=True)
         check(any(":: promoted" in line and "vp8" in line
@@ -568,6 +645,8 @@ async def run(args: argparse.Namespace) -> int:
         check(not any("action=rebuild" in line or ":: switched" in line
                       for line in encoder_lines),
               "no primary encoder was rebuilt or switched")
+        problem = transport_problem(carrier)
+        check(problem is None, problem or f"carrier recorded: {carrier}")
     finally:
         if a is not None:
             await a.close()
@@ -593,7 +672,11 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=8.0)
     parser.add_argument("--display", default="",
                         help="X display for the X11 capture (default: $DISPLAY, then :99)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier reading on synthetic host logs, no core")
     args = parser.parse_args()
+    if args.self_test:
+        sys.exit(selftest())
     sys.exit(asyncio.run(run(args)))
 
 

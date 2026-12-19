@@ -69,6 +69,9 @@ jobs:
             --core backend/build/molink-core \
             --capture-fps 30 --seconds 4
 
+      - name: Multi-viewer carrier self-test
+        run: python3 tools/multi_viewer_probe.py --self-test
+
       # Two viewers with different decoders belong on two rungs of the union
       # plan at once. The X11 capture builds the second encoder from the same
       # picture; when the primary viewer leaves, the surviving viewer must
