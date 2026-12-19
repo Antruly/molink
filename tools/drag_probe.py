@@ -210,6 +210,11 @@ class Core:
             str(free_port()),
             "--web-root",
             self.web_root,
+            # A fixed default would collide with any other core running on
+            # the machine and silently send the page back to the socket, so
+            # the probe always takes its own port.
+            "--webtransport-port",
+            str(free_port()),
             "--print-ready",
         ]
         cmd.extend(self.extra_args)

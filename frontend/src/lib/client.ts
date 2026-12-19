@@ -786,6 +786,10 @@ export class MolinkClient {
   private wt: WtTransport | null = null
   /** A WebTransport hello is in flight: keep the socket until it answers. */
   private wtPending = false
+  /** A WebTransport connect() is in flight; the welcome burst must not start
+   *  a second one. The host sends several welcomes while it sets a session
+   *  up, and each one used to enter here before the first connect resolved. */
+  private wtConnecting = false
   /** The page already fell back from WebTransport; do not try it again. */
   private wtDisabled = false
   /** The WebRTC peer for this session, once the host offered one. */
@@ -4289,24 +4293,31 @@ export class MolinkClient {
     token: string,
   ): Promise<void> {
     const info = welcome.webtransport
-    if (this.wt !== null || this.wtPending || this.wtDisabled) return
+    if (this.wt !== null || this.wtPending || this.wtConnecting ||
+        this.wtDisabled) return
     if (info === undefined) return
     if (!webTransportSupported()) return
     const hash = fingerprintBytes(info.sha256)
     if (hash === null) return
     const url = `https://${formatHost(host)}:${info.port}/wt`
-    const transport = await WtTransport.connect(url, hash, {
-      onText: (text) => this.handleText(text),
-      onBinary: (data) =>
-        this.handleBinary(
-          data.buffer.slice(
-            data.byteOffset,
-            data.byteOffset + data.byteLength,
-          ) as ArrayBuffer,
-        ),
-      onClose: () => this.fallBackToSocket('webtransport closed'),
-      onError: () => this.fallBackToSocket('webtransport failed'),
-    })
+    let transport: WtTransport | null = null
+    this.wtConnecting = true
+    try {
+      transport = await WtTransport.connect(url, hash, {
+        onText: (text) => this.handleText(text),
+        onBinary: (data) =>
+          this.handleBinary(
+            data.buffer.slice(
+              data.byteOffset,
+              data.byteOffset + data.byteLength,
+            ) as ArrayBuffer,
+          ),
+        onClose: () => this.fallBackToSocket('webtransport closed'),
+        onError: () => this.fallBackToSocket('webtransport failed'),
+      })
+    } finally {
+      this.wtConnecting = false
+    }
     if (transport === null) return
     this.wtPending = true
     this.wt = transport
