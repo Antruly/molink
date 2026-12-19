@@ -179,11 +179,19 @@ int main() {
       expect(transport->send_binary(transport_channel::file, file.data(),
                                    file.size()),
              "a 256 KiB file chunk fits beside saturated video");
+      expect(transport->control_backlog_bytes() == 0,
+             "video and file bytes are not reported as control backlog");
       expect(!transport->send_binary(transport_channel::file, file.data(),
                                      file.size()),
              "a second file chunk is refused at the full window");
       expect(transport->send_text(transport_channel::control, kControlText),
              "control still fits in its reserve");
+      // What the stats panel reads for this session: the control datagram
+      // waiting behind the video fragments in the pacing queue.
+      expect(transport->control_backlog_bytes() ==
+                 std::strlen(kControlText) + 1u,
+             "the control backlog reports the control datagram in the pacing "
+             "queue");
       expect(transport->send_binary(transport_channel::audio, audio.data(),
                                    audio.size()),
              "audio still fits in its reserve");
@@ -197,6 +205,8 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       expect(control_seen, "the control text reaches the relay after draining");
+      expect(transport->control_backlog_bytes() == 0,
+             "the control backlog clears once the datagram is sent");
       if (control_seen) {
         expect(control_offset < 1024u * 1024u,
                "the control datagram is paced ahead of the queued video "

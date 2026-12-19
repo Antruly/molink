@@ -480,6 +480,7 @@ void udp_relay_transport::clear_pending() {
   bulk_.clear();
   pending_bytes_ = 0;
   video_queued_ = 0;
+  control_queued_ = 0;
 }
 
 uint64_t udp_relay_transport::take_video_drops() {
@@ -492,12 +493,20 @@ std::size_t udp_relay_transport::video_backlog_bytes() const {
   return video_queued_;
 }
 
+std::size_t udp_relay_transport::control_backlog_bytes() const {
+  // The paced datagram queue carries every channel; control's own share is
+  // what the stats panel reports as this session's control backlog. Video and
+  // file fragments waiting there are not control latency.
+  return control_queued_;
+}
+
 void udp_relay_transport::enqueue_datagram(transport_channel channel,
                                            std::string bytes) {
   if (closed_ || udp_ == nullptr) return;
   const std::size_t size = bytes.size();
   pending_bytes_ += size;
   if (channel == transport_channel::video) video_queued_ += size;
+  if (channel == transport_channel::control) control_queued_ += size;
   const bool latency_sensitive = channel == transport_channel::control ||
                                  channel == transport_channel::audio;
   queued_datagram entry{std::move(bytes), channel};
@@ -529,6 +538,7 @@ void udp_relay_transport::pump_datagrams() {
     }
     pending_bytes_ -= size;
     if (channel == transport_channel::video) video_queued_ -= size;
+    if (channel == transport_channel::control) control_queued_ -= size;
     send_datagram(reinterpret_cast<const uint8_t*>(datagram.data()),
                   datagram.size(), nullptr);
     ++sent;

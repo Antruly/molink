@@ -61,6 +61,7 @@ class udp_relay_transport final
                    std::size_t len) override;
   uint64_t take_video_drops() override;
   std::size_t video_backlog_bytes() const override;
+  std::size_t control_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -127,6 +128,7 @@ class udp_relay_transport final
   std::deque<queued_datagram> bulk_;
   std::size_t pending_bytes_ = 0;
   std::size_t video_queued_ = 0;
+  std::size_t control_queued_ = 0;
   uint64_t video_drops_ = 0;
   bool pacer_running_ = false;
 
