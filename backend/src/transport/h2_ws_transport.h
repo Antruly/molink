@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "transport/session_transport.h"
@@ -28,6 +30,14 @@ class h2_ws_transport final : public session_transport {
   bool is_open() const override;
   bool send_text(const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
+  /// Channel-aware send on the same websocket write window as the h1 writer
+  /// (video is refused and counted as a drop, a file chunk is refused so the
+  /// pull loop retries it, control/audio may use the whole window).
+  bool send_binary(transport_channel channel, const uint8_t* data,
+                   std::size_t len) override;
+  bool send_text(transport_channel channel, const std::string& text) override;
+  std::size_t video_backlog_bytes() const override;
+  uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -38,11 +48,15 @@ class h2_ws_transport final : public session_transport {
   void link_closed(int code, const std::string& reason);
 
  private:
+  bool admit_channel(transport_channel channel, std::size_t len);
+  std::size_t pending_bytes() const;
+
   std::string peer_ip_;
   unsigned int peer_port_ = 0;
   uvcpp::uvcpp_h2_ws_connection* ws_ = nullptr;
   bool closed_ = false;
   bool close_delivered_ = false;
+  std::atomic<std::uint64_t> dropped_video_{0};
 
   text_handler text_;
   binary_handler binary_;

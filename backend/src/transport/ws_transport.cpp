@@ -6,34 +6,11 @@
 
 #include "diag_log.h"
 #include "platform/socket.h"
-#include "transport/relay_write_budget.h"
+#include "transport/ws_send_window.h"
 #include "util.h"
 
 namespace molink {
 namespace {
-
-/// Does this libuvcpp release expose the pending send bytes? The 1.9 line that
-/// release packages still build against has no such accessor; the code has to
-/// compile there too, so the backlog is only tracked where the queue can be
-/// read (and stays 0 elsewhere, exactly as before).
-template <typename Connection, typename = void>
-struct exposes_pending_send_bytes : std::false_type {};
-template <typename Connection>
-struct exposes_pending_send_bytes<
-    Connection,
-    std::void_t<decltype(std::declval<const Connection&>().pending_send_bytes())>>
-    : std::true_type {};
-
-/// Read the connection's queued bytes where the libuvcpp in use knows how.
-/// Written as a template so the accessor is only instantiated on releases that
-/// have it: the 1.9 line the release packages build against does not.
-template <typename Connection>
-std::size_t connection_pending_bytes(const Connection& conn) {
-  if constexpr (exposes_pending_send_bytes<Connection>::value) {
-    return conn.pending_send_bytes();
-  }
-  return 0;
-}
 
 /// Does this libuvcpp release let us reach the TCP socket under the websocket
 /// connection? The same 1.9 line has no get_tcp_client(); there the kernel's
@@ -109,20 +86,20 @@ bool ws_transport::admit_channel(transport_channel channel, std::size_t len) {
   // dropped (the viewer asks for a fresh keyframe), a file chunk is refused
   // so the pull loop retries the same offset, and control/audio may use the
   // whole window before the peer counts as gone.
-  if (relay_write_fits(channel, len, pending_bytes(),
-                       kRelayWebSocketWindowBytes,
-                       kRelayWebSocketReserveBytes,
-                       kRelayWebSocketFileShareBytes)) {
-    return true;
+  switch (ws_write_admit(channel, len, pending_bytes())) {
+    case ws_write_action::accept:
+      return true;
+    case ws_write_action::drop_video:
+      dropped_video_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    case ws_write_action::refuse_file:
+      return false;
+    case ws_write_action::close_policy:
+      // A reliable channel that cannot get into the whole window means the
+      // peer stopped reading; close like the TCP and relay writers do.
+      close(transport_close::policy, "websocket send backlog exceeded");
+      return false;
   }
-  if (channel == transport_channel::video) {
-    dropped_video_.fetch_add(1, std::memory_order_relaxed);
-    return false;
-  }
-  if (channel == transport_channel::file) return false;
-  // A reliable channel that cannot get into the whole window means the peer
-  // stopped reading; close like the TCP and relay writers do.
-  close(transport_close::policy, "websocket send backlog exceeded");
   return false;
 }
 
@@ -154,11 +131,9 @@ std::size_t ws_transport::pending_bytes() const {
       link_->conn.load(std::memory_order_acquire);
   if (conn == nullptr || !conn->is_open()) return 0;
   const std::size_t queued =
-      exposes_pending_send_bytes<uvcpp::uvcpp_ws_connection>::value
-          ? connection_pending_bytes(*conn)
-          : 0;
+      connection_pending_send_bytes<uvcpp::uvcpp_ws_connection>(*conn);
   // Frames a write already completed for are only in the kernel's send
-  // buffer, where connection_pending_bytes() cannot see them. Count them too:
+  // buffer, where connection_pending_send_bytes() cannot see them. Count them too:
   // otherwise a viewer that reads slowly lets megabytes of video queue in the
   // kernel ahead of every control message and file chunk.
   return queued + connection_kernel_queue_bytes(*conn);
