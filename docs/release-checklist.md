@@ -1,101 +1,115 @@
 # 发布检查清单
 
-当前状态：**桌面 0.11.0（标签 `v0.11.0`）+ 服务端 0.2.2（独立仓库 `molink-server`）+
-Windows 7 x86（同一个 Release 的 `win7-x86` job）。桌面端已验证
-Linux/Windows/macOS 发布矩阵、简洁模式/头像/域组码与 Win7 GDI 采集；服务端目录、
-TLS、域组码和迁移在独立仓库验证。** 历史条目（0.6.14 及以下）保留在下方作为回归
-基线；Win7 x86 的专项检查见文末。
+当前状态：**主线 0.12.532，准备发布 `v0.13.0`**（次版本 +1、第三位归零）。
+发版当天只做机制性操作：把版本源统一升到 `0.13.0`、打 `v0.13.0` 标签、核对
+`Release Desktop` 产物与 sha256、把产物摘要和最终验收结论填入
+`docs/release-notes-0.13.0.md`。
+
+截至 2026-12-20：`Release Desktop` 的 `linux` / `windows` / `win7-x86` / `android`
+作业有成功记录（最近参考 run `50448608383`、`50185916753`）；macOS 已由用户推迟，
+记为 `macos: 未验证`，本次发布不含 `.dmg`。24h 长稳仍没有 `failed=0` 的一轮，
+其余人工验收项见下方「未完成项」；没有证据的项一律不勾选。
+
+## 版本源（当前 0.12.532，发版时统一为 0.13.0）
+
+版本号在仓库里有 16 处副本，口径见 `docs/release-policy.md` §4，由
+`./tools/check-version-sources.sh` 逐一比对 `backend/src/version.h`：
+
+```
+backend/src/version.h
+frontend/package.json
+mobile/android/app/build.gradle.kts            # molinkVersion 回退值
+shell/windows/ui_kit_demo.cpp                  # kNativeVersion
+shell/windows/host_only/host_state.h
+packaging/windows/installer.iss
+packaging/windows/win7-x86-installer.iss
+packaging/windows/host-only.iss
+packaging/windows/portable.nsi
+packaging/windows/build-win7-x86.ps1
+packaging/windows/build-host-only.ps1
+packaging/linux/build-deb.sh
+packaging/linux/build-rpm.sh
+packaging/linux/build-appimage.sh
+packaging/macos/build-dmg.sh
+.github/workflows/release-desktop.yml          # PKG_VERSION 回退值
+```
+
+| 项 | 命令 / 证据 | 结果 |
+|---|---|---|
+| 当前版本源一致 | `./tools/check-version-sources.sh`（2026-12-20 本机） | `version sources agree: 0.12.532` |
+| 发版目标版本 | `docs/release-policy.md` §1 / §3 | 正式版 `0.13.0`，第三位为 0，不打 pre-release |
 
 ## 已验证
 
-| 项目 | 命令 / 方法 | 结果 |
+| 项目 | 命令 / 方法 / 证据 | 结果 |
 |---|---|---|
-| 协议编解码 | `ctest --test-dir backend/build` | 36/36 |
-| 版本同步 | `backend/src/version.h`、`frontend/package.json`、`packaging/*`、`.github/workflows/release-desktop.yml` 的 `PKG_VERSION` 回退值、`shell/windows/ui_kit_demo.cpp` 的 `kNativeVersion` | 0.11.0 一致 |
-| 后台构建 | `cmake -S backend -B backend/build && cmake --build backend/build` | 通过 |
-| 前端 | `pnpm lint && pnpm typecheck && pnpm build` | 通过 |
-| HTTP/鉴权 | `uvp_verify`（health、`/api/*` 401、`/`） | verified |
-| 抓屏 | 真实桌面 2880×1920，X11 + XShm + XDamage | 通过 |
-| 输入 | Xephyr 内探针收到 motion/button/wheel/Shift+A | 通过 |
-| 光标 | XFixes 位图 + 位置；CDP 校验覆盖层位置/缩放 | 通过 |
-| 剪贴板 | X11 探针双向 set/get | 通过 |
-| 压缩 | 画布中心像素与源窗口 `#002244` 一致 | 通过 |
-| 带宽/CPU | 2880×1920 活跃会话 | ~7.4 Mbps / ~24% 单核 |
-| 桌面壳 | Xephyr 内 `moLink --smoke-test` | `SHELL_SMOKE_OK title=moLink` |
-| .deb | 解包后从暂存目录启动壳层 | 冒烟测试通过 |
-| AppImage | `--appimage-extract-and-run --smoke-test` | 冒烟测试通过 |
-| 设备页 | 设备 ID/验证码、隐藏/复制、能力状态 | 截图验证 |
-| 多会话 | 首次独立窗口、后续 Tab、标签拖出 | Linux 壳内实测 |
-| 主题 | 亮/暗切换与持久化 | 截图验证 |
-| 无边框窗口 | 圆角、自绘标题栏、拖拽/缩放、托盘 | Linux 运行；Windows 编译 |
-| 本机免验证 | 壳层/浏览器直达主页 | 通过 |
-| 远程登录 | 局域网 IP 打开 → 验证码 → 主页 | 通过 |
-| 远程控制主机 | 主页点击“控制这台设备” | 通过 |
-| 空闲锁定 | `--lock-timeout 2`，锁定后 API 423 / WS 1008 | 通过 |
-| 会话抑制锁定 | `/api/ui-state` 报告会话后不锁定 | 通过 |
-| Windows 壳 | MinGW-w64 交叉编译（含图标资源） | 链接通过 |
-| 画质预设 | `tools/bench_quality.py`（1600×900 动画） | 全部 PASS；流畅带宽 35%、关键帧 20% |
-| 编码预算 | 2880×1920 关键帧 / 增量帧 | 17–18 ms / 13–18 ms，全部低于帧预算 |
-| 解码预算 | Chrome，2880×1920 | 增量帧 6.4 / 9.7 ms；关键帧主线程扩展 ≤ 24.1 ms |
-| 退出稳定性 | 4 次 SIGTERM 压力测试 | 0 次崩溃 |
-| Windows 服务采集 | 服务安装后 `welcome.tiles.backend=secure-desktop`；helper 记录 `dpi`；`can_set_display_mode=false` 时客户端隐藏分辨率菜单 | 通过（Win10 实机，0.9.18 构建） |
-| 多次码重连 | `session_token` 重连与重复 `hello` 不扣次数（18→14 仅两次验证码连接） | 通过（Win10 实机） |
+| 平台门禁 | `python3 tools/check-platform-branches.py`、`python3 tools/check-platform-includes.py`、`python3 tools/check-inno-script.py`（2026-12-20 本机） | 三项全部通过 |
+| 构建矩阵：Linux | `Release Desktop` run `50448608383` / `50185916753` 的 `linux` job；`.github/workflows/release-desktop.yml` | 成功；产出 `.deb` / `.rpm` / `.AppImage`，打包 job 内用 `tools/check-package-versions.py` 校验包内版本 |
+| 构建矩阵：Windows | 同上两次 run 的 `windows` job | 成功；产出 x64 安装包 / 便携版 / 原生版（四个 `.exe`）与 host-only 安装包 |
+| 构建矩阵：Win7 x86 | 同上两次 run 的 `win7-x86` job（依赖 `win7-codecs`） | 成功；产出 `native-setup-x86.exe`、`native-portable-x86.zip`、`moLinkHost-*-x86.exe`；打包后的 core 冒烟 `--version` / ready 通过 |
+| 构建矩阵：Android | 同上两次 run 的 `android` job | 成功；产出 debug 签名 `moLink-*-android.apk`，`aapt2` 与包内版本校验通过 |
+| 构建矩阵：macOS | `Release Desktop` 的 `macos` job（`macos-15-intel` / `macos-15`） | **未验证（`macos: 未验证`）**：用户已推迟，本次不构建；发布 job 以 `--skip-macos` 放行并在说明里注明不含 macOS |
+| 中继会话 | `tools/quic_probe.py --relay`；`docs/m3-quic.md` §15 | QUIC 中继 `relay attempt protocol=quic result=ok reason=ready`、`session transport=quic-relay path=relay protocol=quic`、`relay probe: PASS`；本轮发布核对的中继会话画面 1280×800 正常 |
+| 目录 IPv6/IPv4 head start | 0.12.298（commit `3f5fdba0`，PR #612）；`backend/src/net/directory_stage.h`、`backend/tests/directory_stage_test.cpp` | IPv6 首试 1 s head start 后让位 IPv4；IPv4 在用时每 10 次回探 IPv6；单测通过；真实双栈目录网络未单独实测（未验证） |
+| 设置即时生效 | 0.12.474（commit `503bfd42`，PR #803）；`backend/src/settings_apply.h`、`backend/tests/settings_test.cpp`、`frontend/src/components/SettingsPanel.tsx` | 设置审计表覆盖 a/b/c 三类；`show_remote_cursor`、`terminal_enabled`、`audio_quality` 等保存即生效；仅 `encrypt_remote` / `encrypt_lan` 明确标「需重启」；单测通过 |
+| 终端 TERM / 字体 | 0.12.410（commit `3e942bfb`，PR #741）；`backend/src/platform/pty_posix.cpp`、`backend/tests/terminal_test.cpp`、`frontend/src/lib/terminal-font.ts`、`frontend/src/lib/terminal-font.test.mjs` | PTY 子进程固定 `TERM=xterm-256color` / `COLORTERM=truecolor`、清理 `NO_COLOR` / `CLICOLOR=0`、非 UTF-8 locale 补 `C.UTF-8`；终端字体跟随宿主系统等宽字体（Linux 壳读 GNOME `monospace-font-name`），亮暗主题切换不重建终端；单测通过 |
+| Windows 远端光标开关 | 0.12.460（commit `f6a4963a`，PR #806）与 0.12.465（commit `7113d6a6`，PR #809）；`backend/src/capture/remote_cursor_gate.h`、`windows_capture.cpp`、`windows_gdi_capture.cpp`、`backend/tests/cursor_pixels_test.cpp` | DXGI / GDI 两条采集路径都遵守 `show_remote_cursor` 且保存设置后立即生效；指针锁定时以 1×1 透明光标继续上报 `cursor-position`；单测与 Windows CI 通过；真机目视验收未单独记录（未验证） |
+| 文件排序 | 0.12.451（commit `a3866a79`，PR #798）；`frontend/src/lib/file-transfer.ts`、`frontend/tests/file-transfer.test.mjs` | 目录优先、名称自然排序，支持按名称 / 大小 / 修改时间升序降序并持久化选择；单测通过 |
+| 音频 Opus / PCM | `docs/m4-closeout.md` §1、`docs/linux-audio.md` §4、§6–§19；`tools/audio_*_probe.py` | 回环采集、Opus 29.1 kbps vs PCM 328.3 kbps、页面 440 Hz 正弦输出、QUIC 会话音频（198 包 / 21220 B）、质量档位在线切换与重启保持、静音门、扬声器开关探针全部通过；实体扬声器出声未人耳确认 |
+| 传输层通道限额 | 0.12.495–0.12.520；`docs/media-transport-rebuild.md`；`backend/tests/{tcp,relay_stream,quic_relay,udp_relay}_backlog_test.cpp`、`tools/relay_slow_consumer.py` | 直连 WS / TCP / h2 / h3 / QUIC / UDP 中继按通道限额，控制与音频 256 KiB 预留、文件 256 KiB 保底份额、视频超额计入 `take_video_drops()`；慢接收端探针与回归单测通过 |
+| 多显示器 | `docs/m4-closeout.md` §2；`tools/display_probe.py`、`tools/display_page_probe.py`（CI 合成源） | 显示器枚举、切换广播、新屏首帧关键帧、热插拔回退主屏、工具栏选择器端到端探针通过；真实多显示器热插拔未做真机验收（未验证） |
+| 统计面板 | `docs/m4-closeout.md` §3；`/api/stats` 与 `/healthz`、`/api/state` 一致性探针 | 采集 / 输入 / 剪贴板 / 音频 / 显示器 / 会话行（承载、回落原因、包数、kbps、丢弃）与宿主内存峰值展示；探针通过 |
+| Telegram 通知 | `docs/m4-closeout.md` §4、`docs/m4-telegram.md`；`tools/telegram_probe.py`、`tools/telegram_bind_probe.py`（假 Bot API） | 访问请求告警、内联审批、`/bind` 绑定持久化、会话事件与发布完成通知探针通过；真实 token 外网投递未在本地验证 |
+| Wayland 会话（GNOME） | `docs/m4-closeout.md` §5（2026-12-18 本机 0.12.446） | `/healthz` 报 `capture=wayland-portal`、`input=wayland-portal`，真实桌面 1920×1080 首帧截图通过；门户拒绝光标模式，Wayland 输入注入未复测（未验证） |
 
-## 发布前仍需完成
+## 未完成项（发版前如实保留）
 
-1. **构建环境**
-   - `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`（壳层）
-   - libuvcpp 预编译包（Linux/Windows，`UVCPP_VERSION`，默认 1.8.5）；
-     macOS 使用 `UVCPP_REPO` / `UVCPP_REF` 从源码构建
-   - `dpkg-deb`（`.deb`）；AppImage 需要 `appimagetool` 与 `patchelf`
-   - Windows：Inno Setup 6（安装包）与 NSIS（免安装单文件），CI 自动安装
-2. **平台与后端**
-   - Windows：DXGI 抓屏、SendInput、光标、剪贴板已实现，需真机回归
-   - macOS：CoreGraphics 抓屏、CGEvent、NSPasteboard、远端光标、菜单栏托盘已实现，需真机回归；权限弹窗流程待补
-   - Wayland：PipeWire + xdg-desktop-portal ScreenCast（需 `libpipewire-0.3-dev` 与 D-Bus 开发库）
-   - AppImage 产物（当前只有 `.deb`）
-3. **发布产物**
-   - Linux `.deb` / `.AppImage`：已生成并验证
-   - Windows Inno Setup 安装包 `.exe` + 免安装单文件 `.exe`：脚本就绪，待 CI 验证
-   - macOS `.dmg`：脚本就绪，待 CI 验证；ad-hoc 签名，正式分发需 Developer ID
-   - 不发布桌面端 zip
-4. **人工回归**
-   - 多显示器与分辨率切换
-   - 长会话（>1 小时）内存与句柄稳定性
-   - 断线重连、并发两个客户端
-   - 局域网访问：默认监听 `0.0.0.0`、Windows 防火墙规则生效、错误验证码触发阶梯锁定/封禁
-   - 单实例：重复启动聚焦已有窗口，不再启动第二个核心；托盘隐藏后再次启动也能聚焦
-   - 安全默认：仅回环、普通浏览器访问关闭、发现关闭；壳层 `client_token` 可正常打开 UI，普通浏览器无 token 时 403
-   - 授权码：长期码校验、单次码消费换新、多次码扣减/耗尽换新、自定义多次码
-   - 高 DPI 与不同键盘布局
-   - 中文输入法组合输入
-5. **安全**
-   - 验证码经局域网明文 HTTP 传输，仅应在可信网络使用；检查日志不泄露令牌
-   - 剪贴板与输入注入均有能力开关，默认行为符合预期
-   - MIT 许可与版权声明随包分发
+1. **24h 长稳尚无 `failed=0` 的一轮**（M4 最后一项未勾选）：
+   - 0.12.445、0.12.464、0.12.486 三轮都跑满 24h，各自只有 1 个探针读超时周期，
+     按 `tools/soak_report.py` 规则均为 FAIL（`failed=1`），不能算通过；
+   - 0.12.507 轮在 2026-12-20 01:44 连续超时后随整机重启中断，没有 `.report`；
+   - 0.12.524 轮自 2026-12-20 02:03 起在独立配置目录 / 端口上重跑；截至本清单
+     更新，2026-12-20 这轮因整机停顿卡死未取得 `failed=0` 报告；
+   - 0.12.464 的 2h 预检 `cycles=9727 ok=9727 failed=0 elapsed=7200.5s` 只能作为
+     预检，不能替代 24h；完整记录、判定规则与宿主机停顿 / MCE / 内存压力的证据见
+     `docs/m4-closeout.md` §6 与 `docs/soak.md`。本文不填占位数字。
+2. **macOS 未验证（`macos: 未验证`）**：用户已推迟 macOS 构建与发布；TCC「屏幕录制」
+   与「辅助功能」授权没有真机证据，CI 只能证明编译链接与合成帧回退
+   （`docs/macos.md` §7）；Retina 缩放、热点、多显示器坐标与真实被控也未验。
+3. **实体扬声器出声未人耳确认**：页面探针把声音录到私有 PipeWire null sink 并验证
+   440 Hz 主频与 rms，但没有验证实体设备是否插线 / 音量是否为零（`docs/m4-closeout.md` §1）。
+4. **Mint 22 真机未验证**：没有 CI 覆盖，也未做本机手测。
+5. **Windows 7 真机未验证**：`win7-x86` job 证明了构建、打包与打包后 core 冒烟；
+   实际 Win7 SP1 上的 UAC 安装、防火墙规则、服务 / helper 与真实会话未验（`docs/win7-x86.md`）。
+6. **Android 出画未最终复验**：`android` job 只证明 APK 构建与包内版本；
+   `docs/multi-encoder.md` 里 0.12.469 APK 的 Xvfb 1280×800 记录不是本轮最终复验。
+7. **其他真机项**：真实多显示器热插拔、Windows 10/11 远端光标目视、Wayland
+   输入注入、真实 token 的 Telegram 外网投递均未单独验收（均按「未验证」记录）。
 
-## 当前阻塞
+## 发版当天（仅机制性操作）
 
-- 本机通过临时解包的 WebKitGTK 开发包编译了 Linux 壳层；正式构建环境仍需
-  `libgtk-3-dev` 与 `libwebkit2gtk-4.1-dev`。
-- Windows/macOS 后端只能交叉编译（Windows）或交给 CI（macOS），尚未在真实平台运行。
-- macOS 远端光标位图已实现（`NSCursor` 形状 + `CGEvent` 位置，`show_remote_cursor` 控制），
-  CI 只验证编译与形状哈希；Retina 缩放、热点与多显示器坐标需真机确认。
-- 没有 PipeWire/D-Bus 开发头文件：Wayland 路径无法在本机构建。
+1. 确认本轮改动已全部合入 `main`、PR 检查全绿；把 `docs/release-notes-0.13.0.md`
+   的已知限制与未完成项按实际状态复核一遍，不把未完成项写成通过。
+2. 按 `docs/release-policy.md` §1 把版本源统一升到 `0.13.0`（第三位归零），运行
+   `./tools/check-version-sources.sh` 期望 `version sources agree: 0.13.0`；更新
+   `CHANGELOG.md` 与 `docs/release-notes-0.13.0.md` 的版本标题。
+3. 在 `main` 上打 `v0.13.0` 标签，等待 `Release Desktop`：
+   - 确认 `linux` / `windows` / `win7-x86` / `android` 四个 builder 成功；
+   - macOS 本次推迟：按 `.github/workflows/release-desktop.yml` 让 `macos` job 不运行
+     （`skip_macos` / 仓库变量 `SKIP_MACOS=true`），发布 job 会用 `--skip-macos`
+     放行并在 release 说明里注明不含 macOS。
+4. 发布后核对产物与包内版本：
+   `tools/release_audit.py --version 0.13.0 --check-internal --skip-macos`
+   （无 dmg 时才加 `--skip-macos`）；把每个资产的 sha256 填进发布说明的产物表。
+5. 把 release 页的说明与 `docs/release-notes-0.13.0.md` 对齐；确认 Telegram 发布
+   通知（配置了 secret 时）没有把 token 写进日志。
 
-当前可交付：**Linux/X11 的 `.deb` 与 `.AppImage`**。三平台安装包在 CI 上可生成，
-但 Windows/macOS 运行时行为需要真机确认。
+## 发版产物清单（版本 0.13.0，sha256 发布时填写）
 
-## Windows 7 x86（预览，2026-10-25）
-
-| 项目 | 命令 / 方法 | 结果 |
-|---|---|---|
-| 构建 | `packaging/windows/build-win7-x86.ps1`（libuvcpp full + core + shell + service/helper + 安装器） | 通过 |
-| CI | `release-desktop.yml` 的 `win7-x86` job（`v*` 标签） | 通过（随 0.9.18 Release 构建） |
-| 目录 / 域组 | 局域网 TLS 目录注册、ID 解析、域组码 | 通过 |
-| WS 会话 | 反向隧道 → welcome → 129 KB 真实关键帧 | 通过 |
-| GDI 采集 | 1024×768 控制台会话，`capture=gdi` | 通过 |
-| 输入 / 光标 | SendInput；`cursor` 32×32 RGBA + `cursor-position` | 通过 |
-| 音频 | 虚拟机无声卡设备，欢迎消息 `audio=false` | 预期行为 |
-| 安装器 | Inno Setup 编译 | 通过（未在 Win7 上以 UAC 实际安装） |
-| 防火墙 / 服务 | `install-firewall.cmd` / `install-service.cmd` | 需管理员运行，未在过滤令牌会话中验证 |
+| 平台 | 产物 |
+|---|---|
+| Linux | `molink_0.13.0_amd64.deb`、`molink-0.13.0-1.x86_64.rpm`、`moLink-0.13.0-x86_64.AppImage` |
+| Windows x64 | `moLink-0.13.0-setup-x64.exe`、`moLink-0.13.0-portable-x64.exe`、`moLink-0.13.0-native-setup-x64.exe`、`moLink-0.13.0-native-portable-x64.exe`、`moLinkHost-0.13.0-x64.exe` |
+| Windows 7 x86 | `moLink-0.13.0-native-setup-x86.exe`、`moLink-0.13.0-native-portable-x86.zip`、`moLinkHost-0.13.0-x86.exe` |
+| Android | `moLink-0.13.0-android.apk`（debug 签名，供测试安装） |
+| macOS | 本次不含（`macos: 未验证`，用户已推迟；不发 `.dmg`） |
