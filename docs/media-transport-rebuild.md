@@ -284,6 +284,24 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（Windows drag 作业也要求页面真的走 WebTransport）
+
+- 0.12.521 让 Linux `drag` 作业带上 `--require-webtransport` 后，`drag-windows` 仍允许页面
+  悄悄退回 WebSocket 而测试照常通过。主分支推 `main` 的那次 `Functional` 里
+  `drag-windows` 报告已经打印 `transport webtransport`（run `50505796551`，宿主日志有
+  `session.connect ... proto=webtransport`），说明 Windows 宿主 + Chrome 的 WT 视频路径
+  本身可用，可以把这条要求固定下来。
+- `Functional` 的 `drag-windows` 作业给 `tools/drag_probe.py` 加上 `--require-webtransport`，
+  与 Linux 作业同一口径：宿主日志没有 WT 会话时把「page stayed on the WebSocket」记为失败。
+  `pointerlock-windows` 仍保持原样（它没有传输判定）。
+- 证据：
+  - 主分支 run `50505796551`（merge 0.12.521 后的 push）六个作业全绿，其中
+    `drag-windows` 的 `Drag acceptance (20 s, real client, real host)` 输出
+    `transport webtransport`。
+  - `python3 tools/drag_probe.py --self-test` 通过；`bash tools/check-version-sources.sh`
+    报 0.12.522；platform branches / includes 两项通过。
+- 版本 0.12.522。
+
 ### 2026-12-19（drag 探针记录实际传输，Linux drag 作业要求页面真的走 WebTransport）
 
 - 0.12.520 修好 WebTransport 视频后，CI 的 drag 作业即使页面因为端口占用或建连失败悄悄

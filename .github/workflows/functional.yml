@@ -614,7 +614,8 @@ jobs:
             --core "$CORE_EXE" \
             --web-root frontend/dist \
             --chrome "$chrome" \
-            --seconds 20 --interval-ms 20 --max-gap-ms 800
+            --seconds 20 --interval-ms 20 --max-gap-ms 800 \
+            --require-webtransport
 
       - name: Upload the host log
         if: failure()
