@@ -42,6 +42,15 @@ Usage:
       --web-root frontend/dist --lan
   python3 tools/audio_page_probe.py --self-test
 
+The loopback run opens `http://127.0.0.1` (a secure context), so the page can
+upgrade its session to WebTransport when the host offers it; the `--lan` run is
+plain http on a LAN address and therefore has no WebTransport API, so it covers
+the compatibility WebSocket path. Either way the probe reads the host
+diagnostic log for the carrier the session actually used, prints
+`  transport webtransport|websocket` in the summary and writes it to the JSON
+`transport` field. `--require-webtransport` fails a run that stayed on the
+socket (and cannot be combined with `--lan`).
+
 Requires PipeWire (`pw-cli`, `pw-record`, `pw-play`), the `websockets` package
 and Chrome/Chromium. Exits 2 when the host has no audio loopback or the audio
 tools are missing; the recording analysis runs without hardware for
@@ -73,7 +82,12 @@ try:
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
 
-from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
+from drag_probe import (  # noqa: E402
+    Cdp,
+    find_chrome,
+    session_transport,
+    wait_for,
+)
 
 NO_CODE = "audiopageprobe0c0ffee5a5a5"
 TONE_HZ = 440.0
@@ -308,6 +322,7 @@ class Host:
             {
                 "MOLINK_CONFIG_DIR": str(self.config),
                 "MOLINK_DIAG_LOG_DIR": str(self.logs),
+                "MOLINK_DIAG_DEBUG": "1",
             }
         )
         self.proc = subprocess.Popen(
@@ -319,6 +334,10 @@ class Host:
                 "--tcp-data-port", str(self.port + 2),
                 "--udp-port", str(self.port + 3),
                 "--http3-port", str(self.port + 4),
+                # A fixed default would collide with any other core running on
+                # the machine and silently send the page back to the socket,
+                # so each probe host takes its own WebTransport port.
+                "--webtransport-port", str(free_port()),
                 "--no-capture",
                 "--no-input",
                 "--no-clipboard",
@@ -361,9 +380,38 @@ class Host:
                 self.proc.kill()
 
 
+def host_transport(logs: Path) -> str:
+    """The carrier the page's session used, read from every host log.
+
+    The page connects on a WebSocket and, when the host offers WebTransport
+    and the origin is a secure context, opens a second session on it and
+    closes the first. A host log with a WebTransport `session.connect` means
+    the page changed carriers; anything else means it stayed on the socket.
+    """
+    lines: list[str] = []
+    for path in sorted(logs.glob("molink-*.log"),
+                       key=lambda p: p.stat().st_mtime):
+        lines.extend(path.read_text(encoding="utf-8",
+                                    errors="replace").splitlines())
+    return session_transport(lines)
+
+
+def transport_complaint(transport: str, required: bool) -> list[str]:
+    """The failure a run owes when the page never took the WebTransport leg."""
+    if required and transport != "webtransport":
+        return ["the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"]
+    return []
+
+
 async def run(args: argparse.Namespace) -> int:
     if args.self_test:
         return self_test()
+    if args.lan and args.require_webtransport:
+        print("--require-webtransport cannot be combined with --lan: the LAN "
+              "http origin is not a secure context and has no WebTransport "
+              "API", file=sys.stderr)
+        return 2
     tools_missing = missing_tools()
     if tools_missing:
         print("missing PipeWire tools: " + ", ".join(tools_missing),
@@ -388,6 +436,7 @@ async def run(args: argparse.Namespace) -> int:
     host = Host(args.core, args.web_root, workdir,
                 bind="0.0.0.0" if args.lan else "127.0.0.1")
     failures: list[str] = []
+    transport = ""
 
     def check(condition: bool, title: str) -> bool:
         if condition:
@@ -612,6 +661,14 @@ async def run(args: argparse.Namespace) -> int:
                       f"(avg {average:.0f} B/packet)")
 
         await asyncio.sleep(args.seconds)
+
+        transport = host_transport(host.logs)
+        print(f"  transport {transport}", flush=True)
+        check(transport in ("websocket", "webtransport"),
+              "the host log recorded the page's transport carrier")
+        for complaint in transport_complaint(transport,
+                                             args.require_webtransport):
+            check(False, complaint)
     finally:
         if chrome_proc is not None:
             chrome_proc.terminate()
@@ -658,6 +715,7 @@ async def run(args: argparse.Namespace) -> int:
                 "page_context": context if isinstance(context, dict) else {},
                 "session_audio_packets": row.get("audio_packets"),
                 "session_audio_bytes": row.get("audio_bytes"),
+                "transport": transport,
                 "browser_output": analysis,
             }, indent=2, sort_keys=True) + "\n")
     finally:
@@ -680,6 +738,18 @@ def self_test() -> int:
     quiet = [0 for _ in range(frames)]
     low_tone = [int(0.3 * 32767 * math.sin(2.0 * math.pi * 300.0 * i / rate))
                 for i in range(frames)]
+    ws_only = [
+        "2026-12-20T05:30:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "proto=websocket",
+        "2026-12-20T05:30:00.100+08:00 INFO session.open peer=127.0.0.1 "
+        "session_id=AAA",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T05:30:00.200+08:00 INFO session.connect peer=webtransport "
+        "proto=webtransport",
+        "2026-12-20T05:30:00.300+08:00 INFO session.open peer=webtransport "
+        "session_id=BBB",
+    ]
     checks = [
         (abs(analyze_pcm(tone, rate)["frequency"] - TONE_HZ) <= 15,
          "a 440 Hz tone is measured as 440 Hz"),
@@ -692,6 +762,17 @@ def self_test() -> int:
          "a 300 Hz tone is measured as 300 Hz"),
         (analyze_pcm([], rate)["frames"] == 0,
          "an empty buffer is handled"),
+        (session_transport(ws_only) == "websocket",
+         "a WebSocket-only host log reads as websocket"),
+        (session_transport(with_wt) == "webtransport",
+         "a host log with a WebTransport session.connect reads as webtransport"),
+        (not transport_complaint("websocket", False),
+         "a WebSocket run passes without --require-webtransport"),
+        (any("WebSocket" in p
+             for p in transport_complaint("websocket", True)),
+         "--require-webtransport refuses a WebSocket run"),
+        (not transport_complaint("webtransport", True),
+         "--require-webtransport accepts a WebTransport run"),
     ]
     failed = 0
     for ok, title in checks:
@@ -719,6 +800,9 @@ def main() -> int:
     parser.add_argument("--lan", action="store_true",
                         help="open the page at the host's LAN IPv4 address "
                              "over plain HTTP, exercising the PCM fallback")
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on the socket)")
     parser.add_argument("--self-test", action="store_true",
                         help="exercise the recording analysis without hardware")
     args = parser.parse_args()

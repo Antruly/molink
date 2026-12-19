@@ -30,6 +30,10 @@ null sink, connects, and then clicks the speaker button twice:
 
 Exit codes: 0 pass, 2 no audio loopback or missing tools/player, 1 failure.
 
+The probe reads the host diagnostic log for the carrier the page used and
+writes it to the JSON `transport` field; `--require-webtransport` fails a run
+that stayed on the WebSocket.
+
 Usage:
   python3 tools/audio_toggle_page_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist
@@ -67,10 +71,12 @@ from audio_page_probe import (  # noqa: E402
     Host,
     create_null_sink,
     destroy_sink,
+    host_transport,
     http_json,
     missing_tools,
     player_command,
     read_wav,
+    transport_complaint,
     wait_for_host,
     write_tone,
 )
@@ -177,6 +183,7 @@ async def run(args: argparse.Namespace) -> int:
     host = Host(args.core, args.web_root, workdir)
     failures: list[str] = []
     result: dict = {"phases": {}, "failures": failures}
+    transport = ""
 
     def check(condition: bool, title: str) -> bool:
         if condition:
@@ -491,6 +498,13 @@ async def run(args: argparse.Namespace) -> int:
         )
         check(same_session,
               "both toggles stayed on the host's one page session")
+        transport = host_transport(host.logs)
+        print(f"  transport {transport}", flush=True)
+        check(transport in ("websocket", "webtransport"),
+              "the host log recorded the page's transport carrier")
+        for complaint in transport_complaint(transport,
+                                             args.require_webtransport):
+            check(False, complaint)
     except Exception as error:  # noqa: BLE001 - reported in the verdict
         check(False, f"{type(error).__name__}: {error}")
     finally:
@@ -507,6 +521,7 @@ async def run(args: argparse.Namespace) -> int:
         if args.json:
             result["version"] = host.ready.get("version")
             result["audio_backend"] = host.ready.get("audio", "")
+            result["transport"] = transport
             Path(args.json).write_text(
                 json.dumps(result, indent=2, sort_keys=True) + "\n")
         if not os.environ.get("MOLINK_PROBE_KEEP"):
@@ -544,6 +559,11 @@ def self_test() -> int:
         (not is_tone(quiet), "digital silence is not the host tone"),
         (not is_tone(other), "a 300 Hz tone is not the 440 Hz host tone"),
         (not is_silence(other), "a 300 Hz tone is not silence"),
+        (not transport_complaint("websocket", False)
+         and any("WebSocket" in p
+                 for p in transport_complaint("websocket", True))
+         and not transport_complaint("webtransport", True),
+         "transport: only --require-webtransport refuses a WebSocket run"),
     ]
     failed = 0
     for ok, title in checks:
@@ -567,6 +587,9 @@ def main() -> int:
     parser.add_argument("--height", type=int, default=800)
     parser.add_argument("--json", default="",
                         help="write the measurements to this file")
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on the socket)")
     parser.add_argument("--self-test", action="store_true",
                         help="exercise the silence/tone classification "
                              "without hardware")

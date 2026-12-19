@@ -284,6 +284,42 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（音频页面探针记录载体：Host 独立 WebTransport 端口 + 宿主日志判载体）
+
+- 0.12.521–0.12.530 让 drag、pointer lock、scroll、video、display 选择器、page viewer 与
+  download 探针都记录（或要求）实际载体，但音频页面三个探针（`tools/audio_page_probe.py`
+  及复用其 `Host` 的 `audio_quality_page_probe.py`、`audio_toggle_page_probe.py`）的宿主
+  没有自己的 `--webtransport-port`，用默认端口时会和本机已在跑的宿主冲突、页面静默留在
+  WebSocket；探针也不读宿主日志，报告里看不出扬声器播放验收跑在哪条路径上。
+- `audio_page_probe.Host` 现在用 `free_port()` 给每个探针宿主单独的
+  `--webtransport-port`，并设 `MOLINK_DIAG_DEBUG=1` 写出会话日志；新增
+  `host_transport(logs)`（读全部 `molink-*.log`，复用 `drag_probe.session_transport()`）
+  与 `transport_complaint(transport, required)`。三个探针在摘要里打印
+  `  transport webtransport|websocket`，判定「宿主日志记录了载体」，JSON 增加
+  `transport` 字段；新增 `--require-webtransport`（宿主日志没有 WebTransport
+  `session.connect` 时记 `the page stayed on the WebSocket; the host log has no
+  WebTransport session.connect` 并判 FAIL）。`audio_page_probe --lan` 用局域网明文 http
+  打开页面（非安全上下文、没有 WebTransport API），与 `--require-webtransport` 同时给出
+  时直接以退出码 2 拒绝，保持该变体的 WebSocket 口径。
+- 自检：`audio_page_probe --self-test` 10/10（新增载体读取两个方向、默认不拒绝、
+  `--require-webtransport` 拒绝 WebSocket 与放行 WebTransport 共 5 项）；
+  `audio_quality_page_probe --self-test` 7/7、`audio_toggle_page_probe --self-test`
+  7/7（各新增 1 项载体判定）。
+- 真机（本机，无音频硬件参与的 `Host` + 真实 Chrome 页面，连接后读宿主日志）：
+  - `build-uv117/molink-core`（0.12.522，libuvcpp 1.17.0）：日志依次出现
+    `session.connect peer=127.0.0.1 port=37934 proto=websocket path=direct`、
+    `session.connect peer=webtransport port=0 proto=webtransport path=direct`，
+    `host_transport` 返回 `webtransport`；
+  - `backend/build/molink-core`（0.12.524，libuvcpp 1.13.1 无 WebTransport SETTINGS）：
+    日志只有 `session.connect peer=127.0.0.1 port=44372 proto=websocket path=direct`，
+    `host_transport` 返回 `websocket`。
+  两个方向都由真实宿主日志读出，不是只看合成字符串。
+- 未在本机跑完整音频播放（需要把 440 Hz 压进实体 HDMI 默认输出，夜间不发声）；
+  录音分析部分本次未改动，由自检覆盖；宿主端口与载体读取已由上面两次真机连接验证。
+- 剩余仍未记录载体的页面探针：`tools/audio_quality_ui_probe.py`、
+  `tools/telegram_ui_probe.py`；`tools/session_shot.py` 是手动截图工具，不在 CI 里。
+- 版本 0.12.531。
+
 ### 2026-12-20（download 探针记录实际传输并写入 JSON 报告）
 
 - 0.12.521–0.12.528 让 drag、pointer lock、scroll、video、display 选择器与 page viewer
