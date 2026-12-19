@@ -180,7 +180,13 @@ bool wt_transport::admit_reliable(transport_channel channel,
 }
 
 std::size_t wt_transport::video_backlog_bytes() const {
-  return stream_pending(reliable_);
+  // Control and files ride two separate streams on the same QUIC connection,
+  // each with its own write window. A file transfer can fill the file stream
+  // while the control stream is empty, so reporting only the control stream
+  // left the stats panel and the tile pressure check at zero while hundreds
+  // of KiB of file data were still waiting. Both streams belong to the
+  // viewer's backlog: sum them, like the single shared window everywhere else.
+  return stream_pending(reliable_) + stream_pending(file_stream_);
 }
 
 bool wt_transport::send_text(const std::string& text) {

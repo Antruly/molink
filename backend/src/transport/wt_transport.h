@@ -66,8 +66,10 @@ class wt_transport final : public session_transport {
   /// QUIC queue refused (a big frame is many datagrams, so one refusal loses
   /// the whole picture) plus frames a bounded reliable writer refused.
   uint64_t take_video_drops() override;
-  /// Bytes still queued on the reliable control stream (where oversize video
-  /// frames and control text share one write window).
+  /// Bytes still queued on the reliable streams: the control stream (control
+  /// text and oversize video frames) plus the file stream. The two streams
+  /// have separate write windows, so a file transfer can be waiting with no
+  /// control bytes pending; both count toward the viewer's backlog.
   std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,

@@ -384,18 +384,27 @@ int main() {
         molink::protocol::packet_type::file_data, 200 * 1024, 0x44);
     int file_ok = 0;
     int file_refused = 0;
+    std::size_t file_pending = 0;
     for (int i = 0; i < 8; ++i) {
       if (server_link->send_binary(molink::transport_channel::file,
                                    file_chunk.data(), file_chunk.size())) {
         ++file_ok;
+        file_pending += file_chunk.size();
       } else {
         ++file_refused;
       }
     }
-    std::printf("wt reliable: file chunks accepted %d, refused %d\n", file_ok,
-                file_refused);
+    // The file stream has its own window and the control stream is empty here:
+    // the backlog has to report the file bytes too, not just the control
+    // stream, or the stats panel and the tile pressure check see zero while a
+    // file transfer is waiting.
+    const std::size_t file_backlog = server_link->video_backlog_bytes();
+    std::printf("wt reliable: file chunks accepted %d, refused %d, backlog=%zu B\n",
+                file_ok, file_refused, file_backlog);
     expect(file_ok > 0, "a file chunk fits the file share");
     expect(file_refused > 0, "file chunks are refused past the file share");
+    expect(file_backlog >= file_pending,
+           "the backlog includes the bytes queued on the file stream");
     expect(server_link->take_video_drops() == 0,
            "a refused file chunk is not counted as a video drop");
 
@@ -426,8 +435,10 @@ int main() {
     expect(!video_accepted,
            "an oversize video frame is refused past its share");
     expect(drops == 1, "the refused video frame is counted as a drop");
-    expect(backlog > 256 * 1024,
-           "the video backlog reports the bytes queued on the stream");
+    expect(backlog >= file_pending +
+                          static_cast<std::size_t>(control_ok) *
+                              control_chunk.size(),
+           "the video backlog sums the control and file streams");
 
     int control_refused = 0;
     for (int i = 0; i < 5; ++i) {

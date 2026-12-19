@@ -284,6 +284,34 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（WebTransport 在途积压把文件流也算进去）
+
+- 0.12.514 把 WebTransport 的可靠流按通道限额后，控制文本与超过 datagram
+  上限的视频帧走控制流、文件块走单独的文件流，两条流各有 640 KiB 窗口；但
+  `wt_transport::video_backlog_bytes()` 只返回控制流的待发字节
+  `stream_pending(reliable_)`。文件传输把文件流填满（两整块 200 KiB 之后文件流
+  已有 400 KiB 待发）而控制流空闲时，`/api/stats` 的 `backlog_bytes` 仍是 0，
+  `session_controller` 的瓦片降频判断（`>512 KiB`）也看不到这份积压。
+- `wt_transport::video_backlog_bytes()` 改为两条可靠流待发字节之和
+  （`stream_pending(reliable_) + stream_pending(file_stream_)`），与其它传输
+  「单窗口报全部在途」的口径一致；两条流各自的准入规则与窗口不变。
+- 证据：
+  - `build-h3pend/molink-core-wt-loopback-test` 新增两项断言，输出
+    `wt reliable: file chunks accepted 2, refused 6, backlog=412696 B`、
+    `wt reliable: control 4 accepted, oversize video accepted=0, drops=1,
+    backlog=740504 B`、`0 failure(s)`（只算控制流时两行分别只有 `3032 B` 与
+    `330840 B`）。
+  - 反向验证：把 `video_backlog_bytes()` 改回只返回控制流探针重编，同一用例报
+    `FAIL: the backlog includes the bytes queued on the file stream` 与
+    `FAIL: the video backlog sums the control and file streams`，`2 failure(s)`；
+    恢复后 `0 failure(s)`。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j2`：141 项
+    `100% tests passed`（9 项 skip）；`tools/check-version-sources.sh` 报 0.12.515，
+    platform gates 两项通过。
+- 版本 0.12.515。
+- 下一步：等 0.12.507 的 24 小时长稳跑满（12-20 12:08）后读 `.report`，合格则勾选
+  M4 的 24 小时项。
+
 ### 2026-12-19（WebTransport 可靠流按通道限额并报告在途积压）
 
 - 0.12.496 起各传输都按通道份额限额，只有 WebTransport 的可靠流仍是两套无界
