@@ -1,14 +1,45 @@
 #include "transport/wt_transport.h"
 
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
+#include <http3/uvcpp_h3_connection.h>
 #include <http3/uvcpp_h3_wt_session.h>
 
 #include "protocol/frame_packet.h"
 #include "transport/stream_transport.h"
+#include "transport/ws_send_window.h"
 
 namespace molink {
+
+namespace {
+
+/// Does the installed h3 connection expose the pending-bytes probe? The
+/// probe covers h3 streams and -- with the raw-stream addition -- the
+/// WebTransport streams written straight into QUIC. Older archives have no
+/// accessor at all, so the reliable streams stay unbounded there, exactly as
+/// before.
+template <typename Connection, typename = void>
+struct exposes_stream_pending_bytes : std::false_type {};
+template <typename Connection>
+struct exposes_stream_pending_bytes<
+    Connection,
+    std::void_t<decltype(std::declval<const Connection&>()
+                             .stream_pending_bytes(int64_t{0}))>>
+    : std::true_type {};
+
+template <typename Connection>
+std::size_t h3_stream_pending_bytes(const Connection* conn, int64_t sid) {
+  if (conn == nullptr || sid < 0) return 0;
+  if constexpr (exposes_stream_pending_bytes<Connection>::value) {
+    return conn->stream_pending_bytes(sid);
+  } else {
+    return 0;
+  }
+}
+
+}  // namespace
 
 wt_transport::wt_transport(std::string peer) : peer_(std::move(peer)) {}
 
@@ -16,6 +47,10 @@ wt_transport::~wt_transport() = default;
 
 void wt_transport::attach(uvcpp::uvcpp_h3_wt_session* session) {
   session_ = session;
+}
+
+void wt_transport::attach_connection(uvcpp::uvcpp_h3_connection* conn) {
+  h3_ = conn;
 }
 
 void wt_transport::attach_peer_stream(uvcpp::uvcpp_h3_wt_stream* stream) {
@@ -102,6 +137,7 @@ void wt_transport::link_closed(int code, const std::string& reason) {
   reliable_ = nullptr;
   file_stream_ = nullptr;
   session_ = nullptr;
+  h3_ = nullptr;
   deliver_close(code, reason);
 }
 
@@ -112,7 +148,45 @@ bool wt_transport::is_open() const {
          reliable_->is_open();
 }
 
+std::size_t wt_transport::stream_pending(
+    const uvcpp::uvcpp_h3_wt_stream* stream) const {
+  if (stream == nullptr) return 0;
+  return h3_stream_pending_bytes(h3_, stream->stream_id());
+}
+
+bool wt_transport::admit_reliable(transport_channel channel,
+                                  const uvcpp::uvcpp_h3_wt_stream* stream,
+                                  std::size_t len) {
+  if (h3_ == nullptr || stream == nullptr) return true;
+  if constexpr (!exposes_stream_pending_bytes<
+                    uvcpp::uvcpp_h3_connection>::value) {
+    return true;
+  } else {
+    const std::size_t pending = stream_pending(stream);
+    switch (ws_write_admit(channel, len, pending)) {
+      case ws_write_action::accept:
+        return true;
+      case ws_write_action::drop_video:
+        ++video_drops_;
+        return false;
+      case ws_write_action::refuse_file:
+        return false;
+      case ws_write_action::close_policy:
+        close(transport_close::policy, "webtransport send backlog exceeded");
+        return false;
+    }
+    return false;
+  }
+}
+
+std::size_t wt_transport::video_backlog_bytes() const {
+  return stream_pending(reliable_);
+}
+
 bool wt_transport::send_text(const std::string& text) {
+  if (!admit_reliable(transport_channel::control, reliable_, text.size())) {
+    return false;
+  }
   return stream_ != nullptr && stream_->send_text(text);
 }
 
@@ -162,10 +236,12 @@ bool wt_transport::send_binary(transport_channel channel, const uint8_t* data,
   // Files get their own stream when the peer opened one: a transfer cannot
   // then sit in front of control messages.
   if (channel == transport_channel::file && file_transport_ != nullptr) {
+    if (!admit_reliable(channel, file_stream_, len)) return false;
     return file_transport_->send_binary(data, len);
   }
   // Everything else -- control, and any frame too large to fragment -- rides
   // the control stream.
+  if (!admit_reliable(channel, reliable_, len)) return false;
   return stream_ != nullptr && stream_->send_binary(data, len);
 }
 
@@ -186,6 +262,7 @@ void wt_transport::close(int code, const std::string& reason) {
   reliable_ = nullptr;
   file_stream_ = nullptr;
   session_ = nullptr;
+  h3_ = nullptr;
   deliver_close(code, reason);
 }
 

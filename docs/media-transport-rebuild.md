@@ -284,6 +284,42 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（WebTransport 可靠流按通道限额并报告在途积压）
+
+- 0.12.496 起各传输都按通道份额限额，只有 WebTransport 的可靠流仍是两套无界
+  `stream_transport`：控制/音频/文件与超过 datagram 上限的视频帧共用一条 QUIC
+  流无界入队，`video_backlog_bytes()` 恒为 0。原因是没有读取这条流待发字节的入口：
+  h3 连接的 `stream_pending_bytes()` 只统计 nghttp3 的流，WebTransport 流由
+  `write_wt_stream()` 直接写进 QUIC 的发送队列。
+- libuvcpp 新增 `uvcpp_quic_connection::stream_pending_bytes(stream_id)`（一条流
+  发送队列里尚未确认的字节）；h3 连接的 `stream_pending_bytes()` 对 `raw` 流
+  （即 WebTransport 流）回落到这个计数。旧归档没有该探针时仍按 0 计、行为不变。
+- `wt_transport` 新增 `attach_connection()` 接 h3 连接，可靠流写入前用
+  `ws_write_admit()` 与直连 h1/h2/h3 WebSocket 同一窗口（640 KiB：control/audio
+  可用满，文件上限 512 KiB，视频上限 256 KiB，空队列时单帧超份额视频仍放行）：
+  - 文件块超过文件份额拒收（由拉取循环重试），不计 drop；
+  - 大于 datagram 上限的视频帧超过份额拒收并计入 `take_video_drops()`；
+  - 控制消息超过整窗时以 1008 关闭（`webtransport send backlog exceeded`）；
+  - `video_backlog_bytes()` 返回控制流待发字节；`h3_ws_listener` 在 `on_open`
+    后把 h3 连接交给 transport。
+- 证据：
+  - `build-h3pend/molink-core-wt-loopback-test`（带原始流探针的 libuvcpp）追加
+    「停转事件循环、文件流/控制流打满」用例，输出
+    `wt reliable: file chunks accepted 2, refused 6`、
+    `wt reliable: control 4 accepted, oversize video accepted=0, drops=1,
+    backlog=330840 B`、`wt reliable: control refused 2, open=0`、`0 failure(s)`。
+  - 反向验证：把 `admit_reliable()` 改为恒返回 true 重编，同一用例 5 项失败
+    （`file chunks accepted 8, refused 0`、`control refused 0, open=1`）；把探针对
+    原始流的回落去掉后 6 项失败（`backlog=0 B`）；恢复后 0 失败。
+  - 旧归档（无 `stream_pending_bytes()`）：`build/molink-core-wt-loopback-test` 输出
+    `SKIP reliable window: no stream_pending_bytes probe`、`0 failure(s)`。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j8`：141 项
+    `100% tests passed`；`tools/check-version-sources.sh` 报 0.12.514，platform gates
+    两项通过。
+- 版本 0.12.514。
+- 下一步：等 0.12.507 的 24 小时长稳跑满后读 `.report`、合格则勾选 M4 的 24 小时项；
+  同时把 libuvcpp 的原始流探针提交上游并出新归档。
+
 ### 2026-12-19（QUIC 直连流报告在途积压，供统计面板与瓦片降频使用）
 
 - 0.12.496 给 `stream_transport` 加了按通道的写入窗口，但 `video_backlog_bytes()`

@@ -160,6 +160,7 @@ bool h3_ws_listener::start(const std::string& ip, int port,
                   // assigned: the callback parameter is the only handle the
                   // session has at that moment.
                   link->attach(&session);
+                  link->attach_connection(state->h3.get());
                   if (auto owner = weak_self.lock()) {
                     if (owner->accept) owner->accept(link);
                   }

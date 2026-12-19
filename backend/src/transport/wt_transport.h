@@ -11,6 +11,7 @@
 #include "transport/wt_framing.h"
 
 namespace uvcpp {
+class uvcpp_h3_connection;
 class uvcpp_h3_wt_session;
 class uvcpp_h3_wt_stream;
 }  // namespace uvcpp
@@ -37,6 +38,12 @@ class wt_transport final : public session_transport {
   /// the peer opens; `attach_stream` wires it up when it arrives.
   void attach(uvcpp::uvcpp_h3_wt_session* session);
 
+  /// The HTTP/3 connection carrying the session (not owned). Used for the
+  /// per-stream pending bytes probe so the reliable streams can be bounded
+  /// like every other transport's write window. Optional: without it (or
+  /// with a libuvcpp that has no probe) the streams stay unbounded.
+  void attach_connection(uvcpp::uvcpp_h3_connection* conn);
+
   /// Takes one of the peer's bidirectional streams. The first byte says which
   /// path it is: `kFileStreamTag` marks the file stream, anything else is the
   /// control stream.
@@ -59,6 +66,9 @@ class wt_transport final : public session_transport {
   /// QUIC queue refused (a big frame is many datagrams, so one refusal loses
   /// the whole picture) plus frames a bounded reliable writer refused.
   uint64_t take_video_drops() override;
+  /// Bytes still queued on the reliable control stream (where oversize video
+  /// frames and control text share one write window).
+  std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -80,8 +90,18 @@ class wt_transport final : public session_transport {
   void attach_file_stream(uvcpp::uvcpp_h3_wt_stream* stream);
   void feed_file(const uint8_t* data, std::size_t len);
 
+  /// True when one reliable write on @p stream may go out under its channel
+  /// share (using the probe's pending bytes). False means refused (video
+  /// drop / file retry); a control packet past the whole window closes the
+  /// session with a reason, like the other bounded writers.
+  bool admit_reliable(transport_channel channel,
+                      const uvcpp::uvcpp_h3_wt_stream* stream, std::size_t len);
+  /// Bytes queued on @p stream for the h3 connection's probe, 0 when no probe.
+  std::size_t stream_pending(const uvcpp::uvcpp_h3_wt_stream* stream) const;
+
   std::string peer_;
   uvcpp::uvcpp_h3_wt_session* session_ = nullptr;
+  uvcpp::uvcpp_h3_connection* h3_ = nullptr;
   uvcpp::uvcpp_h3_wt_stream* reliable_ = nullptr;
   uvcpp::uvcpp_h3_wt_stream* file_stream_ = nullptr;
   std::shared_ptr<stream_transport> stream_;
