@@ -9,7 +9,20 @@
 #include <cstddef>
 #include <cstdio>
 
+// The protocol-only build (MOLINK_BUILD_CORE=OFF) has no libuvcpp on the
+// include path, and this check is pure header logic; the h2/h3 feature probes
+// below only run when the release headers are actually available.
+#if defined(__has_include)
+#if __has_include(<uvcpp/uvcpp_config.h>)
 #include <uvcpp/uvcpp_config.h>
+#endif
+#endif
+#ifndef UVCPP_NGHTTP2_ENABLE
+#define UVCPP_NGHTTP2_ENABLE 0
+#endif
+#ifndef UVCPP_HTTP3_ENABLE
+#define UVCPP_HTTP3_ENABLE 0
+#endif
 
 #include "transport/ws_send_window.h"
 
