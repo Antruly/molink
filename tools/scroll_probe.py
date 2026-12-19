@@ -58,6 +58,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -224,6 +225,27 @@ def scroll_verdict(*, dispatched: float, app_notches: float, scrolled_px: float,
         problems.append(
             f"the page kept scrolling after the notches stopped ({drift_px:+.0f}px)")
     return problems
+
+
+def session_count(lines: list[str]) -> int:
+    """Sessions this run opened, not counting the transport upgrade.
+
+    The page starts on the socket and then moves onto WebTransport: that
+    opens a second host session while the first closes a moment later with
+    reason="switched to webtransport". One viewer is still one session; a
+    real reconnect is an open whose session was not upgraded away.
+    """
+    opened: list[str] = []
+    upgraded: set[str] = set()
+    for line in lines:
+        if "session.open" in line:
+            match = re.search(r"session_id=([A-Z0-9-]+)", line)
+            opened.append(match.group(1) if match else "")
+        elif "session.close" in line and "switched to webtransport" in line:
+            match = re.search(r"session_id=([A-Z0-9-]+)", line)
+            if match:
+                upgraded.add(match.group(1))
+    return sum(1 for session_id in opened if session_id not in upgraded)
 
 
 def frames_window(samples: list, since_ms: float | None,
@@ -505,8 +527,9 @@ async def run(args: argparse.Namespace) -> int:
         lines = core.diag_log().read_text(errors="replace").splitlines()
         # One session for this run: the core's log lives in a fresh temp dir,
         # so every `session.open` line belongs to this probe (the page opens
-        # one session, and a reconnect during the scroll would add another).
-        sessions = sum(1 for line in lines if "session.open" in line)
+        # one session, an upgrade onto WebTransport supersedes the first
+        # socket session, and a reconnect during the scroll would add another).
+        sessions = session_count(lines)
         scroll_before = float(before["y"])
         scroll_after = float(after["y"])
         scrolled = scroll_after - scroll_before
@@ -603,6 +626,22 @@ def selftest() -> int:
                                 drift_px=0)
     check(any("opened 2 times" in p for p in reconnected),
           "a reconnect during the scroll fails")
+
+    upgrade = [
+        '2026-12-19T13:46:00.000+08:00 INFO session.open peer=a session_id=AAA',
+        '2026-12-19T13:46:00.200+08:00 INFO session.open peer=webtransport '
+        'session_id=BBB',
+        '2026-12-19T13:46:00.300+08:00 INFO session.close peer=a session_id=AAA '
+        'close_code=1000 reason="switched to webtransport"',
+    ]
+    check(session_count(upgrade) == 1,
+          "moving the session onto WebTransport is not a second session")
+    plain_reconnect = [
+        'session.open peer=a session_id=AAA',
+        'session.open peer=a session_id=BBB',
+    ]
+    check(session_count(plain_reconnect) == 2,
+          "a second session that was not upgraded still counts")
 
     runaway = scroll_verdict(dispatched=100, app_notches=100, scrolled_px=3000,
                              live_frames=60, max_frame_gap_ms=80, sessions=1,

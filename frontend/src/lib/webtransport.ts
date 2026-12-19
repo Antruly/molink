@@ -9,9 +9,18 @@
 /// Two paths, mirroring the host:
 ///   * one bidirectional stream carries bare MOLK packets -- control, audio
 ///     and file, in the same framing the QUIC data stream uses;
-///   * datagrams carry video, fragmented with an eight-byte header (frame id,
-///     index, count) and reassembled here. A frame that loses a fragment is
-///     dropped; the keyframe/repair loop covers the loss.
+///   * datagrams carry video and audio, fragmented with a nine-byte header
+///     (channel, frame id, index, count) and reassembled here. A frame that
+///     loses a fragment is dropped; the keyframe/repair loop covers the loss.
+
+import {
+  DatagramAssembler,
+  kChannelAudio,
+  kChannelVideo,
+  kDatagramPayload,
+  kFragmentHeader,
+  kMaxFrameBytes,
+} from './wt-datagram'
 
 export interface WebTransportInfo {
   port: number
@@ -44,52 +53,8 @@ export function fingerprintBytes(hex: string): Uint8Array | null {
 }
 
 const kPacketHeader = 32
-const kFragmentHeader = 8
-const kDatagramPayload = 1100
-const kMaxFrameBytes = 256 * 1024
 /// First byte of a peer-opened stream that marks it as the file path.
 const kFileStreamTag = 0x02
-
-/// One video frame reassembled from its datagrams.
-class DatagramAssembler {
-  private frameId = 0
-  private count = 0
-  private parts = new Map<number, Uint8Array>()
-  private bytes = 0
-
-  push(data: Uint8Array): Uint8Array | null {
-    if (data.length <= kFragmentHeader) return null
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-    const frameId = view.getUint32(0, true)
-    const index = view.getUint16(4, true)
-    const count = view.getUint16(6, true)
-    if (count === 0 || index >= count) return null
-    if (frameId !== this.frameId) {
-      // A newer frame supersedes whatever is still incomplete.
-      this.frameId = frameId
-      this.count = count
-      this.parts = new Map()
-      this.bytes = 0
-    }
-    if (this.count !== count || this.parts.has(index)) return null
-    const payload = data.subarray(kFragmentHeader)
-    if (this.bytes + payload.length > kMaxFrameBytes) return null
-    this.bytes += payload.length
-    this.parts.set(index, payload.slice())
-    if (this.parts.size !== this.count) return null
-
-    const out = new Uint8Array(this.bytes)
-    let offset = 0
-    for (const [key, part] of [...this.parts.entries()].sort((a, b) => a[0] - b[0])) {
-      void key
-      out.set(part, offset)
-      offset += part.length
-    }
-    this.parts = new Map()
-    this.bytes = 0
-    return out
-  }
-}
 
 export class WtTransport {
   private constructor(
@@ -99,7 +64,8 @@ export class WtTransport {
   ) {}
 
   private fileWriter: WritableStreamDefaultWriter<Uint8Array> | null = null
-  private assembler = new DatagramAssembler()
+  private videoAssembler = new DatagramAssembler()
+  private audioAssembler = new DatagramAssembler()
   private pending: Uint8Array[] = []
   private pendingBytes = 0
   private closed = false
@@ -212,10 +178,11 @@ export class WtTransport {
           const start = index * chunk
           const slice = data.subarray(start, Math.min(start + chunk, data.length))
           const packet = new Uint8Array(kFragmentHeader + slice.length)
+          packet[0] = kChannelVideo
           const view = new DataView(packet.buffer)
-          view.setUint32(0, frameId, true)
-          view.setUint16(4, index, true)
-          view.setUint16(6, count, true)
+          view.setUint32(1, frameId, true)
+          view.setUint16(5, index, true)
+          view.setUint16(7, count, true)
           packet.set(slice, kFragmentHeader)
           await writer.write(packet)
         }
@@ -251,7 +218,9 @@ export class WtTransport {
       for (;;) {
         const { value, done } = await reader.read()
         if (done) return
-        const frame = this.assembler.push(value)
+        const assembler =
+          value[0] === kChannelAudio ? this.audioAssembler : this.videoAssembler
+        const frame = assembler.push(value)
         if (frame !== null) this.handlers.onBinary(frame)
       }
     } catch {
