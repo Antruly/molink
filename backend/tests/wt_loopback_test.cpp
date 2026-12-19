@@ -325,6 +325,30 @@ int main() {
   expect(server_saw_audio, "an audio datagram reaches the host");
   expect(server_saw_file, "a file packet arrives on its own stream");
 
+  // Egress accounting: the loop is stopped, so the QUIC datagram queue fills
+  // once the congestion window blocks. Frames the queue refuses must be
+  // counted as drops (the host feeds take_video_drops() into its QoS and the
+  // pipeline's dropped summary), and the read must reset the counter.
+  expect(server_link && server_link->take_video_drops() == 0,
+         "no video drops before the queue is saturated");
+  const std::vector<uint8_t> big_frame(200 * 1024, 0x5a);
+  int refused = 0;
+  for (int i = 0; i < 12; ++i) {
+    if (!server_link->send_binary(molink::transport_channel::video,
+                                  big_frame.data(), big_frame.size())) {
+      ++refused;
+    }
+  }
+  const uint64_t drops = server_link ? server_link->take_video_drops() : 0;
+  std::printf("wt backlog: video refused %d of 12 frames, drops %llu\n",
+              refused, static_cast<unsigned long long>(drops));
+  expect(refused > 0, "the datagram queue refuses video once it is full");
+  expect(drops > 0, "a refused video frame is counted as a drop");
+  if (server_link) {
+    expect(server_link->take_video_drops() == 0,
+           "take_video_drops resets the counter");
+  }
+
   server_wt.reset();
   server_h3.reset();
   client_wt.reset();

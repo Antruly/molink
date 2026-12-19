@@ -284,6 +284,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（WebTransport 发送端的本地丢帧计入 `take_video_drops()`）
+
+- 其他传输（直连 WebSocket / TCP / QUIC、h2/h3 WebSocket、h2/h3 中继、raw-stream 中继、
+  UDP 中继）都已把本地拒收的视频帧计入 `take_video_drops()`，供 `session_controller`
+  喂给 `video_pipeline().note_dropped()`、`video.drop reason=budget` 日志与 `stream_qos`
+  的 `reason=egress`；WebTransport 的 `wt_transport` 一直用基类默认值恒返回 0。
+- `wt_transport::send_binary(video, ...)` 把一帧拆成多个 H3 datagram 发出，QUIC 的
+  datagram 队列（1 MiB）满时 `send_datagram()` 返回 `UV_ENOBUFS`，该帧在接收端无法重组、
+  实际已丢失，但此前只把 `send_binary` 返回 false，宿主统计与降档看不到这次丢弃。
+  现在任一 datagram 被拒即为该视频帧计一次 drop；`take_video_drops()` 同时汇总可靠流
+  `stream_` / `file_transport_` 的计数（大于 `kDatagramFrameLimit` 的视频帧走可靠流），
+  读后复位与其余传输一致。
+- 证据：
+  - `build-quic/molink-core-wt-loopback-test` 追加饱和用例：握手完成后停止驱动事件循环，
+    从宿主侧 `wt_transport` 连发 12 个 200 KiB 视频帧，输出
+    `wt backlog: video refused 7 of 12 frames, drops 7`、`0 failure(s)`，并断言
+    `take_video_drops()` 读后归零。
+  - 反向验证：把 `++video_drops_;` 注释掉重编，同一用例输出
+    `wt backlog: video refused 7 of 12 frames, drops 0` 与
+    `FAIL: a refused video frame is counted as a drop`，1 项失败；恢复后 0 失败。
+  - 版本 0.12.511。
+- 仍未做（下一步）：WebTransport 可靠控制流仍是无界 `stream_transport`（需要把
+  h3 连接的 `stream_pending_bytes()` 探针接进 `wt_transport` 才能按通道限额），
+  P2P ICE UDP 的 `juice_transport` 也还没有本地丢帧计数；留待单独切片。
+
 ### 2026-12-19（UDP 中继发送队列按通道限额并把控制/音频排在视频积压前）
 
 - 0.12.500–0.12.509 给 WebSocket 直连、h2/h3 WebSocket、宿主侧 web 会话、
