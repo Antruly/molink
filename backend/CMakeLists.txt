@@ -3946,9 +3946,9 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET AND MOLINK_HAVE_UDP_RELAY)
     src/transport/udp_relay_transport.cpp
     src/protocol/frame_packet.cpp
     src/util.cpp
-    src/net/endpoint.cpp
     src/diag_log.cpp
   )
+  molink_link_endpoint_text(molink-core-udp-relay-backlog-test)
   target_include_directories(molink-core-udp-relay-backlog-test PRIVATE src)
   if(UVP_UVCPP_PREFIX)
     target_include_directories(molink-core-udp-relay-backlog-test PRIVATE
