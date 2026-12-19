@@ -257,6 +257,13 @@ std::size_t relay_stream_transport::video_backlog_bytes() const {
   return video_queued_;
 }
 
+std::size_t relay_stream_transport::control_backlog_bytes() const {
+  // The relay queue carries every channel in one FIFO; control's own share is
+  // what the stats panel reports as this session's control backlog. Video and
+  // file bytes waiting there are not control latency.
+  return control_queued_;
+}
+
 void relay_stream_transport::close(int code, const std::string& reason) {
   (void)code;
   if (closed_) return;
@@ -326,6 +333,7 @@ bool relay_stream_transport::enqueue(transport_channel channel,
   const std::size_t size = bytes.size();
   queued_ += size;
   if (channel == transport_channel::video) video_queued_ += size;
+  if (channel == transport_channel::control) control_queued_ += size;
   queue_.push_back({std::move(bytes), channel, std::move(done)});
   pump();
   return true;
@@ -352,6 +360,9 @@ void relay_stream_transport::pump() {
         if (channel == transport_channel::video) {
           self->video_queued_ -= size;
         }
+        if (channel == transport_channel::control) {
+          self->control_queued_ -= size;
+        }
         if (write_status != 0) {
           self->fail("relay write failed");
           return;
@@ -362,6 +373,7 @@ void relay_stream_transport::pump() {
     writing_ = false;
     queued_ -= size;
     if (channel == transport_channel::video) video_queued_ -= size;
+    if (channel == transport_channel::control) control_queued_ -= size;
     if (done) done(status);
     fail("relay write failed");
   }
@@ -372,6 +384,7 @@ void relay_stream_transport::fail_pending() {
   pending.swap(queue_);
   queued_ = 0;
   video_queued_ = 0;
+  control_queued_ = 0;
   for (outbound& entry : pending) {
     if (entry.done) entry.done(-1);
   }

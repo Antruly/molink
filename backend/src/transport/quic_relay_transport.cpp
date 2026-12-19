@@ -291,6 +291,13 @@ std::size_t quic_relay_transport::video_backlog_bytes() const {
   return video_queued_;
 }
 
+std::size_t quic_relay_transport::control_backlog_bytes() const {
+  // One QUIC stream carries every channel of the relay session; control's own
+  // bytes waiting there are this session's control backlog. Video and file
+  // bytes are reported through video_backlog_bytes() only.
+  return control_queued_;
+}
+
 bool quic_relay_transport::write_bytes(transport_channel channel,
                                        const uint8_t* data, std::size_t len,
                                        std::function<void(int)> done) {
@@ -330,6 +337,7 @@ bool quic_relay_transport::write_bytes(transport_channel channel,
   }
   queued_ += len;
   if (channel == transport_channel::video) video_queued_ += len;
+  if (channel == transport_channel::control) control_queued_ += len;
   writes_.push_back({len, channel, std::move(done)});
   return true;
 #endif
@@ -342,6 +350,9 @@ void quic_relay_transport::on_write(int status) {
   queued_ -= write.size;
   if (write.channel == transport_channel::video) {
     video_queued_ -= write.size;
+  }
+  if (write.channel == transport_channel::control) {
+    control_queued_ -= write.size;
   }
   if (write.done) write.done(status);
   if (status != 0) fail("relay write failed");
@@ -399,6 +410,7 @@ void quic_relay_transport::fail_pending() {
   writes.swap(writes_);
   queued_ = 0;
   video_queued_ = 0;
+  control_queued_ = 0;
   for (pending_write& write : writes) {
     if (write.done) write.done(-1);
   }

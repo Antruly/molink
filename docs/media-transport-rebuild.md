@@ -284,6 +284,33 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（raw-stream 中继与 QUIC 中继的控制积压计入 `control_backlog_bytes`）
+
+- 0.12.516/517 让 P2P 切换与 WebTransport 会话有了真实的控制积压读数，但两条中继路径
+  仍走 `session_transport` 的默认实现恒返回 0：`relay_stream_transport`（TCP/QUIC
+  raw-stream 中继）与 `quic_relay_transport`（QUIC 中继）的写队列同时承载视频、文件和
+  控制，`/api/stats` 里这类会话的 `control_backlog_bytes` 永远是 0，控制通道被对端堵住
+  时只能在 `backlog_bytes` 里看到一个混合数。
+- 两个传输各自按通道记 `control_queued_`：入队（含正在写的那一条，直到写完成回调）时
+  累加 `channel == control` 的字节，写完成/失败/关闭清空时同步扣减；`control_backlog_bytes()`
+  返回它。视频与文件字节仍只计入 `video_backlog_bytes()`，慢文件传输不会被当成控制延迟。
+- 证据：
+  - `build-quic/molink-core-relay-stream-backlog-test` 输出 `relay stream backlog: 0 failure(s)`，
+    `build-quic/molink-core-quic-relay-backlog-test` 输出 `quic relay backlog: 0 failure(s)`；
+    两个用例分别断言视频/文件排队时控制积压为 0，且在视频与一个 256 KiB 文件块之后发出的
+    14 字节控制包使控制积压等于 `32 + 14 = 46` 字节。
+  - 反向验证：把两处 `control_backlog_bytes()` 改为恒返回 0 重编，分别报
+    `FAIL: the control backlog reports the control bytes waiting in the relay queue`
+    与 `FAIL: the control backlog reports the control bytes waiting on the QUIC relay`
+    （各 `1 failure(s)`）；恢复后各 `0 failure(s)`。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`build-quic` 的 `molink-core` 也重编通过；
+    `molink-core --version` 报 0.12.518；`tools/check-version-sources.sh` 报 0.12.518，
+    platform branches / platform includes 两项通过。
+- 版本 0.12.518。
+- 下一步：h2/h3 中继、h2/h3 WebSocket、h1 WebSocket、web_ws、juice、UDP 中继的控制积压
+  仍是基类默认的 0，按同样口径补齐；0.12.507 的 24 小时长稳预计 12-20 12:08 结束。
+
 ### 2026-12-19（WebTransport 控制流在途字节计入 `control_backlog_bytes`）
 
 - 0.12.514/515 给 WebTransport 的两条可靠流按通道限额并把控制流与文件流的待发字节
