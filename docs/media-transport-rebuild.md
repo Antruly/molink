@@ -284,6 +284,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（UDP 中继的控制积压计入 `control_backlog_bytes`）
+
+- 0.12.518 补齐了 raw-stream 与 QUIC 中继，但 `udp_relay_transport`（UDP 中继）仍走
+  `session_transport` 的默认实现恒返回 0：它的节拍发送队列把视频分片、文件分片和控制文本
+  混在一起，`/api/stats` 里 UDP 中继会话的 `control_backlog_bytes` 永远是 0，控制文本排在
+  视频分片后面时只能在 `backlog_bytes` 里看到一个混合数。
+- `udp_relay_transport` 按通道记 `control_queued_`：入队时累加 `channel == control` 的
+  字节，出队发送与 `clear_pending()` 时扣减、清零；`control_backlog_bytes()` 返回它。
+  视频与文件字节仍只计入 `video_backlog_bytes()`，慢文件或大视频帧不会被当成控制延迟。
+- 证据：
+  - `backend/build/molink-core-udp-relay-backlog-test` 输出
+    `udp relay transport backlog: 0 failure(s)`；新增三项断言：视频填满窗口、一个 256 KiB
+    文件块排队后控制积压仍为 0；之后发出的 25 字节控制文本使控制积压等于 `25 + 1 = 26`
+    字节（1 字节文本标记 + 文本）；排空后控制积压回到 0。
+  - 反向验证：把 `control_backlog_bytes()` 改为恒返回 0 重编，同一用例报
+    `FAIL: the control backlog reports the control datagram in the pacing queue`
+    （`1 failure(s)`）；恢复后 `0 failure(s)`。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`molink-core --version` 报 0.12.519；
+    `tools/check-version-sources.sh` 报 0.12.519，platform branches / includes 两项通过。
+- 版本 0.12.519。
+- 下一步：h2/h3 中继、h2/h3 WebSocket、h1 WebSocket、web_ws、juice 的控制积压仍是基类默认
+  的 0，按同样口径补齐；0.12.507 的 24 小时长稳预计 12-20 12:08 结束。
+
 ### 2026-12-19（raw-stream 中继与 QUIC 中继的控制积压计入 `control_backlog_bytes`）
 
 - 0.12.516/517 让 P2P 切换与 WebTransport 会话有了真实的控制积压读数，但两条中继路径
