@@ -284,6 +284,39 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（download 探针记录实际传输并写入 JSON 报告）
+
+- 0.12.521–0.12.528 让 drag、pointer lock、scroll、video、display 选择器与 page viewer
+  的作业都记录并要求 WebTransport，但同一个 `drag` 作业里的 `tools/download_probe.py`
+  报告里没有传输载体：这个探针故意用局域网明文 http 打开页面（非安全上下文，没有
+  WebTransport API，只能走兼容 WebSocket 与 blob sink），报告若不写明载体，读者无从
+  知道它覆盖的是哪条路径。
+- 探针复用 `drag_probe.session_transport()`，读宿主所有 `molink-*.log`（含
+  `--restart-at` 重启后的日志）里的 `session.connect ... proto=webtransport`，在摘要
+  打印 `  transport websocket|webtransport`，JSON 增加顶层 `transport` 字段（`facts`
+  里同样保留）；判定要求载体现已记录（缺失或未知即 FAIL）。这里不加
+  `--require-webtransport`：局域网明文 http 页面本就拿不到 WebTransport，这个作业覆盖
+  的就是兼容 WebSocket 路径。
+- 自检新增载体读取（仅 WebSocket 日志 / 带 WebTransport 会话的日志）与缺失载体反例，
+  `--self-test` 从 16 项增到 19 项。
+- 证据：
+  - `python3 tools/download_probe.py --self-test` 输出
+    `download probe self-test: 19 checks passed`。
+  - 本机真机跑（`backend/build/molink-core` 0.12.524、`frontend/dist`、
+    `/usr/bin/google-chrome`、192.168.2.112 局域网地址）：`transfer  finished in 0.4s
+    summary=True`、`file   probe-download.bin 8388608 bytes
+    sha256=361cbbca98544a189164578e9c945b99dd5b2908ce74c90113e7aadb1b83b2c7`、摘要含
+    `  transport websocket`、`PASS: the saved file matches the source and the page
+    logged the blob sink`；`--json` 报告（sha256 `d08b81e9…`）含
+    `"transport": "websocket"` 与 `"verdict": "pass"`。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.530`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+- 剩余仍未记录载体的页面探针：`tools/audio_page_probe.py`（及复用其 Host 的
+  `audio_quality_page_probe.py`、`audio_toggle_page_probe.py`，宿主还没有独立
+  `--webtransport-port`，也不读载体）、`tools/audio_quality_ui_probe.py`、
+  `tools/telegram_ui_probe.py`；`tools/session_shot.py` 是手动截图工具，不在 CI 里。
+- 版本 0.12.530。
+
 ### 2026-12-20（长稳探针记录自身事件循环滞后，把整机卡顿与宿主挂死分开）
 
 - 2026-12-19 起的 0.12.507 那一轮 24h 长稳跑了 13.7 h 后在第 65708 周期连续失败

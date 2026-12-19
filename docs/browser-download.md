@@ -132,9 +132,13 @@ PASS: the saved file matches the source and the page logged the blob sink
 
 同一条命令加 `--bytes 67108864`（64 MiB）也是 PASS：2.0 s 传完，
 `sha256=603691fc8aba35929192b74a925d50a5d1ad5de5ad949f4aa8164b9dce275b20`，
-`download.progress x3`、`download.done wrote=67108864`。`--self-test` 用合成的判据做
-16 项检查（安全上下文、未出现保存按钮、短文件、哈希不符、sink 不是 blob、`wrote` 不符、
-无进度行、失败标志，以及续传模式的 6 项：宿主没被重启、没有 `download.resume` 行、
+`download.progress x3`、`download.done wrote=67108864`。页面以局域网明文 http 打开，
+不是安全上下文、没有 WebTransport API，所以走的是兼容 WebSocket；探针读宿主诊断日志
+在摘要打印 `  transport websocket`（或 `webtransport`），JSON 增加顶层 `transport`
+字段，判定要求载体已记录（缺失即 FAIL）；这个作业不加 `--require-webtransport`，它覆盖
+的本来就是 WebSocket 路径。`--self-test` 用合成的判据做 19 项检查（安全上下文、未出现
+保存按钮、短文件、哈希不符、sink 不是 blob、`wrote` 不符、无进度行、失败标志、缺失
+载体，载体判定两向，以及续传模式的 6 项：宿主没被重启、没有 `download.resume` 行、
 从 0 重下、宿主没记 `file.resume`、两边偏移不一致、重连不是用会话令牌认证），
 在真机跑之前先跑。
 
