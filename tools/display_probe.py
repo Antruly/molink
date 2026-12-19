@@ -244,13 +244,26 @@ class Viewer:
         return None
 
     async def wait_display(self, index: int, timeout: float,
-                           start: int = 0) -> dict | None:
-        """First display message at @p index seen after index @p start."""
+                           start: int = 0, width: int | None = None,
+                           height: int | None = None) -> dict | None:
+        """First display message at @p index seen after index @p start.
+
+        The layout poll runs on its own tick, so the broadcast for the
+        previous change can still be in flight when @p start is taken. When
+        the caller knows the geometry it is waiting for, passing @p width /
+        @p height skips those stale messages instead of matching the first
+        message with the right index.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             for message in self.display_messages[start:]:
-                if message.get("index") == index:
-                    return message
+                if message.get("index") != index:
+                    continue
+                if width is not None and message.get("width") != width:
+                    continue
+                if height is not None and message.get("height") != height:
+                    continue
+                return message
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=0.2)
             except asyncio.TimeoutError:
