@@ -347,6 +347,15 @@ async def run(args: argparse.Namespace) -> int:
             lambda: cdp.eval("document.readyState === 'complete'"),
             "waiting page load", timeout=45,
         )
+        # The second core listens on a new port, so this is a fresh origin
+        # with an empty localStorage. Pin the UI language again before looking
+        # for the Chinese settings label; otherwise a runner whose browser
+        # locale is not zh shows 偏好设置 as Preferences.
+        await cdp.eval(
+            "(() => { try { localStorage.setItem('molink.lang', 'zh-CN'); }"
+            " catch (error) { return false; } return true; })()"
+        )
+        await cdp.send("Page.reload", {})
         await wait_for(
             lambda: cdp.eval(
                 "document.readyState === 'complete' &&"
