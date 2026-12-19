@@ -284,6 +284,17 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（宿主剪贴板宣布计数探针改为等计数落地）
+
+- 功能套件里「宿主复制被计一次」那段在一次 CI 运行里报
+  `FAIL: host copy 3 is counted once per copy (announced +1)`：X11 剪贴板 watcher 每 800 ms
+  轮询一次、每次读选区预算 400 ms，而 `host_clipboard_announce_session` 在第二次写入后只
+  固定睡 1.0 s 就回去读 `/api/stats`，争用的 runner 上第二条（无观看端的）宣布还没计数。
+- 探针改为轮询 `/api/stats` 的 `clipboard.announced` / `announced_unrouted`，直到两条都
+  落地或到上限（`max(5.0, timeout/2)`）；断言仍要求恰好 +2，重复计数（issue #670）
+  照样会红。该段不经过传输层，与 h1/h2/h3 写入窗口无关。
+- 版本 0.12.505。
+
 ### 2026-12-19（h2/h3 WebSocket 写入窗口：与 h1 共用同一通道份额）
 
 - 0.12.501 给直连 h1 WebSocket（`ws_transport`）加了按通道限额，但 h2 扩展 CONNECT
