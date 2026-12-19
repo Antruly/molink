@@ -766,7 +766,8 @@ async def run(args: argparse.Namespace) -> int:
             host.hotplug_file.write_text("2 680x400\n", encoding="utf-8")
             block, stats, sel, shape = await wait_display(
                 1, 600, 360, (600, 360), timeout=15.0)
-            note = await resize_viewer.wait_display(1, args.timeout, seen)
+            note = await resize_viewer.wait_display(1, args.timeout, seen,
+                                                    width=600, height=360)
             print(
                 "after resizing the captured monitor to 600x360: display "
                 "count=%s current=%s %sx%s, select=%s, canvas=%s, reason=%s"
@@ -813,7 +814,8 @@ async def run(args: argparse.Namespace) -> int:
             host.hotplug_file.write_text("2 680x400 rot=90\n", encoding="utf-8")
             block, stats, sel, shape = await wait_display(
                 1, 360, 600, (360, 600), timeout=15.0)
-            note = await resize_viewer.wait_display(1, args.timeout, seen)
+            note = await resize_viewer.wait_display(1, args.timeout, seen,
+                                                    width=360, height=600)
             items = (stats.get("display") or {}).get("items") or []
             print(
                 "after rotating both monitors by 90 degrees: display "
