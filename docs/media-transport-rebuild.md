@@ -307,6 +307,40 @@ capture
     `transport webtransport` 的端到端验收由 PR 的 `drag` 作业覆盖。
 - 版本 0.12.526。
 
+### 2026-12-20（display 选择器页面探针记录传输并让 Linux 作业要求 WebTransport）
+
+- 0.12.521–0.12.526 让 drag、pointer lock、scroll、video 的作业都要求页面真的走
+  WebTransport，但同一个 `drag` 作业里的 `tools/display_page_probe.py`（工具栏显示器
+  选择器）只看选择器、画布与统计，页面退回 WebSocket 时照样 PASS。
+- 探针的宿主此前没有指定 `--webtransport-port`，用默认端口：本机已有桌面宿主在跑时
+  监听端口冲突，页面静默留在 WebSocket（实测本机默认端口被占时日志只有
+  `session.connect ... proto=websocket`）。现在和 `drag_probe.Core` 一样用 `free_port()`
+  给探针宿主单独分配 WebTransport 端口。
+- 探针复用 `drag_probe.session_transport()`，从宿主诊断日志的
+  `session.connect ... proto=webtransport` 判断页面实际使用的传输，报告末尾打印
+  `  transport webtransport|websocket`，JSON 增加 `transport` 字段；新增
+  `--require-webtransport`：宿主日志没有 WT 会话时记
+  `the page stayed on the WebSocket; the host log has no WebTransport session.connect`
+  并判 FAIL；新增 `--self-test`（4 项：载体判定、默认不拒绝、拒绝 WebSocket 与放行
+  WebTransport）。`Functional` 的 display selector acceptance 步骤带上该开关，并在
+  前面加 transport self-test，与 drag / scroll / video 同一口径。
+- 证据：
+  - `python3 tools/display_page_probe.py --self-test` 输出
+    `display page probe self-test: PASS (4 checks)`。
+  - `python3 tools/display_page_probe.py --core backend/build/molink-core --web-root
+    frontend/dist --chrome /usr/bin/google-chrome --require-webtransport`（本机非 TLS
+    构建，没有 WebTransport 监听）输出 `transport websocket`，随后
+    `FAIL: the page stayed on the WebSocket; the host log has no WebTransport
+    session.connect`，`DISPLAY PAGE PROBE: FAIL (1 check(s))`、JSON `"transport":
+    "websocket"`——反向验证开关确实拒绝兼容路径。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.527`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+  - 本机没有 Xvfb；本机 Chrome 157 对 `build-quic` 的 0.12.518 宿主做 WebTransport
+    握手报 `WebTransportError: Opening handshake failed.`（页面退回 WebSocket，选择器
+    检查全部通过），所以 `transport webtransport` 的端到端正向验收由 PR 的 `drag`
+    作业覆盖。
+- 版本 0.12.527。
+
 ### 2026-12-20（scroll 探针记录实际传输，Linux scroll 作业要求 WebTransport）
 
 - 0.12.521–0.12.524 让 drag 与 pointer lock 的 Linux / Windows 作业都要求页面真的
