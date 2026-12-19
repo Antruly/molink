@@ -284,6 +284,29 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（video 探针记录实际传输，Linux video 作业要求 WebTransport）
+
+- 0.12.521–0.12.525 让 drag、pointer lock、scroll 的 Linux / Windows 作业都要求页面
+  真的走 WebTransport，但同一个 `drag` 作业里的 `tools/video_probe.py` 只看播放与画面，
+  页面因端口占用或建连失败退回 WebSocket 时照样 PASS，起播验收只在兼容路径上被覆盖。
+- 探针复用 `drag_probe.session_transport()`，从宿主诊断日志的
+  `session.connect ... proto=webtransport` 判断页面实际使用的传输，报告末尾打印
+  `  transport webtransport|websocket`，JSON 增加 `transport` 字段；新增
+  `--require-webtransport`：宿主日志没有 WT 会话时记
+  `the page stayed on the WebSocket; the host log has no WebTransport session.connect`
+  并判 FAIL。`Functional` 的 Linux video playback acceptance 步骤带上这个开关，与
+  drag / scroll 同一口径。
+- 证据：
+  - `python3 tools/video_probe.py --self-test` 输出
+    `video probe self-test: PASS (38 checks)`（新增 4 项：载体判定、默认不拒绝、
+    `--require-webtransport` 拒绝 WebSocket 与放行 WebTransport）；`python3
+    tools/drag_probe.py --self-test` 通过。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.526`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+  - 本机没有 Xvfb，未在真实桌面上跑探针（避免干扰正在使用的会话）；真实播放与
+    `transport webtransport` 的端到端验收由 PR 的 `drag` 作业覆盖。
+- 版本 0.12.526。
+
 ### 2026-12-20（scroll 探针记录实际传输，Linux scroll 作业要求 WebTransport）
 
 - 0.12.521–0.12.524 让 drag 与 pointer lock 的 Linux / Windows 作业都要求页面真的

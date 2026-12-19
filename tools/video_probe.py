@@ -75,6 +75,7 @@ from drag_probe import (  # noqa: E402 - needs the sys.path line above
     Core,
     find_chrome,
     picture_age,
+    session_transport,
     wait_for,
 )
 
@@ -274,6 +275,20 @@ def session_count(lines: list[str]) -> int:
             if match:
                 upgraded.add(match.group(1))
     return sum(1 for session_id in opened if session_id not in upgraded)
+
+
+def transport_complaint(transport: str, required: bool) -> list[str]:
+    """The failure a run owes when the page never took the WebTransport leg.
+
+    Playback is judged from the picture, so the run would pass just as well
+    over the compatibility WebSocket. When a job requires the modern carrier,
+    a host log without a WebTransport session.connect has to fail instead of
+    quietly covering only the fallback path.
+    """
+    if required and transport != "webtransport":
+        return ["the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"]
+    return []
 
 
 def window_slice(samples: list, since_ms: float,
@@ -664,6 +679,7 @@ async def run(args: argparse.Namespace) -> int:
         # one session, an upgrade onto WebTransport supersedes the first
         # socket session, and a reconnect during playback would add another).
         sessions = session_count(lines)
+        transport = session_transport(lines)
         sent, reasons = host_send_digest(lines)
         rx = await cdp.eval("window.__molinkRx || null") or {}
 
@@ -677,6 +693,7 @@ async def run(args: argparse.Namespace) -> int:
             max_present_gap=args.max_present_gap_ms,
             min_frames=args.min_frames, max_frame_gap=args.max_frame_gap_ms,
             max_p95=args.max_p95_ms, max_latency=args.max_latency_ms)
+        problems.extend(transport_complaint(transport, args.require_webtransport))
         if not host_exit["alive"]:
             # A dead host is not a slow one: no transport repair brings the
             # picture back, and the count of frames sent stops at the moment
@@ -696,6 +713,7 @@ async def run(args: argparse.Namespace) -> int:
         if ignored:
             print(f"  frames without a usable timestamp: {ignored}")
         print(f"  session opened {sessions} time(s)")
+        print(f"  transport {transport}")
         print(f"  host sent {sent} frame(s)" +
               ("; push held it: " + ", ".join(
                   f"{reason} x{count}" for reason, count in
@@ -747,6 +765,7 @@ async def run(args: argparse.Namespace) -> int:
                             "ignored": ignored,
                             "age": age_line},
                 "sessions": sessions,
+                "transport": transport,
                 "host_sent": sent,
                 "push_reasons": reasons,
                 "page_rx": rx,
@@ -928,6 +947,28 @@ def selftest() -> int:
     ]
     check(session_count(plain_reconnect) == 2,
           "a second session that was not upgraded still counts")
+    ws_only = [
+        '2026-12-19T13:46:00.000+08:00 INFO session.connect peer=127.0.0.1 '
+        'proto=websocket',
+        '2026-12-19T13:46:00.100+08:00 INFO session.open peer=127.0.0.1 '
+        'session_id=AAA',
+    ]
+    with_wt = ws_only + [
+        '2026-12-19T13:46:00.200+08:00 INFO session.connect peer=webtransport '
+        'proto=webtransport',
+        '2026-12-19T13:46:00.300+08:00 INFO session.open peer=webtransport '
+        'session_id=BBB',
+    ]
+    check(session_transport(ws_only) == "websocket"
+          and session_transport(with_wt) == "webtransport",
+          "the host log carrier is read as webtransport only when it says so")
+    check(not transport_complaint("websocket", False),
+          "a WebSocket run passes when the job does not require WebTransport")
+    check(any("stayed on the WebSocket" in p
+              for p in transport_complaint("websocket", True)),
+          "--require-webtransport refuses a WebSocket run")
+    check(not transport_complaint("webtransport", True),
+          "--require-webtransport accepts a WebTransport run")
 
     empty = video_verdict(seconds=0, played_s=0, presented=0,
                           max_present_gap_ms=0, live_frames=0,
@@ -978,6 +1019,9 @@ def main() -> int:
     parser.add_argument("--paused", action="store_true",
                         help="negative control: load the film but leave it "
                              "paused; the verdict must fail")
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on WebSocket)")
     parser.add_argument("--json", default="")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--code", default="videoprobe0c0ffee5a5a5a5a5a5a5")
