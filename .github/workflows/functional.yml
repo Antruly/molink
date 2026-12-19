@@ -358,7 +358,7 @@ jobs:
             --core backend/build/molink-core \
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)" \
-            --seconds 10 --json "$RUNNER_TEMP/video-report.json"
+            --seconds 10 --require-webtransport --json "$RUNNER_TEMP/video-report.json"
 
       - name: Upload the video report and host log
         if: failure()
