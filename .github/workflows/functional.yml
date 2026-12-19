@@ -60,6 +60,9 @@ jobs:
       # synthetic source through the pinned VP9 stream and checks the frames
       # the viewer receives, the host's own counters, and that the switch did
       # not roll back.
+      - name: Stream probe transport self-test
+        run: python3 tools/stream_probe.py --self-test
+
       - name: Stream acceptance (pinned VP9, synthetic source)
         run: |
           python3 tools/stream_probe.py \
