@@ -52,6 +52,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -252,6 +253,27 @@ def video_verdict(*, seconds: float, played_s: float, presented: int,
     if sessions != 1:
         problems.append(f"the session opened {sessions} times during playback")
     return problems
+
+
+def session_count(lines: list[str]) -> int:
+    """Sessions this run opened, not counting the transport upgrade.
+
+    The page starts on the socket and then moves onto WebTransport: that
+    opens a second host session while the first closes a moment later with
+    reason="switched to webtransport". One viewer is still one session; a
+    real reconnect is an open whose session was not upgraded away.
+    """
+    opened: list[str] = []
+    upgraded: set[str] = set()
+    for line in lines:
+        if "session.open" in line:
+            match = re.search(r"session_id=([A-Z0-9-]+)", line)
+            opened.append(match.group(1) if match else "")
+        elif "session.close" in line and "switched to webtransport" in line:
+            match = re.search(r"session_id=([A-Z0-9-]+)", line)
+            if match:
+                upgraded.add(match.group(1))
+    return sum(1 for session_id in opened if session_id not in upgraded)
 
 
 def window_slice(samples: list, since_ms: float,
@@ -638,9 +660,10 @@ async def run(args: argparse.Namespace) -> int:
         host_lines = list(core.recent)
         abort_text = libx11_abort(host_lines) if not host_exit["alive"] else ""
         # One session for this run: the core's log lives in a fresh temp dir,
-        # so every `session.open` line belongs to this probe and a reconnect
-        # during playback would add another.
-        sessions = sum(1 for line in lines if "session.open" in line)
+        # so every `session.open` line belongs to this probe (the page opens
+        # one session, an upgrade onto WebTransport supersedes the first
+        # socket session, and a reconnect during playback would add another).
+        sessions = session_count(lines)
         sent, reasons = host_send_digest(lines)
         rx = await cdp.eval("window.__molinkRx || null") or {}
 
@@ -888,6 +911,23 @@ def selftest() -> int:
                                 latency_max_ms=120, sessions=2)
     check(any("opened 2 times" in p for p in reconnected),
           "a reconnect during playback fails")
+
+    upgrade = [
+        '2026-12-19T14:14:56.428+00:00 INFO session.open peer=::ffff:127.0.0.1 '
+        'session_id=AAA-BBB-CCC',
+        '2026-12-19T14:14:56.466+00:00 INFO session.open peer=webtransport '
+        'session_id=DDD-EEE-FFF',
+        '2026-12-19T14:14:56.473+00:00 INFO session.close peer=::ffff:127.0.0.1 '
+        'session_id=AAA-BBB-CCC close_code=1000 reason="switched to webtransport"',
+    ]
+    check(session_count(upgrade) == 1,
+          "moving the session onto WebTransport is not a second session")
+    plain_reconnect = [
+        'INFO session.open peer=a session_id=AAA',
+        'INFO session.open peer=a session_id=BBB',
+    ]
+    check(session_count(plain_reconnect) == 2,
+          "a second session that was not upgraded still counts")
 
     empty = video_verdict(seconds=0, played_s=0, presented=0,
                           max_present_gap_ms=0, live_frames=0,

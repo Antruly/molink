@@ -303,7 +303,10 @@ capture
   `tools/drag_probe.py` 的 core 启动补上随机的 `--webtransport-port`，避免默认 28424
   被别的 core 占用时页面悄悄退回 WebSocket（本地就这样掩盖过 WT 路径）。
   `tools/scroll_probe.py` 统计会话时不再把 WS → WT 升级（旧会话以
-  `reason="switched to webtransport"` 关闭）当成第二次会话；`tools/pointerlock_probe.py`
+  `reason="switched to webtransport"` 关闭）当成第二次会话；`tools/video_probe.py`
+  同样只把未被升级关闭的 `session.open` 计入（`drag` 作业里 `video_probe` 曾因
+  WS 会话 + WT 会话报「the session opened 2 times during playback」，其余首帧、延迟、
+  帧间隔均通过）；`tools/pointerlock_probe.py`
   改从页面记录（`window.__molinkCursorPositions`，与 `__molinkFrameAges` 同一模式）读取
   宿主 `cursor-position`，不再依赖只在 WebSocket 上可见的 CDP 文本帧。
 - 证据：
