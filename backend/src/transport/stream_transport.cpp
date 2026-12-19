@@ -285,6 +285,10 @@ uint64_t stream_transport::take_video_drops() {
   return dropped_video_.exchange(0, std::memory_order_relaxed);
 }
 
+std::size_t stream_transport::video_backlog_bytes() const {
+  return inflight_.load(std::memory_order_relaxed);
+}
+
 void stream_transport::close(int code, const std::string& reason) {
   if (closed_) return;
   closed_ = true;

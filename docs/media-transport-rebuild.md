@@ -284,6 +284,33 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（QUIC 直连流报告在途积压，供统计面板与瓦片降频使用）
+
+- 0.12.496 给 `stream_transport` 加了按通道的写入窗口，但 `video_backlog_bytes()`
+  一直用基类默认值恒返回 0：`api.cpp` 的 `/api/stats` 把 QUIC 直连会话的
+  `backlog_bytes` 报成 0，`session_controller.cpp` 的瓦片降频判断
+  （`video_backlog_bytes() > 512 KiB`）在这条路径上也永不触发，即使窗口里压满了几 MiB 视频。
+  其他写入方（直连 WebSocket、h2/h3 WebSocket、h2/h3 中继、raw-stream 中继、UDP 中继、
+  P2P ICE）都返回各自队列的待发字节，只有 `stream_transport` 漏了。
+- `stream_transport::video_backlog_bytes()` 返回已交给写入方、尚未收到完成确认的字节
+  （`inflight_`，与 `note_write()` 配对，覆盖共用同一窗口的视频/文件/控制通道）；
+  无界写入（TCP、进程内写入）不计在途，仍报 0，与 `inflight_bytes()` 一致。
+- 证据：
+  - `backend/build/molink-core-stream-budget-test`：`stream_transport budget: 141 checks,
+    0 failures`（新增 4 项：无界传输报 0、视频打满份额时 `video_backlog_bytes()` 等于
+    在途 3.5 MiB 并越过 512 KiB 降频阈值、窗口排空后归零）。
+  - 反向验证：把 `video_backlog_bytes()` 改为恒返回 0 重编，同一用例报
+    `FAIL: the video backlog reports the bytes waiting in the window` 与
+    `FAIL: a saturated QUIC window crosses the tile pressure threshold`，
+    `141 checks, 2 failures`；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`molink-core --version` 报 0.12.513；
+    `tools/check-version-sources.sh` 报 0.12.513，platform gates 两项通过。
+- 版本 0.12.513。
+- 仍未做（下一步）：WebTransport 可靠控制流仍是无界 `stream_transport`（需要把
+  h3 连接的 `stream_pending_bytes()` 探针接进 `wt_transport` 才能按通道限额），
+  留待单独切片。
+
 ### 2026-12-19（ICE/P2P 传输的本地丢帧计数与通道限额）
 
 - 通道份额此前已覆盖直连 WebSocket / TCP / QUIC、h2/h3 WebSocket、h2/h3 中继、

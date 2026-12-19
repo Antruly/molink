@@ -85,6 +85,13 @@ class stream_transport final : public session_transport {
   bool send_binary(transport_channel channel, const uint8_t* data,
                    std::size_t len) override;
   uint64_t take_video_drops() override;
+  /// Bytes accepted by the bounded writer that the peer has not acknowledged
+  /// yet, across every channel sharing the one window (the same figure the
+  /// WebSocket writers report from their connection queue). Without it the
+  /// host's stats panel and the tile cadence throttle saw zero backlog on
+  /// QUIC direct sessions even while megabytes were queued. Unbounded writers
+  /// keep no in-flight count and report zero.
+  std::size_t video_backlog_bytes() const override;
   std::size_t control_backlog_bytes() const override {
     return control_backlog_bytes_;
   }
