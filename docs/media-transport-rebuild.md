@@ -284,6 +284,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（P2P 切换后 relay 上的在途视频积压计入会话读数和瓦片压力）
+
+- `switchable_transport` 在 ICE 切换后把 `video_backlog_bytes()` 交给 `active_`（ICE），
+  但 `rides_relay()` 让关键帧、AV1 补丁、tile refresh 与 tile clock 继续走 `relay_`。
+  relay 写队列堆起视频帧而 ICE 空闲时，`/api/stats` 的 `backlog_bytes` 只有 ICE 的值，
+  `session_controller` 的 `>512 KiB` 瓦片降频阈值也看不到这份积压。`take_video_drops()`
+  早已同时汇总两条路径，积压读数却没有。
+- `switchable_transport::video_backlog_bytes()` 改为 `active_` 与 `relay_` 之和；两者是同一
+  对象（切换前或未装 ICE）时只算一次，与 `take_video_drops()` 的去重口径一致。
+- 证据：
+  - `backend/build/molink-core-switchable-test` 输出 `61 checks, 0 failures`（新增 5 项：切换前
+    共享 relay 只计一次 512 KiB；切换后 ICE 96 KiB + relay 512 KiB 报 608 KiB；relay 单独
+    700 KiB 越过 512 KiB 阈值；两条队列清空报 0）。
+  - 反向验证：把 `video_backlog_bytes()` 改回只返回 `active_` 重编，同一用例报
+    `FAIL: after the switch the relay queue still counts toward the backlog` 与
+    `FAIL: a full relay queue alone crosses the tile pressure threshold`（`61 checks, 2 failures`）；
+    恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项 `100% tests passed`
+    （9 项 skip）；`molink-core --version` 报 0.12.516；`tools/check-version-sources.sh` 报
+    0.12.516，platform branches / includes 两项通过。
+- 版本 0.12.516。
+- 下一步：等 0.12.507 的 24 小时长稳跑满（12-20 12:08）后读 `.report`，合格则勾选 M4 的
+  24 小时项。
+
 ### 2026-12-19（WebTransport 在途积压把文件流也算进去）
 
 - 0.12.514 把 WebTransport 的可靠流按通道限额后，控制文本与超过 datagram
