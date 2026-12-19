@@ -284,7 +284,32 @@ capture
 
 ## 5. 当前变更记录
 
-### 2026-12-20（video 探针记录实际传输，Linux video 作业要求 WebTransport）
+### 2026-12-20（page viewer 探针记录实际传输并让 Linux 作业要求 WebTransport）
+
+- 0.12.521–0.12.527 让 drag、pointer lock、scroll、video、display 选择器的作业都要求
+  页面真的走 WebTransport，但同一个 `drag` 作业里的 `tools/page_viewer_probe.py`
+  （页面用 WebCodecs 解 VP9、旁边再挂一个 VP8 协议观看端）只看两条码流与统计，页面
+  因端口占用或建连失败退回 WebSocket 时照样 PASS，页面解码验收只在兼容路径上被覆盖。
+- 探针的宿主此前没有指定 `--webtransport-port`，用默认端口：本机已有桌面宿主在跑时
+  监听端口冲突，页面静默留在 WebSocket。现在和 `drag_probe.Core` 一样用 `free_port()`
+  给探针宿主单独分配 WebTransport 端口。
+- 探针复用 `drag_probe.session_transport()`，从宿主诊断日志的
+  `session.connect ... proto=webtransport` 判断页面实际使用的传输，报告末尾打印
+  `  transport webtransport|websocket`；新增 `--require-webtransport`：宿主日志没有
+  WT 会话时记 `the page stayed on the WebSocket; the host log has no WebTransport
+  session.connect` 并判 FAIL；新增 `--self-test`（4 项：载体判定、默认不拒绝、拒绝
+  WebSocket 与放行 WebTransport）。`Functional` 的 Page viewer plus second rung 步骤
+  带上该开关，并在前面加 transport self-test，与 drag / scroll / video / display 同一口径。
+- 证据：
+  - `python3 tools/page_viewer_probe.py --self-test` 输出
+    `page viewer probe self-test: PASS (4 checks)`。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.528`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+  - 本机没有 Xvfb，未在真实桌面上跑探针（避免干扰正在使用的会话）；页面在 Xvfb 下
+    的 `transport webtransport` 端到端正向验收由 PR 的 `drag` 作业覆盖。
+- 版本 0.12.528。
+
+### 2026-12-20（video 探针记录实际传输，Linux 作业要求 WebTransport）
 
 - 0.12.521–0.12.525 让 drag、pointer lock、scroll 的 Linux / Windows 作业都要求页面
   真的走 WebTransport，但同一个 `drag` 作业里的 `tools/video_probe.py` 只看播放与画面，

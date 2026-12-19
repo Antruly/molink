@@ -422,6 +422,9 @@ jobs:
       # the VP8 secondary rung from the same X11 capture. A plain http LAN
       # origin is not a secure context and gets tiles only, so the probe uses
       # the core's `?client=` url on 127.0.0.1.
+      - name: Page viewer transport self-test
+        run: python3 tools/page_viewer_probe.py --self-test
+
       - name: Page viewer plus second rung (WebCodecs under Xvfb)
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" \
@@ -429,7 +432,7 @@ jobs:
             --core backend/build/molink-core \
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)" \
-            --seconds 3
+            --seconds 3 --require-webtransport
 
       # The host audio quality profile is exposed in the settings page
       # (偏好设置 -> 安全): changing the select must post to /api/settings,
