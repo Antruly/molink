@@ -284,6 +284,34 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（长稳探针记录自身事件循环滞后，把整机卡顿与宿主挂死分开）
+
+- 2026-12-19 起的 0.12.507 那一轮 24h 长稳跑了 13.7 h 后在第 65708 周期连续失败
+  （`welcome=36077ms work=52137ms`，`terminal TimeoutError`），宿主日志停在 01:44:21，
+  本机上一轮启动的 journal 结束于 01:52:50、`uptime -s` 报 01:54:32 重启，
+  `journalctl -b -1 -k` 在 01:01:59–01:45:49 有 15 条 `mce: [Hardware Error]`，
+  01:50/01:52 报 `Under memory pressure`，01:52:50 snapd 收到 SIGABRT。前几轮的单周期
+  读超时也都与这种整机问题同时发生，但探针只写下 `TimeoutError`，事后只能翻内核日志
+  才能判断是机器还是宿主。
+- `tools/soak_test.py` 新增 `LoopLag` 与 `sample_loop_lag`：0.25 s 定时器记录自己每次
+  醒来的迟到时间，`CycleResult.loop_lag_s` 是周期内的最坏滞后。滞后 ≥ `STALL_NOTE_S`
+  （1.0 s）时，失败周期行下加一行 `        stall: probe loop lag 36.4s (this machine
+  stood still, not the host)`，摘要里加 `probe stall: worst loop lag 36.4s at cycle N`；
+  健康周期不打印，行格式与 `soak_report.py` 的解析都不变。`tools/test_soak_stall.py`
+  （13 项检查，`version-sources` 作业新增一步）固定算术、真阻塞的事件循环、健康运行与
+  阻塞运行两个方向的输出。
+- 证据：
+  - `python3 tools/test_soak_stall.py` 输出 `soak stall test: all checks passed`（13 项）；
+    `test_soak_timeouts.py` 与 `test_soak_report.py` 仍全过。
+  - `tools/soak_launch.py --core …/backend/build/molink-core --minutes 0.35` 起真宿主：
+    `cycles=29 ok=29 failed=0 elapsed=21.7s`、`welcome latency p50=1ms p95=2ms`，健康
+    运行没有 `probe stall` 行。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.529`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+  - 新的 0.12.524 那一轮 02:03 起跑，04:49 读数 12405 周期 0 失败（`soak_report.py
+    --progress`），预计 2026-12-21 02:03 结束。
+- 版本 0.12.529。
+
 ### 2026-12-20（page viewer 探针记录实际传输并让 Linux 作业要求 WebTransport）
 
 - 0.12.521–0.12.527 让 drag、pointer lock、scroll、video、display 选择器的作业都要求

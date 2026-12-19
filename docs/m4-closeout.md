@@ -477,7 +477,7 @@ soak report: FAIL
 114605 个周期里 114604 个成功、1 个失败（第 102522 周期），欢迎延迟 1/3 ms，峰值 48.3MB
 （预算 600MB）、斜率 -0.92MB/h 都在门槛内；判定仍为 FAIL。
 
-### 0.12.507 重跑（2026-12-19 12:08 起，进行中）
+### 0.12.507 重跑（2026-12-19 12:08 起）：第 65708 周期超时后本机重启，判 FAIL
 
 用当前 main 的 0.12.507 重新起一轮 24h（`backend/build` 重编后 `ctest` 138 项全过，
 8 项因环境/旧 libuvcpp 跳过），起跑读数：
@@ -487,12 +487,41 @@ soak report: FAIL
 | 宿主版本 / sha256 | 0.12.507 / `ded3161c1191217f4bbcba93cff733c7d60c0a96d9b2178cfcd065224d4625d9` |
 | 保留副本 | `~/molink-soak/molink-core-0.12.507-ded3161c`（11289368 字节） |
 | 日志 / 端口 / 配置目录 | `soak-2026-12-19.log` / 28558 / `cfg-28558` |
-| 起跑时间 / 预计结束 | 2026-12-19 12:08 / 2026-12-20 12:08 |
+| 起跑时间 | 2026-12-19 12:08 |
 | 起跑周期（ok / failed） | 46 / 0 |
 | RSS 起点 / 当前 / 峰值 | 43.0 / 45.7 / 45.7MB |
 | 欢迎延迟 p50 / p95 | 1 ms / 4 ms |
 
+跑了 13.7 h 后在 2026-12-20 01:44 连续三个周期失败：
+
+```
+[65707] terminal ok                                               connect=     5ms welcome=     5ms work=  1003ms rss=  18.3MB
+[65708] terminal FAIL (terminal TimeoutError: timed out during opening handshake) connect=  1144ms welcome= 36077ms work= 52137ms rss=  12.8MB
+[65709] terminal FAIL (timeout: timed out during opening handshake) connect=     0ms welcome=     0ms work=     0ms rss=  12.2MB
+[65710] terminal FAIL (timeout: timed out during opening handshake) connect=     0ms welcome=     0ms work=     0ms rss=  13.3MB
+```
+
+宿主日志 `soak-2026-12-19.log.host` 最后一条带时间戳的行是 `2026-12-20 01:44:21.284`
+（`WS 升级成功 /ws/terminal`），此后只有不带时间戳的 `p2p:` 行；日志最后写入 01:53。
+本机上一轮启动的 journal 结束于 `01:52:50`，`uptime -s` 报 `2026-12-20 01:54:32`
+（重启），即宿主还没等到探针的下一次读就随整机一起消失，本轮没有 `.report`
+（启动器随重启结束），不能作为 24h 验收证据。`journalctl -b -1 -k` 里 01:01:59–01:45:49
+共 15 条 `mce: [Hardware Error]: Machine check events logged`，01:50:25 与 01:52:45 有
+`systemd-journald: Under memory pressure, flushing caches.`，01:52:50 snapd 收到 SIGABRT：
+与前几轮一样，问题在本机而不在宿主进程。
+
+### 0.12.524 重跑（2026-12-20 02:03 起，进行中）
+
+重启后用 `backend/build` 当时的 0.12.524 重新起一轮（`tools/soak_launch.py --minutes 1440`，
+端口 28558、配置目录 `cfg-28558`、副本 `molink-core-0.12.524-529f89c7`，sha256
+`529f89c7ce9f20c7772bf35240e373b935b9d81448e22b19df56ad37b3c09b3e`），起跑 02:03:19，
+预计 2026-12-21 02:03 结束。04:49 读数：12405 周期 0 失败、RSS 起点 43.1MB / 当前 25.1MB /
+峰值 47.3MB、欢迎延迟 p50 1ms p95 4ms（`soak_report.py --progress`）。
+
 跑满前 M4 的 24h 项保持未勾选，结束后由启动器同名 `.report` / `.report.md` 出判定。
+为让下一次失败自己说明原因，0.12.529 起探针用 0.25 s 定时器量自己的事件循环滞后
+（`probe stall: worst loop lag … at cycle N`；失败周期行下另有 `stall: probe loop lag …`），
+见 `docs/soak.md`。
 
 ## 7. 复核命令
 

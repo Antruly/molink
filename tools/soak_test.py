@@ -16,6 +16,11 @@ exactly as a user would see it.
 The first cycle spends the one-time code; every later cycle reconnects with the
 resume token the host handed back, which is what a real client does after a
 network drop.
+
+A failed cycle also carries how long the probe's own timer ran late. A read
+timeout is the host not answering or the machine both processes run on standing
+still; the lag is the one piece of evidence the probe can produce for the second
+case on its own, and it is printed on the cycle row and in the summary.
 """
 
 from __future__ import annotations
@@ -60,6 +65,17 @@ TERMINAL_OUTPUT_READ_TIMEOUT = 10
 TERMINAL_OUTPUT_DEADLINE = 20
 DESKTOP_READ_TIMEOUT = 10
 DESKTOP_DEADLINE = 20
+
+# The probe times itself with a 0.25 s timer and records how late that timer
+# actually ran. A failed cycle has two very different causes that look
+# identical from the socket side -- the host stopped answering, or the machine
+# both processes live on stopped running for a while (disk saturation, a
+# hardware error, a thrashing kernel). The probe cannot ask the host which one
+# it was, but it can answer for itself: when the machine freezes, this timer
+# wakes up seconds late. The lag is printed on the failed cycle and in the
+# summary so the next 24 h round that loses a cycle says which side stalled.
+STALL_SAMPLE_INTERVAL = 0.25
+STALL_NOTE_S = 1.0
 
 
 def linux_rss_kb(pid: int) -> int | None:
@@ -174,6 +190,37 @@ def rss_slope_mb_per_hour(samples: list[tuple[float, int]]) -> float:
 
 
 @dataclass
+class LoopLag:
+    """How long this process stood still between two timer ticks.
+
+    Fed by the 0.25 s sampler while a soak runs; `observe()` takes the clock
+    as an argument so the arithmetic is unit-testable without sleeping.
+    """
+
+    interval: float = STALL_SAMPLE_INTERVAL
+    worst_s: float = 0.0
+    _last: float = field(default_factory=time.monotonic)
+
+    def observe(self, now: float | None = None) -> float:
+        now = time.monotonic() if now is None else now
+        lag = now - self._last - self.interval
+        self._last = now
+        if lag > self.worst_s:
+            self.worst_s = lag
+        return max(lag, 0.0)
+
+
+async def sample_loop_lag(lag: LoopLag, stop: asyncio.Event) -> None:
+    """Records how late a fixed timer runs until @p stop is set."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=lag.interval)
+            break
+        except asyncio.TimeoutError:
+            lag.observe()
+
+
+@dataclass
 class CycleResult:
     index: int
     intent: str
@@ -183,6 +230,8 @@ class CycleResult:
     work_ms: float = 0.0
     error: str = ""
     notes: list[str] = field(default_factory=list)
+    # Worst lag of the probe's own timer while this cycle ran, in seconds.
+    loop_lag_s: float = 0.0
 
 
 @dataclass
@@ -374,11 +423,21 @@ class Soak:
             return kb
 
         sample_rss()
+        lag = LoopLag()
+        lag_stop = asyncio.Event()
+        watcher = asyncio.create_task(sample_loop_lag(lag, lag_stop))
+        worst_cycle = 0
+        worst_cycle_lag_s = 0.0
         index = 1
         while index <= cycles:
             if deadline and time.monotonic() >= deadline:
                 break
+            lag_before = lag.worst_s
             result = await self.one_cycle(index)
+            result.loop_lag_s = lag.worst_s - lag_before
+            if result.loop_lag_s > worst_cycle_lag_s:
+                worst_cycle_lag_s = result.loop_lag_s
+                worst_cycle = index
             results.append(result)
             if pid > 0:
                 kb = sample_rss()
@@ -400,11 +459,19 @@ class Soak:
             )
             for note in result.notes:
                 print(f"        note: {note}", flush=True)
+            if not result.ok and result.loop_lag_s >= STALL_NOTE_S:
+                print(
+                    f"        stall: probe loop lag {result.loop_lag_s:.1f}s"
+                    " (this machine stood still, not the host)",
+                    flush=True,
+                )
             if host_lost_at:
                 print(f"FAIL: host pid {pid} disappeared at cycle {index}; stopping", flush=True)
                 break
             index += 1
             await asyncio.sleep(pause)
+        lag_stop.set()
+        await watcher
         failed = [r for r in results if not r.ok]
         elapsed = time.monotonic() - started
         print()
@@ -423,6 +490,11 @@ class Soak:
             p50 = times[len(times) // 2]
             p95 = times[min(len(times) - 1, int(len(times) * 0.95))]
             print(f"welcome latency p50={p50:.0f}ms p95={p95:.0f}ms")
+        if worst_cycle_lag_s >= STALL_NOTE_S:
+            print(
+                f"probe stall: worst loop lag {worst_cycle_lag_s:.1f}s"
+                f" at cycle {worst_cycle}"
+            )
         if pid > 0:
             if rss_samples:
                 values = [kb for _, kb in rss_samples]

@@ -70,5 +70,13 @@ jobs:
           python3 -m pip install --user websockets
           python3 tools/test_soak_timeouts.py
 
+      - name: A failed soak cycle records whether the probe's own machine stalled
+        # A read timeout is the host not answering or the whole machine
+        # freezing under both processes (hardware errors, memory pressure,
+        # a reboot); the probe's own timer lag is the only evidence it can
+        # produce for the second case. A healthy cycle must print no stall
+        # line, a blocked loop must.
+        run: python3 tools/test_soak_stall.py
+
       - name: All version copies agree
         run: ./tools/check-version-sources.sh

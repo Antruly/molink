@@ -269,6 +269,25 @@ soak progress: running
 用本地假宿主固定两个方向：4.0 s 终端停顿通过、终端永不 `term-opened` 失败；
 该测试在 `version-sources` 作业每个 PR 运行。
 
+### 失败周期记录探针自身的事件循环滞后（0.12.529）
+
+读超时有两种来源：宿主进程不再应答，或探针与宿主所在的整台机器冻住（磁盘、硬件错误、
+重启）。从 socket 上看两者一样，探针却量得到后者：它用一个 0.25 s 定时器（`LoopLag`、
+`sample_loop_lag`）记录自己每次醒来的迟到时间。整机冻住时定时器会晚几秒才跑，这段滞后
+记在失败周期上，也进摘要：
+
+```
+[65708] terminal FAIL (terminal TimeoutError: timed out during opening handshake) connect=  1144ms welcome= 36077ms work= 52137ms
+        stall: probe loop lag 36.4s (this machine stood still, not the host)
+...
+probe stall: worst loop lag 36.4s at cycle 65708
+```
+
+滞后不到 `STALL_NOTE_S`（1.0 s）不打印，健康周期与健康运行的标准输出与以前完全一样；
+失败周期的行格式也不变（`soak_report.py` 的解析不受影响）。`tools/test_soak_stall.py`
+固定三个方向：算术（准时/迟到/提前不记）、真阻塞的事件循环记到滞后、健康运行没有
+`probe stall` 行而阻塞运行有；该测试在 `version-sources` 作业每个 PR 运行。
+
 ## 4. 已知限制
 
 - RSS 采样要求探针与宿主在同一台机器（Linux `/proc`、Windows `tasklist`、macOS `ps`
