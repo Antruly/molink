@@ -190,6 +190,8 @@ int main() {
              "video fills exactly its share of the relay window");
       expect(transport->video_backlog_bytes() == kVideoLimit,
              "the video backlog equals the accepted frames");
+      expect(transport->control_backlog_bytes() == 0,
+             "video backlog is not reported as control backlog");
       expect(!closed, "a refused video frame does not close the relay link");
 
       // The refused frame must not have consumed room: one full file chunk
@@ -197,8 +199,16 @@ int main() {
       expect(transport->send_binary(transport_channel::file, file.data(),
                                     file.size()),
              "a 256 KiB file chunk fits beside saturated video");
-      expect(transport->send_text("{\"type\":\"ping\"}"),
+      expect(transport->control_backlog_bytes() == 0,
+             "a queued file chunk is not reported as control backlog");
+      const std::string ping = "{\"type\":\"ping\"}";
+      expect(transport->send_text(ping),
              "control still fits after video and the file chunk");
+      // What the stats panel reads for this session: the reliable control
+      // packet waiting behind the video and file bytes in the relay queue.
+      expect(transport->control_backlog_bytes() ==
+                 protocol::kPacketHeaderSize + ping.size(),
+             "the control backlog reports the control bytes waiting in the relay queue");
       expect(transport->take_video_drops() >= 1,
              "the refused video frame is counted as a drop");
 

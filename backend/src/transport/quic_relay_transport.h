@@ -54,6 +54,7 @@ class quic_relay_transport final
                    std::size_t len) override;
   uint64_t take_video_drops() override;
   std::size_t video_backlog_bytes() const override;
+  std::size_t control_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -96,6 +97,7 @@ class quic_relay_transport final
   std::deque<pending_write> writes_;
   std::size_t queued_ = 0;
   std::size_t video_queued_ = 0;
+  std::size_t control_queued_ = 0;
 
   std::string handshake_;
   bool ready_ = false;
