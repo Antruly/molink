@@ -55,6 +55,10 @@ class wt_transport final : public session_transport {
   bool send_binary(const uint8_t* data, std::size_t len) override;
   bool send_binary(transport_channel channel, const uint8_t* data,
                    std::size_t len) override;
+  /// Video frames the WebTransport sender dropped locally: a datagram the
+  /// QUIC queue refused (a big frame is many datagrams, so one refusal loses
+  /// the whole picture) plus frames a bounded reliable writer refused.
+  uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -88,6 +92,8 @@ class wt_transport final : public session_transport {
   datagram_reassembler audio_reassembly_;
   uint32_t next_frame_ = 1;
   std::size_t frames_received_ = 0;
+  /// Video frames dropped locally since the last take_video_drops().
+  uint64_t video_drops_ = 0;
   bool closed_ = false;
   bool close_delivered_ = false;
 

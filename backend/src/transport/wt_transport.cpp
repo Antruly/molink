@@ -148,6 +148,11 @@ bool wt_transport::send_binary(transport_channel channel, const uint8_t* data,
           break;
         }
       }
+      if (!ok && channel == transport_channel::video) {
+        // One refused fragment loses the whole frame (the peer's reassembler
+        // never completes it), so the host reports one dropped picture.
+        ++video_drops_;
+      }
       // A datagram the stack refused (no datagram support, or a queue that is
       // full) is not worth turning into a reliable send: the frame is already
       // late, and the repair loop covers the loss.
@@ -162,6 +167,16 @@ bool wt_transport::send_binary(transport_channel channel, const uint8_t* data,
   // Everything else -- control, and any frame too large to fragment -- rides
   // the control stream.
   return stream_ != nullptr && stream_->send_binary(data, len);
+}
+
+uint64_t wt_transport::take_video_drops() {
+  uint64_t drops = video_drops_;
+  video_drops_ = 0;
+  // Frames too large for datagrams ride the reliable stream; a bounded
+  // writer there can refuse them too.
+  if (stream_) drops += stream_->take_video_drops();
+  if (file_transport_) drops += file_transport_->take_video_drops();
+  return drops;
 }
 
 void wt_transport::close(int code, const std::string& reason) {
