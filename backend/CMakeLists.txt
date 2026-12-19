@@ -4124,6 +4124,47 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
   set_tests_properties(h2_relay_backlog PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# The h3 relay transport (`h3_relay_transport`, RFC 9220 extended CONNECT to
+# /v1/relay) shares the same 640 KiB channel window as the other websocket
+# writers: video fills its 256 KiB share and is dropped past it, a file chunk
+# is refused so the pull loop retries it, control and audio may use the whole
+# window. Runs the real transport against a loopback h3 WebSocket relay; skips
+# (77) on libuvcpp releases without the h3 pending_send_bytes() probe.
+if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND OpenSSL_FOUND AND
+   EXISTS "${UVP_UVCPP_PREFIX}/include/http3/uvcpp_h3_ws_connection.h" AND
+   EXISTS "${UVP_UVCPP_PREFIX}/include/http3/uvcpp_h3_ws_server.h")
+  add_executable(molink-core-h3-relay-backlog-test
+    tests/h3_relay_backlog_test.cpp
+    src/transport/h3_relay_transport.cpp
+    src/tls_identity.cpp
+  )
+  target_include_directories(molink-core-h3-relay-backlog-test PRIVATE src)
+  target_include_directories(molink-core-h3-relay-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+  target_link_directories(molink-core-h3-relay-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/lib")
+  target_compile_definitions(molink-core-h3-relay-backlog-test PRIVATE
+    MOLINK_HAVE_H3_WS=1
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-h3-relay-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-h3-relay-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-h3-relay-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-h3-relay-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME h3_relay_backlog
+    COMMAND molink-core-h3-relay-backlog-test)
+  set_tests_properties(h3_relay_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Framework-side extended-CONNECT writer under a stalled viewer: the host
 # wraps uvcpp_web_app::websocket_connect() sessions in web_ws_transport, and
 # that adapter now shares the same channel window as the h1/h2/h3 connection
