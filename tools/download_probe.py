@@ -29,6 +29,12 @@ from what the page says about itself. `--json` writes the numbers as one
 object. `--self-test` runs the verdict on synthetic facts (no host, no
 browser) and the functional job runs it before the real download.
 
+The page is opened over a LAN http origin on purpose, so it is not a secure
+context and has no WebTransport API: this job covers the compatibility
+WebSocket path. The probe reads the host diagnostic log for the carrier the
+session actually used, prints it in the summary and writes it to the report
+and JSON `transport` field, so the report never has to assume either path.
+
 The default file is 8 MiB: enough to exercise the chunked pull loop, progress
 logging and the Blob assembly, small enough for every PR. `--bytes` raises it
 for a manual large-file run.
@@ -81,7 +87,13 @@ try:
 except ImportError:  # pragma: no cover - dependency hint
     sys.exit("download_probe needs the 'websockets' package (pip install websockets)")
 
-from drag_probe import Cdp, Core, find_chrome, wait_for  # noqa: E402 - sys.path above
+from drag_probe import (  # noqa: E402 - sys.path above
+    Cdp,
+    Core,
+    find_chrome,
+    session_transport,
+    wait_for,
+)
 
 DEFAULT_CODE = "dlprobe0c0ffee5a5a5a5a5a5a5a5a5"
 DEFAULT_BYTES = 8 * 1024 * 1024
@@ -239,9 +251,31 @@ def download_entries(entries: list[dict], event: str) -> list[dict]:
     return [e for e in entries if isinstance(e, dict) and e.get("ev") == event]
 
 
+def host_transport(logs: Path) -> str:
+    """The carrier the page's session used, read from every host log.
+
+    The page connects over a LAN http origin, which is not a secure context
+    and therefore has no WebTransport API, so it stays on the compatibility
+    WebSocket. A restart run writes more than one log file; read them all so
+    the answer follows the session that actually carried the transfer.
+    """
+    lines: list[str] = []
+    for path in sorted(logs.glob("molink-*.log"),
+                       key=lambda p: p.stat().st_mtime):
+        lines.extend(path.read_text(encoding="utf-8",
+                                    errors="replace").splitlines())
+    return session_transport(lines)
+
+
 def judge(facts: dict) -> tuple[bool, list[str]]:
     """The acceptance decision, from the saved bytes and the page's diag log."""
     problems: list[str] = []
+    transport = facts.get("transport")
+    if transport not in ("websocket", "webtransport"):
+        problems.append(
+            "no transport carrier was recorded "
+            "(expected websocket or webtransport)"
+        )
     if facts.get("insecure_context") is not True:
         problems.append(
             "the page was a secure context, so this run did not exercise the "
@@ -314,6 +348,7 @@ def summary_lines(facts: dict, ok: bool, problems: list[str]) -> list[str]:
         f"  browser  isSecureContext="
         f"{str(not facts.get('insecure_context')).lower()}"
         f" showSaveFilePicker={str(facts.get('picker_available')).lower()}",
+        f"  transport {facts.get('transport')}",
         f"  panel    {facts.get('rows', 0)} file row(s), {FILE_NAME} listed"
         if facts.get("rows") is not None else "  panel    not opened",
         f"  transfer {facts.get('bytes', 0)} bytes in {facts.get('seconds', 0):.1f}s",
@@ -354,6 +389,7 @@ def summary_lines(facts: dict, ok: bool, problems: list[str]) -> list[str]:
 
 def selftest() -> int:
     base = {
+        "transport": "websocket",
         "insecure_context": True,
         "picker_available": False,
         "save_button": True,
@@ -374,6 +410,7 @@ def selftest() -> int:
     if not ok:
         failures.append(f"good facts rejected: {problems}")
     bad_cases = [
+        ("carrier missing", {"transport": None}, "carrier was recorded"),
         ("secure context", {"insecure_context": False, "picker_available": True},
          "did not exercise the blob path"),
         ("save never appeared", {"save_button": False}, "Save button"),
@@ -426,11 +463,32 @@ def selftest() -> int:
             failures.append(f"{name}: accepted")
         elif not any(needle in p for p in problems):
             failures.append(f"{name}: wrong problem: {problems}")
+    ws_only = [
+        "2026-12-20T05:30:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "proto=websocket",
+        "2026-12-20T05:30:00.100+08:00 INFO session.open peer=127.0.0.1 "
+        "session_id=AAA",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T05:30:00.200+08:00 INFO session.connect peer=webtransport "
+        "proto=webtransport",
+        "2026-12-20T05:30:00.300+08:00 INFO session.open peer=webtransport "
+        "session_id=BBB",
+    ]
+    carrier_checks = [
+        ("WebSocket-only log",
+         session_transport(ws_only) == "websocket"),
+        ("log with a WebTransport session.connect",
+         session_transport(with_wt) == "webtransport"),
+    ]
+    for name, passed in carrier_checks:
+        if not passed:
+            failures.append(f"carrier misread from {name}")
     if failures:
         for failure in failures:
             print(f"SELF-TEST FAILED: {failure}")
         return 1
-    total = len(bad_cases) + len(resume_bad) + 2
+    total = (len(bad_cases) + len(resume_bad) + len(carrier_checks) + 2)
     print(f"download probe self-test: {total} checks passed")
     return 0
 
@@ -759,6 +817,8 @@ async def run(args: argparse.Namespace) -> int:
                         resume_auth = True
             facts["host_resume_offsets"] = host_resume
             facts["host_resume_auth"] = resume_auth
+        facts["transport"] = host_transport(core.logs)
+        print(f"  transport {facts['transport']}", flush=True)
     finally:
         if chrome_proc is not None:
             chrome_proc.terminate()
@@ -777,7 +837,8 @@ async def run(args: argparse.Namespace) -> int:
         print(line)
     if args.json:
         payload = {"verdict": "pass" if ok else "fail", "problems": problems,
-                   "facts": facts, "source_sha256": expected_hash}
+                   "facts": facts, "source_sha256": expected_hash,
+                   "transport": facts.get("transport")}
         Path(args.json).write_text(json.dumps(payload, indent=2, sort_keys=True),
                                    encoding="utf-8")
     return 0 if ok else 1
