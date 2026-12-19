@@ -66,6 +66,8 @@ int main() {
     expect(link.send_binary(one.data(), one.size()), "unbounded accepts");
     expect(link.send_binary(one.data(), one.size()), "unbounded accepts again");
     expect(link.inflight_bytes() == 0, "unbounded keeps no in-flight count");
+    expect(link.video_backlog_bytes() == 0,
+           "an unbounded transport reports no video backlog");
     expect(link.control_backlog_bytes() == 0,
            "an unbounded transport holds no control backlog");
     link.note_write(0);
@@ -145,6 +147,13 @@ int main() {
            "video stops at its slice, leaving the file share in reach");
     expect(link.inflight_bytes() == kVideoLimit,
            "the video slice is what sits in flight");
+    // The host reads this figure for the stats panel and for the tile cadence
+    // throttle; it used to fall back to the base class's constant zero on
+    // QUIC direct sessions even while a slice full of video was queued.
+    expect(link.video_backlog_bytes() == kVideoLimit,
+           "the video backlog reports the bytes waiting in the window");
+    expect(link.video_backlog_bytes() > 512u * 1024u,
+           "a saturated QUIC window crosses the tile pressure threshold");
 
     const std::size_t chunk = 256u * 1024u;
     const std::vector<uint8_t> file_chunk = make_packet(
@@ -166,6 +175,8 @@ int main() {
     // Drain everything: the video slice is usable again from empty.
     for (std::size_t i = 0; i < frames + 2; ++i) link.note_write(0);
     expect(link.inflight_bytes() == 0, "the window drains completely");
+    expect(link.video_backlog_bytes() == 0,
+           "a drained window reports no video backlog");
     expect(link.send_binary(transport_channel::video, picture.data(),
                             picture.size()),
            "video sends again once the window is empty");
