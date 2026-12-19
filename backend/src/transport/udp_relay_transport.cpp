@@ -22,6 +22,8 @@
 #include <uvcpp/uvcpp_buf.h>
 #include <uvcpp/uvcpp_define.h>
 
+#include "protocol/frame_packet.h"
+#include "transport/relay_write_budget.h"
 #include "util.h"
 
 namespace molink {
@@ -104,7 +106,7 @@ udp_relay_transport::~udp_relay_transport() {
   closed_ = true;
   if (retry_) retry_->stop();
   if (pacer_) pacer_->stop();
-  pending_.clear();
+  clear_pending();
   udp_.reset();
 }
 
@@ -404,13 +406,14 @@ void udp_relay_transport::handle_data(const uint8_t* data, std::size_t len) {
   }
 }
 
-bool udp_relay_transport::send_message(uint8_t kind, const uint8_t* data,
-                                       std::size_t len) {
+bool udp_relay_transport::send_message(uint8_t kind, transport_channel channel,
+                                       const uint8_t* data, std::size_t len) {
   if (!ready_ || closed_ || udp_ == nullptr ||
       (data == nullptr && len > 0)) {
     return false;
   }
   const uint8_t message_kind = kind == kBinaryTag ? kBinaryTag : kTextTag;
+  if (!admit_channel(channel, len + 1)) return false;
   if (len + 1 <= kMaxDatagram) {
     std::string datagram;
     datagram.reserve(len + 1);
@@ -418,7 +421,7 @@ bool udp_relay_transport::send_message(uint8_t kind, const uint8_t* data,
     if (len > 0) {
       datagram.append(reinterpret_cast<const char*>(data), len);
     }
-    enqueue_datagram(std::move(datagram));
+    enqueue_datagram(channel, std::move(datagram));
     return true;
   }
 
@@ -447,41 +450,90 @@ bool udp_relay_transport::send_message(uint8_t kind, const uint8_t* data,
     write_u16(bytes + 6, static_cast<uint16_t>(index));
     write_u16(bytes + 8, static_cast<uint16_t>(count));
     std::memcpy(bytes + kFragmentHeader, data + offset, size);
-    enqueue_datagram(std::move(datagram));
+    enqueue_datagram(channel, std::move(datagram));
     ok = true;
   }
   return ok;
 }
 
-void udp_relay_transport::enqueue_datagram(std::string bytes) {
-  if (closed_ || udp_ == nullptr) return;
-  if (pending_bytes_ + bytes.size() > kMaxQueuedBytes) {
-    // Far behind: drop this datagram rather than grow without bound. The
-    // receiver's tile-clock repair asks for what it missed.
-    return;
+bool udp_relay_transport::admit_channel(transport_channel channel,
+                                        std::size_t len) {
+  if (relay_write_fits(channel, len, pending_bytes_, kRelayStreamBacklogBytes,
+                       kRelayStreamReserveBytes,
+                       kRelayStreamFileShareBytes)) {
+    return true;
   }
-  pending_bytes_ += bytes.size();
-  pending_.push_back(std::move(bytes));
+  // Video is obsolete once the queue drains and a file chunk is retried by
+  // the pull loop, so neither may tear the relay session down. Only a reliable
+  // channel crossing the whole window means the peer stopped reading.
+  if (channel == transport_channel::video) {
+    ++video_drops_;
+    return false;
+  }
+  if (channel == transport_channel::file) return false;
+  fail("udp relay send backlog exceeded");
+  return false;
+}
+
+void udp_relay_transport::clear_pending() {
+  priority_.clear();
+  bulk_.clear();
+  pending_bytes_ = 0;
+  video_queued_ = 0;
+}
+
+uint64_t udp_relay_transport::take_video_drops() {
+  const uint64_t drops = video_drops_;
+  video_drops_ = 0;
+  return drops;
+}
+
+std::size_t udp_relay_transport::video_backlog_bytes() const {
+  return video_queued_;
+}
+
+void udp_relay_transport::enqueue_datagram(transport_channel channel,
+                                           std::string bytes) {
+  if (closed_ || udp_ == nullptr) return;
+  const std::size_t size = bytes.size();
+  pending_bytes_ += size;
+  if (channel == transport_channel::video) video_queued_ += size;
+  const bool latency_sensitive = channel == transport_channel::control ||
+                                 channel == transport_channel::audio;
+  queued_datagram entry{std::move(bytes), channel};
+  if (latency_sensitive) {
+    priority_.push_back(std::move(entry));
+  } else {
+    bulk_.push_back(std::move(entry));
+  }
   pump_datagrams();
 }
 
 void udp_relay_transport::pump_datagrams() {
   if (closed_ || udp_ == nullptr) {
-    pending_.clear();
-    pending_bytes_ = 0;
+    clear_pending();
     return;
   }
   std::size_t sent = 0;
-  while (!pending_.empty() && sent < kPacerBatch &&
+  while ((!priority_.empty() || !bulk_.empty()) && sent < kPacerBatch &&
          udp_->get_send_queue_size() < kPacerWatermark) {
-    std::string datagram = std::move(pending_.front());
-    pending_.pop_front();
-    pending_bytes_ -= datagram.size();
+    queued_datagram& front =
+        !priority_.empty() ? priority_.front() : bulk_.front();
+    const transport_channel channel = front.channel;
+    std::string datagram = std::move(front.bytes);
+    const std::size_t size = datagram.size();
+    if (!priority_.empty()) {
+      priority_.pop_front();
+    } else {
+      bulk_.pop_front();
+    }
+    pending_bytes_ -= size;
+    if (channel == transport_channel::video) video_queued_ -= size;
     send_datagram(reinterpret_cast<const uint8_t*>(datagram.data()),
                   datagram.size(), nullptr);
     ++sent;
   }
-  if (pending_.empty()) {
+  if (priority_.empty() && bulk_.empty()) {
     if (pacer_ && pacer_running_) {
       pacer_->stop();
       pacer_running_ = false;
@@ -500,12 +552,37 @@ void udp_relay_transport::pump_datagrams() {
 }
 
 bool udp_relay_transport::send_text(const std::string& text) {
-  return send_message(kTextTag, reinterpret_cast<const uint8_t*>(text.data()),
+  return send_text(transport_channel::control, text);
+}
+
+bool udp_relay_transport::send_text(transport_channel channel,
+                                    const std::string& text) {
+  return send_message(kTextTag, channel,
+                      reinterpret_cast<const uint8_t*>(text.data()),
                       text.size());
 }
 
 bool udp_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
-  return send_message(kBinaryTag, data, len);
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
+}
+
+bool udp_relay_transport::send_binary(transport_channel channel,
+                                      const uint8_t* data, std::size_t len) {
+  return send_message(kBinaryTag, channel, data, len);
 }
 
 void udp_relay_transport::close(int code, const std::string& reason) {
@@ -521,8 +598,7 @@ void udp_relay_transport::close(int code, const std::string& reason) {
                   notice.size(), nullptr);
   }
   closed_ = true;
-  pending_.clear();
-  pending_bytes_ = 0;
+  clear_pending();
   if (pacer_) pacer_->stop();
   pacer_running_ = false;
   (void)code;

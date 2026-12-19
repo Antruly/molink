@@ -284,6 +284,47 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（UDP 中继发送队列按通道限额并把控制/音频排在视频积压前）
+
+- 0.12.500–0.12.509 给 WebSocket 直连、h2/h3 WebSocket、宿主侧 web 会话、
+  h2/h3 中继与 raw-stream 中继都加了通道份额，只有最后一条中继腿
+  `udp_relay_transport`（`/v1/relay` 的 UDP 数据报路径）还是整条 8 MiB
+  `pending_` 队列：视频帧被拆成上百个分片后与文件分片、JSON 控制消息混在同一个
+  FIFO 里，控制/音频没有任何额度或优先级，队列满时还会静默丢掉控制分片；
+  `video_backlog_bytes()` / `take_video_drops()` 也没有实现，宿主侧拿不到背压读数。
+- `udp_relay_transport` 现在按与其他中继相同的口径限额：
+  - 新增按通道的 `send_binary(channel)` / `send_text(channel)`，准入复用
+    `relay_write_fits()` 与 raw-stream 中继同一窗口（8 MiB、控制预留 256 KiB、
+    文件份额 256 KiB；视频上限 7.5 MiB，空队列时单帧超份额视频仍放行）；拒绝视频
+    计入 `take_video_drops()`，拒绝文件块返回 false 由拉取循环重试，控制/音频连整窗
+    都放不下时以 `udp relay send backlog exceeded` 结束链接；
+  - 排队分为两条：控制/音频进 `priority_`，视频/文件按发送顺序进 `bulk_`，
+    `pump_datagrams()` 每次先取 `priority_`，所以单帧视频的数百个分片不会把控制
+    消息压在它们后面；
+  - `video_backlog_bytes()` 返回排队中的视频字节，`take_video_drops()` 复位计数；
+    旧的无通道 `send_binary` 按 MOLK 包头分类通道（同 `stream_transport`）。
+- 证据：
+  - 新增 `udp_relay_backlog_test`：回环 UDP 假中继（`uvcpp_udp`）回 `relay-ready`
+    后测试停掉事件循环让 libuv 发送队列与传输队列堆起来，真实
+    `udp_relay_transport` 依次发送：`udp relay backlog: video 15 frames, drops 1,
+    queued 7612470 B`、`udp relay backlog: control text after 110426 B of 113083 B
+    received (97 datagrams, 94 fragments)`、`udp relay transport backlog: 0
+    failure(s)`；断言视频填到份额后下一帧被拒且计为丢帧、256 KiB 文件块在视频饱和
+    时仍可入、第二块被拒、控制与音频仍可入、恢复事件循环后控制文本先于 7.6 MB
+    视频积压到达。
+  - 反向验证：把控制/音频改回与视频同队列（`latency_sensitive = false`）重编，同一
+    用例输出 `control text after 8042450 B of 8042707 B received (6712 datagrams,
+    6709 fragments)` 并报 `FAIL: the control datagram is paced ahead of the queued
+    video fragments`、退出 1；把 `admit_channel()` 改成恒放行重编，报 `FAIL: the
+    refused video frame is counted as a drop` 与 `FAIL: a second file chunk is refused
+    at the full window`（`video 64 frames, drops 0, queued 33518672 B`）、退出 1；
+    恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-webws -j4`：137 项 100% 通过
+    （4 项 skip：`update_network`、`nvenc`、`nvenc_stream`、`h2_relay_backlog`），
+    8.76 s；`check-version-sources.sh`、`check-platform-branches.py`、
+    `check-platform-includes.py` 全过，版本 0.12.510。
+- 版本 0.12.510。
+
 ### 2026-12-19（h3 中继传输写入窗口：与直连 h1/h2/h3 共用通道份额）
 
 - 0.12.508 给 h2 中继腿 `h2_relay_transport` 加了通道份额后，relay ladder 的 h3 腿
