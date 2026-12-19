@@ -24,6 +24,14 @@ Usage:
   python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist
   python3 tools/audio_quality_ui_probe.py --core ... --json /tmp/quality-ui.json
+  python3 tools/audio_quality_ui_probe.py --self-test
+
+The probe opens `http://127.0.0.1` (a secure context) against a host that has
+its own WebTransport port. After the settings checks it connects a real viewer
+session from the same page, reads the carrier from the host diagnostic log,
+prints it as `  transport webtransport|websocket` in the summary and writes it
+to the JSON `transport` field. `--require-webtransport` fails a run that stayed
+on the plain WebSocket.
 """
 
 from __future__ import annotations
@@ -47,7 +55,18 @@ except ImportError:  # pragma: no cover - dependency hint
     sys.exit("audio_quality_ui_probe needs the 'websockets' package")
 
 
-from drag_probe import Cdp, Core, find_chrome, wait_for  # noqa: E402 - sys.path above
+from audio_page_probe import (  # noqa: E402 - sys.path above
+    CONNECT_JS,
+    transport_complaint,
+)
+from drag_probe import (  # noqa: E402 - sys.path above
+    Cdp,
+    Core,
+    find_chrome,
+    session_transport,
+    wait_for,
+    wait_for_carrier,
+)
 
 OPEN_SETTINGS_JS = r"""
 (() => {
@@ -140,7 +159,44 @@ async def select_quality(cdp: Cdp, quality: str) -> str:
     return await cdp.eval(CHANGE_SELECT_JS % json.dumps(quality))
 
 
+def self_test() -> int:
+    ws_only = [
+        "2026-12-20T05:30:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "proto=websocket",
+        "2026-12-20T05:30:00.100+08:00 INFO session.open peer=127.0.0.1 "
+        "session_id=AAA",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T05:30:00.200+08:00 INFO session.connect peer=webtransport "
+        "proto=webtransport",
+        "2026-12-20T05:30:00.300+08:00 INFO session.open peer=webtransport "
+        "session_id=BBB",
+    ]
+    checks = [
+        (session_transport(ws_only) == "websocket",
+         "a WebSocket-only host log reads as websocket"),
+        (session_transport(with_wt) == "webtransport",
+         "a host log with a WebTransport session.connect reads as webtransport"),
+        (not transport_complaint("websocket", False),
+         "a WebSocket run passes without --require-webtransport"),
+        (any("WebSocket" in p
+             for p in transport_complaint("websocket", True)),
+         "--require-webtransport refuses a WebSocket run"),
+        (not transport_complaint("webtransport", True),
+         "--require-webtransport accepts a WebTransport run"),
+    ]
+    failed = 0
+    for ok, title in checks:
+        print(("ok: " if ok else "FAIL: ") + title)
+        if not ok:
+            failed += 1
+    print(f"{len(checks) - failed}/{len(checks)} checks passed")
+    return 0 if failed == 0 else 1
+
+
 async def run(args: argparse.Namespace) -> int:
+    if args.self_test:
+        return self_test()
     workdir = Path(tempfile.mkdtemp(prefix="molink-audio-quality-ui-"))
     print(f"workdir: {workdir}", flush=True)
     core = Core(
@@ -150,7 +206,7 @@ async def run(args: argparse.Namespace) -> int:
         args.code,
         extra_args=["--no-capture", "--no-input", "--no-clipboard"],
     )
-    result: dict = {"steps": [], "failures": []}
+    result: dict = {"steps": [], "failures": [], "transport": ""}
 
     def ok(message: str) -> None:
         result["steps"].append(message)
@@ -346,6 +402,46 @@ async def run(args: argparse.Namespace) -> int:
             ok("the settings page leaves the host back on balanced")
         else:
             fail(f"final select value {check!r}, not balanced")
+
+        # The settings page alone has no viewer session, so bring one up from
+        # the same page: only then does the host log carry a session.connect
+        # whose carrier the probe can judge.
+        await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval(
+                "document.readyState === 'complete' &&"
+                " document.querySelector('button[aria-label=\"偏好设置\"]')"
+                " !== null"
+            ),
+            "the home page before connecting", timeout=45,
+        )
+
+        async def connect_step():
+            value = await cdp.eval(
+                CONNECT_JS % (
+                    json.dumps(f"127.0.0.1:{core.port}"),
+                    json.dumps(args.code),
+                )
+            )
+            if isinstance(value, str) and value.startswith("connecting:"):
+                return value
+            return None
+
+        clicked = await wait_for(connect_step, "address field", timeout=45)
+        print(f"page: submitted connect ({clicked})", flush=True)
+        await wait_for(
+            lambda: cdp.eval("document.querySelector('canvas') !== null"),
+            "the session view", timeout=45,
+        )
+
+        transport = await wait_for_carrier(core.logs)
+        result["transport"] = transport
+        print(f"  transport {transport}", flush=True)
+        if transport not in ("websocket", "webtransport"):
+            fail("the host log recorded no viewer session")
+        for complaint in transport_complaint(transport,
+                                             args.require_webtransport):
+            fail(complaint)
     except Exception as error:  # noqa: BLE001 - reported in the verdict
         fail(f"{type(error).__name__}: {error}")
     finally:
@@ -376,6 +472,11 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=900)
     parser.add_argument("--json", default=None)
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on the socket)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="exercise the transport verdict without a browser")
     args = parser.parse_args()
     sys.exit(asyncio.run(run(args)))
 

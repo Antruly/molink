@@ -871,6 +871,53 @@ def session_transport(lines: list[str]) -> str:
     return "websocket"
 
 
+def host_log_lines(logs: Path) -> list[str]:
+    """Every line the host wrote to its diagnostic logs, oldest file first."""
+    lines: list[str] = []
+    for path in sorted(logs.glob("molink-*.log"),
+                       key=lambda p: p.stat().st_mtime):
+        lines.extend(path.read_text(encoding="utf-8",
+                                    errors="replace").splitlines())
+    return lines
+
+
+def host_session_seen(logs: Path) -> bool:
+    """Whether the host log recorded a viewer session at all.
+
+    `session_transport` answers "websocket" for any log without a
+    WebTransport session, which would also be true for a probe that never
+    connected. Callers that care about the carrier must ask this first so a
+    missing session is reported as missing instead of as a socket run.
+    """
+    return any("session.connect" in line or "session.open " in line
+               for line in host_log_lines(logs))
+
+
+async def wait_for_carrier(logs: Path, timeout: float = 15.0,
+                           settle: float = 2.5) -> str:
+    """Wait for a session, then for its WebTransport upgrade to settle.
+
+    Returns the carrier, or "" when no session was recorded before the
+    timeout. A page starts on the socket and switches to WebTransport a
+    moment later; returning on the first session.connect would call every
+    WebTransport run a socket run, so a socket session gets `settle` seconds
+    to be replaced before the answer is final.
+    """
+    deadline = time.monotonic() + timeout
+    first_seen: float | None = None
+    while time.monotonic() < deadline:
+        if host_session_seen(logs):
+            lines = host_log_lines(logs)
+            if session_transport(lines) == "webtransport":
+                return "webtransport"
+            if first_seen is None:
+                first_seen = time.monotonic()
+            elif time.monotonic() - first_seen >= settle:
+                return "websocket"
+        await asyncio.sleep(0.2)
+    return "websocket" if host_session_seen(logs) else ""
+
+
 def latest_session_id(lines: list[str]) -> str | None:
     """The newest host session in @p lines, or None.
 
