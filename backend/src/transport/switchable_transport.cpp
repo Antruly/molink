@@ -170,8 +170,16 @@ uint64_t switchable_transport::take_video_drops() {
 }
 
 std::size_t switchable_transport::video_backlog_bytes() const {
-  if (active_) return active_->video_backlog_bytes();
-  return 0;
+  // After the switch the keyframe, AV1 patches and tile clock still ride the
+  // relay while deltas use ICE. Count both queues so a stalled relay is
+  // visible to /api/stats and the tile pressure check; before the switch both
+  // members are the same object and must not be counted twice.
+  std::size_t backlog = 0;
+  if (active_) backlog += active_->video_backlog_bytes();
+  if (relay_ && relay_.get() != active_.get()) {
+    backlog += relay_->video_backlog_bytes();
+  }
+  return backlog;
 }
 
 std::size_t switchable_transport::control_backlog_bytes() const {
