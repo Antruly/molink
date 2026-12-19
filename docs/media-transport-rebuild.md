@@ -284,6 +284,23 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（drag 探针记录实际传输，Linux drag 作业要求页面真的走 WebTransport）
+
+- 0.12.520 修好 WebTransport 视频后，CI 的 drag 作业即使页面因为端口占用或建连失败悄悄
+  留在 WebSocket 上也会照常通过，看不到 WT 路径有没有被覆盖。`tools/drag_probe.py` 现在从
+  宿主诊断日志的 `session.connect ... proto=webtransport` 判断页面实际使用的传输，报告末尾
+  打印 `transport webtransport|websocket`，并写入 JSON 的 `transport` 字段。
+- 新增 `--require-webtransport`：宿主日志没有 WT 会话时把「page stayed on the WebSocket」
+  记为失败；`Functional` 的 Linux `drag` 作业带上这个开关，固定每次 PR 都真的走 WT 会话。
+  没有这个开关时行为不变（老 libuvcpp 构建仍可用 WebSocket 跑探针）。
+- 证据：
+  - `python3 tools/drag_probe.py --self-test` 通过（新增 WebSocket / WebTransport 两种日志
+    的载体判定与 JSON 字段检查）；`python3 tools/drag_compare.py --self-test` 22 项通过。
+  - 本机 `DISPLAY=:99 python3 tools/drag_probe.py --core build-uv117/molink-core ... --seconds 5
+    --require-webtransport`：报告打印 `transport webtransport`，不再报页面留在 WebSocket；
+    本机 `build-uv117` 构建为 `input=none`，拖拽输入注入仍由 CI 覆盖。
+- 版本 0.12.521。
+
 ### 2026-12-19（浏览器 WebTransport：视频 datagram 头按 9 字节解析，welcome 连发只建一条会话）
 
 - libuvcpp 1.17.0 开始在 HTTP/3 SETTINGS 里通告 WebTransport，浏览器页面第一次真的切到
