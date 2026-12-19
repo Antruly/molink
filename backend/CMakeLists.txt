@@ -3933,6 +3933,50 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
     COMMAND molink-core-relay-stream-backlog-test)
 endif()
 
+# The UDP datagram relay shares the channel split of the other relay
+# transports: video fills its share of the 8 MiB queue, one 256 KiB file chunk
+# and control/audio still fit beside saturated video, and control datagrams
+# are paced ahead of queued video fragments. A loopback UDP endpoint answers
+# the JSON handshake with relay-ready; the test fills the transport queue
+# without running the event loop, then resumes it and watches the control text
+# arrive ahead of the video backlog.
+if(MOLINK_BUILD_CORE AND UVP_UVCPP_TARGET AND MOLINK_HAVE_UDP_RELAY)
+  add_executable(molink-core-udp-relay-backlog-test
+    tests/udp_relay_backlog_test.cpp
+    src/transport/udp_relay_transport.cpp
+    src/protocol/frame_packet.cpp
+    src/util.cpp
+    src/net/endpoint.cpp
+    src/diag_log.cpp
+  )
+  target_include_directories(molink-core-udp-relay-backlog-test PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-udp-relay-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/include")
+    target_link_directories(molink-core-udp-relay-backlog-test PRIVATE
+      "${UVP_UVCPP_PREFIX}/lib")
+  endif()
+  target_link_libraries(molink-core-udp-relay-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET})
+  if(WIN32)
+    target_link_libraries(molink-core-udp-relay-backlog-test PRIVATE ws2_32)
+  endif()
+  set_target_properties(molink-core-udp-relay-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-udp-relay-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-udp-relay-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME udp_relay_backlog
+    COMMAND molink-core-udp-relay-backlog-test)
+endif()
+
 # The QUIC leg of the raw-stream relay queue shares the same channel budget as
 # the TCP leg. A real loopback QUIC relay endpoint answers the handshake with
 # relay-ready and then stops reading, so video has to stop at its share while a
