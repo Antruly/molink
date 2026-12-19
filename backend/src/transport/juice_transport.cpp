@@ -7,6 +7,9 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/frame_packet.h"
+#include "transport/relay_write_budget.h"
+
 namespace molink {
 namespace {
 
@@ -75,8 +78,65 @@ bool juice_transport::send_text(const std::string& text) {
                       text.size());
 }
 
+bool juice_transport::send_text(transport_channel channel,
+                                const std::string& text) {
+  if (!admit_channel(channel, text.size())) return false;
+  return send_text(text);
+}
+
 bool juice_transport::send_binary(const uint8_t* data, std::size_t len) {
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
+}
+
+bool juice_transport::send_binary(transport_channel channel,
+                                  const uint8_t* data, std::size_t len) {
+  if (!admit_channel(channel, len)) return false;
   return send_message(kBinaryTag, data, len);
+}
+
+bool juice_transport::admit_channel(transport_channel channel,
+                                    std::size_t len) {
+  if (!agent_) return false;
+  const std::size_t pending = agent_->pending_send_bytes();
+  if (relay_write_fits(channel, len, pending, kRelayStreamBacklogBytes,
+                       kRelayStreamReserveBytes,
+                       kRelayStreamFileShareBytes)) {
+    return true;
+  }
+  // Video is obsolete once the queue drains and a file chunk is retried by
+  // the pull loop, so neither may tear the ICE session down. Only a reliable
+  // channel crossing the whole window means the peer stopped reading.
+  if (channel == transport_channel::video) {
+    ++video_drops_;
+    return false;
+  }
+  if (channel == transport_channel::file) return false;
+  close(transport_close::policy, "ice send backlog exceeded");
+  return false;
+}
+
+uint64_t juice_transport::take_video_drops() {
+  const uint64_t drops = video_drops_;
+  video_drops_ = 0;
+  return drops;
+}
+
+std::size_t juice_transport::video_backlog_bytes() const {
+  return agent_ ? agent_->pending_send_bytes() : 0;
 }
 
 bool juice_transport::send_message(uint8_t kind, const uint8_t* data,

@@ -4341,6 +4341,50 @@ if(MOLINK_BUILD_CORE)
   add_test(NAME ice_agent COMMAND molink-core-ice-agent-test)
 endif()
 
+# The ICE (P2P) session transport shares the channel split of the other
+# writers: video fills its share of the 8 MiB window, one 256 KiB file chunk
+# and control/audio still fit beside saturated video, and a refused video
+# frame is counted as a drop without closing the link. Two real libjuice
+# agents connect over the host's IPv4 addresses, the sender is wrapped in a
+# juice_transport, the loop stops while the socket queue fills, then resumes.
+if(MOLINK_BUILD_CORE)
+  add_executable(molink-core-juice-transport-backlog-test
+    tests/juice_transport_backlog_test.cpp
+    src/transport/juice_transport.cpp
+    src/p2p/ice_agent.cpp
+    src/net/endpoint.cpp
+    src/platform/net_addresses.cpp
+    src/protocol/frame_packet.cpp
+  )
+  target_include_directories(molink-core-juice-transport-backlog-test
+    PRIVATE src)
+  if(UVP_UVCPP_PREFIX)
+    target_include_directories(molink-core-juice-transport-backlog-test
+      PRIVATE "${UVP_UVCPP_PREFIX}/include")
+  endif()
+  target_link_libraries(molink-core-juice-transport-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} ${MOLINK_LIBJUICE_TARGET})
+  if(WIN32)
+    target_link_libraries(molink-core-juice-transport-backlog-test PRIVATE
+      ws2_32 iphlpapi)
+  endif()
+  set_target_properties(molink-core-juice-transport-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-juice-transport-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-juice-transport-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME juice_transport_backlog
+    COMMAND molink-core-juice-transport-backlog-test)
+  set_tests_properties(juice_transport_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if (MSVC)
   # MSVC reads a source without a BOM in the system code page. On a Chinese
   # Windows install that is GBK (936), so a UTF-8 source with Chinese comments

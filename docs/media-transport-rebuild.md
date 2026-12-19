@@ -284,6 +284,34 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（ICE/P2P 传输的本地丢帧计数与通道限额）
+
+- 通道份额此前已覆盖直连 WebSocket / TCP / QUIC、h2/h3 WebSocket、h2/h3 中继、
+  raw-stream 中继、UDP 中继与 WebTransport，只有 P2P ICE 腿 `juice_transport`
+  仍把 `send_binary()` / `send_text()` 直接交给 `ice_agent::send()`：所有通道共用
+  一条无界的 socket 发送队列，视频帧从不被拒、`take_video_drops()` 恒为 0，
+  `video_backlog_bytes()` 也是 0，宿主侧统计看不到这条路径的丢弃与积压。
+- `ice_agent` 新增 `pending_send_bytes()`，读 libuv 的 UDP 发送队列字节数；
+  `juice_transport` 新增按通道的 `send_binary(channel)` / `send_text(channel)`，
+  复用 `relay_write_fits()` 的 8 MiB 窗口 / 256 KiB 控制预留 / 256 KiB 文件份额：
+  视频超份额计一次 drop 并拒收该帧、文件块拒收由拉取循环重试、control/audio
+  连整窗都放不下时以 1008 关闭（`ice send backlog exceeded`）；
+  `video_backlog_bytes()` 返回 socket 队列字节数，`take_video_drops()` 读后复位。
+- 证据：
+  - 新增 `juice_transport_backlog_test`：两个真实 libjuice agent 在宿主 IPv4 host
+    候选上连成一对，发送端包成 `juice_transport`，停转事件循环让 socket 队列积累，
+    输出 `ice send backlog: video 14 frames, file 2 chunks, drops 1, queued 7930763 B`、
+    `ice send backlog: control after drain received over 94 datagrams`、
+    `0 failure(s)`；恢复循环后队列排空且新的控制文本穿过 ICE 对端到达。
+  - 反向验证：把 `admit_channel()` 改为一律放行后，同一用例报
+    `FAIL: the refused video frame is counted as a drop` 与
+    `FAIL: file chunks are refused once the window is full`，2 项失败并退出 1
+    （`video 64 frames, file 8 chunks, drops 0, queued 35951787 B`）；恢复后 0 失败。
+  - 版本 0.12.512。
+- 仍未做（下一步）：WebTransport 可靠控制流仍是无界 `stream_transport`（需要把
+  h3 连接的 `stream_pending_bytes()` 探针接进 `wt_transport` 才能按通道限额），
+  留待单独切片。
+
 ### 2026-12-19（WebTransport 发送端的本地丢帧计入 `take_video_drops()`）
 
 - 其他传输（直连 WebSocket / TCP / QUIC、h2/h3 WebSocket、h2/h3 中继、raw-stream 中继、
