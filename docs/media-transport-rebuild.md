@@ -86,7 +86,8 @@ capture
       （文件份额 56–78%），见 2026-12-18 条目。直连 TCP 的主机侧与观众侧队列也按同一口径
       限额（视频让出 256 KiB 文件份额、控制预留 256 KiB），见 2026-12-18 条目。直连
       WebSocket 的 file/control/audio 写入同样按通道限额（视频 256 KiB、文件份额 256 KiB、
-      控制预留 128 KiB），见 2026-12-19 条目。
+      控制预留 128 KiB），h2 扩展 CONNECT 与 h3 WebSocket 写入共用同一份 `ws_send_window`
+      规则，见 2026-12-19 条目。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -282,6 +283,50 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-19（宿主剪贴板宣布计数探针改为等计数落地）
+
+- 功能套件里「宿主复制被计一次」那段在一次 CI 运行里报
+  `FAIL: host copy 3 is counted once per copy (announced +1)`：X11 剪贴板 watcher 每 800 ms
+  轮询一次、每次读选区预算 400 ms，而 `host_clipboard_announce_session` 在第二次写入后只
+  固定睡 1.0 s 就回去读 `/api/stats`，争用的 runner 上第二条（无观看端的）宣布还没计数。
+- 探针改为轮询 `/api/stats` 的 `clipboard.announced` / `announced_unrouted`，直到两条都
+  落地或到上限（`max(5.0, timeout/2)`）；断言仍要求恰好 +2，重复计数（issue #670）
+  照样会红。该段不经过传输层，与 h1/h2/h3 写入窗口无关。
+- 版本 0.12.505。
+
+### 2026-12-19（h2/h3 WebSocket 写入窗口：与 h1 共用同一通道份额）
+
+- 0.12.501 给直连 h1 WebSocket（`ws_transport`）加了按通道限额，但 h2 扩展 CONNECT
+  （`h2_ws_transport`，RFC 8441）与 h3 WebSocket（`h3_ws_transport`，RFC 9220，host 端
+  `h3_ws_listener` 也用）从不覆盖 `send_binary(channel)`/`send_text(channel)`：视频、文件、
+  控制在同一条 h2/h3 流上无界入队，慢观众下控制与文件块排在整个视频积压后面。
+- 新增 `transport/ws_send_window.h`：`ws_write_admit()` 统一三条 websocket 写入路径的
+  640 KiB 窗口（control/audio 可用满、文件上限 512 KiB、视频上限 256 KiB，空队列时单帧
+  超份额视频仍放行），以及 `exposes_pending_send_bytes` / `connection_pending_send_bytes`
+  模板探测；`ws_transport` 改为复用这份实现。
+- `h2_ws_transport` 与 `h3_ws_transport` 增加按通道的 `send_binary`/`send_text`、
+  `admit_channel()`、`video_backlog_bytes()`、`take_video_drops()`：被拒视频计为 drop，
+  文件块拒收由拉取循环重试，control/audio 连整窗都放不下时以 1008 关闭（`http2/http3
+  send backlog exceeded`）。积压量来自 `pending_send_bytes()`：libuvcpp 现行发布归档
+  （1.13.1 / 1.16.0）的 h2/h3 WebSocket 还没有这个访问器，探测失败时窗口积压按 0 计，
+  行为和改前一致；带探针的 libuvcpp 上自动生效。
+- 证据：
+  - 新增 `ws_send_window_test`：18 项检查 0 失败（视频份额与空队列大帧规则、文件 256 KiB
+    份额、control/audio 整窗、close_policy 边界，以及带/不带 `pending_send_bytes()` 两种
+    类型的探测）。1.13.1 前缀输出 `h2 ws exposes pending_send_bytes: no` / `h3 ... no`；
+    1.16.1-pend 前缀（libuvcpp h2/h3 探针）输出均为 `yes`。
+  - 新增 `h2_ws_backlog_test`：真实 loopback h2c WebSocket 对端在握手后停读，由
+    `h2_ws_transport` 依次发送：`h2 ws backlog: video 5 frames, drops 1`、
+    `h2 ws transport backlog: 0 failure(s)`；仅 256 KiB 文件块可入、下一块被拒、控制文本与
+    音频仍可发，恢复读取后全部送达。在 1.16.1-pend 上 0 失败；在 1.13.1 前缀上按设计
+    SKIP（77）。反向验证：把 `send_binary(channel)` 改回直通，同一用例 8 项失败并退出 1
+    （`video 64 frames, drops 0`）。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：146 项 100% 通过（2 项 skip：
+    `update_network` 与旧 libuvcpp 上的 `h2_ws_backlog`），18.40 s；
+    `molink-core-switchable-test` 57 checks / 0 failures；`molink-core --version` 报
+    0.12.504；`check-version-sources.sh`、platform branches / includes 全部通过。
+- 版本 0.12.504。
 
 ### 2026-12-19（直连 WebSocket 写入窗口按通道限额：视频 256 KiB、文件份额 256 KiB、控制预留 128 KiB）
 

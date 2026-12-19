@@ -1240,7 +1240,8 @@ async def relative_pointer_session(port: int, timeout: float) -> dict:
 
 async def host_clipboard_announce_session(port: int, aux_port: int, text: str,
                                           html: str, text_after: str,
-                                          timeout: float) -> dict:
+                                          timeout: float,
+                                          api_token: str = "") -> dict:
     """A copy made on this machine by another app reaches the viewer.
 
     Two cores share one X11 selection: the host under test, and a second core
@@ -1254,6 +1255,9 @@ async def host_clipboard_announce_session(port: int, aux_port: int, text: str,
     result: dict[str, Any] = {"error": None, "viewer_text": "",
                               "viewer_html": "", "aux_error": None,
                               "asked_after": False}
+    baseline = http_json(port, "/api/stats", token=api_token).get("clipboard") or {}
+    announced_before = int(baseline.get("announced") or 0)
+    unrouted_before = int(baseline.get("announced_unrouted") or 0)
 
     async def open_viewer(target_port: int, name: str):
         device = http_json(target_port, "/api/device")
@@ -1330,7 +1334,21 @@ async def host_clipboard_announce_session(port: int, aux_port: int, text: str,
     grace, _ = await open_viewer(aux_port, "functional-other-app-2")
     try:
         await set_clipboard(grace, text_after, "")
-        await asyncio.sleep(1.0)
+        # The host's X11 watcher sleeps 800 ms between polls and then reads
+        # the selection with a 400 ms budget, so a fixed one-second sleep can
+        # return before the second copy is counted. Wait for both announces
+        # to show up in /api/stats instead (the walk is capped, and the exact
+        # count is still asserted by the caller).
+        deadline = time.time() + max(5.0, timeout / 2)
+        while True:
+            now_clip = (http_json(port, "/api/stats",
+                                  token=api_token).get("clipboard") or {})
+            announced = int(now_clip.get("announced") or 0) - announced_before
+            unrouted = (int(now_clip.get("announced_unrouted") or 0) -
+                        unrouted_before)
+            if (announced >= 2 and unrouted >= 1) or time.time() >= deadline:
+                break
+            await asyncio.sleep(0.2)
         result["asked_after"] = True
     finally:
         await grace.close()
@@ -3385,7 +3403,7 @@ def main() -> int:
                     unrouted_before = int(clip.get("announced_unrouted") or 0)
                     ann = asyncio.run(host_clipboard_announce_session(
                         port, aux_port, host_text, host_html, after_text,
-                        args.timeout))
+                        args.timeout, api_token))
                     check(ann["error"] is None,
                           f"the host copy does not error the viewer "
                           f"({ann['error']})")
@@ -3426,7 +3444,7 @@ def main() -> int:
                                            token=api_token).get("clipboard") or {}
                         again = asyncio.run(host_clipboard_announce_session(
                             port, aux_port, tag, f"<p><b>{tag}</b></p>",
-                            tag + "-NOVIEWER", args.timeout))
+                            tag + "-NOVIEWER", args.timeout, api_token))
                         after = http_json(port, "/api/stats",
                                           token=api_token).get("clipboard") or {}
                         announced_step = (int(after.get("announced") or 0) -

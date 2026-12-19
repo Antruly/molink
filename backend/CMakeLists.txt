@@ -3294,6 +3294,28 @@ set_target_properties(molink-core-tcp-backlog-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME tcp_backlog COMMAND molink-core-tcp-backlog-test)
 
+# Shared websocket write window for the h1, h2 (RFC 8441) and h3 (RFC 9220)
+# writers, plus the compile-time probe for pending_send_bytes().
+add_executable(molink-core-ws-send-window-test
+  tests/ws_send_window_test.cpp
+)
+target_include_directories(molink-core-ws-send-window-test PRIVATE src)
+if(UVP_UVCPP_PREFIX)
+  target_include_directories(molink-core-ws-send-window-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+  if(EXISTS "${UVP_UVCPP_PREFIX}/include/http2/uvcpp_h2_ws_connection.h")
+    target_compile_definitions(molink-core-ws-send-window-test PRIVATE
+      MOLINK_HAVE_H2_WS=1)
+  endif()
+  if(EXISTS "${UVP_UVCPP_PREFIX}/include/http3/uvcpp_h3_ws_connection.h")
+    target_compile_definitions(molink-core-ws-send-window-test PRIVATE
+      MOLINK_HAVE_H3_WS=1)
+  endif()
+endif()
+set_target_properties(molink-core-ws-send-window-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME ws_send_window COMMAND molink-core-ws-send-window-test)
+
 # The relay/ICE split is pure routing: no libuvcpp and no sockets.
 add_executable(molink-core-switchable-test
   tests/switchable_transport_test.cpp
@@ -4027,6 +4049,41 @@ if(MOLINK_BUILD_CORE AND OpenSSL_FOUND)
   add_test(NAME ws_transport_backlog
     COMMAND molink-core-ws-transport-backlog-test)
   set_tests_properties(ws_transport_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# h2 extended-CONNECT writer under a stalled viewer: same channel split as
+# the h1 websocket writer, through a real loopback h2c WebSocket pair. Skips
+# (77) on libuvcpp releases without the h2 pending_send_bytes() probe.
+if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
+   EXISTS "${UVP_UVCPP_PREFIX}/include/http2/uvcpp_h2_ws_connection.h")
+  add_executable(molink-core-h2-ws-backlog-test
+    tests/h2_ws_backlog_test.cpp
+    src/transport/h2_ws_transport.cpp
+  )
+  target_include_directories(molink-core-h2-ws-backlog-test PRIVATE src)
+  target_include_directories(molink-core-h2-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+  target_link_directories(molink-core-h2-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/lib")
+  target_compile_definitions(molink-core-h2-ws-backlog-test PRIVATE
+    MOLINK_HAVE_H2_WS=1)
+  target_link_libraries(molink-core-h2-ws-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET})
+  set_target_properties(molink-core-h2-ws-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-h2-ws-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-h2-ws-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME h2_ws_backlog
+    COMMAND molink-core-h2-ws-backlog-test)
+  set_tests_properties(h2_ws_backlog PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Relay endpoint fallback is pure sequencing; it links libuvcpp only because
