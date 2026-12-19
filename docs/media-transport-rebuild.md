@@ -86,8 +86,8 @@ capture
       （文件份额 56–78%），见 2026-12-18 条目。直连 TCP 的主机侧与观众侧队列也按同一口径
       限额（视频让出 256 KiB 文件份额、控制预留 256 KiB），见 2026-12-18 条目。直连
       WebSocket 的 file/control/audio 写入同样按通道限额（视频 256 KiB、文件份额 256 KiB、
-      控制预留 128 KiB），h2 扩展 CONNECT 与 h3 WebSocket 写入共用同一份 `ws_send_window`
-      规则，见 2026-12-19 条目。
+      控制预留 128 KiB），h2 扩展 CONNECT、h3 WebSocket 与宿主侧框架会话适配器
+      `web_ws_transport` 写入共用同一份 `ws_send_window` 规则，见 2026-12-19 条目。
 
 验收：模拟丢包、慢接收端和大文件传输时，视频延迟不会随文件队列线性增长；文件入队失败不会跳过数据，并有自动化测试覆盖。
 
@@ -283,6 +283,38 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-19（宿主侧 h2/h3 浏览器会话共用写入窗口：`web_ws_transport`）
+
+- 0.12.504 给 h2/h3 连接适配器（`h2_ws_transport` / `h3_ws_transport`）加了通道份额，但宿主
+  `web_ws_transport` 仍把视频、文件、控制无界写入同一条会话：它是
+  `uvcpp_web_app::websocket_connect()` 注册的 extended CONNECT 处理器（浏览器经 h2/h3 连
+  `/ws/session` 走的就是这条），从不覆盖 `send_binary(channel)`/`send_text(channel)`，慢
+  浏览器下控制与文件块排在整个视频积压之后。
+- `web_ws_transport` 覆盖按通道的 `send_binary`/`send_text`，复用 `ws_send_window.h` 的
+  `ws_write_admit()` 与同一 640 KiB 窗口（control/audio 可用满、文件上限 512 KiB、视频上限
+  256 KiB，空队列时单帧超份额视频仍放行）；被拒视频计为 drop，文件块拒收由拉取循环重试，
+  control/audio 连整窗都放不下时以 1008 关闭（`websocket send backlog exceeded`）。
+- 积压量来自 libuvcpp 的 `uvcpp_web_ws_session::pending_send_bytes()`：框架层 h2/h3 适配器
+  转发底层 `uvcpp_h2_ws_connection` / `uvcpp_h3_ws_connection` 的计数（libuvcpp PR #191，
+  真实回环 h2 262154 / h3 524298 字节含 10 字节帧头，对端读取后回落到 0）。现行发布归档
+  （1.13.1 / 1.16.0）没有这个访问器，`connection_pending_send_bytes()` 模板探测失败时积压
+  按 0 计，行为与改前一致；带探针的 libuvcpp 上自动生效。
+- 证据：
+  - 新增 `web_ws_backlog_test`：真实 `uvcpp_web_app`（h2c）+ `uvcpp_web_ws_session` 处理器，
+    客户端握手后停读；由 `web_ws_transport` 依次发送：`web ws backlog: video 5 frames,
+    drops 1`、`web ws transport backlog: 0 failure(s)`；仅 256 KiB 文件块可入、下一块被拒、
+    控制文本与音频仍可发，恢复读取后全部送达。在 1.16.1-webpend 前缀上 0 失败；在 1.13.1
+    前缀上按设计 SKIP（77，输出 `SKIP: this libuvcpp has no web ws session
+    pending_send_bytes() probe`）。反向验证：把 `send_binary(channel)` 改回直通，同一用例
+    8 项失败并退出 1（`video 64 frames, drops 0`）。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-webws -R
+    "web_ws_backlog|h2_ws_backlog|ws_send_window"`：3 项 100% 通过，0.37 s；
+    1.16.1-webpend 前缀下 `molink-core`、`molink-core-web-ws-backlog-test` 全部重新编译通过。
+  - libuvcpp PR #191：`web_app_h2_ws_func` / `web_app_h3_ws_func` 各加一段真实回环探针；
+    `ctest -R "h2_ws|http3_ws|web_app_h2_ws|web_app_h3_ws|web_ws_ext"` 6 项全过，
+    `check_docs` / `check_doc_versions` / `check_doc_lines` 全过。
+  - `check-version-sources.sh`、platform branches / includes 全过；版本 0.12.506。
 
 ### 2026-12-19（宿主剪贴板宣布计数探针改为等计数落地）
 

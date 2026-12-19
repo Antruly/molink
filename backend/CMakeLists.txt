@@ -4086,6 +4086,44 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
   set_tests_properties(h2_ws_backlog PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# Framework-side extended-CONNECT writer under a stalled viewer: the host
+# wraps uvcpp_web_app::websocket_connect() sessions in web_ws_transport, and
+# that adapter now shares the same channel window as the h1/h2/h3 connection
+# writers. Skips (77) on libuvcpp releases without the session-level
+# pending_send_bytes() probe.
+if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
+   EXISTS "${UVP_UVCPP_PREFIX}/include/http2/uvcpp_h2_ws_connection.h" AND
+   EXISTS "${UVP_UVCPP_PREFIX}/include/webapp/uvcpp_web_ws.h")
+  add_executable(molink-core-web-ws-backlog-test
+    tests/web_ws_backlog_test.cpp
+    src/transport/web_ws_transport.cpp
+  )
+  target_include_directories(molink-core-web-ws-backlog-test PRIVATE src)
+  target_include_directories(molink-core-web-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+  target_link_directories(molink-core-web-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/lib")
+  target_compile_definitions(molink-core-web-ws-backlog-test PRIVATE
+    MOLINK_HAVE_H2_WS=1)
+  target_link_libraries(molink-core-web-ws-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET})
+  set_target_properties(molink-core-web-ws-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-web-ws-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-web-ws-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME web_ws_backlog
+    COMMAND molink-core-web-ws-backlog-test)
+  set_tests_properties(web_ws_backlog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Relay endpoint fallback is pure sequencing; it links libuvcpp only because
 # the ladder owns the per-attempt timer.
 if(MOLINK_BUILD_CORE)
