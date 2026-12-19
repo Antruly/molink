@@ -284,6 +284,25 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（drag 探针跟随 WebSocket → WebTransport 升级后的新会话）
+
+- `Functional` 在 main 上的 `drag` 作业偶发失败（run `50509626164`）：报告已识别
+  `transport webtransport`、页面记录了 1976 次 pointermove / 1426 条 input 消息，但宿主
+  时间线为 0 条，并报 `session opened 1x / closed 1x during the run`。原因是页面先建
+  WebSocket 会话，再升级到 WebTransport；升级会在宿主新开一个会话并关闭旧会话，而
+  `tools/drag_probe.py` 在连接后立刻从宿主日志取 session_id，偶尔取到升级前那个 socket
+  会话，后续输入都记在新会话上，时间线就读成空。
+- 探针把「从宿主日志找最新会话」抽成 `latest_session_id()`，等待会话阶段与解析时间线前都
+  用它；解析前重新读取一次宿主日志，跟随升级后的会话。自检新增：socket 会话被 WebTransport
+  会话替换后，时间线必须按新会话的 id 解析。
+- 证据：
+  - 本机 `DISPLAY=:99` 用 X11 构建（`input=xtest`）连跑 8 次 4 秒 drag 探针，8/8 PASS，
+    其中 5 次打印 `host session ... (replaces ... after the transport upgrade)`；
+    修复前 5 次里复现 1 次同样的 0 移动失败，宿主日志显示输入全部落在升级后的新会话上。
+  - `python3 tools/drag_probe.py --self-test` PASS；
+    `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.524`。
+- 版本 0.12.524。
+
 ### 2026-12-20（pointer lock 作业也要求页面真的走 WebTransport）
 
 - 0.12.521 / 0.12.522 让 Linux `drag` 与 `drag-windows` 都要求 WebTransport，但两个

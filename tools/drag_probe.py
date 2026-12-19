@@ -871,6 +871,24 @@ def session_transport(lines: list[str]) -> str:
     return "websocket"
 
 
+def latest_session_id(lines: list[str]) -> str | None:
+    """The newest host session in @p lines, or None.
+
+    The page connects on a WebSocket and then upgrades to WebTransport, which
+    opens a second host session and closes the first with
+    reason="switched to webtransport". That upgrade lands a moment after the
+    first session.open, so a probe that fixes the session id right at connect
+    time can keep watching the socket session while the input lands on its
+    replacement. Reading the host log again when the timeline is parsed
+    follows the upgrade instead of racing it.
+    """
+    for line in reversed(lines):
+        found = re.search(r"session\.open .*session_id=([A-Z0-9-]+)", line)
+        if found:
+            return found.group(1)
+    return None
+
+
 def summary_json(*, verdict: str, problems: list, core: dict, run: dict,
                  page: dict, client: dict | None = None,
                  host: dict | None = None, chrome: dict | None = None,
@@ -1539,6 +1557,24 @@ def selftest() -> int:
                            page={}, transport="webtransport")
     if carried.get("transport") != "webtransport":
         failures.append("json: the carrier is missing from the report")
+    # Carrier upgrade: the page opens a socket session, then upgrades onto
+    # WebTransport, which opens a second session and closes the first. The
+    # drag lands on the newer session, so the probe has to resolve it from the
+    # host log instead of keeping the id it read at connect time.
+    upgraded = [
+        "2026-12-19T13:46:00.000+08:00 INFO session.open peer=::ffff:127.0.0.1 intent=desktop session_id=WS0000000001",
+        "2026-12-19T13:46:00.200+08:00 INFO session.open peer=webtransport intent=desktop session_id=WT0000000002",
+        "2026-12-19T13:46:00.205+08:00 INFO session.close peer=::ffff:127.0.0.1 session_id=WS0000000001 close_code=1000 reason=\"switched to webtransport\"",
+        _diag_line(base + 0.020, "WT0000000002", "phase=start"),
+        _diag_line(base + 0.200, "WT0000000002", "phase=end"),
+    ]
+    if latest_session_id(upgraded) != "WT0000000002":
+        failures.append(f"upgrade: latest session {latest_session_id(upgraded)!r}, "
+                        "expected the WebTransport one")
+    moved = parse_drag(upgraded, "WT0000000002")
+    if (len(moved["starts"]), len(moved["ends"]), moved["closes"]) != (1, 1, 0):
+        failures.append(f"upgrade: the WebTransport session timeline was "
+                        f"misread: {moved}")
     # Gaps keep the widest windows, in the report's order.
     many = [{"seconds": 0.01 * i, "side": "client", "seen": 1,
              "dispatched": 2} for i in range(20)]
@@ -1724,11 +1760,7 @@ async def run(args: argparse.Namespace) -> int:
         session_id = None
         for _ in range(50):
             lines = core.diag_log().read_text(errors="replace").splitlines()
-            for line in reversed(lines):
-                found = re.search(r"session.open .*session_id=([A-Z0-9-]+)", line)
-                if found:
-                    session_id = found.group(1)
-                    break
+            session_id = latest_session_id(lines)
             if session_id:
                 break
             await asyncio.sleep(0.2)
@@ -1862,6 +1894,12 @@ async def run(args: argparse.Namespace) -> int:
             burst["rate"] = (burst["messages"] / burst_seconds
                              if burst_seconds > 0 else 0.0)
         lines = core.diag_log().read_text(errors="replace").splitlines()
+        # Follow a WebSocket -> WebTransport upgrade that opened its own host
+        # session after the id was first read at connect time.
+        latest = latest_session_id(lines)
+        if latest is not None and latest != session_id:
+            print(f"host session {latest} (replaces {session_id} after the transport upgrade)")
+            session_id = latest
         drag = parse_drag(lines, session_id)
         starts, ends, moves = drag["starts"], drag["ends"], drag["moves"]
         recvs, lags = drag["recvs"], drag["lags"]
