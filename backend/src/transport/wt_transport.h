@@ -71,6 +71,11 @@ class wt_transport final : public session_transport {
   /// have separate write windows, so a file transfer can be waiting with no
   /// control bytes pending; both count toward the viewer's backlog.
   std::size_t video_backlog_bytes() const override;
+  /// Bytes waiting on the control stream alone: terminal output, clipboard
+  /// replies and oversize video frames the peer has not acknowledged. The
+  /// file stream has its own queue and is deliberately excluded, so a slow
+  /// file transfer does not look like late control traffic.
+  std::size_t control_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;

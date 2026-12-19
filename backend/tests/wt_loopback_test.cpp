@@ -407,6 +407,13 @@ int main() {
            "the backlog includes the bytes queued on the file stream");
     expect(server_link->take_video_drops() == 0,
            "a refused file chunk is not counted as a video drop");
+    const std::size_t file_only_control_backlog =
+        server_link->control_backlog_bytes();
+    std::printf("wt reliable: file-only control backlog=%zu B\n",
+                file_only_control_backlog);
+    expect(file_pending > 0 &&
+               file_only_control_backlog + file_pending <= file_backlog,
+           "file stream bytes are not reported as control backlog");
 
     const std::vector<uint8_t> control_chunk = payload_packet(
         molink::protocol::packet_type::control, 80 * 1024, 0x55);
@@ -439,6 +446,14 @@ int main() {
                           static_cast<std::size_t>(control_ok) *
                               control_chunk.size(),
            "the video backlog sums the control and file streams");
+    const std::size_t control_backlog = server_link->control_backlog_bytes();
+    std::printf("wt reliable: control backlog=%zu B\n", control_backlog);
+    expect(control_backlog >=
+               static_cast<std::size_t>(control_ok) * control_chunk.size(),
+           "the control backlog reports the bytes waiting on the control "
+           "stream");
+    expect(control_backlog < backlog,
+           "the control backlog excludes the file stream");
 
     int control_refused = 0;
     for (int i = 0; i < 5; ++i) {

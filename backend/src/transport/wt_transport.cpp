@@ -189,6 +189,12 @@ std::size_t wt_transport::video_backlog_bytes() const {
   return stream_pending(reliable_) + stream_pending(file_stream_);
 }
 
+std::size_t wt_transport::control_backlog_bytes() const {
+  // Only the control stream: the file stream's pending bytes belong to the
+  // file transfer and are reported through video_backlog_bytes() alone.
+  return stream_pending(reliable_);
+}
+
 bool wt_transport::send_text(const std::string& text) {
   if (!admit_reliable(transport_channel::control, reliable_, text.size())) {
     return false;

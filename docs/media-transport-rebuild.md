@@ -284,6 +284,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（WebTransport 控制流在途字节计入 `control_backlog_bytes`）
+
+- 0.12.514/515 给 WebTransport 的两条可靠流按通道限额并把控制流与文件流的待发字节
+  之和报进 `video_backlog_bytes()`，但 `control_backlog_bytes()` 仍用基类默认值恒返回 0：
+  `/api/stats` 里 WebTransport 会话的控制积压永远是 0，控制流（终端输出、剪贴板回复、
+  超过 datagram 上限的视频帧）被对端堵住时只能在视频积压里看到一个混合数。
+- `wt_transport::control_backlog_bytes()` 返回控制流 `reliable_` 的待发字节
+  `stream_pending(reliable_)`（走同一条 h3 raw-stream 探针）；文件流待发字节仍只计入
+  `video_backlog_bytes()`，慢文件传输不会被当成控制延迟。
+- 证据：
+  - `build-h3pend/molink-core-wt-loopback-test`（带 h3 raw-stream 探针）输出
+    `wt reliable: file-only control backlog=3095 B`、
+    `wt reliable: control backlog=330903 B`、`0 failure(s)`；断言仅文件流排队时
+    控制积压 + 文件在途 <= 视频积压（不含文件字节），四个 80 KiB 控制包入队后
+    控制积压 >= 320 KiB 且小于视频积压（不含文件流）。
+  - 反向验证：把 `control_backlog_bytes()` 改为恒返回 0 重编，同一用例报
+    `FAIL: the control backlog reports the bytes waiting on the control stream`
+    （`1 failure(s)`）；恢复后 `0 failure(s)`。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`molink-core --version` 报
+    0.12.517；`tools/check-version-sources.sh` 报 0.12.517，platform gates 两项通过。
+- 版本 0.12.517。
+- 下一步：等 0.12.507 的 24 小时长稳跑满（12-20 12:08）后读 `.report`，合格则勾选
+  M4 的 24 小时项。
+
 ### 2026-12-19（P2P 切换后 relay 上的在途视频积压计入会话读数和瓦片压力）
 
 - `switchable_transport` 在 ICE 切换后把 `video_backlog_bytes()` 交给 `active_`（ICE），
