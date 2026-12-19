@@ -286,7 +286,8 @@ jobs:
             --core backend/build/molink-core \
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)" \
-            --seconds 30 --interval-ms 20 --max-gap-ms 800
+            --seconds 30 --interval-ms 20 --max-gap-ms 800 \
+            --require-webtransport
 
       - name: Scroll acceptance (10 s, real client, scrollable window)
         run: |

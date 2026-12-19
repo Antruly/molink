@@ -856,13 +856,29 @@ def _latency(block: dict) -> dict:
     return out
 
 
+def session_transport(lines: list[str]) -> str:
+    """Which transport carried the page's session, read from the host log.
+
+    The page starts on a WebSocket and, when the host offers WebTransport,
+    opens a second session on it and closes the first with
+    reason="switched to webtransport". A host log with a WebTransport
+    session.connect therefore means the page changed carriers; anything else
+    means it stayed on the plain WebSocket.
+    """
+    for line in lines:
+        if "session.connect" in line and "proto=webtransport" in line:
+            return "webtransport"
+    return "websocket"
+
+
 def summary_json(*, verdict: str, problems: list, core: dict, run: dict,
                  page: dict, client: dict | None = None,
                  host: dict | None = None, chrome: dict | None = None,
                  picture: dict | None = None, gaps: list | None = None,
                  gap_limit: int = 10, burst: dict | None = None,
                  applied_per_s: float | None = None,
-                 drag_start_ms: float = 0.0) -> dict:
+                 drag_start_ms: float = 0.0,
+                 transport: str | None = None) -> dict:
     """The whole run as one object: every number the report prints, keyed.
 
     `run` carries the sweep's own settings and totals (`seconds`,
@@ -899,6 +915,8 @@ def summary_json(*, verdict: str, problems: list, core: dict, run: dict,
         "page": {key: int(page.get(key) or 0) for key in
                  ("down", "move", "up", "cancel", "lost")},
     }
+    if transport is not None:
+        entry["transport"] = transport
     if client is not None:
         entry["client"] = _latency(client)
         entry["client"].update({"messages": int(client.get("messages") or 0),
@@ -1511,6 +1529,16 @@ def selftest() -> int:
         failures.append(f"json: an empty run invented sections: {sorted(lean)}")
     if lean["core"] or lean["run"]["gaps"]:
         failures.append("json: an empty run wrote an empty core/gap list")
+    # Carrier: a plain WebSocket log has no WebTransport connect; an upgrade
+    # leaves the WebTransport session.connect in the host log.
+    ws_only = ["INFO session.connect peer=::ffff:127.0.0.1 port=1 proto=websocket path=direct"]
+    with_wt = ws_only + ["INFO session.connect peer=webtransport port=0 proto=webtransport path=direct"]
+    if session_transport(ws_only) != "websocket" or session_transport(with_wt) != "webtransport":
+        failures.append("transport: the host log carrier was misread")
+    carried = summary_json(verdict="pass", problems=[], core={}, run={},
+                           page={}, transport="webtransport")
+    if carried.get("transport") != "webtransport":
+        failures.append("json: the carrier is missing from the report")
     # Gaps keep the widest windows, in the report's order.
     many = [{"seconds": 0.01 * i, "side": "client", "seen": 1,
              "dispatched": 2} for i in range(20)]
@@ -1917,6 +1945,13 @@ async def run(args: argparse.Namespace) -> int:
                                       budget_per_s=args.burst_rate_budget)
             if complaint:
                 problems.append(complaint)
+        transport = session_transport(
+            core.diag_log().read_text(errors="replace").splitlines())
+        if args.require_webtransport and transport != "webtransport":
+            problems.append(
+                "the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"
+            )
 
         # The high-frequency pass' applied rate, computed once: both the report
         # line and the JSON carry it.
@@ -1939,7 +1974,7 @@ async def run(args: argparse.Namespace) -> int:
                 chrome=waits if waits["samples"] else None,
                 picture=picture if picture["samples"] else None,
                 gaps=verdicts, burst=burst, applied_per_s=applied_per_s,
-                drag_start_ms=started * 1000.0))
+                drag_start_ms=started * 1000.0, transport=transport))
 
         print()
         print("--- host timeline -------------------------------------------")
@@ -1993,6 +2028,7 @@ async def run(args: argparse.Namespace) -> int:
             if burst["replaced"] == 0:
                 print("  note   the high-frequency pass never merged two moves "
                       "into one frame; the queue was not exercised")
+        print(f"  transport {transport}")
         print(f"  log    {core.diag_log()}")
         if summary_path:
             print(f"  json   {summary_path}")
@@ -2036,6 +2072,10 @@ def main() -> int:
                         help="write the whole report as one JSON object to "
                              "this path (also on failure), so two runs or two "
                              "builds can be diffed instead of compared by eye")
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session, i.e. the page stayed on the WebSocket "
+                             "instead of exercising the WebTransport path")
     parser.add_argument("--start-x", type=float, default=0.06)
     parser.add_argument("--start-y", type=float, default=0.06)
     parser.add_argument("--end-x", type=float, default=0.94)
