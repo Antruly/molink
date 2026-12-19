@@ -284,6 +284,35 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（多查看端探针记录会话载体）
+
+- 0.12.533 让 `tools/stream_probe.py` 写明载体，但同一个 `linux` 作业里的
+  `tools/multi_viewer_probe.py`（两个查看端在真实 X11 采集上同时走 VP9/VP8 两档）仍只在
+  报告里列帧数、统计与编码器行：它用 `websockets` 直连 `/ws/session`，读者无法确认两个
+  会话真的落在宿主上、走的是哪条路径。
+- 探针复用 `drag_probe.session_transport()` 与 `host_session_seen()` 读宿主
+  `molink-*.log`，摘要打印 `  transport websocket|webtransport`，判定要求载体已记录
+  （日志里没有 `session.connect` / `session.open` 或载体未知即 FAIL）。与 `stream_probe`
+  一致不加 `--require-webtransport`：无浏览器的协议客户端覆盖的就是 WebSocket 路径。
+- 新增 `--self-test`（7 项：双查看端仅 WebSocket 与带 WebTransport 会话的日志读取、
+  载体判定正反两向、无会话日志不算有载体、有 `session.connect` 的日志算有载体）；
+  `Functional` 的 `linux` 作业在 Multi-viewer acceptance 前先跑自检。
+- 证据：
+  - `python3 tools/multi_viewer_probe.py --self-test` 输出
+    `multi-viewer probe self-test: 7 checks passed`。
+  - 本机真机（`backend/build/molink-core`，X11 采集 `x11-shm`，`--display :0`，
+    `--seconds 2`）：`  transport websocket`、
+    `viewer A frames: 62 (deflate_bgra=2, vp9_stream=60)`、
+    `viewer B frames: 61 (deflate_bgra=1, vp8_stream=60)`、
+    `stats after A left: stream_codec=vp8 stream_frames=122 (was 60 for vp8)`、
+    `ok: carrier recorded: websocket`、`MULTI VIEWER PROBE: PASS`。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.534`；
+    `check-platform-branches.py` / `check-platform-includes.py` 通过。
+- 剩余仍未记录载体的协议探针：`tools/cursor_probe.py`、`tools/clipboard_image_text_probe.py`、
+  `tools/functional_suite.py`、`tools/capture_watch_probe.py`、`tools/telegram_*_probe.py`、
+  `tools/ipv6_probe.py`、`tools/display_probe.py`，以及 QUIC 专用的 `tools/quic_probe.py`。
+- 版本 0.12.534。
+
 ### 2026-12-20（stream 探针记录会话载体）
 
 - 0.12.521–0.12.532 让浏览器页面探针都记录并要求载体、并让 download 探针写明它覆盖的兼容
