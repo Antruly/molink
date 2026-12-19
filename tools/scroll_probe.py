@@ -80,6 +80,7 @@ from drag_probe import (  # noqa: E402 - needs the sys.path line above
     Core,
     find_chrome,
     picture_age,
+    session_transport,
     wait_for,
 )
 
@@ -248,6 +249,20 @@ def session_count(lines: list[str]) -> int:
     return sum(1 for session_id in opened if session_id not in upgraded)
 
 
+def transport_complaint(transport: str, required: bool) -> list[str]:
+    """The failure a run owes when the page never took the WebTransport leg.
+
+    The acceptance is about the wheel reaching the application, so it would
+    pass just as well over the compatibility WebSocket. When a job requires
+    the modern carrier, a host log without a WebTransport session.connect has
+    to fail instead of quietly covering only the fallback path.
+    """
+    if required and transport != "webtransport":
+        return ["the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"]
+    return []
+
+
 def frames_window(samples: list, since_ms: float | None,
                   until_ms: float | None = None) -> tuple[int, float]:
     """Frame count and widest inter-frame gap inside the scroll window.
@@ -313,8 +328,9 @@ def summarize(evals: list[float]) -> dict:
 
 
 def summary_json(*, verdict: str, problems: list[str], core: dict, run: dict,
-                 send: dict, app: dict, picture: dict, frames: dict) -> dict:
-    return {
+                 send: dict, app: dict, picture: dict, frames: dict,
+                 transport: str | None = None) -> dict:
+    payload = {
         "verdict": verdict,
         "problems": list(problems),
         "core": {key: core[key] for key in
@@ -337,6 +353,9 @@ def summary_json(*, verdict: str, problems: list[str], core: dict, run: dict,
         "picture": picture,
         "frames": frames,
     }
+    if transport is not None:
+        payload["transport"] = transport
+    return payload
 
 
 def write_summary(path: str | Path, payload: dict) -> Path:
@@ -530,6 +549,7 @@ async def run(args: argparse.Namespace) -> int:
         # one session, an upgrade onto WebTransport supersedes the first
         # socket session, and a reconnect during the scroll would add another).
         sessions = session_count(lines)
+        transport = session_transport(lines)
         scroll_before = float(before["y"])
         scroll_after = float(after["y"])
         scrolled = scroll_after - scroll_before
@@ -542,6 +562,7 @@ async def run(args: argparse.Namespace) -> int:
             drift_px=drift, still_ms=freeze_ms, min_ratio=args.min_ratio,
             max_frame_gap=args.max_frame_gap_ms, min_frames=args.min_frames,
             max_still=args.max_still_ms)
+        problems.extend(transport_complaint(transport, args.require_webtransport))
 
         send_block = {"messages": int(send_state.get("messages") or 0),
                       "notches": int(send_state.get("notches") or 0),
@@ -570,6 +591,7 @@ async def run(args: argparse.Namespace) -> int:
         else:
             print("  picture no frame-age samples; the page never applied a frame")
         print(f"  session opened {sessions} time(s)")
+        print(f"  transport {transport}")
 
         verdict = "FAIL" if problems else "PASS"
         for problem in problems:
@@ -582,7 +604,7 @@ async def run(args: argparse.Namespace) -> int:
                 run={"seconds": seconds, "interval_ms": args.interval_ms,
                      "dispatched": dispatched, "notches": notches},
                 send=send_block, app=app_block, picture=picture,
-                frames=frames_block)
+                frames=frames_block, transport=transport)
             print(f"report: {write_summary(args.json, payload)}")
         return 0 if not problems else 1
     finally:
@@ -642,6 +664,28 @@ def selftest() -> int:
     ]
     check(session_count(plain_reconnect) == 2,
           "a second session that was not upgraded still counts")
+    ws_only = [
+        '2026-12-19T13:46:00.000+08:00 INFO session.connect peer=127.0.0.1 '
+        'proto=websocket',
+        '2026-12-19T13:46:00.100+08:00 INFO session.open peer=127.0.0.1 '
+        'session_id=AAA',
+    ]
+    with_wt = ws_only + [
+        '2026-12-19T13:46:00.200+08:00 INFO session.connect peer=webtransport '
+        'proto=webtransport',
+        '2026-12-19T13:46:00.300+08:00 INFO session.open peer=webtransport '
+        'session_id=BBB',
+    ]
+    check(session_transport(ws_only) == "websocket"
+          and session_transport(with_wt) == "webtransport",
+          "the host log carrier is read as webtransport only when it says so")
+    check(not transport_complaint("websocket", False),
+          "a WebSocket run passes when the job does not require WebTransport")
+    check(any("stayed on the WebSocket" in p
+              for p in transport_complaint("websocket", True)),
+          "--require-webtransport refuses a WebSocket run")
+    check(not transport_complaint("webtransport", True),
+          "--require-webtransport accepts a WebTransport run")
 
     runaway = scroll_verdict(dispatched=100, app_notches=100, scrolled_px=3000,
                              live_frames=60, max_frame_gap_ms=80, sessions=1,
@@ -701,6 +745,9 @@ def main() -> int:
     # and stop. `--rows 1` is the negative control: the app still receives the
     # notches but has nothing to scroll, which the verdict must call out.
     parser.add_argument("--rows", type=int, default=CONTENT_ROWS)
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on WebSocket)")
     parser.add_argument("--json", default="")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--code", default="scrollprobe0c0ffee5a5a5a5a5a5a5a5")
