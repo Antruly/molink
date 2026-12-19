@@ -437,6 +437,16 @@ jobs:
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)"
 
+      # The Telegram settings tab and its nav dot in all three bind states
+      # (disabled / waiting / bound) against a fake Bot API, followed by a
+      # real /bind from the bot chat and the panel's 刷新 button.
+      - name: Settings page Telegram bind states acceptance
+        run: |
+          xvfb-run -a python3 tools/telegram_ui_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)"
+
   windows:
     runs-on: windows-latest
     steps:
