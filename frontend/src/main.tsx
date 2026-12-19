@@ -4,6 +4,7 @@ import App from './App'
 import { initialTheme } from './store/app'
 import { installShellKeys } from './lib/shell-keys'
 import { installFrameAgeProbe } from './lib/frame-age'
+import { installCursorPositionProbe } from './lib/cursor-position-probe'
 import './i18n'
 import './lib/diag-log'
 import './index.css'
@@ -14,6 +15,9 @@ installShellKeys()
 // Frame ages are only read by a probe (the drag report); installing the
 // reader costs one object on `window`.
 installFrameAgeProbe()
+// The pointer-lock probe reads the host's cursor reports from here, so they
+// stay visible after the session moves onto WebTransport.
+installCursorPositionProbe()
 
 // Apply the persisted theme before the first paint: the core uses a new port
 // every launch, so localStorage is empty on a fresh origin and the theme comes

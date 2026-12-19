@@ -2097,10 +2097,10 @@ async def run(args: argparse.Namespace) -> int:
         await cdp.open()
         await cdp.send("Runtime.enable")
         await cdp.send("Page.enable")
-        # Cursor reports come back from the host on the page's own socket.
-        # Reading them at the protocol level (CDP) keeps the criterion on the
-        # host's message instead of on the page's copy of it -- and it works
-        # for a socket the page opened before any script could hook it.
+        # Cursor reports come back from the host on whatever transport the
+        # session is using, so they are read from the page's own record of
+        # them (see below); the socket frames still give us `welcome` while
+        # the session is still on the socket.
         cursor_reports: list[dict] = []
         # The welcome says whether this host draws the remote cursor at all
         # (`tiles.remote_cursor`). A host whose capture does not provide the
@@ -2439,6 +2439,25 @@ async def run(args: argparse.Namespace) -> int:
         # the sweep began *is* the landing point -- waiting for a newer one
         # would wait forever on a pointer that came to rest. The criterion is a
         # second view of the same point the X read above measured.
+        #
+        # The page records every `cursor-position` it handles; reading that
+        # buffer covers both transports, while the CDP socket frames above
+        # only see the reports that arrived before the session moved onto
+        # WebTransport. Both clocks are on this machine, so only the page's
+        # skew against ours is subtracted.
+        page_now_ms = float(await cdp.eval("Date.now()") or 0)
+        skew_s = page_now_ms / 1000.0 - time.time()
+        page_reports = await cdp.eval(
+            "window.__molinkCursorPositions"
+            " ? window.__molinkCursorPositions.read() : null") or []
+        for report in page_reports:
+            if report.get("visible") is not True:
+                continue
+            cursor_reports.append({
+                "x": int(report.get("x") or 0),
+                "y": int(report.get("y") or 0),
+                "at": float(report.get("atMs") or 0) / 1000.0 - skew_s,
+            })
         fresh: list[dict] = [r for r in cursor_reports if r["at"] >= sweep_started]
         deadline = time.time() + 1.5
         while not fresh and time.time() < deadline:

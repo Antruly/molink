@@ -22,6 +22,7 @@ import {
 } from './p2p-video-health'
 import { logDiag } from './diag-log'
 import { noteFrameAge } from './frame-age'
+import { noteCursorPosition } from './cursor-position-probe'
 import { kNeverPainted, tilesHoldStream } from './stream-tiles'
 import {
   TERM_FRAME_OUTPUT,
@@ -2545,6 +2546,11 @@ export class MolinkClient {
         break
       }
       case 'cursor-position':
+        noteCursorPosition({
+          x: message.x ?? 0,
+          y: message.y ?? 0,
+          visible: message.visible !== false,
+        })
         this.handlers.onCursorPosition?.({
           x: message.x ?? 0,
           y: message.y ?? 0,
