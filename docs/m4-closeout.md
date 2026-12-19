@@ -461,6 +461,22 @@ soak progress: running
 同样的单周期读超时（探针 10 s 读等）一样属于共同宿主机卡顿，不是宿主崩溃；但按
 `tools/soak_report.py` 规则 `failed=1` 即 FAIL，本轮不能作为 M4 的 24h 验收证据。
 
+2026-12-19 14:15 跑满 24h，启动器写出 `soak-2026-12-18.log.report`：
+
+```
+soak report: FAIL
+  host: version=0.12.486 platform=linux core=/home/zwy/dev/molink-cc-window/backend/build/molink-core sha256=33c7de34…
+  binary: sha256=33c7de34… size=11263960 (/home/zwy/molink-soak/molink-core-0.12.486-33c7de34)
+  cycles=114605 ok=114604 failed=1 elapsed=86400.2s
+  welcome latency p50=1ms p95=3ms
+  host rss start=23.8MB peak=48.3MB end=19.0MB growth=-4.8MB slope=-0.92MB/h samples=114606
+  problem: failed=1 cycles did not succeed
+  problem: ok=114604 does not match cycles=114605
+```
+
+114605 个周期里 114604 个成功、1 个失败（第 102522 周期），欢迎延迟 1/3 ms，峰值 48.3MB
+（预算 600MB）、斜率 -0.92MB/h 都在门槛内；判定仍为 FAIL。
+
 ### 0.12.507 重跑（2026-12-19 12:08 起，进行中）
 
 用当前 main 的 0.12.507 重新起一轮 24h（`backend/build` 重编后 `ctest` 138 项全过，
