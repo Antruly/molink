@@ -124,6 +124,7 @@ from drag_probe import (  # noqa: E402
     Cdp,
     Core,
     find_chrome,
+    session_transport,
     wait_for,
     write_summary,
 )
@@ -1922,6 +1923,21 @@ def selftest() -> int:
                                                  for p in no_cursor["problems"]):
         failures.append("a run without any cursor report passed: %s" % no_cursor["problems"])
 
+    # Carrier: the host log says whether the page upgraded to WebTransport. A
+    # plain WebSocket log satisfies the ordinary run, but a job that requires
+    # the modern carrier has to fail on it.
+    ws_only = ["INFO session.connect peer=::ffff:127.0.0.1 port=1 proto=websocket path=direct"]
+    with_wt = ws_only + ["INFO session.connect peer=webtransport port=0 proto=webtransport path=direct"]
+    if session_transport(ws_only) != "websocket" or session_transport(with_wt) != "webtransport":
+        failures.append("transport: the host log carrier was misread")
+    if transport_complaint("websocket", False):
+        failures.append("transport: a WebSocket run failed without --require-webtransport")
+    if not any("stayed on the WebSocket" in p
+               for p in transport_complaint("websocket", True)):
+        failures.append("transport: --require-webtransport did not refuse a WebSocket run")
+    if transport_complaint("webtransport", True):
+        failures.append("transport: a WebTransport run was refused")
+
     # The rendered lines name the three numbers a reader needs.
     rendered = report_lines(good)
     for needle in ("lock   held", "24 rel messages", "moved +240/+96 px",
@@ -1981,8 +1997,22 @@ def selftest() -> int:
           "plain, modifier the page never pressed, modifier carrying a "
           "position, shifted click the host never saw, shifted click left "
           "down, missing cursor report, cursor landing "
-          "point, Windows modifier-mask conversion, report lines)")
+          "point, Windows modifier-mask conversion, page carrier, report lines)")
     return 0
+
+
+def transport_complaint(transport: str, required: bool) -> list[str]:
+    """The failure a run owes when the page never took the WebTransport leg.
+
+    The acceptance is about the locked page's motion, so it would pass just as
+    well over the compatibility WebSocket. When a job requires the modern
+    carrier, a host log without a WebTransport session.connect has to fail
+    instead of quietly covering only the fallback path.
+    """
+    if required and transport != "webtransport":
+        return ["the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"]
+    return []
 
 
 def parse_session(lines: list[str], session_id: str) -> dict:
@@ -2704,6 +2734,7 @@ async def run(args: argparse.Namespace) -> int:
                 session_id = hit.group(1)
                 break
         session = parse_session(lines, session_id) if session_id else None
+        transport = session_transport(lines)
 
         result = judge(
             dispatched=dispatched, rect=rel_lock,
@@ -2717,11 +2748,16 @@ async def run(args: argparse.Namespace) -> int:
             burst=burst, session=session, inputs=inputs, cursor=cursor_state,
             clicks=clicks, drag=drag, modifier_clicks=modifier_clicks,
             lock_move=lock_move)
+        for complaint in transport_complaint(transport, args.require_webtransport):
+            result["problems"].append(complaint)
+        if result["problems"]:
+            result["verdict"] = "fail"
 
         print()
         print("--- pointer lock -------------------------------------------")
         for line in report_lines(result):
             print(line)
+        print(f"  transport {transport}")
         claimed = result["page"]
         if claimed["claim_from"] == "browser":
             # Say it once, and only when it matters: the renderer reported more
@@ -2758,6 +2794,7 @@ async def run(args: argparse.Namespace) -> int:
             # a report that does not say which one it was is ambiguous about
             # what a difference means.
             payload["host_input"] = cursor.backend
+            payload["transport"] = transport
             # The per-message steps, so a surprising total can be read instead
             # of re-run: one warp-sized first step looks nothing like a queue
             # that scales every step.
@@ -2832,6 +2869,9 @@ def main() -> int:
                         help="negative control: lift each modifier before its "
                              "click, the way a client that loses it would")
     parser.add_argument("--lock-timeout", type=float, default=8.0)
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on WebSocket)")
     parser.add_argument("--json")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--host-self-check", action="store_true",
