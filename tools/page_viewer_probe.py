@@ -50,7 +50,12 @@ try:
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
 
-from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402 - sys.path above
+from drag_probe import (  # noqa: E402 - sys.path above
+    Cdp,
+    find_chrome,
+    session_transport,
+    wait_for,
+)
 from multi_viewer_probe import (  # noqa: E402 - reuse the sibling probe
     CODEC_VP8_STREAM,
     CODEC_VP9_STREAM,
@@ -190,6 +195,10 @@ class Host:
                 "--tcp-data-port", str(self.port + 2),
                 "--udp-port", str(self.port + 3),
                 "--http3-port", str(self.port + 4),
+                # A fixed default would collide with any other core running
+                # on the machine and silently send the page back to the
+                # socket, so this host takes its own WebTransport port.
+                "--webtransport-port", str(free_port()),
                 "--no-input",
                 "--no-clipboard",
                 "--capture-fps", str(self.capture_fps),
@@ -250,6 +259,20 @@ class Host:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+
+
+def transport_complaint(transport: str, required: bool) -> list[str]:
+    """The failure a run owes when the page never took the WebTransport leg.
+
+    The decoding and second-rung checks would pass just as well over the
+    compatibility WebSocket. When a job requires the modern carrier, a host
+    log without a WebTransport session.connect has to fail instead of quietly
+    covering only the fallback path.
+    """
+    if required and transport != "webtransport":
+        return ["the page stayed on the WebSocket; the host log has no "
+                "WebTransport session.connect"]
+    return []
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -508,6 +531,17 @@ async def run(args: argparse.Namespace) -> int:
                   for line in encoder_lines),
               "the host built the VP8 secondary encoder beside VP9")
 
+        # --- the carrier the page's session actually used ---
+        lines = host.diag_log().read_text(
+            errors="replace").splitlines()
+        transport = session_transport(lines)
+        print(f"  transport {transport}", flush=True)
+        complaints = transport_complaint(transport, args.require_webtransport)
+        for complaint in complaints:
+            check(False, complaint)
+        if not complaints:
+            print(f"ok: the page session ran over {transport}", flush=True)
+
         await viewer.close()
         viewer = None
     finally:
@@ -531,6 +565,50 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def selftest() -> int:
+    """Pure checks: the carrier is read from the host log, not assumed."""
+    checks = 0
+    failures = 0
+
+    def check(condition: bool, title: str) -> None:
+        nonlocal checks, failures
+        checks += 1
+        if condition:
+            print(f"ok: {title}", flush=True)
+        else:
+            failures += 1
+            print(f"FAIL: {title}", file=sys.stderr, flush=True)
+
+    ws_only = [
+        "2026-12-20T04:20:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "proto=websocket",
+        "2026-12-20T04:20:00.100+08:00 INFO session.open peer=127.0.0.1 "
+        "session_id=AAA",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T04:20:00.200+08:00 INFO session.connect peer=webtransport "
+        "proto=webtransport",
+        "2026-12-20T04:20:00.300+08:00 INFO session.open peer=webtransport "
+        "session_id=BBB",
+    ]
+    check(session_transport(ws_only) == "websocket"
+          and session_transport(with_wt) == "webtransport",
+          "the host log carrier is read as webtransport only when it says so")
+    check(not transport_complaint("websocket", False),
+          "a WebSocket run passes when the job does not require WebTransport")
+    check(any("stayed on the WebSocket" in p
+              for p in transport_complaint("websocket", True)),
+          "--require-webtransport refuses a WebSocket run")
+    check(not transport_complaint("webtransport", True),
+          "--require-webtransport accepts a WebTransport run")
+    if failures:
+        print(f"page viewer probe self-test: FAIL ({checks} checks, "
+              f"{failures} failed)", file=sys.stderr)
+        return 1
+    print(f"page viewer probe self-test: PASS ({checks} checks)")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
@@ -543,7 +621,13 @@ def main() -> None:
     parser.add_argument("--chrome", default=None)
     parser.add_argument("--display", default="",
                         help="X display for the X11 capture (default: $DISPLAY, then :99)")
+    parser.add_argument("--require-webtransport", action="store_true",
+                        help="fail when the host log has no WebTransport "
+                             "session.connect (the page stayed on WebSocket)")
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    if args.self_test:
+        sys.exit(selftest())
     sys.exit(asyncio.run(run(args)))
 
 
