@@ -284,6 +284,28 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（pointer lock 作业也要求页面真的走 WebTransport）
+
+- 0.12.521 / 0.12.522 让 Linux `drag` 与 `drag-windows` 都要求 WebTransport，但两个
+  pointer lock 作业用的 `tools/pointerlock_probe.py` 还不看传输：页面因端口占用或建连失败
+  退回 WebSocket 时照样 PASS。探针现在复用 `drag_probe.session_transport()`，从宿主诊断
+  日志的 `session.connect ... proto=webtransport` 判断实际传输，报告末尾打印
+  `  transport webtransport|websocket`，JSON 增加 `transport` 字段。
+- 新增 `--require-webtransport`：宿主日志没有 WT 会话时记
+  `the page stayed on the WebSocket; the host log has no WebTransport session.connect`
+  并判 FAIL。`Functional` 的 Linux pointer lock 步骤和 `pointerlock-windows` 作业都带上
+  这个开关，与 drag 作业同一口径。
+- 证据：
+  - `python3 tools/pointerlock_probe.py --self-test` 通过（新增载体读取与
+    `--require-webtransport` 三个方向的自检）；`python3 tools/drag_probe.py --self-test`
+    通过；`check-platform-branches.py` / `check-platform-includes.py` 通过。
+  - `bash tools/check-version-sources.sh` 输出 `version sources agree: 0.12.523`。
+  - 本机 `DISPLAY=:99` 用 `build-uv117` 跑探针，页面状态条显示 `DIRECT`
+    `WEBTRANSPORT`（确认页面实际在 WT 会话上）；本机 core 为 `input=none`（缺 X11 开发头
+    没有相对运动），探针停在「宿主未提供相对运动」，输入路径验收仍由 CI 的 X11 / SendInput
+    作业覆盖。
+- 版本 0.12.523。
+
 ### 2026-12-19（Windows drag 作业也要求页面真的走 WebTransport）
 
 - 0.12.521 让 Linux `drag` 作业带上 `--require-webtransport` 后，`drag-windows` 仍允许页面
