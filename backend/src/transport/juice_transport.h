@@ -34,6 +34,14 @@ class juice_transport final : public session_transport {
   bool is_open() const override;
   bool send_text(const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
+  /// Channel-aware send on the ICE socket's send window: video past its share
+  /// is dropped (and counted), a file chunk is refused so the pull loop retries
+  /// it, control/audio may use the whole window.
+  bool send_text(transport_channel channel, const std::string& text) override;
+  bool send_binary(transport_channel channel, const uint8_t* data,
+                   std::size_t len) override;
+  uint64_t take_video_drops() override;
+  std::size_t video_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -46,6 +54,7 @@ class juice_transport final : public session_transport {
 
  private:
   bool send_message(uint8_t kind, const uint8_t* data, std::size_t len);
+  bool admit_channel(transport_channel channel, std::size_t len);
 
   struct fragment_set {
     uint8_t kind = 0;
@@ -58,6 +67,7 @@ class juice_transport final : public session_transport {
   std::string peer_ip_;
   unsigned int peer_port_ = 0;
   bool closed_ = false;
+  uint64_t video_drops_ = 0;
   uint32_t next_message_id_ = 1;
   std::map<uint32_t, fragment_set> fragments_;
 

@@ -203,6 +203,11 @@ bool ice_agent::send(const uint8_t* data, std::size_t len) {
          JUICE_ERR_SUCCESS;
 }
 
+std::size_t ice_agent::pending_send_bytes() {
+  if (closed_ || udp_ == nullptr) return 0;
+  return udp_->get_send_queue_size();
+}
+
 std::string ice_agent::selected_remote() const {
   if (agent_ == nullptr) return {};
   char local[JUICE_MAX_ADDRESS_STRING_LEN];

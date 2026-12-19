@@ -71,6 +71,10 @@ class ice_agent {
   std::string local_description() const;
   int state() const;
   bool send(const uint8_t* data, std::size_t len);
+  /// Bytes of outbound datagrams still queued in the socket (the loop has not
+  /// drained them yet). Used by the ICE session transport to bound its send
+  /// window per channel instead of letting video grow the queue without limit.
+  std::size_t pending_send_bytes();
   /// Remote endpoint of the selected pair, "ip:port"; empty until connected.
   std::string selected_remote() const;
 
