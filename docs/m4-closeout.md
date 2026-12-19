@@ -410,38 +410,50 @@ C++ 编译占满磁盘 IO（load average 14.77、io pressure some≈13%）。这
 会按判定规则以 `failed=1` 结束，不能当作「24h 0 失败」的验收证据，M4 的 24h 项要用
 0.12.486 重跑一轮干净的 24h 后再勾选。
 
-### 干净的 24h（0.12.486，2026-12-18 14:15 起，进行中）
+### 0.12.486 重跑（2026-12-18 14:15 起）：第 102522 周期超时，判 FAIL
 
 按上面结论重跑的一轮，仍用 `tools/soak_launch.py --minutes 1440` 起在独立配置目录与
-回环端口上；下面是 2026-12-19 07:00 的 `--progress` 读数，**只是巡检进度，不是验收结论**，
-跑满前 M4 的 24h 项保持未勾选：
+回环端口上。2026-12-19 07:00 的巡检读到 16.7h / 79964 周期 0 失败；到 12:09 的第
+102522 个周期出现一次 `terminal FAIL (terminal TimeoutError: )`
+（`connect=6ms welcome=7ms work=11629ms`），之后第 102523 个周期恢复正常、宿主进程
+`1534984` 没有重启：
+
+```
+$ python3 tools/soak_report.py /home/zwy/molink-soak/soak-2026-12-18.log --progress
+soak progress: running
+  elapsed: 21.9h of 24.0h (91%), eta 2026-12-19 14:15
+  last write: 0s ago
+  cycles: 104420 rows, 104419 ok, 1 failed (last #104420 ok)
+  rss: start=43.1MB current=22.6MB min=17.4MB peak=48.3MB samples=104420
+  budget: peak 48.3MB of 600.0MB, 551.7MB headroom
+  trend: rss -1.11MB/h over 21.9h, -0.91MB/h projected at 24.0h (limit ±1.00MB/h, from 104420 cycle rows)
+  welcome latency: p50=1ms p95=3ms ok=104419
+  failure: cycle 102522: terminal TimeoutError:
+```
+
+宿主日志 `soak-2026-12-18.log.host` 在 11:44:45.418 之后 13.5 s 没有新行
+（下一条是 11:44:58.947 的 `WS 升级成功 /ws/session`），11:45:01–11:45:09 又有 8.8 s
+停顿，内核在同一分钟记了一行 `mce: [Hardware Error]: Machine check events logged`
+（11:44:57）；同机其它进程当时仍在持续写日志，宿主未退出、下一周期成功。这与前两轮
+同样的单周期读超时（探针 10 s 读等）一样属于共同宿主机卡顿，不是宿主崩溃；但按
+`tools/soak_report.py` 规则 `failed=1` 即 FAIL，本轮不能作为 M4 的 24h 验收证据。
+
+### 0.12.507 重跑（2026-12-19 12:08 起，进行中）
+
+用当前 main 的 0.12.507 重新起一轮 24h（`backend/build` 重编后 `ctest` 138 项全过，
+8 项因环境/旧 libuvcpp 跳过），起跑读数：
 
 | 项 | 本轮 |
 | --- | --- |
-| 宿主版本 / sha256 | 0.12.486 / `33c7de347c9ebf77f09edeb3f84f8fdb3069b01893aecd2d59722338678ee9d0` |
-| 保留副本 | `~/molink-soak/molink-core-0.12.486-33c7de34`（11263960 字节） |
-| 日志 / 端口 / 配置目录 | `soak-2026-12-18.log` / 28548 / `cfg-28548` |
-| 起跑时间 / 预计结束 | 2026-12-18 14:15:50 / 2026-12-19 14:15 |
-| 已跑 | 16.7h / 24.0h（70%），最近写入 1 s 内 |
-| 周期（ok / failed） | 79964 / 0 |
-| RSS 起点 / 当前 / 最小 / 峰值 | 43.1 / 21.6 / 19.4 / 48.3MB |
-| 整窗斜率 → 24h 投影 | -1.65 → -0.89MB/h（限 ±1.00MB/h） |
-| 欢迎延迟 p50 / p95 | 1 ms / 3 ms |
+| 宿主版本 / sha256 | 0.12.507 / `ded3161c1191217f4bbcba93cff733c7d60c0a96d9b2178cfcd065224d4625d9` |
+| 保留副本 | `~/molink-soak/molink-core-0.12.507-ded3161c`（11289368 字节） |
+| 日志 / 端口 / 配置目录 | `soak-2026-12-19.log` / 28558 / `cfg-28558` |
+| 起跑时间 / 预计结束 | 2026-12-19 12:08 / 2026-12-20 12:08 |
+| 起跑周期（ok / failed） | 46 / 0 |
+| RSS 起点 / 当前 / 峰值 | 43.0 / 45.7 / 45.7MB |
+| 欢迎延迟 p50 / p95 | 1 ms / 4 ms |
 
-```
-soak progress: running
-  elapsed: 16.7h of 24.0h (70%), eta 2026-12-19 14:15
-  last write: 1s ago
-  cycles: 79964 rows, 79964 ok, 0 failed (last #79964 ok)
-  rss: start=43.1MB current=21.6MB min=19.4MB peak=48.3MB samples=79964
-  budget: peak 48.3MB of 600.0MB, 551.7MB headroom
-  trend: rss -1.65MB/h over 16.7h, -0.89MB/h projected at 24.0h (limit ±1.00MB/h, from 79964 cycle rows)
-  welcome latency: p50=1ms p95=3ms ok=79964
-```
-
-日志里至今没有 `FAIL` 行，`--progress` 退出码 0。峰值为预算 600MB 的 8%，斜率落在判定
-区间内（负值是开机后的内存回落，起点 43.1MB 降到 21.6MB）；结束后由启动器同名
-`.report` / `.report.md` 出判定，再回来替换本节。
+跑满前 M4 的 24h 项保持未勾选，结束后由启动器同名 `.report` / `.report.md` 出判定。
 
 ## 7. 复核命令
 
