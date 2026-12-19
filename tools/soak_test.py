@@ -21,6 +21,15 @@ A failed cycle also carries how long the probe's own timer ran late. A read
 timeout is the host not answering or the machine both processes run on standing
 still; the lag is the one piece of evidence the probe can produce for the second
 case on its own, and it is printed on the cycle row and in the summary.
+
+Every cycle is bounded by a hard deadline and the run aborts after a few
+consecutive timeouts, printing `FAIL:` and the summary so `soak_report.py` can
+write a verdict instead of leaving a process that silently stopped logging.
+While the run is in flight a monitor thread writes a timestamped `heartbeat`
+line at least every minute (even if a cycle never finishes) and a watchdog
+ends the process if the event loop itself stops making progress. Recent
+kernel MCE events are collected from journalctl and recorded in the log so a
+24 h failure can say whether the machine stalled or the host did.
 """
 
 from __future__ import annotations
@@ -35,6 +44,7 @@ import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -76,6 +86,201 @@ DESKTOP_DEADLINE = 20
 # summary so the next 24 h round that loses a cycle says which side stalled.
 STALL_SAMPLE_INTERVAL = 0.25
 STALL_NOTE_S = 1.0
+
+# A live 24 h run hung after a machine stall and wrote no further line for
+# hours: every await below has its own timeout, but the cycle as a whole did
+# not, and one leaked await (or a cleanup that ignored a read timeout) was
+# enough to stop the probe while leaving its process alive. Bound each cycle
+# end-to-end, abort after a few consecutive timeouts, and keep the launcher's
+# wait() able to see the exit.
+CYCLE_HARD_DEADLINE = 60.0
+MAX_CONSECUTIVE_TIMEOUTS = 3
+# Grace given to a cancelled cycle task before the run records the cycle as
+# timed out and moves on; a task that still will not finish is handled by the
+# process watchdog below.
+CANCEL_GRACE_S = 1.0
+
+# Progress heartbeat and watchdog. The heartbeat is written by a separate
+# thread, not the event loop, so a loop stuck in a synchronous socket call or
+# a leaked await still emits a line each interval and the silence is visible
+# from the log alone. The watchdog is the last resort: if the loop stopped
+# making progress for the whole hard deadline plus grace, the thread writes a
+# FAIL line and exits the process so the launcher always reaps it.
+HEARTBEAT_INTERVAL = 60.0
+WATCHDOG_GRACE_S = 30.0
+_MONITOR_TICK_S = 0.2
+_OUTPUT_LOCK = threading.Lock()
+
+# Test hook: SOAK_TEST_FORCE_TIMEOUT=1 (or a cycle number > 1) makes every
+# handshake from that cycle on (default cycle 3) time out at once. Phase
+# bounds are compressed too, so the abort path is exercised end to end in
+# seconds against either a live host or a dead port. SOAK_TEST_HANG_CYCLE=N
+# awaits forever in that cycle so the hard-deadline path can be tested.
+FORCE_TIMEOUT_ENV = "SOAK_TEST_FORCE_TIMEOUT"
+FORCE_HANG_ENV = "SOAK_TEST_HANG_CYCLE"
+FORCED_TIMEOUT_FROM_CYCLE = 3
+FORCED_PHASE_CAP_S = 2.0
+
+MCE_RE = re.compile(r"mce:|Machine check|Hardware Error", re.IGNORECASE)
+
+
+def emit(text: str = "") -> None:
+    """Print one complete line, serialized with the monitor thread's writes."""
+    with _OUTPUT_LOCK:
+        print(text, flush=True)
+
+
+def forced_timeout_start() -> int:
+    """Cycle index from which the SOAK_TEST_FORCE_TIMEOUT hook times out."""
+    value = os.environ.get(FORCE_TIMEOUT_ENV, "").strip()
+    if not value or value.lower() in ("0", "false", "no", "off"):
+        return 0
+    if value.isdigit() and int(value) > 1:
+        return int(value)
+    return FORCED_TIMEOUT_FROM_CYCLE
+
+
+def phase_timeout(value: float) -> float:
+    """Compress phase bounds only while the forced-timeout test hook is on."""
+    if forced_timeout_start():
+        return min(value, FORCED_PHASE_CAP_S)
+    return value
+
+
+def parse_mce_events(output: str, limit: int = 5) -> list[str]:
+    """Kernel MCE / hardware-error lines from journalctl kernel output."""
+    events: list[str] = []
+    for line in (output or "").splitlines():
+        stripped = line.strip()
+        if stripped and MCE_RE.search(stripped):
+            events.append(stripped[:400])
+    return events[-limit:] if limit > 0 else events
+
+
+def recent_mce_events(since=None, platform: str | None = None, run=None) -> list[str]:
+    """Recent kernel MCE timestamps, best effort; [] off Linux or without journald."""
+    platform = sys.platform if platform is None else platform
+    if not platform.startswith("linux"):
+        return []
+    args = ["journalctl", "-k", "--no-pager", "-o", "short-iso"]
+    if since is not None:
+        stamp = (since.isoformat(timespec="seconds")
+                 if isinstance(since, datetime) else str(since))
+        args.append(f"--since={stamp}")
+    output = (run or _run_capture)(args)
+    return parse_mce_events(output)
+
+
+@dataclass
+class RunProgress:
+    """Snapshot shared between the event loop and the monitor thread."""
+
+    started_mono: float
+    cycle: int = 0
+    phase: str = "starting"
+    phase_since: float = 0.0
+    cycles: int = 0
+    ok: int = 0
+    failed: int = 0
+    rss_mb: float | None = None
+    last_error: str = ""
+    last_activity: float = 0.0
+    last_heartbeat: float = 0.0
+    active: bool = True
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -> None:
+        now = time.monotonic()
+        if not self.phase_since:
+            self.phase_since = now
+        if not self.last_activity:
+            self.last_activity = now
+        if not self.last_heartbeat:
+            self.last_heartbeat = now
+
+    def set_phase(self, name: str) -> None:
+        now = time.monotonic()
+        with self.lock:
+            self.phase = name
+            self.phase_since = now
+            self.last_activity = now
+
+    def touch(self) -> None:
+        with self.lock:
+            self.last_activity = time.monotonic()
+
+    def begin_cycle(self, index: int) -> None:
+        now = time.monotonic()
+        with self.lock:
+            self.cycle = index
+            self.phase = "cycle-start"
+            self.phase_since = now
+            self.last_activity = now
+
+    def finish_cycle(self, ok: bool, error: str, rss_mb: float | None) -> None:
+        now = time.monotonic()
+        with self.lock:
+            self.cycles += 1
+            if ok:
+                self.ok += 1
+            else:
+                self.failed += 1
+                self.last_error = error
+            if rss_mb is not None:
+                self.rss_mb = rss_mb
+            self.phase = "cycle-done"
+            self.phase_since = now
+            self.last_activity = now
+
+    def heartbeat_line(self, now: float) -> str:
+        with self.lock:
+            elapsed = now - self.started_mono
+            phase_age = now - self.phase_since
+            rss = f" rss={self.rss_mb:.1f}MB" if self.rss_mb is not None else ""
+            error = f" last_error={self.last_error}" if self.last_error else ""
+            return (
+                f"heartbeat at={datetime.now().astimezone().isoformat(timespec='seconds')}"
+                f" elapsed={elapsed:.1f}s cycle={self.cycle} phase={self.phase}"
+                f" phase_s={phase_age:.1f}s done={self.cycles} ok={self.ok}"
+                f" failed={self.failed}{rss}{error}"
+            )
+
+
+def _consume_task(task: asyncio.Task) -> None:
+    """Retrieve an abandoned cycle task's exception so asyncio does not warn."""
+    try:
+        if not task.cancelled():
+            task.exception()
+    except BaseException:  # noqa: BLE001 - best effort callback
+        pass
+
+
+def monitor_run(progress: RunProgress, stop: threading.Event) -> None:
+    """Writes the heartbeat each interval and ends a wedged process."""
+    while not stop.wait(_MONITOR_TICK_S):
+        now = time.monotonic()
+        with progress.lock:
+            if not progress.active:
+                continue
+            last_heartbeat = progress.last_heartbeat
+            last_activity = progress.last_activity
+            phase = progress.phase
+            cycle = progress.cycle
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL:
+            emit(progress.heartbeat_line(now))
+            with progress.lock:
+                progress.last_heartbeat = now
+        # A long explicit --pause is not a hang; every other phase must show
+        # activity within the cycle deadline plus grace.
+        if phase != "pause":
+            limit = max(CYCLE_HARD_DEADLINE + WATCHDOG_GRACE_S, 1.0)
+            if now - last_activity > limit:
+                age = now - last_activity
+                emit(
+                    f"FAIL: probe watchdog: no progress for {age:.1f}s"
+                    f" at cycle {cycle} phase={phase}; exiting"
+                )
+                os._exit(3)
 
 
 def linux_rss_kb(pid: int) -> int | None:
@@ -121,7 +326,8 @@ def parse_ps_rss_kb(output: str) -> int | None:
 
 
 def _run_capture(args: list[str]) -> str:
-    kwargs = {"capture_output": True, "text": True, "timeout": 10}
+    kwargs = {"capture_output": True, "text": True, "timeout": 10,
+              "errors": "replace"}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -232,6 +438,11 @@ class CycleResult:
     notes: list[str] = field(default_factory=list)
     # Worst lag of the probe's own timer while this cycle ran, in seconds.
     loop_lag_s: float = 0.0
+    # A timeout (handshake, read or phase deadline) counts toward the
+    # consecutive-timeout abort; hard_deadline means the whole cycle overran
+    # CYCLE_HARD_DEADLINE and aborts the run on its own.
+    timed_out: bool = False
+    hard_deadline: bool = False
 
 
 @dataclass
@@ -241,20 +452,37 @@ class Soak:
     token: str
     intent: str
     resume_token: str = ""
+    progress: RunProgress | None = None
 
     def url(self) -> str:
         token = self.resume_token or self.token
         return f"ws://{self.host}:{self.port}/ws/session?token={token}"
 
+    def _set_phase(self, name: str) -> None:
+        if self.progress is not None:
+            self.progress.set_phase(name)
+
     async def one_cycle(self, index: int) -> CycleResult:
         result = CycleResult(index=index, intent=self.intent, ok=False)
         started = time.monotonic()
+        forced_from = forced_timeout_start()
+        if forced_from and index >= forced_from:
+            self._set_phase("forced-timeout")
+            await asyncio.sleep(0.01)
+            result.error = "timeout: timed out during opening handshake"
+            result.timed_out = True
+            return result
+        hang = os.environ.get(FORCE_HANG_ENV, "").strip()
+        if hang and (hang == "all" or hang == str(index)):
+            self._set_phase("forced-hang")
+            await asyncio.Event().wait()
         try:
+            self._set_phase("session-connect")
             async with websockets.connect(
                 self.url(),
                 max_size=None,
-                open_timeout=CONNECT_TIMEOUT,
-                close_timeout=CLOSE_TIMEOUT,
+                open_timeout=phase_timeout(CONNECT_TIMEOUT),
+                close_timeout=phase_timeout(CLOSE_TIMEOUT),
             ) as ws:
                 result.connect_ms = (time.monotonic() - started) * 1000
                 hello = {
@@ -268,6 +496,7 @@ class Soak:
                     "vp9_stream": False,
                     "vp8_stream": False,
                 }
+                self._set_phase("welcome")
                 await ws.send(json.dumps(hello))
                 welcome = await self._await_welcome(ws, result)
                 if welcome is None:
@@ -286,17 +515,24 @@ class Soak:
                 result.ok = not result.error
         except asyncio.TimeoutError as exc:
             result.error = f"timeout: {exc}"
+            result.timed_out = True
         except Exception as exc:  # noqa: BLE001 - the point is to record it
             result.error = f"{type(exc).__name__}: {exc}"
+            if "TimeoutError" in type(exc).__name__ or "timed out" in str(exc).lower():
+                result.timed_out = True
+        self._set_phase("cycle-done")
         return result
 
     async def _await_welcome(self, ws, result: CycleResult) -> dict | None:
-        deadline = time.monotonic() + WELCOME_DEADLINE
+        deadline = time.monotonic() + phase_timeout(WELCOME_DEADLINE)
         while time.monotonic() < deadline:
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=WELCOME_READ_TIMEOUT)
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=phase_timeout(WELCOME_READ_TIMEOUT)
+                )
             except asyncio.TimeoutError:
                 result.error = "welcome timeout"
+                result.timed_out = True
                 return None
             if isinstance(message, (bytes, bytearray)):
                 continue
@@ -307,6 +543,7 @@ class Soak:
                 result.error = f"host error {data.get('code')}: {data.get('message')}"
                 return None
         result.error = result.error or "welcome timeout"
+        result.timed_out = True
         return None
 
     async def _terminal_work(self, ws, welcome: dict, result: CycleResult) -> None:
@@ -315,18 +552,20 @@ class Soak:
         url = f"ws://{self.host}:{self.port}/ws/terminal?token={token}"
         marker = f"soak{int(time.time() * 1000)}"
         try:
+            self._set_phase("terminal-connect")
             async with websockets.connect(
                 url,
                 max_size=None,
-                open_timeout=TERMINAL_CONNECT_TIMEOUT,
-                close_timeout=CLOSE_TIMEOUT,
+                open_timeout=phase_timeout(TERMINAL_CONNECT_TIMEOUT),
+                close_timeout=phase_timeout(CLOSE_TIMEOUT),
             ) as term:
+                self._set_phase("terminal-open")
                 await term.send(json.dumps({"type": "term-open", "cols": 80, "rows": 24}))
                 term_id = None
-                deadline = time.monotonic() + TERMINAL_OPEN_DEADLINE
+                deadline = time.monotonic() + phase_timeout(TERMINAL_OPEN_DEADLINE)
                 while term_id is None and time.monotonic() < deadline:
                     message = await asyncio.wait_for(
-                        term.recv(), timeout=TERMINAL_OPEN_READ_TIMEOUT
+                        term.recv(), timeout=phase_timeout(TERMINAL_OPEN_READ_TIMEOUT)
                     )
                     if isinstance(message, str):
                         data = json.loads(message)
@@ -337,14 +576,16 @@ class Soak:
                             return
                 if term_id is None:
                     result.error = "terminal open timeout"
+                    result.timed_out = True
                     return
+                self._set_phase("terminal-output")
                 payload = bytes([TERM_INPUT]) + struct.pack("<Q", term_id)
                 await term.send(payload + f"echo {marker}\r".encode())
                 seen = b""
-                deadline = time.monotonic() + TERMINAL_OUTPUT_DEADLINE
+                deadline = time.monotonic() + phase_timeout(TERMINAL_OUTPUT_DEADLINE)
                 while time.monotonic() < deadline:
                     message = await asyncio.wait_for(
-                        term.recv(), timeout=TERMINAL_OUTPUT_READ_TIMEOUT
+                        term.recv(), timeout=phase_timeout(TERMINAL_OUTPUT_READ_TIMEOUT)
                     )
                     if isinstance(message, (bytes, bytearray)) and message[0] == TERM_OUTPUT:
                         seen += bytes(message[1:])
@@ -352,19 +593,26 @@ class Soak:
                             break
                 if seen.count(marker.encode()) < 2:
                     result.error = "terminal output missing"
+                    result.timed_out = time.monotonic() >= deadline
                     result.notes.append(seen[-120:].decode("utf-8", "replace"))
+                self._set_phase("terminal-close")
                 await term.send(json.dumps({"type": "term-close", "id": term_id}))
         except Exception as exc:  # noqa: BLE001
             result.error = f"terminal {type(exc).__name__}: {exc}"
+            if "TimeoutError" in type(exc).__name__ or "timed out" in str(exc).lower():
+                result.timed_out = True
 
     async def _desktop_work(self, ws, result: CycleResult) -> None:
         """Ask for a keyframe and confirm at least one frame arrives."""
+        self._set_phase("desktop-work")
         await ws.send(json.dumps({"type": "keyframe"}))
-        deadline = time.monotonic() + DESKTOP_DEADLINE
+        deadline = time.monotonic() + phase_timeout(DESKTOP_DEADLINE)
         frames = 0
         while time.monotonic() < deadline:
             try:
-                message = await asyncio.wait_for(ws.recv(), timeout=DESKTOP_READ_TIMEOUT)
+                message = await asyncio.wait_for(
+                    ws.recv(), timeout=phase_timeout(DESKTOP_READ_TIMEOUT)
+                )
             except asyncio.TimeoutError:
                 break
             if isinstance(message, (bytes, bytearray)):
@@ -377,6 +625,45 @@ class Soak:
                     result.error = f"host error {data.get('code')}"
                     return
         result.error = "no video frame"
+        result.timed_out = True
+
+    async def _bounded_cycle(self, index: int, hard_deadline: float) -> tuple[CycleResult, bool]:
+        """Run one cycle under a hard deadline that a leaked await cannot outlive.
+
+        `asyncio.wait` (not `wait_for`) is used so a cycle task whose cleanup
+        ignores cancellation cannot hold the whole run: after a short grace it
+        is abandoned and the run is told the hard deadline was hit. The
+        process watchdog covers the remaining case of an event loop that never
+        returns to the monitor at all.
+        """
+        task = asyncio.create_task(self.one_cycle(index))
+        try:
+            done, _ = await asyncio.wait({task}, timeout=hard_deadline)
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if task in done:
+            try:
+                return task.result(), False
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the point is to record it
+                return CycleResult(
+                    index=index, intent=self.intent, ok=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                ), False
+        task.cancel()
+        try:
+            await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
+        except asyncio.CancelledError:
+            pass
+        if not task.done():
+            task.add_done_callback(_consume_task)
+        return CycleResult(
+            index=index, intent=self.intent, ok=False,
+            error=f"timeout: cycle hard deadline {hard_deadline:g}s exceeded",
+            timed_out=True, hard_deadline=True,
+        ), True
 
     async def run(
         self,
@@ -395,14 +682,14 @@ class Soak:
         @p max_rss_mb are all reported as failures.
         """
         started = time.monotonic()
+        run_started_wall = datetime.now().astimezone()
         # Wall clock, not the monotonic loop timer: a log read while the run is
         # still in flight needs to know when it began to say how far along the
         # 24 h it is. Cycle rows carry no timestamps of their own.
-        print(
-            f"soak start at={datetime.now().astimezone().isoformat(timespec='seconds')}"
+        emit(
+            f"soak start at={run_started_wall.isoformat(timespec='seconds')}"
             f" duration={duration:.1f}s cycles={cycles} pause={pause:g}s"
-            f" intent={self.intent}",
-            flush=True,
+            f" intent={self.intent}"
         )
         deadline = started + duration if duration > 0 else 0.0
         results: list[CycleResult] = []
@@ -410,6 +697,9 @@ class Soak:
         rss_problem = ""
         rss_violation = False
         host_lost_at = 0
+        abort_reason = ""
+        consecutive_timeouts = 0
+        mce_events: list[str] = []
 
         def sample_rss() -> int | None:
             nonlocal rss_problem
@@ -423,59 +713,112 @@ class Soak:
             return kb
 
         sample_rss()
+        progress = RunProgress(started_mono=started)
+        self.progress = progress
+        monitor_stop = threading.Event()
+        monitor = threading.Thread(
+            target=monitor_run, args=(progress, monitor_stop),
+            name="soak-monitor", daemon=True,
+        )
+        monitor.start()
         lag = LoopLag()
         lag_stop = asyncio.Event()
         watcher = asyncio.create_task(sample_loop_lag(lag, lag_stop))
         worst_cycle = 0
         worst_cycle_lag_s = 0.0
         index = 1
-        while index <= cycles:
-            if deadline and time.monotonic() >= deadline:
-                break
-            lag_before = lag.worst_s
-            result = await self.one_cycle(index)
-            result.loop_lag_s = lag.worst_s - lag_before
-            if result.loop_lag_s > worst_cycle_lag_s:
-                worst_cycle_lag_s = result.loop_lag_s
-                worst_cycle = index
-            results.append(result)
-            if pid > 0:
-                kb = sample_rss()
-                # Only a process that was readable and then vanished counts as
-                # lost. A pid that never had a readable RSS (wrong pid,
-                # platform without a sampler) is reported once in the summary
-                # instead of aborting the protocol run.
-                if kb is None and rss_samples:
-                    host_lost_at = index
-                rss_text = f" rss={(kb / 1024.0):6.1f}MB" if kb is not None else ""
-            else:
-                rss_text = ""
-            status = "ok" if result.ok else f"FAIL ({result.error})"
-            print(
-                f"[{index:>3}] {result.intent:<8} {status:<48}"
-                f" connect={result.connect_ms:6.0f}ms welcome={result.welcome_ms:6.0f}ms"
-                f" work={result.work_ms:6.0f}ms{rss_text}",
-                flush=True,
-            )
-            for note in result.notes:
-                print(f"        note: {note}", flush=True)
-            if not result.ok and result.loop_lag_s >= STALL_NOTE_S:
-                print(
-                    f"        stall: probe loop lag {result.loop_lag_s:.1f}s"
-                    " (this machine stood still, not the host)",
-                    flush=True,
+        try:
+            while index <= cycles:
+                if deadline and time.monotonic() >= deadline:
+                    break
+                progress.begin_cycle(index)
+                lag_before = lag.worst_s
+                result, _hard_hit = await self._bounded_cycle(
+                    index, CYCLE_HARD_DEADLINE
                 )
-            if host_lost_at:
-                print(f"FAIL: host pid {pid} disappeared at cycle {index}; stopping", flush=True)
-                break
-            index += 1
-            await asyncio.sleep(pause)
-        lag_stop.set()
-        await watcher
+                result.loop_lag_s = lag.worst_s - lag_before
+                if result.loop_lag_s > worst_cycle_lag_s:
+                    worst_cycle_lag_s = result.loop_lag_s
+                    worst_cycle = index
+                results.append(result)
+                if pid > 0:
+                    kb = sample_rss()
+                    # Only a process that was readable and then vanished counts as
+                    # lost. A pid that never had a readable RSS (wrong pid,
+                    # platform without a sampler) is reported once in the summary
+                    # instead of aborting the protocol run.
+                    if kb is None and rss_samples:
+                        host_lost_at = index
+                    rss_text = f" rss={(kb / 1024.0):6.1f}MB" if kb is not None else ""
+                else:
+                    kb = None
+                    rss_text = ""
+                progress.finish_cycle(
+                    result.ok, result.error,
+                    (kb / 1024.0) if kb is not None else None,
+                )
+                status = "ok" if result.ok else f"FAIL ({result.error})"
+                emit(
+                    f"[{index:>3}] {result.intent:<8} {status:<48}"
+                    f" connect={result.connect_ms:6.0f}ms welcome={result.welcome_ms:6.0f}ms"
+                    f" work={result.work_ms:6.0f}ms{rss_text}"
+                )
+                for note in result.notes:
+                    emit(f"        note: {note}")
+                if not result.ok and result.loop_lag_s >= STALL_NOTE_S:
+                    emit(
+                        f"        stall: probe loop lag {result.loop_lag_s:.1f}s"
+                        f" at={datetime.now().astimezone().isoformat(timespec='seconds')}"
+                        " (this machine stood still, not the host)"
+                    )
+                if result.timed_out:
+                    consecutive_timeouts += 1
+                else:
+                    consecutive_timeouts = 0
+                if result.hard_deadline:
+                    abort_reason = (
+                        f"cycle {index} exceeded hard deadline"
+                        f" {CYCLE_HARD_DEADLINE:g}s; run aborted"
+                    )
+                elif consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
+                    abort_reason = (
+                        f"{consecutive_timeouts} consecutive timeouts"
+                        f" (last: {result.error}); run aborted"
+                    )
+                if host_lost_at:
+                    emit(f"FAIL: host pid {pid} disappeared at cycle {index}; stopping")
+                    break
+                if abort_reason:
+                    break
+                index += 1
+                if pause > 0:
+                    progress.set_phase("pause")
+                    await asyncio.sleep(pause)
+            progress.set_phase("mce-scan")
+            try:
+                mce_events = recent_mce_events(run_started_wall)
+            except Exception:  # noqa: BLE001 - evidence is best effort
+                mce_events = []
+        finally:
+            lag_stop.set()
+            try:
+                await watcher
+            except Exception:  # noqa: BLE001 - cleanup must not mask the result
+                pass
+            with progress.lock:
+                progress.active = False
+            monitor_stop.set()
+            monitor.join(timeout=2.0)
+            self.progress = None
         failed = [r for r in results if not r.ok]
         elapsed = time.monotonic() - started
-        print()
-        print(
+        for event in mce_events:
+            emit(f"machine: {event}")
+        if abort_reason:
+            machine_note = f"; machine: {mce_events[-1]}" if mce_events else ""
+            emit(f"FAIL: {abort_reason}{machine_note}")
+        emit()
+        emit(
             f"cycles={len(results)} ok={len(results) - len(failed)} failed={len(failed)}"
             f" elapsed={elapsed:.1f}s"
         )
@@ -484,16 +827,17 @@ class Soak:
             for item in failed:
                 kinds[item.error] = kinds.get(item.error, 0) + 1
             for error, count in sorted(kinds.items(), key=lambda kv: -kv[1]):
-                print(f"  {count:>3}x {error}")
+                emit(f"  {count:>3}x {error}")
         times = sorted(r.welcome_ms for r in results if r.ok)
         if times:
             p50 = times[len(times) // 2]
             p95 = times[min(len(times) - 1, int(len(times) * 0.95))]
-            print(f"welcome latency p50={p50:.0f}ms p95={p95:.0f}ms")
+            emit(f"welcome latency p50={p50:.0f}ms p95={p95:.0f}ms")
         if worst_cycle_lag_s >= STALL_NOTE_S:
-            print(
+            emit(
                 f"probe stall: worst loop lag {worst_cycle_lag_s:.1f}s"
                 f" at cycle {worst_cycle}"
+                f" at={datetime.now().astimezone().isoformat(timespec='seconds')}"
             )
         if pid > 0:
             if rss_samples:
@@ -507,20 +851,51 @@ class Soak:
                     if elapsed >= 300 and len(values) >= 30
                     else " slope=n/a (window too short)"
                 )
-                print(
+                emit(
                     f"host rss start={first / 1024.0:.1f}MB peak={peak / 1024.0:.1f}MB"
                     f" end={last / 1024.0:.1f}MB growth={(last - first) / 1024.0:+.1f}MB"
                     f"{slope_text} samples={len(values)}"
                 )
                 if max_rss_mb > 0 and peak / 1024.0 > max_rss_mb:
-                    print(
+                    emit(
                         f"FAIL: peak RSS {peak / 1024.0:.1f}MB exceeds"
                         f" --max-rss-mb {max_rss_mb:.1f}"
                     )
                     rss_violation = True
             elif rss_problem:
-                print(f"rss: {rss_problem}")
-        return 1 if failed or host_lost_at or rss_violation else 0
+                emit(f"rss: {rss_problem}")
+        return 1 if (failed or host_lost_at or rss_violation or abort_reason) else 0
+
+
+def run_event_loop(coro):
+    """Run one coroutine with a bounded shutdown for abandoned tasks.
+
+    asyncio.run cancels pending tasks and waits for them forever; a cycle task
+    whose cleanup ignores cancellation would hang process exit even after the
+    run already printed its verdict. Cancel pending tasks with a grace period
+    and close the loop instead.
+    """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            try:
+                loop.run_until_complete(
+                    asyncio.wait(pending, timeout=CANCEL_GRACE_S)
+                )
+            except BaseException:  # noqa: BLE001 - closing must not raise
+                pass
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except BaseException:  # noqa: BLE001
+            pass
+        loop.close()
+        asyncio.set_event_loop(None)
 
 
 def main() -> int:
@@ -567,13 +942,20 @@ def main() -> int:
         parser.error("--duration must not be negative")
     soak = Soak(args.host, args.port, args.code, args.intent)
     try:
-        return asyncio.run(
+        return run_event_loop(
             soak.run(args.cycles, args.pause, args.duration, args.pid, args.max_rss_mb)
         )
     except KeyboardInterrupt:
-        print("\ninterrupted", flush=True)
+        emit("\ninterrupted")
         return 130
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    status = main()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        # Skip interpreter shutdown: a lingering executor thread or an
+        # abandoned cycle task must not keep a finished probe alive.
+        os._exit(status)
