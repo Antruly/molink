@@ -284,6 +284,33 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-19（浏览器 WebTransport：视频 datagram 头按 9 字节解析，welcome 连发只建一条会话）
+
+- libuvcpp 1.17.0 开始在 HTTP/3 SETTINGS 里通告 WebTransport，浏览器页面第一次真的切到
+  WT 会话，CI 的 `drag` / `drag-windows` / `pointerlock-windows` 随即报「已连上主机但 12 秒
+  没有画面」。本地用 `build-uv117`（0.12.519）在 Xvfb + Chrome 157 上复现：宿主
+  `video.send` 持续在发，页面 `noteFramePainted` 从未触发。
+- 两个前端缺陷：
+  - 宿主 `wt_framing.cpp` 给音频通道加过 1 字节 channel tag，datagram 分片头是 9 字节
+    （channel | frame_id u32 | index u16 | count u16），页面 `webtransport.ts` 的
+    `DatagramAssembler` 还按 8 字节解析（frame_id 从偏移 0 开始），把 channel 和 frame_id
+    错位读成 index/count，每一帧都被丢弃；音视频交错时分片还会互相顶掉。
+  - 宿主建会话时连发多条 welcome，页面在 `await WtTransport.connect` 返回前 `wtPending`
+    还是 false，几条 welcome 各起一条 WT 连接（日志里 5 条
+    `session.connect peer=webtransport`）。
+- 修复：分片重组抽到 `frontend/src/lib/wt-datagram.ts`，按 9 字节头解析，音视频各一个
+  `DatagramAssembler`；`startWebTransport` 用 `wtConnecting` 占位串行化建连。
+  `tools/drag_probe.py` 的 core 启动补上随机的 `--webtransport-port`，避免默认 28424
+  被别的 core 占用时页面悄悄退回 WebSocket（本地就这样掩盖过 WT 路径）。
+- 证据：
+  - `node --test tests/webtransport-datagram.test.mjs`：3 项全过（9 字节头重组、乱序与旧帧
+    被新帧顶掉、音视频重组互不干扰）；`npm test` 595 项全过；`npm run build` 通过。
+  - `DISPLAY=:99 python3 tools/drag_probe.py --core build-uv117/molink-core ... --seconds 8`：
+    宿主日志恰好 1 条 `session.connect peer=webtransport`（修前 5 条），页面
+    `picture 74 frames applied, capture->picture median 78ms`（修前 0 帧）；本机缺 X11 开发头，
+    `input=none`，拖拽输入注入未在本机验证，由 CI runner 覆盖。
+- 版本 0.12.520。
+
 ### 2026-12-19（UDP 中继的控制积压计入 `control_backlog_bytes`）
 
 - 0.12.518 补齐了 raw-stream 与 QUIC 中继，但 `udp_relay_transport`（UDP 中继）仍走
