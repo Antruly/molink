@@ -23,6 +23,8 @@ int main() {
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <handle/uvcpp_loop.h>
@@ -48,7 +50,7 @@ void expect(bool ok, const char* what) {
   }
 }
 
-/// A MOLK video packet big enough to need fragmentation.
+/// A MOLK packet big enough to need fragmentation.
 std::vector<uint8_t> video_packet() {
   molink::protocol::packet packet;
   packet.type = static_cast<uint8_t>(molink::protocol::packet_type::frame);
@@ -61,6 +63,29 @@ std::vector<uint8_t> video_packet() {
   molink::protocol::encode_packet(packet, bytes, error);
   return bytes;
 }
+
+std::vector<uint8_t> payload_packet(molink::protocol::packet_type type,
+                                    std::size_t payload_size, uint8_t fill) {
+  molink::protocol::packet packet;
+  packet.type = static_cast<uint8_t>(type);
+  packet.payload.assign(payload_size, fill);
+  std::vector<uint8_t> bytes;
+  std::string error;
+  molink::protocol::encode_packet(packet, bytes, error);
+  return bytes;
+}
+
+/// Does the h3 connection expose stream_pending_bytes()? Older libuvcpp
+/// archives do not; the reliable-window assertions only run where the probe
+/// exists (and covers raw WebTransport streams).
+template <typename Connection, typename = void>
+struct has_stream_pending_probe : std::false_type {};
+template <typename Connection>
+struct has_stream_pending_probe<
+    Connection,
+    std::void_t<decltype(std::declval<const Connection&>()
+                             .stream_pending_bytes(int64_t{0}))>>
+    : std::true_type {};
 
 }  // namespace
 
@@ -137,6 +162,7 @@ int main() {
                        "webtransport");
                    // on_open runs inside accept(); server_wt is still empty.
                    server_link->attach(&session);
+                   server_link->attach_connection(server_h3.get());
                    server_link->set_handlers(
                        [&](const std::string& text) {
                          server_saw_hello =
@@ -347,6 +373,78 @@ int main() {
   if (server_link) {
     expect(server_link->take_video_drops() == 0,
            "take_video_drops resets the counter");
+  }
+
+  // Reliable-stream windows: with the h3 pending-bytes probe (covering the raw
+  // WebTransport streams) the file stream stops at its share and an oversize
+  // video frame on the control stream is refused and counted as a drop. The
+  // loop is still stopped, so nothing drains.
+  if (server_link && has_stream_pending_probe<uvcpp_h3_connection>::value) {
+    const std::vector<uint8_t> file_chunk = payload_packet(
+        molink::protocol::packet_type::file_data, 200 * 1024, 0x44);
+    int file_ok = 0;
+    int file_refused = 0;
+    for (int i = 0; i < 8; ++i) {
+      if (server_link->send_binary(molink::transport_channel::file,
+                                   file_chunk.data(), file_chunk.size())) {
+        ++file_ok;
+      } else {
+        ++file_refused;
+      }
+    }
+    std::printf("wt reliable: file chunks accepted %d, refused %d\n", file_ok,
+                file_refused);
+    expect(file_ok > 0, "a file chunk fits the file share");
+    expect(file_refused > 0, "file chunks are refused past the file share");
+    expect(server_link->take_video_drops() == 0,
+           "a refused file chunk is not counted as a video drop");
+
+    const std::vector<uint8_t> control_chunk = payload_packet(
+        molink::protocol::packet_type::control, 80 * 1024, 0x55);
+    int control_ok = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (server_link->send_binary(molink::transport_channel::control,
+                                   control_chunk.data(),
+                                   control_chunk.size())) {
+        ++control_ok;
+      }
+    }
+    // A frame too large for datagrams rides the reliable control stream.
+    const std::vector<uint8_t> oversize_video = payload_packet(
+        molink::protocol::packet_type::frame, 300 * 1024, 0x66);
+    const bool video_accepted = server_link->send_binary(
+        molink::transport_channel::video, oversize_video.data(),
+        oversize_video.size());
+    const uint64_t drops = server_link->take_video_drops();
+    const std::size_t backlog = server_link->video_backlog_bytes();
+    std::printf(
+        "wt reliable: control %d accepted, oversize video accepted=%d, "
+        "drops=%llu, backlog=%zu B\n",
+        control_ok, video_accepted ? 1 : 0,
+        static_cast<unsigned long long>(drops), backlog);
+    expect(control_ok == 4, "control packets fit under the shared window");
+    expect(!video_accepted,
+           "an oversize video frame is refused past its share");
+    expect(drops == 1, "the refused video frame is counted as a drop");
+    expect(backlog > 256 * 1024,
+           "the video backlog reports the bytes queued on the stream");
+
+    int control_refused = 0;
+    for (int i = 0; i < 5; ++i) {
+      if (!server_link->send_binary(molink::transport_channel::control,
+                                    control_chunk.data(),
+                                    control_chunk.size())) {
+        ++control_refused;
+      }
+    }
+    std::printf("wt reliable: control refused %d, open=%d\n", control_refused,
+                server_link->is_open() ? 1 : 0);
+    expect(control_refused > 0,
+           "a control packet past the whole window is refused");
+    expect(!server_link->is_open(),
+           "the session closes once control overruns the window");
+  } else if (server_link) {
+    std::printf("SKIP reliable window: no stream_pending_bytes probe\n");
   }
 
   server_wt.reset();
