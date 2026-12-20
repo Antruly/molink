@@ -171,6 +171,7 @@ jobs:
       # monitors, so the whole path runs on a headless runner.
       - name: Display switch acceptance (two viewers, synthetic monitors)
         run: |
+          python3 tools/display_probe.py --self-test
           python3 tools/display_probe.py \
             --core backend/build/molink-core \
             --workdir "$RUNNER_TEMP/display" \

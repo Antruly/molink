@@ -38,6 +38,13 @@ Usage:
     python3 tools/display_probe.py --core build/molink-core --workdir /tmp/display
     python3 tools/display_probe.py --core build/molink-core --workdir /tmp/display \
         --source x11 --display :0
+    python3 tools/display_probe.py --self-test
+
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It still reads the host diagnostic log for the carrier the
+session actually used, prints `  transport websocket|webtransport` in the
+summary and fails when the log recorded no session at all -- a report that
+does not say which path it exercised cannot be read as coverage of either.
 
 Exit code is non-zero as soon as an assertion fails; every step prints one
 `ok:` line with the observed value.
@@ -57,10 +64,16 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 import websockets
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 FAILURES: list[str] = []
 
@@ -272,6 +285,80 @@ class Viewer:
         return None
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect; expected websocket or "
+        "webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier reading and frame parsing, on synthetic input (no core)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    ws_only = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T08:00:00.200+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    expect(session_transport(ws_only) == "websocket", "WebSocket-only log")
+    expect(session_transport(with_wt) == "webtransport",
+           "log with a WebTransport session.connect")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="display-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+
+    header = bytearray(PACKET_HEADER_SIZE)
+    header[0:4] = b"MOLK"
+    header[4] = 1
+    header[5] = PACKET_TYPE_FRAME
+    struct.pack_into("<H", header, 6, PACKET_FLAG_KEYFRAME)
+    struct.pack_into("<I", header, 24, 16)
+    payload = bytearray(16)
+    payload[7] = FRAME_FLAG_KEYFRAME
+    struct.pack_into("<HH", payload, 8, 1280, 720)
+    frame = parse_frame(bytes(header + payload))
+    expect(frame is not None and frame["width"] == 1280
+           and frame["height"] == 720 and frame["keyframe"],
+           "a 1280x720 keyframe packet parses to its screen size")
+    expect(parse_frame(b"NOPE" + bytes(header[4:] + payload)) is None,
+           "a packet without the MOLK magic is ignored")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
+
+
 def start_core(core: str, workdir: str, port: int, extra: list[str],
                env_overrides: dict) -> subprocess.Popen:
     env = dict(os.environ)
@@ -390,6 +477,10 @@ async def run(args) -> int:
         extra = ["--no-capture", "--synthetic-displays", str(args.monitors)]
         hotplug_file = os.path.join(workdir, "hotplug")
         env_overrides["MOLINK_SYNTHETIC_HOTPLUG_FILE"] = hotplug_file
+
+    logs_dir = os.path.join(workdir, "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    env_overrides["MOLINK_DIAG_LOG_DIR"] = logs_dir
 
     core = None
     try:
@@ -597,6 +688,17 @@ async def run(args) -> int:
             check(any("bad_display" in error for error in a.errors),
                   "an unknown monitor index is rejected with bad_display")
 
+        host_logs = Path(logs_dir)
+        carrier = (session_transport(host_log_lines(host_logs))
+                   if host_session_seen(host_logs) else None)
+        print(f"  transport {carrier or 'unknown'}", flush=True)
+        problem = transport_problem(carrier)
+        if problem:
+            print(f"FAIL: {problem}", file=sys.stderr, flush=True)
+            FAILURES.append(problem)
+        elif not FAILURES:
+            print(f"ok: carrier recorded: {carrier}", flush=True)
+
         print(f"core log: {os.path.join(workdir, 'core.log')}", flush=True)
         return 1 if FAILURES else 0
     finally:
@@ -621,8 +723,8 @@ async def run(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--core", required=True, help="path to molink-core")
-    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--core", help="path to molink-core")
+    parser.add_argument("--workdir")
     parser.add_argument("--source", choices=("synthetic", "x11"),
                         default="synthetic")
     parser.add_argument("--monitors", type=int, default=2,
@@ -632,7 +734,14 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--keep", action="store_true",
                         help="keep the work directory and the core log")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier reading and frame parsing on "
+                             "synthetic input, no core")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.core or not args.workdir:
+        parser.error("--core and --workdir are required unless --self-test is given")
     if args.monitors < 2:
         parser.error("--monitors must be at least 2 for a switch to exist")
     return asyncio.run(run(args))
