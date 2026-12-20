@@ -7,6 +7,7 @@
 
 #include "diag_log.h"
 #include "platform/socket.h"
+#include "protocol/frame_packet.h"
 #include "transport/ws_send_window.h"
 #include "util.h"
 
@@ -98,12 +99,31 @@ bool ws_transport::is_open() const {
 }
 
 bool ws_transport::send_text(const std::string& text) {
-  // Every text message on this session is a control message.
-  return send_bytes(true, text.data(), text.size(), text.size());
+  // Every text message on this session is a control message. Go through the
+  // channel overload so the untyped path used by the browser proxy still gets
+  // the write window and control accounting.
+  return send_text(transport_channel::control, text);
 }
 
 bool ws_transport::send_binary(const uint8_t* data, std::size_t len) {
-  return send_bytes(false, reinterpret_cast<const char*>(data), len);
+  // Same for the untyped binary path: classify by MOLK packet header so video,
+  // audio and file bytes reach the channel whose share they belong to instead
+  // of entering the socket queue unbounded.
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
 }
 
 bool ws_transport::admit_channel(transport_channel channel, std::size_t len) {
