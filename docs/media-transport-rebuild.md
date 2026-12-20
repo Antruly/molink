@@ -284,6 +284,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（IPv6 探针记录会话载体）
+
+- 0.12.536–0.12.548 让各协议与音频探针都写明载体，但同一个 `linux` 作业里的
+  `tools/ipv6_probe.py`（`::1` 双栈验收）仍只报 `/healthz`、welcome、帧数与注入结果，
+  读者无法确认这次验收走的会话载体。
+- 探针现在把宿主诊断日志写到 `--workdir/logs`（`MOLINK_DIAG_LOG_DIR`，设置文件写
+  `diag_logs_enabled=1`），复用 `drag_probe.session_transport()` / `host_session_seen()` /
+  `host_log_lines()` 读出载体，摘要打印 `  transport websocket|webtransport` 并加一条
+  `ok: the host log recorded the carrier (…)`，日志里没有 `session.connect` /
+  `session.open` 即 FAIL。新增 `--self-test`（9 项：载体读取两向、载体判定正反两向、
+  缺失/未知载体拒绝、无会话日志不算有载体、IPv6 字面量加括号与 IPv4 原样），
+  `Functional` 的 `linux` 作业在 IPv6 loopback 验收前先跑自检。
+- 证据：
+  - `python3 tools/ipv6_probe.py --self-test` 输出 9 条 `ok:` 与
+    `self-test: PASS (0 failed)`。
+  - 本机真机（`backend/build/molink-core` 0.12.541，`xvfb-run -a`，`--host ::1`）：
+    `ok: desktop session through ::1 received frames (3 frames, 500083 bytes, backend=synthetic)`、
+    `  transport websocket`、`ok: the host log recorded the carrier (websocket)`、`PASS`，
+    退出码 0。
+- 剩余仍未记录载体的探针：`tools/functional_suite.py`（宿主自测，非单一会话）、
+  `tools/telegram_*_probe.py`（假 Bot API 的配置级探针，不起会话）、
+  `tools/quic_probe.py` 已自行断言 `session transport=quic`。
+- 版本 0.12.552。
+
 ### 2026-12-20（cursor 探针记录会话载体）
 
 - 0.12.533/0.12.534 给 stream 与 multi-viewer 探针加了载体记录，但同一个 `linux` 作业里的

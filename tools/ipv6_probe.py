@@ -22,20 +22,34 @@ Usage:
     ipv6_probe.py --core build/molink-core --workdir /tmp/v6 \
         --host 240e:370:502:43c1:da43:aeff:fe51:21fc --allow-remote \
         --api-token SECRET --long-term-code
+    ipv6_probe.py --self-test
 
 Exit code is non-zero as soon as one assertion fails.
+
+The viewer is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. The probe reads the host diagnostic log for the carrier the
+session actually used, prints `  transport websocket|webtransport` in the
+summary and fails when the log recorded no session at all -- a report that
+does not say which path it exercised cannot be read as coverage of either.
+`--self-test` checks the carrier readings on synthetic input without a host.
 """
 import argparse
 import asyncio
 import json
 import os
+from pathlib import Path
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 
 def free_port_base() -> int:
@@ -136,11 +150,71 @@ async def desktop_session(host: str, port: int, code: str, timeout: float,
     return result
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return ("no transport carrier was recorded "
+            "(the host log has no session.connect/session.open; expected "
+            "websocket or webtransport)")
+
+
+def self_test() -> int:
+    """The carrier readings, on synthetic input (no host, no IPv6)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=::1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=::1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    expect(session_transport(session_lines + [
+        "2026-12-20T08:00:01.000+08:00 INFO session.connect peer=::1 "
+        "port=44373 proto=webtransport path=direct"]) == "webtransport",
+        "a WebTransport session.connect changes the carrier")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="ipv6-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+    expect(authority("::1", 41071) == "[::1]:41071",
+           "an IPv6 literal is bracketed in the URL authority")
+    expect(authority("127.0.0.1", 41071) == "127.0.0.1:41071",
+           "an IPv4 address is left as it is")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--core", required=True, help="molink-core binary")
-    parser.add_argument("--workdir", required=True)
-    parser.add_argument("--host", required=True,
+    parser.add_argument("--core", help="molink-core binary")
+    parser.add_argument("--workdir")
+    parser.add_argument("--host",
                         help="address the viewer dials (::1 or a global IPv6)")
     parser.add_argument("--bind", default="",
                         help="address the core binds; defaults to --host. "
@@ -160,7 +234,15 @@ def main() -> int:
                              "value a random one is generated. A non-loopback "
                              "bind needs this because /api/device refuses.")
     parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier readings on synthetic input "
+                             "without a host")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.core or not args.workdir or not args.host:
+        parser.error("--core, --workdir and --host are required unless "
+                     "--self-test is given")
 
     long_term = args.long_term_code
     if long_term == "":
@@ -176,7 +258,7 @@ def main() -> int:
     with open(os.path.join(args.workdir, "settings"), "w",
               encoding="ascii") as settings:
         settings.write("allow_remote_access=1\nallow_web_client=1\n"
-                       "terminal_enabled=1\n")
+                       "terminal_enabled=1\ndiag_logs_enabled=1\n")
         if long_term is not None:
             settings.write(f"long_term_code={long_term}\n")
 
@@ -189,7 +271,10 @@ def main() -> int:
         argv.append("--allow-remote")
     if args.api_token:
         argv += ["--token", args.api_token]
-    env = dict(os.environ, MOLINK_CONFIG_DIR=args.workdir)
+    logs_dir = os.path.join(args.workdir, "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    env = dict(os.environ, MOLINK_CONFIG_DIR=args.workdir,
+               MOLINK_DIAG_LOG_DIR=logs_dir)
     log_path = os.path.join(args.workdir, "core.log")
     failures = []
 
@@ -244,6 +329,15 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 core.kill()
     print(f"note: core log {log_path}")
+    logs_path = Path(logs_dir)
+    carrier = (session_transport(host_log_lines(logs_path))
+               if host_session_seen(logs_path) else None)
+    print(f"  transport {carrier or 'unknown'}")
+    problem = transport_problem(carrier)
+    if problem is not None:
+        check(False, problem)
+    else:
+        check(True, f"the host log recorded the carrier ({carrier})")
     if failures:
         print(f"FAILED: {len(failures)} check(s)")
         return 1
