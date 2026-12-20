@@ -1242,7 +1242,10 @@
     "expandAll": "展开全部（{{count}}）",
     "collapse": "收起",
     "savedCount": "收藏 {{count}}",
-    "hostStatsSummary": "出帧 {{fps}} fps · {{backend}} · {{viewers}} 路观看"
+    "hostStatsSummary": "出帧 {{fps}} fps · {{backend}} · {{viewers}} 路观看",
+    "liveStatus": "实时状态",
+    "liveViewers": "观看路数",
+    "lastError": "最近错误"
   },
   "comboPrompt": {
     "title": "启用组合键转发？",

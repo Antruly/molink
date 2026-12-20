@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, RefreshCw } from 'lucide-react'
+import { Activity, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats } from '../../lib/api'
@@ -18,31 +18,34 @@ function percent(ratio: number): string {
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-2">
-      <span className="truncate text-[10px] text-muted">{label}</span>
-      <span className="truncate text-[11px] font-medium tabular-nums text-ink">
+    <div className="flex min-w-0 items-baseline justify-between gap-1.5">
+      <span className="shrink-0 text-[10px] text-muted">{label}</span>
+      <span
+        className="min-w-0 truncate text-right text-[11px] font-medium tabular-nums text-ink"
+        title={value}
+      >
         {value}
       </span>
     </div>
   )
 }
 
-/// A one-line host summary that expands into the full runtime numbers.
-/// Hidden when the core has no `/api/stats` endpoint or no data yet.
+/// Always-open live host status shown under the self card in the left column.
+/// Polls `/api/stats` while in local mode; values show an em dash until data
+/// arrives or on cores without the endpoint.
 export function HostStatsSummary() {
   const { t } = useTranslation()
   const localMode = useAppStore((state) => state.localMode)
   const token = useAppStore((state) => state.token)
+  const server = useAppStore((state) => state.server)
   const [stats, setStats] = useState<HostStats | null>(null)
-  const [missing, setMissing] = useState(false)
 
   const load = useCallback(async () => {
     if (!token) return
     try {
       setStats(await fetchHostStats(token))
-      setMissing(false)
     } catch {
-      setMissing(true)
+      // Hosts without /api/stats, or a failed poll: keep the last reading.
     }
   }, [token])
 
@@ -56,94 +59,116 @@ export function HostStatsSummary() {
     }
   }, [localMode, load])
 
-  if (!localMode || missing || !stats) return null
+  if (!localMode) return null
 
-  const { pipeline, totals, capture, input, display } = stats
-  const backend = capture?.backend || '—'
-  const viewers = stats.sessions.filter((session) => session.authenticated).length
-  const fps = pipeline.measured ? pipeline.capture_fps.toFixed(0) : '—'
-  const inputBackend = input?.backend || '—'
+  const pipeline = stats?.pipeline
+  const totals = stats?.totals
+  const viewers = stats
+    ? stats.sessions.filter((session) => session.authenticated).length
+    : null
+  const measured = Boolean(pipeline?.measured)
+
+  const info = server?.server
+  const enabled = info?.enabled ?? true
+  const online = info?.online ?? false
+  const registered = info?.registered ?? false
+  const statusText = !enabled
+    ? t('simple.lanOnly')
+    : online
+      ? t('simple.statusServerOnline')
+      : registered
+        ? t('simple.statusServerConnecting')
+        : t('simple.statusServerOffline')
+  const statusDot = !enabled
+    ? 'bg-muted'
+    : online
+      ? 'bg-accent'
+      : registered
+        ? 'bg-warn'
+        : 'bg-danger'
+  const lastError = info?.last_error?.trim() ?? ''
 
   return (
-    <details className="group rounded-xl border border-line-soft bg-panel/30 px-3 py-2 text-[11px] text-muted">
-      <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <Activity size={12} className="shrink-0 text-accent" />
-        <span className="min-w-0 flex-1 truncate text-[11px] text-ink/80">
-          {t('simple.hostStatsSummary', { fps, backend, viewers })}
+    <section className="card flex flex-1 flex-col p-3 text-[11px]">
+      <div className="flex items-center gap-2 pb-2">
+        <Activity size={13} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
+          {t('simple.liveStatus')}
         </span>
-        <ChevronDown
-          size={13}
-          className="shrink-0 transition group-open:rotate-180"
-        />
-      </summary>
-      <div className="mt-2 border-t border-line-soft pt-2">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
-          <Metric
-            label={t('stats.capture')}
-            value={pipeline.measured ? `${pipeline.capture_fps.toFixed(1)} fps` : '—'}
-          />
-          <Metric
-            label={t('stats.encode')}
-            value={pipeline.measured ? `${pipeline.encode_fps.toFixed(1)} fps` : '—'}
-          />
-          <Metric label={t('stats.bitrate')} value={formatKbps(pipeline.kbps)} />
-          <Metric
-            label={t('stats.dropped')}
-            value={`${percent(pipeline.drop_ratio)} (${pipeline.dropped})`}
-          />
-          <Metric
-            label={t('stats.sessions')}
-            value={`${totals.authenticated_sessions}/${totals.sessions}`}
-          />
-          <Metric
-            label={t('stats.memory')}
-            value={memory(totals.rss_bytes)}
-          />
-          <Metric
-            label={t('stats.cpu')}
-            value={totals.cpu_measured ? `${totals.cpu_percent.toFixed(0)}%` : '—'}
-          />
-          <Metric label={t('stats.backend')} value={backend} />
-          <Metric label={t('stats.inputBackend')} value={inputBackend} />
-          {display && display.count > 0 ? (
-            <Metric
-              label={t('stats.displays', { value: '' }).trim()}
-              value={`${display.count} · ${display.width}×${display.height}`}
-            />
-          ) : null}
-        </div>
-        {stats.sessions.length > 0 ? (
-          <div className="mt-2 space-y-1 border-t border-line-soft pt-2">
-            {stats.sessions.map((session) => (
-              <div
-                key={session.id}
-                className="flex items-center gap-2 text-[10px] tabular-nums text-muted"
-              >
-                <span className="font-medium text-ink">#{session.id}</span>
-                <span className="truncate">{session.intent || '—'}</span>
-                <span className="ml-auto shrink-0">
-                  {session.viewer.paint_fps > 0
-                    ? `${session.viewer.paint_fps.toFixed(0)} fps`
-                    : '—'}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="mt-2 border-t border-line-soft pt-1.5 text-[10px] text-muted/80">
-            {t('stats.noSessions')}
-          </div>
-        )}
         <button
           type="button"
-          className="btn btn-quiet mt-2 h-6 w-full gap-1 text-[10px]"
+          className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink"
           onClick={() => void load()}
           title={t('service.refresh')}
+          aria-label={t('service.refresh')}
         >
           <RefreshCw size={11} />
-          {t('service.refresh')}
         </button>
       </div>
-    </details>
+      <div className="grid flex-1 grid-cols-2 content-between gap-x-4 gap-y-1.5 border-t border-line-soft pt-2">
+        <Metric
+          label={t('stats.capture')}
+          value={measured ? `${pipeline!.capture_fps.toFixed(1)} fps` : '—'}
+        />
+        <Metric
+          label={t('stats.encode')}
+          value={measured ? `${pipeline!.encode_fps.toFixed(1)} fps` : '—'}
+        />
+        <Metric
+          label={t('simple.liveViewers')}
+          value={viewers === null ? '—' : String(viewers)}
+        />
+        <Metric
+          label={t('stats.sessions')}
+          value={
+            totals ? `${totals.authenticated_sessions}/${totals.sessions}` : '—'
+          }
+        />
+        <Metric
+          label={t('stats.memory')}
+          value={totals ? memory(totals.rss_bytes) : '—'}
+        />
+        <Metric
+          label={t('stats.cpu')}
+          value={
+            totals?.cpu_measured ? `${totals.cpu_percent.toFixed(1)}%` : '—'
+          }
+        />
+        <Metric
+          label={t('stats.dropped')}
+          value={
+            pipeline
+              ? `${percent(pipeline.drop_ratio)} (${pipeline.dropped})`
+              : '—'
+          }
+        />
+        <Metric
+          label={t('stats.bitrate')}
+          value={pipeline ? formatKbps(pipeline.kbps) : '—'}
+        />
+        <Metric
+          label={t('stats.backend')}
+          value={stats?.capture?.backend || '—'}
+        />
+        <Metric
+          label={t('stats.inputBackend')}
+          value={stats?.input?.backend || '—'}
+        />
+      </div>
+      <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-line-soft pt-2 text-[10px] text-muted">
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
+        <span className="shrink-0">{t('simple.statusServer')}</span>
+        <span className="min-w-0 truncate">{statusText}</span>
+      </div>
+      {lastError ? (
+        <div
+          className="mt-1 flex min-w-0 items-baseline gap-1.5 text-[10px] text-danger/90"
+          title={lastError}
+        >
+          <span className="shrink-0">{t('simple.lastError')}</span>
+          <span className="min-w-0 flex-1 truncate">{lastError}</span>
+        </div>
+      ) : null}
+    </section>
   )
 }
