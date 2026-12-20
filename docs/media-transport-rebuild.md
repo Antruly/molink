@@ -284,6 +284,22 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（pointer lock 探针等会话载体升级后再开始测量）
+
+- main 推 `main` 后 `Functional` 的 `pointerlock-windows` 失败（run `50607083614`）：报告里
+  解锁、指针位移、按键、滚轮、点击、拖拽、修饰键与光标落点全部通过，只有载体判定
+  `FAIL the page stayed on the WebSocket; the host log has no WebTransport session.connect`
+  （`session opens=1 closes=0`，整个测量约 2 s）。页面在 `welcome` 到达后才发起 WebTransport
+  建连（`frontend/src/lib/client.ts` 的 `startWebTransport`），`tools/pointerlock_probe.py`
+  在 canvas 一出现就立即开始测量，在繁忙的 Windows runner 上可以在升级落地前读完日志；
+  同一 run 的 `drag-windows` 跑 20 s，日志里是 `transport webtransport`。
+- `pointerlock_probe.py` 复用 `drag_probe.wait_for_carrier()`（与两个音频页面探针同一口径），
+  在页面连上后等载体稳定，再开始测量并读取最终日志；WS-only 宿主最多多等一次 settle
+  2.5 s，缺少 WT 时仍由 `--require-webtransport` 判 FAIL，不再因抢跑把 WT 会话读成 WS。
+- 证据：`python3 tools/pointerlock_probe.py --self-test` 通过（`pointer-lock probe
+  self-test: PASS`，含载体判定与 `--require-webtransport` 正反两向）；本机真机路径见下。
+- 版本 0.12.553。
+
 ### 2026-12-20（IPv6 探针记录会话载体）
 
 - 0.12.536–0.12.548 让各协议与音频探针都写明载体，但同一个 `linux` 作业里的
