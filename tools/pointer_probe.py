@@ -35,6 +35,14 @@ a missing ack or a refusal is visible in the same log as the bytes.
 The probe sends the viewer paint report every second, the way a real viewer
 does: without it the host's push clock has nothing to pace against and a
 static desktop looks like a dead connection.
+
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It reads the host diagnostic log when `--logs DIR` is given,
+and otherwise takes the session's `transport` field from the welcome message;
+either way it prints `  transport websocket|webtransport` and fails when no
+carrier was recorded -- a report that does not say which path it exercised
+cannot be read as coverage of either. `--self-test` checks the carrier reading
+on synthetic input without a host.
 """
 
 from __future__ import annotations
@@ -46,9 +54,15 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import websockets
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 FRAME_TYPES = {"frame", "stream"}
 CLIP_TYPES = {"clipboard", "clipboard-sync"}
@@ -311,6 +325,69 @@ async def keep_video_push(ws, stop: asyncio.Event) -> None:
             pass
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect and the welcome named no "
+        "transport; expected websocket or webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier reading, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    ws_only = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T08:00:00.200+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    expect(session_transport(ws_only) == "websocket", "WebSocket-only log")
+    expect(session_transport(with_wt) == "webtransport",
+           "log with a WebTransport session.connect")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="pointer-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+    expect(display_size({"displays": [{"width": 1280, "height": 720}]})
+           == (1280, 720),
+           "a welcome with a display reports its size")
+    expect(display_size({"width": 800, "height": 600}) == (800, 600),
+           "a welcome without displays falls back to its top-level size")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
+
+
 async def run(args) -> int:
     pull_mode = args.pull > 0
     hello = {
@@ -409,6 +486,18 @@ async def run(args) -> int:
             )
         probe._reader.cancel()
         poll_stop.set()
+
+    if args.logs:
+        host_logs = Path(args.logs)
+        carrier = (session_transport(host_log_lines(host_logs))
+                   if host_session_seen(host_logs) else None)
+    else:
+        carrier = str(welcome.get("transport") or "") or None
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    problem = transport_problem(carrier)
+    if problem:
+        print(f"FAIL: {problem}", file=sys.stderr, flush=True)
+        return 1
     return 0
 
 
@@ -719,7 +808,13 @@ def parse_point(raw: str) -> tuple[float, float]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--url", required=True)
+    parser.add_argument("--url")
+    parser.add_argument("--logs", default="",
+                        help="the host's diagnostic log directory; carrier is "
+                             "read from it instead of the welcome message")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier reading and welcome parsing on "
+                             "synthetic input, no host")
     parser.add_argument("--code", default="")
     parser.add_argument("--session", default="")
     parser.add_argument("--action", default="drag",
@@ -750,6 +845,10 @@ def main() -> int:
                         help="directory for the first keyframe of each codec "
                              "as a one-frame IVF file")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.url:
+        parser.error("--url is required unless --self-test is given")
     args.decoders = {c.strip() for c in args.decoders.split(",") if c.strip()}
     if not args.code and not args.session:
         parser.error("one of --code or --session is required")
