@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" fill="none">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="360" y2="180" gradientUnits="userSpaceOnUse"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop stop-color="#3b82f6" stop-opacity=".2"/><stop offset="1" stop-color="#3b82f6" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="180" cy="90" rx="170" ry="80" fill="url(#glow)"/>
+  <g stroke="url(#g)" stroke-width="2.2" stroke-linejoin="round">
+    <rect x="120" y="26" width="120" height="52" rx="6" fill="#0a1822"/>
+    <rect x="120" y="90" width="120" height="52" rx="6" fill="#0a1822"/>
+  </g>
+  <g fill="url(#g)">
+    <circle cx="136" cy="42" r="3"/><circle cx="136" cy="54" r="3" opacity=".6"/><circle cx="136" cy="66" r="3" opacity=".35"/>
+    <circle cx="136" cy="106" r="3"/><circle cx="136" cy="118" r="3" opacity=".6"/><circle cx="136" cy="130" r="3" opacity=".35"/>
+    <rect x="152" y="36" width="72" height="6" rx="3" opacity=".55"/>
+    <rect x="152" y="48" width="48" height="6" rx="3" opacity=".35"/>
+    <rect x="152" y="60" width="60" height="6" rx="3" opacity=".25"/>
+    <rect x="152" y="100" width="60" height="6" rx="3" opacity=".55"/>
+    <rect x="152" y="112" width="76" height="6" rx="3" opacity=".35"/>
+    <rect x="152" y="124" width="40" height="6" rx="3" opacity=".25"/>
+  </g>
+  <g stroke="url(#g)" stroke-width="2" stroke-linecap="round" opacity=".8">
+    <path d="M76 70v40M64 78l12-8 12 8M64 102l12 8 12-8"/>
+    <path d="M284 70v40M272 78l12-8 12 8M272 102l12 8 12-8"/>
+    <path d="M120 60H90M120 110H90M240 60h30M240 110h30" stroke-dasharray="4 6"/>
+  </g>
+  <rect x="152" y="152" width="56" height="12" rx="6" fill="#07121a" stroke="url(#g)" stroke-width="1.6"/>
+  <circle cx="164" cy="158" r="2.4" fill="#22d3ee"/><rect x="172" y="155" width="26" height="5" rx="2.5" fill="url(#g)" opacity=".5"/>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" fill="none">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="360" y2="180" gradientUnits="userSpaceOnUse"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop stop-color="#22d3ee" stop-opacity=".22"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="180" cy="90" rx="170" ry="80" fill="url(#glow)"/>
+  <rect x="98" y="38" width="164" height="100" rx="8" stroke="url(#g1)" stroke-width="2.2" fill="#0a1822"/>
+  <rect x="106" y="46" width="148" height="84" rx="4" fill="#07121a"/>
+  <rect x="116" y="56" width="56" height="36" rx="3" fill="url(#g1)" opacity=".55"/>
+  <rect x="180" y="56" width="64" height="8" rx="4" fill="url(#g1)" opacity=".8"/>
+  <rect x="180" y="70" width="44" height="6" rx="3" fill="url(#g1)" opacity=".45"/>
+  <rect x="180" y="82" width="54" height="6" rx="3" fill="url(#g1)" opacity=".35"/>
+  <rect x="116" y="100" width="128" height="6" rx="3" fill="url(#g1)" opacity=".3"/>
+  <path d="M70 146h220l14 14H56l14-14Z" fill="#0c1a24" stroke="url(#g1)" stroke-width="2"/>
+  <path d="M128 160h104" stroke="url(#g1)" stroke-width="2" stroke-linecap="round" opacity=".6"/>
+  <g stroke="url(#g1)" stroke-width="2" stroke-linecap="round">
+    <path d="M286 52a26 26 0 0 1 0 32M296 42a40 40 0 0 1 0 52" opacity=".85"/>
+    <path d="M276 60a14 14 0 0 1 0 16" opacity=".65"/>
+  </g>
+  <circle cx="180" cy="86" r="120" stroke="url(#g1)" stroke-width="1" stroke-dasharray="3 10" opacity=".3"/>
+</svg>

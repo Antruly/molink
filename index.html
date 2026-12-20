@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#04090f">
+  <title>moLink — 开源跨平台远程桌面 | 快、稳、炫酷</title>
+  <meta name="description" content="moLink 是完全开源的跨平台远程桌面：C++/libuvcpp 内核，支持 QUIC / WebTransport / P2P 直连 / 多路中继、音频、文件、终端与剪贴板，Linux、Windows、Android 全平台可用。">
+  <link rel="canonical" href="https://antruly.github.io/molink/">
+  <meta property="og:title" content="moLink — 开源跨平台远程桌面">
+  <meta property="og:description" content="把任何一块屏幕，连到你面前。P2P 直连 + 多承载中继，画面 / 音频 / 文件 / 终端 / 剪贴板一应俱全。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://antruly.github.io/molink/">
+  <link rel="icon" href="media/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css?v=1">
+  <script src="hero3d.js?v=1" defer></script>
+  <script src="site.js?v=1" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+  <div class="cursor-glow" id="cursor-glow" aria-hidden="true"></div>
+
+  <header class="nav" id="top">
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="moLink 首页">
+        <img src="media/logo.svg" alt="" class="brand-mark" width="30" height="30">
+        <span class="brand-name">mo<span class="grad-text">Link</span></span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#scenes">场景</a>
+        <a href="#how">三步开始</a>
+        <a href="#shots">截图</a>
+        <a href="#download">下载</a>
+        <a href="https://github.com/Antruly/molink" target="_blank" rel="noopener">文档</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/Antruly/molink" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">立即下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============ HERO ============ -->
+    <section class="hero" id="hero">
+      <canvas id="hero3d" class="hero-canvas" aria-hidden="true"></canvas>
+      <div class="hero-aurora" aria-hidden="true">
+        <span class="blob blob-a"></span>
+        <span class="blob blob-b"></span>
+        <span class="blob blob-c"></span>
+      </div>
+      <div class="grid-fade" aria-hidden="true"></div>
+
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow reveal"><span class="pulse-dot"></span>开源 · 跨平台 · 远程桌面</p>
+          <h1 class="reveal" style="--i:1">
+            <span class="line">把任何一块屏幕</span>
+            <span class="line">连到<span class="shiny">你面前</span></span>
+          </h1>
+          <p class="hero-sub reveal" style="--i:2">
+            <strong>moLink</strong> 是一套完全开源的跨平台远程桌面：C++/<span class="mono">libuvcpp</span> 内核驱动画面、音频、文件与终端，
+            支持 <strong>P2P 直连</strong>与<strong>多种中继承载</strong>，Linux、Windows、Android 全都能用。
+          </p>
+          <div class="hero-cta reveal" style="--i:3">
+            <a class="btn btn-primary btn-lg" href="#download">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"/></svg>
+              免费下载
+            </a>
+            <a class="btn btn-outline btn-lg" href="https://github.com/Antruly/molink" target="_blank" rel="noopener">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+              查看源码
+            </a>
+          </div>
+          <ul class="hero-meta reveal" style="--i:4">
+            <li><span class="dot dot-teal"></span>版本 0.13.0</li>
+            <li><span class="dot dot-blue"></span>Linux · Windows · Android</li>
+            <li><span class="dot dot-purple"></span>MIT 开源</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual reveal" style="--i:2">
+          <div class="hero-shot" id="hero-shot">
+            <div class="shot-glow" aria-hidden="true"></div>
+            <div class="shot-frame">
+              <div class="shot-bar"><i></i><i></i><i></i><span>moLink</span></div>
+              <img src="media/device-view-list-0.12.546.png" alt="moLink 首页：连接设备、本机信息与实时状态" width="1280" height="800" loading="eager">
+            </div>
+            <div class="float-chip chip-a"><span class="dot dot-teal"></span>P2P 直连</div>
+            <div class="float-chip chip-b"><span class="dot dot-blue"></span>60 fps 画面</div>
+            <div class="float-chip chip-c"><span class="dot dot-purple"></span>音频 · 文件 · 终端</div>
+          </div>
+        </div>
+      </div>
+
+      <a class="corner-badge" href="https://antruly.github.io/libuvcpp/" target="_blank" rel="noopener" title="moLink 基于 libuvcpp 构建">
+        <span class="dot dot-teal"></span>基于 libuvcpp 构建 ↗
+      </a>
+      <a class="scroll-hint" href="#features" aria-label="向下滚动">
+        <span></span>
+      </a>
+    </section>
+
+    <!-- ============ TICKER ============ -->
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <span>QUIC</span><i>✦</i><span>WebTransport</span><i>✦</i><span>HTTP/3</span><i>✦</i><span>HTTP/2 WebSocket</span><i>✦</i><span>ICE / P2P</span><i>✦</i><span>QUIC 中继</span><i>✦</i><span>UDP 中继</span><i>✦</i><span>Opus 音频</span><i>✦</i><span>文件传输</span><i>✦</i><span>远程终端</span><i>✦</i><span>剪贴板</span><i>✦</i><span>多显示器</span><i>✦</i>
+        <span>QUIC</span><i>✦</i><span>WebTransport</span><i>✦</i><span>HTTP/3</span><i>✦</i><span>HTTP/2 WebSocket</span><i>✦</i><span>ICE / P2P</span><i>✦</i><span>QUIC 中继</span><i>✦</i><span>UDP 中继</span><i>✦</i><span>Opus 音频</span><i>✦</i><span>文件传输</span><i>✦</i><span>远程终端</span><i>✦</i><span>剪贴板</span><i>✦</i><span>多显示器</span><i>✦</i>
+      </div>
+    </div>
+
+    <!-- ============ FEATURES ============ -->
+    <section class="section" id="features">
+      <div class="section-head">
+        <p class="kicker reveal">FEATURES</p>
+        <h2 class="reveal" style="--i:1">一块屏幕背后，<span class="grad-text">该有的全都有</span></h2>
+        <p class="section-sub reveal" style="--i:2">从传输协议到键盘鼠标，从声音到剪贴板，moLink 把远程桌面做成了一个完整的产品，而不是一个演示。</p>
+      </div>
+
+      <div class="cards">
+        <article class="card spotlight reveal" style="--i:0">
+          <div class="card-icon ic-teal">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"/></svg>
+          </div>
+          <h3>极速 P2P 直连</h3>
+          <p>ICE 打洞成功即切换 UDP 直连，延迟更低、带宽更足；打洞失败自动回落到中继，连接不断。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:1">
+          <div class="card-icon ic-blue">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="5" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="m7 11 10-5M7 13l10 5"/></svg>
+          </div>
+          <h3>多传输承载</h3>
+          <p>QUIC、HTTP/3 WebTransport、HTTP/2 WebSocket、WebSocket / TCP / UDP 中继，按网络环境自动选择与回落。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:2">
+          <div class="card-icon ic-purple">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          </div>
+          <h3>高清流畅画面</h3>
+          <p>瓦片帧 + 增量编码，AV1 大区域编码与 H.264 视频流，多显示器随时切换、热插拔自动跟随。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:3">
+          <div class="card-icon ic-teal">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>
+          </div>
+          <h3>把声音也带过来</h3>
+          <p>采集系统输出（PulseAudio / WASAPI loopback），Opus 或 PCM 可选，三档音质实时切换。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:4">
+          <div class="card-icon ic-blue">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z"/><path d="M12 11v5m0 0-2-2m2 2 2-2"/></svg>
+          </div>
+          <h3>文件双向传输</h3>
+          <p>分块传输、进度与排序，慢接收端不堵控制与音频；大文件也能稳稳传完。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:5">
+          <div class="card-icon ic-purple">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5M12 17h7"/></svg>
+          </div>
+          <h3>远程终端</h3>
+          <p>内置终端，还原系统等宽字体与 256 色 / 真彩色，复制粘贴与窗口尺寸跟随终端。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:6">
+          <div class="card-icon ic-teal">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="11" height="14" rx="2"/><path d="M5 7v12a2 2 0 0 0 2 2h9"/></svg>
+          </div>
+          <h3>剪贴板互通</h3>
+          <p>文本、图片、富文本跨平台往返；可按会话开关同步，粘贴有回执、失败有原因。</p>
+        </article>
+        <article class="card spotlight reveal" style="--i:7">
+          <div class="card-icon ic-blue">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3Z"/><path d="m9 12 2.2 2.2L15.4 10"/></svg>
+          </div>
+          <h3>安全可控</h3>
+          <p>设备 ID + 一次性 / 多次验证码，空闲自动锁定，令牌只存本机，默认拒绝非回环连接。</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ SCENES ============ -->
+    <section class="section" id="scenes">
+      <div class="section-head">
+        <p class="kicker reveal">USE CASES</p>
+        <h2 class="reveal" style="--i:1">这些时候，<span class="grad-text">它最好用</span></h2>
+      </div>
+      <div class="scene-grid">
+        <article class="scene reveal" style="--i:0">
+          <div class="scene-art"><img src="media/scenes/remote-work.svg" alt="远程办公示意" loading="lazy"><span class="scene-no">01</span></div>
+          <div class="scene-body"><h3>远程办公</h3><p>在家连公司电脑，文件随手拿，画质声音都在线。</p></div>
+        </article>
+        <article class="scene reveal" style="--i:1">
+          <div class="scene-art"><img src="media/scenes/ops.svg" alt="远程运维示意" loading="lazy"><span class="scene-no">02</span></div>
+          <div class="scene-body"><h3>远程运维</h3><p>一台台服务器桌面：终端、文件、画面一个窗口搞定。</p></div>
+        </article>
+        <article class="scene reveal" style="--i:2">
+          <div class="scene-art"><img src="media/scenes/support.svg" alt="技术支持示意" loading="lazy"><span class="scene-no">03</span></div>
+          <div class="scene-body"><h3>技术支持</h3><p>把屏幕分享给同事或用户，三秒看懂问题在哪。</p></div>
+        </article>
+        <article class="scene reveal" style="--i:3">
+          <div class="scene-art"><img src="media/scenes/family.svg" alt="协助家人示意" loading="lazy"><span class="scene-no">04</span></div>
+          <div class="scene-body"><h3>帮家人修电脑</h3><p>装系统、改设置、教操作，隔着屏幕也能手把手。</p></div>
+        </article>
+        <article class="scene reveal" style="--i:4">
+          <div class="scene-art"><img src="media/scenes/multi-device.svg" alt="多设备互控示意" loading="lazy"><span class="scene-no">05</span></div>
+          <div class="scene-body"><h3>多设备互控</h3><p>Linux ↔ Windows ↔ Android 互连，谁的屏幕都能过来。</p></div>
+        </article>
+        <article class="scene reveal" style="--i:5">
+          <div class="scene-art"><img src="media/scenes/selfhosted.svg" alt="自托管示意" loading="lazy"><span class="scene-no">06</span></div>
+          <div class="scene-body"><h3>完全自托管</h3><p>设备目录服务器可以自己部署，不依赖任何第三方云。</p></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ HOW ============ -->
+    <section class="section section-how" id="how">
+      <div class="section-head">
+        <p class="kicker reveal">HOW IT WORKS</p>
+        <h2 class="reveal" style="--i:1">三步开始，<span class="grad-text">不用看教程</span></h2>
+      </div>
+      <div class="steps">
+        <div class="steps-line" aria-hidden="true">
+          <svg viewBox="0 0 1000 4" preserveAspectRatio="none"><path d="M0 2 H1000" class="flow-path"/></svg>
+        </div>
+        <article class="step reveal" style="--i:0">
+          <div class="step-num">1</div>
+          <h3>安装并打开</h3>
+          <p>任选一个平台下载安装，启动后自动生成设备 ID 与验证码。</p>
+        </article>
+        <article class="step reveal" style="--i:1">
+          <div class="step-num">2</div>
+          <h3>输入对方 ID</h3>
+          <p>在首页填上对方设备 ID 与验证码；连不通就勾「强制中继」。</p>
+        </article>
+        <article class="step reveal" style="--i:2">
+          <div class="step-num">3</div>
+          <h3>开始控制</h3>
+          <p>直连 / 中继自动择优，画面、声音、文件、终端、剪贴板全部就绪。</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ SHOTS ============ -->
+    <section class="section" id="shots">
+      <div class="section-head">
+        <p class="kicker reveal">SCREENSHOTS</p>
+        <h2 class="reveal" style="--i:1">长这样，<span class="grad-text">自己看</span></h2>
+      </div>
+      <div class="shots reveal">
+        <div class="shot-tabs" role="tablist" aria-label="截图切换">
+          <button class="tab is-on" role="tab" aria-selected="true" data-shot="0">首页 · 列表</button>
+          <button class="tab" role="tab" aria-selected="false" data-shot="1">首页 · 卡片</button>
+          <button class="tab" role="tab" aria-selected="false" data-shot="2">远程会话</button>
+          <button class="tab" role="tab" aria-selected="false" data-shot="3">空闲锁定</button>
+        </div>
+        <div class="shot-stage">
+          <figure class="slide is-on"><img src="media/device-view-list-0.12.546.png" alt="moLink 首页列表视图" loading="lazy"></figure>
+          <figure class="slide"><img src="media/device-view-cards-0.12.546.png" alt="moLink 首页卡片视图" loading="lazy"></figure>
+          <figure class="slide"><img src="media/session-light.png" alt="moLink 远程会话页面" loading="lazy"></figure>
+          <figure class="slide"><img src="media/auth-locked.png" alt="moLink 空闲锁定界面" loading="lazy"></figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ DOWNLOAD ============ -->
+    <section class="section section-download" id="download">
+      <div class="section-head">
+        <p class="kicker reveal">DOWNLOAD</p>
+        <h2 class="reveal" style="--i:1">下载 moLink <span class="grad-text">0.13.0</span></h2>
+        <p class="section-sub reveal" style="--i:2">完全免费，MIT 开源。装不上或想自己编译？<a class="link" href="https://github.com/Antruly/molink" target="_blank" rel="noopener">源码与文档都在 GitHub</a>。</p>
+      </div>
+      <div class="dl-grid">
+        <article class="dl-card reveal" style="--i:0">
+          <div class="dl-head">
+            <div class="dl-icon ic-linux">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M9 16v4M15 16v4"/></svg>
+            </div>
+            <div><h3>Linux</h3><p>Ubuntu / Debian / Fedora / openSUSE</p></div>
+          </div>
+          <div class="dl-links">
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>.deb</b><em>Debian / Ubuntu · amd64</em></span>
+            </a>
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>.rpm</b><em>Fedora / openSUSE · x86_64</em></span>
+            </a>
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>AppImage</b><em>免安装 · x86_64</em></span>
+            </a>
+          </div>
+          <p class="dl-note">Wayland 通过 xdg-desktop-portal 采集与注入，首次会请求屏幕捕获授权。</p>
+        </article>
+
+        <article class="dl-card reveal" style="--i:1">
+          <div class="dl-head">
+            <div class="dl-icon ic-win">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5Zm8.5-1.3L21 2.7v8.8h-9.5V4.2ZM3 12.5h7.5v7.1L3 18.5v-6Zm8.5 0H21v8.8l-9.5-1.5v-7.3Z"/></svg>
+            </div>
+            <div><h3>Windows</h3><p>Windows 10 / 11 · x64</p></div>
+          </div>
+          <div class="dl-links">
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>安装版</b><em>moLink-setup-x64.exe</em></span>
+            </a>
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>便携版</b><em>moLink-portable-x64.exe</em></span>
+            </a>
+          </div>
+          <p class="dl-note">DXGI Desktop Duplication 采集；Windows 7 另有 x86 包。</p>
+        </article>
+
+        <article class="dl-card reveal" style="--i:2">
+          <div class="dl-head">
+            <div class="dl-icon ic-android">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="2.2"/><path d="M10.5 18h3"/></svg>
+            </div>
+            <div><h3>Android</h3><p>原生客户端 · APK</p></div>
+          </div>
+          <div class="dl-links">
+            <a class="btn btn-dl" href="https://github.com/Antruly/molink/releases/latest">
+              <span><b>下载 APK</b><em>moLink-android.apk</em></span>
+            </a>
+          </div>
+          <p class="dl-note">原生 Kotlin 客户端，触控手势与画面自适应。</p>
+        </article>
+      </div>
+      <p class="dl-all reveal">
+        <a class="link" href="https://github.com/Antruly/molink/releases" target="_blank" rel="noopener">查看全部版本与历史构建 →</a>
+      </p>
+    </section>
+
+    <!-- ============ DOCS ============ -->
+    <section class="section section-docs" id="docs">
+      <div class="section-head">
+        <p class="kicker reveal">DOCS</p>
+        <h2 class="reveal" style="--i:1">想深入看看？</h2>
+      </div>
+      <div class="doc-links">
+        <a class="doc-link reveal" style="--i:0" href="https://github.com/Antruly/molink/blob/main/README.md" target="_blank" rel="noopener"><b>README</b><span>项目介绍、能力清单与快速开始</span></a>
+        <a class="doc-link reveal" style="--i:1" href="https://github.com/Antruly/molink/blob/main/docs/protocol.md" target="_blank" rel="noopener"><b>协议文档</b><span>MOLK 线协议与 HTTP / WS 契约</span></a>
+        <a class="doc-link reveal" style="--i:2" href="https://github.com/Antruly/molink/blob/main/docs/release-notes-0.13.0.md" target="_blank" rel="noopener"><b>0.13.0 发布说明</b><span>亮点、修复与已知限制</span></a>
+        <a class="doc-link reveal" style="--i:3" href="https://github.com/Antruly/molink/releases" target="_blank" rel="noopener"><b>Releases</b><span>全部版本与安装包</span></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="foot-brand">
+        <img src="media/logo.svg" alt="" width="26" height="26">
+        <span>moLink</span>
+      </div>
+      <nav class="foot-links" aria-label="页脚导航">
+        <a href="https://github.com/Antruly/molink" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Antruly/molink/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Antruly/molink/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://antruly.github.io/libuvcpp/" target="_blank" rel="noopener">libuvcpp</a>
+        <a href="#top">回到顶部</a>
+      </nav>
+      <p class="foot-note">© 2026 moLink · MIT License · 基于 <a class="link" href="https://antruly.github.io/libuvcpp/" target="_blank" rel="noopener">libuvcpp</a> 构建</p>
+    </div>
+  </footer>
+</body>
+</html>

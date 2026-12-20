@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" fill="none">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="360" y2="180" gradientUnits="userSpaceOnUse"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop stop-color="#3b82f6" stop-opacity=".2"/><stop offset="1" stop-color="#3b82f6" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="180" cy="90" rx="170" ry="80" fill="url(#glow)"/>
+  <path d="M78 78 180 36l102 42-102 42-102-42Z" stroke="url(#g)" stroke-width="2.2" fill="#0a1822" stroke-linejoin="round"/>
+  <path d="M78 96v26l102 42 102-42V96" stroke="url(#g)" stroke-width="2.2" fill="none" stroke-linejoin="round" opacity=".8"/>
+  <path d="M180 120v44" stroke="url(#g)" stroke-width="2.2" opacity=".5"/>
+  <g fill="url(#g)">
+    <circle cx="180" cy="36" r="4"/><circle cx="78" cy="78" r="4"/><circle cx="282" cy="78" r="4"/><circle cx="180" cy="120" r="4"/>
+  </g>
+  <g stroke="url(#g)" stroke-width="2" stroke-linecap="round" opacity=".85">
+    <path d="M126 70c6-6 14-8 22-6M112 58c10-10 26-14 40-10" />
+    <path d="M234 70c-6-6-14-8-22-6M248 58c-10-10-26-14-40-10"/>
+  </g>
+  <rect x="128" y="14" width="104" height="26" rx="13" fill="#07121a" stroke="url(#g)" stroke-width="1.6"/>
+  <circle cx="146" cy="27" r="4" fill="#22d3ee"/>
+  <rect x="158" y="23" width="58" height="8" rx="4" fill="url(#g)" opacity=".5"/>
+  <path d="M180 150v14M164 164h32" stroke="url(#g)" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+</svg>
