@@ -284,6 +284,39 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（直连 WebSocket 的控制积压计入 `control_backlog_bytes`）
+
+- 0.12.510–0.12.518 让 UDP 中继、raw-stream 中继、QUIC 中继与 WebTransport 的控制积压
+  都写进 `/api/stats`，但浏览器最常走的那条直连 WebSocket 路径（`ws_transport`，
+  `/ws/session`）仍用基类默认值恒返回 0：慢观众的队列被视频填满、一条控制消息（切屏
+  ack、剪贴板回复、终端输出）排在其后时，统计面板的拥挤原因只显示 `video`，看不出
+  控制通道在等。
+- `ws_transport` 覆盖 `control_backlog_bytes()`：`send_text(channel=control)` /
+  `send_binary(channel=control)` 与无通道的 `send_text()`（文本消息都是控制消息）在
+  发送前把字节记进一个与写完成回调共享的计数器，libuvcpp 的
+  `send_text/send_binary(..., cb)` 在帧写完（或发送失败、连接终止）时回调，回调里扣减
+  并做不越零保护；`close()` / `detach()` / `on_close` / `on_error` 把计数清零。
+  用模板探测有无三参数 `send_text`，老归档仍按 0 计、行为不变。视频、文件与音频字节
+  不计入这个数（与其它传输「只算 `channel == control`」同一口径）。
+- 证据：
+  - `build-quic/molink-core-ws-transport-backlog-test`（真实回环 WebSocket 对端，
+    观众停转事件循环）输出 `ws backlog: control 15 B queued while the viewer is
+    stalled`、`ws backlog: control backlog 0 B after drain`、
+    `ws transport backlog: 0 failure(s)`（新增两项断言：停读时控制积压等于控制消息
+    长度、恢复读取后归零）。
+  - 反向验证：把 `control_backlog_bytes()` 改为恒返回 0 重编，同一用例报
+    `FAIL: the control backlog counts the control message until its write completes`
+    （`1 failure(s)`，退出 1）；让完成回调不扣减重编，报
+    `FAIL: the control backlog clears once the control message is written`；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`；`tools/check-version-sources.sh` 报 0.12.555，platform
+    branches / includes 两项通过。
+- 仍未做（下一步）：`ws_transport` 之外的 WS 家族（`h2_ws_transport`、`h3_ws_transport`、
+  `h2_relay_transport`、`h3_relay_transport`、`web_ws_transport`）与 `juice_transport`
+  的控制积压仍是基类默认的 0，按同一口径补齐；0.12.534 的 24h 长稳进行中（11.4h、
+  52676 周期 0 失败，预计 12-21 07:59 结束）。
+- 版本 0.12.555。
+
 ### 2026-12-20（其余页面探针读载体前也等升级稳定）
 
 - 0.12.553 让 `pointerlock_probe.py` 等载体稳定后再测量，但同样带
