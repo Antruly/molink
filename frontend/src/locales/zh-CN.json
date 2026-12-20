@@ -1237,7 +1237,12 @@
     "clearRecentConfirm": "确定清空所有最近连接记录？",
     "forceRelay": "强制中继（不打洞）",
     "controlHost": "远程本机",
-    "controlHostHint": "远程控制当前提供此页面的这台电脑。"
+    "controlHostHint": "远程控制当前提供此页面的这台电脑。",
+    "scan": "扫描",
+    "expandAll": "展开全部（{{count}}）",
+    "collapse": "收起",
+    "savedCount": "收藏 {{count}}",
+    "hostStatsSummary": "出帧 {{fps}} fps · {{backend}} · {{viewers}} 路观看"
   },
   "comboPrompt": {
     "title": "启用组合键转发？",
