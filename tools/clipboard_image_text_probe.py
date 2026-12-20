@@ -16,6 +16,12 @@ hands the copy to a viewer. What the probe checks:
   second picture copied while only a pull-less viewer is connected lands in
   `images_unrouted` without moving the text totals.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It still reads the host diagnostic log for the carrier the
+session actually used, prints `  transport websocket|webtransport` in the
+summary and fails when the log recorded no session at all -- a report that
+does not say which path it exercised cannot be read as coverage of either.
+
 Run with /usr/bin/python3 (it has websockets).
 """
 
@@ -27,10 +33,19 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
-import websockets
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import websockets
+except ImportError:  # pragma: no cover - environment, not logic
+    sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 PNG_1x1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAF"
@@ -95,7 +110,10 @@ def start_core(core, port, workdir, display):
         with open(settings, "w", encoding="utf-8") as handle:
             handle.write("allow_remote_access=1\ndiag_logs_enabled=1\n")
     env = dict(os.environ)
+    logs = os.path.join(workdir, f"logs-{port}")
+    os.makedirs(logs, exist_ok=True)
     env["MOLINK_CONFIG_DIR"] = cfg
+    env["MOLINK_DIAG_LOG_DIR"] = logs
     env["DISPLAY"] = display
     env["XDG_SESSION_TYPE"] = "x11"
     env.pop("WAYLAND_DISPLAY", None)
@@ -190,6 +208,65 @@ def stats_clipboard(port):
     """The `/api/stats` clipboard block: what the panel prints as totals."""
     device = http_json(port, "/api/device")
     return http_json(port, "/api/stats", bearer=device["token"])["clipboard"]
+
+
+def transport_problem(carrier):
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect; expected websocket or "
+        "webtransport)"
+    )
+
+
+def selftest() -> int:
+    """The carrier reading, on synthetic host log lines (no core)."""
+    failures = []
+    ws_only = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T08:00:00.200+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    checks = [
+        ("WebSocket-only log",
+         session_transport(ws_only) == "websocket"),
+        ("log with a WebTransport session.connect",
+         session_transport(with_wt) == "webtransport"),
+        ("a recorded carrier is accepted",
+         transport_problem("websocket") is None
+         and transport_problem("webtransport") is None),
+        ("a missing carrier is refused",
+         transport_problem(None) is not None),
+        ("an unknown carrier is refused",
+         transport_problem("unknown") is not None),
+    ]
+    with tempfile.TemporaryDirectory(prefix="clipboard-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        checks.append(("a log without session lines has no carrier",
+                       not host_session_seen(empty)))
+        checks.append(("a log with a session.connect has a carrier",
+                       host_session_seen(seen)))
+    for name, passed in checks:
+        if not passed:
+            failures.append(name)
+    if failures:
+        for failure in failures:
+            print(f"SELF-TEST FAILED: {failure}")
+        return 1
+    print(f"clipboard probe self-test: {len(checks)} checks passed")
+    return 0
 
 
 async def main_async(args):
@@ -304,10 +381,19 @@ async def main_async(args):
                     pass
             log.close()
 
+    host_logs = Path(workdir) / f"logs-{args.host_port}"
+    carrier = (session_transport(host_log_lines(host_logs))
+               if host_session_seen(host_logs) else None)
+    print(f"  transport {carrier or 'unknown'}")
+    problem = transport_problem(carrier)
+    if problem:
+        failures.append(problem)
+
     if failures:
         for item in failures:
             print("FAIL:", item)
         return 1
+    print(f"ok: carrier recorded: {carrier}")
     print("PASS one picture announce carries the text, no clearing "
           "follow-up, and a later re-copy still travels")
     return 0
@@ -315,8 +401,8 @@ async def main_async(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--core", required=True)
-    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--core", help="path to molink-core")
+    parser.add_argument("--workdir")
     parser.add_argument("--display", default=os.environ.get("DISPLAY", ":6"))
     parser.add_argument("--host-port", type=int, default=40761)
     parser.add_argument("--aux-port", type=int, default=40762)
@@ -324,7 +410,13 @@ def main():
     parser.add_argument("--collect", type=float, default=4.0)
     parser.add_argument("--recopy-gap", type=float, default=2.5)
     parser.add_argument("--recopy-wait", type=float, default=5.0)
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier reading on synthetic host logs, no core")
     args = parser.parse_args()
+    if args.self_test:
+        return selftest()
+    if not args.core or not args.workdir:
+        parser.error("--core and --workdir are required unless --self-test is given")
     return asyncio.run(main_async(args))
 
 
