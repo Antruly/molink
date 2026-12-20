@@ -41,7 +41,10 @@ class fake_transport final : public molink::relay_session {
     sends.push_back(text);
     return true;
   }
-  bool send_binary(const std::uint8_t*, std::size_t) override { return true; }
+  bool send_binary(const std::uint8_t*, std::size_t) override {
+    ++legacy_binaries;
+    return true;
+  }
   bool send_text(molink::transport_channel channel,
                  const std::string& text) override {
     channel_texts.emplace_back(channel, text);
@@ -123,6 +126,7 @@ class fake_transport final : public molink::relay_session {
   bool started = false;
   bool close_called = false;
   std::vector<std::string> sends;
+  int legacy_binaries = 0;
   std::vector<std::pair<molink::transport_channel, std::string>> channel_texts;
   std::vector<std::pair<molink::transport_channel, std::size_t>>
       channel_binaries;
@@ -193,8 +197,13 @@ int main() {
     expect(ladder.is_open(), "the ladder is open once paired");
     expect(working->started, "the second endpoint was started");
     expect(ladder.send_text("hello"), "send after pairing");
-    expect(working->sends.size() == 1 && working->sends[0] == "hello",
-           "the send reaches the active endpoint");
+    expect(working->sends.empty(),
+           "the untyped send does not reach the leg's untyped path");
+    expect(working->channel_texts.size() == 1 &&
+               working->channel_texts[0].first ==
+                   molink::transport_channel::control &&
+               working->channel_texts[0].second == "hello",
+           "the send reaches the active endpoint as a control message");
     expect(received.empty(), "no text was invented");
 
     // A late close from the abandoned attempt must not tear down the ladder.
@@ -503,6 +512,101 @@ int main() {
     expect(working->channel_binaries.size() == 2 &&
                working->channel_texts.size() == 1,
            "no channel send reaches the endpoint after close");
+  }
+
+  // 11. The legacy untyped sends keep their channel too. The browser proxy
+  //     forwards page traffic through send_text/send_binary(data, len); if the
+  //     ladder parks that on the leg's untyped path, the h2/h3 relay legs skip
+  //     admission and the control ledger again. Text is control; binary is
+  //     classified by its MOLK packet header.
+  {
+    auto failing = std::make_shared<fake_transport>("quic", true);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    std::vector<molink::relay_ladder::factory> factories = {
+        [failing] { return as_session(failing); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(nullptr, std::move(factories));
+    auto packet = [](std::uint8_t type) {
+      std::vector<std::uint8_t> bytes(32, 0);
+      bytes[0] = 'M';
+      bytes[1] = 'O';
+      bytes[2] = 'L';
+      bytes[3] = 'K';
+      bytes[4] = 1;
+      bytes[5] = type;
+      return bytes;
+    };
+    const std::vector<std::uint8_t> file_packet = packet(0x12);   // file_data
+    const std::vector<std::uint8_t> voice_packet = packet(0x14);  // voice
+    const std::vector<std::uint8_t> frame_packet = packet(0x02);  // frame
+    const std::vector<std::uint8_t> input_packet = packet(0x10);  // input
+    const std::string blob = "not a molk packet";
+    expect(!ladder.send_text("legacy before pairing") &&
+               !ladder.send_binary(file_packet.data(), file_packet.size()),
+           "an unpaired ladder rejects legacy sends");
+
+    ladder.set_ready_handler([] {});
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    expect(ladder.send_text("legacy control"),
+           "a paired ladder sends legacy text");
+    expect(ladder.send_binary(file_packet.data(), file_packet.size()),
+           "a paired ladder sends a legacy file packet");
+    expect(ladder.send_binary(voice_packet.data(), voice_packet.size()),
+           "a paired ladder sends a legacy voice packet");
+    expect(ladder.send_binary(frame_packet.data(), frame_packet.size()),
+           "a paired ladder sends a legacy frame packet");
+    expect(ladder.send_binary(input_packet.data(), input_packet.size()),
+           "a paired ladder sends a legacy input packet");
+    expect(ladder.send_binary(
+               reinterpret_cast<const std::uint8_t*>(blob.data()),
+               blob.size()),
+           "a paired ladder sends a non-packet blob");
+
+    expect(failing->channel_binaries.empty() && failing->channel_texts.empty() &&
+               failing->legacy_binaries == 0 && failing->sends.empty(),
+           "the failed rung receives no legacy sends");
+    expect(working->sends.empty() && working->legacy_binaries == 0,
+           "legacy sends stay off the leg's untyped path");
+    expect(working->channel_texts.size() == 1 &&
+               working->channel_texts[0].first ==
+                   molink::transport_channel::control &&
+               working->channel_texts[0].second == "legacy control",
+           "legacy text reaches the active endpoint as control");
+    expect(working->channel_binaries.size() == 5,
+           "every legacy binary send reaches the active endpoint once");
+    if (working->channel_binaries.size() == 5) {
+      expect(working->channel_binaries[0].first ==
+                     molink::transport_channel::file &&
+                 working->channel_binaries[0].second == file_packet.size(),
+             "a file_data packet is classified as the file channel");
+      expect(working->channel_binaries[1].first ==
+                     molink::transport_channel::audio &&
+                 working->channel_binaries[1].second == voice_packet.size(),
+             "a voice packet is classified as the audio channel");
+      expect(working->channel_binaries[2].first ==
+                     molink::transport_channel::video &&
+                 working->channel_binaries[2].second == frame_packet.size(),
+             "a frame packet is classified as the video channel");
+      expect(working->channel_binaries[3].first ==
+                     molink::transport_channel::control &&
+                 working->channel_binaries[3].second == input_packet.size(),
+             "an input packet is classified as the control channel");
+      expect(working->channel_binaries[4].first ==
+                     molink::transport_channel::control &&
+                 working->channel_binaries[4].second == blob.size(),
+             "a blob without a packet header is treated as control");
+    }
+    ladder.close(1000, "done");
+    expect(!ladder.send_text("legacy after close") &&
+               !ladder.send_binary(file_packet.data(), file_packet.size()),
+           "a closed ladder rejects legacy sends");
+    expect(working->channel_texts.size() == 1 &&
+               working->channel_binaries.size() == 5,
+           "no legacy send reaches the endpoint after close");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");
