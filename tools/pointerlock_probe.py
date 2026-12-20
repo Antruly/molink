@@ -126,6 +126,7 @@ from drag_probe import (  # noqa: E402
     find_chrome,
     session_transport,
     wait_for,
+    wait_for_carrier,
     write_summary,
 )
 
@@ -2199,6 +2200,15 @@ async def run(args: argparse.Namespace) -> int:
         else:
             print("page text: " + str(await cdp.eval("document.body.innerText.slice(0,400)")))
             raise RuntimeError("the session page never appeared")
+
+        # The page opens its session on the WebSocket and moves to
+        # WebTransport once the welcome advertises it. These checks finish in
+        # a couple of seconds, which on a busy runner can beat that upgrade:
+        # pointerlock-windows can pass every input check and then report
+        # `transport websocket` only because the probe read the log too early.
+        # Wait for the carrier to settle, as the audio UI probes do, so the
+        # measured inputs and the reported carrier belong to the same session.
+        await wait_for_carrier(core.logs)
 
         instrumented = await cdp.eval(PROBE_JS)
         if instrumented != "ready":
