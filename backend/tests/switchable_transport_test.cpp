@@ -213,6 +213,8 @@ void test_relay_split() {
          "before the switch repairs use the relay");
   relay->sent_text.clear();
   relay->sent_binary.clear();
+  relay->sent_text_channels.clear();
+  relay->sent_binary_channels.clear();
 
   texts.clear();
   binaries.clear();
@@ -254,8 +256,12 @@ void test_relay_split() {
   // AV1 patches.
   relay->sent_text.clear();
   relay->sent_binary.clear();
+  relay->sent_text_channels.clear();
+  relay->sent_binary_channels.clear();
   ice->sent_text.clear();
   ice->sent_binary.clear();
+  ice->sent_text_channels.clear();
+  ice->sent_binary_channels.clear();
   switcher->send_text("{\"type\":\"request-tiles\",\"tiles\":[]}");
   switcher->send_text("{\"type\":\"request-keyframe\"}");
   switcher->send_text("{\"type\":\"ping\"}");
@@ -274,8 +280,12 @@ void test_relay_split() {
 
   relay->sent_text.clear();
   relay->sent_binary.clear();
+  relay->sent_text_channels.clear();
+  relay->sent_binary_channels.clear();
   ice->sent_text.clear();
   ice->sent_binary.clear();
+  ice->sent_text_channels.clear();
+  ice->sent_binary_channels.clear();
   const auto file = file_data_packet();
   const auto av1 = av1_packet();
   switcher->send_text(transport_channel::control, "{\"type\":\"ping\"}");
@@ -287,6 +297,67 @@ void test_relay_split() {
   expect(ice->sent_text_channels.size() == 1 &&
              ice->sent_text_channels.front() == transport_channel::control,
          "explicit control channel uses active transport");
+}
+
+std::vector<uint8_t> forwarded_packet() {
+  return packet(static_cast<uint8_t>(protocol::packet_type::forward_data), 0,
+                std::string(16, 'f'));
+}
+
+std::vector<uint8_t> audio_packet() {
+  return packet(static_cast<uint8_t>(protocol::packet_type::audio), 0,
+                std::string(24, 'a'));
+}
+
+/// The untyped send_text/send_binary path is what the browser proxy and any
+/// other legacy caller still uses. It has to end on the same carrier and with
+/// the same channel as the channel overload: clipping the tag turns every
+/// forwarded file chunk into an untagged send on the active (ICE) carrier.
+void test_legacy_send_classifies_channel() {
+  auto relay = std::make_shared<fake_transport>("relay");
+  auto ice = std::make_shared<fake_transport>("ice");
+  auto switcher = std::make_shared<switchable_transport>(relay);
+  switcher->set_ice(ice);
+
+  const auto file = file_data_packet();
+  const auto forwarded = forwarded_packet();
+  const auto audio = audio_packet();
+  const auto delta = delta_packet();
+  const auto keyframe = keyframe_packet();
+  const std::string control_text = "{\"type\":\"ping\"}";
+  const std::string raw = "not-a-molk-packet";
+
+  expect(switcher->send_text(control_text), "legacy text send succeeds");
+  expect(switcher->send_binary(file.data(), file.size()),
+         "legacy file send succeeds");
+  expect(switcher->send_binary(forwarded.data(), forwarded.size()),
+         "legacy forwarded file send succeeds");
+  expect(switcher->send_binary(audio.data(), audio.size()),
+         "legacy audio send succeeds");
+  expect(switcher->send_binary(delta.data(), delta.size()),
+         "legacy delta send succeeds");
+  expect(switcher->send_binary(keyframe.data(), keyframe.size()),
+         "legacy keyframe send succeeds");
+  expect(switcher->send_binary(
+             reinterpret_cast<const uint8_t*>(raw.data()), raw.size()),
+         "legacy unheadered bytes send succeeds");
+
+  expect(ice->sent_text_channels.size() == 1 &&
+             ice->sent_text_channels.front() == transport_channel::control,
+         "legacy text is tagged control on ICE");
+  expect(ice->sent_binary_channels.size() == 4 &&
+             ice->sent_binary_channels.at(0) == transport_channel::audio &&
+             ice->sent_binary_channels.at(1) == transport_channel::video &&
+             ice->sent_binary_channels.at(2) == transport_channel::video &&
+             ice->sent_binary_channels.at(3) == transport_channel::control,
+         "legacy audio/delta/keyframe/unheadered bytes keep their tags on ICE");
+  expect(relay->sent_binary_channels.size() == 2 &&
+             relay->sent_binary_channels.at(0) == transport_channel::file &&
+             relay->sent_binary_channels.at(1) == transport_channel::file,
+         "legacy file and forwarded data land on the relay's file channel");
+  expect(ice->sent_binary.size() == 4 && relay->sent_binary.size() == 2 &&
+             relay->sent_text.empty(),
+         "legacy routing matches the channel API byte for byte");
 }
 
 void test_switched_session_reports_relay_video_backlog() {
@@ -682,6 +753,7 @@ void test_ice_failure_close_code_reaches_viewer() {
 
 int main() {
   test_relay_split();
+  test_legacy_send_classifies_channel();
   test_switched_session_reports_relay_video_backlog();
   test_video_drops_follow_both_carriers();
   test_control_backlog_follows_the_active_carrier();

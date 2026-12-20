@@ -284,6 +284,36 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（`switchable_transport` 旧接口按包头分类通道）
+
+- 上一轮修完 `wt_transport` 后，P2P 会话用的 `switchable_transport`
+  仍用自己的 `is_file_data` / `is_video_repair` / `rides_relay` 判定选载体，
+  然后把包交给载体的**旧接口**：`send_text(text)` 直接转 `active_->send_text(text)`，
+  `send_binary(data, len)` 直接转对应载体的 `send_binary(data, len)`。载体拿不到通道标签，
+  写窗口只能按 `control` 记账。更实际的一处：`forward_data`（中继转发数据）不在
+  `is_file_data` 里，P2P 已切换时它被送回 ICE 的旧接口，而不是照通道 API 的约定
+  走中继的文件通道；浏览器代理（`connect_proxy`）与旧调用方走的正是这两个旧接口。
+- 旧接口改为用 `protocol::packet_stream_of()` 按 MOLK 包头分出
+  `video` / `audio` / `file` / `control`（无包头归控制），文本一律 `control`，
+  再调用按通道重载，与其余传输的旧接口一致。
+- 证据：`molink-core-switchable-test` 新增用例 `test_legacy_send_classifies_channel`
+  （11 项断言）：ICE 激活后经旧接口发文本、`file_data`、`forward_data`、`audio`、
+  `frame` delta、关键帧与无包头字节，断言中继只收到 `file_data`/`forward_data`
+  且通道都是 `file`，ICE 收到音频/视频/控制且通道分别为 `audio`/`video`/`control`，
+  文本为 `control`；输出 `82 checks, 0 failures`、退出 0。
+  反向验证：把两个旧接口改回直接转发载体的旧接口重编，同例报 4 项 `FAIL`
+  （`legacy text is tagged control on ICE`、`legacy audio/delta/keyframe/unheadered bytes keep
+  their tags on ICE`、`legacy file and forwarded data land on the relay's file channel`、
+  `legacy routing matches the channel API byte for byte`），退出 1；恢复后通过。
+  既有 `test_relay_split` 的清理处同步清空 `sent_text_channels`/`sent_binary_channels`，
+  避免上一段旧接口发送的标签残留到「显式 control 通道」断言。
+  `env -u LD_LIBRARY_PATH ctest --test-dir build-legacy -j4`：152 项
+  `100% tests passed`，1 项 skip（`update_network`）。
+- `tools/check-version-sources.sh` 报 0.12.568；platform-gates 与 platform-includes 通过。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：6.6h / 30090 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.12.568。
+
 ### 2026-12-21（`wt_transport` 旧接口按包头分类通道）
 
 - 0.12.565 / 0.12.566 收口了 WebSocket 与中继适配器的旧接口后，
