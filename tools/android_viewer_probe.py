@@ -256,6 +256,45 @@ def stream_row(rows: list[dict]) -> dict:
     return {}
 
 
+def secondary_encoder_verdict(
+    encoder_lines: list[str], android_codec: str, other_codec: str
+) -> tuple[bool, str]:
+    """Judge the host's secondary-encoder diag lines.
+
+    capture_base::secondary_stream_encoder() only picks a rung below the
+    primary, so both orders are valid:
+      1. primary stays android_codec and other_codec is built secondary;
+      2. the primary is rebuilt to other_codec for the second viewer and
+         android_codec is demoted to secondary.
+    """
+    built_secondary = [
+        line for line in encoder_lines if ":: built secondary" in line
+    ]
+    direct = any(f"codec={other_codec}-stream" in line
+                 for line in built_secondary)
+    rebuilt = any("action=rebuild" in line and "reason=codec" in line
+                  for line in encoder_lines)
+    switched = any(":: switched" in line and
+                   f"codec={other_codec}-stream" in line
+                   for line in encoder_lines)
+    swapped = rebuilt and switched and any(
+        f"codec={android_codec}-stream" in line for line in built_secondary)
+    if direct:
+        return True, (f"the host built the {other_codec.upper()} secondary "
+                      f"encoder beside {android_codec.upper()}")
+    if swapped:
+        return True, (f"the host rebuilt the primary to {other_codec.upper()} "
+                      f"and kept {android_codec.upper()} as the secondary encoder")
+    return False, (
+        f"expected a {other_codec.upper()} secondary encoder beside "
+        f"{android_codec.upper()} (':: built secondary' with "
+        f"codec={other_codec}-stream), or a codec rebuild "
+        f"(action=rebuild reason=codec + ':: switched' with "
+        f"codec={other_codec}-stream) with {android_codec.upper()} in "
+        f"':: built secondary'"
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-android-viewer-"))
     print(f"workdir: {workdir}", flush=True)
@@ -441,9 +480,9 @@ async def run(args: argparse.Namespace) -> int:
         print(f"diag video.encoder lines: {len(encoder_lines)}", flush=True)
         for line in encoder_lines:
             print(f"  {line}", flush=True)
-        check(any(":: built secondary" in line and other_codec in line
-                  for line in encoder_lines),
-              f"the host built the {other_codec.upper()} secondary encoder beside {android_codec.upper()}")
+        secondary_ok, secondary_detail = secondary_encoder_verdict(
+            encoder_lines, android_codec, other_codec)
+        check(secondary_ok, secondary_detail)
 
         if cdp.ws is not None:
             await cdp.ws.close()
