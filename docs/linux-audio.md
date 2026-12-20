@@ -281,7 +281,12 @@ AUDIO QUIC PROBE: PASS
 ```
 
 `--json` 同时留下 `transport: ["session transport=quic path=direct protocol=quic"]`、
-`wire_bytes=21220`（只算 32 字节包头加载荷）与 `stats_bytes=21220` 两个数相等。探针要
+`wire_bytes=21220`（只算 32 字节包头加载荷）与 `stats_bytes=21220` 两个数相等。探针结尾
+从宿主日志读出载体并打印 `  transport quic`，`--json` 里多一个 `transport_carrier`；
+日志没有任何 `session transport=` 行、或写的是别的载体（WebSocket 回落
+`websocket`、中继 `quic-relay`）都判 FAIL，不再只看包数与统计。`--self-test`（16 项，
+覆盖载体解析、拒绝规则、PCM rms 与测试音 wav）不需要宿主与 `aioquic`，跑在
+`Functional` 的 `drag` 作业里。探针要
 PipeWire 工具、libopus 和 `aioquic`（缺后者时与 `quic_probe.py` 一样引导私有虚拟环境），
 不进 CI runner。
 
