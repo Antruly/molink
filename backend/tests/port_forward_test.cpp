@@ -398,21 +398,21 @@ class test_session_transport final : public molink::session_transport {
   bool is_open() const override { return open_.load(); }
 
   bool send_text(const std::string& text) override {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      texts_.push_back(text);
-    }
-    condition_.notify_all();
-    return true;
+    return record_text(molink::transport_channel::control, text);
+  }
+
+  bool send_text(molink::transport_channel channel,
+                 const std::string& text) override {
+    return record_text(channel, text);
   }
 
   bool send_binary(const uint8_t* data, std::size_t len) override {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      binaries_.emplace_back(data, data + len);
-    }
-    condition_.notify_all();
-    return true;
+    return record_binary(molink::transport_channel::control, data, len);
+  }
+
+  bool send_binary(molink::transport_channel channel, const uint8_t* data,
+                   std::size_t len) override {
+    return record_binary(channel, data, len);
   }
 
   void close(int, const std::string&) override { open_.store(false); }
@@ -440,6 +440,23 @@ class test_session_transport final : public molink::session_transport {
     return std::string();
   }
 
+  /// Logical channel the first text containing @p needle travelled on, or
+  /// control when no such text was recorded.
+  molink::transport_channel text_channel_containing(const std::string& needle) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t i = 0; i < texts_.size(); ++i) {
+      if (texts_[i].find(needle) != std::string::npos) {
+        return text_channels_[i];
+      }
+    }
+    return molink::transport_channel::control;
+  }
+
+  molink::transport_channel last_binary_channel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_binary_channel_;
+  }
+
   bool wait_binary(std::vector<uint8_t>& out, int timeout_ms = 3000) {
     std::unique_lock<std::mutex> lock(mutex_);
     const bool ready = condition_.wait_for(
@@ -448,16 +465,46 @@ class test_session_transport final : public molink::session_transport {
     if (ready) {
       out = binaries_.front();
       binaries_.erase(binaries_.begin());
+      if (!binary_channels_.empty()) {
+        last_binary_channel_ = binary_channels_.front();
+        binary_channels_.erase(binary_channels_.begin());
+      }
     }
     return ready;
   }
 
  private:
+  bool record_text(molink::transport_channel channel,
+                   const std::string& text) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      texts_.push_back(text);
+      text_channels_.push_back(channel);
+    }
+    condition_.notify_all();
+    return true;
+  }
+
+  bool record_binary(molink::transport_channel channel, const uint8_t* data,
+                     std::size_t len) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      binaries_.emplace_back(data, data + len);
+      binary_channels_.push_back(channel);
+    }
+    condition_.notify_all();
+    return true;
+  }
+
   std::atomic<bool> open_{true};
   std::mutex mutex_;
   std::condition_variable condition_;
   std::vector<std::string> texts_;
+  std::vector<molink::transport_channel> text_channels_;
   std::vector<std::vector<uint8_t>> binaries_;
+  std::vector<molink::transport_channel> binary_channels_;
+  molink::transport_channel last_binary_channel_ =
+      molink::transport_channel::control;
 };
 
 // ---------------------------------------------------------------------------
@@ -1016,6 +1063,9 @@ void test_session_bridge() {
     expect(open.host == "127.0.0.1" && open.port == echo.port(),
            "forward-open names the mapping's target");
     expect(open.stream != 0, "forward-open carries a stream id");
+    expect(transport->text_channel_containing("forward-open") ==
+               molink::transport_channel::file,
+           "forward-open travels on the file channel, like FORWARD_DATA");
 
     expect(bridge.handle_text(molink::encode_forward_open_ok(open.stream)),
            "forward-open-ok is consumed by the bridge");
@@ -1027,6 +1077,8 @@ void test_session_bridge() {
     std::vector<uint8_t> packet;
     expect(transport->wait_binary(packet),
            "client bytes become one FORWARD_DATA packet");
+    expect(transport->last_binary_channel() == molink::transport_channel::file,
+           "FORWARD_DATA stays on the file channel");
     molink::protocol::packet decoded;
     expect(molink::protocol::decode_packet(packet.data(), packet.size(),
                                            decoded, error),
