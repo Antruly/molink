@@ -40,6 +40,19 @@
     nodes.push([Math.cos(th) * r, y, Math.sin(th) * r]);
   }
 
+  /* ---------- orbit rings ---------- */
+  const RINGS = [];
+  function addOrbit(radius, tx, ty, speed) {
+    const pts = [], N = 128;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      pts.push(rotXv(rotYv([Math.cos(a) * radius, 0, Math.sin(a) * radius], ty), tx));
+    }
+    RINGS.push({ pts: pts, radius: radius, tx: tx, ty: ty, speed: speed });
+  }
+  addOrbit(1.34, 1.05, 0.4, 0.30);
+  addOrbit(1.62, -0.62, -0.85, -0.20);
+
   /* ---------- shaders ---------- */
   function compile(type, src) {
     const s = gl.createShader(type);
@@ -136,40 +149,51 @@ void main(){
       land = smoothstep(0.495, 0.545, nz);
     }
 
-    vec3 ocean = vec3(0.008, 0.036, 0.066);
-    vec3 landC = vec3(0.038, 0.150, 0.185);
-    float tex = 0.84 + 0.30 * vnoise(lp * 7.0);
+    vec3 ocean = vec3(0.005, 0.024, 0.048);
+    vec3 landC = vec3(0.026, 0.095, 0.125);
+    float tex = 0.86 + 0.26 * vnoise(lp * 6.0);
     vec3 base = mix(ocean, landC * tex, land);
 
-    // lat / lon grid
-    float stepA = 3.14159265 / 13.0;
+    // crisp lat/lon wireframe: 15 deg major + 5 deg minor
+    float stepA = 3.14159265 / 12.0;
+    float cl = max(0.18, cos(lat));
     float fl = fract(lat / stepA), fo = fract(lon / stepA);
     float dlat = min(fl, 1.0 - fl) * stepA;
-    float dlon = min(fo, 1.0 - fo) * stepA * max(0.25, cos(lat));
-    float gline = max(1.0 - smoothstep(0.0, 0.014, dlat), 1.0 - smoothstep(0.0, 0.014, dlon));
-    base += gline * vec3(0.06, 0.34, 0.44) * 0.42;
+    float dlon = min(fo, 1.0 - fo) * stepA * cl;
+    float major = max(1.0 - smoothstep(0.0, 0.0085, dlat), 1.0 - smoothstep(0.0, 0.0085, dlon));
+    float stepB = stepA / 3.0;
+    float fbl = fract(lat / stepB), fbo = fract(lon / stepB);
+    float dlatB = min(fbl, 1.0 - fbl) * stepB;
+    float dlonB = min(fbo, 1.0 - fbo) * stepB * cl;
+    float minor = max(1.0 - smoothstep(0.0, 0.0038, dlatB), 1.0 - smoothstep(0.0, 0.0038, dlonB));
+    float polarFade = smoothstep(0.05, 0.35, cos(lat));
+    base += major * vec3(0.10, 0.55, 0.68) * 0.46;
+    base += minor * polarFade * vec3(0.05, 0.30, 0.40) * 0.30;
 
-    // dot matrix over land
-    vec2 cell = vec2(lon, lat) / stepA;
+    // fine micro-dot matrix inside land cells (crisp, small)
+    vec2 cell = vec2(lon, lat) / (stepA / 6.0);
     vec2 fc = fract(cell) - 0.5;
-    float dm = 1.0 - smoothstep(0.20, 0.34, length(fc));
-    base += land * dm * vec3(0.14, 0.60, 0.72) * 0.38;
+    float dm = 1.0 - smoothstep(0.11, 0.17, length(fc));
+    base += land * dm * vec3(0.28, 0.82, 0.95) * 0.46;
 
-    // glowing coastline
-    base += coast * vec3(0.30, 0.86, 1.0) * 0.85;
+    // glowing coastline (thin core + soft halo)
+    float cline = smoothstep(0.16, 0.55, coast);
+    base += cline * vec3(0.40, 0.95, 1.0) * 0.95;
+    base += coast * vec3(0.08, 0.35, 0.46) * 0.35;
 
-    // scan sweep
-    float sweep = exp(-pow((lat - sin(uTime * 0.33) * 1.25) * 15.0, 2.0));
-    base += sweep * vec3(0.10, 0.55, 0.66) * 0.35;
+    // thin bright radar sweep
+    float sweep = exp(-pow((lat - sin(uTime * 0.33) * 1.25) * 24.0, 2.0));
+    base += sweep * vec3(0.22, 0.80, 1.0) * 0.45;
 
-    // lighting: lambert + blinn spec + fresnel rim
+    // lighting: hard-ish terminator, lambert + blinn spec, strong fresnel rim
     float ndl = max(dot(n, L), 0.0);
-    col = base * (0.20 + 1.05 * ndl);
-    float spec = pow(max(dot(normalize(L + v), n), 0.0), 52.0) * 0.55;
-    col += spec * vec3(0.72, 0.92, 1.0);
-    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    col += rim * vec3(0.10, 0.52, 0.68) * (0.35 + 0.65 * ndl);
-    col += vec3(0.01, 0.05, 0.09) * (1.0 - smoothstep(0.0, 0.4, ndl));
+    float day = smoothstep(0.0, 0.42, ndl);
+    col = base * (0.14 + 1.20 * day);
+    float spec = pow(max(dot(normalize(L + v), n), 0.0), 64.0) * 0.6;
+    col += spec * vec3(0.72, 0.92, 1.0) * day;
+    float rim = pow(1.0 - max(dot(n, v), 0.0), 2.6);
+    col += rim * vec3(0.10, 0.62, 0.85) * (0.45 + 0.55 * day);
+    col += vec3(0.008, 0.03, 0.06) * (1.0 - day);
     alpha = 1.0;
   } else {
     // atmosphere halo outside the sphere
@@ -343,6 +367,24 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
       const vis = v[2] < 0 ? 0.12 : 1.0;
       const tw = 0.55 + 0.45 * Math.sin(t * 1.6 + i * 1.7);
       pushVert(pointVerts, v, 5.2, (0.35 + 0.45 * tw) * vis, 0.22, 0.85, 0.95);
+    }
+
+    // orbit rings + satellites
+    for (const rg of RINGS) {
+      const pts = rg.pts;
+      for (let i = 0; i < pts.length; i++) {
+        const a = toView(pts[i], yaw + parallax.x, tilt + parallax.y);
+        const b = toView(pts[(i + 1) % pts.length], yaw + parallax.x, tilt + parallax.y);
+        const occ = (a[2] < 0 && (a[0] * a[0] + a[1] * a[1]) < 1.0) ? 0.10 : 1.0;
+        pushVert(lineVerts, a, 1, 0.30 * occ, 0.24, 0.66, 0.86);
+        pushVert(lineVerts, b, 1, 0.30 * occ, 0.24, 0.66, 0.86);
+      }
+      const ang = t * rg.speed;
+      const sp = rotXv(rotYv([Math.cos(ang) * rg.radius, 0, Math.sin(ang) * rg.radius], rg.ty), rg.tx);
+      const sv = toView(sp, yaw + parallax.x, tilt + parallax.y);
+      const socc = (sv[2] < 0 && (sv[0] * sv[0] + sv[1] * sv[1]) < 1.0) ? 0.10 : 1.0;
+      pushVert(pointVerts, sv, 8, 0.95 * socc, 0.80, 0.98, 1.0);
+      pushVert(pointVerts, sv, 22, 0.36 * socc, 0.35, 0.75, 1.0);
     }
 
     // arcs
