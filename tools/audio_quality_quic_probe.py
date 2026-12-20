@@ -27,9 +27,17 @@ The probe:
     `/api/stats.audio` + `/api/settings` agreeing with the new profile;
   * requires the host console to log the session as `session transport=quic`.
 
+The probe prints `  transport quic`, read from the host log of this run, and
+records it as `transport_carrier` in `--json`; a log without any
+`session transport=` line, or one that names another carrier (a WebSocket
+fallback, a relayed session), fails instead of passing on the packets alone.
+`--self-test` checks the carrier, quality-format and tone readings on
+synthetic input without a host or QUIC dependency.
+
 Usage:
   python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core
   python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core --json /tmp/q.json
+  python3 tools/audio_quality_quic_probe.py --self-test
 
 Requires PipeWire tools (`pw-play`), libopus and `aioquic`. Exits 2 when the
 host has no audio loopback, 77 when the build has no QUIC, 1 when a step
@@ -52,6 +60,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audio_lifecycle_probe import audio_stats, make_tone  # noqa: E402
 from audio_opus_probe import OpusDecoder, player_command  # noqa: E402
+from audio_quic_probe import (  # noqa: E402
+    session_carrier, transport_problem,
+)
 from audio_quality_probe import (  # noqa: E402
     RESUME_FLAG, expected_format, get_settings, post_settings,
 )
@@ -300,12 +311,72 @@ async def change_stretch(session: AudioQuicSession, host: Host,
            f"kbps={stats_kbps:.0f}, listeners=1)")
 
 
+def self_test() -> int:
+    """The carrier, quality ladder and tone readings on synthetic input."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    direct = ["2026-12-20T08:00:00.000+08:00 INFO session transport=quic "
+              "path=direct protocol=quic"]
+    expect(session_carrier(direct) == "quic", "a direct QUIC line reads back")
+    expect(transport_problem("quic") is None, "quic is accepted")
+    expect(session_carrier([
+        "INFO noise line mentioning transport=quic but not a session",
+        *direct,
+    ]) == "quic", "only `session transport=` lines are read")
+    expect(session_carrier([
+        "INFO session transport=quic-relay path=relay protocol=quic",
+    ]) == "quic-relay", "a relayed label is kept verbatim")
+    expect(transport_problem("quic-relay") is not None,
+           "a relayed session is not a direct QUIC run")
+    expect(session_carrier([
+        "INFO session transport=websocket path=direct protocol=websocket",
+    ]) == "websocket", "a WebSocket fallback line reads as websocket")
+    expect(transport_problem("websocket") is not None,
+           "a WebSocket fallback is refused")
+    expect(session_carrier([]) is None, "an empty log has no carrier")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+
+    expect(expected_format("low") == (16000, 1),
+           "low is 16 kHz mono")
+    expect(expected_format("balanced") == (24000, 1),
+           "balanced is 24 kHz mono")
+    expect(expected_format("high") == (48000, 2),
+           "high is 48 kHz stereo")
+    expect(LADDER == ("low", "high", "balanced")
+           and LADDER[-1] == "balanced",
+           "the ladder walks low -> high and returns to balanced")
+    expect(RESUME_FLAG == 0x10, "the resume flag is 0x10")
+
+    with tempfile.TemporaryDirectory(prefix="audio-quality-quic-selftest-") as tmp:
+        tone = Path(tmp) / "tone.wav"
+        make_tone(tone, 0.06)
+        data = tone.read_bytes()
+        expect(data[:4] == b"RIFF" and data[8:12] == b"WAVE",
+               "make_tone writes a RIFF/WAVE file")
+        expect(tone.stat().st_size > 44,
+               "the tone carries samples past the header")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} "
+          f"({failures} failed)")
+    return 0 if failures == 0 else 1
+
+
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-audio-quality-quic-"))
     host = Host(args.core, str(workdir))
     result: dict = {"version": None, "welcome": {}, "baseline": {},
                     "changes": [], "steps": [], "failures": [],
-                    "transport_lines": []}
+                    "transport_lines": [], "transport_carrier": "unknown"}
     core_log: list[str] = []
     play: subprocess.Popen | None = None
     session: AudioQuicSession | None = None
@@ -474,10 +545,12 @@ async def run(args: argparse.Namespace) -> int:
 
     result["transport_lines"] = [
         line for line in core_log if "session transport=" in line]
-    if not any("session transport=quic" in line
-               for line in result["transport_lines"]):
-        fail("the host log has no `session transport=quic` line "
-             f"(saw: {result['transport_lines'][:3]})")
+    carrier = session_carrier(result["transport_lines"])
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    result["transport_carrier"] = carrier or "unknown"
+    problem = transport_problem(carrier)
+    if problem is not None:
+        fail(f"{problem} (saw: {result['transport_lines'][:3]})")
     else:
         ok("the host console logs the session as transport=quic")
 
@@ -497,11 +570,17 @@ async def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--core", required=True,
+    parser.add_argument("--core", default="backend/build/molink-core",
                         help="path to a TLS-enabled molink-core (with QUIC)")
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--json", default="", help="write the result here")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier, quality-format and tone "
+                             "readings on synthetic input, no host or QUIC "
+                             "needed")
     args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
     if not os.environ.get("MOLINK_PROBE_BOOTSTRAPPED"):
         quic_probe.ensure_dependencies("", allow=True)
     return asyncio.run(run(args))
