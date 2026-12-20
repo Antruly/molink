@@ -462,6 +462,9 @@ jobs:
       # Chrome only; no audio device is needed since this checks the control
       # and the saved setting, not playback (audio_quality_probe does that on
       # a host with PipeWire).
+      - name: Audio opus probe self-test
+        run: python3 tools/audio_opus_probe.py --self-test
+
       - name: Audio lifecycle probe self-test
         run: python3 tools/audio_lifecycle_probe.py --self-test
 
