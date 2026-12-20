@@ -211,6 +211,9 @@ jobs:
       # Xvfb matters here too: the probe asserts the session carries no host
       # error, and a host with no display legitimately reports the input
       # injector unavailable, which is not an IPv6 problem.
+      - name: IPv6 probe self-test
+        run: python3 tools/ipv6_probe.py --self-test
+
       - name: Dual-stack listener acceptance (IPv6 loopback)
         run: |
           if ip -6 addr show dev lo | grep -q 'inet6 ::1'; then
