@@ -138,7 +138,9 @@ bool switchable_transport::ice_active() const {
 }
 
 bool switchable_transport::send_text(const std::string& text) {
-  return !closed_ && active_ && active_->send_text(text);
+  // Untyped text is control traffic; keep it on the channel overload so a
+  // caller that never adopted the channel API still tags the carrier.
+  return send_text(transport_channel::control, text);
 }
 
 bool switchable_transport::send_text(transport_channel channel,
@@ -148,16 +150,26 @@ bool switchable_transport::send_text(transport_channel channel,
 
 bool switchable_transport::send_binary(const uint8_t* data, std::size_t len) {
   if (closed_) return false;
-  if (is_file_data(data, len)) {
-    return relay_ && relay_->is_open() && relay_->send_binary(data, len);
+  // The untyped path used to route by its own packet-type checks and hand the
+  // packet to the carrier's legacy send, which drops the channel tag. Classify
+  // by the MOLK header and go through the channel overload instead, so every
+  // legacy sender gets the same carrier and channel as an explicit one
+  // (forwarded file data included, which packet_stream_of maps to file).
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
   }
-  if (is_video_repair(data, len) && ice_active()) {
-    return active_ && active_->send_binary(data, len);
-  }
-  if (rides_relay(data, len) && relay_ && relay_->is_open()) {
-    return relay_->send_binary(data, len);
-  }
-  return active_ && active_->send_binary(data, len);
+  return send_binary(channel, data, len);
 }
 
 uint64_t switchable_transport::take_video_drops() {
