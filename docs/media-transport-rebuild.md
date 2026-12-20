@@ -284,6 +284,35 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（代理路径端口转发的文本也走文件通道）
+
+- 0.13.1 把宿主侧端口转发（`session_forward_link`）的 `forward-open` / `forward-close`
+  放进文件通道，但浏览器代理路径的 `port_forward_bridge::link` 仍把文本固定在
+  `transport_channel::control`，注释写的是旧限制「纯 WebSocket 中继只接受 control
+  文本」。该限制已随 0.13.1 取消（`relay_transport`、`stream_transport`、
+  `wt_transport` 等都接受文件通道文本）。
+- `connect_proxy` 会把 `port_forward_bridge` 挂到 `switchable_transport` 上：P2P 切换后
+  `send_data` 的 `FORWARD_DATA` 按设计固定在中继的文件通道，而 `send_text` 的
+  `forward-open` / `forward-close` 却走 `active_`（ICE），两条路又分家；在共享队列上
+  控制队列先于文件队列 drain，`forward-close` 也可能越过后面的文件字节。
+- 改法：`port_forward_bridge::link::send_text` 改为 `send_text(transport_channel::file,
+  text)`，与 `session_forward_link` 和 `FORWARD_DATA` 同一通道。测试里的
+  `test_session_transport` 记录每次文本/二进制发送的通道，`test_session_bridge` 断言
+  `forward-open` 与 `FORWARD_DATA` 都在 file 通道。
+- 证据：
+  - `env -u LD_LIBRARY_PATH ./build-legacy/molink-core-port-forward-test` 输出
+    `172 checks, 0 failures`（新增 2 项断言）。
+  - 反向验证：把 `send_text` 改回 `control` 重编，同一用例报
+    `FAIL: forward-open travels on the file channel, like FORWARD_DATA` 与
+    `172 checks, 1 failures`（退出 1）；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir build-legacy -j4`：152 项
+    `100% tests passed`（2 项 skip：`update_network`、`ws_transport_backlog`）；
+    `tools/check-version-sources.sh` 报 0.13.2；platform-gates 与 platform-includes 通过；
+    `frontend` `npm run build` 通过（347 ms）。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：7.8h / 35219 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.13.2。
+
 ### 2026-12-21（文件通道文本路由：forward-open/close 不再被中继与 WebTransport 丢弃）
 
 - `session_forward_link`（端口转发）把 `forward-open` / `forward-close` 以文本形式发在

@@ -31,11 +31,12 @@ struct port_forward_bridge::link final : public port_forward_link {
     if (!transport) return false;
     auto deliver = [transport, text] {
       if (transport->is_open()) {
-        // Control, not file: the plain WebSocket relay transport used by the
-        // /ws/direct fallback only accepts text on the control channel.
-        // Ordering against FORWARD_DATA is guaranteed by the open handshake:
-        // the manager sends no bytes until forward-open-ok arrives.
-        transport->send_text(transport_channel::control, text);
+        // Same channel as FORWARD_DATA: on a composite session (P2P switch,
+        // relay ladder) files stay on the relay file carrier, so the
+        // forward-open/forward-close note must not take control on another
+        // carrier; on a shared queue the file channel also keeps the note
+        // behind the bytes already queued for the stream.
+        transport->send_text(transport_channel::file, text);
       }
     };
     if (post_) {
