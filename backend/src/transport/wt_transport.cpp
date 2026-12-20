@@ -209,7 +209,24 @@ bool wt_transport::send_text(transport_channel channel,
 }
 
 bool wt_transport::send_binary(const uint8_t* data, std::size_t len) {
-  return send_binary(transport_channel::control, data, len);
+  // Classify the untyped binary path by the MOLK packet header so video,
+  // audio and file bytes reach the stream/datagram share they belong to
+  // instead of all queueing on the control stream.
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
 }
 
 bool wt_transport::send_binary(transport_channel channel, const uint8_t* data,

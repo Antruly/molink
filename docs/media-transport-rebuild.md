@@ -284,6 +284,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（`wt_transport` 旧接口按包头分类通道）
+
+- 0.12.565 / 0.12.566 收口了 WebSocket 与中继适配器的旧接口后，
+  `wt_transport` 的 `send_binary(data, len)` 仍把全部二进制归入 `control`：
+  视频帧走不了数据报（`fragment_frame`）路径，超大帧直接挤进控制流，
+  文件块也占控制流窗口而不是独立的文件流，浏览器代理经 WebTransport 中转时
+  三类流量互相阻塞。
+- 旧接口改为用 `protocol::packet_stream_of()` 按 MOLK 包头分出
+  `video` / `audio` / `file` / `control`（无包头归控制）后调用按通道重载，
+  与 `ws_transport` 等其余传输一致。
+- 证据：`molink-core-wt-loopback-test` 新增 4 项断言——文件流饱和、控制流为空时，
+  旧接口发 `file_data` 包被文件窗口拒绝且不计丢帧；控制流已有 320KB 排队时，
+  旧接口发 300KB `frame` 包被视频份额拒绝并计入 1 次丢帧。实跑输出
+  `wt legacy: legacy file accepted=0`、`wt legacy: legacy oversize video accepted=0, drops=1`、
+  `0 failure(s)`，退出 0。反向验证：改回直接 `send_binary(control, ...)` 重编，
+  同例报 3 项 `FAIL`（`legacy file accepted=1`、`drops=0`、控制积压被文件块污染），
+  退出 1；恢复后通过。
+  `env -u LD_LIBRARY_PATH ctest --test-dir build-legacy -j4`：152 项
+  `100% tests passed`，1 项 skip（`update_network`）。
+- `tools/check-version-sources.sh` 报 0.12.567；platform-gates 与 test-linkage 通过。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：5.9h / 26909 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.12.567。
+
 ### 2026-12-21（h2/h3/web ws 与 h2/h3 中继旧接口按包头分类通道）
 
 - `ws_transport` 在 0.12.565 收口后，其余五个 WebSocket 适配器
