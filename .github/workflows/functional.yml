@@ -197,6 +197,15 @@ jobs:
             --core backend/build/molink-core \
             --workdir "$RUNNER_TEMP/telegram-shutdown"
 
+      # Kicking a viewer from the session list: close code 1008 with the reason,
+      # the row gone from /api/stats, and a Telegram notice that says why.
+      - name: Session kick acceptance (fake Bot API)
+        run: |
+          python3 tools/session_kick_probe.py --self-test
+          python3 tools/session_kick_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/session-kick"
+
       # IPv6 V2: the default bind is `::`, so the same listener has to answer
       # an IPv6 client. A runner without IPv6 loopback says so and moves on.
       # Xvfb matters here too: the probe asserts the session carries no host
