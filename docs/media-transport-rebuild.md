@@ -284,6 +284,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（`ws_transport` 旧接口按包头分类通道）
+
+- 上一轮修完 `relay_ladder` 后，`/ws/session` 直连 WebSocket 的旧接口
+  `send_text(text)` / `send_binary(data, len)` 仍然直接调 `send_bytes()`：
+  既不经过 `admit_channel()` 的写入窗口，也不算控制积压（旧文本路径把
+  `control_bytes` 传了但没准入，旧二进制路径一项都没有）。`connect_proxy`
+  转发浏览器页面流量用的正是这两个无通道接口，所以页面经 h1 WebSocket 直连时
+  视频、文件和控制消息仍可无界排进写队列。
+- 旧接口改为分类后走通道重载：文本一律 `control`；二进制用
+  `protocol::packet_stream_of()` 分出 `video` / `audio` / `file` / `control`
+  （与 `relay_transport` / `stream_transport` / `udp_relay_transport` /
+  `juice_transport` / `relay_ladder` 的旧接口一致）。
+- 证据：`molink-core-ws-transport-backlog-test` 在既有饱和窗口用例末尾新增
+  3 项断言（窗口被占满后，旧接口发 `frame` 二进制被视频份额拒绝并计入丢帧，
+  旧接口发 `file_data` 二进制被大块上限拒绝），输出 `0 failure(s)`、退出 0。
+  反向验证：把旧接口改回直接 `send_bytes()` 重编，同一用例报 3 项 `FAIL`
+  （`ws transport backlog: 3 failure(s)`，退出 1），恢复后通过。
+  `env -u LD_LIBRARY_PATH ctest --test-dir build-quic -j4`：153 项
+  `100% tests passed`（6 项 skip：`update_network`，以及本机 libuvcpp 归档缺探针的
+  `h2_ws_backlog` / `h2_relay_backlog` / `h3_relay_backlog` / `h3_ws_backlog` /
+  `web_ws_backlog`）；`tools/check-version-sources.sh` 报 0.12.565。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：4.8h / 22252 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.12.565。
+
 ### 2026-12-21（`relay_ladder` 旧接口按包头分类通道）
 
 - 0.12.563 让 `relay_ladder` 的按通道重载直达活动端点，但无通道的

@@ -101,6 +101,11 @@ struct actions {
   bool file_second = false;
   bool control_text = false;
   bool audio = false;
+  /// Untyped (legacy) sends on the saturated window: both must be refused on
+  /// the channel their MOLK header names, not queued without a limit.
+  bool legacy_video = true;
+  bool legacy_file = true;
+  uint64_t legacy_drops = 0;
   uint64_t drops = 0;
   /// Control bytes still queued right after the sends, before the loop turns.
   std::size_t control_backlog_while_stalled = 0;
@@ -197,6 +202,19 @@ void run_server(std::promise<int> port_promise, std::atomic<bool>& running,
       result.audio = transport->send_binary(
           transport_channel::audio, audio.data(), audio.size());
       result.drops = transport->take_video_drops();
+      // The browser proxy still uses the untyped API. With the window full of
+      // the real shares, a video packet sent that way has to hit the video
+      // share (refused and counted as a drop) and a file packet the bulk
+      // limit, instead of sneaking into the socket queue unbounded.
+      const std::vector<uint8_t> legacy_video =
+          make_packet(protocol::packet_type::frame, kVideoFrame, 4);
+      result.legacy_video = transport->send_binary(legacy_video.data(),
+                                                   legacy_video.size());
+      const std::vector<uint8_t> legacy_file =
+          make_packet(protocol::packet_type::file_data, kFileChunk, 5);
+      result.legacy_file = transport->send_binary(legacy_file.data(),
+                                                  legacy_file.size());
+      result.legacy_drops = transport->take_video_drops();
       // No loop turn has run since these sends, so the control message has not
       // been written yet and must still be counted.
       result.control_backlog_while_stalled =
@@ -294,6 +312,12 @@ int main() {
     expect(result.audio, "an audio packet may use the remaining window");
     expect(result.drops >= 1,
            "the refused video frame is counted as a drop");
+    expect(!result.legacy_video,
+           "an untyped video send is refused at the video share");
+    expect(!result.legacy_file,
+           "an untyped file send is refused at the bulk limit");
+    expect(result.legacy_drops == 1,
+           "an untyped refused video frame is counted as a drop");
     expect(!result.file_second && result.control_text,
            "refusing a file chunk leaves the link open for control");
     std::printf("ws backlog: control %zu B queued while the viewer is stalled\n",
