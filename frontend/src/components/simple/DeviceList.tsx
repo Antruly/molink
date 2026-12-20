@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
+  LayoutGrid,
+  List,
   PencilLine,
   RefreshCw,
   Star,
@@ -31,8 +33,21 @@ export interface DeviceItem {
 }
 
 type Tab = 'recent' | 'saved' | 'lan' | 'online'
+type DeviceView = 'list' | 'cards'
 
 const VISIBLE_LIMIT = 5
+const CARD_VISIBLE_LIMIT = 6
+const DEVICE_VIEW_KEY = 'molink.deviceView'
+
+function initialDeviceView(): DeviceView {
+  try {
+    return window.localStorage.getItem(DEVICE_VIEW_KEY) === 'cards'
+      ? 'cards'
+      : 'list'
+  } catch {
+    return 'list'
+  }
+}
 
 export function DeviceList({
   mode,
@@ -61,6 +76,7 @@ export function DeviceList({
   const setDeviceNote = useAppStore((state) => state.setDeviceNote)
 
   const [tab, setTab] = useState<Tab>('recent')
+  const [view, setViewState] = useState<DeviceView>(initialDeviceView)
   const [expanded, setExpanded] = useState(false)
   const [noteItem, setNoteItem] = useState<DeviceItem | null>(null)
   const [peers, setPeers] = useState<Record<string, PeerStatus>>({})
@@ -210,8 +226,20 @@ export function DeviceList({
           ? lanItems
           : onlineItems
 
-  // Compact rows: show five by default and let the user expand the rest.
-  const visibleItems = expanded ? items : items.slice(0, VISIBLE_LIMIT)
+  const setView = (next: DeviceView) => {
+    setViewState(next)
+    setExpanded(false)
+    try {
+      window.localStorage.setItem(DEVICE_VIEW_KEY, next)
+    } catch {
+      // Storage may be unavailable; the current page still switches.
+    }
+  }
+
+  // List shows five compact rows; card view fits two rows of three so the
+  // home page stays within one 1280x800 screen without vertical scrolling.
+  const visibleLimit = view === 'cards' ? CARD_VISIBLE_LIMIT : VISIBLE_LIMIT
+  const visibleItems = expanded ? items : items.slice(0, visibleLimit)
 
   const isSaved = (item: DeviceItem) =>
     savedDevices.some(
@@ -384,6 +412,36 @@ export function DeviceList({
           ))}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div
+            className="flex items-center rounded-md border border-line-soft bg-panel/40 p-0.5"
+            role="group"
+            aria-label={t('simple.viewMode')}
+          >
+            {(
+              [
+                { value: 'list', label: t('simple.listView'), Icon: List },
+                { value: 'cards', label: t('simple.cardView'), Icon: LayoutGrid },
+              ] as const
+            ).map(({ value, label, Icon }) => (
+              <button
+                key={value}
+                type="button"
+                className={
+                  'grid h-6 w-6 place-items-center rounded transition ' +
+                  (view === value
+                    ? 'bg-surface text-accent shadow-sm'
+                    : 'text-muted hover:text-ink')
+                }
+                title={label}
+                aria-label={label}
+                aria-pressed={view === value}
+                data-testid={`device-view-${value}`}
+                onClick={() => setView(value)}
+              >
+                <Icon size={13} />
+              </button>
+            ))}
+          </div>
           {tab === 'lan' ? (
             <button
               type="button"
@@ -418,43 +476,104 @@ export function DeviceList({
         </div>
       ) : (
         <>
-          <div className="divide-y divide-line-soft/60">
-            {visibleItems.map((item) => (
-              <div
-                key={item.key}
-                role="button"
-                tabIndex={0}
-                className="group relative flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] transition hover:bg-panel/45"
-                title={t('simple.clickToFill')}
-                onClick={() => onPick(item)}
-                onDoubleClick={() => onConnect(item, mode)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    onPick(item)
-                  }
-                }}
-              >
-                {onlineDot(item)}
-                <span className="min-w-0 max-w-[36%] truncate text-[12px] font-medium text-ink">
-                  {noteFor(item) || item.label}
-                </span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
-                  {item.id || `${item.host}:${item.port}`}
-                </span>
-                <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted">
-                  {item.lastSeen ? formatRelative(item.lastSeen) : ''}
-                </span>
-                <div className="invisible absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-line bg-surface/95 px-1 py-0.5 shadow-sm group-hover:visible group-focus-within:visible">
-                  {quickActions(item)}
-                  {noteButton(item)}
-                  {forgetButton(item)}
-                  {starButton(item)}
+          {view === 'list' ? (
+            <div className="divide-y divide-line-soft/60">
+              {visibleItems.map((item) => (
+                <div
+                  key={item.key}
+                  role="button"
+                  tabIndex={0}
+                  className="group relative flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] transition hover:bg-panel/45"
+                  title={t('simple.clickToFill')}
+                  onClick={() => onPick(item)}
+                  onDoubleClick={() => onConnect(item, mode)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      onPick(item)
+                    }
+                  }}
+                >
+                  {onlineDot(item)}
+                  <span className="min-w-0 max-w-[36%] truncate text-[12px] font-medium text-ink">
+                    {noteFor(item) || item.label}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
+                    {item.id || `${item.host}:${item.port}`}
+                  </span>
+                  <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted">
+                    {item.lastSeen ? formatRelative(item.lastSeen) : ''}
+                  </span>
+                  <div className="invisible absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-line bg-surface/95 px-1 py-0.5 shadow-sm group-hover:visible group-focus-within:visible">
+                    {quickActions(item)}
+                    {noteButton(item)}
+                    {forgetButton(item)}
+                    {starButton(item)}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-          {items.length > VISIBLE_LIMIT ? (
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 p-2.5 sm:grid-cols-2 xl:grid-cols-3">
+              {visibleItems.map((item) => {
+                const badges: string[] = []
+                if (item.platform) badges.push(item.platform)
+                if (item.source === 'lan') badges.push(t('simple.lan'))
+                else if (item.source === 'saved') badges.push(t('simple.saved'))
+                else if (!item.platform) badges.push(t('simple.recent'))
+                return (
+                  <div
+                    key={item.key}
+                    role="button"
+                    tabIndex={0}
+                    data-testid="device-card"
+                    className="group relative flex min-h-[88px] cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-line-soft bg-surface p-2.5 text-[12px] transition hover:border-accent/40 hover:bg-panel/45"
+                    title={t('simple.clickToFill')}
+                    onClick={() => onPick(item)}
+                    onDoubleClick={() => onConnect(item, mode)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        onPick(item)
+                      }
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {onlineDot(item)}
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
+                        {noteFor(item) || item.label}
+                      </span>
+                    </div>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-muted">
+                      {item.id || `${item.host}:${item.port}`}
+                    </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+                        {badges.map((badge) => (
+                          <span
+                            key={badge}
+                            className="max-w-[110px] truncate rounded-full border border-line-soft bg-panel/60 px-1.5 py-0.5 text-[9px] leading-none text-muted"
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted">
+                        {item.lastSeen ? formatRelative(item.lastSeen) : ''}
+                      </span>
+                    </div>
+                    <div className="invisible absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md border border-line bg-surface/95 px-1 py-0.5 shadow-sm group-hover:visible group-focus-within:visible">
+                      {quickActions(item)}
+                      {noteButton(item)}
+                      {forgetButton(item)}
+                      {starButton(item)}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {items.length > visibleLimit ? (
             <button
               type="button"
               className="flex w-full items-center justify-center gap-1 border-t border-line-soft py-1.5 text-[11px] text-accent transition hover:bg-panel/40"
