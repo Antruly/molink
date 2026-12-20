@@ -204,8 +204,19 @@ bool wt_transport::send_text(const std::string& text) {
 
 bool wt_transport::send_text(transport_channel channel,
                              const std::string& text) {
-  if (channel != transport_channel::control) return false;
-  return send_text(text);
+  // Port forwarding tags forward-open/close as file so it stays ordered with
+  // the file_data packets. Send it on the file stream when the peer opened
+  // one, exactly like send_binary does for file packets.
+  if (channel == transport_channel::file && file_transport_ != nullptr) {
+    if (!admit_reliable(channel, file_stream_, text.size())) return false;
+    return file_transport_->send_text(text);
+  }
+  if (channel != transport_channel::control &&
+      channel != transport_channel::file) {
+    return false;
+  }
+  if (!admit_reliable(channel, reliable_, text.size())) return false;
+  return stream_ != nullptr && stream_->send_text(text);
 }
 
 bool wt_transport::send_binary(const uint8_t* data, std::size_t len) {

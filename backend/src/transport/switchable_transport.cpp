@@ -145,7 +145,14 @@ bool switchable_transport::send_text(const std::string& text) {
 
 bool switchable_transport::send_text(transport_channel channel,
                                      const std::string& text) {
-  return !closed_ && active_ && active_->send_text(channel, text);
+  if (closed_) return false;
+  // File-channel text has to follow the same carrier as file bytes: after the
+  // P2P switch forward_data rides the relay, so the forward-open/close note
+  // must not take ICE ahead of it.
+  if (channel == transport_channel::file) {
+    return relay_ && relay_->is_open() && relay_->send_text(channel, text);
+  }
+  return active_ && active_->send_text(channel, text);
 }
 
 bool switchable_transport::send_binary(const uint8_t* data, std::size_t len) {

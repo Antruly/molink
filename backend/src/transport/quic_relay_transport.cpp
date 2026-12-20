@@ -268,8 +268,8 @@ bool quic_relay_transport::send_text(const std::string& text) {
 
 bool quic_relay_transport::send_text(transport_channel channel,
                                      const std::string& text) {
-  if (channel != transport_channel::control) return false;
-  return send_text(text);
+  if (!ready_ || closed_ || !inner_) return false;
+  return inner_->send_text(channel, text);
 }
 
 bool quic_relay_transport::send_binary(const uint8_t* data, std::size_t len) {

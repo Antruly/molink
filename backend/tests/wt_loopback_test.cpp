@@ -380,6 +380,28 @@ int main() {
   // video frame on the control stream is refused and counted as a drop. The
   // loop is still stopped, so nothing drains.
   if (server_link && has_stream_pending_probe<uvcpp_h3_connection>::value) {
+    // Port forwarding tags forward-open as text on the file channel: it has
+    // to go onto the file stream (the sum of both streams grows, the control
+    // backlog does not) instead of being refused or borrowing control.
+    const std::string forward_open =
+        "{\"type\":\"forward-open\",\"stream\":1,\"host\":\"127.0.0.1\","
+        "\"port\":22}";
+    const std::size_t control_before = server_link->control_backlog_bytes();
+    const std::size_t backlog_before = server_link->video_backlog_bytes();
+    const bool file_text_ok =
+        server_link->send_text(molink::transport_channel::file, forward_open);
+    const std::size_t file_text_backlog = server_link->video_backlog_bytes();
+    const std::size_t file_text_control = server_link->control_backlog_bytes();
+    std::printf("wt file text: accepted=%d backlog=%zu->%zu B control=%zu->%zu B\n",
+                file_text_ok ? 1 : 0, backlog_before, file_text_backlog,
+                control_before, file_text_control);
+    expect(file_text_ok,
+           "a file-channel text is accepted on the peer's file stream");
+    expect(file_text_backlog > backlog_before,
+           "file-channel text queues on the file stream");
+    expect(file_text_control == control_before,
+           "file-channel text does not grow the control backlog");
+
     const std::vector<uint8_t> file_chunk = payload_packet(
         molink::protocol::packet_type::file_data, 200 * 1024, 0x44);
     int file_ok = 0;

@@ -391,6 +391,47 @@ void test_control_holds_a_large_clipboard_message() {
          "the queue keeps exactly the message it accepted");
 }
 
+void test_text_on_file_channel() {
+  // Port forwarding sends forward-open/close as text on the file channel so
+  // it queues behind the same lane as forward_data. The scheduler has to keep
+  // it there, in order, instead of forcing every text message onto control.
+  molink::channel_scheduler::limits limits;
+  limits.file_bytes = 64;
+  limits.control_bytes = 64;
+  molink::channel_scheduler scheduler(limits);
+  const auto file_data = bytes(4, 0x71);
+  const std::string forward_open = "{\"type\":\"forward-open\",\"stream\":1}";
+
+  expect(scheduler.enqueue_text(molink::transport_channel::file, forward_open),
+         "text on the file channel queues in the file lane");
+  expect(scheduler.queued_bytes(molink::transport_channel::file) ==
+             forward_open.size(),
+         "the file-channel text counts against the file budget");
+  expect(scheduler.queued_bytes(molink::transport_channel::control) == 0,
+         "file-channel text leaves the control backlog alone");
+  expect(scheduler.enqueue(molink::transport_channel::file, file_data.data(),
+                           file_data.size()),
+         "a file chunk queues behind the text in the same lane");
+  expect(scheduler.enqueue_text("{\"type\":\"ping\"}"),
+         "plain text still queues on control");
+
+  std::vector<molink::channel_scheduler::message> sent;
+  scheduler.drain([&sent](const molink::channel_scheduler::message& message) {
+    sent.push_back(message);
+    return true;
+  });
+  expect(sent.size() == 3 && sent[0].channel == molink::transport_channel::control &&
+             sent[0].text,
+         "control text drains first as a control message");
+  expect(sent[1].channel == molink::transport_channel::file && sent[1].text &&
+             sent[2].channel == molink::transport_channel::file &&
+             !sent[2].text,
+         "file text precedes the file chunk on the file channel");
+  expect(std::string(sent[1].data.begin(), sent[1].data.end()) ==
+             forward_open,
+         "file-channel text arrives byte for byte");
+}
+
 }  // namespace
 
 int main() {
@@ -405,6 +446,7 @@ int main() {
   test_video_drops_every_old_delta_that_blocks_the_newest();
   test_video_backpressure_is_silent_and_throttled();
   test_control_holds_a_large_clipboard_message();
+  test_text_on_file_channel();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -87,6 +87,9 @@ struct received {
   std::vector<uint32_t> ids;
   std::size_t corrupt = 0;
   std::size_t text_messages = 0;
+  std::vector<std::string> texts;
+  /// Arrival order of the two frame kinds: 0 = text, 1 = binary.
+  std::vector<uint8_t> order;
 
   std::size_t count() {
     std::lock_guard<std::mutex> lock(mutex);
@@ -140,10 +143,13 @@ void run_server(std::promise<int> port_promise, std::atomic<bool>& running,
         return;
       }
       sink.ids.push_back(id);
+      sink.order.push_back(1);
     });
-    connection->on_text([&sink](const std::string&) {
+    connection->on_text([&sink](const std::string& text) {
       std::lock_guard<std::mutex> lock(sink.mutex);
       ++sink.text_messages;
+      sink.texts.push_back(text);
+      sink.order.push_back(0);
     });
   });
   port_promise.set_value(bound);
@@ -195,6 +201,17 @@ int main() {
   // Stall the receiver, then push file packets until the transport refuses.
   paused = true;
   std::this_thread::sleep_for(50ms);
+
+  // Port forwarding tags its forward-open as text on the file channel. It has
+  // to queue in that lane (ahead of the forward_data packets that follow) and
+  // must not be counted as control backlog.
+  const std::string forward_open =
+      "{\"type\":\"forward-open\",\"stream\":1,\"host\":\"127.0.0.1\","
+      "\"port\":22}";
+  expect(relay.send_text(molink::transport_channel::file, forward_open),
+         "a file-channel text queues while the receiver is stalled");
+  expect(relay.control_backlog_bytes() == 0,
+         "file-channel text is not reported as control backlog");
 
   constexpr std::size_t kFiller = 64 * 1024;
   constexpr std::size_t kPushLimit = 4096;
@@ -260,7 +277,7 @@ int main() {
   const auto drain_deadline = std::chrono::steady_clock::now() + 30s;
   while (std::chrono::steady_clock::now() < drain_deadline &&
          (sink.count() < accepted ||
-          sink.text_count() < control_accepted)) {
+          sink.text_count() < control_accepted + 1)) {
     std::this_thread::sleep_for(2ms);
   }
   std::size_t control_backlog_after = relay.control_backlog_bytes();
@@ -289,8 +306,29 @@ int main() {
         break;
       }
     }
-    expect(sink.text_messages == control_accepted,
-           "the control messages queued during backpressure are delivered");
+    expect(sink.text_messages == control_accepted + 1,
+           "the control messages and the file-channel text queued during "
+           "backpressure are delivered");
+    // The file-channel text was offered before the first file packet, so it
+    // has to reach the peer before any of those packets.
+    bool saw_forward_open = false;
+    bool forward_open_before_files = true;
+    std::size_t text_index = 0;
+    for (std::size_t i = 0; i < sink.order.size(); ++i) {
+      if (sink.order[i] == 1) {
+        if (!saw_forward_open) forward_open_before_files = false;
+        break;
+      }
+      if (text_index < sink.texts.size() &&
+          sink.texts[text_index] == forward_open) {
+        saw_forward_open = true;
+      }
+      ++text_index;
+    }
+    expect(saw_forward_open,
+           "the file-channel text reaches the peer byte for byte");
+    expect(forward_open_before_files,
+           "file-channel text arrives ahead of the file packets behind it");
   }
 
   relay.close(molink::transport_close::normal, "test done");

@@ -143,16 +143,22 @@ bool channel_scheduler::enqueue(transport_channel channel, const uint8_t* data,
 }
 
 bool channel_scheduler::enqueue_text(const std::string& text) {
+  return enqueue_text(transport_channel::control, text);
+}
+
+bool channel_scheduler::enqueue_text(transport_channel channel,
+                                     const std::string& text) {
   const auto* data = reinterpret_cast<const uint8_t*>(text.data());
-  if (text.size() > control_.limit - control_.bytes) {
+  queue& target = queue_for(channel);
+  if (text.size() > target.limit - target.bytes) {
     return false;
   }
   message item;
-  item.channel = transport_channel::control;
+  item.channel = channel;
   item.text = true;
   item.data.assign(data, data + text.size());
-  control_.bytes += item.data.size();
-  control_.messages.push_back(std::move(item));
+  target.bytes += item.data.size();
+  target.messages.push_back(std::move(item));
   return true;
 }
 

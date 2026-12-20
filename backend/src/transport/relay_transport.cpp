@@ -136,7 +136,9 @@ bool relay_transport::send_text(const std::string& text) {
 
 bool relay_transport::send_text(transport_channel channel,
                                 const std::string& text) {
-  if (channel != transport_channel::control) return false;
+  // Text is not only control: port forwarding sends its forward-open/close
+  // note on the file channel so it stays ordered with the forward_data packets
+  // that follow it. Queue it on that channel instead of refusing it.
   return enqueue(channel, true, text);
 }
 
@@ -171,7 +173,7 @@ bool relay_transport::enqueue(transport_channel channel, bool text,
   if (!ready_.load() || closed_.load()) return false;
   std::lock_guard<std::mutex> lock(send_mutex_);
   if (text) {
-    return channel == transport_channel::control && sends_.enqueue_text(data);
+    return sends_.enqueue_text(channel, data);
   }
   const std::size_t dropped_before = sends_.dropped_video_frames();
   const bool accepted = sends_.enqueue(

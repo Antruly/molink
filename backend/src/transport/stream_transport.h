@@ -81,6 +81,7 @@ class stream_transport final : public session_transport {
 
   bool is_open() const override;
   bool send_text(const std::string& text) override;
+  bool send_text(transport_channel channel, const std::string& text) override;
   bool send_binary(const uint8_t* data, std::size_t len) override;
   bool send_binary(transport_channel channel, const uint8_t* data,
                    std::size_t len) override;

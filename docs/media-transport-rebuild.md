@@ -284,6 +284,57 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（文件通道文本路由：forward-open/close 不再被中继与 WebTransport 丢弃）
+
+- `session_forward_link`（端口转发）把 `forward-open` / `forward-close` 以文本形式发在
+  `transport_channel::file` 上，好让它们和后面的 `forward_data` 包同一条通道、同一个顺序。
+  检查发现各传输对这个调用并不一致：`ws` 家族、`h2/h3` 中继、`juice`、UDP 中继按通道接受，
+  而 `relay_transport`、`relay_stream_transport`、`quic_relay_transport`、`wt_transport`
+  直接 `if (channel != control) return false`，`switchable_transport::send_text` 则一律交给
+  `active_`。结果是中继、raw-stream/QUIC 中继与 WebTransport 会话上的端口转发在
+  `forward-open` 就被拒（`send_succeeded=false` → 流以 `send_failed` 关闭）；P2P 切换后
+  `forward_data` 走中继文件通道，而 `forward-open` 却跑到 ICE 上，顺序与载体都不一致。
+- 补齐路由：
+  - `channel_scheduler::enqueue_text(channel, text)`：文本可入指定通道队列，旧的
+    `enqueue_text(text)` 仍归 `control`；`relay_transport` 的文本经该重载进入调用方通道，
+    并在 drain 时按其通道的写窗口记账、按队列顺序发出。
+  - `stream_transport::send_text(channel, text)`：控制包编码后走 `accept_write(channel, ...)`，
+    `relay_stream_transport` / `quic_relay_transport` 的旧文本接口委托给它，文件通道文本
+    因此经过中继的 `relay_write_fits` 文件预算。
+  - `wt_transport::send_text(channel, text)`：`file` 且对端开了文件流时走
+    `file_transport_` / `file_stream_`（与 `send_binary` 同一规则），没有文件流时按文件预算
+    走控制流；其它非控制通道保持拒绝。
+  - `switchable_transport::send_text(channel=file)`：与 `send_binary` 的文件分流一致，
+    P2P 切换后固定在 `relay_` 的文件通道；控制文本仍跟随 `active_`。
+- 证据（`build-legacy`，libuvcpp 1.17.0，`env -u LD_LIBRARY_PATH ctest --test-dir build-legacy -j4`：
+  152 项 `100% tests passed`，1 项 skip 为 `update_network`）：
+  - `molink-core-channel-scheduler-test` 新增 `test_text_on_file_channel`（8 项断言）：
+    文件通道文本计入文件预算、不进控制积压，drain 时排在后面的文件块之前、字节一致；
+    输出 `87 checks, 0 failures`。
+  - `molink-core-switchable-test` 新增 `test_file_channel_text_follows_file_carrier`
+    （5 项断言）：切换前后 `send_text(file, forward-open)` 都落在中继的 file 通道，切换后
+    ICE 收不到它，控制文本仍走 ICE；输出 `87 checks, 0 failures`。
+  - `molink-core-relay-channel-pressure-test`：停住接收端后先发 `forward-open` 文本，
+    断言入队成功、`control_backlog_bytes()==0`、恢复后它先于第一条文件包到达且内容一致；
+    输出 `stalled receiver: accepted 115 file messages (7.2 MiB)`、退出 0。
+  - `molink-core-relay-stream-backlog-test` / `molink-core-quic-relay-backlog-test`：握手后
+    `send_text(file, forward-open)` 被接受且不计控制积压；文件窗口被 256 KiB 文件块占满后
+    文件通道文本被拒；分别输出 `relay stream backlog: 0 failure(s)` /
+    `quic relay backlog: 0 failure(s)`。
+  - `molink-core-wt-loopback-test`：文件流打开后 `send_text(file, forward-open)` 被接受，
+    `video_backlog_bytes()`（两流求和）增长而 `control_backlog_bytes()` 不变，证明进了文件流；
+    输出 `wt file text: accepted=1 backlog=... B control=... B`、`0 failure(s)`。
+  - 反向验证：把上述五个 `.cpp` 还原成 `main` 版本（保留测试）重编后，五个用例分别报
+    2 / 4 / 1 / 1 / 2 项 FAIL、退出 1（例如
+    `FAIL: a file-channel text is accepted on the QUIC relay`、
+    `FAIL: after the switch file-channel text stays on the relay with files`），
+    恢复后全部 0 失败。`channel_scheduler` 的纯逻辑用例在保留新重载时通过。
+  - `tools/check-version-sources.sh` 报 0.13.1；platform-gates 与 platform-includes 通过；
+    `frontend` `npm run build` 通过（486 ms）。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：7.4h / 33601 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.13.1（0.13.0 发布版本号之后第三位递增）。
+
 ### 2026-12-21（`switchable_transport` 旧接口按包头分类通道）
 
 - 上一轮修完 `wt_transport` 后，P2P 会话用的 `switchable_transport`
