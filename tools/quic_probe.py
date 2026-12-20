@@ -1852,6 +1852,24 @@ def run_relay(args, core: str) -> int:
     return 0
 
 
+def entry_script(argv0: str | None = None) -> str:
+    """The script ensure_dependencies() re-execs once the virtualenv is ready.
+
+    Other probes (audio_quic_probe.py, audio_quality_quic_probe.py) call
+    ensure_dependencies() and keep their own command line. Re-executing
+    quic_probe.py with those arguments fails in its option parser, so when
+    the caller was started as a script, re-exec that script instead; fall
+    back to quic_probe.py for `-c`/REPL invocations and missing paths.
+    """
+    if argv0 is None:
+        argv0 = sys.argv[0] if sys.argv else ""
+    if argv0 and argv0 not in ("-c", "-") and argv0.endswith(".py"):
+        path = os.path.abspath(argv0)
+        if os.path.isfile(path):
+            return path
+    return os.path.abspath(__file__)
+
+
 def ensure_dependencies(workdir: str, allow: bool) -> None:
     try:
         import aioquic  # noqa: F401
@@ -1883,7 +1901,7 @@ def ensure_dependencies(workdir: str, allow: bool) -> None:
                                    "websockets"], check=True)
     env = dict(os.environ)
     env["MOLINK_PROBE_BOOTSTRAPPED"] = "1"
-    os.execve(python, [python, os.path.abspath(__file__)] + sys.argv[1:], env)
+    os.execve(python, [python, entry_script()] + sys.argv[1:], env)
 
 
 # --------------------------------------------------------------------------

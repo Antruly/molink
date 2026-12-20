@@ -366,6 +366,20 @@ def self_test() -> int:
         expect(tone.stat().st_size > 44,
                "the tone carries samples past the header")
 
+    expect(quic_probe.entry_script() == os.path.abspath(__file__),
+           "bootstrap re-execs this probe, not quic_probe.py")
+    expect(quic_probe.entry_script("-c") ==
+           os.path.abspath(quic_probe.__file__),
+           "a non-script argv0 falls back to quic_probe.py")
+    expect(quic_probe.entry_script("/no/such/probe.py") ==
+           os.path.abspath(quic_probe.__file__),
+           "a missing script path falls back to quic_probe.py")
+    with tempfile.TemporaryDirectory(prefix="probe-entry-selftest-") as tmp:
+        other = Path(tmp) / "other_probe.py"
+        other.write_text("# entry\n")
+        expect(quic_probe.entry_script(str(other)) == str(other),
+               "another probe script resolves to itself")
+
     print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} "
           f"({failures} failed)")
     return 0 if failures == 0 else 1

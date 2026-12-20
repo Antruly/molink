@@ -780,3 +780,22 @@ AUDIO TOGGLE PAGE PROBE: PASS
 `FAIL: after toggling back on the page plays the 440 Hz tone again`。
 `--self-test` 的 6 项只验证静音/测试音判定（复用 §14 的分块中位数分析）；
 探针需要 PipeWire 工具、Chrome、`websockets` 与 libopus，不进 CI runner。
+
+0.12.551 修了探针的依赖引导入口：`quic_probe.ensure_dependencies()` 在系统解释器缺
+`aioquic` 时会创建私有虚拟环境并重新执行脚本，但此前固定重执行 `tools/quic_probe.py`，
+而 `audio_quic_probe.py` / `audio_quality_quic_probe.py` 传的是自己的命令行（没有
+`--workdir`），于是引导直接以 `quic_probe.py` 的参数错误退出。现在改为重执行实际被调用
+的脚本（`quic_probe.entry_script()`），只有在 `-c`、路径不存在等非脚本入口时才回落到
+`quic_probe.py`；两个音频探针的 `--self-test` 各加了 4 项入口解析检查。本机用缺少
+`aioquic` 的系统解释器实测（`--core /no/such/core`）：
+
+```
+$ python3 tools/audio_quic_probe.py --core /no/such/core --timeout 1
+FAIL: FileNotFoundError: [Errno 2] No such file or directory: '/no/such/core'
+$ python3 tools/audio_quality_quic_probe.py --core /no/such/core --timeout 1
+FAIL: FileNotFoundError: [Errno 2] No such file or directory: '/no/such/core'
+  transport unknown
+AUDIO QUALITY QUIC PROBE: FAIL
+```
+
+修复前同样的命令会在引导后停在 `quic_probe.py` 的参数解析（缺少 `--workdir`）。
