@@ -112,6 +112,9 @@ jobs:
       # publishes the text on the same selection, and the announce that carries
       # the picture used to go out without that text while a plain-text
       # follow-up cleared the picture at the receiver.
+      - name: Clipboard picture + text carrier self-test
+        run: /usr/bin/python3 tools/clipboard_image_text_probe.py --self-test
+
       - name: Clipboard picture + text (one announce, both formats)
         run: |
           xvfb-run -a python3 tools/clipboard_image_text_probe.py \
