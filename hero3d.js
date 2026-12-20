@@ -129,7 +129,7 @@ void main(){
     mat3 inv = rotY(-uYaw) * rotX(-uTilt);
     vec3 lp = inv * n;
     float lat = asin(clamp(lp.y, -1.0, 1.0));
-    float lon = atan(lp.z, lp.x);
+    float lon = -atan(lp.z, lp.x);
 
     // real continents from an equirectangular land mask
     vec2 uv = vec2(lon / 6.2831853 + 0.5, 1.0 - (lat / 3.14159265 + 0.5));
@@ -308,7 +308,10 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
 
   /* ---------- state ---------- */
   let W = 1, H = 1, dpr = 1, cx = 1, cy = 1, R = 1;
-  let yaw = 0.4, tilt = 0.38, t = 0, running = true, raf = 0, last = 0;
+  let yaw = 0.4, tiltBase = 0.38, tiltOff = 0, t = 0, running = true, raf = 0, last = 0;
+  let yawVel = 0, tiltVel = 0;
+  function viewYaw() { return yaw + parallax.x; }
+  function viewTilt() { return tiltBase + tiltOff + parallax.y; }
   const parallax = { x: 0, y: 0, tx: 0, ty: 0 };
   const ARC_LIFE = 5.2;
   let arcs = [];             // {a, b, t0}
@@ -363,7 +366,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
 
     // static nodes
     for (let i = 0; i < nodes.length; i++) {
-      const v = toView(nodes[i], yaw + parallax.x, tilt + parallax.y);
+      const v = toView(nodes[i], viewYaw(), viewTilt());
       const vis = v[2] < 0 ? 0.12 : 1.0;
       const tw = 0.55 + 0.45 * Math.sin(t * 1.6 + i * 1.7);
       pushVert(pointVerts, v, 5.2, (0.35 + 0.45 * tw) * vis, 0.22, 0.85, 0.95);
@@ -373,15 +376,15 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
     for (const rg of RINGS) {
       const pts = rg.pts;
       for (let i = 0; i < pts.length; i++) {
-        const a = toView(pts[i], yaw + parallax.x, tilt + parallax.y);
-        const b = toView(pts[(i + 1) % pts.length], yaw + parallax.x, tilt + parallax.y);
+        const a = toView(pts[i], viewYaw(), viewTilt());
+        const b = toView(pts[(i + 1) % pts.length], viewYaw(), viewTilt());
         const occ = (a[2] < 0 && (a[0] * a[0] + a[1] * a[1]) < 1.0) ? 0.10 : 1.0;
         pushVert(lineVerts, a, 1, 0.30 * occ, 0.24, 0.66, 0.86);
         pushVert(lineVerts, b, 1, 0.30 * occ, 0.24, 0.66, 0.86);
       }
       const ang = t * rg.speed;
       const sp = rotXv(rotYv([Math.cos(ang) * rg.radius, 0, Math.sin(ang) * rg.radius], rg.ty), rg.tx);
-      const sv = toView(sp, yaw + parallax.x, tilt + parallax.y);
+      const sv = toView(sp, viewYaw(), viewTilt());
       const socc = (sv[2] < 0 && (sv[0] * sv[0] + sv[1] * sv[1]) < 1.0) ? 0.10 : 1.0;
       pushVert(pointVerts, sv, 8, 0.95 * socc, 0.80, 0.98, 1.0);
       pushVert(pointVerts, sv, 22, 0.36 * socc, 0.35, 0.75, 1.0);
@@ -403,7 +406,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
         const s = i / SEG;
         const base = slerp(arc.a, arc.b, s);
         const lift = 1.0 + h * Math.sin(Math.PI * s);
-        const v = toView([base[0] * lift, base[1] * lift, base[2] * lift], yaw + parallax.x, tilt + parallax.y);
+        const v = toView([base[0] * lift, base[1] * lift, base[2] * lift], viewYaw(), viewTilt());
         const occ = (v[2] < 0 && (v[0] * v[0] + v[1] * v[1]) < 1.0) ? 0.07 : 1.0;
         let bright = 0.10;
         if (pktS >= 0) {
@@ -432,7 +435,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
           const sk = Math.max(0, s - dir * k * 0.035);
           const b2 = slerp(arc.a, arc.b, sk);
           const l2 = 1.0 + h * Math.sin(Math.PI * sk);
-          const vv = toView([b2[0] * l2, b2[1] * l2, b2[2] * l2], yaw + parallax.x, tilt + parallax.y);
+          const vv = toView([b2[0] * l2, b2[1] * l2, b2[2] * l2], viewYaw(), viewTilt());
           const occ = (vv[2] < 0 && (vv[0] * vv[0] + vv[1] * vv[1]) < 1.0) ? 0.12 : 1.0;
           pushVert(pointVerts, vv, k === 0 ? 11 : 6, (k === 0 ? 1.0 : 0.5) * fade * occ, 0.78, 0.97, 1.0);
         }
@@ -441,8 +444,8 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
       if (replyS >= 0) packetPoint(1 - replyS, -1);
 
       // endpoint halo pulses
-      const va = toView(arc.a, yaw + parallax.x, tilt + parallax.y);
-      const vb = toView(arc.b, yaw + parallax.x, tilt + parallax.y);
+      const va = toView(arc.a, viewYaw(), viewTilt());
+      const vb = toView(arc.b, viewYaw(), viewTilt());
       const pu = 0.5 + 0.5 * Math.sin(t * 4.0);
       pushVert(pointVerts, va, 16 + 6 * pu, 0.35 * fade, 0.25, 0.9, 1.0);
       pushVert(pointVerts, vb, 16 + 6 * pu, 0.35 * fade, 0.45, 0.65, 1.0);
@@ -452,7 +455,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
     ring = ring.filter((r) => now - r.t0 < 1.2);
     for (const r of ring) {
       const k = (now - r.t0) / 1.2;
-      const v = toView(r.p, yaw + parallax.x, tilt + parallax.y);
+      const v = toView(r.p, viewYaw(), viewTilt());
       pushVert(pointVerts, v, 10 + 46 * k, (1 - k) * 0.8, 0.5, 0.95, 1.0);
     }
   }
@@ -467,8 +470,8 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
     gl.uniform2f(gU.res, canvas.width, canvas.height);
     gl.uniform2f(gU.center, cx * dpr, cy * dpr);
     gl.uniform1f(gU.radius, R * dpr);
-    gl.uniform1f(gU.yaw, yaw + parallax.x);
-    gl.uniform1f(gU.tilt, tilt + parallax.y);
+    gl.uniform1f(gU.yaw, viewYaw());
+    gl.uniform1f(gU.tilt, viewTilt());
     gl.uniform1f(gU.time, t);
     const la = Math.sin(t * 0.12) * 0.45;
     gl.uniform3f(gU.light, -0.55 * Math.cos(la) + 0.15, 0.55, 0.72 + 0.2 * Math.sin(la));
@@ -527,7 +530,11 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     t += dt;
-    yaw += dt * 0.10;
+    yaw += dt * 0.10 + yawVel * dt;
+    yawVel *= Math.exp(-dt * 2.2);
+    tiltOff += tiltVel * dt;
+    tiltVel *= Math.exp(-dt * 3.2);
+    tiltOff = Math.max(-0.9, Math.min(0.9, tiltOff));
     parallax.x += (parallax.tx - parallax.x) * Math.min(1, dt * 3.0);
     parallax.y += (parallax.ty - parallax.y) * Math.min(1, dt * 3.0);
     if (t - lastAuto > 2.6 && arcs.length < 4) { lastAuto = t; autoArc(); }
@@ -547,6 +554,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
 
   /* ---------- interaction ---------- */
   const hint = document.getElementById('globe-hint');
+  let dragging = false, dragMoved = 0, lastX = 0, lastY = 0, lastT = 0, suppressClickUntil = 0;
   function pick(e) {
     const r = canvas.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
@@ -558,10 +566,11 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
     if (disc <= 0) return null;
     const tt = -b - Math.sqrt(disc);
     const pw = [rd[0] * tt, rd[1] * tt, D + rd[2] * tt];
-    const lx = rotXv(pw, -(tilt + parallax.y));
-    return norm(rotYv(lx, -(yaw + parallax.x)));
+    const lx = rotXv(pw, -(viewTilt()));
+    return norm(rotYv(lx, -(viewYaw())));
   }
   function onClick(e) {
+    if (performance.now() < suppressClickUntil) return;
     if (e.target.closest && e.target.closest('a,button,input,textarea,select')) return;
     const local = pick(e);
     if (!local) return;
@@ -584,13 +593,45 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
 
   const hero = canvas.closest('.hero') || canvas.parentElement;
   if (!reduced) {
+    hero.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+      if (e.target.closest && e.target.closest('a,button,input,textarea,select')) return;
+      dragging = true; dragMoved = 0;
+      lastX = e.clientX; lastY = e.clientY; lastT = performance.now();
+      hero.classList.add('dragging');
+      try { hero.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
     hero.addEventListener('pointermove', (e) => {
+      if (dragging) {
+        const now = performance.now();
+        const dt = Math.max(4, now - lastT) / 1000;
+        const dx = e.clientX - lastX, dy = e.clientY - lastY;
+        lastX = e.clientX; lastY = e.clientY; lastT = now;
+        dragMoved += Math.abs(dx) + Math.abs(dy);
+        const dYaw = -dx * 0.0065;
+        yaw += dYaw;
+        yawVel = yawVel * 0.45 + (dYaw / dt) * 0.55;
+        const dTilt = dy * 0.0045;
+        tiltOff = Math.max(-0.9, Math.min(0.9, tiltOff + dTilt));
+        tiltVel = tiltVel * 0.45 + (dTilt / dt) * 0.55;
+        return;
+      }
       if (e.pointerType !== 'mouse') return;
       const r = hero.getBoundingClientRect();
       parallax.tx = ((e.clientX - r.left) / r.width - 0.5) * 0.35;
       parallax.ty = ((e.clientY - r.top) / r.height - 0.5) * 0.15;
     });
-    hero.addEventListener('pointerleave', () => { parallax.tx = 0; parallax.ty = 0; });
+    function endDrag(e) {
+      if (!dragging) return;
+      dragging = false;
+      hero.classList.remove('dragging');
+      if (dragMoved > 5) suppressClickUntil = performance.now() + 160;
+      try { hero.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+    hero.addEventListener('pointerup', endDrag);
+    hero.addEventListener('pointercancel', endDrag);
+    hero.addEventListener('pointerleave', () => { if (!dragging) { parallax.tx = 0; parallax.ty = 0; } });
   }
 
   // seed arcs so the first frame already has motion
@@ -608,5 +649,5 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
   document.addEventListener('visibilitychange', () => document.hidden ? stop() : start());
   if (reduced) { t = 1.6; arcs.forEach((a, i) => { a.t0 = -2 - i; }); render(); }
   else start();
-  window.__molinkGlobe = { arcs: function () { return arcs.length; }, t: function () { return t; }, pick: function (x, y) { return pick({ clientX: x, clientY: y }); } };
+  window.__molinkGlobe = { arcs: function () { return arcs.length; }, t: function () { return t; }, yaw: function () { return viewYaw(); }, tilt: function () { return viewTilt(); }, pick: function (x, y) { return pick({ clientX: x, clientY: y }); } };
 })();

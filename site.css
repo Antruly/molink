@@ -437,3 +437,10 @@ button { font: inherit; color: inherit; }
   .hero-visual { display: none; }
   .globe-hint { display: none; }
 }
+
+/* ---------- globe drag: no text selection, grabbing cursor ---------- */
+.hero, .hero-copy { -webkit-user-select: none; user-select: none; }
+.hero.dragging { cursor: grabbing; }
+.hero.dragging * { cursor: grabbing !important; }
+.hero { cursor: grab; }
+.hero a, .hero button { cursor: pointer; }
