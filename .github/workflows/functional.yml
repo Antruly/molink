@@ -468,6 +468,9 @@ jobs:
       - name: Audio lifecycle probe self-test
         run: python3 tools/audio_lifecycle_probe.py --self-test
 
+      - name: Audio gate probe self-test
+        run: python3 tools/audio_gate_probe.py --self-test
+
       - name: Live audio quality probe self-test
         run: python3 tools/audio_quality_probe.py --self-test
 

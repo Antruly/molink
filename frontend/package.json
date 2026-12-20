@@ -1,7 +1,7 @@
 {
   "name": "molink-frontend",
   "private": true,
-  "version": "0.12.546",
+  "version": "0.12.547",
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420 --strictPort",

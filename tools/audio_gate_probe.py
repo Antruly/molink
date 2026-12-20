@@ -27,9 +27,17 @@ the hub must close the gate again after a resumed stretch.
 Exit codes: 0 pass, 2 no audio loopback or no player on this machine, 1 any
 assertion failed.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It prints `  transport websocket|webtransport`, read from the
+host diagnostic log, and fails when the log recorded no session at all -- a
+report that does not say which path it exercised cannot be read as coverage.
+`--self-test` checks the carrier and packet flag readings on synthetic input
+without a host.
+
 Usage:
   python3 tools/audio_gate_probe.py --core backend/build/molink-core
   python3 tools/audio_gate_probe.py --core backend/build/molink-core --json /tmp/gate.json
+  python3 tools/audio_gate_probe.py --self-test
 """
 
 from __future__ import annotations
@@ -51,6 +59,9 @@ from audio_lifecycle_probe import (  # noqa: E402
     wait_listeners,
 )
 from audio_opus_probe import Core, OpusDecoder, player_command  # noqa: E402
+from drag_probe import (  # noqa: E402 - sys.path above
+    host_log_lines, host_session_seen, session_transport,
+)
 
 try:
     import websockets
@@ -66,6 +77,91 @@ RESUME_TIMEOUT = 3.0
 
 def packet_flags(packet: bytes) -> int:
     return struct.unpack_from("<H", packet, 6)[0]
+
+
+def flagged_packets(arrivals: list[tuple[float, int, int]]
+                    ) -> list[tuple[float, int, int]]:
+    """The arrivals that carried the resume flag."""
+    return [arrival for arrival in arrivals if arrival[1] & RESUME_FLAG]
+
+
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect/session.open; expected "
+        "websocket or webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier and packet flag readings, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    expect(session_transport(session_lines + [
+        "2026-12-20T08:00:01.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44373 proto=webtransport path=direct"]) == "webtransport",
+        "a WebTransport session.connect changes the carrier")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="audio-gate-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+
+    def packet(flags: int) -> bytes:
+        header = bytearray(MOLK_HEADER)
+        header[:4] = b"MOLK"
+        header[5] = PACKET_AUDIO
+        struct.pack_into("<H", header, 6, flags)
+        return bytes(header) + b"\x00\x01"
+
+    quiet = packet(0x00)
+    resumed = packet(RESUME_FLAG)
+    expect(packet_flags(quiet) == 0, "a quiet audio packet has no flags")
+    expect(packet_flags(resumed) & RESUME_FLAG == RESUME_FLAG,
+           "the resume flag is read from the packet header's flag word")
+    expect(packet_flags(packet(0x04)) == 0x04,
+           "the flag word is little-endian at offset 6")
+    arrivals = [(0.0, 0x00, 3), (0.02, RESUME_FLAG, 3), (0.04, 0x00, 3)]
+    expect(len(flagged_packets(arrivals)) == 1
+           and flagged_packets(arrivals)[0][0] == 0.02,
+           "only the flagged arrival is picked as the resumed packet")
+    expect(flagged_packets([(0.0, 0x00, 3)]) == [],
+           "a stretch with no flagged packet has no resume")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
 
 
 class GateViewer(Viewer):
@@ -241,7 +337,7 @@ async def resume_stretch(viewer: GateViewer, player: list[str], tone: Path,
     # Let the resumed stretch run so the flag count and decoded audio mean
     # something beyond the first packet.
     await asyncio.sleep(1.2)
-    flagged = [a for a in viewer.arrivals if a[1] & RESUME_FLAG]
+    flagged = flagged_packets(viewer.arrivals)
     if len(flagged) != 1:
         fail(f"cycle {cycle}: {len(flagged)} packets carried the resume flag "
              f"in the resumed stretch, expected exactly the first one")
@@ -380,6 +476,17 @@ async def run(args: argparse.Namespace) -> int:
                 play.kill()
         core.stop()
 
+    logs_dir = core.logs
+    carrier = (session_transport(host_log_lines(logs_dir))
+               if host_session_seen(logs_dir) else None)
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    result["transport"] = carrier or "unknown"
+    problem = transport_problem(carrier)
+    if problem is not None:
+        fail(problem)
+    elif carrier:
+        ok(f"session carrier recorded: {carrier}")
+
     if args.json:
         Path(args.json).write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -398,7 +505,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--json", default="", help="write the result here")
-    return asyncio.run(run(parser.parse_args(argv)))
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier and flag readings on "
+                             "synthetic input, no host")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
