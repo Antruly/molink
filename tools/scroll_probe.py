@@ -82,6 +82,7 @@ from drag_probe import (  # noqa: E402 - needs the sys.path line above
     picture_age,
     session_transport,
     wait_for,
+    wait_for_carrier,
 )
 
 # A 100 px wheel event is exactly one notch: `wheelDeltaToNotches()` divides
@@ -543,6 +544,9 @@ async def run(args: argparse.Namespace) -> int:
         freeze_ms, freeze_at = longest_freeze(timeline, started * 1000.0, stop_ms)
         live_frames, max_gap = frames_window(samples, started * 1000.0, stop_ms)
         picture = picture_age(samples, since_ms=started * 1000.0, until_ms=stop_ms)
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(core.logs)
         lines = core.diag_log().read_text(errors="replace").splitlines()
         # One session for this run: the core's log lives in a fresh temp dir,
         # so every `session.open` line belongs to this probe (the page opens
