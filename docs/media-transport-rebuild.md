@@ -284,6 +284,25 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（switchable / relay ladder 转发控制积压测试）
+
+- 0.12.557 让所有具体传输都覆盖了 `control_backlog_bytes()`，但会话经常隔着
+  `switchable_transport`（直连中继 + ICE 切换）或 `relay_ladder`（协议阶梯）使用它们，
+  这两层包装的转发此前没有用例：任意一层漏转发就会退回基类默认 0，`/api/stats` 上的
+  控制积压又会变成 0。
+- `switchable_transport_test` 的 fake 传输新增控制积压读数，新用例
+  `test_control_backlog_follows_the_active_carrier` 断言：切 ICE 前报 relay 的队列、
+  切换后只报活动载体的队列（不把 relay 那一份加进来）、relay 侧排空不影响活动载体的
+  读数、活动载体排空归零。`relay_ladder_test` 第 8 例断言：未配对时报 0、失败首跳的
+  队列不计入、激活后报活动端点的队列并跟随其变化、`close()` 后归零。
+- 证据：`env -u LD_LIBRARY_PATH ./backend/build/molink-core-switchable-test` 输出
+  `65 checks, 0 failures`；`./backend/build/molink-core-relay-ladder-test` 输出
+  `relay ladder: PASS`；`ctest -R "switchable|relay_ladder"` 2/2 通过；反向验证把
+  `switchable_transport::control_backlog_bytes()` 与 `relay_ladder::control_backlog_bytes()`
+  临时改为恒返回 0 重编，分别报 3 项 / 2 项 FAIL（`65 checks, 3 failures` /
+  `relay ladder: FAIL`），恢复后全过。
+- 版本 0.12.559。
+
 ### 2026-12-20（直连 HTTP/3 WebSocket 控制积压回环测试）
 
 - 0.12.557 把 `h3_ws_transport` 等五个 WS 家族传输接进 `ws_control_ledger`，其中

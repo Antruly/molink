@@ -42,6 +42,9 @@ class fake_transport final : public molink::relay_session {
   }
   bool send_binary(const std::uint8_t*, std::size_t) override { return true; }
   void close(int, const std::string&) override { close_called = true; }
+  std::size_t control_backlog_bytes() const override {
+    return control_bytes;
+  }
   void set_handlers(molink::session_transport::text_handler on_text,
                     molink::session_transport::binary_handler,
                     molink::session_transport::close_handler on_close) override {
@@ -103,6 +106,7 @@ class fake_transport final : public molink::relay_session {
   bool started = false;
   bool close_called = false;
   std::vector<std::string> sends;
+  std::size_t control_bytes = 0;
 
  private:
   std::string name_;
@@ -344,6 +348,35 @@ int main() {
     expect(ready, "the acknowledged endpoint still becomes ready");
     expect(std::string(ladder.name()) == "quic",
            "the active protocol is the acknowledged one");
+  }
+
+  // 8. The ladder reports the active relay's control queue, not a failed
+  //    rung's and not zero while a carrier is live.
+  {
+    auto failing = std::make_shared<fake_transport>("quic", true);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    failing->control_bytes = 64;
+    working->control_bytes = 32;
+    std::vector<molink::relay_ladder::factory> factories = {
+        [failing] { return as_session(failing); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(nullptr, std::move(factories));
+    expect(ladder.control_backlog_bytes() == 0,
+           "an unpaired ladder reports no control backlog");
+    ladder.set_ready_handler([] {});
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    expect(ladder.control_backlog_bytes() == 32,
+           "the active endpoint's control backlog is reported through the ladder");
+    working->control_bytes = 7;
+    expect(ladder.control_backlog_bytes() == 7,
+           "the ladder follows the active endpoint's control queue");
+    ladder.close(1000, "done");
+    expect(ladder.control_backlog_bytes() == 0,
+           "a closed ladder reports no control backlog");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");
