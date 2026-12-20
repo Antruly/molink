@@ -21,6 +21,13 @@ The pointer can only be moved where an X server is reachable, so run it under
 `xvfb-run -a` or on a spare display:
 
     xvfb-run -a python3 tools/cursor_probe.py --core backend/build/molink-core
+    python3 tools/cursor_probe.py --self-test
+
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It still reads the host diagnostic log for the carrier the
+session actually used, prints `  transport websocket|webtransport` and fails
+when the log recorded no session at all -- a report that does not say which
+path it exercised cannot be read as coverage of either.
 
 Exit code 0 means the viewer received at least --min-rate positions per second
 (default 20) while the pointer moved; 1 means the cadence is too coarse, and
@@ -42,10 +49,14 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 try:
     import websockets
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 NO_CODE = "cursorprobe0c0ffee5a5a5a5a5a5"
 DISPLAY_SIZE = (1280, 800)
@@ -296,6 +307,65 @@ async def watch(core: Core, token: str, seconds: float, poll_hz: float) -> dict:
             "seconds": seconds}
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect; expected websocket or "
+        "webtransport)"
+    )
+
+
+def selftest() -> int:
+    """The carrier reading, on synthetic host log lines (no core)."""
+    failures: list[str] = []
+    ws_only = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T08:00:00.200+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    checks = [
+        ("WebSocket-only log",
+         session_transport(ws_only) == "websocket"),
+        ("log with a WebTransport session.connect",
+         session_transport(with_wt) == "webtransport"),
+        ("a recorded carrier is accepted",
+         transport_problem("websocket") is None
+         and transport_problem("webtransport") is None),
+        ("a missing carrier is refused",
+         transport_problem(None) is not None),
+        ("an unknown carrier is refused",
+         transport_problem("unknown") is not None),
+    ]
+    with tempfile.TemporaryDirectory(prefix="cursor-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        checks.append(("a log without session lines has no carrier",
+                       not host_session_seen(empty)))
+        checks.append(("a log with a session.connect has a carrier",
+                       host_session_seen(seen)))
+    for name, passed in checks:
+        if not passed:
+            failures.append(name)
+    if failures:
+        for failure in failures:
+            print(f"SELF-TEST FAILED: {failure}")
+        return 1
+    print(f"cursor probe self-test: {len(checks)} checks passed")
+    return 0
+
+
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-cursor-"))
     core = Core(args.core, workdir, args.fps)
@@ -308,6 +378,9 @@ async def run(args: argparse.Namespace) -> int:
         capture = core.ready.get("capture")
     finally:
         core.stop()
+
+    carrier = (session_transport(host_log_lines(core.logs))
+               if host_session_seen(core.logs) else None)
 
     positions = result["positions"]
     seconds = result["seconds"]
@@ -323,6 +396,7 @@ async def run(args: argparse.Namespace) -> int:
     last = positions[-1] if positions else None
 
     print(f"core ready  port={core.port}  capture={capture}")
+    print(f"  transport {carrier or 'unknown'}")
     print(
         f"pointer: {len(positions)} positions over {seconds:.1f}s "
         f"({rate:.1f}/s), {len(distinct)} distinct ({distinct_rate:.1f}/s), "
@@ -348,6 +422,10 @@ async def run(args: argparse.Namespace) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
+    problem = transport_problem(carrier)
+    if problem:
+        print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
     if rate < args.min_rate:
         print(
             f"FAIL: the viewer saw {rate:.1f} positions/s, below "
@@ -355,6 +433,7 @@ async def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    print(f"ok: carrier recorded: {carrier}")
     print(f"PASS: {rate:.1f} positions/s >= {args.min_rate:.1f}/s")
     return 0
 
@@ -371,7 +450,12 @@ def main(argv: list[str] | None = None) -> int:
         "--min-rate", type=float, default=20.0, help="positions/s the viewer must see"
     )
     parser.add_argument("--json", default="", help="write the numbers to this file")
-    return asyncio.run(run(parser.parse_args(argv)))
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier reading on synthetic host logs, no core")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return selftest()
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":

@@ -99,6 +99,9 @@ jobs:
       # one position per frame slot -- about six a second here -- and the
       # viewer's cursor moved in visible steps. This pins the cadence at the
       # pointer's own rate and fails if it ever falls back to the grab clock.
+      - name: Cursor probe carrier self-test
+        run: python3 tools/cursor_probe.py --self-test
+
       - name: X11 cursor cadence (viewer sees ~30 positions/s)
         run: |
           xvfb-run -a python3 tools/cursor_probe.py \

@@ -284,6 +284,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（cursor 探针记录会话载体）
+
+- 0.12.533/0.12.534 给 stream 与 multi-viewer 探针加了载体记录，但同一个 `linux` 作业里的
+  `tools/cursor_probe.py`（X11 采集 + 指针节拍）仍只报位置数与间隔，读者无法确认这次探测
+  走的会话载体。
+- 复用 `drag_probe.session_transport()` / `host_session_seen()` / `host_log_lines()` 读宿主
+  `molink-*.log`，摘要打印 `  transport websocket|webtransport`，日志里没有
+  `session.connect` / `session.open` 即 FAIL；新增 `--self-test`（7 项：仅 WebSocket 与带
+  WebTransport 的日志读取、载体判定正反两向、无会话日志不算有载体、有 `session.connect`
+  的日志算有载体），`Functional` 的 `linux` 作业在 X11 cursor cadence 前先跑自检。
+- 证据：
+  - `python3 tools/cursor_probe.py --self-test` 输出 `cursor probe self-test: 7 checks passed`。
+  - 本机真机（`backend/build/molink-core`，`DISPLAY=:0`，`capture=x11-shm`，
+    `--seconds 3 --min-rate 15`）：`  transport websocket`、
+    `pointer: 85 positions over 3.0s (28.3/s), 85 distinct (28.3/s), shapes=5`、
+    `span: first (43,69) at 153 ms, last (127,321) at 3012 ms, widest gap 35 ms`、
+    `ok: carrier recorded: websocket`、`PASS: 28.3 positions/s >= 15.0/s`。
+  - `cmake --build backend/build --target molink-core` 完成；`bash tools/check-version-sources.sh`
+    输出 `version sources agree: 0.12.535`；`check-platform-branches.py` /
+    `check-platform-includes.py` 通过。
+- 剩余仍未记录载体的协议探针：`tools/clipboard_image_text_probe.py`、
+  `tools/functional_suite.py`、`tools/capture_watch_probe.py`、`tools/telegram_*_probe.py`、
+  `tools/ipv6_probe.py`、`tools/display_probe.py`，以及 QUIC 专用的 `tools/quic_probe.py`。
+- 版本 0.12.535。
+
 ### 2026-12-20（多查看端探针记录会话载体）
 
 - 0.12.533 让 `tools/stream_probe.py` 写明载体，但同一个 `linux` 作业里的
