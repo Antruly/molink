@@ -1,8 +1,9 @@
-# moLink 0.13.0 发布说明（草稿）
+# moLink 0.13.0 发布说明
 
-> 状态：发布说明草稿；发版时由发布流程统一把版本升到 `0.13.0`，并把下文产物表的
-> sha256 占位替换为实际摘要。发布前请对照 `docs/release-checklist.md` 核对未完成项，
-> 不要把「未验证」写成通过。
+> 状态：已发布。tag `v0.13.0`（`a3cd710d`），GitHub release 于 2026-12-21 04:46 CST
+> 发布，资产 12 项（Linux deb/rpm/AppImage、Windows x64 四个、Win7 x86 三个、Android APK），
+> 不含 macOS `.dmg`。产物表的 sha256 取自 release 资产记录；`moLink-0.13.0-android.apk`
+> 已重新下载核对，字节摘要与表内一致。`docs/release-checklist.md` 的未完成项仍按「未验证」保留。
 
 ## 亮点
 
@@ -186,22 +187,22 @@
   `encrypt_lan`，保存后设置页会提示。
 - **macOS**：本次不含 macOS `.dmg`（已推迟，未验证）。
 - **发布后复核**：`tools/release_audit.py --version 0.13.0 --check-internal --skip-macos`；
-  发布说明中的 sha256 在发布后由 release 资产填写。
+  产物 digest 与 release 资产记录一致。
 
-### 产物列表（sha256 发布时填写）
+### 产物列表
 
 | 平台 | 产物 | SHA-256 |
 |---|---|---|
-| Linux | `molink_0.13.0_amd64.deb` | `<发版时填写>` |
-| Linux | `molink-0.13.0-1.x86_64.rpm` | `<发版时填写>` |
-| Linux | `moLink-0.13.0-x86_64.AppImage` | `<发版时填写>` |
-| Windows x64 | `moLink-0.13.0-setup-x64.exe` | `<发版时填写>` |
-| Windows x64 | `moLink-0.13.0-portable-x64.exe` | `<发版时填写>` |
-| Windows x64（原生壳） | `moLink-0.13.0-native-setup-x64.exe` | `<发版时填写>` |
-| Windows x64（原生壳便携版） | `moLink-0.13.0-native-portable-x64.exe` | `<发版时填写>` |
-| Windows x64（仅被控端） | `moLinkHost-0.13.0-x64.exe` | `<发版时填写>` |
-| Windows 7 x86（原生壳） | `moLink-0.13.0-native-setup-x86.exe` | `<发版时填写>` |
-| Windows 7 x86（原生壳便携版） | `moLink-0.13.0-native-portable-x86.zip` | `<发版时填写>` |
-| Windows 7 x86（仅被控端） | `moLinkHost-0.13.0-x86.exe` | `<发版时填写>` |
-| Android | `moLink-0.13.0-android.apk`（debug 签名） | `<发版时填写>` |
+| Linux | `molink_0.13.0_amd64.deb` | `cc0b4d972ce39a19f8d07902e938d97e6433ddc693e61aa129a265d9d4bf798d` |
+| Linux | `molink-0.13.0-1.x86_64.rpm` | `569fe8cfa350b24d65552ea0af2b5ea45b3bd7ea0dc2451642da5a00016c4956` |
+| Linux | `moLink-0.13.0-x86_64.AppImage` | `aca78411de7bd72bd45867608dfa8a51d0d5a06fa0ab2ee21c9aa69e1b751123` |
+| Windows x64 | `moLink-0.13.0-setup-x64.exe` | `811336ee855275ccd506c10e4bc012571ed4ecaed770d8d3a61d6fcd7e2b746e` |
+| Windows x64 | `moLink-0.13.0-portable-x64.exe` | `d8a19ac10f65b2c9117faf46a650b65e652826d1d1cee09e710f6dcd493361d4` |
+| Windows x64（原生壳） | `moLink-0.13.0-native-setup-x64.exe` | `5b3bb488ee8e5812e098dcb568ed63a2b39c75531418cce44d6e32953d633433` |
+| Windows x64（原生壳便携版） | `moLink-0.13.0-native-portable-x64.exe` | `c9dd615eb07ec5e87dc0cc446f782306132728cb57e82fe669e25a630e94a828` |
+| Windows x64（仅被控端） | `moLinkHost-0.13.0-x64.exe` | `fe16d8199d04d65139bd813da172e974933a4f20ae8a9900a7ac9c1b88a3d162` |
+| Windows 7 x86（原生壳） | `moLink-0.13.0-native-setup-x86.exe` | `eeef48ac084bc8d277f2ee3c5c750999b9fd2e8e3f84b0b265c80244fd8aa568` |
+| Windows 7 x86（原生壳便携版） | `moLink-0.13.0-native-portable-x86.zip` | `e02ecc5eb25a354edb14a5318d88170025440c3f489aeab492a506bcbfdafcd2` |
+| Windows 7 x86（仅被控端） | `moLinkHost-0.13.0-x86.exe` | `afdcd56d541e851a5b626e95d0679a2a24be2e8ce409afc05e375fd508567d53` |
+| Android | `moLink-0.13.0-android.apk`（debug 签名） | `1a40e4fc4a9a14e4280c49ca44ea7f997c13da61241b0e01c002ad85184cc0ed` |
 | macOS | 本次不含（`macos: 未验证`，已推迟） | — |
