@@ -299,6 +299,40 @@ void test_relay_split() {
          "explicit control channel uses active transport");
 }
 
+/// Port forwarding sends forward-open/close as text on the file channel so it
+/// stays ordered with forward_data. Once ICE is active forward_data rides the
+/// relay, so the exchange itself has to stay on the relay's file channel too.
+void test_file_channel_text_follows_file_carrier() {
+  auto relay = std::make_shared<fake_transport>("relay");
+  auto ice = std::make_shared<fake_transport>("ice");
+  auto switcher = std::make_shared<switchable_transport>(relay);
+
+  const std::string forward_open =
+      "{\"type\":\"forward-open\",\"stream\":1,\"host\":\"127.0.0.1\","
+      "\"port\":22}";
+  expect(switcher->send_text(transport_channel::file, forward_open),
+         "file-channel text succeeds before the switch");
+  expect(relay->sent_text_channels.size() == 1 &&
+             relay->sent_text_channels.front() == transport_channel::file &&
+             relay->sent_text.front() == forward_open,
+         "before the switch file-channel text lands on the relay's file lane");
+  relay->sent_text.clear();
+  relay->sent_text_channels.clear();
+
+  switcher->set_ice(ice);
+  expect(switcher->send_text(transport_channel::file, forward_open),
+         "file-channel text succeeds after the switch");
+  expect(relay->sent_text.size() == 1 &&
+             relay->sent_text_channels.front() == transport_channel::file &&
+             ice->sent_text.empty(),
+         "after the switch file-channel text stays on the relay with files");
+  switcher->send_text(transport_channel::control, "{\"type\":\"ping\"}");
+  expect(ice->sent_text.size() == 1 &&
+             ice->sent_text_channels.front() == transport_channel::control &&
+             relay->sent_text.size() == 1,
+         "control text still follows the active carrier");
+}
+
 std::vector<uint8_t> forwarded_packet() {
   return packet(static_cast<uint8_t>(protocol::packet_type::forward_data), 0,
                 std::string(16, 'f'));
@@ -754,6 +788,7 @@ void test_ice_failure_close_code_reaches_viewer() {
 int main() {
   test_relay_split();
   test_legacy_send_classifies_channel();
+  test_file_channel_text_follows_file_carrier();
   test_switched_session_reports_relay_video_backlog();
   test_video_drops_follow_both_carriers();
   test_control_backlog_follows_the_active_carrier();

@@ -172,6 +172,20 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
       }
 
+      // Port forwarding tags forward-open as text on the file channel. The
+      // raw-stream relay has to accept it on that lane instead of refusing
+      // everything that is not control, and must not count it as control
+      // backlog.
+      const std::string forward_open = "{\"type\":\"forward-open\",\"stream\":1}";
+      expect(transport->send_text(transport_channel::file, forward_open),
+             "a file-channel text is accepted on the raw-stream relay");
+      for (int i = 0; i < 20; ++i) {
+        loop.run(UV_RUN_NOWAIT);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      expect(transport->control_backlog_bytes() == 0,
+             "file-channel text is not reported as control backlog");
+
       const std::vector<uint8_t> video =
           make_packet(protocol::packet_type::frame, kVideoSize);
       const std::vector<uint8_t> file =
@@ -199,6 +213,8 @@ int main() {
       expect(transport->send_binary(transport_channel::file, file.data(),
                                     file.size()),
              "a 256 KiB file chunk fits beside saturated video");
+      expect(!transport->send_text(transport_channel::file, "{\"type\":\"forward-close\"}"),
+             "a file-channel text past the file window is refused");
       expect(transport->control_backlog_bytes() == 0,
              "a queued file chunk is not reported as control backlog");
       const std::string ping = "{\"type\":\"ping\"}";

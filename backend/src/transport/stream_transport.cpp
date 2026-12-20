@@ -43,6 +43,11 @@ bool stream_transport::is_open() const {
 }
 
 bool stream_transport::send_text(const std::string& text) {
+  return send_text(transport_channel::control, text);
+}
+
+bool stream_transport::send_text(transport_channel channel,
+                                 const std::string& text) {
   if (!is_open()) return false;
   protocol::packet packet;
   packet.type = static_cast<uint8_t>(protocol::packet_type::control);
@@ -51,8 +56,10 @@ bool stream_transport::send_text(const std::string& text) {
   std::string error;
   if (!protocol::encode_packet(packet, bytes, error)) return false;
   // The same accounting as binary sends: the QUIC connection reports every
-  // accepted write back through note_write(), control packets included.
-  return accept_write(transport_channel::control, bytes.data(), bytes.size());
+  // accepted write back through note_write(), control packets included. The
+  // channel is the caller's: port forwarding tags its forward-open/close text
+  // as file so it shares the file lane's budget and order with forward_data.
+  return accept_write(channel, bytes.data(), bytes.size());
 }
 
 bool stream_transport::accept_write(transport_channel channel,

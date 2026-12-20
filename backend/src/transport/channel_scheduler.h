@@ -89,6 +89,10 @@ class channel_scheduler final {
   bool enqueue(transport_channel channel, const uint8_t* data, std::size_t len,
                bool keyframe = false);
   bool enqueue_text(const std::string& text);
+  /// Queues a text message on @p channel. Port forwarding sends its
+  /// `forward-open` / `forward-close` messages on the file channel so they stay
+  /// ordered with the `forward_data` packets; other text stays on control.
+  bool enqueue_text(transport_channel channel, const std::string& text);
 
   /// Sends at most one message per channel in priority order. The callback
   /// returns false when the underlying transport applies backpressure; the
