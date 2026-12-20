@@ -1,6 +1,7 @@
 // Relay endpoint fallback: the ladder starts the preferred transport, moves
 // to the next when an attempt fails before pairing, and only reports a close
 // once an active transport is gone.
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <sstream>
@@ -44,6 +45,12 @@ class fake_transport final : public molink::relay_session {
   void close(int, const std::string&) override { close_called = true; }
   std::size_t control_backlog_bytes() const override {
     return control_bytes;
+  }
+  std::size_t video_backlog_bytes() const override { return video_bytes; }
+  std::uint64_t take_video_drops() override {
+    const std::uint64_t drops = video_drops;
+    video_drops = 0;
+    return drops;
   }
   void set_handlers(molink::session_transport::text_handler on_text,
                     molink::session_transport::binary_handler,
@@ -107,6 +114,8 @@ class fake_transport final : public molink::relay_session {
   bool close_called = false;
   std::vector<std::string> sends;
   std::size_t control_bytes = 0;
+  std::size_t video_bytes = 0;
+  std::uint64_t video_drops = 0;
 
  private:
   std::string name_;
@@ -377,6 +386,48 @@ int main() {
     ladder.close(1000, "done");
     expect(ladder.control_backlog_bytes() == 0,
            "a closed ladder reports no control backlog");
+  }
+
+  // 9. The ladder reports the active endpoint's video backlog and drains its
+  //    drop counter; an unpaired ladder and a failed rung's queue stay out.
+  {
+    auto failing = std::make_shared<fake_transport>("quic", true);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    failing->video_bytes = 4096;
+    failing->video_drops = 5;
+    working->video_bytes = 1024;
+    working->video_drops = 2;
+    std::vector<molink::relay_ladder::factory> factories = {
+        [failing] { return as_session(failing); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(nullptr, std::move(factories));
+    expect(ladder.video_backlog_bytes() == 0,
+           "an unpaired ladder reports no video backlog");
+    expect(ladder.take_video_drops() == 0,
+           "an unpaired ladder reports no video drops");
+    ladder.set_ready_handler([] {});
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    expect(ladder.video_backlog_bytes() == 1024,
+           "the active endpoint's video backlog is reported through the ladder");
+    expect(ladder.take_video_drops() == 2,
+           "the ladder drains the active endpoint's video drops");
+    expect(ladder.take_video_drops() == 0,
+           "take_video_drops consumes the counter");
+    working->video_bytes = 2048;
+    working->video_drops = 9;
+    expect(ladder.video_backlog_bytes() == 2048,
+           "the ladder follows the active endpoint's video queue");
+    expect(ladder.take_video_drops() == 9,
+           "the ladder follows the active endpoint's drop counter");
+    ladder.close(1000, "done");
+    expect(ladder.video_backlog_bytes() == 0,
+           "a closed ladder reports no video backlog");
+    expect(ladder.take_video_drops() == 0,
+           "a closed ladder reports no video drops");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");
