@@ -4113,6 +4113,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
   add_executable(molink-core-h2-ws-backlog-test
     tests/h2_ws_backlog_test.cpp
     src/transport/h2_ws_transport.cpp
+    src/protocol/frame_packet.cpp
   )
   target_include_directories(molink-core-h2-ws-backlog-test PRIVATE src)
   target_include_directories(molink-core-h2-ws-backlog-test PRIVATE
@@ -4151,6 +4152,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
   add_executable(molink-core-h2-relay-backlog-test
     tests/h2_relay_backlog_test.cpp
     src/transport/h2_relay_transport.cpp
+    src/protocol/frame_packet.cpp
   )
   target_include_directories(molink-core-h2-relay-backlog-test PRIVATE src)
   target_include_directories(molink-core-h2-relay-backlog-test PRIVATE
@@ -4190,6 +4192,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND OpenSSL_FOUND AND
   add_executable(molink-core-h3-relay-backlog-test
     tests/h3_relay_backlog_test.cpp
     src/transport/h3_relay_transport.cpp
+    src/protocol/frame_packet.cpp
     src/tls_identity.cpp
   )
   target_include_directories(molink-core-h3-relay-backlog-test PRIVATE src)
@@ -4226,6 +4229,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND OpenSSL_FOUND AND
   add_executable(molink-core-h3-ws-backlog-test
     tests/h3_ws_backlog_test.cpp
     src/transport/h3_ws_transport.cpp
+    src/protocol/frame_packet.cpp
     src/tls_identity.cpp
   )
   target_include_directories(molink-core-h3-ws-backlog-test PRIVATE src)
@@ -4266,6 +4270,7 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND
   add_executable(molink-core-web-ws-backlog-test
     tests/web_ws_backlog_test.cpp
     src/transport/web_ws_transport.cpp
+    src/protocol/frame_packet.cpp
   )
   target_include_directories(molink-core-web-ws-backlog-test PRIVATE src)
   target_include_directories(molink-core-web-ws-backlog-test PRIVATE

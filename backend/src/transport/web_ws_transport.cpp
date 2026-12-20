@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "transport/ws_send_window.h"
+#include "protocol/frame_packet.h"
 
 #ifndef MOLINK_HAVE_H2_WS
 #define MOLINK_HAVE_H2_WS 0
@@ -33,12 +34,31 @@ bool web_ws_transport::is_open() const {
 }
 
 bool web_ws_transport::send_text(const std::string& text) {
-  // Every text message on this session is a control message.
-  return send_frame(true, text.data(), text.size(), text.size());
+  // Every text message on this session is a control message. Go through the
+  // channel overload so the untyped path still gets the write window and
+  // control accounting.
+  return send_text(transport_channel::control, text);
 }
 
 bool web_ws_transport::send_binary(const uint8_t* data, std::size_t len) {
-  return send_frame(false, data, len, 0);
+  // Classify by MOLK packet header so video, audio and file bytes reach the
+  // channel whose share they belong to instead of entering the queue
+  // unbounded.
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
 }
 
 bool web_ws_transport::send_binary(transport_channel channel,

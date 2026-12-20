@@ -284,6 +284,34 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（h2/h3/web ws 与 h2/h3 中继旧接口按包头分类通道）
+
+- `ws_transport` 在 0.12.565 收口后，其余五个 WebSocket 适配器
+  (`h2_ws_transport`、`h3_ws_transport`、`web_ws_transport`、
+  `h2_relay_transport`、`h3_relay_transport`) 的旧接口仍是直通：
+  `send_text(text)` 直接 `send_frame(true, ...)`，`send_binary(data, len)`
+  直接 `send_frame(false, ..., 0)`，都不经过 `admit_channel()`，也不算控制积压。
+  浏览器代理（`connect_proxy`）经这些适配器中转页面流量时，视频、文件和控制消息
+  仍可无界排进写队列。
+- 五个适配器的旧接口改为分类后走通道重载：文本一律 `control`；二进制用
+  `protocol::packet_stream_of()` 分出 `video` / `audio` / `file` / `control`
+  （无 MOLK 头的字节归控制），与 `ws_transport` 及其余传输的旧接口一致。
+  五个 backlog 测试目标随之编入 `src/protocol/frame_packet.cpp`。
+- 证据：`h2_ws` / `h3_ws` / `web_ws` / `h2_relay` / `h3_relay` 五个 backlog 用例
+  各新增 3 项断言（窗口饱和后，旧接口发 `frame` 包被视频份额拒绝并计入丢帧，
+  旧接口发 `file_data` 包被大块上限拒绝）；用 libuvcpp 1.17.0（带 h2/h3/web
+  `pending_send_bytes()` 探针）配置 `build-legacy` 实跑，五例均
+  `0 failure(s)`、退出 0。反向验证：把旧 `send_binary` 改回直接 `send_frame`
+  重编，五例分别报 3 项 `FAIL`（`web_ws` 额外一项投递计数 `4 failure(s)`），
+  退出 1；恢复后全部通过。
+  `env -u LD_LIBRARY_PATH ctest --test-dir build-legacy -j4`：152 项
+  `100% tests passed`，1 项 skip（`update_network`）；默认归档（缺探针）下这五项
+  仍按 77 跳过。
+- `tools/check-version-sources.sh` 报 0.12.566。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：5.6h / 25529 周期 0 失败，
+  RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.12.566。
+
 ### 2026-12-21（`ws_transport` 旧接口按包头分类通道）
 
 - 上一轮修完 `relay_ladder` 后，`/ws/session` 直连 WebSocket 的旧接口

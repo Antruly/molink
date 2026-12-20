@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <future>
@@ -46,6 +47,7 @@
 #include <web/uvcpp_http_request.h>
 
 #include "transport/h2_relay_transport.h"
+#include "protocol/frame_packet.h"
 #include "transport/ws_send_window.h"
 
 namespace {
@@ -86,6 +88,22 @@ std::vector<uint8_t> make_bytes(std::size_t total, uint32_t seed) {
   return bytes;
 }
 
+std::vector<uint8_t> make_packet(protocol::packet_type type, std::size_t total,
+                                 uint32_t seed) {
+  const std::size_t header = protocol::kPacketHeaderSize;
+  protocol::packet packet;
+  packet.type = static_cast<uint8_t>(type);
+  packet.payload.resize(total - header);
+  fill_payload(packet.payload.data(), packet.payload.size(), seed);
+  std::vector<uint8_t> bytes;
+  std::string error;
+  if (!protocol::encode_packet(packet, bytes, error)) {
+    std::fprintf(stderr, "encode failed: %s\n", error.c_str());
+    std::exit(2);
+  }
+  return bytes;
+}
+
 struct sink {
   std::mutex mutex;
   int text = 0;
@@ -100,6 +118,9 @@ struct actions {
   bool file_second = false;
   bool control_text = false;
   bool audio = false;
+  bool legacy_video = true;
+  bool legacy_file = true;
+  uint64_t legacy_drops = 0;
   uint64_t drops = 0;
   std::size_t backlog = 0;
   /// Control bytes still queued right after the sends, before the loop turns.
@@ -211,6 +232,19 @@ void run_client(int port, std::atomic<bool>& stop, std::atomic<bool>& ready,
       result.audio = transport->send_binary(transport_channel::audio,
                                             audio.data(), audio.size());
       result.drops = transport->take_video_drops();
+      // The browser proxy still uses the untyped API. With the window full of
+      // the real shares, a video packet sent that way has to hit the video
+      // share (refused and counted as a drop) and a file packet the bulk
+      // limit, instead of sneaking into the queue unbounded.
+      const std::vector<uint8_t> legacy_video =
+          make_packet(protocol::packet_type::frame, kVideoFrame, 4);
+      result.legacy_video = transport->send_binary(legacy_video.data(),
+                                                   legacy_video.size());
+      const std::vector<uint8_t> legacy_file =
+          make_packet(protocol::packet_type::file_data, kFileChunk, 5);
+      result.legacy_file = transport->send_binary(legacy_file.data(),
+                                                  legacy_file.size());
+      result.legacy_drops = transport->take_video_drops();
       result.backlog = transport->video_backlog_bytes();
       // No loop turn has run since these sends, so the control message has not
       // been written yet and must still be counted.
@@ -302,6 +336,12 @@ int main() {
     expect(result.audio, "an audio packet may use the remaining window");
     expect(result.drops >= 1,
            "the refused video frame is counted as a drop");
+    expect(!result.legacy_video,
+           "an untyped video send is refused at the video share");
+    expect(!result.legacy_file,
+           "an untyped file send is refused at the bulk limit");
+    expect(result.legacy_drops == 1,
+           "an untyped refused video frame is counted as a drop");
     expect(result.backlog > 0,
            "the stalled relay leaves the accepted bytes queued on the writer");
     std::printf("h2 relay backlog: control %zu B queued while the relay is "
