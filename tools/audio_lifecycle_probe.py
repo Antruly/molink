@@ -19,9 +19,17 @@ The probe starts a real core, plays a 440 Hz tone into the default output,
 and drives two WebSocket sessions. Exit codes: 0 pass, 2 no audio loopback
 or no player on this machine, 1 any assertion failed.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It prints `  transport websocket|webtransport`, read from the
+host diagnostic log, and fails when the log recorded no session at all -- a
+report that does not say which path it exercised cannot be read as coverage.
+`--self-test` checks the carrier and packet readings on synthetic input
+without a host.
+
 Usage:
   python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core
   python3 tools/audio_lifecycle_probe.py --core backend/build/molink-core --json /tmp/a.json
+  python3 tools/audio_lifecycle_probe.py --self-test
 """
 
 from __future__ import annotations
@@ -43,6 +51,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audio_opus_probe import (  # noqa: E402
     Core, OpusDecoder, player_command,
+)
+from drag_probe import (  # noqa: E402 - sys.path above
+    host_log_lines, host_session_seen, session_transport,
 )
 
 try:
@@ -90,6 +101,89 @@ def audio_stats(port: int, token: str) -> dict:
 def is_audio_packet(packet: bytes) -> bool:
     return (len(packet) >= MOLK_HEADER + 2 and packet[:4] == b"MOLK"
             and packet[5] == PACKET_AUDIO)
+
+
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect/session.open; expected "
+        "websocket or webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier and packet readings, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    expect(session_transport(session_lines + [
+        "2026-12-20T08:00:01.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44373 proto=webtransport path=direct"]) == "webtransport",
+        "a WebTransport session.connect changes the carrier")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="audio-life-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+
+    good = bytearray(MOLK_HEADER + 2)
+    good[:4] = b"MOLK"
+    good[5] = PACKET_AUDIO
+    expect(is_audio_packet(bytes(good)),
+           "a MOLK packet with the audio kind is accepted")
+    bad_magic = bytearray(good)
+    bad_magic[:4] = b"XOLK"
+    expect(not is_audio_packet(bytes(bad_magic)),
+           "a packet with a wrong magic is not audio")
+    bad_kind = bytearray(good)
+    bad_kind[5] = 0x01
+    expect(not is_audio_packet(bytes(bad_kind)),
+           "a packet with another kind is not audio")
+    expect(not is_audio_packet(bytes(good[:MOLK_HEADER + 1])),
+           "a packet shorter than header plus kind is not audio")
+
+    with tempfile.TemporaryDirectory(prefix="audio-life-tone-") as tmp:
+        tone = Path(tmp) / "tone.wav"
+        make_tone(tone, 0.25)
+        with wave.open(str(tone), "rb") as source:
+            expect(source.getnchannels() == 2
+                   and source.getframerate() == 48000
+                   and source.getnframes() == 12000,
+                   "the tone is 0.25 s of 48 kHz stereo")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
 
 
 class Viewer:
@@ -409,6 +503,17 @@ async def run(args: argparse.Namespace) -> int:
             play.terminate()
         core.stop()
 
+    logs_dir = core.logs
+    carrier = (session_transport(host_log_lines(logs_dir))
+               if host_session_seen(logs_dir) else None)
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    result["transport"] = carrier or "unknown"
+    problem = transport_problem(carrier)
+    if problem is not None:
+        fail(problem)
+    elif carrier:
+        ok(f"session carrier recorded: {carrier}")
+
     if args.json:
         Path(args.json).write_text(
             json.dumps({**result, "version": result["version"]},
@@ -428,7 +533,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--json", default="", help="write the result here")
-    return asyncio.run(run(parser.parse_args(argv)))
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier and packet readings on "
+                             "synthetic input, no host")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
