@@ -1358,6 +1358,11 @@ viewer_stream_caps viewer_caps_of(const session_info& session) {
 bool frame_decodable(const std::shared_ptr<session_info>& session,
                      const captured_frame& frame) {
   const viewer_stream_caps caps = viewer_caps_of(*session);
+  // A legacy viewer (or a page whose decoder probe has not reported yet)
+  // advertises none of the stream flags. In "仅使用视频流" the host still
+  // sends its stream picture; refusing every frame here left the viewer
+  // with no picture at all. Treat "no declaration" as "take the primary".
+  if (!caps.av1 && !caps.h264 && !caps.vp9 && !caps.vp8) return true;
   if (decodes_payload(caps, frame_payload_codec(frame.av1_payload))) return true;
   for (const auto& variant : frame.variants) {
     if (decodes_payload(caps, frame_payload_codec(variant.payload))) return true;
@@ -1372,6 +1377,9 @@ const std::vector<uint8_t>* stream_payload_for(
     const std::shared_ptr<session_info>& session, const captured_frame& frame) {
   if (!frame.av1_only) return nullptr;
   const viewer_stream_caps caps = viewer_caps_of(*session);
+  if (!caps.av1 && !caps.h264 && !caps.vp9 && !caps.vp8) {
+    return &frame.av1_payload;
+  }
   // Index 0 is `av1_payload` (the primary), 1..N are `variants`; the shared
   // helper checks the primary first for the reason documented above.
   const int index = choose_payload_index(
@@ -7813,6 +7821,12 @@ void session_supervisor::run() {
       /// tile path is what actually reaches that viewer.
       bool no_subsampling = false;
       int viewers = 0;
+      /// At least one watching viewer advertised a stream decoder. Distinguishes
+      /// "the supervisor has no plan yet / a legacy viewer with no codec
+      /// flags" (fall back to the host ladder in stream mode) from a real
+      /// coverage conflict (for example a viewer that only decodes H.264 on a
+      /// host without an H.264 encoder), where tiles must stay the fallback.
+      bool any_declared = false;
       // A tab that is gone but left its socket half-open keeps its hello
       // capabilities in the registry for minutes, and one such session with a
       // stale codec list vetoed the codec every live viewer could take. A
@@ -7849,6 +7863,9 @@ void session_supervisor::run() {
         caps.h264 = peer.h264_stream;
         caps.vp9 = peer.vp9_stream;
         caps.vp8 = peer.vp8_stream;
+        if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
+          any_declared = true;
+        }
         viewer_caps.push_back(caps);
       }
       // Video frames the transports discarded locally (the relay's egress
@@ -8046,6 +8063,17 @@ void session_supervisor::run() {
       // the stream switches codec instead of dropping back to tiles.
       const std::string video_mode =
           options_.auth ? options_.auth->settings().video_mode : "tiles";
+      // "仅使用视频流" with the auto codec must not be downgraded to tiles
+      // just because the supervisor has no viewer plan yet (hello not here,
+      // legacy viewer with no codec flags, 30 s idle eviction). Capture uses
+      // the host's own backend ladder until a real plan arrives.
+      const bool pinned_stream_mode =
+          stream_fallback_for(video_mode, preference);
+      // A viewer that did declare a decoder and still has no usable plan is a
+      // coverage conflict, not a missing plan: keep the old tiles fallback
+      // instead of streaming a rung that viewer cannot decode.
+      const bool declared_without_plan =
+          live && any_declared && !plan.usable;
       // The secure desktop cannot use tiles: it is captured through the
       // helper at a few frames per second, so a pinned "tiles" is ignored
       // there and the stream is always forced.
@@ -8063,6 +8091,13 @@ void session_supervisor::run() {
         // "codec unavailable" status instead of a frozen stream.
         apply_video_mode(*options_.capture, video_mode, preference,
                          enter_percent, secure_desktop, codec_available);
+        options_.capture->set_av1_enabled(enabled);
+        // "仅使用视频流" only borrows the host ladder when there is no
+        // declared viewer codec set yet; a declared viewer the host cannot
+        // serve stays on the tiles path.
+        if (pinned_stream_mode) {
+          options_.capture->set_stream_fallback(!declared_without_plan);
+        }
       }
       // An explicit encoder is a lock: it also overrides a "tiles" video
       // mode. Only the explicit "tiles" preference itself means tiles.
@@ -8079,7 +8114,8 @@ void session_supervisor::run() {
       // first tile keyframe of a full screen is the expensive one and made
       // the first seconds stutter. The movement rule takes over after this
       // window, so a still screen still settles on tiles ten seconds in.
-      if (live && !had_viewers_ && stream_allowed && can_stream &&
+      if (live && !had_viewers_ &&
+          (stream_allowed && (can_stream || pinned_stream_mode)) &&
           options_.capture) {
         options_.capture->request_stream(kJoinStreamMs);
         had_viewers_ = true;
@@ -8123,6 +8159,16 @@ void session_supervisor::run() {
               break;
           }
         }
+      } else if (pinned_stream_mode && !declared_without_plan &&
+                 options_.capture) {
+        // "仅使用视频流": keep every encoder this host can actually run even
+        // when no viewer plan is available yet (or the viewer declared no
+        // codec). Capture then walks the host fallback ladder instead of
+        // settling on tiles; the next ticks converge it to the real plan.
+        keep_av1 = enabled && host_caps.av1;
+        keep_vp9 = host_caps.vp9;
+        keep_vp8 = host_caps.vp8;
+        keep_h264 = host_caps.h264;
       }
       options_.capture->set_av1_stream_allowed(keep_av1);
       options_.capture->set_vp9_stream_allowed(keep_vp9);

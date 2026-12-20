@@ -63,6 +63,44 @@ void test_backend_list_is_consistent() {
   }
 }
 
+void test_host_fallback_ladder() {
+  using molink::video_codec;
+  std::vector<molink::video_encoder_backend> backends;
+  molink::video_encoder_backend all;
+  all.available = true;
+  all.av1_stream = all.h264_stream = all.vp9_stream = all.vp8_stream = true;
+  backends.push_back(all);
+
+  const auto ladder = molink::host_fallback_stream_ladder(true, backends);
+  expect(ladder.size() == 4, "host ladder has all four stream codecs");
+  expect(ladder[0] == video_codec::av1_stream, "AV1 comes first");
+  expect(ladder[1] == video_codec::vp9_stream, "VP9 comes second");
+  expect(ladder[2] == video_codec::vp8_stream, "VP8 comes third");
+  expect(ladder[3] == video_codec::h264_stream, "H.264 comes last");
+
+  const auto no_av1 = molink::host_fallback_stream_ladder(false, backends);
+  expect(no_av1.size() == 3 && no_av1[0] == video_codec::vp9_stream,
+         "AV1 switched off drops that rung");
+
+  std::vector<molink::video_encoder_backend> vpx_only;
+  molink::video_encoder_backend vpx;
+  vpx.available = true;
+  vpx.vp9_stream = vpx.vp8_stream = true;
+  vpx_only.push_back(vpx);
+  const auto host_vpx = molink::host_fallback_stream_ladder(true, vpx_only);
+  expect(host_vpx.size() == 2 && host_vpx[0] == video_codec::vp9_stream &&
+             host_vpx[1] == video_codec::vp8_stream,
+         "a VPX-only host falls back to VP9 then VP8");
+
+  std::vector<molink::video_encoder_backend> unavailable;
+  molink::video_encoder_backend off;
+  off.available = false;
+  off.av1_stream = true;
+  unavailable.push_back(off);
+  expect(molink::host_fallback_stream_ladder(true, unavailable).empty(),
+         "unavailable backends never enter the fallback ladder");
+}
+
 void test_codec_names() {
   using molink::video_codec;
   expect(std::string(molink::video_codec_name(video_codec::av1_patches)) ==
@@ -121,6 +159,7 @@ void test_stream_bitrate_default() {
 int main() {
   test_ladder_order();
   test_backend_list_is_consistent();
+  test_host_fallback_ladder();
   test_codec_names();
   test_base_defaults();
   test_stream_bitrate_default();

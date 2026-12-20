@@ -89,6 +89,20 @@ quality_profile quality_profile_for(quality_mode mode);
 /// still remembered the old, higher number: the sender saw "nothing new" and
 /// answered with empty frames until the new source counted past it.
 uint32_t next_capture_seq();
+/// The sequence number the next successful publish will use, without
+/// consuming it. Capture backends call this before encoding and only
+/// commit_capture_seq() when a frame is actually published, so a held stream
+/// frame (no encoder output yet) does not leave a hole in the sequence.
+uint32_t peek_capture_seq();
+/// Consumes @p seq when it is still the next value. Returns false if another
+/// source raced past it.
+bool commit_capture_seq(uint32_t seq);
+/// Commits @p peeked for a frame that is really being published. On the rare
+/// race another source moved the counter, it claims a fresh number and rewrites
+/// the frame-header sequence in @p payload and @p av1_payload; returns the
+/// sequence the caller must stamp on the captured_frame.
+uint32_t publish_capture_seq(uint32_t peeked, std::vector<uint8_t>& payload,
+                             std::vector<uint8_t>& av1_payload);
 
 struct captured_frame {
   uint32_t seq = 0;
@@ -513,6 +527,11 @@ class capture_source {
   virtual std::string stream_codec_name() const { return "tiles"; }
   /// "Video encoding" mode: the stream is always the picture, no tiles.
   virtual void set_stream_always(bool always) { (void)always; }
+  /// True when "仅使用视频流" (stream + auto codec) must use the host's own
+  /// backend ladder if the supervisor has not published a viewer plan yet.
+  virtual void set_stream_fallback(bool allowed) { (void)allowed; }
+  /// Host setting: AV1 may be used by the stream fallback ladder.
+  virtual void set_av1_enabled(bool enabled) { (void)enabled; }
   /// The user pinned a codec (not "auto"): the adaptive policy must not hand
   /// the picture back to tiles. Unlike set_stream_always, this also ignores
   /// the drag/back-pressure/encoder-timeout vetoes.
@@ -593,8 +612,12 @@ class capture_base : public capture_source {
     keyframe_requested_.store(true);
     stream_keyframe_requests_.fetch_add(1, std::memory_order_relaxed);
     // A viewer that joins (or lost the stream) cannot decode a delta: the
-    // stream has to restart from a keyframe.
+    // stream has to restart from a keyframe. The secondary encoder serves its
+    // own viewers, so a joining viewer that lands on the secondary rung needs
+    // a keyframe from that bitstream too (a secondary built at startup has
+    // already consumed its first keyframe).
     stream_keyframe_pending_.store(true);
+    secondary_keyframe_pending_.store(true);
   }
   void set_active(bool active) override;
   bool active() const override { return active_.load(); }
@@ -830,7 +853,9 @@ class capture_base : public capture_source {
     viewer_pressure_.store(pressure);
   }
   void set_av1_stream_allowed(bool allowed) override {
-    av1_stream_allowed_.store(allowed);
+    if (av1_stream_allowed_.exchange(allowed) != allowed) {
+      note_codec_set_changed();
+    }
   }
   void set_stream_enter_percent(int percent) override {
     stream_enter_percent_.store(percent);
@@ -874,10 +899,26 @@ class capture_base : public capture_source {
   uint64_t last_input_us() const override { return last_input_us_.load(); }
   uint32_t stream_epoch() const override { return stream_epoch_.load(); }
   void set_stream_always(bool always) override {
-    stream_always_.store(always);
+    if (stream_always_.exchange(always) == always) return;
+    // A mode change is a manual choice: clear the encoder-less latch and let
+    // the next frame enter (or leave) without waiting out a cooldown.
+    stream_force_latched_.store(false);
+    manual_switch_.store(true);
+  }
+  void set_stream_fallback(bool allowed) override {
+    if (stream_fallback_.exchange(allowed) == allowed) return;
+    stream_force_latched_.store(false);
+    manual_switch_.store(true);
+  }
+  void set_av1_enabled(bool enabled) override {
+    if (av1_enabled_.exchange(enabled) == enabled) return;
+    stream_force_latched_.store(false);
+    manual_switch_.store(true);
   }
   void set_stream_locked(bool locked) override {
-    stream_locked_.store(locked);
+    if (stream_locked_.exchange(locked) == locked) return;
+    stream_force_latched_.store(false);
+    manual_switch_.store(true);
   }
   void request_stream(uint64_t ms) override {
     stream_nudge_until_.store(monotonic_ms() + ms);
@@ -889,21 +930,47 @@ class capture_base : public capture_source {
   }
   std::string stream_codec_name() const override {
     if (!stream_live_.load()) return "tiles";
-    if (av1_stream_allowed_.load()) return "av1";
-    if (h264_stream_allowed_.load()) return "h264";
-    if (vp9_stream_allowed_.load()) return "vp9";
-    if (vp8_stream_allowed_.load()) return "vp8";
-    return "tiles";
+    switch (static_cast<video_codec>(video_codec_mirror_.load())) {
+      case video_codec::av1_stream:
+        return "av1";
+      case video_codec::h264_stream:
+        return "h264";
+      case video_codec::vp9_stream:
+        return "vp9";
+      case video_codec::vp8_stream:
+        return "vp8";
+      default:
+        return "tiles";
+    }
   }
   void set_vp9_stream_allowed(bool allowed) override {
-    vp9_stream_allowed_.store(allowed);
+    if (vp9_stream_allowed_.exchange(allowed) != allowed) {
+      note_codec_set_changed();
+    }
   }
   void set_vp8_stream_allowed(bool allowed) override {
-    vp8_stream_allowed_.store(allowed);
+    if (vp8_stream_allowed_.exchange(allowed) != allowed) {
+      note_codec_set_changed();
+    }
   }
   void set_h264_stream_allowed(bool allowed) override {
-    h264_stream_allowed_.store(allowed);
+    if (h264_stream_allowed_.exchange(allowed) != allowed) {
+      note_codec_set_changed();
+    }
   }
+  /// Host-only stream ladder (AV1 > VP9 > VP8 > H.264) cached once per source
+  /// from the compiled/available encoder backends. Only called on the capture
+  /// thread.
+  const std::vector<video_codec>& host_fallback_ladder();
+  /// Records the live stream codec for the cross-thread stream_codec_name().
+  void set_video_codec(video_codec codec) {
+    video_codec_ = codec;
+    video_codec_mirror_.store(static_cast<int>(codec),
+                              std::memory_order_relaxed);
+  }
+  /// True when the source is pinned to the stream ("仅使用视频流" or a locked
+  /// encoder), so an encode failure must not be emitted as a tile frame.
+  bool stream_only_mode() const { return stream_always_.load(); }
   /// True while the AV1 stream is the active path. The backend should then
   /// publish a frame on every tick, even when nothing changed: a video stream
   /// needs a steady cadence, and a P frame of an unchanged screen costs a few
@@ -1117,9 +1184,19 @@ class capture_base : public capture_source {
   /// budget, and the encoder is rebuilt to honour it.
   int applied_budget_kbps_ = -1;
   int next_budget_kbps_ = -1;
+  /// A viewer plan changed which codecs are allowed. If the forced stream had
+  /// latched on tiles after an encoder-less rollback, the new configuration is
+  /// a reason to try once immediately; ordinary plan flaps while streaming
+  /// never reach the latch.
+  void note_codec_set_changed() {
+    if (stream_force_latched_.exchange(false)) manual_switch_.store(true);
+  }
+
   /// Codec the live stream encoder produces; a viewer set that changes which
   /// codec is decodable rebuilds the encoder.
   video_codec video_codec_ = video_codec::av1_stream;
+  std::atomic<int> video_codec_mirror_{
+      static_cast<int>(video_codec::av1_stream)};
   /// Earliest time to try creating a stream encoder again after a failure
   /// (0 = no pending cooldown).
   uint64_t encoder_retry_at_ms_ = 0;
@@ -1137,6 +1214,26 @@ class capture_base : public capture_source {
   /// Streaming is forced until this monotonic deadline (codec switch).
   std::atomic<uint64_t> stream_nudge_until_{0};
   std::atomic<bool> stream_always_{false};
+  /// "仅使用视频流" (stream mode with auto codec): use the host ladder when
+  /// the supervisor has not supplied a decodable plan yet.
+  std::atomic<bool> stream_fallback_{false};
+  /// Host AV1 switch for the fallback ladder (default matches settings).
+  std::atomic<bool> av1_enabled_{true};
+  /// Latched after a forced stream failed to build any encoder: stay on tiles
+  /// instead of force -> rollback -> epoch++ on every frame/cooldown.
+  std::atomic<bool> stream_force_latched_{false};
+  /// One-shot override from a mode/codec change; lets the next entry skip the
+  /// rollback cooldown, exactly like a manual switch.
+  std::atomic<bool> manual_switch_{false};
+  /// Cached host backend capabilities for the fallback ladder.
+  bool host_backends_cached_ = false;
+  bool host_has_av1_stream_ = false;
+  bool host_has_h264_stream_ = false;
+  bool host_has_vp9_stream_ = false;
+  bool host_has_vp8_stream_ = false;
+  bool host_fallback_ladder_cache_clear_ = true;
+  bool host_fallback_ladder_av1_ = true;
+  std::vector<video_codec> host_fallback_ladder_cache_;
   /// An explicit encoder is pinned: keep streaming whatever the content,
   /// drag, send backlog or encoder latency says. Only a codec change clears
   /// this.

@@ -72,6 +72,12 @@ struct encode_options {
   /// stream (P frames after the first) instead of tiles or patches. The
   /// receiver must keep a matching decoder; see av1_stream_encoder.
   av1_stream_encoder* av1_stream = nullptr;
+  /// True when the host is pinned to the stream ("仅使用视频流" or a locked
+  /// codec): a failed stream encode must not be smuggled out as a tile frame,
+  /// because the viewer would drop its stream decoder for that frame. Left
+  /// false in the adaptive path, where a stream failure still falls back to
+  /// tiles so the picture keeps updating.
+  bool stream_only = false;
   /// Force this stream frame to be a keyframe (the first frame after a switch
   /// or after a decode failure on the viewer).
   bool av1_stream_keyframe = false;
@@ -111,11 +117,17 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
 /// into @p av1_payload, @p tiles is cleared and @p av1_only is set; otherwise
 /// the covered rectangles are removed from @p tiles and the patch is returned
 /// separately. @p av1_payload may be null to disable AV1 for this call.
+///
+/// When the stream encoder returns success but produces no packet (it holds
+/// the picture for its low-delay pipeline), no frame is built: the call returns
+/// false with @p held set to true and `err` empty, so the capture skips the
+/// publish instead of emitting an empty tile frame. @p held may be null.
 bool encode_capture_frame(protocol::frame_header& header,
                           std::vector<protocol::tile_blob>& tiles,
                           const encode_options& options, const uint8_t* pixels,
                           std::size_t stride, std::vector<uint8_t>& payload,
                           std::vector<uint8_t>* av1_payload,
-                          std::string& err, bool* av1_only = nullptr);
+                          std::string& err, bool* av1_only = nullptr,
+                          bool* held = nullptr);
 
 }  // namespace molink

@@ -342,9 +342,10 @@ bool encode_capture_frame(protocol::frame_header& header,
                           const encode_options& options, const uint8_t* pixels,
                           std::size_t stride, std::vector<uint8_t>& payload,
                           std::vector<uint8_t>* av1_payload,
-                          std::string& err, bool* av1_only) {
+                          std::string& err, bool* av1_only, bool* held) {
   if (av1_payload != nullptr) av1_payload->clear();
   if (av1_only != nullptr) *av1_only = false;
+  if (held != nullptr) *held = false;
   const bool keyframe = (header.flags & protocol::kFrameFlagKeyframe) != 0;
   // Low-delay stream: one full-screen picture per frame, decoded with the
   // receiver's reference frames. The capture switches to it while the content
@@ -440,15 +441,32 @@ bool encode_capture_frame(protocol::frame_header& header,
           return true;
         }
       }
-      // The encoder still holds this picture; answer with an empty frame so
-      // the client's pull completes and the next one carries the packet.
-      if (av1_only != nullptr) *av1_only = false;
-      return protocol::build_frame_payload(header, {}, payload, err);
+      // The encoder still holds this picture; it produced no packet yet. Do
+      // not build an empty tile frame here: with av1_only=false the viewer
+      // treats it as a tiles stream frame and drops its decoder / paints a
+      // placeholder even though the host is still in video mode. Tell the
+      // caller the frame was held so it can skip publishing entirely.
+      payload.clear();
+      err.clear();
+      if (held != nullptr) *held = true;
+      return false;
     }
     if (std::getenv("MOLINK_AV1_LOG") != nullptr) {
-      std::fprintf(stderr, "av1 stream: %s; falling back to tiles\n",
-                   stream_error.c_str());
+      std::fprintf(stderr, "av1 stream: %s\n", stream_error.c_str());
     }
+    if (options.stream_only) {
+      // Stream mode never smuggles the picture back onto tiles: the viewer is
+      // in video mode and a tile payload here drops it to the tile decoder for
+      // a frame. Report the failure (no payload built) so the caller skips the
+      // publish; the next frame retries the same encoder.
+      tiles.clear();
+      payload.clear();
+      if (av1_only != nullptr) *av1_only = false;
+      if (err.empty()) err = stream_error;
+      return false;
+    }
+    // Adaptive mode keeps its old behaviour: a stream encoder that fails mid
+    // flight still delivers the changed tiles so the picture keeps updating.
   }
   const bool can_encode_av1 =
       options.av1 != nullptr && av1_payload != nullptr && pixels != nullptr &&

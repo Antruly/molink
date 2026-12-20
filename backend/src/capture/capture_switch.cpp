@@ -60,6 +60,8 @@ void capture_switch::replay_settings(capture_source& source) const {
   source.set_vp9_stream_allowed(vp9_stream_allowed_.load());
   source.set_vp8_stream_allowed(vp8_stream_allowed_.load());
   source.set_stream_always(stream_always_.load());
+  source.set_stream_fallback(stream_fallback_.load());
+  source.set_av1_enabled(av1_enabled_.load());
   source.set_stream_locked(stream_locked_.load());
   source.set_stream_enter_percent(stream_enter_percent_.load());
   // A forced-stream window outlives the swap: the secure desktop relies on it
@@ -300,6 +302,16 @@ std::string capture_switch::stream_codec_name() const {
 void capture_switch::set_stream_always(bool always) {
   stream_always_.store(always);
   with([always](capture_source& s) { s.set_stream_always(always); });
+}
+
+void capture_switch::set_stream_fallback(bool allowed) {
+  stream_fallback_.store(allowed);
+  with([allowed](capture_source& s) { s.set_stream_fallback(allowed); });
+}
+
+void capture_switch::set_av1_enabled(bool enabled) {
+  av1_enabled_.store(enabled);
+  with([enabled](capture_source& s) { s.set_av1_enabled(enabled); });
 }
 
 void capture_switch::set_stream_locked(bool locked) {

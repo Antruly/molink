@@ -254,7 +254,7 @@ class gdi_capture final : public capture_base {
     }
 
     protocol::frame_header header;
-    const uint32_t frame_seq = next_capture_seq();
+    const uint32_t frame_seq = peek_capture_seq();
     header.frame_seq = frame_seq;
     header.flags = keyframe ? protocol::kFrameFlagKeyframe
                             : protocol::kFrameFlagPartial;
@@ -342,22 +342,26 @@ class gdi_capture final : public capture_base {
     }
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
+    bool held = false;
 
     std::vector<uint8_t> payload;
     std::string err;
     const uint64_t encode_start_us = epoch_us();
     if (!encode_capture_frame(header, tiles, encoding, pixels, stride, payload,
-                           &av1_payload, err, &av1_only)) return;
+                           &av1_payload, err, &av1_only, &held)) return;
     const uint64_t encode_end_us = epoch_us();
     note_build_time(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - build_start)
             .count()));
 
+    const uint32_t published_seq =
+        publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
-    frame->seq = frame_seq;
+    frame->seq = published_seq;
     frame->ts_us = epoch_us();
     frame->capture_start_us = capture_start_us_;
     frame->capture_done_us = capture_done_us_;

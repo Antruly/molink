@@ -239,7 +239,8 @@ class secure_capture final : public capture_base {
     const uint16_t tile = std::max<uint16_t>(
         64, options_.tile_size == 0 ? 256 : options_.tile_size);
     protocol::frame_header frame_header;
-    frame_header.frame_seq = next_capture_seq();
+    const uint32_t frame_seq = peek_capture_seq();
+    frame_header.frame_seq = frame_seq;
     frame_header.codec = static_cast<uint8_t>(protocol::codec::bgra);
     frame_header.flags = keyframe ? protocol::kFrameFlagKeyframe
                                   : protocol::kFrameFlagPartial;
@@ -272,19 +273,23 @@ class secure_capture final : public capture_base {
         stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
+    bool held = false;
     std::vector<uint8_t> payload;
     if (!encode_capture_frame(frame_header, tiles, encoding, pixels, stride, payload,
-                              &av1_payload, err, &av1_only)) {
+                              &av1_payload, err, &av1_only, &held)) {
       return false;
     }
     note_build_time(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - build_start)
             .count()));
+    const uint32_t published_seq =
+        publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
-    frame->seq = frame_header.frame_seq;
+    frame->seq = published_seq;
     frame->ts_us = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch())

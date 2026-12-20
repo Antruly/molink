@@ -255,7 +255,7 @@ class synthetic_capture : public capture_base {
 
     // One frame up front so the welcome message and /api/info can report the
     // screen size before any client asks for pixels.
-    publish_one(seq++);
+    if (publish_one(seq)) ++seq;
 
     while (running_.load()) {
       if (!active_.load()) {
@@ -272,7 +272,7 @@ class synthetic_capture : public capture_base {
           valid_monitor(requested)) {
         current_.store(requested);
         apply_monitor(requested);
-        publish_one(seq++, /*force_keyframe=*/true);
+        if (publish_one(seq, /*force_keyframe=*/true)) ++seq;
         next = std::chrono::steady_clock::now();
       }
 
@@ -282,12 +282,12 @@ class synthetic_capture : public capture_base {
             std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         if (poll_hotplug()) {
           apply_monitor(current_.load());
-          publish_one(seq++, /*force_keyframe=*/true);
+          if (publish_one(seq, /*force_keyframe=*/true)) ++seq;
           next = std::chrono::steady_clock::now();
         }
       }
 
-      publish_one(seq++);
+      if (publish_one(seq)) ++seq;
 
       next += std::chrono::milliseconds(1000 / std::max(1, target_fps()));
       const auto now = std::chrono::steady_clock::now();
@@ -298,15 +298,17 @@ class synthetic_capture : public capture_base {
 
   /// Renders one frame and publishes it through the shared encode path. The
   /// tile payload and the stream encoder read the same BGRA picture, so a
-  /// viewer on either path sees the same content.
-  void publish_one(uint32_t seq, bool force_keyframe = false) {
+  /// viewer on either path sees the same content. Returns true when a frame
+  /// was published; a held stream picture returns false without consuming the
+  /// sequence number.
+  bool publish_one(uint32_t seq, bool force_keyframe = false) {
     const uint16_t tile = static_cast<uint16_t>(
         std::max<int>(64, options_.tile_size == 0 ? 128 : options_.tile_size));
     pattern_.tile = tile;
 
     const uint64_t capture_start_us = epoch_us();
     std::string err;
-    if (!render_test_frame(seq, pattern_, pixels_, err)) return;
+    if (!render_test_frame(seq, pattern_, pixels_, err)) return false;
 
     const uint16_t width = pattern_.width;
     const uint16_t height = pattern_.height;
@@ -350,14 +352,16 @@ class synthetic_capture : public capture_base {
         stream_for_frame(tiles, width, height, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
 
     std::vector<uint8_t> payload;
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
+    bool held = false;
     const uint64_t encode_start_us = epoch_us();
     if (!encode_capture_frame(header, tiles, encoding, pixels_.data(), stride,
-                              payload, &av1_payload, err, &av1_only)) {
-      return;
+                              payload, &av1_payload, err, &av1_only, &held)) {
+      return false;
     }
     const uint64_t encode_end_us = epoch_us();
 
@@ -384,6 +388,7 @@ class synthetic_capture : public capture_base {
     frame->av1_only = av1_only;
     publish(std::move(frame));
     have_previous_ = true;
+    return true;
   }
 
   capture_options options_;

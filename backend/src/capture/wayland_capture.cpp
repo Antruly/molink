@@ -449,7 +449,7 @@ class wayland_capture final : public capture_base {
     }
 
     protocol::frame_header header;
-    const uint32_t frame_seq = next_capture_seq();
+    const uint32_t frame_seq = peek_capture_seq();
     header.frame_seq = frame_seq;
     header.codec = static_cast<uint8_t>(protocol::codec::bgra);
     header.flags = keyframe ? protocol::kFrameFlagKeyframe
@@ -485,6 +485,7 @@ class wayland_capture final : public capture_base {
                                            header.screen_h, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
     // A viewer that cannot decode the primary gets the second rung of the
     // ladder from the same picture. The encoder is built once and kept; the
     // tile set is copied before the primary encode consumes it.
@@ -494,10 +495,11 @@ class wayland_capture final : public capture_base {
     if (want_secondary) tiles_backup = tiles;
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
+    bool held = false;
 
     std::vector<uint8_t> payload;
     if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride,
-                              payload, &av1_payload, err, &av1_only)) {
+                              payload, &av1_payload, err, &av1_only, &held)) {
       return false;
     }
     std::vector<captured_frame::stream_variant> variants;
@@ -537,8 +539,10 @@ class wayland_capture final : public capture_base {
             std::chrono::steady_clock::now() - build_start)
             .count()));
 
+    const uint32_t published_seq =
+        publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
-    frame->seq = frame_seq;
+    frame->seq = published_seq;
     frame->ts_us = epoch_us();
     frame->capture_start_us = capture_start_us_;
     frame->capture_done_us = capture_done_us_;

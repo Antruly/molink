@@ -3578,6 +3578,7 @@ app.get("/api/state",
                deps.capture->set_keyframe_interval_ms(
                    keyframe_interval > 0 ? keyframe_interval * 1000 : 120000);
                deps.capture->set_stream_enter_percent(stream_enter);
+              deps.capture->set_av1_enabled(enabled);
                if (video_choice_changed) {
                  // The settings page changes video_mode / stream_codec here.
                  // Apply the same group of capture calls as the socket
