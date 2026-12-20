@@ -14,6 +14,13 @@ the visit is long enough to notify, then calls `POST /api/sessions/kick`:
     says why the session ended instead of looking like a network drop;
   * a missing or unknown id is rejected (400 / 404), not silently ignored.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It prints `  transport websocket|webtransport`, read from the
+host diagnostic log, and fails when the log recorded no session at all -- a
+report that does not say which path it exercised cannot be read as coverage.
+`--self-test` checks the carrier and kick-log readings on synthetic input
+without a host.
+
 Usage:
     python3 tools/session_kick_probe.py --core backend/build/molink-core \
         --workdir /tmp/molink-session-kick
@@ -28,14 +35,18 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import websockets
 from websockets.exceptions import ConnectionClosed
 
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 from telegram_probe import (
     BOT_TOKEN,
     FakeBot,
@@ -50,6 +61,88 @@ from telegram_probe import (
 CODE = "kickprobe0c0ffee5a5a5a5a5"
 CHAT_ID = "424242"
 HELLO = {"type": "hello", "name": "kick-probe", "intent": "desktop"}
+
+
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect/session.open; expected "
+        "websocket or webtransport)"
+    )
+
+
+def kick_close_line(lines: list[str]) -> str | None:
+    """The session.close line that names the kick, if the host logged one."""
+    for line in lines:
+        if ("session.close" in line and "close_code=1008" in line
+                and "kicked by host" in line):
+            return line
+    return None
+
+
+def telegram_kick_message(text: str) -> bool:
+    """Whether a Telegram session_event text says it was kicked and why."""
+    return "会话已断开" in text and "kicked by host" in text
+
+
+def self_test() -> int:
+    """The carrier and kick-log readings, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="kick-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+    kick_line = (
+        "2026-12-20T08:00:06.000+08:00 INFO session.close peer=127.0.0.1 "
+        "session_id=WS0000000001 close_code=1008 reason=kicked by host"
+    )
+    expect(kick_close_line([kick_line]) == kick_line,
+           "a session.close line with code 1008 and the kick reason is found")
+    expect(kick_close_line([
+        "INFO session.close close_code=1000 reason=client closed"]) is None,
+          "an ordinary close is not read as a kick")
+    good_text = "「host」会话已断开 | 原因：kicked by host (1008)"
+    expect(telegram_kick_message(good_text),
+           "telegram text with the kick reason is accepted")
+    expect(not telegram_kick_message("「host」会话已断开 | 原因：客户端主动断开"),
+           "telegram text without the kick reason is refused")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
 
 
 def write_settings(directory: Path) -> None:
@@ -218,28 +311,38 @@ async def run(core: str, workdir: Path, bot: FakeBot, port: int) -> None:
             body_sent = bot.requests[-1]["body"]
         text = str(body_sent.get("text", ""))
         print("probe: telegram text =", text.replace("\n", " | "))
-        check("会话已断开" in text, "telegram message says the session disconnected")
-        check("kicked by host" in text,
-              "telegram message carries the kick reason")
+        check(telegram_kick_message(text),
+              "telegram message says the session disconnected and carries the kick reason")
         check(str(body_sent.get("chat_id")) == CHAT_ID,
               "telegram message goes to the bound chat")
 
     lines = wait_logs_for(str(workdir / "diag"), "telegram.event", timeout=5.0)
     joined = "\n".join(lines)
     check("session.kick" in joined, "diag log has a session.kick line")
-    close_lines = [line for line in lines if "session.close" in line]
-    check(any("close_code=1008" in line and "kicked by host" in line
-              for line in close_lines),
+    check(kick_close_line(lines) is not None,
           "session.close line has code 1008 and kicked by host")
     check("telegram.event" in joined, "diag log has a telegram.event line")
     check(BOT_TOKEN not in joined, "diag log does not contain the full bot token")
+
+    logs_dir = workdir / "diag"
+    carrier = (session_transport(host_log_lines(logs_dir))
+               if host_session_seen(logs_dir) else None)
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    problem = transport_problem(carrier)
+    check(problem is None,
+          problem or f"session carrier recorded: {carrier}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--workdir", default="/tmp/molink-session-kick")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier and kick-log readings on "
+                             "synthetic input, no host")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
 
     core = os.path.abspath(args.core)
     workdir = Path(os.path.abspath(args.workdir))
