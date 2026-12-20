@@ -700,6 +700,24 @@ AUDIO QUALITY QUIC PROBE: PASS
 同一构建上 `tools/audio_quic_probe.py`（基线）与 `tools/audio_quality_probe.py`（WebSocket
 混合查看端）仍为 PASS。
 
+0.12.550 起该探针与 `tools/audio_quic_probe.py` 对齐了载体判定：结尾从宿主日志读第一条
+`session transport=` 解析出载体，打印 `  transport quic`，`--json` 多出
+`transport_carrier`；日志没有该行，或载体是 WebSocket 回落 / 中继（`websocket`、
+`quic-relay`）都判 FAIL，不再只做原始字符串包含检查。新增 `--self-test`（17 项：载体解析与
+拒绝规则、三档期望格式、档位阶梯回到 `balanced`、恢复标记 `0x10`、测试音 wav），以便在没有
+宿主与 `aioquic` 的 CI 里也跑一遍，挂在 `Functional` 的 `drag` 作业。本机实测（探针改动后，
+`build-quic/molink-core` 为 0.12.518 构建）：
+
+```
+$ python3 tools/audio_quality_quic_probe.py --core build-quic/molink-core
+ok: balanced: /api/stats.audio and /api/settings follow the switch (quality=balanced, 24000 Hz, 1 ch, kbps=30, listeners=1)
+  transport quic
+ok: the host console logs the session as transport=quic
+AUDIO QUALITY QUIC PROBE: PASS
+```
+
+`--json` 尾部为 `"transport_carrier": "quic"`。
+
 ## 19. 观看端扬声器按钮关闭与恢复订阅（0.12.487）
 
 §7 验证了页面自动起播，§9 用裸 WebSocket 查看端验证了退订/重订，但会话工具栏上的
