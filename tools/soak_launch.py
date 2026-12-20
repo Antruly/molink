@@ -639,6 +639,15 @@ def run_soak(args: argparse.Namespace, core: Path, web_root: Path,
                                           stderr=subprocess.STDOUT)
             probe_proc.wait()
         probe_rc = probe_proc.returncode
+        probe_elapsed = time.monotonic() - probe_started
+
+        # A probe killed from outside (operator kill, OOM killer) leaves a log
+        # with no summary and no FAIL row, which otherwise reads like a run
+        # still being written. Record who ended it before the verdict runs.
+        # The launcher's own stop signal is handled in the finally block,
+        # where the probe is still running when the signal arrives.
+        if probe_rc < 0:
+            write_stop_note(log_path, -probe_rc, probe_elapsed)
 
         report_rc = 0
         if reports_enabled(args):

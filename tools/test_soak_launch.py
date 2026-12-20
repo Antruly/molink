@@ -94,6 +94,24 @@ print("host rss start=40.0MB peak=45.0MB end=42.0MB growth=+2.0MB "
 """
 
 
+# A probe that ends the run with a summary and a FAIL line (the consecutive
+# timeout abort), so the launcher's verdict file is exercised on a failing log.
+STUB_ABORT_PROBE = """#!{python}
+import sys
+
+print("soak start at=2026-01-01T00:00:00 duration=60.0s "
+      "cycles=1000000 pause=0.5s intent=terminal")
+for index in range(1, 6):
+    print(f"[{{index:3d}}] terminal FAIL (timeout: timed out during opening "
+          "handshake) connect=     0ms welcome=     0ms work=     0ms")
+print("FAIL: 3 consecutive timeouts (last: timeout: timed out during opening "
+      "handshake); run aborted")
+print()
+print("cycles=5 ok=0 failed=5 elapsed=0.1s")
+sys.exit(1)
+"""
+
+
 def load_launcher():
     spec = importlib.util.spec_from_file_location("soak_launch", SCRIPT)
     assert spec and spec.loader
@@ -550,6 +568,96 @@ def main() -> int:
             if stopped_report.poll() is None:
                 stopped_report.kill()
                 stopped_report.wait()
+
+        # 9. A probe that aborts with FAIL + summary leaves a non-zero launcher
+        #    exit, kills the host, and writes a report naming the problem.
+        abort_probe = tmp_path / "abort_probe.py"
+        write_executable(abort_probe, STUB_ABORT_PROBE)
+        abort_log = tmp_path / "abort.log"
+        aborted = subprocess.run(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(abort_probe), "--port", str(free_port()),
+             "--workdir", str(tmp_path / "cfg-abort"), "--log", str(abort_log),
+             "--minutes", "1"],
+            capture_output=True, text=True, timeout=60)
+        check(aborted.returncode != 0,
+              f"aborting probe makes the launcher exit non-zero: {aborted.returncode}")
+        abort_report = Path(str(abort_log) + ".report")
+        abort_body = (abort_report.read_text(encoding="utf-8")
+                      if abort_report.is_file() else "")
+        check(abort_report.is_file() and "soak report: FAIL" in abort_body
+              and "problem:" in abort_body
+              and "3 consecutive timeouts" in abort_body,
+              f"aborted run report names the problem: {abort_body!r}")
+        abort_pid = None
+        for line in aborted.stdout.splitlines():
+            if "host pid=" in line:
+                abort_pid = int(line.split("host pid=")[1].split()[0])
+                break
+        for _ in range(50):
+            if abort_pid is None or not Path(f"/proc/{abort_pid}").exists():
+                break
+            time.sleep(0.1)
+        check(abort_pid is not None and not Path(f"/proc/{abort_pid}").exists(),
+              f"host pid {abort_pid} is stopped after the probe aborts")
+
+        # 9b. A probe killed from outside (SIGKILL) files a stop note naming
+        #     the signal, kills the host, and still writes a verdict.
+        kill_pidfile = tmp_path / "probe-kill.pid"
+        kill_log = tmp_path / "kill.log"
+        env = dict(os.environ, SOAK_STUB_PROBE_PID=str(kill_pidfile))
+        killed = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--core", str(host),
+             "--probe", str(sleep_probe), "--port", str(free_port()),
+             "--workdir", str(tmp_path / "cfg-kill"), "--log", str(kill_log),
+             "--minutes", "1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        assert killed.stdout is not None
+        try:
+            host_pid = None
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                line = killed.stdout.readline()
+                if not line:
+                    break
+                if "host pid=" in line:
+                    host_pid = int(line.split("host pid=")[1].split()[0])
+                    break
+            check(host_pid is not None, "kill-test launcher reported host pid")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not kill_pidfile.exists():
+                time.sleep(0.1)
+            check(kill_pidfile.exists(), "kill-test probe started")
+            probe_pid = int(kill_pidfile.read_text(encoding="utf-8"))
+            os.kill(probe_pid, signal.SIGKILL)
+            try:
+                rc = killed.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                killed.kill()
+                killed.wait()
+                raise AssertionError("launcher did not exit after probe SIGKILL")
+            check(rc != 0, f"killed probe makes the launcher exit non-zero: {rc}")
+            for name, pid in (("host", host_pid), ("probe", probe_pid)):
+                for _ in range(50):
+                    if not Path(f"/proc/{pid}").exists():
+                        break
+                    time.sleep(0.1)
+                check(not Path(f"/proc/{pid}").exists(),
+                      f"stub {name} pid {pid} is stopped after probe SIGKILL")
+            kill_note = Path(str(kill_log) + ".stopped")
+            note_text = (kill_note.read_text(encoding="utf-8")
+                         if kill_note.is_file() else "")
+            check(kill_note.is_file() and "signal=SIGKILL signum=9" in note_text,
+                  f"a killed probe leaves a stop note: {note_text!r}")
+            kill_report = Path(str(kill_log) + ".report")
+            report_text = (kill_report.read_text(encoding="utf-8")
+                           if kill_report.is_file() else "")
+            check("problem:" in report_text and "SIGKILL" in report_text,
+                  f"the killed probe's report names the stop: {report_text!r}")
+        finally:
+            if killed.poll() is None:
+                killed.kill()
+                killed.wait()
 
     print("PASS: soak launch")
     return 0
