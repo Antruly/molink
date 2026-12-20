@@ -69,6 +69,11 @@ class ws_transport final
   bool send_text(transport_channel channel, const std::string& text) override;
   /// Bytes still queued inside libuvcpp (in flight plus not yet written).
   std::size_t video_backlog_bytes() const override;
+  /// Control bytes handed to the connection whose write has not completed yet.
+  /// The write window reports the whole queue; `/api/stats` uses this figure to
+  /// tell whether a control message (display switch, clipboard reply, terminal
+  /// output) is waiting behind a saturated bulk queue.
+  std::size_t control_backlog_bytes() const override;
   uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
@@ -87,7 +92,12 @@ class ws_transport final
   /// the pull loop) and, when the whole window is full, a reliable control or
   /// audio message (the peer stopped reading, so the session is closed).
   bool admit_channel(transport_channel channel, std::size_t len);
-  bool send_bytes(bool text, const char* data, std::size_t len);
+  /// Sends one message. @p control_bytes is non-zero for a control message
+  /// that the caller wants counted in `control_backlog_bytes()` until its
+  /// write completes; the counter is shared with the completion callback,
+  /// which outlives this wrapper if the connection is recycled first.
+  bool send_bytes(bool text, const char* data, std::size_t len,
+                  std::size_t control_bytes = 0);
   /// Bytes queued inside the connection, or zero when it is gone. Mirrors the
   /// guard order of send_bytes(): latch, pointer, is_open(), then use.
   std::size_t pending_bytes() const;
@@ -108,6 +118,10 @@ class ws_transport final
   std::atomic<std::uint64_t> last_send_failed_log_ms_{0};
   /// Video frames refused because the write queue was backed up.
   std::atomic<std::uint64_t> dropped_video_{0};
+  /// Control bytes queued on the connection and not yet written. Shared with
+  /// the write completion callbacks, which only hold this counter.
+  std::shared_ptr<std::atomic<std::size_t>> control_backlog_ =
+      std::make_shared<std::atomic<std::size_t>>(0);
 };
 
 }  // namespace molink

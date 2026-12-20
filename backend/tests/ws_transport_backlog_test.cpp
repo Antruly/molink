@@ -102,7 +102,13 @@ struct actions {
   bool control_text = false;
   bool audio = false;
   uint64_t drops = 0;
+  /// Control bytes still queued right after the sends, before the loop turns.
+  std::size_t control_backlog_while_stalled = 0;
+  /// Control bytes still queued once the viewer drained everything.
+  std::size_t control_backlog_after_drain = 0;
 };
+
+constexpr const char* kPingText = "{\"type\":\"ping\"}";
 
 /// Client side: connect, then stop running the loop while @p paused so the
 /// socket stops draining. The loop runs again when the test resumes.
@@ -140,7 +146,8 @@ void run_client(int port, std::atomic<bool>& paused, std::atomic<bool>& stop,
 void run_server(std::promise<int> port_promise, std::atomic<bool>& running,
                 std::atomic<bool>& connected, std::atomic<bool>& run_actions,
                 std::atomic<bool>& actions_done, std::atomic<bool>& paused,
-                actions& result) {
+                std::atomic<bool>& check_drained,
+                std::atomic<bool>& drained_checked, actions& result) {
   uvcpp::uvcpp_ws_server server;
   int bound = -1;
   for (int candidate = 39300; candidate < 39400; ++candidate) {
@@ -184,13 +191,21 @@ void run_server(std::promise<int> port_promise, std::atomic<bool>& running,
       result.file_second = transport->send_binary(
           transport_channel::file, file.data(), file.size());
       result.control_text = transport->send_text(
-          transport_channel::control, "{\"type\":\"ping\"}");
+          transport_channel::control, kPingText);
       const std::vector<uint8_t> audio =
           make_packet(protocol::packet_type::audio, 128, 3);
       result.audio = transport->send_binary(
           transport_channel::audio, audio.data(), audio.size());
       result.drops = transport->take_video_drops();
+      // No loop turn has run since these sends, so the control message has not
+      // been written yet and must still be counted.
+      result.control_backlog_while_stalled =
+          transport->control_backlog_bytes();
       actions_done.store(true);
+    }
+    if (check_drained.exchange(false) && transport) {
+      result.control_backlog_after_drain = transport->control_backlog_bytes();
+      drained_checked.store(true);
     }
     server.run(UV_RUN_NOWAIT);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -215,13 +230,16 @@ int main() {
   std::atomic<bool> client_connected{false};
   std::atomic<bool> run_actions{false};
   std::atomic<bool> actions_done{false};
+  std::atomic<bool> check_drained{false};
+  std::atomic<bool> drained_checked{false};
   sink seen;
   actions result;
   std::promise<int> port_promise;
   std::future<int> port_future = port_promise.get_future();
   std::thread server_thread([&] {
     run_server(std::move(port_promise), running, server_connected,
-               run_actions, actions_done, paused, result);
+               run_actions, actions_done, paused, check_drained,
+               drained_checked, result);
   });
   const int port = port_future.get();
   if (port < 0) {
@@ -278,6 +296,11 @@ int main() {
            "the refused video frame is counted as a drop");
     expect(!result.file_second && result.control_text,
            "refusing a file chunk leaves the link open for control");
+    std::printf("ws backlog: control %zu B queued while the viewer is stalled\n",
+                result.control_backlog_while_stalled);
+    expect(result.control_backlog_while_stalled == std::strlen(kPingText),
+           "the control backlog counts the control message until its write "
+           "completes");
 
     // Resume the viewer: everything accepted has to arrive.
     paused.store(false);
@@ -304,6 +327,21 @@ int main() {
     expect(got_binary == static_cast<int>(result.video_accepted) + 2,
            "every accepted video, file and audio message arrives once");
     expect(got_bytes > 0, "the delivered messages carry their payload bytes");
+
+    // Once the viewer reads again the write completes and the counter clears.
+    check_drained.store(true);
+    const auto drained_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!drained_checked.load() &&
+           std::chrono::steady_clock::now() < drained_deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    expect(drained_checked.load(),
+           "the transport reports the drained control backlog");
+    std::printf("ws backlog: control backlog %zu B after drain\n",
+                result.control_backlog_after_drain);
+    expect(result.control_backlog_after_drain == 0,
+           "the control backlog clears once the control message is written");
   }
 
   client_stop.store(true);

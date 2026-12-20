@@ -1,6 +1,7 @@
 #include "transport/ws_transport.h"
 
 #include <cstddef>
+#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -51,6 +52,33 @@ std::size_t connection_kernel_queue_bytes(Connection& conn) {
 
 constexpr std::uint64_t kSendFailedLogIntervalMs = 1000;
 
+/// Does this libuvcpp release let a send carry a completion callback? Older
+/// archives only have the two-argument form; there the control backlog stays
+/// unreported (0), the same way an older archive reports no pending bytes.
+template <typename Connection, typename = void>
+struct accepts_send_callback : std::false_type {};
+template <typename Connection>
+struct accepts_send_callback<
+    Connection,
+    std::void_t<decltype(std::declval<Connection&>().send_text(
+        std::declval<const char*>(), std::size_t(0),
+        std::declval<std::function<void(int)>>()))>> : std::true_type {};
+
+/// Subtracts @p bytes from the shared control counter, never going below zero.
+/// Completion callbacks can run after close() has already zeroed the counter,
+/// and a failing send settles a message that another path already cleared.
+void release_control_bytes(std::atomic<std::size_t>& counter,
+                           std::size_t bytes) {
+  std::size_t current = counter.load(std::memory_order_relaxed);
+  while (current >= bytes) {
+    if (counter.compare_exchange_weak(current, current - bytes,
+                                      std::memory_order_relaxed)) {
+      return;
+    }
+  }
+  counter.store(0, std::memory_order_relaxed);
+}
+
 }  // namespace
 
 ws_transport::ws_transport(uvcpp::uvcpp_ws_connection* conn,
@@ -70,7 +98,8 @@ bool ws_transport::is_open() const {
 }
 
 bool ws_transport::send_text(const std::string& text) {
-  return send_bytes(true, text.data(), text.size());
+  // Every text message on this session is a control message.
+  return send_bytes(true, text.data(), text.size(), text.size());
 }
 
 bool ws_transport::send_binary(const uint8_t* data, std::size_t len) {
@@ -106,17 +135,23 @@ bool ws_transport::admit_channel(transport_channel channel, std::size_t len) {
 bool ws_transport::send_binary(transport_channel channel, const uint8_t* data,
                                std::size_t len) {
   if (!admit_channel(channel, len)) return false;
-  return send_binary(data, len);
+  return send_bytes(false, reinterpret_cast<const char*>(data), len,
+                    channel == transport_channel::control ? len : 0);
 }
 
 bool ws_transport::send_text(transport_channel channel,
                              const std::string& text) {
   if (!admit_channel(channel, text.size())) return false;
-  return send_bytes(true, text.data(), text.size());
+  return send_bytes(true, text.data(), text.size(),
+                    channel == transport_channel::control ? text.size() : 0);
 }
 
 std::size_t ws_transport::video_backlog_bytes() const {
   return pending_bytes();
+}
+
+std::size_t ws_transport::control_backlog_bytes() const {
+  return control_backlog_->load(std::memory_order_relaxed);
 }
 
 uint64_t ws_transport::take_video_drops() {
@@ -139,7 +174,8 @@ std::size_t ws_transport::pending_bytes() const {
   return queued + connection_kernel_queue_bytes(*conn);
 }
 
-bool ws_transport::send_bytes(bool text, const char* data, std::size_t len) {
+bool ws_transport::send_bytes(bool text, const char* data, std::size_t len,
+                              std::size_t control_bytes) {
   if (link_->closed.load(std::memory_order_acquire)) return false;
 
   uvcpp::uvcpp_ws_connection* conn =
@@ -157,7 +193,25 @@ bool ws_transport::send_bytes(bool text, const char* data, std::size_t len) {
     return false;
   }
 
-  const int rc = text ? conn->send_text(data, len) : conn->send_binary(data, len);
+  int rc = 0;
+  if constexpr (accepts_send_callback<uvcpp::uvcpp_ws_connection>::value) {
+    if (control_bytes > 0) {
+      control_backlog_->fetch_add(control_bytes, std::memory_order_relaxed);
+      // The connection always settles the callback, including the paths that
+      // fail the send synchronously (retired, no TCP client, broken send
+      // channel), so the counter is released exactly once either way.
+      auto counter = control_backlog_;
+      auto on_done = [counter, control_bytes](int) {
+        release_control_bytes(*counter, control_bytes);
+      };
+      rc = text ? conn->send_text(data, len, std::move(on_done))
+                : conn->send_binary(data, len, std::move(on_done));
+    } else {
+      rc = text ? conn->send_text(data, len) : conn->send_binary(data, len);
+    }
+  } else {
+    rc = text ? conn->send_text(data, len) : conn->send_binary(data, len);
+  }
   if (rc < 0) {
     // The connection refused the frame. Do not walk into it again on the next
     // push tick: latch closed and let the session teardown clean up.
@@ -173,6 +227,7 @@ void ws_transport::close(int code, const std::string& reason) {
   // does **not** produce an on_close callback, so this is the only place that
   // can drop the pointer on this path.
   link_->closed.store(true, std::memory_order_release);
+  control_backlog_->store(0, std::memory_order_relaxed);
   uvcpp::uvcpp_ws_connection* conn =
       link_->conn.exchange(nullptr, std::memory_order_acq_rel);
   if (conn == nullptr) return;
@@ -181,9 +236,12 @@ void ws_transport::close(int code, const std::string& reason) {
 
 void ws_transport::detach() {
   // Drop the pointer first: a concurrent reader that checks the latch after
-  // loading the pointer sees a null in either order.
+  // loading the pointer sees a null in either order. Pending control messages
+  // are gone with the connection, and their completion callbacks only subtract
+  // from a counter that is already zero.
   link_->conn.store(nullptr, std::memory_order_release);
   link_->closed.store(true, std::memory_order_release);
+  control_backlog_->store(0, std::memory_order_relaxed);
 }
 
 void ws_transport::log_send_failed(const char* kind, int rc) {
@@ -233,6 +291,7 @@ void ws_transport::set_handlers(text_handler on_text, binary_handler on_binary,
       // safely.
       self->link_->closed.store(true, std::memory_order_release);
       self->link_->conn.store(nullptr, std::memory_order_release);
+      self->control_backlog_->store(0, std::memory_order_relaxed);
       close_handler handler = std::move(self->close_);
       self->text_ = nullptr;
       self->binary_ = nullptr;
@@ -248,6 +307,7 @@ void ws_transport::set_handlers(text_handler on_text, binary_handler on_binary,
     if (auto self = weak.lock()) {
       self->link_->closed.store(true, std::memory_order_release);
       self->link_->conn.store(nullptr, std::memory_order_release);
+      self->control_backlog_->store(0, std::memory_order_relaxed);
       close_handler handler = std::move(self->close_);
       self->text_ = nullptr;
       self->binary_ = nullptr;
