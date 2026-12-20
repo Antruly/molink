@@ -284,6 +284,24 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（`ws_control_ledger` 边界用例）
+
+- 0.12.557 引入的 `transport/ws_control_ledger.h` 被 h2/h3/框架 WebSocket 五条传输共用，
+  此前只有停住对端的回环用例间接覆盖，条目上限、部分写出的帧、扩展长度头这些边界没有
+  直接断言。
+- 新增 `molink-core-ws-control-ledger-test`（`tests/ws_control_ledger_test.cpp`，纯头文件
+  用例，17 项检查）：帧长算术（0 / 125 / 126 / 65535 / 65536 字节载荷的 2/4/10 字节头）、
+  已发出的前导帧从控制积压里剔除、只剩最新控制消息时的读数、部分写出的帧仍计入控制
+  载荷、`pending=0` 清空且之后不再报旧消息、零长度帧不入账、连接报出的待发字节多于已记账
+  时保留已记录的尾部、4096 条上限及满额后再记账不回退。
+- 证据：`./backend/build/molink-core-ws-control-ledger-test` 输出
+  `ws control ledger: PASS (17 checks, 0 failures)`；反向验证把
+  `control_backlog()` 里的 `if (total_wire_ - front.wire < pending_wire_bytes) break;`
+  改为 `if (false) break;` 重编，同一用例报
+  `FAIL: a frame half way out still counts its control payload`（`1 failures`，退出 1），
+  恢复后 0 失败。
+- 版本 0.12.560。
+
 ### 2026-12-20（switchable / relay ladder 转发控制积压测试）
 
 - 0.12.557 让所有具体传输都覆盖了 `control_backlog_bytes()`，但会话经常隔着

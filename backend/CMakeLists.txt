@@ -3065,6 +3065,16 @@ set_target_properties(molink-core-stream-qos-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME stream_qos COMMAND molink-core-stream-qos-test)
 
+# Control backlog bookkeeping for websocket writers without per-message
+# completion callbacks (h2/h3/framework websocket connections).
+add_executable(molink-core-ws-control-ledger-test
+  tests/ws_control_ledger_test.cpp
+)
+target_include_directories(molink-core-ws-control-ledger-test PRIVATE src)
+set_target_properties(molink-core-ws-control-ledger-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME ws_control_ledger COMMAND molink-core-ws-control-ledger-test)
+
 # The native picture path: tiles compose into the shell's shared surface.
 add_executable(molink-core-surface-test
   tests/surface_compositor_test.cpp
