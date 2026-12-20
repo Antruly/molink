@@ -1242,7 +1242,10 @@
     "expandAll": "Show all ({{count}})",
     "collapse": "Show less",
     "savedCount": "Saved {{count}}",
-    "hostStatsSummary": "{{fps}} fps · {{backend}} · {{viewers}} watching"
+    "hostStatsSummary": "{{fps}} fps · {{backend}} · {{viewers}} watching",
+    "liveStatus": "Live status",
+    "liveViewers": "Viewers",
+    "lastError": "Last error"
   },
   "comboPrompt": {
     "title": "Enable combo forwarding?",

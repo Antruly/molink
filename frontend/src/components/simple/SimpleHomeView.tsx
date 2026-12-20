@@ -222,7 +222,7 @@ export function SimpleHomeView() {
       <div
         className={
           localMode
-            ? 'grid items-start gap-3 lg:grid-cols-[360px_minmax(0,1fr)]'
+            ? 'grid gap-3 lg:grid-cols-[360px_minmax(0,1fr)]'
             : 'grid gap-3'
         }
       >
@@ -236,7 +236,7 @@ export function SimpleHomeView() {
           </aside>
         ) : null}
 
-        <div className="order-1 min-w-0 lg:order-2">
+        <div className="order-1 flex min-w-0 flex-col gap-3 lg:order-2">
           <ConnectCard
             mode={mode}
             setMode={setMode}
@@ -251,34 +251,29 @@ export function SimpleHomeView() {
             onSubmit={() => void connectInput()}
             onControlHost={showControlHost ? controlHost : undefined}
           />
-          <div className="mt-3">
-            <NoticePanel />
-          </div>
+          <NoticePanel />
+          <DeviceList
+            mode={mode}
+            onPick={(item) => {
+              // A single click only fills the form: the ID goes into the
+              // input box and a remembered code is echoed (masked) into the
+              // code field. Double-click or the mode buttons connect.
+              const target =
+                item.id && item.source !== 'lan'
+                  ? item.id
+                  : `${item.host}:${item.port}`
+              setConnectDraft({
+                input: target,
+                ...(item.token ? { code: item.token } : {}),
+              })
+              setError(null)
+            }}
+            onConnect={(item, intent) => {
+              const token = item.token || code.trim()
+              connect(item, intent, token)
+            }}
+          />
         </div>
-      </div>
-
-      <div className="mt-3">
-        <DeviceList
-          mode={mode}
-          onPick={(item) => {
-            // A single click only fills the form: the ID goes into the
-            // input box and a remembered code is echoed (masked) into the
-            // code field. Double-click or the mode buttons connect.
-            const target =
-              item.id && item.source !== 'lan'
-                ? item.id
-                : `${item.host}:${item.port}`
-            setConnectDraft({
-              input: target,
-              ...(item.token ? { code: item.token } : {}),
-            })
-            setError(null)
-          }}
-          onConnect={(item, intent) => {
-            const token = item.token || code.trim()
-            connect(item, intent, token)
-          }}
-        />
       </div>
 
       <StatusBar />
