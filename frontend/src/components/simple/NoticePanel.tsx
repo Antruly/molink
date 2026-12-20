@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ArrowUpRight, Info, Server, ShieldCheck } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, Info, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { startUpdate, checkForUpdate, cachedUpdate, type UpdateInfo } from '../../lib/update'
 import { useAppStore } from '../../store/app'
 
+/// Collapsed by default: notices and hints stay one line high until the user
+/// asks for them, so they never compete with the connect form.
 export function NoticePanel() {
   const { t } = useTranslation()
   const localMode = useAppStore((state) => state.localMode)
@@ -41,47 +43,57 @@ export function NoticePanel() {
         : t('simple.noticeServerUnknown')
 
   return (
-    <section className="card flex h-full flex-col gap-2 p-3">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-        <ShieldCheck size={14} className="text-accent" />
-        {t('simple.notices')}
-      </div>
-
-      <div className="rounded-xl border border-line-soft bg-panel/40 p-2.5">
-        <div className="flex items-center gap-1.5 text-[11px] text-ink">
-          <Server size={12} className={online ? 'text-accent' : 'text-muted'} />
-          {statusText}
-        </div>
-      </div>
-
-      {update ? (
-        <div className="rounded-xl border border-accent/40 bg-accent-soft p-2.5">
-          <div className="text-[11px] font-medium text-accent">
+    <details className="group rounded-xl border border-line-soft bg-panel/30 px-3 py-1.5 text-[11px] text-muted">
+      <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+        <ShieldCheck size={13} className="shrink-0 text-accent" />
+        <span className="shrink-0 text-[11px] font-medium text-ink">
+          {t('simple.notices')}
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-[11px]">
+          <span
+            className={
+              'h-1.5 w-1.5 shrink-0 rounded-full ' +
+              (!enabled ? 'bg-muted' : online ? 'bg-accent' : registered ? 'bg-warn' : 'bg-danger')
+            }
+          />
+          <span className="truncate">{statusText}</span>
+        </span>
+        {update ? (
+          <span className="chip chip-on hidden !px-1.5 !py-0 sm:inline-flex">
             {t('simple.updateAvailable', { version: update.version })}
-          </div>
-          <button
-            type="button"
-            className="mt-1.5 flex items-center gap-1 rounded-lg bg-accent px-2 py-1 text-[10px] font-medium text-on-accent"
-            onClick={() => startUpdate(update)}
-          >
-            <ArrowUpRight size={11} />
-            {t('simple.updateNow')}
-          </button>
-        </div>
-      ) : null}
-
-      <div className="rounded-xl border border-line-soft p-2.5 text-[10px] leading-relaxed text-muted">
-        <div className="flex gap-1.5">
+          </span>
+        ) : null}
+        <ChevronDown
+          size={13}
+          className="ml-auto shrink-0 transition group-open:rotate-180"
+        />
+      </summary>
+      <div className="mt-2 space-y-1.5 border-t border-line-soft pt-2">
+        <div className="flex gap-1.5 text-[10px] leading-relaxed">
           <Info size={12} className="mt-0.5 shrink-0 text-accent" />
           {t('simple.natHint')}
         </div>
+        {update ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] text-accent">
+              {t('simple.updateAvailable', { version: update.version })}
+            </span>
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded-lg bg-accent px-2 py-1 text-[10px] font-medium text-on-accent"
+              onClick={() => startUpdate(update)}
+            >
+              <ArrowUpRight size={11} />
+              {t('simple.updateNow')}
+            </button>
+          </div>
+        ) : null}
+        {server?.open_sessions ? (
+          <div className="text-[10px]">
+            {t('simple.activeSessions', { count: server.open_sessions })}
+          </div>
+        ) : null}
       </div>
-
-      {server?.open_sessions ? (
-        <div className="mt-auto text-[10px] text-muted">
-          {t('simple.activeSessions', { count: server.open_sessions })}
-        </div>
-      ) : null}
-    </section>
+    </details>
   )
 }

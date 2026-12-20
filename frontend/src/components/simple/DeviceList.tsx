@@ -1,22 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ChevronLeft,
-  ChevronRight,
-  LayoutGrid,
-  List,
+  ArrowDown,
+  ArrowUp,
   PencilLine,
+  RefreshCw,
   Star,
   Trash2,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { lookupDevices, type PeerStatus } from '../../lib/api'
-import { platformEmoji } from '../../lib/avatar'
 import { deviceNoteKey } from '../../lib/device-note'
 import { formatRelative } from '../../lib/format'
 import { SESSION_MODES } from '../../lib/session-modes'
 import { useAppStore, type SessionIntent } from '../../store/app'
 import { DeviceNoteDialog } from '../DeviceNoteDialog'
-import { Avatar } from './Avatar'
 import { MODE_ICONS } from './mode-icons'
 
 export interface DeviceItem {
@@ -34,6 +31,8 @@ export interface DeviceItem {
 }
 
 type Tab = 'recent' | 'saved' | 'lan' | 'online'
+
+const VISIBLE_LIMIT = 5
 
 export function DeviceList({
   mode,
@@ -60,10 +59,9 @@ export function DeviceList({
   const patchSavedDevice = useAppStore((state) => state.patchSavedDevice)
   const deviceNotes = useAppStore((state) => state.deviceNotes)
   const setDeviceNote = useAppStore((state) => state.setDeviceNote)
-  const historyView = useAppStore((state) => state.historyView)
-  const setHistoryView = useAppStore((state) => state.setHistoryView)
 
   const [tab, setTab] = useState<Tab>('recent')
+  const [expanded, setExpanded] = useState(false)
   const [noteItem, setNoteItem] = useState<DeviceItem | null>(null)
   const [peers, setPeers] = useState<Record<string, PeerStatus>>({})
   const [nowTick, setNowTick] = useState(() => Date.now())
@@ -212,27 +210,8 @@ export function DeviceList({
           ? lanItems
           : onlineItems
 
-  // The saved, LAN and online tabs can grow without bound; page the list so
-  // the panel keeps a stable height instead of becoming a long scroll.
-  const [page, setPage] = useState(0)
-  const pageSize = historyView === 'cards' ? 6 : 10
-  const pageCount = Math.max(1, Math.ceil(items.length / pageSize))
-  // Clamp instead of storing every shrink: the list changes as peers come and
-  // go, and a stale page must never render an empty panel.
-  const currentPage = Math.min(page, pageCount - 1)
-  const visibleItems = items.slice(
-    currentPage * pageSize,
-    (currentPage + 1) * pageSize,
-  )
-  // Switching tabs or card/list views starts at the first page. Adjusting the
-  // state during render (instead of in an effect) avoids an extra commit and
-  // the cascading render the hooks lint rule warns about.
-  const pageKey = `${tab}:${historyView}`
-  const [lastPageKey, setLastPageKey] = useState(pageKey)
-  if (lastPageKey !== pageKey) {
-    setLastPageKey(pageKey)
-    setPage(0)
-  }
+  // Compact rows: show five by default and let the user expand the rest.
+  const visibleItems = expanded ? items : items.slice(0, VISIBLE_LIMIT)
 
   const isSaved = (item: DeviceItem) =>
     savedDevices.some(
@@ -264,12 +243,12 @@ export function DeviceList({
 
   const onlineDot = (item: DeviceItem) => {
     if (item.online === undefined) {
-      return <span className="h-2 w-2 rounded-full bg-muted/40" title={t('simple.statusUnknown')} />
+      return <span className="h-2 w-2 shrink-0 rounded-full bg-muted/40" title={t('simple.statusUnknown')} />
     }
     return (
       <span
         className={
-          'h-2 w-2 rounded-full ' +
+          'h-2 w-2 shrink-0 rounded-full ' +
           (item.online ? 'bg-accent shadow-[0_0_6px_var(--accent)]' : 'bg-muted/40')
         }
         title={item.online ? t('simple.online') : t('simple.offline')}
@@ -278,10 +257,7 @@ export function DeviceList({
   }
 
   const quickActions = (item: DeviceItem) => (
-    // Four modes on every card. They stay icon-only with a title/aria-label:
-    // on a narrow single-column card the four glyphs still fit, while a text
-    // label per mode would wrap the row and push the layout around.
-    <div className="flex shrink-0 items-center gap-0 sm:gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5">
       {SESSION_MODES.map(({ intent, labelKey }) => {
         const Icon = MODE_ICONS[intent]
         const label = t(labelKey)
@@ -289,7 +265,7 @@ export function DeviceList({
           <button
             key={intent}
             type="button"
-            className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-panel hover:text-ink sm:h-7 sm:w-7"
+            className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-panel hover:text-ink"
             title={label}
             aria-label={label}
             onClick={(event) => {
@@ -309,8 +285,9 @@ export function DeviceList({
     return (
       <button
         type="button"
-        className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger"
+        className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger"
         title={t('home.forget')}
+        aria-label={t('home.forget')}
         onClick={(event) => {
           event.stopPropagation()
           forgetRecent(item.lastSeen)
@@ -327,7 +304,7 @@ export function DeviceList({
   const noteButton = (item: DeviceItem) => (
     <button
       type="button"
-      className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-panel hover:text-ink"
+      className="grid h-6 w-6 place-items-center rounded-md text-muted transition hover:bg-panel hover:text-ink"
       title={t('deviceNote.edit')}
       aria-label={t('deviceNote.edit')}
       onClick={(event) => {
@@ -345,10 +322,11 @@ export function DeviceList({
       <button
         type="button"
         className={
-          'grid h-7 w-7 place-items-center rounded-md transition hover:bg-panel ' +
+          'grid h-6 w-6 place-items-center rounded-md transition hover:bg-panel ' +
           (saved ? 'text-warn' : 'text-muted hover:text-ink')
         }
         title={saved ? t('simple.unsave') : t('simple.save')}
+        aria-label={saved ? t('simple.unsave') : t('simple.save')}
         onClick={(event) => {
           event.stopPropagation()
           toggleSaved(item)
@@ -380,20 +358,23 @@ export function DeviceList({
             : t('simple.noOnline')
 
   return (
-    <section className="card flex h-full min-h-[240px] flex-col p-0">
-      <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-2.5">
-        <div className="flex flex-wrap items-center gap-0.5">
+    <section className="card flex flex-col p-0">
+      <div className="flex items-center gap-2 border-b border-line-soft px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
           {tabs.map((item) => (
             <button
               key={item.value}
               type="button"
               className={
-                'rounded-full px-2.5 py-1 text-[11px] transition ' +
+                'shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ' +
                 (tab === item.value
                   ? 'bg-accent-soft text-accent'
                   : 'text-muted hover:bg-panel hover:text-ink')
               }
-              onClick={() => setTab(item.value)}
+              onClick={() => {
+                setTab(item.value)
+                setExpanded(false)
+              }}
             >
               {item.label}
               {typeof item.count === 'number' && item.count > 0 ? (
@@ -402,12 +383,24 @@ export function DeviceList({
             </button>
           ))}
         </div>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {tab === 'lan' ? (
+            <button
+              type="button"
+              className="btn btn-quiet h-7 gap-1 !px-2 text-[11px]"
+              title={t('simple.scan')}
+              onClick={() => void refreshDiscovery()}
+            >
+              <RefreshCw size={12} />
+              {t('simple.scan')}
+            </button>
+          ) : null}
           {tab === 'recent' && recents.length > 0 ? (
             <button
               type="button"
               className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger"
               title={t('simple.clearRecent')}
+              aria-label={t('simple.clearRecent')}
               onClick={() => {
                 if (!window.confirm(t('simple.clearRecentConfirm'))) return
                 for (const recent of [...recents]) forgetRecent(recent.at)
@@ -416,48 +409,22 @@ export function DeviceList({
               <Trash2 size={13} />
             </button>
           ) : null}
-          <button
-            type="button"
-            className={
-              'grid h-7 w-7 place-items-center rounded-md transition ' +
-              (historyView === 'cards'
-                ? 'bg-panel text-ink'
-                : 'text-muted hover:text-ink')
-            }
-            onClick={() => setHistoryView('cards')}
-            title={t('simple.cards')}
-          >
-            <LayoutGrid size={13} />
-          </button>
-          <button
-            type="button"
-            className={
-              'grid h-7 w-7 place-items-center rounded-md transition ' +
-              (historyView === 'list'
-                ? 'bg-panel text-ink'
-                : 'text-muted hover:text-ink')
-            }
-            onClick={() => setHistoryView('list')}
-            title={t('simple.list')}
-          >
-            <List size={13} />
-          </button>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-        {items.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-[12px] leading-relaxed text-muted">
-            {emptyText}
-          </div>
-        ) : historyView === 'cards' ? (
-          <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+      {items.length === 0 ? (
+        <div className="px-4 py-5 text-center text-[12px] text-muted">
+          {emptyText}
+        </div>
+      ) : (
+        <>
+          <div className="divide-y divide-line-soft/60">
             {visibleItems.map((item) => (
               <div
                 key={item.key}
                 role="button"
                 tabIndex={0}
-                className="group cursor-pointer rounded-xl border border-line bg-panel/35 p-3 transition hover:border-accent/40 hover:bg-panel/60"
+                className="group relative flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] transition hover:bg-panel/45"
                 title={t('simple.clickToFill')}
                 onClick={() => onPick(item)}
                 onDoubleClick={() => onConnect(item, mode)}
@@ -468,159 +435,46 @@ export function DeviceList({
                   }
                 }}
               >
-                <div className="flex items-start gap-2.5">
-                  <Avatar
-                    value={item.avatar}
-                    name={item.label}
-                    platform={item.platform}
-                    size={40}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {onlineDot(item)}
-                      <span className="truncate text-[13px] font-medium text-ink">
-                        {noteFor(item) || item.label}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] text-muted">
-                      {noteFor(item) ? `${item.label} · ` : ''}
-                      <span className="font-mono">
-                        {item.id ? item.id : `${item.host}:${item.port}`}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted">
-                      <span>{platformEmoji(item.platform)}</span>
-                      <span className="truncate">
-                        {item.source === 'lan'
-                          ? `${item.host}:${item.port}`
-                          : item.id
-                            ? t('simple.viaDirectory')
-                            : `${item.host}:${item.port}`}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center opacity-0 transition group-hover:opacity-100">
-                    {noteButton(item)}
-                    {forgetButton(item)}
-                    {starButton(item)}
-                  </div>
-                </div>
-                <div className="mt-2 flex items-center justify-between">
-                  <span className="text-[10px] text-muted">
-                    {item.lastSeen ? formatRelative(item.lastSeen) : ''}
-                  </span>
-                  <div className="flex items-center">
-                    {quickActions(item)}
-                    <span className="ml-1 flex items-center opacity-0 transition group-hover:opacity-100">
-                      {noteButton(item)}
-                      {forgetButton(item)}
-                      {starButton(item)}
-                    </span>
-                  </div>
+                {onlineDot(item)}
+                <span className="min-w-0 max-w-[36%] truncate text-[12px] font-medium text-ink">
+                  {noteFor(item) || item.label}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
+                  {item.id || `${item.host}:${item.port}`}
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted">
+                  {item.lastSeen ? formatRelative(item.lastSeen) : ''}
+                </span>
+                <div className="invisible absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-line bg-surface/95 px-1 py-0.5 shadow-sm group-hover:visible group-focus-within:visible">
+                  {quickActions(item)}
+                  {noteButton(item)}
+                  {forgetButton(item)}
+                  {starButton(item)}
                 </div>
               </div>
             ))}
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>{t('simple.device')}</th>
-                  <th>{t('simple.address')}</th>
-                  <th>{t('simple.lastSeen')}</th>
-                  <th className="text-right">{t('simple.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleItems.map((item) => (
-                  <tr
-                    key={item.key}
-                    className="cursor-pointer"
-                    title={t('simple.clickToFill')}
-                    onClick={() => onPick(item)}
-                    onDoubleClick={() => onConnect(item, mode)}
-                  >
-                    <td>
-                      <div className="flex items-center gap-2">
-                        <Avatar
-                          value={item.avatar}
-                          name={item.label}
-                          platform={item.platform}
-                          size={30}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            {onlineDot(item)}
-                            <span className="truncate font-medium text-ink">
-                              {noteFor(item) || item.label}
-                            </span>
-                          </div>
-                          <div className="truncate text-[10px] text-muted">
-                            {noteFor(item) ? `${item.label} · ` : ''}
-                            <span className="font-mono">
-                              {item.id || item.host}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="font-mono text-[11px] text-muted">
-                      {item.id ? t('simple.viaDirectory') : `${item.host}:${item.port}`}
-                    </td>
-                    <td className="whitespace-nowrap text-muted">
-                      {item.lastSeen ? formatRelative(item.lastSeen) : '—'}
-                    </td>
-                    <td>
-                      <div className="flex justify-end gap-0.5">
-                        {quickActions(item)}
-                        {noteButton(item)}
-                        {forgetButton(item)}
-                        {starButton(item)}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {pageCount > 1 ? (
-        <div className="flex items-center justify-between gap-2 border-t border-line-soft px-2.5 py-2 text-[11px] text-muted">
-          <span>
-            {t('simple.pageOf', {
-              page: currentPage + 1,
-              pages: pageCount,
-            })}
-          </span>
-          <div className="flex items-center gap-1">
+          {items.length > VISIBLE_LIMIT ? (
             <button
               type="button"
-              className="btn btn-quiet h-7 gap-0.5 px-2 text-[11px]"
-              disabled={currentPage === 0}
-              onClick={() => setPage(Math.max(0, currentPage - 1))}
-              title={t('simple.prev')}
+              className="flex w-full items-center justify-center gap-1 border-t border-line-soft py-1.5 text-[11px] text-accent transition hover:bg-panel/40"
+              onClick={() => setExpanded((value) => !value)}
             >
-              <ChevronLeft size={13} />
-              {t('simple.prev')}
+              {expanded ? (
+                <>
+                  <ArrowUp size={12} />
+                  {t('simple.collapse')}
+                </>
+              ) : (
+                <>
+                  <ArrowDown size={12} />
+                  {t('simple.expandAll', { count: items.length })}
+                </>
+              )}
             </button>
-            <button
-              type="button"
-              className="btn btn-quiet h-7 gap-0.5 px-2 text-[11px]"
-              disabled={currentPage >= pageCount - 1}
-              onClick={() =>
-                setPage(Math.min(pageCount - 1, currentPage + 1))
-              }
-              title={t('simple.next')}
-            >
-              {t('simple.next')}
-              <ChevronRight size={13} />
-            </button>
-          </div>
-        </div>
-      ) : null}
+          ) : null}
+        </>
+      )}
 
       <DeviceNoteDialog
         open={noteItem !== null}

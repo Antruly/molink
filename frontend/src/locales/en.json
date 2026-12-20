@@ -1237,7 +1237,12 @@
     "clearRecentConfirm": "Remove all recent connections?",
     "forceRelay": "Force relay (no hole punching)",
     "controlHost": "Control this machine",
-    "controlHostHint": "Open a remote desktop session to the machine serving this page."
+    "controlHostHint": "Open a remote desktop session to the machine serving this page.",
+    "scan": "Scan",
+    "expandAll": "Show all ({{count}})",
+    "collapse": "Show less",
+    "savedCount": "Saved {{count}}",
+    "hostStatsSummary": "{{fps}} fps · {{backend}} · {{viewers}} watching"
   },
   "comboPrompt": {
     "title": "Enable combo forwarding?",

@@ -8,9 +8,9 @@ import { addSessionToWindow } from '../../lib/windows'
 import { useAppStore, type SessionIntent } from '../../store/app'
 import { ServiceNotice } from '../ServiceNotice'
 import { WaylandNotice } from '../WaylandNotice'
-import { HostStatsCard } from '../HostStatsCard'
 import { ConnectCard } from './ConnectCard'
 import { DeviceList, type DeviceItem } from './DeviceList'
+import { HostStatsSummary } from './HostStatsSummary'
 import { NoticePanel } from './NoticePanel'
 import { SelfCard } from './SelfCard'
 import { StatusBar } from './StatusBar'
@@ -212,41 +212,31 @@ export function SimpleHomeView() {
     )
   }
 
+  const showControlHost = !localMode && Boolean(token)
+
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-3 sm:px-6">
+    <div className="mx-auto w-full max-w-[1200px] px-4 py-3 sm:px-6">
       <ServiceNotice />
       <WaylandNotice />
 
-      {!localMode && token ? (
-        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-panel/50 px-3 py-2">
-          <Monitor size={16} className="text-accent" />
-          <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-medium text-ink">
-              {t('simple.controlHost')}
-            </div>
-            <div className="mt-0.5 text-[11px] leading-relaxed text-muted">
-              {t('simple.controlHostHint')}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary h-8 shrink-0 gap-1.5 px-3 text-[11px]"
-            onClick={controlHost}
-          >
-            <Monitor size={13} />
-            {t('simple.controlHost')}
-          </button>
-        </div>
-      ) : null}
-
-      <div className="grid gap-3 lg:grid-cols-12">
+      <div
+        className={
+          localMode
+            ? 'grid items-start gap-3 lg:grid-cols-[360px_minmax(0,1fr)]'
+            : 'grid gap-3'
+        }
+      >
         {localMode ? (
-          <div className="flex flex-col gap-3 lg:col-span-4">
-            <SelfCard />
-            <HostStatsCard />
-          </div>
+          <aside className="order-2 flex min-w-0 flex-col gap-3 lg:order-1">
+            <SelfCard
+              onControlHost={controlHost}
+              showControlHost={showControlHost}
+            />
+            <HostStatsSummary />
+          </aside>
         ) : null}
-        <div className={localMode ? 'lg:col-span-8' : 'lg:col-span-12'}>
+
+        <div className="order-1 min-w-0 lg:order-2">
           <ConnectCard
             mode={mode}
             setMode={setMode}
@@ -259,37 +249,36 @@ export function SimpleHomeView() {
             forceRelay={forceRelay}
             onForceRelay={setForceRelay}
             onSubmit={() => void connectInput()}
+            onControlHost={showControlHost ? controlHost : undefined}
           />
+          <div className="mt-3">
+            <NoticePanel />
+          </div>
         </div>
       </div>
 
-      <div className="mt-3 grid gap-3 lg:grid-cols-12">
-        <div className="lg:col-span-3">
-          <NoticePanel />
-        </div>
-        <div className="lg:col-span-9">
-          <DeviceList
-            mode={mode}
-            onPick={(item) => {
-              // A single click only fills the form: the ID goes into the
-              // input box and a remembered code is echoed (masked) into the
-              // code field. Double-click or the mode buttons connect.
-              const target =
-                item.id && item.source !== 'lan'
-                  ? item.id
-                  : `${item.host}:${item.port}`
-              setConnectDraft({
-                input: target,
-                ...(item.token ? { code: item.token } : {}),
-              })
-              setError(null)
-            }}
-            onConnect={(item, intent) => {
-              const token = item.token || code.trim()
-              connect(item, intent, token)
-            }}
-          />
-        </div>
+      <div className="mt-3">
+        <DeviceList
+          mode={mode}
+          onPick={(item) => {
+            // A single click only fills the form: the ID goes into the
+            // input box and a remembered code is echoed (masked) into the
+            // code field. Double-click or the mode buttons connect.
+            const target =
+              item.id && item.source !== 'lan'
+                ? item.id
+                : `${item.host}:${item.port}`
+            setConnectDraft({
+              input: target,
+              ...(item.token ? { code: item.token } : {}),
+            })
+            setError(null)
+          }}
+          onConnect={(item, intent) => {
+            const token = item.token || code.trim()
+            connect(item, intent, token)
+          }}
+        />
       </div>
 
       <StatusBar />
