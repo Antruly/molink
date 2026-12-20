@@ -609,7 +609,7 @@ void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         lastX = e.clientX; lastY = e.clientY; lastT = now;
         dragMoved += Math.abs(dx) + Math.abs(dy);
-        const dYaw = -dx * 0.0065;
+        const dYaw = dx * 0.0065;
         yaw += dYaw;
         yawVel = yawVel * 0.45 + (dYaw / dt) * 0.55;
         const dTilt = dy * 0.0045;
