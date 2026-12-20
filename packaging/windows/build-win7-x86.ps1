@@ -41,7 +41,7 @@ param(
   # own build-win7x86-core-hostonly directory).
   [switch]$HostOnly = $false,
   [string]$Repo = "",
-  [string]$Version = "0.12.557",
+  [string]$Version = "0.12.558",
   [string]$Out = ""
 )
 

@@ -284,6 +284,26 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（直连 HTTP/3 WebSocket 控制积压回环测试）
+
+- 0.12.557 把 `h3_ws_transport` 等五个 WS 家族传输接进 `ws_control_ledger`，其中
+  `h3_ws_transport` 只验证了编译，其余四个各有停住对端的回环用例。补
+  `molink-core-h3-ws-backlog-test`：把真实 `h3_ws_transport` 挂在回环 h3 WebSocket
+  宿主侧（`h3_ws_server` 接受的会话），查看端经 QUIC + HTTP/3 extended CONNECT 连入后
+  停住事件循环，验证视频只占 256 KiB 份额、越界帧被拒并计丢帧、256 KiB 文件块可入队而
+  第二块被拒、控制文本与音频仍可入队；控制文本（15 B）入队后 `control_backlog_bytes()`
+  为 15 B，恢复读取后排空归零。CMake 与其它 h3 用例同门槛，缺 `pending_send_bytes()`
+  的老归档以 77 跳过。
+- 证据：`build-h3pend`（libuvcpp 1.16.1-wtstream）下
+  `molink-core-h3-ws-backlog-test` 输出 `h3 ws backlog: video 4 frames, drops 1,
+  queued 520367 B`、`h3 ws backlog: control 15 B queued while the viewer is
+  stalled`、`h3 ws backlog: control backlog 0 B after drain`、
+  `h3 ws transport backlog: 0 failure(s)`。
+- 反向验证：把 `h3_ws_transport::control_backlog_bytes()` 临时改为恒返回 0 重编，同一
+  用例报 `FAIL: the control backlog counts the control message until it is written`
+  与 `1 failure(s)`（退出 1）；恢复后 0 失败。
+- 版本 0.12.558。
+
 ### 2026-12-20（WS 家族传输的控制积压计入 `control_backlog_bytes`）
 
 - 0.12.555/0.12.556 补齐了直连 h1 WebSocket 与 P2P ICE 会话的控制积压，但其余

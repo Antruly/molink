@@ -4207,6 +4207,42 @@ if(MOLINK_BUILD_CORE AND UVP_UVCPP_PREFIX AND OpenSSL_FOUND AND
   add_test(NAME h3_relay_backlog
     COMMAND molink-core-h3-relay-backlog-test)
   set_tests_properties(h3_relay_backlog PROPERTIES SKIP_RETURN_CODE 77)
+
+  # The direct HTTP/3 WebSocket adapter (`h3_ws_transport`, RFC 9220 extended
+  # CONNECT served by the h3 WebSocket listener) shares the same channel
+  # window and reports control backlog through the ws_control_ledger. Runs the
+  # real adapter against a loopback h3 WebSocket viewer; skips (77) on
+  # libuvcpp releases without the h3 pending_send_bytes() probe.
+  add_executable(molink-core-h3-ws-backlog-test
+    tests/h3_ws_backlog_test.cpp
+    src/transport/h3_ws_transport.cpp
+    src/tls_identity.cpp
+  )
+  target_include_directories(molink-core-h3-ws-backlog-test PRIVATE src)
+  target_include_directories(molink-core-h3-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/include")
+  target_link_directories(molink-core-h3-ws-backlog-test PRIVATE
+    "${UVP_UVCPP_PREFIX}/lib")
+  target_compile_definitions(molink-core-h3-ws-backlog-test PRIVATE
+    MOLINK_HAVE_H3_WS=1
+    MOLINK_HAVE_OPENSSL=1)
+  target_link_libraries(molink-core-h3-ws-backlog-test PRIVATE
+    ${UVP_UVCPP_TARGET} OpenSSL::SSL OpenSSL::Crypto)
+  set_target_properties(molink-core-h3-ws-backlog-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    BUILD_RPATH "${UVP_UVCPP_LIBDIR}")
+  foreach(uvp_config ${CMAKE_CONFIGURATION_TYPES})
+    string(TOUPPER "${uvp_config}" uvp_config_upper)
+    set_target_properties(molink-core-h3-ws-backlog-test PROPERTIES
+      "RUNTIME_OUTPUT_DIRECTORY_${uvp_config_upper}" "${CMAKE_BINARY_DIR}")
+  endforeach()
+  if(UNIX AND NOT APPLE)
+    target_link_options(molink-core-h3-ws-backlog-test PRIVATE
+      "LINKER:--disable-new-dtags")
+  endif()
+  add_test(NAME h3_ws_backlog
+    COMMAND molink-core-h3-ws-backlog-test)
+  set_tests_properties(h3_ws_backlog PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Framework-side extended-CONNECT writer under a stalled viewer: the host
