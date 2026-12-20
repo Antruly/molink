@@ -42,6 +42,16 @@ class fake_transport final : public molink::relay_session {
     return true;
   }
   bool send_binary(const std::uint8_t*, std::size_t) override { return true; }
+  bool send_text(molink::transport_channel channel,
+                 const std::string& text) override {
+    channel_texts.emplace_back(channel, text);
+    return true;
+  }
+  bool send_binary(molink::transport_channel channel, const std::uint8_t*,
+                   std::size_t len) override {
+    channel_binaries.emplace_back(channel, len);
+    return true;
+  }
   void close(int, const std::string&) override { close_called = true; }
   std::size_t control_backlog_bytes() const override {
     return control_bytes;
@@ -113,6 +123,9 @@ class fake_transport final : public molink::relay_session {
   bool started = false;
   bool close_called = false;
   std::vector<std::string> sends;
+  std::vector<std::pair<molink::transport_channel, std::string>> channel_texts;
+  std::vector<std::pair<molink::transport_channel, std::size_t>>
+      channel_binaries;
   std::size_t control_bytes = 0;
   std::size_t video_bytes = 0;
   std::uint64_t video_drops = 0;
@@ -428,6 +441,68 @@ int main() {
            "a closed ladder reports no video backlog");
     expect(ladder.take_video_drops() == 0,
            "a closed ladder reports no video drops");
+  }
+
+  // 10. Channel-aware sends keep their channel through the ladder. The
+  //     h2/h3 relay legs enforce their write-window shares and control
+  //     accounting only on the channel overload, so letting these fall back
+  //     to the untyped send would bypass the window on the relay path.
+  {
+    auto failing = std::make_shared<fake_transport>("quic", true);
+    auto working = std::make_shared<fake_transport>("tcp", false);
+    std::vector<molink::relay_ladder::factory> factories = {
+        [failing] { return as_session(failing); },
+        [working] { return as_session(working); },
+    };
+    molink::relay_ladder ladder(nullptr, std::move(factories));
+    const std::uint8_t payload[8] = {0x4d, 0x4f, 0x4c, 0x4b, 0, 0, 0, 0};
+    expect(!ladder.send_binary(molink::transport_channel::file, payload,
+                               sizeof(payload)),
+           "an unpaired ladder rejects a channel binary send");
+    expect(!ladder.send_text(molink::transport_channel::control, "ping"),
+           "an unpaired ladder rejects a channel text send");
+    ladder.set_ready_handler([] {});
+    ladder.set_handlers([](const std::string&) {},
+                        [](const std::uint8_t*, std::size_t) {},
+                        [](int, const std::string&) {});
+    ladder.start();
+    expect(ladder.send_binary(molink::transport_channel::file, payload,
+                              sizeof(payload)),
+           "a paired ladder carries a file binary send");
+    expect(ladder.send_binary(molink::transport_channel::video, payload,
+                              sizeof(payload)),
+           "a paired ladder carries a video binary send");
+    expect(ladder.send_text(molink::transport_channel::control, "ping"),
+           "a paired ladder carries a control text send");
+    expect(failing->channel_binaries.empty() &&
+               failing->channel_texts.empty(),
+           "the failed rung receives no channel sends");
+    expect(working->channel_binaries.size() == 2,
+           "both binary channel sends reach the active endpoint");
+    expect(working->channel_binaries.size() >= 1 &&
+               working->channel_binaries[0].first ==
+                   molink::transport_channel::file &&
+               working->channel_binaries[0].second == sizeof(payload),
+           "the file channel is preserved through the ladder");
+    expect(working->channel_binaries.size() >= 2 &&
+               working->channel_binaries[1].first ==
+                   molink::transport_channel::video &&
+               working->channel_binaries[1].second == sizeof(payload),
+           "the video channel is preserved through the ladder");
+    expect(working->channel_texts.size() == 1 &&
+               working->channel_texts[0].first ==
+                   molink::transport_channel::control &&
+               working->channel_texts[0].second == "ping",
+           "the control channel text is preserved through the ladder");
+    ladder.close(1000, "done");
+    expect(!ladder.send_binary(molink::transport_channel::file, payload,
+                               sizeof(payload)),
+           "a closed ladder rejects a channel binary send");
+    expect(!ladder.send_text(molink::transport_channel::control, "ping"),
+           "a closed ladder rejects a channel text send");
+    expect(working->channel_binaries.size() == 2 &&
+               working->channel_texts.size() == 1,
+           "no channel send reaches the endpoint after close");
   }
 
   std::printf("relay ladder: %s\n", g_failures == 0 ? "PASS" : "FAIL");
