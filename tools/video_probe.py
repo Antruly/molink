@@ -77,6 +77,7 @@ from drag_probe import (  # noqa: E402 - needs the sys.path line above
     picture_age,
     session_transport,
     wait_for,
+    wait_for_carrier,
 )
 
 # A minute of film: longer than any run, so the media clock never wraps and
@@ -665,6 +666,9 @@ async def run(args: argparse.Namespace) -> int:
         # widest interval without a new picture.
         frame_gap = max((b - a for a, b in zip(times, times[1:])), default=0.0)
         age_line = picture_age(samples, since_ms=started_ms, until_ms=until_ms)
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(core.logs)
         lines = core.diag_log().read_text(errors="replace").splitlines()
         # Read the process state before the cleanup below turns a crash into
         # an ordinary stop. A host that died took the picture with it; saying

@@ -1622,6 +1622,49 @@ def selftest() -> int:
     if (len(moved["starts"]), len(moved["ends"]), moved["closes"]) != (1, 1, 0):
         failures.append(f"upgrade: the WebTransport session timeline was "
                         f"misread: {moved}")
+
+    # wait_for_carrier: a socket-only log settles to websocket after the wait
+    # window, an upgrade that lands during the wait is picked up, and a log
+    # with no session comes back empty instead of being called a socket.
+    async def carrier_wait_checks() -> list[str]:
+        problems: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = root / "empty"
+            empty.mkdir()
+            (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+            socket_only = root / "socket"
+            socket_only.mkdir()
+            (socket_only / "molink-2026-12-20.log").write_text(
+                ws_only[0] + "\n")
+            late = root / "late"
+            late.mkdir()
+            log = late / "molink-2026-12-20.log"
+            log.write_text(ws_only[0] + "\n")
+
+            async def upgrade() -> None:
+                await asyncio.sleep(0.15)
+                with log.open("a", encoding="utf-8") as handle:
+                    handle.write(with_wt[-1] + "\n")
+
+            task = asyncio.create_task(upgrade())
+            got_late = await wait_for_carrier(late, timeout=2.0, settle=1.0)
+            await task
+            got_socket = await wait_for_carrier(socket_only, timeout=2.0,
+                                                settle=0.2)
+            got_empty = await wait_for_carrier(empty, timeout=0.4, settle=0.1)
+            if got_late != "webtransport":
+                problems.append("carrier: an upgrade during the wait read "
+                                f"{got_late!r}, expected webtransport")
+            if got_socket != "websocket":
+                problems.append("carrier: a socket-only log read "
+                                f"{got_socket!r}, expected websocket")
+            if got_empty:
+                problems.append("carrier: a log with no session read "
+                                f"{got_empty!r}, expected empty")
+        return problems
+
+    failures.extend(asyncio.run(carrier_wait_checks()))
     # Gaps keep the widest windows, in the report's order.
     many = [{"seconds": 0.01 * i, "side": "client", "seen": 1,
              "dispatched": 2} for i in range(20)]
@@ -2030,6 +2073,11 @@ async def run(args: argparse.Namespace) -> int:
                                       budget_per_s=args.burst_rate_budget)
             if complaint:
                 problems.append(complaint)
+        # The page opens its session on the WebSocket and moves to
+        # WebTransport once the welcome advertises it; wait for the upgrade to
+        # settle before reading the carrier so the reported transport and the
+        # measured input belong to the same session.
+        await wait_for_carrier(core.logs)
         transport = session_transport(
             core.diag_log().read_text(errors="replace").splitlines())
         if args.require_webtransport and transport != "webtransport":

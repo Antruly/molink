@@ -78,7 +78,7 @@ from audio_page_probe import (  # noqa: E402
     wait_for_host,
     write_tone,
 )
-from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
+from drag_probe import Cdp, find_chrome, wait_for, wait_for_carrier  # noqa: E402
 
 LADDER = ("balanced", "low", "high", "balanced")
 WINDOW_SECONDS = 2.0
@@ -471,6 +471,9 @@ async def run(args: argparse.Namespace) -> int:
             )
             check(same_session,
                   f"{quality}: the host kept exactly one page session")
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(host.logs)
         transport = host_transport(host.logs)
         print(f"  transport {transport}", flush=True)
         check(transport in ("websocket", "webtransport"),

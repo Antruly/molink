@@ -85,7 +85,7 @@ from audio_quality_page_probe import (  # noqa: E402
     record_window,
     steady_analysis,
 )
-from drag_probe import Cdp, find_chrome, wait_for  # noqa: E402
+from drag_probe import Cdp, find_chrome, wait_for, wait_for_carrier  # noqa: E402
 
 # The zh-CN locale is forced on the page before connecting, so the speaker
 # button's tooltip is one of these two texts (the live profile/backend hints
@@ -498,6 +498,9 @@ async def run(args: argparse.Namespace) -> int:
         )
         check(same_session,
               "both toggles stayed on the host's one page session")
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(host.logs)
         transport = host_transport(host.logs)
         print(f"  transport {transport}", flush=True)
         check(transport in ("websocket", "webtransport"),

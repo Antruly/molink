@@ -55,6 +55,7 @@ from drag_probe import (  # noqa: E402 - sys.path above
     find_chrome,
     session_transport,
     wait_for,
+    wait_for_carrier,
 )
 from multi_viewer_probe import (  # noqa: E402 - reuse the sibling probe
     CODEC_VP8_STREAM,
@@ -532,6 +533,9 @@ async def run(args: argparse.Namespace) -> int:
               "the host built the VP8 secondary encoder beside VP9")
 
         # --- the carrier the page's session actually used ---
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(host.logs)
         lines = host.diag_log().read_text(
             errors="replace").splitlines()
         transport = session_transport(lines)

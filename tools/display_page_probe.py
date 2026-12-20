@@ -75,7 +75,13 @@ from audio_page_probe import (  # noqa: E402
     write_settings,
 )
 from display_probe import Viewer  # noqa: E402
-from drag_probe import Cdp, find_chrome, session_transport, wait_for  # noqa: E402
+from drag_probe import (  # noqa: E402
+    Cdp,
+    find_chrome,
+    session_transport,
+    wait_for,
+    wait_for_carrier,
+)
 
 # zh-CN locale is forced before connecting; the selector is labelled by
 # `session.display` and each option shows the host's monitor name.
@@ -898,6 +904,9 @@ async def run(args: argparse.Namespace) -> int:
                   f"the page canvas follows the rotated monitor (got {shape})")
 
         # --- the carrier the page's session actually used ---
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(host.logs)
         lines = host.diag_log().read_text(
             errors="replace").splitlines()
         transport = session_transport(lines)

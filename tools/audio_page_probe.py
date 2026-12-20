@@ -87,6 +87,7 @@ from drag_probe import (  # noqa: E402
     find_chrome,
     session_transport,
     wait_for,
+    wait_for_carrier,
 )
 
 NO_CODE = "audiopageprobe0c0ffee5a5a5"
@@ -662,6 +663,9 @@ async def run(args: argparse.Namespace) -> int:
 
         await asyncio.sleep(args.seconds)
 
+        # The page upgrades onto WebTransport a moment after its first
+        # WebSocket session; wait for that to settle before reading the log.
+        await wait_for_carrier(host.logs)
         transport = host_transport(host.logs)
         print(f"  transport {transport}", flush=True)
         check(transport in ("websocket", "webtransport"),

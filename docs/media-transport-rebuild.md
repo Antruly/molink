@@ -284,6 +284,31 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（其余页面探针读载体前也等升级稳定）
+
+- 0.12.553 让 `pointerlock_probe.py` 等载体稳定后再测量，但同样带
+  `--require-webtransport` 的其余页面探针仍在检查末尾直接读宿主日志：
+  `drag_probe.py`、`scroll_probe.py`、`video_probe.py`、`display_page_probe.py`、
+  `page_viewer_probe.py`、`audio_page_probe.py`、`audio_quality_page_probe.py`、
+  `audio_toggle_page_probe.py`。页面先开 WebSocket 会话、`welcome` 到达后才升级到
+  WebTransport，繁忙 runner 上这段窗口足以让它们在升级落地前读完日志，把 WT 会话
+  报成 `websocket`（与 `pointerlock-windows` 同一根因）。
+- 这八个探针在读取载体前都 `await wait_for_carrier(...)`（与 pointerlock 和两个
+  音频设置页探针同一口径）；`drag_probe.py --self-test` 增加三条 `wait_for_carrier`
+  用例：socket-only 日志在 settle 后读成 websocket、等待期间追加的 WebTransport 行
+  被读到、没有任何会话行的日志返回空而不是 websocket。
+- 证据：
+  - 九个探针的 `--self-test` 全部通过（`drag_probe` / `page_viewer_probe` /
+    `display_page_probe` / `video_probe` / `scroll_probe` / `audio_page_probe` /
+    `audio_quality_page_probe` / `audio_toggle_page_probe` / `pointerlock_probe`）。
+  - 本机真机（`xvfb-run -a`，带 OpenSSL 与 libuvcpp 1.17.0 的 `build-x11wt/molink-core`）：
+    `display_page_probe.py --require-webtransport` 全部检查通过，结尾
+    `  transport webtransport`、`ok: the page session ran over webtransport`、
+    `DISPLAY PAGE PROBE: PASS`，退出码 0；同一探针用不带 WT 设置的 `build-quic` core
+    运行仍是 `  transport websocket`、`FAIL: the page stayed on the WebSocket`，退出码 1
+    （等载体不会把缺 WT 的宿主放行）。
+- 版本 0.12.554。
+
 ### 2026-12-20（pointer lock 探针等会话载体升级后再开始测量）
 
 - main 推 `main` 后 `Functional` 的 `pointerlock-windows` 失败（run `50607083614`）：报告里
