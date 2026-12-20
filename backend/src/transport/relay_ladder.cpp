@@ -6,6 +6,8 @@
 #include <handle/uvcpp_loop.h>
 #include <handle/uvcpp_timer.h>
 
+#include "protocol/frame_packet.h"
+
 namespace molink {
 namespace {
 
@@ -248,8 +250,11 @@ void relay_ladder::stop_timer() {
 }
 
 bool relay_ladder::send_text(const std::string& text) {
-  if (!ready_ || closed_ || !active_) return false;
-  return active_->send_text(text);
+  // Legacy callers (the browser proxy forwards the page's messages through
+  // this path) use the untyped API. Text on this protocol is always control,
+  // so go through the channel overload: the leg applies its write window and
+  // control accounting only there.
+  return send_text(transport_channel::control, text);
 }
 
 bool relay_ladder::send_text(transport_channel channel,
@@ -259,8 +264,25 @@ bool relay_ladder::send_text(transport_channel channel,
 }
 
 bool relay_ladder::send_binary(const uint8_t* data, std::size_t len) {
-  if (!ready_ || closed_ || !active_) return false;
-  return active_->send_binary(data, len);
+  // Same for the legacy binary path: classify by MOLK packet header so the
+  // bytes reach the leg on the channel whose write-window share they belong
+  // to. Forwarding the untyped send instead let h2/h3 relay legs bypass
+  // admission and lose the control ledger, as in 0.12.563.
+  transport_channel channel = transport_channel::control;
+  switch (protocol::packet_stream_of(data, len)) {
+    case protocol::packet_stream::video:
+      channel = transport_channel::video;
+      break;
+    case protocol::packet_stream::audio:
+      channel = transport_channel::audio;
+      break;
+    case protocol::packet_stream::file:
+      channel = transport_channel::file;
+      break;
+    case protocol::packet_stream::control:
+      break;
+  }
+  return send_binary(channel, data, len);
 }
 
 bool relay_ladder::send_binary(transport_channel channel, const uint8_t* data,

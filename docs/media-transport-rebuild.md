@@ -284,6 +284,32 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（`relay_ladder` 旧接口按包头分类通道）
+
+- 0.12.563 让 `relay_ladder` 的按通道重载直达活动端点，但无通道的
+  `send_binary(data, len)` / `send_text(text)` 仍然原样转发到端点的旧接口。
+  `/ws/connect` 的浏览器代理（`connect_proxy`）正是用这两个旧接口转发页面流量：
+  `h2_relay_transport` / `h3_relay_transport` / `ws_transport` 的旧 `send_binary`
+  直接 `send_frame`，不走 `admit_channel`，也不把控制字节记进 `ws_control_ledger`；
+  页面经中继阶梯上传的文件块和控制消息因此绕过写入窗口，控制积压也统计不到。
+  与 `relay_transport` / `stream_transport` / `udp_relay_transport` / `juice_transport`
+  的旧接口（按 MOLK 包头分类到通道）不一致。
+- `relay_ladder` 的旧接口改为分类后走通道重载：文本一律 `control`；
+  二进制用 `protocol::packet_stream_of()` 分出 `video` / `audio` / `file` / `control`
+  （`voice` 归音频，`file_data` 归文件，无 MOLK 头的字节归控制）。
+  `molink-core-relay-ladder-test` 因此直接编入 `src/protocol/frame_packet.cpp`。
+- 证据：`molink-core-relay-ladder-test` 第 11 例新增 18 项断言（未配对/关闭后拒绝旧接口发送、
+  失败首跳收不到旧接口发送、活动端点只在按通道重载里收到：文本为 `control`；
+  `file_data` → `file`、`voice` → `audio`、`frame` → `video`、`input` → `control`、
+  无 MOLK 头的字符串 → `control`，且端点旧 `send_text`/`send_binary` 一次都没被调用），
+  输出 `relay ladder: PASS`。反向验证：把两个旧接口改回直接转发端点旧接口重编，同一用例报
+  6 项 `FAIL`（`relay ladder: FAIL`，退出 1），恢复后 `PASS`。
+  `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：142 项
+  `100% tests passed`（9 项 skip 与上轮相同）；`tools/check-version-sources.sh` 报 0.12.564。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：4.2h / 19430 周期 0 失败，RSS 峰值 47.6MB，
+  预计 12-21 20:39 结束。
+- 版本 0.12.564。
+
 ### 2026-12-21（`relay_ladder` 转发按通道发送）
 
 - `relay_ladder` 只覆盖了无通道的 `send_text(text)` / `send_binary(data, len)`，按通道的

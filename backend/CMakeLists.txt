@@ -4298,6 +4298,7 @@ endif()
 if(MOLINK_BUILD_CORE)
   add_executable(molink-core-relay-ladder-test
     tests/relay_ladder_test.cpp
+    src/protocol/frame_packet.cpp
     src/transport/relay_ladder.cpp
   )
   target_include_directories(molink-core-relay-ladder-test PRIVATE src)
