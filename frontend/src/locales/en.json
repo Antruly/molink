@@ -1241,6 +1241,9 @@
     "scan": "Scan",
     "expandAll": "Show all ({{count}})",
     "collapse": "Show less",
+    "viewMode": "View mode",
+    "listView": "List view",
+    "cardView": "Card view",
     "savedCount": "Saved {{count}}",
     "hostStatsSummary": "{{fps}} fps · {{backend}} · {{viewers}} watching"
   },
