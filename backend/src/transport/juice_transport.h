@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -42,6 +43,10 @@ class juice_transport final : public session_transport {
                    std::size_t len) override;
   uint64_t take_video_drops() override;
   std::size_t video_backlog_bytes() const override;
+  /// Control bytes handed to the ICE socket queue whose UDP write has not
+  /// completed yet. `/api/stats` reads this to tell whether a control message
+  /// is waiting behind saturated video/file datagrams.
+  std::size_t control_backlog_bytes() const override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override;
@@ -53,7 +58,8 @@ class juice_transport final : public session_transport {
   std::shared_ptr<ice_agent> agent() const { return agent_; }
 
  private:
-  bool send_message(uint8_t kind, const uint8_t* data, std::size_t len);
+  bool send_message(uint8_t kind, const uint8_t* data, std::size_t len,
+                    bool count_control);
   bool admit_channel(transport_channel channel, std::size_t len);
 
   struct fragment_set {
@@ -70,6 +76,12 @@ class juice_transport final : public session_transport {
   uint64_t video_drops_ = 0;
   uint32_t next_message_id_ = 1;
   std::map<uint32_t, fragment_set> fragments_;
+
+  /// Control bytes queued on the ICE socket and not yet handed to the kernel.
+  /// Shared with the per-datagram completions, which may run after the
+  /// transport has already reset it on close.
+  std::shared_ptr<std::atomic<std::size_t>> control_backlog_ =
+      std::make_shared<std::atomic<std::size_t>>(0);
 
   text_handler text_;
   binary_handler binary_;

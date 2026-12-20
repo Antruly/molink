@@ -70,7 +70,12 @@ class ice_agent {
 
   std::string local_description() const;
   int state() const;
-  bool send(const uint8_t* data, std::size_t len);
+  /// Send one application datagram. @p on_complete (optional) runs exactly
+  /// once: after the loop has handed the datagram to the kernel, or right
+  /// away when the datagram could not be queued. Callers use it to count
+  /// bytes still waiting in the socket queue per channel.
+  bool send(const uint8_t* data, std::size_t len,
+            std::function<void()> on_complete = {});
   /// Bytes of outbound datagrams still queued in the socket (the loop has not
   /// drained them yet). Used by the ICE session transport to bound its send
   /// window per channel instead of letting video grow the queue without limit.
@@ -114,6 +119,10 @@ class ice_agent {
   state_handler state_;
   state_handler session_state_;
   data_handler data_;
+  /// Completion of the application datagram being handed to libjuice right
+  /// now. juice_send calls the send callback synchronously, so the callback
+  /// moves it into the queued UDP send; it is empty between sends.
+  std::function<void()> send_complete_;
 };
 
 }  // namespace molink
