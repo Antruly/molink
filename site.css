@@ -422,3 +422,18 @@ button { font: inherit; color: inherit; }
 }
 .corner-badge:hover { color: #a9eefb; border-color: rgba(34, 211, 238, .6); background: rgba(34, 211, 238, .1); transform: translateY(-2px); }
 @media (max-width: 640px) { .corner-badge { display: none; } }
+
+/* ---------- globe hero hint ---------- */
+.hero-visual { position: relative; min-height: 440px; }
+.globe-hint {
+  margin-top: 22px; display: inline-flex; align-items: center; gap: 9px; padding: 10px 16px; border-radius: 999px;
+  font-size: 13px; color: #c6e9f4; background: rgba(4, 14, 22, .62); border: 1px solid rgba(34, 211, 238, .35);
+  backdrop-filter: blur(10px); box-shadow: 0 12px 34px -14px rgba(0, 0, 0, .8), 0 0 26px -10px rgba(34, 211, 238, .55);
+  transition: opacity .5s, transform .5s; animation: bob 6s ease-in-out infinite;
+}
+.globe-hint.used { opacity: .55; }
+@media (max-width: 1024px) {
+  .hero-inner { padding-top: min(78vw, 420px); }
+  .hero-visual { display: none; }
+  .globe-hint { display: none; }
+}

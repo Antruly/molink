@@ -1,16 +1,24 @@
-/* moLink hero — WebGL 3D "link lattice": a slowly turning sphere of nodes and
-   light edges with data pulses travelling along the links. No dependencies. */
+/* moLink hero — ray-traced "tech globe": a shaded sphere with procedural
+   continents, lat/lon grid, atmosphere rim and scan sweep (single fragment
+   shader raymarch), plus glowing arcs and signal packets flying between
+   nodes. Click the globe to start a connection to a random node. No deps. */
 (function () {
   'use strict';
   const canvas = document.getElementById('hero3d');
   if (!canvas) return;
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: false }) ||
+  const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true }) ||
              canvas.getContext('experimental-webgl', { alpha: true, antialias: true });
   if (!gl) { canvas.style.display = 'none'; return; }
 
-  /* ---------- deterministic PRNG ---------- */
+  const D = 3.0;                       // camera distance from globe centre
+
+  /* ---------- small math helpers ---------- */
+  function rotYv(p, a) { const c = Math.cos(a), s = Math.sin(a); return [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]; }
+  function rotXv(p, a) { const c = Math.cos(a), s = Math.sin(a); return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c]; }
+  function toView(local, yaw, tilt) { return rotXv(rotYv(local, yaw), tilt); }
+  function norm(p) { const l = Math.hypot(p[0], p[1], p[2]) || 1; return [p[0] / l, p[1] / l, p[2] / l]; }
   function mulberry32(a) {
     return function () {
       a |= 0; a = (a + 0x6d2b79f5) | 0;
@@ -21,233 +29,453 @@
   }
   const rnd = mulberry32(20261221);
 
-  /* ---------- geometry ---------- */
-  const nodes = [];   // [x,y,z]
-  const phases = [];  // per-node phase
-  const edges = [];   // [i, j, phase]
-
-  // Fibonacci sphere with slight jitter
-  const N = 170;
+  /* ---------- node cloud on the unit sphere ---------- */
+  const NODES = 64;
+  const nodes = [];
   const ga = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < N; i++) {
-    const y = 1 - (i / (N - 1)) * 2;
+  for (let i = 0; i < NODES; i++) {
+    const y = 1 - (i / (NODES - 1)) * 2;
     const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const th = ga * i;
-    const jitter = 0.055;
-    const rad = 1 + (rnd() - 0.5) * 0.12;
-    nodes.push([
-      Math.cos(th) * r * rad + (rnd() - 0.5) * jitter,
-      y * rad + (rnd() - 0.5) * jitter,
-      Math.sin(th) * r * rad + (rnd() - 0.5) * jitter,
-    ]);
-    phases.push(rnd());
+    const th = ga * i + 0.35;
+    nodes.push([Math.cos(th) * r, y, Math.sin(th) * r]);
   }
-  // edges between nearby nodes
-  const maxD = 0.36, maxD2 = maxD * maxD;
-  for (let i = 0; i < N; i++) {
-    for (let j = i + 1; j < N; j++) {
-      const dx = nodes[i][0] - nodes[j][0], dy = nodes[i][1] - nodes[j][1], dz = nodes[i][2] - nodes[j][2];
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < maxD2) {
-        let p = (phases[i] + phases[j]) * 0.5 + 0.17 * rnd();
-        p -= Math.floor(p);
-        edges.push([i, j, p]);
-      }
-    }
-  }
-  // two tilted orbit rings
-  function addRing(radius, tilt, yaw, count) {
-    const start = nodes.length;
-    const ct = Math.cos(tilt), st = Math.sin(tilt), cy = Math.cos(yaw), sy = Math.sin(yaw);
-    for (let k = 0; k < count; k++) {
-      const a = (k / count) * Math.PI * 2;
-      let x = Math.cos(a) * radius, y = 0, z = Math.sin(a) * radius;
-      // tilt around X then yaw around Y
-      const y1 = y * ct - z * st, z1 = y * st + z * ct;
-      const x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
-      nodes.push([x2, y1, z2]);
-      phases.push(k / count);
-    }
-    for (let k = 0; k < count; k++) {
-      const a = start + k, b = start + ((k + 1) % count);
-      let p = (phases[a] + phases[b]) * 0.5; p -= Math.floor(p);
-      edges.push([a, b, p]);
-    }
-  }
-  addRing(1.42, 1.15, 0.35, 56);
-  addRing(1.56, 0.45, -0.8, 64);
-
-  const pointPos = new Float32Array(N * 0 + nodes.length * 3);
-  const pointPhase = new Float32Array(nodes.length);
-  nodes.forEach((n, i) => {
-    pointPos[i * 3] = n[0]; pointPos[i * 3 + 1] = n[1]; pointPos[i * 3 + 2] = n[2];
-    pointPhase[i] = phases[i];
-  });
-  const linePos = new Float32Array(edges.length * 6);
-  const linePhase = new Float32Array(edges.length * 2);
-  edges.forEach((e, k) => {
-    const a = nodes[e[0]], b = nodes[e[1]];
-    linePos.set(a, k * 6); linePos.set(b, k * 6 + 3);
-    linePhase[k * 2] = e[2]; linePhase[k * 2 + 1] = e[2];
-  });
 
   /* ---------- shaders ---------- */
-  const PREC = 'precision mediump float;\n';
-  const ROT = `
-    mat3 rotY(float a){ float c=cos(a), s=sin(a); return mat3(c,0.0,-s, 0.0,1.0,0.0, s,0.0,c); }
-    mat3 rotX(float a){ float c=cos(a), s=sin(a); return mat3(1.0,0.0,0.0, 0.0,c,s, 0.0,-s,c); }
-  `;
-  const VERT = `
-    attribute vec3 aPos;
-    attribute float aPhase;
-    uniform float uTime, uYaw, uPitch, uAspect, uPointSize, uLineMode;
-    varying float vFade; varying float vPulse; varying float vMix;
-    ${ROT}
-    void main() {
-      vec3 p = rotX(uPitch) * rotY(uYaw) * aPos;
-      float cam = 3.1;
-      float persp = 1.8 / (cam - p.z);
-      gl_Position = vec4(p.x * persp / uAspect, p.y * persp, 0.0, 1.0);
-      float depth01 = clamp((p.z + 1.9) / 3.8, 0.0, 1.0);
-      vMix = clamp((p.y + 1.9) / 3.8, 0.0, 1.0);
-      vFade = smoothstep(0.15, 1.0, depth01);
-      if (uLineMode > 0.5) {
-        float w = sin(uTime * 1.25 + aPhase * 6.2831853);
-        vPulse = 0.14 + 0.86 * pow(max(w, 0.0), 8.0);
-        gl_PointSize = 1.0;
-      } else {
-        float tw = 0.62 + 0.38 * sin(uTime * 1.5 + aPhase * 6.2831853 * 2.0);
-        vPulse = tw;
-        gl_PointSize = uPointSize * persp * (0.75 + 0.55 * tw);
-      }
-    }
-  `;
-  const FRAG_POINT = `
-    precision mediump float;
-    varying float vFade; varying float vPulse; varying float vMix;
-    uniform vec3 uColA, uColB;
-    void main() {
-      vec2 c = gl_PointCoord - 0.5;
-      float r = length(c);
-      float a = smoothstep(0.5, 0.05, r);
-      a = pow(a, 2.0);
-      vec3 col = mix(uColA, uColB, vMix);
-      col += vec3(0.35) * (1.0 - smoothstep(0.0, 0.22, r));
-      gl_FragColor = vec4(col * (0.55 + 0.75 * vPulse), a * vFade * (0.55 + 0.45 * vPulse));
-    }
-  `;
-  const FRAG_LINE = `
-    precision mediump float;
-    varying float vFade; varying float vPulse; varying float vMix;
-    uniform vec3 uColA, uColB;
-    void main() {
-      vec3 col = mix(uColA, uColB, vMix) * (0.6 + 1.4 * vPulse);
-      gl_FragColor = vec4(col, (0.16 + 0.84 * vPulse) * vFade * 0.55);
-    }
-  `;
   function compile(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-      console.warn('shader', gl.getShaderInfoLog(s));
-      return null;
-    }
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn('shader', gl.getShaderInfoLog(s)); return null; }
     return s;
   }
-  function program(vs, fs) {
-    const v = compile(gl.VERTEX_SHADER, vs), f = compile(gl.FRAGMENT_SHADER, fs);
+  function link(vsSrc, fsSrc) {
+    const v = compile(gl.VERTEX_SHADER, vsSrc), f = compile(gl.FRAGMENT_SHADER, fsSrc);
     if (!v || !f) return null;
     const p = gl.createProgram();
     gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(p)); return null; }
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn('link', gl.getProgramInfoLog(p)); return null; }
     return p;
   }
-  const progPoint = program(VERT, FRAG_POINT);
-  const progLine = program(VERT, FRAG_LINE);
-  if (!progPoint || !progLine) { canvas.style.display = 'none'; return; }
 
-  function makeBuf(arr) {
-    const b = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-    return b;
+  const VS_QUAD = 'attribute vec2 aQuad; void main(){ gl_Position = vec4(aQuad, 0.0, 1.0); }';
+  const FS_GLOBE = `
+precision highp float;
+uniform vec2 uRes, uCenter;
+uniform float uRadius, uYaw, uTilt, uTime;
+uniform vec3 uLight;
+uniform sampler2D uLand;
+uniform float uHasLand;
+const float D = 3.0;
+
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float hash31(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float vnoise(vec3 x){
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash31(i), hash31(i + vec3(1,0,0)), f.x),
+                 mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
+                 mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p){
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 3; i++) { s += a * vnoise(p); p = p * 2.07 + vec3(3.1, 1.7, 5.3); a *= 0.5; }
+  return s;
+}
+mat3 rotY(float a){ float c = cos(a), s = sin(a); return mat3(c,0.0,-s, 0.0,1.0,0.0, s,0.0,c); }
+mat3 rotX(float a){ float c = cos(a), s = sin(a); return mat3(1.0,0.0,0.0, 0.0,c,s, 0.0,-s,c); }
+
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);   // px from top-left
+  vec2 q = (p - uCenter) / uRadius; q.y = -q.y;
+  vec3 ro = vec3(0.0, 0.0, D);
+  vec3 rd = normalize(vec3(q, -D));
+
+  // star field
+  vec2 sg = floor(p / 3.0);
+  float sh = hash21(sg);
+  vec3 col = vec3(0.0);
+  float alpha = 0.0;
+  if (sh > 0.9965) {
+    float tw = 0.55 + 0.45 * sin(uTime * (0.8 + sh) + sh * 47.0);
+    vec3 sc = mix(vec3(0.40, 0.78, 0.95), vec3(0.80, 0.62, 1.0), hash21(sg + 7.0));
+    col += sc * tw * 0.55;
+    alpha = max(alpha, 0.55 * tw);
   }
-  const bufPointPos = makeBuf(pointPos), bufPointPhase = makeBuf(pointPhase);
-  const bufLinePos = makeBuf(linePos), bufLinePhase = makeBuf(linePhase);
 
-  const UNIFORMS = ['uTime', 'uYaw', 'uPitch', 'uAspect', 'uPointSize', 'uLineMode', 'uColA', 'uColB'];
-  function locs(p) { const o = {}; UNIFORMS.forEach(n => o[n] = gl.getUniformLocation(p, n)); return o; }
-  const locPoint = locs(progPoint), locLine = locs(progLine);
-  const aPosPoint = gl.getAttribLocation(progPoint, 'aPos'), aPhasePoint = gl.getAttribLocation(progPoint, 'aPhase');
-  const aPosLine = gl.getAttribLocation(progLine, 'aPos'), aPhaseLine = gl.getAttribLocation(progLine, 'aPhase');
+  float b = dot(ro, rd);
+  float c = dot(ro, ro) - 1.0;
+  float disc = b * b - c;
+  float dmin = length(ro - rd * dot(ro, rd));
+
+  if (disc > 0.0) {
+    float t = -b - sqrt(disc);
+    vec3 pw = ro + rd * t;
+    vec3 n = normalize(pw);
+    vec3 v = normalize(ro - pw);
+    vec3 L = normalize(uLight);
+
+    mat3 inv = rotY(-uYaw) * rotX(-uTilt);
+    vec3 lp = inv * n;
+    float lat = asin(clamp(lp.y, -1.0, 1.0));
+    float lon = atan(lp.z, lp.x);
+
+    // real continents from an equirectangular land mask
+    vec2 uv = vec2(lon / 6.2831853 + 0.5, 1.0 - (lat / 3.14159265 + 0.5));
+    uv.x = clamp(uv.x, 0.002, 0.998);
+    uv.y = clamp(uv.y, 0.004, 0.996);
+    float lt = texture2D(uLand, uv).r;
+    float land;
+    float coast = 0.0;
+    if (uHasLand > 0.5) {
+      land = smoothstep(0.38, 0.62, lt);
+      float e = 0.0035;
+      float cx2 = texture2D(uLand, uv + vec2(e, 0.0)).r;
+      float cy2 = texture2D(uLand, uv + vec2(0.0, e)).r;
+      coast = clamp((abs(lt - cx2) + abs(lt - cy2)) * 2.2, 0.0, 1.0);
+    } else {
+      float nz = fbm(lp * 1.85 + vec3(2.7, 5.1, 1.3));
+      land = smoothstep(0.495, 0.545, nz);
+    }
+
+    vec3 ocean = vec3(0.008, 0.036, 0.066);
+    vec3 landC = vec3(0.038, 0.150, 0.185);
+    float tex = 0.84 + 0.30 * vnoise(lp * 7.0);
+    vec3 base = mix(ocean, landC * tex, land);
+
+    // lat / lon grid
+    float stepA = 3.14159265 / 13.0;
+    float fl = fract(lat / stepA), fo = fract(lon / stepA);
+    float dlat = min(fl, 1.0 - fl) * stepA;
+    float dlon = min(fo, 1.0 - fo) * stepA * max(0.25, cos(lat));
+    float gline = max(1.0 - smoothstep(0.0, 0.014, dlat), 1.0 - smoothstep(0.0, 0.014, dlon));
+    base += gline * vec3(0.06, 0.34, 0.44) * 0.42;
+
+    // dot matrix over land
+    vec2 cell = vec2(lon, lat) / stepA;
+    vec2 fc = fract(cell) - 0.5;
+    float dm = 1.0 - smoothstep(0.20, 0.34, length(fc));
+    base += land * dm * vec3(0.14, 0.60, 0.72) * 0.38;
+
+    // glowing coastline
+    base += coast * vec3(0.30, 0.86, 1.0) * 0.85;
+
+    // scan sweep
+    float sweep = exp(-pow((lat - sin(uTime * 0.33) * 1.25) * 15.0, 2.0));
+    base += sweep * vec3(0.10, 0.55, 0.66) * 0.35;
+
+    // lighting: lambert + blinn spec + fresnel rim
+    float ndl = max(dot(n, L), 0.0);
+    col = base * (0.20 + 1.05 * ndl);
+    float spec = pow(max(dot(normalize(L + v), n), 0.0), 52.0) * 0.55;
+    col += spec * vec3(0.72, 0.92, 1.0);
+    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    col += rim * vec3(0.10, 0.52, 0.68) * (0.35 + 0.65 * ndl);
+    col += vec3(0.01, 0.05, 0.09) * (1.0 - smoothstep(0.0, 0.4, ndl));
+    alpha = 1.0;
+  } else {
+    // atmosphere halo outside the sphere
+    float h = exp(-(dmin - 1.0) * 8.5);
+    col += vec3(0.05, 0.34, 0.50) * h * 0.55;
+    col += vec3(0.10, 0.30, 0.60) * exp(-(dmin - 1.0) * 2.2) * 0.10;
+    alpha = clamp(alpha + h * 0.60, 0.0, 1.0);
+  }
+
+  col *= alpha;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+  const VS_TOOL = `
+attribute vec3 aPos;
+attribute float aSize, aAlpha;
+attribute vec3 aColor;
+uniform vec2 uRes, uCenter;
+uniform float uRadius, uDpr;
+varying float vAlpha;
+varying vec3 vColor;
+const float D = 3.0;
+void main(){
+  float k = D / (D - aPos.z);
+  vec2 p = vec2(uCenter.x + uRadius * aPos.x * k, uCenter.y - uRadius * aPos.y * k);
+  vec2 ndc = vec2(p.x / uRes.x * 2.0 - 1.0, 1.0 - p.y / uRes.y * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  gl_PointSize = aSize * uDpr * k;
+  vAlpha = aAlpha;
+  vColor = aColor;
+}
+`;
+  const FS_POINT = `
+precision mediump float;
+varying float vAlpha; varying vec3 vColor;
+void main(){
+  vec2 c = gl_PointCoord - 0.5;
+  float r = length(c);
+  float a = smoothstep(0.5, 0.05, r);
+  a = a * a;
+  vec3 col = vColor * (1.0 + 1.6 * (1.0 - smoothstep(0.0, 0.25, r)));
+  gl_FragColor = vec4(col * vAlpha * a, vAlpha * a);
+}
+`;
+  const FS_LINE = `
+precision mediump float;
+varying float vAlpha; varying vec3 vColor;
+void main(){ gl_FragColor = vec4(vColor * vAlpha, vAlpha); }
+`;
+
+  const progGlobe = link(VS_QUAD, FS_GLOBE);
+  const progPoint = link(VS_TOOL, FS_POINT);
+  const progLine = link(VS_TOOL, FS_LINE);
+  if (!progGlobe || !progPoint || !progLine) { canvas.style.display = 'none'; return; }
+
+  /* ---------- buffers ---------- */
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+  const MAXV = 3200;                    // vertices per dynamic batch
+  const STRIDE = 8;                     // pos3 + size + alpha + color3
+  const dynData = new Float32Array(MAXV * STRIDE);
+  const dynBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, dynData.byteLength, gl.DYNAMIC_DRAW);
+
+  // land mask texture (equirectangular, north at top)
+  const landTex = gl.createTexture();
+  let landReady = false;
+  gl.bindTexture(gl.TEXTURE_2D, landTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array([0]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  (function () {
+    const img = new Image();
+    img.onload = function () {
+      gl.bindTexture(gl.TEXTURE_2D, landTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, gl.LUMINANCE, gl.UNSIGNED_BYTE, img);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      landReady = true;
+    };
+    img.src = 'media/earth-mask.png';
+  })();
+
+  /* ---------- uniforms ---------- */
+  const gU = {
+    res: gl.getUniformLocation(progGlobe, 'uRes'), center: gl.getUniformLocation(progGlobe, 'uCenter'),
+    radius: gl.getUniformLocation(progGlobe, 'uRadius'), yaw: gl.getUniformLocation(progGlobe, 'uYaw'),
+    tilt: gl.getUniformLocation(progGlobe, 'uTilt'), time: gl.getUniformLocation(progGlobe, 'uTime'),
+    light: gl.getUniformLocation(progGlobe, 'uLight'),
+    land: gl.getUniformLocation(progGlobe, 'uLand'), hasLand: gl.getUniformLocation(progGlobe, 'uHasLand')
+  };
+  const quadLoc = gl.getAttribLocation(progGlobe, 'aQuad');
+  function toolLocs(p) {
+    return {
+      res: gl.getUniformLocation(p, 'uRes'), center: gl.getUniformLocation(p, 'uCenter'),
+      radius: gl.getUniformLocation(p, 'uRadius'), dpr: gl.getUniformLocation(p, 'uDpr'),
+      pos: gl.getAttribLocation(p, 'aPos'), size: gl.getAttribLocation(p, 'aSize'),
+      alpha: gl.getAttribLocation(p, 'aAlpha'), color: gl.getAttribLocation(p, 'aColor')
+    };
+  }
+  const pU = toolLocs(progPoint), lU = toolLocs(progLine);
 
   /* ---------- state ---------- */
-  let W = 1, H = 1, dpr = 1;
-  let yaw = 0.6, pitch = 0.35;
-  let mouseYaw = 0, mousePitch = 0, tYaw = 0, tPitch = 0;
-  let running = true, raf = 0, last = 0, t = 0;
+  let W = 1, H = 1, dpr = 1, cx = 1, cy = 1, R = 1;
+  let yaw = 0.4, tilt = 0.38, t = 0, running = true, raf = 0, last = 0;
+  const parallax = { x: 0, y: 0, tx: 0, ty: 0 };
+  const ARC_LIFE = 5.2;
+  let arcs = [];             // {a, b, t0}
+  let ring = [];             // click ring pulses: {p, t0}
+  let lastAuto = 0;
 
-  function resize() {
+  function layout() {
     const rect = canvas.getBoundingClientRect();
-    W = Math.max(1, rect.width); H = Math.max(1, rect.height);
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.floor(W * dpr), h = Math.floor(H * dpr);
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    W = Math.max(1, Math.round(rect.width)); H = Math.max(1, Math.round(rect.height));
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    if (W > 900) { cx = W * 0.70; cy = H * 0.50; R = Math.min(H * 0.34, W * 0.22); }
+    else { cx = W * 0.5; cy = Math.min(H * 0.30, W * 0.5); R = Math.min(W * 0.36, H * 0.26); }
+  }
+
+  function slerp(a, b, s) {
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    d = Math.max(-1, Math.min(1, d));
+    const om = Math.acos(d);
+    if (om < 1e-4) return a.slice();
+    const so = Math.sin(om);
+    const k1 = Math.sin((1 - s) * om) / so, k2 = Math.sin(s * om) / so;
+    return [a[0] * k1 + b[0] * k2, a[1] * k1 + b[1] * k2, a[2] * k1 + b[2] * k2];
+  }
+  function arcHeight(a, b) {
+    const d = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+    return 0.10 + 0.30 * (Math.acos(d) / Math.PI);
+  }
+
+  /* ---------- tool geometry builder ---------- */
+  let lineVerts = [];   // LINES pairs (8 floats per vertex)
+  let pointVerts = [];
+  function pushVert(arr, pos, size, alpha, r, g, b) {
+    arr.push(pos[0], pos[1], pos[2], size, alpha, r, g, b);
+  }
+  function bindToolAttrs(p, loc) {
+    const B = STRIDE * 4;
+    gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf);
+    gl.enableVertexAttribArray(loc.pos); gl.vertexAttribPointer(loc.pos, 3, gl.FLOAT, false, B, 0);
+    gl.enableVertexAttribArray(loc.size); gl.vertexAttribPointer(loc.size, 1, gl.FLOAT, false, B, 12);
+    gl.enableVertexAttribArray(loc.alpha); gl.vertexAttribPointer(loc.alpha, 1, gl.FLOAT, false, B, 16);
+    gl.enableVertexAttribArray(loc.color); gl.vertexAttribPointer(loc.color, 3, gl.FLOAT, false, B, 20);
+  }
+
+  /* ---------- per-frame geometry ---------- */
+  const SEG = 44;
+  function buildTools() {
+    lineVerts = []; pointVerts = [];
+    const now = t;
+    arcs = arcs.filter((a) => now - a.t0 < ARC_LIFE);
+
+    // static nodes
+    for (let i = 0; i < nodes.length; i++) {
+      const v = toView(nodes[i], yaw + parallax.x, tilt + parallax.y);
+      const vis = v[2] < 0 ? 0.12 : 1.0;
+      const tw = 0.55 + 0.45 * Math.sin(t * 1.6 + i * 1.7);
+      pushVert(pointVerts, v, 5.2, (0.35 + 0.45 * tw) * vis, 0.22, 0.85, 0.95);
+    }
+
+    // arcs
+    for (const arc of arcs) {
+      const age = now - arc.t0;
+      const fade = age < 0.25 ? Math.max(0, age / 0.25) : (age > ARC_LIFE - 1.0 ? Math.max(0, (ARC_LIFE - age) / 1.0) : 1);
+      const h = arcHeight(arc.a, arc.b);
+      const T = 1.15, Rr = 0.85, gap = 0.35, cycle = T + gap + Rr + gap;
+      const phase = age % cycle;
+      let pktS = -1, replyS = -1;
+      if (phase < T) pktS = phase / T;
+      else if (phase > T + gap && phase < T + gap + Rr) replyS = (phase - T - gap) / Rr;
+
+      let prev = null;
+      for (let i = 0; i <= SEG; i++) {
+        const s = i / SEG;
+        const base = slerp(arc.a, arc.b, s);
+        const lift = 1.0 + h * Math.sin(Math.PI * s);
+        const v = toView([base[0] * lift, base[1] * lift, base[2] * lift], yaw + parallax.x, tilt + parallax.y);
+        const occ = (v[2] < 0 && (v[0] * v[0] + v[1] * v[1]) < 1.0) ? 0.07 : 1.0;
+        let bright = 0.10;
+        if (pktS >= 0) {
+          const trail = Math.exp(-Math.pow((s - pktS) / 0.10, 2));
+          const head = Math.exp(-Math.pow((s - pktS) / 0.022, 2));
+          bright = Math.max(bright, 0.20 + 1.3 * trail + 1.8 * head);
+        }
+        if (replyS >= 0) {
+          const sr = 1 - replyS;
+          const trail = Math.exp(-Math.pow((s - sr) / 0.085, 2));
+          bright = Math.max(bright, 0.18 + 1.15 * trail);
+        }
+        const al = Math.min(1.0, bright * fade) * occ;
+        const col = [0.28 + 0.5 * Math.min(1, bright), 0.86, 0.97];
+        if (prev) {
+          pushVert(lineVerts, prev.v, 1, prev.al, prev.c[0], prev.c[1], prev.c[2]);
+          pushVert(lineVerts, v, 1, al, col[0], col[1], col[2]);
+        }
+        prev = { v, al, c: col };
+      }
+
+      // packets as glowing points
+      function packetPoint(s, dir) {
+        if (s < 0 || s > 1) return;
+        for (let k = 0; k < 3; k++) {
+          const sk = Math.max(0, s - dir * k * 0.035);
+          const b2 = slerp(arc.a, arc.b, sk);
+          const l2 = 1.0 + h * Math.sin(Math.PI * sk);
+          const vv = toView([b2[0] * l2, b2[1] * l2, b2[2] * l2], yaw + parallax.x, tilt + parallax.y);
+          const occ = (vv[2] < 0 && (vv[0] * vv[0] + vv[1] * vv[1]) < 1.0) ? 0.12 : 1.0;
+          pushVert(pointVerts, vv, k === 0 ? 11 : 6, (k === 0 ? 1.0 : 0.5) * fade * occ, 0.78, 0.97, 1.0);
+        }
+      }
+      if (pktS >= 0) packetPoint(pktS, 1);
+      if (replyS >= 0) packetPoint(1 - replyS, -1);
+
+      // endpoint halo pulses
+      const va = toView(arc.a, yaw + parallax.x, tilt + parallax.y);
+      const vb = toView(arc.b, yaw + parallax.x, tilt + parallax.y);
+      const pu = 0.5 + 0.5 * Math.sin(t * 4.0);
+      pushVert(pointVerts, va, 16 + 6 * pu, 0.35 * fade, 0.25, 0.9, 1.0);
+      pushVert(pointVerts, vb, 16 + 6 * pu, 0.35 * fade, 0.45, 0.65, 1.0);
+    }
+
+    // click ripples
+    ring = ring.filter((r) => now - r.t0 < 1.2);
+    for (const r of ring) {
+      const k = (now - r.t0) / 1.2;
+      const v = toView(r.p, yaw + parallax.x, tilt + parallax.y);
+      pushVert(pointVerts, v, 10 + 46 * k, (1 - k) * 0.8, 0.5, 0.95, 1.0);
+    }
+  }
+
+  /* ---------- render ---------- */
+  function drawGlobe() {
+    gl.useProgram(progGlobe);
+    gl.disable(gl.BLEND);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.enableVertexAttribArray(quadLoc);
+    gl.vertexAttribPointer(quadLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform2f(gU.res, canvas.width, canvas.height);
+    gl.uniform2f(gU.center, cx * dpr, cy * dpr);
+    gl.uniform1f(gU.radius, R * dpr);
+    gl.uniform1f(gU.yaw, yaw + parallax.x);
+    gl.uniform1f(gU.tilt, tilt + parallax.y);
+    gl.uniform1f(gU.time, t);
+    const la = Math.sin(t * 0.12) * 0.45;
+    gl.uniform3f(gU.light, -0.55 * Math.cos(la) + 0.15, 0.55, 0.72 + 0.2 * Math.sin(la));
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, landTex);
+    gl.uniform1i(gU.land, 0);
+    gl.uniform1f(gU.hasLand, landReady ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disableVertexAttribArray(quadLoc);
+  }
+
+  function drawTools() {
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    if (lineVerts.length && lineVerts.length / STRIDE <= MAXV) {
+      gl.useProgram(progLine);
+      gl.uniform2f(lU.res, canvas.width, canvas.height);
+      gl.uniform2f(lU.center, cx * dpr, cy * dpr);
+      gl.uniform1f(lU.radius, R * dpr);
+      gl.uniform1f(lU.dpr, dpr);
+      bindToolAttrs(progLine, lU);
+      dynData.set(lineVerts, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dynData.subarray(0, lineVerts.length));
+      gl.drawArrays(gl.LINES, 0, lineVerts.length / STRIDE);
+    }
+
+    if (pointVerts.length && pointVerts.length / STRIDE <= MAXV) {
+      gl.useProgram(progPoint);
+      gl.uniform2f(pU.res, canvas.width, canvas.height);
+      gl.uniform2f(pU.center, cx * dpr, cy * dpr);
+      gl.uniform1f(pU.radius, R * dpr);
+      gl.uniform1f(pU.dpr, dpr);
+      bindToolAttrs(progPoint, pU);
+      dynData.set(pointVerts, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dynData.subarray(0, pointVerts.length));
+      gl.drawArrays(gl.POINTS, 0, pointVerts.length / STRIDE);
+    }
+  }
+
+  function render() {
     gl.viewport(0, 0, canvas.width, canvas.height);
-  }
-
-  function bindPointAttrs() {
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufPointPos);
-    gl.enableVertexAttribArray(aPosPoint);
-    gl.vertexAttribPointer(aPosPoint, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufPointPhase);
-    gl.enableVertexAttribArray(aPhasePoint);
-    gl.vertexAttribPointer(aPhasePoint, 1, gl.FLOAT, false, 0, 0);
-  }
-  function bindLineAttrs() {
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufLinePos);
-    gl.enableVertexAttribArray(aPosLine);
-    gl.vertexAttribPointer(aPosLine, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufLinePhase);
-    gl.enableVertexAttribArray(aPhaseLine);
-    gl.vertexAttribPointer(aPhaseLine, 1, gl.FLOAT, false, 0, 0);
-  }
-
-  function draw() {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.disable(gl.DEPTH_TEST);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-
-    const aspect = W / H;
-    const pointSize = Math.max(2.2, 3.4 * dpr * Math.min(1.25, W / 900));
-
-    // lines
-    gl.useProgram(progLine);
-    gl.uniform1f(locLine.uTime, t);
-    gl.uniform1f(locLine.uYaw, yaw + mouseYaw);
-    gl.uniform1f(locLine.uPitch, pitch + mousePitch);
-    gl.uniform1f(locLine.uAspect, aspect);
-    gl.uniform1f(locLine.uPointSize, pointSize);
-    gl.uniform1f(locLine.uLineMode, 1);
-    gl.uniform3f(locLine.uColA, 0.13, 0.83, 0.93);
-    gl.uniform3f(locLine.uColB, 0.23, 0.51, 0.96);
-    bindLineAttrs();
-    gl.drawArrays(gl.LINES, 0, linePos.length / 3);
-
-    // points
-    gl.useProgram(progPoint);
-    gl.uniform1f(locPoint.uTime, t);
-    gl.uniform1f(locPoint.uYaw, yaw + mouseYaw);
-    gl.uniform1f(locPoint.uPitch, pitch + mousePitch);
-    gl.uniform1f(locPoint.uAspect, aspect);
-    gl.uniform1f(locPoint.uPointSize, pointSize);
-    gl.uniform1f(locPoint.uLineMode, 0);
-    gl.uniform3f(locPoint.uColA, 0.25, 0.90, 0.98);
-    gl.uniform3f(locPoint.uColB, 0.45, 0.62, 1.0);
-    bindPointAttrs();
-    gl.drawArrays(gl.POINTS, 0, pointPos.length / 3);
+    buildTools();
+    drawGlobe();
+    drawTools();
   }
 
   function frame(now) {
@@ -257,40 +485,86 @@
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     t += dt;
-    yaw += dt * 0.085;
-    pitch = 0.32 + Math.sin(t * 0.18) * 0.10;
-    // ease mouse parallax
-    mouseYaw += (tYaw - mouseYaw) * Math.min(1, dt * 3.5);
-    mousePitch += (tPitch - mousePitch) * Math.min(1, dt * 3.5);
-    draw();
+    yaw += dt * 0.10;
+    parallax.x += (parallax.tx - parallax.x) * Math.min(1, dt * 3.0);
+    parallax.y += (parallax.ty - parallax.y) * Math.min(1, dt * 3.0);
+    if (t - lastAuto > 2.6 && arcs.length < 4) { lastAuto = t; autoArc(); }
+    render();
   }
 
-  function start() {
-    if (reduced) { resize(); draw(); return; }
-    if (!raf) { last = 0; raf = requestAnimationFrame(frame); }
+  function spawn(a, b) {
+    arcs.push({ a: a.slice(), b: b.slice(), t0: t });
+    if (arcs.length > 5) arcs.shift();
   }
-  function stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; running = true; }
+  function autoArc() {
+    const i = Math.floor(rnd() * nodes.length);
+    let j = Math.floor(rnd() * nodes.length);
+    if (j === i) j = (j + 7) % nodes.length;
+    spawn(nodes[i], nodes[j]);
+  }
 
-  /* ---------- wiring ---------- */
-  resize();
-  window.addEventListener('resize', () => { resize(); if (reduced) draw(); });
+  /* ---------- interaction ---------- */
+  const hint = document.getElementById('globe-hint');
+  function pick(e) {
+    const r = canvas.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const q = [(px - cx) / R, -(py - cy) / R];
+    const rd = norm([q[0], q[1], -D]);
+    const b = D * rd[2];
+    const c = D * D - 1;
+    const disc = b * b - c;
+    if (disc <= 0) return null;
+    const tt = -b - Math.sqrt(disc);
+    const pw = [rd[0] * tt, rd[1] * tt, D + rd[2] * tt];
+    const lx = rotXv(pw, -(tilt + parallax.y));
+    return norm(rotYv(lx, -(yaw + parallax.x)));
+  }
+  function onClick(e) {
+    if (e.target.closest && e.target.closest('a,button,input,textarea,select')) return;
+    const local = pick(e);
+    if (!local) return;
+    let ni = 0, best = -2;
+    for (let i = 0; i < nodes.length; i++) {
+      const d = nodes[i][0] * local[0] + nodes[i][1] * local[1] + nodes[i][2] * local[2];
+      if (d > best) { best = d; ni = i; }
+    }
+    let nj = Math.floor(rnd() * nodes.length);
+    if (nj === ni) nj = (nj + 11) % nodes.length;
+    ring.push({ p: local, t0: t });
+    spawn(local, nodes[nj]);
+    if (hint) hint.classList.add('used');
+  }
+
+  /* ---------- boot ---------- */
+  layout();
+  canvas.parentElement.addEventListener('click', onClick);
+  window.addEventListener('resize', () => { layout(); if (reduced) render(); });
 
   const hero = canvas.closest('.hero') || canvas.parentElement;
-  hero.addEventListener('pointermove', (e) => {
-    const r = hero.getBoundingClientRect();
-    const px = (e.clientX - r.left) / r.width - 0.5;
-    const py = (e.clientY - r.top) / r.height - 0.5;
-    tYaw = px * 0.7; tPitch = -py * 0.45;
-  });
-  hero.addEventListener('pointerleave', () => { tYaw = 0; tPitch = 0; });
+  if (!reduced) {
+    hero.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const r = hero.getBoundingClientRect();
+      parallax.tx = ((e.clientX - r.left) / r.width - 0.5) * 0.35;
+      parallax.ty = ((e.clientY - r.top) / r.height - 0.5) * 0.15;
+    });
+    hero.addEventListener('pointerleave', () => { parallax.tx = 0; parallax.ty = 0; });
+  }
+
+  // seed arcs so the first frame already has motion
+  autoArc();
+  spawn(nodes[5], nodes[(5 + 23) % nodes.length]);
+  arcs.forEach((a, i) => { a.t0 = -i * 1.7; });
+  lastAuto = t;
+
+  function start() { if (reduced) return; if (!raf) { last = 0; raf = requestAnimationFrame(frame); } }
+  function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; }
 
   if ('IntersectionObserver' in window) {
-    new IntersectionObserver((entries) => {
-      entries.forEach((en) => { if (en.isIntersecting) start(); else stop(); });
-    }, { threshold: 0.01 }).observe(canvas);
-  } else { start(); }
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { stop(); } else { start(); }
-  });
-  start();
+    new IntersectionObserver((es) => es.forEach((en) => en.isIntersecting ? start() : stop()), { threshold: 0.01 }).observe(canvas);
+  } else start();
+  document.addEventListener('visibilitychange', () => document.hidden ? stop() : start());
+  if (reduced) { t = 1.6; arcs.forEach((a, i) => { a.t0 = -2 - i; }); render(); }
+  else start();
+  window.__molinkGlobe = { arcs: function () { return arcs.length; }, t: function () { return t; }, pick: function (x, y) { return pick({ clientX: x, clientY: y }); } };
 })();
