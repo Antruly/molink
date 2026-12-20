@@ -2,7 +2,7 @@
 
 > 协议版本：**1**（`kProtocolVersion`）
 > 对应实现：`backend/src/protocol/frame_packet.h`、`frontend/src/lib/protocol.ts`
-> 状态：一阶段。真实抓屏、输入注入、UDP 直连与 WebRTC 尚未接入，但字节布局已经冻结。
+> 状态：协议版本 1 的字节布局已经冻结。真实抓屏、输入注入、UDP/QUIC/WebTransport 与 WebRTC 均已接入；各传输的接入情况见 `docs/media-transport-rebuild.md`，WebRTC 的现状见 `docs/webrtc-spike.md`。
 
 本文是**唯一权威**的线上格式说明。C++ 与 TypeScript 两份实现都以本文件为准；两者不一致时是缺陷，不是选择。
 
@@ -12,7 +12,7 @@
 
 1. **Magic `"MOLK"` 不可更改。** 它在包头前 4 个字节，任何传输、任何版本都必须逐字节一致。
 2. **所有整数小端序。** 与主机字节序无关。
-3. **一条消息 = 一个完整包。** WebSocket 二进制消息、未来 UDP 数据报、RTCDataChannel 消息都承载恰好一条 MOLK 包；不做跨消息分片，也不在一条消息里放两条包。
+3. **一条消息 = 一个完整包。** WebSocket / HTTP/2、HTTP/3 流与 RTCDataChannel 的二进制消息都承载恰好一条 MOLK 包；不做跨消息分片，也不在一条消息里放两条包。WebTransport datagram 承载的是重新分片的大包，见 `backend/src/transport/wt_framing.h`。
 4. **包头 + 载荷长度必须严格相等。** 接收方拒绝长度不匹配、尾部多余字节、瓦片越界的包。
 5. 载荷上限 `64 MiB`（`kMaxPayloadBytes`），单帧瓦片数上限 `4096`。4K BGRA 关键帧约 33 MiB，上限必须高于它。
 
@@ -47,7 +47,7 @@
 | `0x01` | `HELLO` | JSON 控制载荷（传输层握手） |
 | `0x02` | `FRAME` | 帧体，见 §3 |
 | `0x03` | `ACK` | JSON |
-| `0x10` | `INPUT` | JSON 输入事件批（当前回 `not_implemented`） |
+| `0x10` | `INPUT` | JSON 输入事件批 |
 | `0x11` | `CLIPBOARD` | JSON |
 | `0x12` | `FILE_DATA` | `u32 id` + `u32 保留` + `u64 offset` + 文件字节 |
 | `0x13` | `AUDIO` | 交错 little-endian 16-bit PCM（格式见 welcome） |
@@ -75,6 +75,8 @@
 | `forward-open-ok` | 被控端 → 主控端 | `stream` |
 | `forward-open-fail` | 被控端 → 主控端 | `stream`, `error`（如 `port_forward_disabled`） |
 | `forward-close` | 双向 | `stream` |
+
+`forward-open` / `forward-close` 与 `FORWARD_DATA` 在会话传输上走同一个**文件通道**（0.13.1 起）：它们排在同一个有序队列里，控制流量不会插到数据前面，P2P 切换到中继后两者也留在同一载体上。
 
 被控端的 `port_forward_enabled` 默认关闭；关闭时拒绝 `forward-open` 并回
 `forward-open-fail`、`error=port_forward_disabled`。会话断开时主控端关闭所有

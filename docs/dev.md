@@ -64,7 +64,7 @@ Vue 3 的优势在于单文件组件的心智负担更低，如果团队已有 V
 
 **直连优先，中转兜底。** 桌面端之间在局域网内通过 IP 直连，不经服务器。二阶段 ID 服务器只承担信令和 NAT 穿透辅助，媒体流尽量 P2P；P2P 失败回退中转。
 
-**传输层双模：自定义 UDP 用于客户端直连，WebRTC 用于浏览器互通。** 两条路径共享同一套瓦片码流格式。WebRTC 路径将帧包通过 `RTCDataChannel` 承载，而非封装进 RTP 视频轨。
+**传输层多路径：WebSocket / HTTP2 / HTTP3 / WebTransport / 原生 QUIC / P2P UDP，浏览器另有 WebRTC。** 瓦片与流式视频共享同一套帧编码输出。WebRTC 会话里，视频 H.264 流走一条 send-only RTP 视频轨（主机没有可用的 H.264 流编码器时不建轨，`welcome.webrtc=false`）；主机→页面的音频走不可靠无序的 `audio` DataChannel、文件走可靠有序的 `file` DataChannel；页面发往主机的控制文本优先走 `molink` DataChannel，信令与主机→页面的控制消息仍走会话 socket。未声明 WebRTC 或回落时全部走会话 socket。详见 `docs/webrtc-spike.md`。
 
 ### 2.2 组件拓扑
 ┌─────────────────────────────────────────────────────────────┐
@@ -443,7 +443,7 @@ React vs Vue3	选择 React。Tauri 对两者无感知，但 React + Zustand + sh
 不上传 zip	tauri-action 默认只上传平台 bundle；不添加额外 zip 步骤。服务端二阶段例外。
 Linux Arm64 AppImage	使用 arm-runner-action 模拟 Arm 环境编译；一阶段可标记实验性。
 壳层孤儿进程	双向心跳 + IPC 管道 EOF 检测；壳层强制死亡时 molink-core 超时自退出。
-编码输出格式是唯一契约	自定义 UDP 和 WebRTC RTCDataChannel 共享同一套瓦片帧包，只改变承载方式。
+编码输出格式是唯一契约	自定义 UDP/QUIC、WebSocket 与 WebRTC（DataChannel / RTP 轨）共享同一套帧编码输出，只改变承载方式。
 GPL/AGPL 污染	libuvcpp、Zstd、LZ4、Tauri 均为宽松许可；不复制任何第三方代码，仅按公开架构思想独立实现。
 MIT 合规	所有分发资产附带 LICENSE；molink-core 和壳层二进制均保留版权声明。
 text
