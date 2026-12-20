@@ -415,6 +415,18 @@ int main() {
                file_only_control_backlog + file_pending <= file_backlog,
            "file stream bytes are not reported as control backlog");
 
+    // The untyped binary path must classify by the MOLK header: with the file
+    // share full and the control stream empty, a legacy send of a file_data
+    // packet has to hit the file window (refused), not control.
+    const bool legacy_file_ok =
+        server_link->send_binary(file_chunk.data(), file_chunk.size());
+    std::printf("wt legacy: legacy file accepted=%d\n",
+                legacy_file_ok ? 1 : 0);
+    expect(!legacy_file_ok,
+           "legacy binary send routes a file packet to the file window");
+    expect(server_link->take_video_drops() == 0,
+           "a refused legacy file packet is not counted as a video drop");
+
     const std::vector<uint8_t> control_chunk = payload_packet(
         molink::protocol::packet_type::control, 80 * 1024, 0x55);
     int control_ok = 0;
@@ -442,6 +454,20 @@ int main() {
     expect(!video_accepted,
            "an oversize video frame is refused past its share");
     expect(drops == 1, "the refused video frame is counted as a drop");
+
+    // Same frame through the untyped path: it must land on the video share
+    // and be refused/counted, not squeezed onto the control stream's free
+    // space.
+    const bool legacy_video_accepted = server_link->send_binary(
+        oversize_video.data(), oversize_video.size());
+    const uint64_t legacy_drops = server_link->take_video_drops();
+    std::printf("wt legacy: legacy oversize video accepted=%d, drops=%llu\n",
+                legacy_video_accepted ? 1 : 0,
+                static_cast<unsigned long long>(legacy_drops));
+    expect(!legacy_video_accepted,
+           "legacy binary send routes a frame packet to the video share");
+    expect(legacy_drops == 1,
+           "a refused legacy video frame is counted as a drop");
     expect(backlog >= file_pending +
                           static_cast<std::size_t>(control_ok) *
                               control_chunk.size(),
