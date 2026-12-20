@@ -510,15 +510,51 @@ soak report: FAIL
 `systemd-journald: Under memory pressure, flushing caches.`，01:52:50 snapd 收到 SIGABRT：
 与前几轮一样，问题在本机而不在宿主进程。
 
-### 0.12.524 重跑（2026-12-20 02:03 起，进行中）
+### 2026-12-20 的三轮重跑：0.12.524 被停、0.12.534 随本机重启消失、0.12.556 仍在跑
 
-重启后用 `backend/build` 当时的 0.12.524 重新起一轮（`tools/soak_launch.py --minutes 1440`，
+重启后先用 `backend/build` 当时的 0.12.524 起了一轮（`tools/soak_launch.py --minutes 1440`，
 端口 28558、配置目录 `cfg-28558`、副本 `molink-core-0.12.524-529f89c7`，sha256
 `529f89c7ce9f20c7772bf35240e373b935b9d81448e22b19df56ad37b3c09b3e`），起跑 02:03:19，
-预计 2026-12-21 02:03 结束。04:49 读数：12405 周期 0 失败、RSS 起点 43.1MB / 当前 25.1MB /
-峰值 47.3MB、欢迎延迟 p50 1ms p95 4ms（`soak_report.py --progress`）。
+04:49 读数 12405 周期 0 失败。这轮跑到 5.1 h 被 `SIGTERM` 结束（`soak-2026-12-20.log.stopped`
+记 `signal=SIGTERM signum=15 elapsed=18407.5s last_cycle=23842`，是同机重新起宿主时的
+人工停止，不是宿主失败），启动器写出的 `.report` 判 FAIL：
 
-跑满前 M4 的 24h 项保持未勾选，结束后由启动器同名 `.report` / `.report.md` 出判定。
+```
+soak report: FAIL
+  problem: no summary line: run has not finished (23842 cycles so far, last #23842 ok)
+  problem: run was stopped by SIGTERM after 5.1h at cycle 23842, not finished
+```
+
+接着用 0.12.534 起了一轮（07:59:49 起，`soak-2026-12-20b.log`，sha256 `7f488f3e…`）：
+到 19:47:24（约 11.8 h）写了 54082 个周期、0 失败，之后本机因硬件 MCE 错误卡死并重启，
+日志末尾是 NUL 填充、启动器随重启结束，没有 `.report`（与上一轮 0.12.507 的情况相同），
+不能算验收证据。
+
+20:39:45 起用 0.12.556 再起一轮（`soak-2026-12-20c.log`，端口 28568，配置目录 `cfg-28568`，
+副本 `molink-core-0.12.556-e0ccbd0f`，sha256 `e0ccbd0fb18cde05089bced7d5d4cf61e6909bd0b3e9e03cd02669b71dbb5b3e`，
+`--minutes 1440`），预计 2026-12-21 20:39 结束。2026-12-21 07:27 读数：10.8 h / 49056 周期
+0 失败、RSS 起点 44.2MB / 当前 24.2MB / 峰值 47.6MB、欢迎延迟 p50 1ms p95 3ms
+（`soak_report.py --progress`）。
+
+### 0.13.3 并行重跑（2026-12-21 07:28 起，进行中）
+
+0.12.556 那轮的二进制早于 0.12.557–0.12.568（WS 旧接口按 MOLK 包头分类通道、文件通道文本
+路由）与 0.13.1–0.13.3（端口转发文本同载体、流模式采集不回退平铺），其中 WS 直连的通道
+分类正是长稳走的路径，那轮即使跑满也不能代表当前 main。因此在同一台机器上另起一轮跑当前
+main 的构建，与 0.12.556 并行：
+
+| 项 | 本轮 |
+| --- | --- |
+| 宿主版本 / sha256 | 0.13.3 / `a9b87248f67e3566ebcc32dee5bb1817bc160f35a41fded20d0c435c76bccc35` |
+| 保留副本 | `~/molink-soak/molink-core-0.13.3-a9b87248`（11353760 字节） |
+| 日志 / 端口 / 配置目录 | `soak-2026-12-21.log` / 28578 / `cfg-28578` |
+| 起跑时间 / 预计结束 | 2026-12-21 07:28:35 / 2026-12-22 07:28 |
+| 启动器日志行 | `launch: host: version=0.13.3 platform=linux … sha256=a9b87248…`，`launch: preserved=/home/zwy/molink-soak/molink-core-0.13.3-a9b87248` |
+
+两轮都跑满之前 M4 的 24h 项保持未勾选，判定由启动器结束时的同名 `.report` / `.report.md`
+（`tools/soak_report.py`）给出；0.12.556 那轮先结束，但谁是「24h 0 失败」的验收证据以
+`.report` 里的 `cycles=… ok=… failed=0 elapsed=86400…` 行为准。
+
 为让下一次失败自己说明原因，0.12.529 起探针用 0.25 s 定时器量自己的事件循环滞后
 （`probe stall: worst loop lag … at cycle N`；失败周期行下另有 `stall: probe loop lag …`），
 见 `docs/soak.md`。
