@@ -284,6 +284,42 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（ICE / P2P 的控制积压计入 `control_backlog_bytes`）
+
+- 0.12.510–0.12.519 补齐了 UDP/raw-stream/QUIC 中继、WebTransport 与直连 WebSocket，
+  但 P2P 会话（`juice_transport`，ICE 选出的 UDP 直连）仍用基类默认值恒返回 0：视频、
+  文件与控制共用一个 UDP 发送队列，`/api/stats` 里 P2P 会话的控制积压永远是 0，控制
+  消息排在视频/文件数据报后面时只能混在 `backlog_bytes` 里看。
+- `ice_agent::send()` 新增可选完成回调：libjuice 的发送回调在 `juice_send` 内同步执行，
+  完成回调随这一次 UDP 发送入队，`on_udp_send` 写出（或入队失败）后恰好调用一次。
+  `juice_transport` 按通道记控制字节：`channel == control` 的文本/二进制与无通道
+  `send_text()`（文本消息都是控制消息）在入队时累加实际数据报字节数（含 1 字节标记，
+  分片逐片计数），完成回调扣减并做不越零保护；视频与文件字节仍只计入
+  `video_backlog_bytes()`；`close()` / 析构把计数清零。
+- 证据：
+  - `env -u LD_LIBRARY_PATH ./backend/build/molink-core-juice-transport-backlog-test`
+    （真实 libjuice 对，停住事件循环填满队列）输出
+    `juice transport backlog: 0 failure(s), 0 skip(s)`；新增四项断言：视频与 256 KiB
+    文件块排队后控制积压为 0、控制文本入队后控制积压等于 `strlen(kControlText) + 1`
+    字节、随后的音频数据报不改变它、恢复循环后控制积压归零。
+  - 反向验证：把 `juice_transport::control_backlog_bytes()` 改为恒返回 0 重编，同一
+    用例报 `FAIL: the control backlog reports the queued control datagram` 与
+    `FAIL: an audio datagram does not change the control backlog`（`2 failure(s)`，
+    退出 1）；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`molink-core --version` 报
+    `0.12.556`；`tools/check-version-sources.sh` 报 0.12.556，platform branches /
+    platform includes 两项通过。
+- 仍未做（下一步）：h2/h3 中继、h2/h3 WebSocket 与 `web_ws_transport` 的控制积压仍是
+  基类默认的 0 —— libuvcpp 1.17 里这三类连接的 `send_text` / `send_binary` 没有写完成
+  回调，补齐需要先给它们加回调或队列计数。
+- 24h 长稳：0.12.534 那轮跑到 12.6h / 54082 周期 0 失败时本机因硬件 MCE 错误卡死并
+  重启（19:30–19:38 内核 `mce: [Hardware Error]` 与 RAS 软下线页，日志 19:47 截断，
+  20:13 重启），启动器随重启结束、没有 `.report`，不能作为验收证据；已用 0.12.556
+  另起一轮（`soak-2026-12-20c.log`，端口 28568，二进制 sha256 `e0ccbd0f…`，
+  20:39:45 起，预计 12-21 20:39 结束）。
+- 版本 0.12.556。
+
 ### 2026-12-20（直连 WebSocket 的控制积压计入 `control_backlog_bytes`）
 
 - 0.12.510–0.12.518 让 UDP 中继、raw-stream 中继、QUIC 中继与 WebTransport 的控制积压

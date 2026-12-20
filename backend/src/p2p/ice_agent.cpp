@@ -197,10 +197,35 @@ int ice_agent::state() const {
                            : static_cast<int>(juice_get_state(agent_));
 }
 
-bool ice_agent::send(const uint8_t* data, std::size_t len) {
-  if (agent_ == nullptr || data == nullptr) return false;
-  return juice_send(agent_, reinterpret_cast<const char*>(data), len) ==
-         JUICE_ERR_SUCCESS;
+bool ice_agent::send(const uint8_t* data, std::size_t len,
+                     std::function<void()> on_complete) {
+  if (agent_ == nullptr || data == nullptr) {
+    if (on_complete) on_complete();
+    return false;
+  }
+  send_complete_ = std::move(on_complete);
+  const bool ok = juice_send(agent_, reinterpret_cast<const char*>(data), len) ==
+                  JUICE_ERR_SUCCESS;
+  if (!ok) {
+    // juice_send refused before reaching the socket callback; settle the
+    // callback here so the caller never waits for a completion that cannot
+    // arrive.
+    if (send_complete_) {
+      std::function<void()> done = std::move(send_complete_);
+      send_complete_ = nullptr;
+      done();
+    }
+    return false;
+  }
+  // A successful juice_send always ran sendto_callback synchronously and moved
+  // the completion into the queued UDP send. Clear a stray leftover anyway:
+  // a callback that is never invoked would keep a reference forever.
+  if (send_complete_) {
+    std::function<void()> done = std::move(send_complete_);
+    send_complete_ = nullptr;
+    done();
+  }
+  return true;
 }
 
 std::size_t ice_agent::pending_send_bytes() {
@@ -266,13 +291,17 @@ namespace {
 struct udp_send_payload {
   std::vector<uint8_t> data;
   uv_buf_t buffer;
+  std::function<void()> on_complete;
 };
 
 void on_udp_send(uvcpp::uvcpp_udp_send* request, int status) {
   (void)status;
   auto* payload = static_cast<udp_send_payload*>(request->get_data());
+  std::function<void()> done =
+      payload != nullptr ? std::move(payload->on_complete) : nullptr;
   delete payload;
   delete request;
+  if (done) done();
 }
 
 }  // namespace
@@ -303,6 +332,10 @@ int ice_agent::sendto_callback(void* user_ptr, const void* data,
                        static_cast<const uint8_t*>(data) + size);
   payload->buffer.base = reinterpret_cast<char*>(payload->data.data());
   payload->buffer.len = payload->data.size();
+  // The completion belongs to this one datagram; juice_send is synchronous,
+  // so the member is set only during this call.
+  payload->on_complete = std::move(agent->send_complete_);
+  agent->send_complete_ = nullptr;
   auto* request = new uvcpp::uvcpp_udp_send();
   request->init();
   request->set_uv_buf(&payload->buffer, false);
@@ -310,8 +343,10 @@ int ice_agent::sendto_callback(void* user_ptr, const void* data,
   const int rc = agent->udp_->send(request, &payload->buffer, 1, target,
                                    on_udp_send);
   if (rc != 0) {
+    std::function<void()> done = std::move(payload->on_complete);
     delete payload;
     delete request;
+    if (done) done();
     return -1;
   }
   return 0;
@@ -340,6 +375,9 @@ void ice_agent::on_gathering_done(juice_agent_t*, void* user_ptr) {
 void ice_agent::close() {
   if (closed_) return;
   closed_ = true;
+  // Pending UDP sends are dropped with the socket; their completions will not
+  // run. Settle any leftover completion so callers do not leak a counter.
+  send_complete_ = nullptr;
   if (timer_) {
     timer_->stop();
     timer_.reset();

@@ -164,12 +164,19 @@ int main() {
          "file chunks are refused once the window is full");
   expect(transport->take_video_drops() == 0,
          "a refused file chunk is not counted as a video drop");
+  expect(transport->control_backlog_bytes() == 0,
+         "video and file datagrams queue without counting as control backlog");
   expect(transport->send_text(molink::transport_channel::control,
                               kControlText),
          "control still fits in its reserve");
+  const std::size_t control_datagram = std::strlen(kControlText) + 1;
+  expect(transport->control_backlog_bytes() == control_datagram,
+         "the control backlog reports the queued control datagram");
   expect(transport->send_binary(molink::transport_channel::audio,
                                 audio.data(), audio.size()),
          "audio still fits in its reserve");
+  expect(transport->control_backlog_bytes() == control_datagram,
+         "an audio datagram does not change the control backlog");
   expect(!closed, "the queue limits leave the ICE link open");
 
   std::printf(
@@ -189,6 +196,8 @@ int main() {
   }
   expect(transport->video_backlog_bytes() <= 256u * 1024u,
          "the ICE socket queue drains once the loop resumes");
+  expect(transport->control_backlog_bytes() == 0,
+         "the control backlog clears once the control datagram is written");
   expect(!closed, "draining the queue leaves the ICE link open");
 
   const std::string after_drain = "{\"type\":\"ice-probe-after-drain\"}";
