@@ -68,6 +68,11 @@ class fake_transport final : public session_transport {
   }
   void close(int, const std::string&) override { open_ = false; }
   std::size_t video_backlog_bytes() const override { return backlog_bytes; }
+  std::uint64_t take_video_drops() override {
+    const std::uint64_t drops = video_drops;
+    video_drops = 0;
+    return drops;
+  }
   std::size_t control_backlog_bytes() const override {
     return control_bytes;
   }
@@ -97,6 +102,7 @@ class fake_transport final : public session_transport {
   std::vector<transport_channel> sent_binary_channels;
   std::size_t backlog_bytes = 0;
   std::size_t control_bytes = 0;
+  std::uint64_t video_drops = 0;
 
  private:
   std::string label_;
@@ -308,6 +314,33 @@ void test_switched_session_reports_relay_video_backlog() {
   ice->backlog_bytes = 0;
   expect(switcher->video_backlog_bytes() == 0,
          "both queues drained reports zero backlog");
+}
+
+void test_video_drops_follow_both_carriers() {
+  auto relay = std::make_shared<fake_transport>("relay");
+  auto ice = std::make_shared<fake_transport>("ice");
+  auto switcher = std::make_shared<switchable_transport>(relay);
+
+  relay->video_drops = 3;
+  expect(switcher->take_video_drops() == 3,
+         "before the switch the shared relay's drops are drained once");
+  expect(switcher->take_video_drops() == 0,
+         "take_video_drops consumes the counter");
+
+  relay->video_drops = 5;
+  ice->video_drops = 4;
+  switcher->set_ice(ice);
+  expect(switcher->take_video_drops() == 9,
+         "after the switch drops on both carriers are drained");
+  expect(switcher->take_video_drops() == 0,
+         "both drop counters are empty after the drain");
+
+  ice->video_drops = 2;
+  expect(switcher->take_video_drops() == 2,
+         "a drop on the active carrier alone is reported");
+  relay->video_drops = 7;
+  expect(switcher->take_video_drops() == 7,
+         "a drop on the relay carrier alone is reported");
 }
 
 void test_control_backlog_follows_the_active_carrier() {
@@ -650,6 +683,7 @@ void test_ice_failure_close_code_reaches_viewer() {
 int main() {
   test_relay_split();
   test_switched_session_reports_relay_video_backlog();
+  test_video_drops_follow_both_carriers();
   test_control_backlog_follows_the_active_carrier();
   test_ice_disconnect_grace_debounces_recovery();
   test_relay_loss_does_not_send_files_on_ice();

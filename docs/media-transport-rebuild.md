@@ -284,6 +284,27 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（switchable / relay ladder 转发视频积压与丢帧计数测试）
+
+- 0.12.558/0.12.559 给这两层包装补了 `control_backlog_bytes()` 的转发用例，但同一组
+  转发接口里的 `video_backlog_bytes()` 与 `take_video_drops()`（推流时钟限速与管线丢帧
+  统计都读它们）仍只有具体传输的单测覆盖：包装层漏转发就会退回基类默认 0，`/api/stats`
+  上的视频积压与丢帧计数会静默变 0，瓦片压力判断也随之失效。
+- `switchable_transport_test` 的 fake 传输新增 `take_video_drops()`，新用例
+  `test_video_drops_follow_both_carriers` 断言切 ICE 前共享 relay 的丢帧只取一次且取后
+  归零、切换后两边载体的丢帧都计入、之后任一载体单独的丢帧都能上报。
+  `relay_ladder_test` 第 9 例断言未配对时视频积压与丢帧均为 0、失败首跳的队列不计入、
+  激活后报活动端点的积压并跟随变化、`take_video_drops()` 取后即清零、`close()` 后归零。
+- 证据：`./backend/build/molink-core-switchable-test` 输出 `71 checks, 0 failures`（原 65）；
+  `./backend/build/molink-core-relay-ladder-test` 输出 `relay ladder: PASS`。
+  反向验证：把 `relay_ladder::video_backlog_bytes()` / `take_video_drops()` 与
+  `switchable_transport::take_video_drops()` 临时改为恒返回 0 重编，两个用例分别报
+  4 项 / 4 项 `FAIL`（`71 checks, 4 failures`，退出 1），恢复后全过。
+  `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：142 项
+  `100% tests passed`（8 项 skip 与上轮相同）；`molink-core --version` 报 `0.12.562`；
+  `tools/check-version-sources.sh` 报 0.12.562，platform branches / includes 通过。
+- 版本 0.12.562。
+
 ### 2026-12-20（`relay_transport` 慢接收端控制积压用例）
 
 - 0.12.510–0.12.557 让所有具体 `session_transport` 都覆盖了 `control_backlog_bytes()`，
