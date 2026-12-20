@@ -1,16 +1,18 @@
 # 发布检查清单
 
-当前状态：**主线 0.12.532，准备发布 `v0.13.0`**（次版本 +1、第三位归零）。
-发版当天只做机制性操作：把版本源统一升到 `0.13.0`、打 `v0.13.0` 标签、核对
-`Release Desktop` 产物与 sha256、把产物摘要和最终验收结论填入
-`docs/release-notes-0.13.0.md`。
+当前状态：**`v0.13.0` 已发布**（tag `v0.13.0` = `a3cd710d`，GitHub release
+`2026-12-21 04:46 CST` 发布，12 项资产，不含 macOS `.dmg`）。主线已回到开发版本
+（`0.13.2`，第三位在发布后继续递增）；下一轮正式发布目标 `0.14.0`，等用户指定时机。
 
-截至 2026-12-20：`Release Desktop` 的 `linux` / `windows` / `win7-x86` / `android`
-作业有成功记录（最近参考 run `50448608383`、`50185916753`）；macOS 已由用户推迟，
-记为 `macos: 未验证`，本次发布不含 `.dmg`。24h 长稳仍没有 `failed=0` 的一轮，
-其余人工验收项见下方「未完成项」；没有证据的项一律不勾选。
+发版机制性操作已执行并复核：版本源在 `a3cd710d` 统一为 `0.13.0`，`Release Desktop`
+的 `linux` / `windows` / `win7-x86` / `android` 作业产出了全部资产；`macOS` 按用户
+决定推迟（`macos: 未验证`）。`docs/release-notes-0.13.0.md` 的产物表已填入 release
+记录的 sha256，`moLink-0.13.0-android.apk` 重新下载后摘要一致
+（`1a40e4fc4a9a14e4280c49ca44ea7f997c13da61241b0e01c002ad85184cc0ed`）。
+截至 2026-12-21 05:00，24h 长稳（0.12.556，`soak-2026-12-20c.log`）仍在跑、0 失败，
+预计 20:39 出 `.report`；其余人工验收项见下方「未完成项」，没有证据的项一律不勾选。
 
-## 版本源（当前 0.12.532，发版时统一为 0.13.0）
+## 版本源（发版时 0.13.0；当前主线 0.13.2）
 
 版本号在仓库里有 16 处副本，口径见 `docs/release-policy.md` §4，由
 `./tools/check-version-sources.sh` 逐一比对 `backend/src/version.h`：
@@ -61,6 +63,7 @@ packaging/macos/build-dmg.sh
 | 统计面板 | `docs/m4-closeout.md` §3；`/api/stats` 与 `/healthz`、`/api/state` 一致性探针 | 采集 / 输入 / 剪贴板 / 音频 / 显示器 / 会话行（承载、回落原因、包数、kbps、丢弃）与宿主内存峰值展示；探针通过 |
 | Telegram 通知 | `docs/m4-closeout.md` §4、`docs/m4-telegram.md`；`tools/telegram_probe.py`、`tools/telegram_bind_probe.py`（假 Bot API） | 访问请求告警、内联审批、`/bind` 绑定持久化、会话事件与发布完成通知探针通过；真实 token 外网投递未在本地验证 |
 | Wayland 会话（GNOME） | `docs/m4-closeout.md` §5（2026-12-18 本机 0.12.446） | `/healthz` 报 `capture=wayland-portal`、`input=wayland-portal`，真实桌面 1920×1080 首帧截图通过；门户拒绝光标模式，Wayland 输入注入未复测（未验证） |
+| `v0.13.0` 发布资产 | GitHub release API（`releases/tags/v0.13.0`，2026-12-21 05:00 本机读取）；`docs/release-notes-0.13.0.md` 产物表 | 已发布 12 项资产（deb/rpm/AppImage、x64 四个、Win7 x86 三个、APK），不含 macOS；APK 经镜像重下后 `sha256sum` = release 记录 `1a40e4fc…cc0ed`；其余 11 项摘要取自 release 资产 `digest` 记录（未逐个重下） |
 
 ## 未完成项（发版前如实保留）
 
@@ -86,7 +89,7 @@ packaging/macos/build-dmg.sh
 7. **其他真机项**：真实多显示器热插拔、Windows 10/11 远端光标目视、Wayland
    输入注入、真实 token 的 Telegram 外网投递均未单独验收（均按「未验证」记录）。
 
-## 发版当天（仅机制性操作）
+## 发版当天（仅机制性操作；本清单对应 `v0.13.0`，已执行）
 
 1. 确认本轮改动已全部合入 `main`、PR 检查全绿；把 `docs/release-notes-0.13.0.md`
    的已知限制与未完成项按实际状态复核一遍，不把未完成项写成通过。
@@ -104,7 +107,7 @@ packaging/macos/build-dmg.sh
 5. 把 release 页的说明与 `docs/release-notes-0.13.0.md` 对齐；确认 Telegram 发布
    通知（配置了 secret 时）没有把 token 写进日志。
 
-## 发版产物清单（版本 0.13.0，sha256 发布时填写）
+## 发版产物清单（版本 0.13.0，已发布，12 项）
 
 | 平台 | 产物 |
 |---|---|
