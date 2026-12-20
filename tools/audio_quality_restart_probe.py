@@ -23,12 +23,20 @@ The probe runs a real host on a temporary config directory and:
   * sets `high`, restarts again and repeats the check at 48000/2, then sets
     `balanced` back and confirms the file records it.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It prints `  transport websocket|webtransport`, read from the
+host diagnostic log of the last run, and fails when the log recorded no
+session at all -- a report that does not say which path it exercised cannot be
+read as coverage. `--self-test` checks the carrier and settings-file readings
+on synthetic input without a host.
+
 Exit codes: 0 pass, 2 no audio loopback or no player on this machine, 1 any
 assertion failed.
 
 Usage:
   python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core
   python3 tools/audio_quality_restart_probe.py --core backend/build/molink-core --json /tmp/restart.json
+  python3 tools/audio_quality_restart_probe.py --self-test
 """
 
 from __future__ import annotations
@@ -52,6 +60,9 @@ from audio_opus_probe import Core, player_command  # noqa: E402
 from audio_quality_probe import (  # noqa: E402
     get_settings, expected_format,
 )
+from drag_probe import (  # noqa: E402 - sys.path above
+    host_log_lines, host_session_seen, session_transport,
+)
 
 SETTLE_SECONDS = 1.5
 
@@ -60,12 +71,93 @@ def settings_file(core: Core) -> Path:
     return core.config / "settings"
 
 
-def quality_lines(core: Core) -> list[str]:
+def quality_lines_in(path: Path) -> list[str]:
     return [
-        line for line in settings_file(core).read_text(
+        line for line in path.read_text(
             encoding="utf-8").splitlines()
         if line.startswith("audio_quality=")
     ]
+
+
+def quality_lines(core: Core) -> list[str]:
+    return quality_lines_in(settings_file(core))
+
+
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect/session.open; expected "
+        "websocket or webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier and settings-file readings, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    # Three restarts share one log directory; the carrier is the same on all.
+    expect(session_transport(session_lines + session_lines
+                             + session_lines) == "websocket",
+           "repeated restarts on the same socket stay websocket")
+    expect(session_transport(session_lines + [
+        "2026-12-20T08:00:09.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44373 proto=webtransport path=direct"]) == "webtransport",
+        "a WebTransport session.connect changes the carrier")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="audio-restart-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+
+        settings = Path(tmp) / "settings"
+        settings.write_text("audio_quality=low\nother=1\n")
+        expect(quality_lines_in(settings) == ["audio_quality=low"],
+               "the settings file's audio_quality line is read back once")
+        settings.write_text("audio_quality=low\naudio_quality=high\n")
+        expect(quality_lines_in(settings)
+               == ["audio_quality=low", "audio_quality=high"],
+               "a duplicated audio_quality line is visible as two entries")
+        settings.write_text("other=1\n")
+        expect(quality_lines_in(settings) == [],
+               "a settings file with no audio_quality line reads as empty")
+        expect(expected_format("low") == (16000, 1)
+               and expected_format("high") == (48000, 2),
+               "the persisted profile names the rate it is welcomed at")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
 
 
 def post_quality(port: int, token: str, quality: str) -> tuple[int, dict]:
@@ -323,6 +415,17 @@ async def run(args: argparse.Namespace) -> int:
             except subprocess.TimeoutExpired:
                 play.kill()
 
+    logs_dir = workdir / "logs"
+    carrier = (session_transport(host_log_lines(logs_dir))
+               if host_session_seen(logs_dir) else None)
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    result["transport"] = carrier or "unknown"
+    problem = transport_problem(carrier)
+    if problem is not None:
+        fail(problem)
+    elif carrier:
+        ok(f"session carrier recorded: {carrier}")
+
     if args.json:
         Path(args.json).write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -341,7 +444,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--json", default="", help="write the result here")
-    return asyncio.run(run(parser.parse_args(argv)))
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier and settings-file readings "
+                             "on synthetic input, no host")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
