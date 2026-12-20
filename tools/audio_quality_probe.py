@@ -27,6 +27,13 @@ shares the capture must not be left on the old rate:
   * switch back to `balanced`: same again at `24000/1`, proving the encoder is
     rebuilt down as well as up and the state machine is not one-way.
 
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It prints `  transport websocket|webtransport`, read from the
+host diagnostic log, and fails when the log recorded no session at all -- a
+report that does not say which path it exercised cannot be read as coverage.
+`--self-test` checks the carrier and quality-format readings on synthetic
+input without a host.
+
 Exit codes: 0 pass, 2 no audio loopback or no player on this machine, 1 any
 assertion failed.
 
@@ -58,6 +65,9 @@ from audio_lifecycle_probe import (  # noqa: E402
 from audio_opus_probe import (  # noqa: E402
     Core, OpusDecoder, player_command,
 )
+from drag_probe import (  # noqa: E402 - sys.path above
+    host_log_lines, host_session_seen, session_transport,
+)
 
 try:
     import websockets
@@ -76,6 +86,76 @@ SOURCE_CHANNELS = 2
 
 def packet_flags(packet: bytes) -> int:
     return int.from_bytes(packet[6:8], "little")
+
+
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect/session.open; expected "
+        "websocket or webtransport)"
+    )
+
+
+def self_test() -> int:
+    """The carrier and quality-format readings, on synthetic input (no host)."""
+    failures = 0
+
+    def expect(condition: bool, name: str) -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            failures += 1
+            print(f"SELF-TEST FAILED: {name}")
+
+    session_lines = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    expect(session_transport(session_lines) == "websocket",
+           "WebSocket-only log")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="audio-quality-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text(
+            "\n".join(session_lines) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
+
+    expect(expected_format("low") == (16000, 1),
+           "low downmixes the 48 kHz stereo source to 16 kHz mono")
+    expect(expected_format("balanced") == (24000, 1),
+           "balanced downmixes to 24 kHz mono")
+    expect(expected_format("high") == (48000, 2),
+           "high keeps 48 kHz stereo")
+    expect(expected_pcm_bytes("balanced") == 960
+           and expected_pcm_bytes("high") == 3840,
+           "one 20 ms PCM packet is 960 B at 24 kHz mono and 3840 B at "
+           "48 kHz stereo")
+    packet = bytearray(MOLK_HEADER + 2)
+    packet[:4] = b"MOLK"
+    packet[6:8] = struct.pack("<H", RESUME_FLAG)
+    expect(packet_flags(bytes(packet)) == RESUME_FLAG,
+           "packet_flags reads the resume flag at bytes 6..8")
+
+    print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
+    return 0 if failures == 0 else 1
 
 
 class QualityViewer(Viewer):
@@ -603,6 +683,17 @@ async def run(args: argparse.Namespace) -> int:
                 play.kill()
         core.stop()
 
+    logs_dir = core.logs
+    carrier = (session_transport(host_log_lines(logs_dir))
+               if host_session_seen(logs_dir) else None)
+    print(f"  transport {carrier or 'unknown'}", flush=True)
+    result["transport"] = carrier or "unknown"
+    problem = transport_problem(carrier)
+    if problem is not None:
+        fail(problem)
+    elif carrier:
+        ok(f"session carrier recorded: {carrier}")
+
     if args.json:
         Path(args.json).write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -621,7 +712,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--json", default="", help="write the result here")
-    return asyncio.run(run(parser.parse_args(argv)))
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the carrier and format readings on "
+                             "synthetic input, no host")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":
