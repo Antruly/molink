@@ -7,6 +7,7 @@
 #include <string>
 
 #include "transport/session_transport.h"
+#include "transport/ws_control_ledger.h"
 
 namespace uvcpp {
 class uvcpp_web_ws_session;
@@ -42,6 +43,7 @@ class web_ws_transport final
                    std::size_t len) override;
   bool send_text(transport_channel channel, const std::string& text) override;
   std::size_t video_backlog_bytes() const override;
+  std::size_t control_backlog_bytes() const override;
   uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
@@ -56,6 +58,8 @@ class web_ws_transport final
 
  private:
   bool admit_channel(transport_channel channel, std::size_t len);
+  bool send_frame(bool text, const void* data, std::size_t len,
+                  std::size_t control_bytes);
   /// Bytes queued inside the framework session (in flight plus not yet
   /// written), read through a trait so older libuvcpp archives without the
   /// accessor compile to a zero backlog and keep their previous behaviour.
@@ -68,6 +72,7 @@ class web_ws_transport final
   bool closed_ = false;
   bool close_delivered_ = false;
   std::atomic<std::uint64_t> dropped_video_{0};
+  mutable ws_control_ledger control_ledger_;
 
   text_handler text_;
   binary_handler binary_;

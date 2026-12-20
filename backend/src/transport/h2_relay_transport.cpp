@@ -260,6 +260,7 @@ void h2_relay_transport::on_link_closed(int code, const std::string& reason) {
   if (close_delivered_) return;
   log_join_failed(reason);
   closed_ = true;
+  control_ledger_.clear();
   if (on_close_) {
     close_handler handler = std::move(on_close_);
     on_close_ = nullptr;
@@ -270,40 +271,54 @@ void h2_relay_transport::on_link_closed(int code, const std::string& reason) {
 #endif
 
 bool h2_relay_transport::send_text(const std::string& text) {
-#if MOLINK_HAVE_H2_WS
-  if (!is_open()) return false;
-  return ws_->send_text(text.data(), text.size()) == 0;
-#else
-  (void)text;
-  return false;
-#endif
+  // Every text message on this session is a control message.
+  return send_frame(true, text.data(), text.size(), text.size());
 }
 
 bool h2_relay_transport::send_binary(const uint8_t* data, std::size_t len) {
-#if MOLINK_HAVE_H2_WS
-  if (!is_open() || (data == nullptr && len > 0)) return false;
-  return ws_->send_binary(data, len) == 0;
-#else
-  (void)data;
-  (void)len;
-  return false;
-#endif
+  return send_frame(false, data, len, 0);
 }
 
 bool h2_relay_transport::send_binary(transport_channel channel,
                                      const uint8_t* data, std::size_t len) {
   if (!admit_channel(channel, len)) return false;
-  return send_binary(data, len);
+  return send_frame(false, data, len,
+                    channel == transport_channel::control ? len : 0);
 }
 
 bool h2_relay_transport::send_text(transport_channel channel,
                                    const std::string& text) {
   if (!admit_channel(channel, text.size())) return false;
-  return send_text(text);
+  return send_frame(true, text.data(), text.size(),
+                    channel == transport_channel::control ? text.size() : 0);
+}
+
+bool h2_relay_transport::send_frame(bool text, const void* data,
+                                    std::size_t len,
+                                    std::size_t control_bytes) {
+#if MOLINK_HAVE_H2_WS
+  if (!is_open() || (data == nullptr && len > 0)) return false;
+  const int rc =
+      text ? ws_->send_text(static_cast<const char*>(data), len)
+           : ws_->send_binary(data, len);
+  if (rc != 0) return false;
+  control_ledger_.record(ws_unmasked_frame_bytes(len), control_bytes);
+  return true;
+#else
+  (void)text;
+  (void)data;
+  (void)len;
+  (void)control_bytes;
+  return false;
+#endif
 }
 
 std::size_t h2_relay_transport::video_backlog_bytes() const {
   return pending_bytes();
+}
+
+std::size_t h2_relay_transport::control_backlog_bytes() const {
+  return control_ledger_.control_backlog(pending_bytes());
 }
 
 uint64_t h2_relay_transport::take_video_drops() {
@@ -340,6 +355,7 @@ void h2_relay_transport::close(int code, const std::string& reason) {
   (void)code;
   if (closed_) return;
   closed_ = true;
+  control_ledger_.clear();
   if (reason != "gone") log_join_failed(reason);
 #if MOLINK_HAVE_H2_WS
   if (ws_) ws_->close(uvcpp::ws_close_code::NORMAL, "relay closed");
@@ -351,6 +367,7 @@ void h2_relay_transport::fail(const std::string& reason) {
   if (close_delivered_) return;
   log_join_failed(reason);
   closed_ = true;
+  control_ledger_.clear();
   if (on_close_) {
     close_handler handler = std::move(on_close_);
     on_close_ = nullptr;

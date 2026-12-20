@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <uvcpp/uvcpp_config.h>
@@ -68,6 +69,7 @@ constexpr std::size_t kFileChunk = 256u * kKiB;
 constexpr std::size_t kVideoShare =
     kRelayWebSocketWindowBytes - kRelayWebSocketReserveBytes -
     kRelayWebSocketFileShareBytes;
+constexpr const char* kPingText = "{\"type\":\"ping\"}";
 
 void fill_payload(uint8_t* out, std::size_t len, uint32_t seed) {
   uint64_t state = 0x9e3779b97f4a7c15ull ^ (static_cast<uint64_t>(seed) << 32);
@@ -100,6 +102,8 @@ struct actions {
   bool control_text = false;
   bool audio = false;
   uint64_t drops = 0;
+  /// Control bytes still queued right after the sends, before the loop turns.
+  std::size_t control_backlog_while_stalled = 0;
 };
 
 /// Server side: a real uvcpp_web_app serving the extended-CONNECT handler,
@@ -251,11 +255,15 @@ int main() {
         result.file_second = transport->send_binary(
             transport_channel::file, file.data(), file.size());
         result.control_text = transport->send_text(
-            transport_channel::control, "{\"type\":\"ping\"}");
+            transport_channel::control, kPingText);
         const std::vector<uint8_t> audio = make_bytes(128, 3);
         result.audio = transport->send_binary(transport_channel::audio,
                                               audio.data(), audio.size());
         result.drops = transport->take_video_drops();
+        // No loop turn has run since these sends, so the control message has
+        // not been written yet and must still be counted.
+        result.control_backlog_while_stalled =
+            transport->control_backlog_bytes();
       }
       done.store(true);
     });
@@ -283,6 +291,12 @@ int main() {
     expect(result.audio, "an audio packet may use the remaining window");
     expect(result.drops >= 1,
            "the refused video frame is counted as a drop");
+    std::printf("web ws backlog: control %zu B queued while the viewer is "
+                "stalled\n",
+                result.control_backlog_while_stalled);
+    expect(result.control_backlog_while_stalled == std::strlen(kPingText),
+           "the control backlog counts the control message until it is "
+           "written");
 
     // Resume the viewer: everything accepted has to arrive.
     paused.store(false);
@@ -304,6 +318,42 @@ int main() {
     expect(got_text == 1, "the accepted control message is delivered once");
     expect(got_binary == want_binary,
            "every accepted video, file and audio message arrives once");
+
+    const auto backlog_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::size_t backlog_after_drain = 0;
+    for (;;) {
+      auto sampled = std::make_shared<std::atomic<int>>(-1);
+      server.app.post([&server, sampled] {
+        std::shared_ptr<web_ws_transport> transport;
+        {
+          std::lock_guard<std::mutex> lock(server.mutex);
+          transport = server.transport;
+        }
+        sampled->store(transport
+                           ? static_cast<int>(
+                                 transport->control_backlog_bytes())
+                           : 0);
+      });
+      const auto sample_deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (sampled->load() < 0 &&
+             std::chrono::steady_clock::now() < sample_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (sampled->load() >= 0) {
+        backlog_after_drain = static_cast<std::size_t>(sampled->load());
+      }
+      if (backlog_after_drain == 0 ||
+          std::chrono::steady_clock::now() >= backlog_deadline) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::printf("web ws backlog: control backlog %zu B after drain\n",
+                backlog_after_drain);
+    expect(backlog_after_drain == 0,
+           "the control backlog clears once the control message is written");
   }
 
   client_stop.store(true);
