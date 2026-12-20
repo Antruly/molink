@@ -29,6 +29,13 @@ Run it against a built core (headless is fine, `--no-capture` gives the
 synthetic source so frames exist without a display):
 
     python3 tools/capture_watch_probe.py --core backend/build/molink-core
+    python3 tools/capture_watch_probe.py --self-test
+
+The probe is a protocol client on `/ws/session` (no browser), so it rides the
+plain WebSocket. It still reads the host diagnostic log for the carrier the
+session actually used, prints `  transport websocket|webtransport` and fails
+when the log recorded no session at all -- a report that does not say which
+path it exercised cannot be read as coverage of either.
 
 Exit code 0 means every verdict a viewer received was live or idle; 1 means at
 least one said the capture was paused (or a verdict never arrived), and the
@@ -50,10 +57,14 @@ import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 try:
     import websockets
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from drag_probe import host_log_lines, host_session_seen, session_transport  # noqa: E402 - sys.path above
 
 CODE = "watchprobe0c0ffee5a5a5a5a5"
 # Verdicts a watching viewer may receive. `unknown` is startup (no read yet) and
@@ -290,6 +301,17 @@ def describe(summary: dict) -> str:
     return f"{summary['total']} verdicts ({parts})"
 
 
+def transport_problem(carrier: str | None) -> str | None:
+    """The verdict on the recorded carrier; None when it was named."""
+    if carrier in ("websocket", "webtransport"):
+        return None
+    return (
+        "no transport carrier was recorded "
+        "(the host log has no session.connect; expected websocket or "
+        "webtransport)"
+    )
+
+
 def self_test() -> int:
     """The analysis has to fail on the shape it exists to catch."""
     failures = 0
@@ -313,6 +335,37 @@ def self_test() -> int:
     expect(not summarise(silent)["ok"], "a missing verdict is a failure too")
     expect(not summarise([])["ok"], "no verdict at all is not a pass")
     expect("paused=2" in "paused=2", "describe names the states it saw")
+
+    ws_only = [
+        "2026-12-20T08:00:00.000+08:00 INFO session.connect peer=127.0.0.1 "
+        "port=44372 proto=websocket path=direct",
+        "2026-12-20T08:00:00.010+08:00 INFO session.open peer=127.0.0.1 "
+        "intent=desktop session_id=WS0000000001",
+    ]
+    with_wt = ws_only + [
+        "2026-12-20T08:00:00.200+08:00 INFO session.connect peer=webtransport "
+        "port=0 proto=webtransport path=direct",
+    ]
+    expect(session_transport(ws_only) == "websocket", "WebSocket-only log")
+    expect(session_transport(with_wt) == "webtransport",
+           "log with a WebTransport session.connect")
+    expect(transport_problem("websocket") is None
+           and transport_problem("webtransport") is None,
+           "a recorded carrier is accepted")
+    expect(transport_problem(None) is not None, "a missing carrier is refused")
+    expect(transport_problem("unknown") is not None,
+           "an unknown carrier is refused")
+    with tempfile.TemporaryDirectory(prefix="watch-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        (empty / "molink-2026-12-20.log").write_text("INFO app.start\n")
+        seen = Path(tmp) / "seen"
+        seen.mkdir()
+        (seen / "molink-2026-12-20.log").write_text("\n".join(ws_only) + "\n")
+        expect(not host_session_seen(empty),
+               "a log without session lines has no carrier")
+        expect(host_session_seen(seen),
+               "a log with a session.connect has a carrier")
 
     print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
     return 0 if failures == 0 else 1
@@ -393,11 +446,19 @@ async def run(core: Core, viewers: int, cycles: int, poll_seconds: float) -> int
             f"the last viewer left but capture is still awake "
             f"(active={after.get('active')})")
 
+    carrier = (session_transport(host_log_lines(core.logs))
+               if host_session_seen(core.logs) else None)
+    print(f"  transport {carrier or 'unknown'}")
+    problem = transport_problem(carrier)
+    if problem:
+        problems.append(problem)
+
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}")
         return 1
     total = churn_summary["total"] + pull_summary["total"]
+    print(f"ok: carrier recorded: {carrier}")
     print(f"PROBE: PASS ({total} verdicts, none said \"paused\"; "
           f"sleeps again with nobody attached)")
     return 0
