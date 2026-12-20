@@ -252,9 +252,24 @@ bool relay_ladder::send_text(const std::string& text) {
   return active_->send_text(text);
 }
 
+bool relay_ladder::send_text(transport_channel channel,
+                             const std::string& text) {
+  if (!ready_ || closed_ || !active_) return false;
+  return active_->send_text(channel, text);
+}
+
 bool relay_ladder::send_binary(const uint8_t* data, std::size_t len) {
   if (!ready_ || closed_ || !active_) return false;
   return active_->send_binary(data, len);
+}
+
+bool relay_ladder::send_binary(transport_channel channel, const uint8_t* data,
+                               std::size_t len) {
+  // The ladder must not collapse the caller's channel: the underlying
+  // h2/h3 relay legs apply their channel shares only on this overload, so
+  // falling back to the untyped send would bypass the write window.
+  if (!ready_ || closed_ || !active_) return false;
+  return active_->send_binary(channel, data, len);
 }
 
 uint64_t relay_ladder::take_video_drops() {

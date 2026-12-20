@@ -284,6 +284,27 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（`relay_ladder` 转发按通道发送）
+
+- `relay_ladder` 只覆盖了无通道的 `send_text(text)` / `send_binary(data, len)`，按通道的
+  `send_binary(channel, ...)` / `send_text(channel, ...)` 落到基类默认的直通路径，把调用方的
+  通道丢掉再转发给活动端点。`p2p_manager::make_relay()` 产出的每个中继会话都隔着这层阶梯，
+  `h2_relay_transport` / `h3_relay_transport` 的通道写入窗口（`admit_channel`）与其控制字节记账
+  只在按通道重载里，所以走 HTTP/2、HTTP/3 中继时视频/文件/控制重新挤在一条无界的流上，
+  视频丢帧不计数、控制积压也记不到。
+- `relay_ladder` 覆盖这两个按通道重载：未配对、已关闭或没有活动载体时返回 false，否则把
+  `channel` 原样交给 `active_`；无通道重载的行为不变。
+- 证据：`molink-core-relay-ladder-test` 第 10 例输出 `relay ladder: PASS`（新增 13 项断言：
+  未配对/关闭后拒绝按通道发送、活动端点收到 `file`/`video` 二进制与 `control` 文本且通道与
+  长度一致、失败首跳收不到任何按通道发送）。反向验证：把两个按通道重载临时改回调用无通道
+  路径重编，同一用例报 5 项 `FAIL`、退出 1，恢复后 `PASS`。
+  `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：142 项
+  `100% tests passed`；`molink-core --version` 报 `0.12.563`；
+  `tools/check-version-sources.sh` 报 0.12.563，platform branches / includes 通过。
+- 24h 长稳（0.12.556，`soak-2026-12-20c.log`）：3.8h / 17594 周期 0 失败，RSS 峰值 47.6MB，
+  预计 12-21 20:39 结束。
+- 版本 0.12.563。
+
 ### 2026-12-20（switchable / relay ladder 转发视频积压与丢帧计数测试）
 
 - 0.12.558/0.12.559 给这两层包装补了 `control_backlog_bytes()` 的转发用例，但同一组
