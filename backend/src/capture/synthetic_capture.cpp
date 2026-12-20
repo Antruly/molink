@@ -352,6 +352,7 @@ class synthetic_capture : public capture_base {
         stream_for_frame(tiles, width, height, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
 
     std::vector<uint8_t> payload;
     std::vector<uint8_t> av1_payload;

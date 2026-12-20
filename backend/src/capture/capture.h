@@ -612,8 +612,12 @@ class capture_base : public capture_source {
     keyframe_requested_.store(true);
     stream_keyframe_requests_.fetch_add(1, std::memory_order_relaxed);
     // A viewer that joins (or lost the stream) cannot decode a delta: the
-    // stream has to restart from a keyframe.
+    // stream has to restart from a keyframe. The secondary encoder serves its
+    // own viewers, so a joining viewer that lands on the secondary rung needs
+    // a keyframe from that bitstream too (a secondary built at startup has
+    // already consumed its first keyframe).
     stream_keyframe_pending_.store(true);
+    secondary_keyframe_pending_.store(true);
   }
   void set_active(bool active) override;
   bool active() const override { return active_.load(); }
@@ -964,6 +968,9 @@ class capture_base : public capture_source {
     video_codec_mirror_.store(static_cast<int>(codec),
                               std::memory_order_relaxed);
   }
+  /// True when the source is pinned to the stream ("仅使用视频流" or a locked
+  /// encoder), so an encode failure must not be emitted as a tile frame.
+  bool stream_only_mode() const { return stream_always_.load(); }
   /// True while the AV1 stream is the active path. The backend should then
   /// publish a frame on every tick, even when nothing changed: a video stream
   /// needs a steady cadence, and a P frame of an unchanged screen costs a few

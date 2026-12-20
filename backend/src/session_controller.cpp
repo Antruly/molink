@@ -7821,6 +7821,12 @@ void session_supervisor::run() {
       /// tile path is what actually reaches that viewer.
       bool no_subsampling = false;
       int viewers = 0;
+      /// At least one watching viewer advertised a stream decoder. Distinguishes
+      /// "the supervisor has no plan yet / a legacy viewer with no codec
+      /// flags" (fall back to the host ladder in stream mode) from a real
+      /// coverage conflict (for example a viewer that only decodes H.264 on a
+      /// host without an H.264 encoder), where tiles must stay the fallback.
+      bool any_declared = false;
       // A tab that is gone but left its socket half-open keeps its hello
       // capabilities in the registry for minutes, and one such session with a
       // stale codec list vetoed the codec every live viewer could take. A
@@ -7857,6 +7863,9 @@ void session_supervisor::run() {
         caps.h264 = peer.h264_stream;
         caps.vp9 = peer.vp9_stream;
         caps.vp8 = peer.vp8_stream;
+        if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
+          any_declared = true;
+        }
         viewer_caps.push_back(caps);
       }
       // Video frames the transports discarded locally (the relay's egress
@@ -8060,6 +8069,11 @@ void session_supervisor::run() {
       // the host's own backend ladder until a real plan arrives.
       const bool pinned_stream_mode =
           stream_fallback_for(video_mode, preference);
+      // A viewer that did declare a decoder and still has no usable plan is a
+      // coverage conflict, not a missing plan: keep the old tiles fallback
+      // instead of streaming a rung that viewer cannot decode.
+      const bool declared_without_plan =
+          live && any_declared && !plan.usable;
       // The secure desktop cannot use tiles: it is captured through the
       // helper at a few frames per second, so a pinned "tiles" is ignored
       // there and the stream is always forced.
@@ -8078,6 +8092,12 @@ void session_supervisor::run() {
         apply_video_mode(*options_.capture, video_mode, preference,
                          enter_percent, secure_desktop, codec_available);
         options_.capture->set_av1_enabled(enabled);
+        // "仅使用视频流" only borrows the host ladder when there is no
+        // declared viewer codec set yet; a declared viewer the host cannot
+        // serve stays on the tiles path.
+        if (pinned_stream_mode) {
+          options_.capture->set_stream_fallback(!declared_without_plan);
+        }
       }
       // An explicit encoder is a lock: it also overrides a "tiles" video
       // mode. Only the explicit "tiles" preference itself means tiles.
@@ -8139,7 +8159,8 @@ void session_supervisor::run() {
               break;
           }
         }
-      } else if (pinned_stream_mode && options_.capture) {
+      } else if (pinned_stream_mode && !declared_without_plan &&
+                 options_.capture) {
         // "仅使用视频流": keep every encoder this host can actually run even
         // when no viewer plan is available yet (or the viewer declared no
         // codec). Capture then walks the host fallback ladder instead of

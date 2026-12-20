@@ -82,6 +82,7 @@ int main() {
   molink::encode_options options;
   options.compress = false;
   options.format = molink::tile_format::bgra;
+  options.stream_only = true;
 
   holding_stream_encoder encoder(/*emit_after=*/10);
   options.av1_stream = &encoder;
@@ -182,6 +183,42 @@ int main() {
     expect(!av1_only, "a failed stream frame is not marked av1_only");
     expect(payload.empty(), "no tile payload is built on stream failure");
     expect(tiles.empty(), "stream mode does not fall back to tiles");
+  }
+
+  // Adaptive mode (not pinned to the stream) keeps the tile fallback when the
+  // stream encoder fails mid-flight, so the picture keeps updating.
+  {
+    failing_stream_encoder failing;
+    molink::encode_options adaptive = options;
+    adaptive.stream_only = false;
+    adaptive.av1_stream = &failing;
+    molink::protocol::frame_header header;
+    header.frame_seq = 13;
+    header.flags = molink::protocol::kFrameFlagPartial;
+    header.screen_w = kWidth;
+    header.screen_h = kHeight;
+    header.tile_w = 64;
+    header.tile_h = 64;
+    std::vector<molink::protocol::tile_blob> tiles;
+    molink::protocol::tile_blob tile;
+    tile.x = 0;
+    tile.y = 0;
+    tile.w = kWidth;
+    tile.h = kHeight;
+    tile.data.assign(static_cast<std::size_t>(kWidth) * kHeight * 4, 0x80);
+    tiles.push_back(std::move(tile));
+    std::vector<uint8_t> payload;
+    std::vector<uint8_t> av1_payload;
+    std::string err;
+    bool av1_only = true;
+    bool held = false;
+    const bool encoded = molink::encode_capture_frame(
+        header, tiles, adaptive, pixels.data(), kStride, payload,
+        &av1_payload, err, &av1_only, &held);
+    expect(encoded, "adaptive mode still encodes the frame");
+    expect(!held, "an encoder failure is not a held picture");
+    expect(!av1_only, "the tile fallback is not a stream frame");
+    expect(!payload.empty(), "adaptive mode falls back to a tile payload");
   }
 
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

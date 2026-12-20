@@ -1233,6 +1233,7 @@ class x11_capture final : public capture_base {
                                            header.screen_h, stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
+    encoding.stream_only = stream_only_mode();
     // A viewer that cannot decode the primary gets the second rung of the
     // ladder from the same picture. The encoder is built on demand and kept,
     // and the tile set is copied before the primary encode consumes it.

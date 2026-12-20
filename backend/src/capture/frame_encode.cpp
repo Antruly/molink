@@ -454,15 +454,19 @@ bool encode_capture_frame(protocol::frame_header& header,
     if (std::getenv("MOLINK_AV1_LOG") != nullptr) {
       std::fprintf(stderr, "av1 stream: %s\n", stream_error.c_str());
     }
-    // Stream mode never smuggles the picture back onto tiles: the viewer is
-    // in video mode and a tile payload here drops it to the tile decoder for a
-    // frame. Report the failure (no payload built) so the caller skips the
-    // publish; the next frame retries the same encoder.
-    tiles.clear();
-    payload.clear();
-    if (av1_only != nullptr) *av1_only = false;
-    if (err.empty()) err = stream_error;
-    return false;
+    if (options.stream_only) {
+      // Stream mode never smuggles the picture back onto tiles: the viewer is
+      // in video mode and a tile payload here drops it to the tile decoder for
+      // a frame. Report the failure (no payload built) so the caller skips the
+      // publish; the next frame retries the same encoder.
+      tiles.clear();
+      payload.clear();
+      if (av1_only != nullptr) *av1_only = false;
+      if (err.empty()) err = stream_error;
+      return false;
+    }
+    // Adaptive mode keeps its old behaviour: a stream encoder that fails mid
+    // flight still delivers the changed tiles so the picture keeps updating.
   }
   const bool can_encode_av1 =
       options.av1 != nullptr && av1_payload != nullptr && pixels != nullptr &&

@@ -72,6 +72,12 @@ struct encode_options {
   /// stream (P frames after the first) instead of tiles or patches. The
   /// receiver must keep a matching decoder; see av1_stream_encoder.
   av1_stream_encoder* av1_stream = nullptr;
+  /// True when the host is pinned to the stream ("仅使用视频流" or a locked
+  /// codec): a failed stream encode must not be smuggled out as a tile frame,
+  /// because the viewer would drop its stream decoder for that frame. Left
+  /// false in the adaptive path, where a stream failure still falls back to
+  /// tiles so the picture keeps updating.
+  bool stream_only = false;
   /// Force this stream frame to be a keyframe (the first frame after a switch
   /// or after a decode failure on the viewer).
   bool av1_stream_keyframe = false;
