@@ -284,6 +284,48 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（WS 家族传输的控制积压计入 `control_backlog_bytes`）
+
+- 0.12.555/0.12.556 补齐了直连 h1 WebSocket 与 P2P ICE 会话的控制积压，但其余
+  WS 家族（`h2_ws_transport`、`h3_ws_transport`、`h2_relay_transport`、
+  `h3_relay_transport`、`web_ws_transport`）仍用基类默认值恒返回 0：libuvcpp 1.17
+  的 h2/h3/框架 WebSocket 连接没有逐消息写完成回调，只有 `pending_send_bytes()`，
+  所以 /api/stats 里这几条路径的控制积压也一直是 0。
+- 新增 `transport/ws_control_ledger.h`：每次成功交给连接的消息记下它的未掩码帧
+  字节数（RFC 8441/9220 的 h2/h3 帧不掩码）与其中的控制载荷字节数；读取时按
+  FIFO 队列口径，用连接当前的 `pending_send_bytes()` 取「仍在队列里的最新若干条」
+  并汇总其中的控制载荷字节。`close()` / `link_closed()` / 断开路径把它清零；
+  条目数上限 4096 防止长期不读统计时无限增长。老归档没有 pending 探测时
+  `pending_bytes()` 为 0，计数同样为 0，编译与旧行为不变。
+- 五个传输都通过同一个辅助函数发帧并记账：控制通道的 `send_text` /
+  `send_binary` 与无通道 `send_text`（文本消息都是控制消息）计入控制积压，
+  视频/文件/音频不计入（与其它传输「只算 control」同一口径）。
+- 证据：
+  - `build-webws`（libuvcpp 1.16.1-webpend）：
+    `molink-core-h2-ws-backlog-test` 输出 `h2 ws backlog: control 15 B queued
+    while the viewer is stalled`、`h2 ws backlog: control backlog 0 B after
+    drain`、`h2 ws transport backlog: 0 failure(s)`；
+    `molink-core-h2-relay-backlog-test` 输出 `h2 relay backlog: control 15 B
+    queued while the relay is stalled`、`... 0 B after drain`、`0 failure(s)`；
+    `molink-core-web-ws-backlog-test` 输出 `web ws backlog: control 15 B queued
+    while the viewer is stalled`、`... 0 B after drain`、`0 failure(s)`。
+  - `build-h3pend`（libuvcpp 1.16.1-wtstream）：`
+    molink-core-h3-relay-backlog-test` 输出 `h3 relay backlog: control 15 B
+    queued while the relay is stalled`、`... 0 B after drain`、
+    `h3 relay transport backlog: 0 failure(s)`；同一构建里 `molink-core`（含
+    `h3_ws_transport`）编译链接通过。
+  - 反向验证：把 `h2_ws_transport::control_backlog_bytes()` 改为恒返回 0 重编，
+    同一用例报 `FAIL: the control backlog counts the control message until it
+    is written`（`1 failure(s)`，退出 1）；恢复后 0 失败。
+  - `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：141 项
+    `100% tests passed`（9 项 skip 与上轮相同）；`tools/check-version-sources.sh`
+    报 0.12.557；`tools/check-platform-branches.py` /
+    `tools/check-platform-includes.py` 通过。
+- 至此所有具体 session_transport（含 relay_session 各实现）都覆盖了
+  `control_backlog_bytes()`，没有仍用基类默认 0 的传输。
+- 24h 长稳：0.12.556 那轮（`soak-2026-12-20c.log`，端口 28568）进行中。
+- 版本 0.12.557。
+
 ### 2026-12-20（ICE / P2P 的控制积压计入 `control_backlog_bytes`）
 
 - 0.12.510–0.12.519 补齐了 UDP/raw-stream/QUIC 中继、WebTransport 与直连 WebSocket，

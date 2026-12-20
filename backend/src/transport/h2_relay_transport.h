@@ -11,6 +11,7 @@
 #include <uvcpp/uvcpp_config.h>
 
 #include "transport/relay_session.h"
+#include "transport/ws_control_ledger.h"
 
 // Set by CMake. Builds whose libuvcpp has no HTTP/2 keep the members below
 // compiled out: their headers (and the timer type) may not be installed, and a
@@ -61,6 +62,7 @@ class h2_relay_transport final
                    std::size_t len) override;
   bool send_text(transport_channel channel, const std::string& text) override;
   std::size_t video_backlog_bytes() const override;
+  std::size_t control_backlog_bytes() const override;
   uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
@@ -80,6 +82,8 @@ class h2_relay_transport final
   void notify_progress();
   void log_join_failed(const std::string& reason);
   bool admit_channel(transport_channel channel, std::size_t len);
+  bool send_frame(bool text, const void* data, std::size_t len,
+                  std::size_t control_bytes);
   std::size_t pending_bytes() const;
 
   std::string host_;
@@ -108,6 +112,7 @@ class h2_relay_transport final
   bool join_failed_logged_ = false;
   bool progress_notified_ = false;
   std::atomic<std::uint64_t> dropped_video_{0};
+  mutable ws_control_ledger control_ledger_;
 
   text_handler text_;
   binary_handler binary_;

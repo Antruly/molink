@@ -9,6 +9,7 @@
 #include <uvcpp/uvcpp_config.h>
 
 #include "transport/session_transport.h"
+#include "transport/ws_control_ledger.h"
 
 #ifndef MOLINK_HAVE_H3_WS
 // Set by CMake when the installed libuvcpp ships the HTTP/3 WebSocket header.
@@ -50,6 +51,7 @@ class h3_ws_transport final : public session_transport {
                    std::size_t len) override;
   bool send_text(transport_channel channel, const std::string& text) override;
   std::size_t video_backlog_bytes() const override;
+  std::size_t control_backlog_bytes() const override;
   uint64_t take_video_drops() override;
   void close(int code, const std::string& reason) override;
   void set_handlers(text_handler on_text, binary_handler on_binary,
@@ -67,6 +69,8 @@ class h3_ws_transport final : public session_transport {
 
  private:
   bool admit_channel(transport_channel channel, std::size_t len);
+  bool send_frame(bool text, const void* data, std::size_t len,
+                  std::size_t control_bytes);
   std::size_t pending_bytes() const;
 
   std::string peer_ip_;
@@ -76,6 +80,7 @@ class h3_ws_transport final : public session_transport {
   bool closed_ = false;
   bool close_delivered_ = false;
   std::atomic<std::uint64_t> dropped_video_{0};
+  mutable ws_control_ledger control_ledger_;
   text_handler text_;
   binary_handler binary_;
   close_handler on_close_;
