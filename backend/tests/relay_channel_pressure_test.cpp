@@ -92,6 +92,11 @@ struct received {
     std::lock_guard<std::mutex> lock(mutex);
     return ids.size();
   }
+
+  std::size_t text_count() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return text_messages;
+  }
 };
 
 #if UVCPP_WEB_ENABLE && UVCPP_WEB_WS_ENABLE
@@ -218,16 +223,61 @@ int main() {
                          "{\"type\":\"ping\"}"),
          "control still queues while the file channel is backpressured");
 
+  // Control shares the 1 MiB write window with the stalled file traffic, so a
+  // single ping is handed to the socket at once and shows no backlog. Keep
+  // pushing control messages past that window: once the writer is full the
+  // scheduler holds the rest, and control_backlog_bytes() has to report those
+  // waiting bytes within the control budget instead of reading 0 or growing
+  // with the push.
+  constexpr std::size_t kControlFiller = 16 * 1024;
+  std::string control_text(kControlFiller, 'c');
+  control_text.replace(0, 17, "{\"type\":\"ping\"}");
+  std::size_t control_accepted = 1;
+  std::size_t control_backlog_peak = 0;
+  constexpr std::size_t kControlPushLimit = 512;
+  for (std::size_t i = 0; i < kControlPushLimit; ++i) {
+    if (!relay.send_text(molink::transport_channel::control, control_text)) {
+      break;
+    }
+    ++control_accepted;
+    const std::size_t backlog_now = relay.control_backlog_bytes();
+    if (backlog_now > control_backlog_peak) {
+      control_backlog_peak = backlog_now;
+    }
+    if ((control_accepted % 4) == 0) std::this_thread::sleep_for(1ms);
+  }
+  expect(control_accepted > 1,
+         "more than one control message queues while stalled");
+  expect(control_accepted < kControlPushLimit,
+         "a stalled receiver eventually refuses control bytes");
+  expect(control_backlog_peak > 0,
+         "queued control bytes behind a full write window are reported");
+  expect(control_backlog_peak <= 256u * 1024u,
+         "reported control backlog stays within the control budget");
+
   // Resume the receiver: everything the transport accepted has to arrive.
   paused = false;
   const auto drain_deadline = std::chrono::steady_clock::now() + 30s;
-  while (sink.count() < accepted &&
-         std::chrono::steady_clock::now() < drain_deadline) {
+  while (std::chrono::steady_clock::now() < drain_deadline &&
+         (sink.count() < accepted ||
+          sink.text_count() < control_accepted)) {
     std::this_thread::sleep_for(2ms);
+  }
+  std::size_t control_backlog_after = relay.control_backlog_bytes();
+  const auto clear_deadline = std::chrono::steady_clock::now() + 5s;
+  while (control_backlog_after != 0 &&
+         std::chrono::steady_clock::now() < clear_deadline) {
+    std::this_thread::sleep_for(2ms);
+    control_backlog_after = relay.control_backlog_bytes();
   }
 
   std::printf("stalled receiver: accepted %zu file messages (%.1f MiB)\n",
               accepted, static_cast<double>(accepted_bytes) / (1024.0 * 1024.0));
+  std::printf("stalled receiver: control backlog peak %zu B, %zu control "
+              "messages accepted, %zu B after drain\n",
+              control_backlog_peak, control_accepted, control_backlog_after);
+  expect(control_backlog_after == 0,
+         "the control backlog clears once the receiver moves");
   {
     std::lock_guard<std::mutex> lock(sink.mutex);
     expect(sink.ids.size() == accepted,
@@ -239,8 +289,8 @@ int main() {
         break;
       }
     }
-    expect(sink.text_messages == 1,
-           "the control message queued during backpressure is delivered");
+    expect(sink.text_messages == control_accepted,
+           "the control messages queued during backpressure are delivered");
   }
 
   relay.close(molink::transport_close::normal, "test done");
