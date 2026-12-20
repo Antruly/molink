@@ -15,7 +15,6 @@
 // permessage-deflate by default, and a filler of one repeated byte compresses
 // a 64 KiB frame to a few hundred bytes, which fits in the kernel socket
 // buffers and never applies any pressure at all.
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -241,8 +240,10 @@ int main() {
       break;
     }
     ++control_accepted;
-    control_backlog_peak =
-        std::max(control_backlog_peak, relay.control_backlog_bytes());
+    const std::size_t backlog_now = relay.control_backlog_bytes();
+    if (backlog_now > control_backlog_peak) {
+      control_backlog_peak = backlog_now;
+    }
     if ((control_accepted % 4) == 0) std::this_thread::sleep_for(1ms);
   }
   expect(control_accepted > 1,
