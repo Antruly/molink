@@ -1,8 +1,8 @@
 # moLink 媒体传输重构计划
 
-> 状态：进行中
-> 更新：2026-10-28
-> 当前基线：`60c6412`（在 `cd26f2a` 之上，只有打包与版本号提交）
+> 状态：Phase 0–4 主体已落地（0.13.3）；剩余开放项见 §4 未勾选条目与 `docs/webrtc-spike.md`
+> 更新：2026-12-21
+> 当前基线：`50c531c5`（0.13.3）
 
 ## 1. 目标
 
@@ -19,18 +19,17 @@ WebSocket/TCP 保留为兼容和文件传输路径。视频不会因为线路暂
 
 当前版本已经具备：
 
-- 增量 tile、AV1 patch、AV1 stream 和 JPEG stream。
+- 增量 tile、AV1 patch、AV1/VP9/VP8/H.264 stream 与 JPEG stream。
 - AV1 编码时间预算、QP 调整、降采样和客户端 viewer health 反馈。
-- libjuice ICE/UDP 直连、UDP relay、QUIC/TCP/WebSocket relay ladder。
-- 文件数据在 `switchable_transport` 中倾向可靠 relay。
-- 浏览器通过本地 core 的 WebSocket 代理使用 ICE；浏览器还没有直接使用 `RTCPeerConnection`。
+- libjuice ICE/UDP 直连、UDP relay、QUIC/TCP/WebSocket relay ladder、WebTransport。
+- 文件数据在 `switchable_transport` 中倾向可靠 relay；control/video/audio/file 四类通道各有写窗口、背压与 `backlog_bytes`/`control_backlog_bytes` 读数，旧的无通道发送接口按 MOLK 包头分类到通道。
+- 浏览器页面在 `welcome.webrtc=true` 时直接使用 `RTCPeerConnection`（H.264 RTP 视频轨加 `molink` / `audio` / `file` 三条数据通道）；页面发往主机的控制文本优先走 `molink` 通道，主机发往页面的控制消息仍走会话 socket。
 
 当前限制：
 
-- `session_transport` 只有通用 `send_text`/`send_binary`，线路选择依赖包类型和字符串判断。
-- 视频仍以 MOLK 包和 pull 请求为主，没有独立的 push scheduler。
-- UDP 大消息仍是自定义分片重组，缺少视频帧级过期、选择性恢复和标准 WebRTC 拥塞控制。
-- H.264 只有 NVENC 一路（QSV/AMF/VAAPI/VideoToolbox 未接入），浏览器原生 WebRTC 视频轨道未接入。
+- QSV / AMF / VAAPI / VideoToolbox 未接入；H.264 只有 NVENC，其余流编码走 CPU（SVT-AV1、libvpx）。
+- WebRTC 默认构建关闭；发布包里 Linux / Windows 开启 `MOLINK_ENABLE_WEBRTC=ON`，macOS 与 Win7 x86 不开；没有 H.264 流编码器的主机不建轨，AV1-over-RTP 未做。
+- `molink` DataChannel 只承载页面→主机的控制文本，主机→页面的控制与瓦片仍在会话 socket。
 
 ## 3. 目标架构
 
@@ -283,6 +282,29 @@ capture
       `on_open` 的回调参数取会话（`state->wt` 那时还是空的）。
 
 ## 5. 当前变更记录
+
+### 2026-12-21（流模式固定编码器不回退平铺，补次级编码器关键帧）
+
+- `video_mode=stream` 与 `stream_codec=auto` 在还没有观众 plan（没有 hello 解码器声明、
+  plan 晚到或旧端不声明）时按主机后端能力兜底 ladder（`host_fallback_stream_ladder`），
+  不再因为 ladder 为空回退平铺；声明了解码器却没有可用 plan 的观众仍保留平铺兜底
+  （`declared_without_plan`）。"仅使用视频流" 走 `try_force_stream()`：尊重 rollback
+  冷却与 500 ms epoch 最小间隔，无编码器回滚后闩锁在平铺，直到允许的编码器集合或主机
+  设置变化。
+- 流模式（`stream_only`）下 `encode_capture_frame` 编码失败不再生成空平铺包；自适应
+  模式保留原来的平铺回退。`held` 帧跳过 publish 且不消耗 seq；启动时即应用持久化的
+  视频模式。
+- 加入观看端（`request_keyframe()`）时除主流外同时置位 `secondary_keyframe_pending_`，
+  次级编码器也产出关键帧：此前二级 VP8 首帧是非关键帧，只解 VP8 的观看端在建立时拿不到
+  可解码的首帧。
+- 证据：本机 `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4` 143 项
+  `100% tests passed, 0 tests failed`（新增 `stream_policy` / `video_encoder` /
+  `video_mode` / `frame_hold` 用例）；`tools/quic_probe.py`（TLS + VPX 构建）
+  `video: 67 frames ... PASS`；`tools/page_viewer_probe.py`（Xvfb）`PAGE VIEWER PROBE: PASS`
+  （vp8 63 帧）；`tools/multi_viewer_probe.py` `PASS`；`tools/stream_mode_probe.py`
+  三个场景 `PASS`。PR #930（0.13.3）合并前 android / drag / linux / platform-gates /
+  version-sources / windows 全绿。
+- 版本 0.13.3。
 
 ### 2026-12-21（代理路径端口转发的文本也走文件通道）
 

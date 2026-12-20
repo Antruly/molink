@@ -30,8 +30,8 @@
 | "从 `welcome` 里读候选" | **候选不在 `welcome` 里。** 主机是 offerer：`welcome` 只带 `ice_servers`（`session_controller.cpp:2066`），随后单独发 `rtc-offer` + 逐条 `rtc-ice`（trickle，`post_rtc_signal`，`session_controller.cpp:1876`） |
 | "把 MOLK 帧封装成轨道" | 视频走 H.264 **码流**经 RTP（`send_video()`，`session_controller.cpp:1236`）。MOLK 包不再上视频轨；控制文本走 `molink` DataChannel，tile 帧仍走 WebSocket。**`molink` 通道当前只承载主机→浏览器的控制文本方向**（见 §1.3） |
 
-`docs/dev.md:67` 的"帧包通过 `RTCDataChannel` 承载，而非封装进 RTP 视频轨"与代码
-不符，以本文和代码为准。
+`docs/dev.md:67` 当时写的"帧包通过 `RTCDataChannel` 承载，而非封装进 RTP 视频轨"与代码
+不符（视频走 RTP 轨，控制/音频/文件走 DataChannel），已按本文同步修正。
 
 ---
 
