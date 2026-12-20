@@ -77,7 +77,7 @@
     }
   }
 
-  /* ---------- screenshot tabs ---------- */
+  /* ---------- screenshot tabs + light/dark shots ---------- */
   const tabs = document.querySelectorAll('.shot-tabs .tab');
   const slides = document.querySelectorAll('.shot-stage .slide');
   tabs.forEach((tab, i) => {
@@ -88,6 +88,25 @@
       if (slides[i]) slides[i].classList.add('is-on');
     });
   });
+  const themeTabs = document.querySelectorAll('.shot-theme .theme-tab');
+  function applyShotTheme(theme) {
+    themeTabs.forEach((t) => {
+      const on = t.dataset.shotTheme === theme;
+      t.classList.toggle('is-on', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    slides.forEach((s) => {
+      const img = s.querySelector('img');
+      if (!img) return;
+      const next = theme === 'dark' && img.dataset.dark ? img.dataset.dark : img.dataset.light;
+      if (next && img.getAttribute('src') !== next) img.setAttribute('src', next);
+    });
+    try { localStorage.setItem('molink.site.shotTheme', theme); } catch (e) {}
+  }
+  themeTabs.forEach((t) => t.addEventListener('click', () => applyShotTheme(t.dataset.shotTheme)));
+  let savedShotTheme = 'light';
+  try { savedShotTheme = localStorage.getItem('molink.site.shotTheme') || 'light'; } catch (e) {}
+  if (savedShotTheme === 'dark') applyShotTheme('dark');
 
   /* ---------- scene cards: subtle tilt ---------- */
   if (!reduced && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {

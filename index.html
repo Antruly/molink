@@ -12,9 +12,9 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://antruly.github.io/molink/">
   <link rel="icon" href="media/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="site.css?v=6">
-  <script src="hero3d.js?v=6" defer></script>
-  <script src="site.js?v=6" defer></script>
+  <link rel="stylesheet" href="site.css?v=7">
+  <script src="hero3d.js?v=7" defer></script>
+  <script src="site.js?v=7" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -241,17 +241,23 @@
         <h2 class="reveal" style="--i:1">长这样，<span class="grad-text">自己看</span></h2>
       </div>
       <div class="shots reveal">
-        <div class="shot-tabs" role="tablist" aria-label="截图切换">
-          <button class="tab is-on" role="tab" aria-selected="true" data-shot="0">首页 · 列表</button>
-          <button class="tab" role="tab" aria-selected="false" data-shot="1">首页 · 卡片</button>
-          <button class="tab" role="tab" aria-selected="false" data-shot="2">远程会话</button>
-          <button class="tab" role="tab" aria-selected="false" data-shot="3">空闲锁定</button>
+        <div class="shot-head">
+          <div class="shot-tabs" role="tablist" aria-label="截图切换">
+            <button class="tab is-on" role="tab" aria-selected="true" data-shot="0">首页 · 列表</button>
+            <button class="tab" role="tab" aria-selected="false" data-shot="1">首页 · 卡片</button>
+            <button class="tab" role="tab" aria-selected="false" data-shot="2">远程会话</button>
+            <button class="tab" role="tab" aria-selected="false" data-shot="3">空闲锁定</button>
+          </div>
+          <div class="shot-theme" role="tablist" aria-label="截图主题">
+            <button class="theme-tab is-on" data-shot-theme="light" aria-selected="true">☀ 亮色</button>
+            <button class="theme-tab" data-shot-theme="dark" aria-selected="false">☾ 暗色</button>
+          </div>
         </div>
         <div class="shot-stage">
-          <figure class="slide is-on"><img src="media/home-list.png" alt="moLink 首页列表视图" loading="lazy"></figure>
-          <figure class="slide"><img src="media/home-cards.png" alt="moLink 首页卡片视图" loading="lazy"></figure>
-          <figure class="slide"><img src="media/session-light.png" alt="moLink 远程会话页面" loading="lazy"></figure>
-          <figure class="slide"><img src="media/auth-locked.png" alt="moLink 空闲锁定界面" loading="lazy"></figure>
+          <figure class="slide is-on"><img src="media/home-list.png" data-light="media/home-list.png" data-dark="media/home-list-dark.png" alt="moLink 首页列表视图" loading="lazy"></figure>
+          <figure class="slide"><img src="media/home-cards.png" data-light="media/home-cards.png" data-dark="media/home-cards-dark.png" alt="moLink 首页卡片视图" loading="lazy"></figure>
+          <figure class="slide"><img src="media/session-light.png" data-light="media/session-light.png" alt="moLink 远程会话页面" loading="lazy"></figure>
+          <figure class="slide"><img src="media/auth-locked.png" data-light="media/auth-locked.png" alt="moLink 空闲锁定界面" loading="lazy"></figure>
         </div>
       </div>
     </section>

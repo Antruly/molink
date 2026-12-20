@@ -444,3 +444,11 @@ button { font: inherit; color: inherit; }
 .hero.dragging * { cursor: grabbing !important; }
 .hero { cursor: grab; }
 .hero a, .hero button { cursor: pointer; }
+
+/* ---------- screenshot theme toggle ---------- */
+.shot-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-bottom: 22px; }
+.shot-head .shot-tabs { margin-bottom: 0; }
+.shot-theme { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, .04); }
+.theme-tab { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; padding: 7px 12px; border-radius: 999px; cursor: pointer; transition: all .2s; }
+.theme-tab:hover { color: var(--ink); }
+.theme-tab.is-on { background: rgba(34, 211, 238, .16); color: #c3f2fd; font-weight: 600; box-shadow: inset 0 0 0 1px rgba(34, 211, 238, .35); }
