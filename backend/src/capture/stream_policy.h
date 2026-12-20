@@ -47,6 +47,11 @@ struct stream_policy {
   /// After either direction, no new switch for this long. The cooldown is a
   /// hard floor even when both dwells are satisfied.
   static constexpr uint64_t kDefaultCooldownMs = 1500;
+  /// Minimum gap between two epoch changes inside one session, independent of
+  /// the cooldown: even an explicit mode/codec request cannot make the viewer
+  /// tear down and rebuild its decoder more than twice a second. A manual
+  /// choice passes `manual = true` to force() and skips this guard.
+  static constexpr uint64_t kDefaultMinSwitchIntervalMs = 500;
 
   /// How much of the screen must move before the stream takes over, and how
   /// little may move before it hands back to tiles. Both come from the host
@@ -63,6 +68,7 @@ struct stream_policy {
   uint64_t enter_dwell_ms = kDefaultEnterDwellMs;
   uint64_t exit_dwell_ms = kDefaultExitDwellMs;
   uint64_t cooldown_ms = kDefaultCooldownMs;
+  uint64_t min_switch_interval_ms = kDefaultMinSwitchIntervalMs;
 
   /// Applies a new enter threshold (0..1). The latches are left alone: a
   /// running stream keeps running until the exit dwell expires.
@@ -150,8 +156,17 @@ struct stream_policy {
 
   /// Forces the mode (secure desktop, "always stream", an explicit viewer
   /// request). Bumps the epoch exactly like a policy switch.
-  bool force(bool on, uint64_t now_ms) {
+  ///
+  /// A frame-level caller passes `manual = false`: after a switch (including
+  /// a rollback) the same session cannot bump the epoch again until
+  /// min_switch_interval_ms passed. `manual = true` is reserved for a user
+  /// changing the mode or codec, which must take effect immediately.
+  bool force(bool on, uint64_t now_ms, bool manual = false) {
     if (streaming == on) return false;
+    if (!manual && switched_once_ && now_ms >= last_switch_ms_ &&
+        now_ms - last_switch_ms_ < min_switch_interval_ms) {
+      return false;
+    }
     streaming = on;
     entering = false;
     exiting = false;
@@ -196,12 +211,14 @@ struct stream_policy {
     const uint64_t enter_dwell = enter_dwell_ms;
     const uint64_t exit_dwell = exit_dwell_ms;
     const uint64_t cooldown = cooldown_ms;
+    const uint64_t min_switch = min_switch_interval_ms;
     const uint32_t epoch = epoch_;
     *this = stream_policy{};
     epoch_ = epoch;
     set_enter_fraction(enter);
     set_exit_ratio(ratio);
     set_timing(window, enter_dwell, exit_dwell, cooldown);
+    min_switch_interval_ms = min_switch;
   }
 
  private:
@@ -265,6 +282,27 @@ inline bool stream_switch_allowed(bool dragging, bool congested,
                                   bool encoder_blocked) {
   if (dragging || congested || !any_stream_codec) return false;
   return streaming || !encoder_blocked;
+}
+
+/// Whether the forced-stream path may try to enter the stream on this frame.
+///
+/// - an existing stream is never re-forced;
+/// - a user override (`manual`) wins immediately, including over a rollback
+///   cooldown, so selecting a mode/codec in the UI is never silently ignored;
+/// - otherwise a rollback cooldown always blocks re-entry, even for
+///   `video_mode=stream` (`explicit_stream` used to bypass it and produced a
+///   force -> rollback -> epoch++ storm on hosts with no buildable encoder);
+/// - after an encoder-less rollback the stream mode latches on tiles until the
+///   allowed codec set or host settings change, instead of bumping the epoch
+///   every cooldown window.
+inline bool stream_force_allowed(bool streaming, bool in_cooldown,
+                                 bool encoder_unavailable_latched,
+                                 bool manual_override) {
+  if (streaming) return false;
+  if (manual_override) return true;
+  if (in_cooldown) return false;
+  if (encoder_unavailable_latched) return false;
+  return true;
 }
 
 /// Whether a pointer drag vetoes the tile <-> stream switch on this frame.

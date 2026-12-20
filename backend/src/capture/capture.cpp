@@ -31,6 +31,8 @@ double env_double(const char* name, double fallback) {
   return end == value ? fallback : parsed;
 }
 
+std::atomic<uint32_t> g_capture_seq{0};
+
 }  // namespace
 
 void capture_base::set_active(bool active) {
@@ -249,6 +251,37 @@ av1_speed_sample capture_base::measure_av1_speed(int width, int height) {
   return sample;
 }
 
+const std::vector<video_codec>& capture_base::host_fallback_ladder() {
+  const bool av1_enabled = av1_enabled_.load();
+  if (!host_backends_cached_) {
+    // Probe the backends once on the capture thread. Availability does not
+    // change frame to frame; a build with no backend at all stays empty.
+    host_backends_cached_ = true;
+    for (const video_encoder_backend& backend : video_encoder_backends()) {
+      if (!backend.available) continue;
+      host_has_av1_stream_ = host_has_av1_stream_ || backend.av1_stream;
+      host_has_h264_stream_ = host_has_h264_stream_ || backend.h264_stream;
+      host_has_vp9_stream_ = host_has_vp9_stream_ || backend.vp9_stream;
+      host_has_vp8_stream_ = host_has_vp8_stream_ || backend.vp8_stream;
+    }
+    host_fallback_ladder_cache_clear_ = true;
+  }
+  if (host_fallback_ladder_cache_clear_ ||
+      host_fallback_ladder_av1_ != av1_enabled) {
+    host_fallback_ladder_av1_ = av1_enabled;
+    host_fallback_ladder_cache_clear_ = false;
+    video_encoder_backend caps;
+    caps.available = true;
+    caps.av1_stream = host_has_av1_stream_;
+    caps.h264_stream = host_has_h264_stream_;
+    caps.vp9_stream = host_has_vp9_stream_;
+    caps.vp8_stream = host_has_vp8_stream_;
+    host_fallback_ladder_cache_ =
+        host_fallback_stream_ladder(av1_enabled, {caps});
+  }
+  return host_fallback_ladder_cache_;
+}
+
 av1_stream_encoder* capture_base::stream_for_frame(
     const std::vector<protocol::tile_blob>& tiles, int screen_w, int screen_h,
     bool& keyframe) {
@@ -344,10 +377,32 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   // slow-encoder veto may not drop back to tiles. Only a codec change clears
   // the lock.
   const bool locked = stream_locked_.load();
+  const bool stream_always = stream_always_.load();
+  const bool stream_fallback = stream_fallback_.load();
   const bool explicit_stream =
-      stream_always_.load() || now < stream_nudge_until_.load();
+      stream_always || now < stream_nudge_until_.load();
   bool mode_changed = false;
   const char* switch_trigger = "movement";
+  // Enter the stream only when the cooldown after the previous switch (or a
+  // rollback) has passed, unless a user mode/codec change overrides it. The
+  // old code let `explicit_stream` bypass the cooldown, so a pinned stream
+  // whose encoder could not be built did force -> rollback -> epoch++ on every
+  // frame. After one encoder-less rollback the forced stream latches on tiles
+  // until the allowed codec set or host settings change.
+  const auto try_force_stream = [&]() -> bool {
+    const bool manual = manual_switch_.exchange(false);
+    if (stream_policy_.streaming) return false;
+    if (manual) {
+      return stream_policy_.force(true, now, /*manual=*/true);
+    }
+    if (!stream_force_allowed(stream_policy_.streaming,
+                              stream_policy_.in_cooldown(now),
+                              stream_force_latched_.load(),
+                              /*manual_override=*/false)) {
+      return false;
+    }
+    return stream_policy_.force(true, now);
+  };
   // A pinned encoder forces the stream, but only after the supervisor has
   // handed this source the encoder it pinned. The lock is published before the
   // first one-second supervisor tick, and entering the stream in that gap had
@@ -359,7 +414,17 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     switch_trigger = secure_desktop ? "secure-desktop"
                                     : (locked ? "pinned-codec" : "forced");
     stream_policy_.armed = true;
-    mode_changed = stream_policy_.force(true, now);
+    mode_changed = try_force_stream();
+  } else if (stream_always && stream_fallback) {
+    // "仅使用视频流" with the auto codec: the stream is the picture even
+    // before the supervisor has a viewer plan (no hello codecs yet, a caps
+    // race, or an idle viewer dropped from the registry). The capture walks
+    // the host's own backend ladder below until a real plan arrives.
+    switch_trigger = "video-mode";
+    stream_policy_.note(moving, now, /*allow_switch=*/false);
+    stream_policy_.exiting = false;
+    stream_policy_.armed = true;
+    mode_changed = try_force_stream();
   } else {
     // An explicit mode request ("video encoding", a viewer picking a codec,
     // the join window, or a viewer dragging) or a starved tile path holds the
@@ -381,9 +446,10 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
       switch_trigger = explicit_stream ? "explicit" : "starved";
       stream_policy_.note(moving, now, /*allow_switch=*/false);
       stream_policy_.exiting = false;
-      if (!stream_policy_.streaming &&
-          (explicit_stream || !stream_policy_.in_cooldown(now))) {
-        mode_changed = stream_policy_.force(true, now);
+      if (!stream_policy_.streaming) {
+        // Even an explicit hold must respect the cooldown after a rollback;
+        // otherwise the next frame repeats force -> rollback forever.
+        mode_changed = try_force_stream();
       }
     } else {
       mode_changed = stream_policy_.note(moving, now, allow_switch);
@@ -420,6 +486,12 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     stream_policy_.rollback(monotonic_ms());
     stream_epoch_.store(stream_policy_.epoch());
     stream_live_.store(false);
+    // "仅使用视频流" must not retry force -> rollback every frame (or every
+    // cooldown) when this host cannot build any stream encoder: one rollback
+    // settles on tiles until the allowed codec set or host settings change.
+    // The latch is only consulted by the stream-mode path; an explicit codec
+    // selection or a settings change clears it.
+    if (stream_fallback) stream_force_latched_.store(true);
     std::fprintf(stderr,
                  "host: stream switch rollback (%s) epoch=%u budget=%dkbps "
                  "build_us=%llu fps=%d\n",
@@ -514,6 +586,13 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
       video_ladder(av1_stream_allowed_.load(), h264_stream_allowed_.load(),
                    /*av1_patches_ok=*/false, vp9_stream_allowed_.load(),
                    vp8_stream_allowed_.load());
+  if (ladder.empty() && stream_fallback) {
+    // No viewer plan yet (or the viewer declared no codec at all): the host's
+    // own stream backends still have to produce a picture in "仅使用视频流"
+    // instead of rolling back to tiles. Once the supervisor's plan arrives
+    // the allowed flags converge this ladder to what the viewer can decode.
+    ladder = host_fallback_ladder();
+  }
   if (ladder.empty() && (forced || secure_desktop)) {
     // The secure desktop must stream. If the supervisor has not enabled a
     // codec for this viewer set yet (it evaluates once a second, and the lock
@@ -608,7 +687,7 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
          stream_encoder_secondary_->set_bitrate(
              static_cast<uint32_t>(budget_kbps)))) {
       stream_encoder_ = std::move(stream_encoder_secondary_);
-      video_codec_ = ladder.front();
+      set_video_codec(ladder.front());
       applied_budget_kbps_ = budget_kbps;
       // A replacement built for the old front is irrelevant now, and its
       // pending swap must not fire later.
@@ -626,7 +705,7 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
       // The new encoder exists and its first encode is a keyframe: take over
       // now and let the old bitstream go.
       stream_encoder_ = std::move(stream_encoder_next_);
-      video_codec_ = next_codec_;
+      set_video_codec(next_codec_);
       applied_budget_kbps_ = next_budget_kbps_;
       switch_pending_ = false;
       stream_keyframe_pending_.store(true);
@@ -695,7 +774,7 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     // Remember a failed attempt so the next frames skip the retry (and the
     // log line). A success clears it.
     encoder_retry_at_ms_ = stream_encoder_ ? 0 : monotonic_ms() + kEncoderRetryMs;
-    video_codec_ = chosen;
+    set_video_codec(chosen);
     applied_budget_kbps_ = stream_encoder_ ? budget_kbps : -1;
     if (stream_encoder_) {
       stream_keyframe_pending_.store(true);
@@ -974,8 +1053,33 @@ void capture_base::note_display_change(display_change_notice notice) {
 }
 
 uint32_t next_capture_seq() {
-  static std::atomic<uint32_t> seq{0};
-  return ++seq;
+  return g_capture_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+uint32_t peek_capture_seq() {
+  return g_capture_seq.load(std::memory_order_relaxed) + 1;
+}
+
+bool commit_capture_seq(uint32_t seq) {
+  uint32_t expected = seq - 1;
+  return g_capture_seq.compare_exchange_strong(expected, seq,
+                                               std::memory_order_relaxed);
+}
+
+uint32_t publish_capture_seq(uint32_t peeked, std::vector<uint8_t>& payload,
+                             std::vector<uint8_t>& av1_payload) {
+  if (commit_capture_seq(peeked)) return peeked;
+  const uint32_t fresh = next_capture_seq();
+  const auto stamp = [fresh](std::vector<uint8_t>& bytes) {
+    if (bytes.size() < 4) return;
+    bytes[0] = static_cast<uint8_t>(fresh & 0xff);
+    bytes[1] = static_cast<uint8_t>((fresh >> 8) & 0xff);
+    bytes[2] = static_cast<uint8_t>((fresh >> 16) & 0xff);
+    bytes[3] = static_cast<uint8_t>((fresh >> 24) & 0xff);
+  };
+  stamp(payload);
+  stamp(av1_payload);
+  return fresh;
 }
 
 capture_stats capture_base::stats() const {

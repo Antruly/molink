@@ -3103,6 +3103,28 @@ set_target_properties(molink-core-rate-quality-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME rate_quality COMMAND molink-core-rate-quality-test)
 
+# A held stream picture (encode_stream true, empty packet) must not become
+# an empty tile frame: encode_capture_frame reports held and the capture skips
+# the publish. Pure frame_encode.cpp, no AV1 SDK needed.
+find_package(ZLIB MODULE QUIET)
+add_executable(molink-core-frame-hold-test
+  tests/frame_hold_test.cpp
+  src/capture/frame_encode.cpp
+  src/capture/dirty_rects.cpp
+  src/capture/av1_frame.cpp
+  src/protocol/frame_packet.cpp
+  src/compression.cpp
+)
+target_include_directories(molink-core-frame-hold-test PRIVATE src)
+if(ZLIB_FOUND)
+  target_compile_definitions(molink-core-frame-hold-test PRIVATE
+    MOLINK_HAVE_ZLIB=1)
+  target_link_libraries(molink-core-frame-hold-test PRIVATE ZLIB::ZLIB)
+endif()
+set_target_properties(molink-core-frame-hold-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME frame_hold COMMAND molink-core-frame-hold-test)
+
 # The libvpx stream encoder: keyframe, then cheaper deltas. Skips without a
 # libvpx build.
 add_executable(molink-core-vpx-stream-test

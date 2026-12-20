@@ -26,6 +26,7 @@ struct fake_capture {
   int stream_always_calls = 0;
   bool last_stream_always = false;
   bool last_stream_locked = false;
+  bool last_stream_fallback = false;
   int last_enter_percent = -1;
   bool av1_allowed = false;
   bool h264_allowed = false;
@@ -38,6 +39,7 @@ struct fake_capture {
     last_stream_always = always;
   }
   void set_stream_locked(bool locked) { last_stream_locked = locked; }
+  void set_stream_fallback(bool allowed) { last_stream_fallback = allowed; }
   void set_stream_enter_percent(int percent) {
     last_enter_percent = percent;
   }
@@ -186,18 +188,32 @@ void test_auto_releases_stream_always() {
          "stream pins stream_always true");
   expect(!capture.last_stream_locked,
          "the stream mode still lets the adaptive policy own the lock");
+  expect(capture.last_stream_fallback,
+         "stream + auto enables the host fallback ladder");
 
   apply_video_mode(capture, "stream", "tiles", 20);
   expect(!capture.last_stream_always,
          "picking tiles in the toolbar releases the forced stream");
+  expect(!capture.last_stream_fallback,
+         "the tiles codec also releases the host fallback ladder");
 
   apply_video_mode(capture, "stream", "tiles", 20, true);
   expect(capture.last_stream_always,
          "the secure desktop still forces the stream over a tiles preference");
+  expect(capture.last_stream_fallback,
+         "the secure desktop also uses the host fallback ladder");
 
   apply_video_mode(capture, "tiles", "auto", 20);
   expect(!capture.last_stream_always,
          "tiles also releases the forced stream");
+  expect(!capture.last_stream_fallback,
+         "tiles mode never uses the host fallback ladder");
+
+  apply_video_mode(capture, "stream", "vp9", 20);
+  expect(capture.last_stream_always && capture.last_stream_locked,
+         "an explicit stream codec pins and locks the stream");
+  expect(!capture.last_stream_fallback,
+         "an explicit codec is strict and never substituted");
 }
 
 void test_apply_video_choice_matches_both_paths() {
@@ -211,6 +227,8 @@ void test_apply_video_choice_matches_both_paths() {
          "stream mode pins stream_always through apply_video_choice");
   expect(!capture.last_stream_locked,
          "auto codec does not lock a specific encoder");
+  expect(capture.last_stream_fallback,
+         "stream + auto uses the host fallback ladder");
   expect(capture.request_stream_calls == 1,
          "a non-tiles choice requests the stream immediately");
 
@@ -219,6 +237,8 @@ void test_apply_video_choice_matches_both_paths() {
   apply_video_choice(pinned, "stream", "vp9");
   expect(pinned.last_stream_always && pinned.last_stream_locked,
          "an explicit encoder pins and locks the stream");
+  expect(!pinned.last_stream_fallback,
+         "an explicit encoder does not fall back to another rung");
   expect(pinned.vp9_allowed && !pinned.av1_allowed &&
              !pinned.h264_allowed && !pinned.vp8_allowed,
          "only the pinned encoder is allowed");

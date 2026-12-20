@@ -43,6 +43,7 @@
 #include "discovery.h"
 #include "identity.h"
 #include "tls_identity.h"
+#include "video_mode.h"
 #include "lock_state.h"
 #include "network_settings.h"
 #include "notify/telegram.h"
@@ -721,6 +722,17 @@ int main(int argc, char** argv) {
     av1.threads = prefs.av1_threads;
     av1.full_frame = prefs.av1_full_frame;
     capture->set_av1_settings(av1);
+    capture->set_av1_enabled(prefs.av1_enabled);
+    // Apply the persisted video path before any viewer can wake the capture
+    // thread: otherwise the first frame after a viewer joins paid the
+    // supervisor's 1 Hz delay and could be published as tiles even in
+    // `video_mode=stream`.
+    capture->set_stream_always(
+        stream_always_for(prefs.video_mode, prefs.stream_codec));
+    capture->set_stream_locked(stream_locked_for(prefs.stream_codec));
+    capture->set_stream_fallback(
+        stream_fallback_for(prefs.video_mode, prefs.stream_codec));
+    capture->set_stream_enter_percent(prefs.stream_enter_percent);
     capture->set_keyframe_interval_ms(
         prefs.keyframe_interval_seconds > 0
             ? prefs.keyframe_interval_seconds * 1000

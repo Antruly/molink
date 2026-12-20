@@ -138,6 +138,33 @@ inline std::vector<video_codec> video_ladder(bool av1_stream_ok,
 /// Encoder backends present in this build and on this machine.
 std::vector<video_encoder_backend> video_encoder_backends();
 
+/// The stream ladder a host can run by itself, in product preference order
+/// (AV1 > VP9 > VP8 > H.264). Used when `video_mode=stream` is pinned before
+/// the session supervisor has a viewer plan (no hello yet, an old viewer that
+/// did not declare decoders, or the first-tick race): falling back to tiles
+/// there contradicts "仅使用视频流". AV1 only joins when the host switch is on
+/// and an available backend can actually encode it.
+inline std::vector<video_codec> host_fallback_stream_ladder(
+    bool av1_enabled, const std::vector<video_encoder_backend>& backends) {
+  bool av1 = false;
+  bool h264 = false;
+  bool vp9 = false;
+  bool vp8 = false;
+  for (const video_encoder_backend& backend : backends) {
+    if (!backend.available) continue;
+    av1 = av1 || backend.av1_stream;
+    h264 = h264 || backend.h264_stream;
+    vp9 = vp9 || backend.vp9_stream;
+    vp8 = vp8 || backend.vp8_stream;
+  }
+  std::vector<video_codec> ladder;
+  if (av1_enabled && av1) ladder.push_back(video_codec::av1_stream);
+  if (vp9) ladder.push_back(video_codec::vp9_stream);
+  if (vp8) ladder.push_back(video_codec::vp8_stream);
+  if (h264) ladder.push_back(video_codec::h264_stream);
+  return ladder;
+}
+
 /// True when an available stream backend can carry 4:4:4 chroma. This is the
 /// capability the preset resolver probes before it allows "444 + video
 /// stream"; when it is false a 4:4:4 request becomes 4:2:0, not tiles.

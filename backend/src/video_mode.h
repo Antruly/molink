@@ -53,6 +53,20 @@ inline bool stream_locked_for(const std::string& preference) {
   return is_explicit_stream_codec(preference);
 }
 
+/// True when the capture must use the host's own stream backend ladder if the
+/// supervisor's viewer plan is not ready yet. "仅使用视频流" with the auto
+/// codec is a product promise to never show tiles: an old viewer, a hello
+/// that races the first tick or an idle-capability reset must not drop the
+/// picture to tiles. An explicitly pinned encoder is strict (it never
+/// substitutes another rung) and "tiles" always wins, so neither uses this.
+inline bool stream_fallback_for(const std::string& video_mode,
+                                const std::string& preference) {
+  if (preference == "tiles" || is_explicit_stream_codec(preference)) {
+    return false;
+  }
+  return normalize_video_mode(video_mode) == "stream";
+}
+
 /// Every stream encoder in this tree produces 4:2:0. Picking one therefore
 /// wins over a 4:4:4 (truecolour) request: the colour depth is reduced to
 /// 4:2:0 instead of silently dropping the video stream.
@@ -140,6 +154,8 @@ inline void apply_video_mode(Capture& capture, const std::string& video_mode,
   capture.set_stream_always(force_stream ||
                             stream_always_for(video_mode, preference));
   capture.set_stream_locked(codec_available && stream_locked_for(preference));
+  capture.set_stream_fallback(force_stream ||
+                              stream_fallback_for(video_mode, preference));
   capture.set_stream_enter_percent(enter_percent);
 }
 
@@ -162,6 +178,7 @@ inline void apply_video_choice(Capture& capture, const std::string& video_mode,
   const bool stream_always = stream_always_for(mode, preference);
   capture.set_stream_always(stream_always);
   capture.set_stream_locked(stream_locked_for(preference));
+  capture.set_stream_fallback(stream_fallback_for(mode, preference));
   if (preference != "auto") {
     capture.set_av1_stream_allowed(preference == "av1");
     capture.set_h264_stream_allowed(preference == "h264");

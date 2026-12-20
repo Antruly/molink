@@ -346,8 +346,10 @@ app_settings load_settings() {
         settings.stream_format = value;
       }
     } else if (key == "stream_codec") {
-      if (value == "auto" || value == "av1" || value == "h264" ||
-          value == "vp9" || value == "vp8") {
+      // "tiles" is the explicit manual "平铺" choice; persist it like
+      // auth_state::set_stream_codec does instead of silently loading "auto".
+      if (value == "auto" || value == "tiles" || value == "av1" ||
+          value == "h264" || value == "vp9" || value == "vp8") {
         settings.stream_codec = value;
       }
     } else if (key == "long_term_code") {

@@ -111,11 +111,17 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
 /// into @p av1_payload, @p tiles is cleared and @p av1_only is set; otherwise
 /// the covered rectangles are removed from @p tiles and the patch is returned
 /// separately. @p av1_payload may be null to disable AV1 for this call.
+///
+/// When the stream encoder returns success but produces no packet (it holds
+/// the picture for its low-delay pipeline), no frame is built: the call returns
+/// false with @p held set to true and `err` empty, so the capture skips the
+/// publish instead of emitting an empty tile frame. @p held may be null.
 bool encode_capture_frame(protocol::frame_header& header,
                           std::vector<protocol::tile_blob>& tiles,
                           const encode_options& options, const uint8_t* pixels,
                           std::size_t stride, std::vector<uint8_t>& payload,
                           std::vector<uint8_t>* av1_payload,
-                          std::string& err, bool* av1_only = nullptr);
+                          std::string& err, bool* av1_only = nullptr,
+                          bool* held = nullptr);
 
 }  // namespace molink

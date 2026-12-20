@@ -221,6 +221,130 @@ void test_force_and_rollback() {
   expect(!policy.note(0.40, 1800), "the cooldown applies after a rollback");
 }
 
+void test_force_respects_min_switch_interval() {
+  molink::stream_policy policy;
+  expect(policy.force(true, 0), "the first forced entry is allowed");
+  policy.rollback(0);
+  expect(policy.epoch() == 2, "force + rollback bumped the epoch twice");
+  // A non-manual force cannot bump the epoch again inside the 500 ms floor,
+  // even when the reason is the explicit stream mode.
+  expect(!policy.force(true, 33), "33 ms after rollback force is refused");
+  expect(!policy.force(true, 499), "just under 500 ms force is refused");
+  expect(policy.epoch() == 2, "refused force does not bump the epoch");
+  expect(policy.force(true, 500), "after 500 ms force may enter again");
+  expect(policy.epoch() == 3, "the accepted force bumped the epoch once");
+  // A manual mode/codec change bypasses the frequency guard.
+  policy.rollback(510);
+  expect(policy.force(true, 520, /*manual=*/true),
+         "a manual override enters immediately");
+  expect(policy.epoch() == 5, "manual force + rollback each bump the epoch");
+}
+
+void test_stream_force_allowed_respects_cooldown_and_latch() {
+  using molink::stream_force_allowed;
+  expect(!stream_force_allowed(/*streaming=*/true, false, false, false),
+         "an existing stream is never re-forced");
+  expect(!stream_force_allowed(false, /*in_cooldown=*/true, false, false),
+         "cooldown blocks re-entry even for stream mode");
+  expect(stream_force_allowed(false, true, false, /*manual=*/true),
+         "a manual override bypasses the cooldown");
+  expect(!stream_force_allowed(false, false,
+                               /*encoder_unavailable_latched=*/true, false),
+         "an encoder-less rollback latches the stream mode on tiles");
+  expect(stream_force_allowed(false, false, true, /*manual=*/true),
+         "a mode/codec change re-opens a latched stream");
+}
+
+void test_stream_always_no_force_rollback_storm() {
+  using molink::stream_force_allowed;
+  // 30 fps (33 ms steps) for 30 frames with stream_always=true, allowed set
+  // empty. Case 1: the host has a buildable fallback encoder, so the first
+  // frame enters the stream and stays there: epoch increases exactly once and
+  // no rollback happens.
+  {
+    molink::stream_policy policy;
+    bool latched = false;
+    int rollbacks = 0;
+    bool streaming = false;
+    for (int frame = 0; frame < 30; ++frame) {
+      const uint64_t now = static_cast<uint64_t>(frame) * 33;
+      if (!stream_force_allowed(policy.streaming, policy.in_cooldown(now),
+                                latched, false)) {
+        continue;
+      }
+      if (policy.force(true, now)) streaming = true;
+      // The host fallback encoder builds successfully: no rollback.
+      if (streaming) {
+        latched = false;
+      }
+    }
+    expect(policy.streaming, "stream mode enters on the first frame");
+    expect(rollbacks == 0, "no rollback with a buildable fallback encoder");
+    expect(policy.epoch() == 1, "epoch increased exactly once over 30 frames");
+  }
+
+  // Case 2: no stream encoder can be built (make_stream_encoder fails for
+  // every rung). One force -> rollback pair is allowed, then the stream mode
+  // latches on tiles: no further epoch change over the remaining frames (and
+  // over the next few seconds), instead of the old per-frame storm.
+  {
+    molink::stream_policy policy;
+    bool latched = false;
+    bool encoder_available = false;
+    int rollbacks = 0;
+    int force_attempts = 0;
+    for (int frame = 0; frame < 30; ++frame) {
+      const uint64_t now = static_cast<uint64_t>(frame) * 33;
+      if (!stream_force_allowed(policy.streaming, policy.in_cooldown(now),
+                                latched, false)) {
+        continue;
+      }
+      ++force_attempts;
+      policy.force(true, now);
+      if (!encoder_available) {
+        policy.rollback(now);
+        ++rollbacks;
+        latched = true;
+      }
+    }
+    expect(force_attempts == 1, "only one force attempt across 30 frames");
+    expect(rollbacks == 1, "only one rollback across 30 frames");
+    const uint32_t epoch_after_failure = policy.epoch();
+    for (int frame = 30; frame < 300; ++frame) {
+      const uint64_t now = static_cast<uint64_t>(frame) * 33;
+      if (stream_force_allowed(policy.streaming, policy.in_cooldown(now),
+                               latched, false)) {
+        ++force_attempts;
+        policy.force(true, now);
+        if (!encoder_available) {
+          policy.rollback(now);
+          ++rollbacks;
+          latched = true;
+        }
+      }
+    }
+    expect(force_attempts == 1, "the latch stops retries over two seconds");
+    expect(rollbacks == 1, "the latch keeps the rollback count at one");
+    expect(policy.epoch() == epoch_after_failure,
+           "the epoch does not move again while latched on tiles");
+
+    // The supervisor's real codec plan arrives (allowed=true) and the host can
+    // build an encoder: the config change clears the latch and the next frame
+    // enters the stream with exactly one more epoch bump.
+    latched = false;
+    encoder_available = true;
+    const uint64_t now = 300 * 33;
+    expect(stream_force_allowed(policy.streaming, policy.in_cooldown(now),
+                                latched, /*manual_override=*/true),
+           "an allowed-set change re-opens the forced stream");
+    expect(policy.force(true, now, /*manual=*/true),
+           "the next frame enters the stream");
+    expect(policy.streaming, "streaming after the plan arrives");
+    expect(policy.epoch() == epoch_after_failure + 1,
+           "entering the stream bumps the epoch exactly once more");
+  }
+}
+
 void test_video_codec_choice() {
   using molink::stream_choice;
   // AV1 whenever every viewer can decode it: it compresses far better.
@@ -307,6 +431,9 @@ int main() {
   test_drag_veto_covers_the_whole_drag();
   test_slow_encoder_only_blocks_entering();
   test_force_and_rollback();
+  test_force_respects_min_switch_interval();
+  test_stream_force_allowed_respects_cooldown_and_latch();
+  test_stream_always_no_force_rollback_storm();
   test_video_codec_choice();
   test_cpu_av1_gate();
   std::printf("%d checks, %d failures\n", checks, failures);
