@@ -284,6 +284,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-20（`relay_transport` 慢接收端控制积压用例）
+
+- 0.12.510–0.12.557 让所有具体 `session_transport` 都覆盖了 `control_backlog_bytes()`，
+  但 WS 中继 / `/ws/session` 客户端路径 `relay_transport` 的读数
+  （`sends_.queued_bytes(control)`）只在 `relay_channel_pressure_test` 里随文件通道压力
+  顺带发过一条 ping：控制消息与控制/音频共用 1 MiB 写窗口，单条 ping 入队即交给 socket，
+  读数恒为 0，把 `control_backlog_bytes()` 改为恒返回 0 也不会变红。
+- 该用例在停读的接收端上继续推 16 KiB 控制文本，直到写窗口与调度器控制队列（256 KiB）
+  填满：断言多于一条控制消息可入队、最终拒绝、峰值控制积压大于 0 且不超过 256 KiB
+  控制预算、恢复读取后全部控制消息按数送达且积压归零（原来只断言 1 条）。
+- 证据：`build-quic/molink-core-relay-channel-pressure-test` 输出
+  `stalled receiver: accepted 113 file messages (7.1 MiB)`、
+  `stalled receiver: control backlog peak 262112 B, 36 control messages accepted, 0 B after drain`，
+  退出 0，连跑 5 次全过。
+- 反向验证：把 `relay_transport::control_backlog_bytes()` 临时改为恒返回 0 重编，同一
+  用例报 `FAIL: queued control bytes behind a full write window are reported`（退出 1）；
+  恢复后 0 失败。
+- `env -u LD_LIBRARY_PATH ctest --test-dir backend/build -j4`：142 项
+  `100% tests passed`（8 项 skip 与上轮相同）；`molink-core --version` 报 `0.12.561`；
+  `tools/check-version-sources.sh` 报 0.12.561，platform branches / includes 通过。
+- 24h 长稳：0.12.556 那轮（`soak-2026-12-20c.log`，端口 28568）2.4h / 11342 周期
+  0 失败，RSS 峰值 47.6MB，预计 12-21 20:39 结束。
+- 版本 0.12.561。
+
 ### 2026-12-20（`ws_control_ledger` 边界用例）
 
 - 0.12.557 引入的 `transport/ws_control_ledger.h` 被 h2/h3/框架 WebSocket 五条传输共用，
