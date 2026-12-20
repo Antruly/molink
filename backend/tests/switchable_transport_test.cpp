@@ -68,6 +68,9 @@ class fake_transport final : public session_transport {
   }
   void close(int, const std::string&) override { open_ = false; }
   std::size_t video_backlog_bytes() const override { return backlog_bytes; }
+  std::size_t control_backlog_bytes() const override {
+    return control_bytes;
+  }
   void set_handlers(text_handler on_text, binary_handler on_binary,
                     close_handler on_close) override {
     text_ = std::move(on_text);
@@ -93,6 +96,7 @@ class fake_transport final : public session_transport {
   std::vector<transport_channel> sent_text_channels;
   std::vector<transport_channel> sent_binary_channels;
   std::size_t backlog_bytes = 0;
+  std::size_t control_bytes = 0;
 
  private:
   std::string label_;
@@ -304,6 +308,29 @@ void test_switched_session_reports_relay_video_backlog() {
   ice->backlog_bytes = 0;
   expect(switcher->video_backlog_bytes() == 0,
          "both queues drained reports zero backlog");
+}
+
+void test_control_backlog_follows_the_active_carrier() {
+  auto relay = std::make_shared<fake_transport>("relay");
+  auto ice = std::make_shared<fake_transport>("ice");
+  auto switcher = std::make_shared<switchable_transport>(relay);
+
+  relay->control_bytes = 48;
+  expect(switcher->control_backlog_bytes() == 48,
+         "before the switch the relay's control queue is this session's");
+
+  switcher->set_ice(ice);
+  ice->control_bytes = 120;
+  expect(switcher->control_backlog_bytes() == 120,
+         "after the switch only the active carrier's control queue counts");
+
+  relay->control_bytes = 0;
+  expect(switcher->control_backlog_bytes() == 120,
+         "draining the relay side leaves the active control queue alone");
+
+  ice->control_bytes = 0;
+  expect(switcher->control_backlog_bytes() == 0,
+         "an idle active carrier reports no control backlog");
 }
 
 void test_ice_disconnect_grace_debounces_recovery() {
@@ -623,6 +650,7 @@ void test_ice_failure_close_code_reaches_viewer() {
 int main() {
   test_relay_split();
   test_switched_session_reports_relay_video_backlog();
+  test_control_backlog_follows_the_active_carrier();
   test_ice_disconnect_grace_debounces_recovery();
   test_relay_loss_does_not_send_files_on_ice();
   test_asymmetric_peer_switch_preserves_control_once();
