@@ -2,6 +2,7 @@ import { Activity, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, type HostStats } from '../../lib/api'
+import { statsAudioQuality } from '../../lib/audio-stats'
 import { formatKbps } from '../../lib/host-stream'
 import { useAppStore } from '../../store/app'
 
@@ -18,7 +19,10 @@ function percent(ratio: number): string {
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-1.5">
+    <div
+      className="flex min-w-0 items-baseline justify-between gap-1.5"
+      data-metric={label}
+    >
       <span className="shrink-0 text-[10px] text-muted">{label}</span>
       <span
         className="min-w-0 truncate text-right text-[11px] font-medium tabular-nums text-ink"
@@ -67,6 +71,19 @@ export function HostStatsSummary() {
     ? stats.sessions.filter((session) => session.authenticated).length
     : null
   const measured = Boolean(pipeline?.measured)
+
+  // Which loopback profile the hub is encoding at, the same value the
+  // settings page edits. A host with audio down, or an older core that does
+  // not report the profile, hides the row instead of guessing the default.
+  const audioQuality = statsAudioQuality(stats?.audio?.quality)
+  const audioQualityLabel =
+    audioQuality === 'high'
+      ? t('stats.audioQualityHigh')
+      : audioQuality === 'low'
+        ? t('stats.audioQualityLow')
+        : audioQuality === 'balanced'
+          ? t('stats.audioQualityBalanced')
+          : ''
 
   const info = server?.server
   const enabled = info?.enabled ?? true
@@ -154,6 +171,9 @@ export function HostStatsSummary() {
           label={t('stats.inputBackend')}
           value={stats?.input?.backend || '—'}
         />
+        {audioQualityLabel ? (
+          <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
+        ) : null}
       </div>
       <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-line-soft pt-2 text-[10px] text-muted">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
