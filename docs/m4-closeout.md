@@ -264,12 +264,26 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   （采集与编码管线）、`stats/stream_rate.cpp`（视频/音频 kbps 两秒窗口）、
   `stats/drop_rate.cpp`。`/api/stats` 仅回环可读，与 `/healthz`、`/api/state`、`/api/device`、
   `/api/info` 共用同一份平台服务描述与显示器布局。
-- 面板：`frontend/src/components/HostStatsCard.tsx`，展示采集后端/状态与耗时、输入注入后端、
-  剪贴板、音频（采样率、码率、质量档位、静音）、显示器、会话行（承载 transport/path 与回落原因、
-  视频/音频包数与 kbps、请求/被拒通道、断开按钮）；「宿主内存」悬停显示启动以来峰值
+- 面板：0.12.540 首页改版后页面实际挂载的是 `frontend/src/components/simple/HostStatsSummary.tsx`
+  （左栏实时状态卡：采集/编码帧率、在线观看端、会话（认证/全部）、宿主内存、CPU、丢帧、码率、
+  采集与输入后端、音频质量，底部是 `simple/StatusBar.tsx` 的服务器状态）。改版前的完整卡片
+  `frontend/src/components/HostStatsCard.tsx` 仍留在仓库里但已不被任何页面引用，其中的逐会话行
+  （transport/path、视频/音频包数、请求/被拒通道）、会话「断开」按钮与剪贴板/显示器/Telegram
+  诊断行目前没有 UI 落点，是否在精简布局里恢复待定（探针 `tools/audio_quality_ui_probe.py`
+  与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
+- 0.13.16 在摘要卡里恢复音频质量行：`HostStatsSummary` 的每个指标带 `data-metric`，有档位时
+  追加「音频质量」一行（高 / 均衡 / 低），设置页切档后下一次 2 s 轮询跟随。本机（有 PipeWire
+  回环）`/usr/bin/python3 tools/audio_quality_ui_probe.py --core backend/build/molink-core
+  --web-root frontend/dist`：改前 4 项 FAIL（`the stats card audio quality did not settle on 低/高/均衡`，
+  因为这张卡片不再渲染），改后全部通过并以 `AUDIO QUALITY UI PROBE: PASS` 结束（`low` 低、
+  `high` 高、刷新后仍为 高、最后 `balanced` 均衡）；CI 无声音设备时该探针仍按原样打印跳过说明。
+  探针同时新增一条与音频无关的检查：本机首页必须挂载这张状态卡（`data-metric` 同时含
+  「采集帧率」与「会话（认证/全部）」），否则无声音设备的 CI 只会跳过而看不见整张卡片消失；
+  把卡片改成提前 `return null` 的变异让该探针报 `FAIL: the live host status card is missing`
+  与上面 4 项质量行失败，恢复后 `AUDIO QUALITY UI PROBE: PASS`。
 - 纯逻辑抽在 `frontend/src/lib/{capture,audio,clipboard,display,input,transport}-stats.ts`
   与 `host-congestion.ts` / `host-stream.ts`，各有 `.test.mjs` 单测；宿主运行统计的算术在
   `backend/tests/host_stats_test.cpp`、`pipeline_stats_test.cpp`、`stream_rate_test.cpp`、

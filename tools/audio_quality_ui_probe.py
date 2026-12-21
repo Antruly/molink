@@ -296,11 +296,30 @@ async def run(args: argparse.Namespace) -> int:
         await wait_for(
             lambda: cdp.eval(
                 "document.readyState === 'complete' &&"
-                " document.querySelector('button[aria-label=\"偏好设置\"]')"
+                " document.querySelector('button[aria-label=\\\"偏好设置\\\"]')"
                 " !== null"
             ),
             "the local home page", timeout=45,
         )
+
+        # The live host status card must be mounted on the local home page
+        # whether or not this machine has a sound server. Without this check
+        # the probe only notices a missing card on hosts with audio; CI has
+        # none, so a page redesign that stopped mounting the card (0.12.540
+        # dropped the old per-session one) would pass here on a skip.
+        async def stats_panel_ready() -> bool:
+            labels = await cdp.eval(
+                "(() => [...document.querySelectorAll('[data-metric]')]"
+                ".map((el) => el.getAttribute('data-metric')))()"
+            ) or []
+            return "采集帧率" in labels and "会话（认证/全部）" in labels
+
+        try:
+            await wait_for(stats_panel_ready,
+                           "the live host status card", timeout=15)
+            ok("the live host status card is mounted with its metrics")
+        except Exception as error:  # noqa: BLE001 - reported as failure
+            fail(f"the live host status card is missing: {error}")
 
         await open_settings(cdp)
         state = await cdp.eval(SELECT_STATE_JS)
