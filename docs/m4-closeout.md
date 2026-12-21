@@ -277,7 +277,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），
   0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），
   0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
-  （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），0.13.30 在摘要卡
+  补上回环音频三行（见本节末）。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -474,6 +475,15 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   把帧龄固定改成 `12.4 s` 的变异重编前端后同一探针报
   `FAIL: frame age 12400 ms disagrees with /api/stats since_frame_ms 30`，还原后 PASS；
   `ctest` 144/144 全过、`npm test` 600 项全过、`check-version-sources` 报 0.13.29。
+- 0.13.30 在摘要卡补上回环音频三行：`HostStatsSummary` 按 `/api/stats.audio` 在可用时显示
+  「音频」（格式与收听路数，`audioFormatText` 与完整卡片共用，悬停为回环后端）、「音频码率」
+  （`formatKbps(kbps)`）与「音频质量」（有档位时），不可用时显示「音频：未启用」并把宿主理由放在
+  悬停里，且不打印码率/质量行；旧核不带该块时三行都隐藏。`tools/session_kick_page_probe.py`
+  追加音频行断言（可用/关闭两种状态都要与 `/api/stats.audio` 逐项一致），`--self-test` 90 → 104。
+  本机（0.13.30 构建，pulse 回环可用）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the live status card names loopback audio (24 kHz · 单声道 · 0 路收听, /api/stats available: true, backend 'pulse', quality 'balanced')`；
+  把码率固定改成 42 的变异重编前端后同一探针报 `FAIL: audio bitrate '42 kbps' is not '—'`，
+  还原后 PASS；`ctest` 144/144 全过、`npm test` 601 项全过、`check-version-sources` 报 0.13.30。
 
 ## 4. Telegram 通知
 

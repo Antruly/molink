@@ -7,7 +7,11 @@ import {
   type HostStats,
   type HostStatsSession,
 } from '../lib/api'
-import { audioVerdict, statsAudioQuality } from '../lib/audio-stats'
+import {
+  audioFormatText,
+  audioVerdict,
+  statsAudioQuality,
+} from '../lib/audio-stats'
 import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
@@ -55,20 +59,6 @@ function memory(bytes: number): string {
 /// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The
 /// panel polls this so a host that silently fell back to no loopback, or one
 /// whose quality changed, is visible without reading the log.
-function audioFormat(
-  sampleRate: number,
-  channels: number,
-  mono: string,
-  stereo: string,
-): string {
-  const rate =
-    sampleRate >= 1000
-      ? `${Math.round(sampleRate / 1000)} kHz`
-      : `${sampleRate} Hz`
-  const layout = channels === 1 ? mono : channels === 2 ? stereo : `${channels} ch`
-  return `${rate} · ${layout}`
-}
-
 function Metric({
   label,
   value,
@@ -318,7 +308,7 @@ export function HostStatsCard() {
           <>
             <Metric
               label={t('stats.audio')}
-              value={`${audioFormat(
+              value={`${audioFormatText(
                 stats.audio?.sample_rate ?? 0,
                 stats.audio?.channels ?? 0,
                 t('stats.mono'),

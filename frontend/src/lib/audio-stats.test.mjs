@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 
 import {
   audioChipHint,
+  audioFormatText,
   audioVerdict,
   statsAudioQuality,
   welcomeAudioBackend,
@@ -212,4 +213,12 @@ test('both locales name the stats audio quality row and its profiles', () => {
       assert.notEqual(catalog.stats[key].trim(), '', `${file} stats.${key}`)
     }
   }
+})
+
+test('audioFormatText names the rate and channel layout both cards show', () => {
+  assert.equal(audioFormatText(24000, 1, '单声道', '立体声'), '24 kHz · 单声道')
+  assert.equal(audioFormatText(48000, 2, 'mono', 'stereo'), '48 kHz · stereo')
+  assert.equal(audioFormatText(16000, 1, '单声道', '立体声'), '16 kHz · 单声道')
+  assert.equal(audioFormatText(800, 2, 'mono', 'stereo'), '800 Hz · stereo')
+  assert.equal(audioFormatText(24000, 4, 'mono', 'stereo'), '24 kHz · 4 ch')
 })
