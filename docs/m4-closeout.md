@@ -271,7 +271,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   （transport/path、视频/音频包数、请求/被拒通道）、会话「断开」按钮与剪贴板/显示器/Telegram
   诊断行目前没有 UI 落点，是否在精简布局里恢复待定（探针 `tools/audio_quality_ui_probe.py`
   与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
-  与「断开此会话」按钮（见本节末），其余诊断行仍未在精简布局里恢复。「宿主内存」悬停显示启动以来峰值
+  与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
+  Telegram 行（见本节末），只剩剪贴板诊断行仍未在精简布局里恢复。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -318,6 +319,17 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `DISPLAY PAGE PROBE: PASS`，62 项检查全过（新增 1 项），把 `data-display-list` 改名重编前端
   后同一探针报 `FAIL: the live status card lists both monitors and marks the primary and
   current one (None)`，改回后 PASS。
+- 0.13.19 在摘要卡恢复 Telegram 行：`HostStatsSummary` 在 `/api/stats.telegram.enabled` 为真时
+  追加「Telegram 通知」一行（`data-metric="Telegram 通知"`），等待绑定期间显示「等待绑定」、
+  绑定后显示「已发送 N · 失败 N」，悬停 title 列出已订阅事件与事件投递计数
+  （`telegramEvents` / `telegramEventDelivery`，与完整卡片同一份 `telegram-stats` 逻辑）；
+  `enabled=false` 或旧核不带该对象时整行不渲染。`tools/telegram_ui_probe.py` 在首页状态卡上
+  断言三种绑定状态：disabled 时无该行、waiting 时为「等待绑定」且 title 含
+  「已订阅：访问请求 · 会话事件」、绑定后为「已发送 0 · 失败 0」且 title 不变。本机
+  （0.13.19 构建）`TELEGRAM UI PROBE: PASS`（27 项检查，新增 5 项；不带
+  `--require-webtransport`，本机无 TLS 构建）；把摘要卡里这一行条件改成永假的变异让探针报
+  `FAIL: RuntimeError: timed out waiting for the Telegram row on the live status card`，
+  改回后 PASS；`npm test` 595 项全过。
 
 ## 4. Telegram 通知
 

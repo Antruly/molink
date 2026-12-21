@@ -4,6 +4,12 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { formatKbps } from '../../lib/host-stream'
+import {
+  telegramBindPhase,
+  telegramEventDelivery,
+  telegramEventLabelKey,
+  telegramEvents,
+} from '../../lib/telegram-stats'
 import { useAppStore } from '../../store/app'
 
 function memory(bytes: number): string {
@@ -17,7 +23,15 @@ function percent(ratio: number): string {
   return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({
+  label,
+  value,
+  hint,
+}: {
+  label: string
+  value: string
+  hint?: string
+}) {
   return (
     <div
       className="flex min-w-0 items-baseline justify-between gap-1.5"
@@ -26,7 +40,7 @@ function Metric({ label, value }: { label: string; value: string }) {
       <span className="shrink-0 text-[10px] text-muted">{label}</span>
       <span
         className="min-w-0 truncate text-right text-[11px] font-medium tabular-nums text-ink"
-        title={value}
+        title={hint ?? value}
       >
         {value}
       </span>
@@ -101,6 +115,37 @@ export function HostStatsSummary() {
         : audioQuality === 'balanced'
           ? t('stats.audioQualityBalanced')
           : ''
+
+  // Telegram alerts: only shown when the host says the bot is enabled, so a
+  // core without a token (or without the feature) keeps the row hidden.
+  // While the bind code is still waiting nobody is receiving messages, hence
+  // the "waiting for bind" value instead of a misleading 0 sent / 0 failed.
+  const telegram = stats?.telegram?.enabled ? stats.telegram : null
+  const telegramValue = !telegram
+    ? ''
+    : telegramBindPhase(telegram) === 'binding'
+      ? t('stats.telegramBinding')
+      : t('stats.telegramValue', {
+          sent: telegram.sent ?? 0,
+          failed: telegram.failed ?? 0,
+        })
+  const telegramHint = (() => {
+    if (!telegram) return ''
+    const delivery = telegramEventDelivery(telegram)
+    const subscribed = t('stats.telegramHint', {
+      events:
+        telegramEvents(telegram)
+          .map((event) => t(telegramEventLabelKey(event)))
+          .join(' · ') || t('stats.telegramEventsNone'),
+    })
+    return delivery
+      ? `${subscribed} · ${t('stats.telegramEventDelivery', {
+          sent: delivery.sent,
+          failed: delivery.failed,
+          dropped: delivery.dropped,
+        })}`
+      : subscribed
+  })()
 
   const info = server?.server
   const enabled = info?.enabled ?? true
@@ -190,6 +235,13 @@ export function HostStatsSummary() {
         />
         {audioQualityLabel ? (
           <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
+        ) : null}
+        {telegram ? (
+          <Metric
+            label={t('stats.telegram')}
+            value={telegramValue}
+            hint={telegramHint}
+          />
         ) : null}
       </div>
       {display && display.count > 0 ? (
