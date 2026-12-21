@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
+import { capturePathView } from '../../lib/capture-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
@@ -139,6 +140,10 @@ export function HostStatsSummary() {
   // here and offered to viewers, and pictures over the pull channel. An absent
   // block (older core) hides the rows instead of printing a zero.
   const clipboard = clipboardVerdict(stats?.clipboard)
+  // How the host notices screen changes (damage watch / timer polling / DXGI
+  // rectangles) with the read-count explanation on hover. A core without a
+  // change source hides the row instead of printing a dash.
+  const capturePath = capturePathView(stats?.capture)
 
   // Telegram alerts: only shown when the host says the bot is enabled, so a
   // core without a token (or without the feature) keeps the row hidden.
@@ -275,6 +280,17 @@ export function HostStatsSummary() {
           label={t('stats.backend')}
           value={stats?.capture?.backend || '—'}
         />
+        {capturePath ? (
+          <Metric
+            label={t('stats.capturePath')}
+            value={t(capturePath.valueKey)}
+            hint={`${t(capturePath.hintKey, capturePath.hintParams)}${
+              capturePath.spread
+                ? t('stats.capturePathSpread', capturePath.spread)
+                : ''
+            }`}
+          />
+        ) : null}
         <Metric
           label={t('stats.inputBackend')}
           value={stats?.input?.backend || '—'}
@@ -378,6 +394,25 @@ export function HostStatsSummary() {
             label={t('stats.telegram')}
             value={telegramValue}
             hint={telegramHint}
+          />
+        ) : null}
+        {pipeline?.measured ? (
+          // Encode cost is only meaningful once the window has a frame; a core
+          // that has not measured yet hides the row instead of printing 0 ms.
+          <Metric
+            label={t('stats.encodeP95')}
+            value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
+          />
+        ) : null}
+        {pipeline?.measured && (pipeline.grabs ?? 0) > 0 ? (
+          <Metric
+            label={t('stats.grabP95')}
+            value={`${((pipeline.grab_p95_us ?? 0) / 1000).toFixed(1)} ms`}
+            hint={t('stats.grabHint', {
+              value: pipeline.grabs ?? 0,
+              max: ((pipeline.grab_max_us ?? 0) / 1000).toFixed(1),
+              skipped: pipeline.grab_skips ?? 0,
+            })}
           />
         ) : null}
       </div>

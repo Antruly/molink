@@ -8,6 +8,30 @@ export interface HostCaptureCounts {
   note?: string
 }
 
+/// The change-detection fields `/api/stats.capture` adds on top of the
+/// backend name: how the source notices change and how many screen reads the
+/// last window took. Kept separate so the chip helper above stays the small
+/// `/api/device` shape it was written for.
+export interface HostCapturePathCounts extends HostCaptureCounts {
+  damage?: string
+  full_grabs?: number
+  rect_grabs?: number
+  tile_scan?: number
+  tile_total?: number
+  damage_rects?: number
+  damage_area?: number
+}
+
+/// One row's worth of the capture-path story: which label names the change
+/// source, which hint explains the counts, and the optional spread sentence
+/// when the last change arrived as several rectangles.
+export interface CapturePathView {
+  valueKey: string
+  hintKey: string
+  hintParams: Record<string, number>
+  spread?: { rects: number; area: number }
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -31,4 +55,37 @@ export function captureChipHint(
       : { kind: 'backend', value: backend }
   }
   return note === '' ? null : { kind: 'note', value: note }
+}
+
+/// How the host notices screen changes, in the same words the full stats card
+/// uses. Null means the backend did not report a split (synthetic frames, or
+/// an older core), so both cards hide the row instead of printing a dash.
+export function capturePathView(
+  capture: HostCapturePathCounts | null | undefined,
+): CapturePathView | null {
+  if (!capture) return null
+  const full = capture.full_grabs ?? 0
+  const scan = capture.tile_scan ?? 0
+  const total = capture.tile_total ?? 0
+  if (capture.damage === 'xcb' || capture.damage === 'timer-only') {
+    const view: CapturePathView = {
+      valueKey:
+        capture.damage === 'xcb' ? 'stats.damageWatch' : 'stats.timerPoll',
+      hintKey: 'stats.capturePathHint',
+      hintParams: { full, rect: capture.rect_grabs ?? 0, scan, total },
+    }
+    const rects = capture.damage_rects ?? 0
+    if (rects > 1) {
+      view.spread = { rects, area: capture.damage_area ?? 0 }
+    }
+    return view
+  }
+  if (capture.damage === 'dxgi') {
+    return {
+      valueKey: 'stats.dxgiRects',
+      hintKey: 'stats.capturePathHintDxgi',
+      hintParams: { full, scan, total },
+    }
+  }
+  return null
 }

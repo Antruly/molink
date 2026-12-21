@@ -12,7 +12,7 @@ import {
   audioVerdict,
   statsAudioQuality,
 } from '../lib/audio-stats'
-import { captureChipHint } from '../lib/capture-stats'
+import { captureChipHint, capturePathView } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
@@ -164,6 +164,7 @@ export function HostStatsCard() {
       : captureHintInfo.kind === 'backend'
         ? t('session.captureBackendHint', { backend: captureHintInfo.value })
         : captureHintInfo.value
+  const capturePath = capturePathView(capture)
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -255,41 +256,15 @@ export function HostStatsCard() {
             hint={captureHint}
           />
         ) : null}
-        {capture ? (
+        {capturePath ? (
           <Metric
             label={t('stats.capturePath')}
-            value={
-              capture.damage === 'xcb'
-                ? t('stats.damageWatch')
-                : capture.damage === 'timer-only'
-                  ? t('stats.timerPoll')
-                  : capture.damage === 'dxgi'
-                    ? t('stats.dxgiRects')
-                    : '—'
-            }
-            hint={
-              capture.damage === 'dxgi'
-                ? t('stats.capturePathHintDxgi', {
-                    full: capture.full_grabs ?? 0,
-                    scan: capture.tile_scan ?? 0,
-                    total: capture.tile_total ?? 0,
-                  })
-                : capture.damage === 'xcb' || capture.damage === 'timer-only'
-                  ? `${t('stats.capturePathHint', {
-                      full: capture.full_grabs ?? 0,
-                      rect: capture.rect_grabs ?? 0,
-                      scan: capture.tile_scan ?? 0,
-                      total: capture.tile_total ?? 0,
-                    })}${
-                      (capture.damage_rects ?? 0) > 1
-                        ? t('stats.capturePathSpread', {
-                            rects: capture.damage_rects,
-                            area: capture.damage_area ?? 0,
-                          })
-                        : ''
-                    }`
-                  : undefined
-            }
+            value={t(capturePath.valueKey)}
+            hint={`${t(capturePath.hintKey, capturePath.hintParams)}${
+              capturePath.spread
+                ? t('stats.capturePathSpread', capturePath.spread)
+                : ''
+            }`}
           />
         ) : null}
         {hostInput && hostInput.backend ? (
