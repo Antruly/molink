@@ -6,7 +6,7 @@ import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audi
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { capturePathView } from '../../lib/capture-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
-import { formatKbps, inputAgo, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
+import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -27,12 +27,6 @@ const CHANNEL_ORDER = [
   'chat',
   'terminal',
 ] as const
-
-function memory(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  const mib = bytes / (1024 * 1024)
-  return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${mib.toFixed(0)} MiB`
-}
 
 function percent(ratio: number): string {
   if (!Number.isFinite(ratio) || ratio <= 0) return '0%'
@@ -254,9 +248,24 @@ export function HostStatsSummary() {
             totals ? `${totals.authenticated_sessions}/${totals.sessions}` : '—'
           }
         />
+        {pipeline?.queue_depth !== undefined ? (
+          // Frames captured but not yet encoded: a non-zero reading explains
+          // why the capture and encode rates diverge before drops show up.
+          <Metric
+            label={t('stats.queue')}
+            value={String(pipeline.queue_depth)}
+          />
+        ) : null}
         <Metric
           label={t('stats.memory')}
-          value={totals ? memory(totals.rss_bytes) : '—'}
+          value={totals ? memorySize(totals.rss_bytes) : '—'}
+          hint={
+            totals && (totals.rss_peak_bytes ?? 0) > 0
+              ? t('stats.memoryHint', {
+                  peak: memorySize(totals.rss_peak_bytes ?? 0),
+                })
+              : undefined
+          }
         />
         <Metric
           label={t('stats.cpu')}

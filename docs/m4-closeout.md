@@ -278,7 +278,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），
   0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
   （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），0.13.30 在摘要卡
-  补上回环音频三行（见本节末），0.13.31 在摘要卡补上变化来源与编码/抓屏耗时 P95（见本节末）。「宿主内存」悬停显示启动以来峰值
+  补上回环音频三行（见本节末），0.13.31 在摘要卡补上变化来源与编码/抓屏耗时 P95（见本节末），
+  0.13.32 在摘要卡补上画面排队深度与宿主内存峰值悬停（见本节末）。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -499,6 +500,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `SESSION KICK PAGE PROBE: PASS`；把编码 P95 固定写成 9.9 的变异重编前端后探针报
   `FAIL: encode P95 '9.9 ms' disagrees with /api/stats '3.6 ms'`，还原后 PASS；
   `ctest` 144/144、`npm test` 605 项全过、`check-version-sources` 报 0.13.31。
+- 0.13.32 在摘要卡补上画面排队深度与宿主内存峰值悬停：`HostStatsSummary` 按
+  `/api/stats.pipeline.queue_depth` 显示「队列深度」一行（旧核不带该字段时整行隐藏），
+  「宿主内存」悬停给出启动以来峰值（`totals.rss_peak_bytes`，缺省或 0 时退回纯数值提示）；
+  内存格式化 `memorySize` 从两张卡片提到 `frontend/src/lib/host-stream.ts` 共用，
+  `host-stream.test.mjs` 新增 2 组断言（`npm test` 605 → 607）。`tools/session_kick_page_probe.py`
+  追加队列深度与内存峰值悬停断言（`--self-test` 128 → 143），本机合成源跑出
+  `ok: the live status card shows queue depth and memory peak (queue 2, memory 96 MiB hover '启动以来峰值：115 MiB', /api/stats peak 120410112)`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）跑出
+  `ok: ... (queue 2, memory 279 MiB hover '启动以来峰值：279 MiB', /api/stats peak 292392960)`，
+  均 `SESSION KICK PAGE PROBE: PASS`；把峰值固定写成 1 MiB 的变异重编前端后探针报
+  `FAIL: memory peak '启动以来峰值：1 MiB' disagrees with /api/stats rss_peak_bytes 121241600`，
+  把队列深度固定写成 9 的变异报 `FAIL: queue depth '9' disagrees with /api/stats 2`，
+  还原后均 PASS；`ctest` 144/144、`npm test` 607 项全过、`check-version-sources` 报 0.13.32。
 
 ## 4. Telegram 通知
 

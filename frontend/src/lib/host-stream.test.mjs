@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import {
   formatKbps,
   inputAgo,
+  memorySize,
   streamCodecLabel,
   streamSummary,
   trafficSize,
@@ -58,6 +59,18 @@ test('time since an input event keeps ms, then s, then min', () => {
   assert.equal(inputAgo(1500), '1.5 s')
   assert.equal(inputAgo(59900), '59.9 s')
   assert.equal(inputAgo(120000), '2 min')
+})
+
+test('host memory rounds to MiB, then one decimal in GiB', () => {
+  assert.equal(memorySize(64 * 1024 * 1024), '64 MiB')
+  assert.equal(memorySize(1.5 * 1024 * 1024 * 1024), '1.5 GiB')
+  assert.equal(memorySize(1024 * 1024 * 1024), '1.0 GiB')
+})
+
+test('memory the platform could not report is a dash, not 0 MiB', () => {
+  assert.equal(memorySize(0), '—')
+  assert.equal(memorySize(-1), '—')
+  assert.equal(memorySize(Number.NaN), '—')
 })
 
 test('session traffic stays in KiB until a mebibyte, then reads in MiB', () => {
