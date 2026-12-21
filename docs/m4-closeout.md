@@ -558,6 +558,33 @@ main 的构建，与 0.12.556 并行：
 （`tools/soak_report.py`）给出；0.12.556 那轮先结束，但谁是「24h 0 失败」的验收证据以
 `.report` 里的 `cycles=… ok=… failed=0 elapsed=86400…` 行为准。
 
+### 2026-12-21 12:00 两轮读数（进行中）
+
+`tools/soak_report.py <log> --progress`：
+
+```
+0.12.556 soak-2026-12-20c.log
+  elapsed: 15.3h of 24.0h (64%), eta 2026-12-21 20:39
+  cycles: 70253 rows, 70253 ok, 0 failed (last #70253 ok)
+  rss: start=44.2MB current=27.6MB min=22.8MB peak=47.6MB samples=70253
+  trend: rss -0.57MB/h over 15.3h, -0.16MB/h projected at 24.0h (limit ±1.00MB/h)
+  welcome latency: p50=1ms p95=4ms ok=70253
+0.13.3 soak-2026-12-21.log
+  elapsed: 4.5h of 24.0h (19%), eta 2026-12-22 07:28
+  cycles: 21070 rows, 21070 ok, 0 failed (last #21070 ok)
+  rss: start=87.0MB current=44.5MB min=41.4MB peak=88.8MB samples=21070
+  trend: rss -3.35MB/h over 4.5h, -0.14MB/h projected at 24.0h (limit ±1.00MB/h)
+  welcome latency: p50=1ms p95=4ms ok=21070
+```
+
+两轮都还是 0 失败，峰值 47.6MB / 88.8MB（预算 600MB），外推斜率 -0.16 / -0.14MB/h 都在门槛内。
+
+同机的 Docker `win10` 容器从 2026-12-20 20:47 起一直在跑（`docker inspect` 的 `StartedAt`
+与 `RestartCount=0`），读数时占 4.96 GiB 内存、约 2.7% CPU，没有任何 VNC / RDP 连接，共享目录
+最后一次写入是 2026-12-20 13:28。长稳与 guest 共用这台 30GB 机器的内存与 CPU，`docs/soak.md`
+§1 要求长稳期间把 guest 停在停止状态，这轮没有停；若哪一轮出现单周期读超时，先看这一项
+（需要人工 `docker stop win10`，本仓库脚本不动容器）。
+
 为让下一次失败自己说明原因，0.12.529 起探针用 0.25 s 定时器量自己的事件循环滞后
 （`probe stall: worst loop lag … at cycle N`；失败周期行下另有 `stall: probe loop lag …`），
 见 `docs/soak.md`。
