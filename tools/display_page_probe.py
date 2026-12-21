@@ -16,7 +16,9 @@ This probe starts a real host with `--no-capture --synthetic-displays 2`
 headless Chrome, connects, opens the quick toolbar, and drives the selector:
 
   * before the switch: two options, value "0", host `/api/stats.display`
-    reports current 0 / 640x360 and the canvas is 640x360;
+    reports current 0 / 640x360 and the canvas is 640x360; the live host
+    status card on the home page lists both monitors with the primary and
+    captured one marked;
   * select the second monitor: the host switches to current 1 / 560x320, the
     selector reads "1" and the canvas becomes 560x320;
   * select the first monitor again: everything returns to 0 / 640x360 on the
@@ -126,6 +128,24 @@ CANVAS_JS = r"""
   const canvas = document.querySelector('canvas');
   if (!canvas) return null;
   return { width: canvas.width, height: canvas.height };
+})()
+"""
+
+# The live host status card on the local home page lists the monitors the
+# host exposes; it is the only place on the home page where a host with two
+# screens says so and which one is being captured.
+DISPLAY_CARD_JS = r"""
+(() => {
+  const list = document.querySelector('[data-display-list]');
+  if (!list) return null;
+  return {
+    text: (list.textContent || '').trim(),
+    items: Array.from(list.querySelectorAll('[data-display-index]')).map((el) => ({
+      index: el.getAttribute('data-display-index'),
+      current: el.getAttribute('data-display-current'),
+      text: (el.textContent || '').trim(),
+    })),
+  };
 })()
 """
 
@@ -342,6 +362,35 @@ async def run(args: argparse.Namespace) -> int:
             if isinstance(value, str) and value.startswith("connecting:"):
                 return value
             return None
+
+        async def wait_card(count: int, timeout: float = 15.0):
+            deadline = time.monotonic() + timeout
+            card = None
+            while time.monotonic() < deadline:
+                card = await cdp.eval(DISPLAY_CARD_JS)
+                items = (card or {}).get("items") or []
+                if (
+                    isinstance(card, dict)
+                    and len(items) == count
+                    and f"显示器 {count} 块" in (card.get("text") or "")
+                ):
+                    return card
+                await asyncio.sleep(0.2)
+            return card
+
+        card = await wait_card(2)
+        print(f"summary card displays: {card}", flush=True)
+        result["phases"]["card"] = {"card": card}
+        items = (card or {}).get("items") or []
+        check(
+            isinstance(card, dict)
+            and "显示器 2 块" in (card.get("text") or "")
+            and [item.get("text") for item in items]
+            == ["#0 640×360 · 主屏", "#1 560×320"]
+            and [item.get("current") for item in items] == ["1", "0"],
+            "the live status card lists both monitors and marks the primary "
+            f"and current one ({card})",
+        )
 
         clicked = await wait_for(connect_step, "address field", timeout=45)
         print(f"page: submitted connect ({clicked})", flush=True)
