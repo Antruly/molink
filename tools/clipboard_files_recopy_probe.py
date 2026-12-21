@@ -12,7 +12,9 @@ to a viewer. What the probe checks:
   announce. The list's signature (its paths) is identical, so a host that
   treats the signature as "content unchanged, do not send" stays silent
   forever -- the platform selection serial names the copy, and a re-copy is a
-  new copy.
+  new copy. The re-copy stages the entries over their own paths (`replace`) so
+  no path is ever missing while the new copy lands; deleting them first let a
+  host poll see one entry and announce that shorter list.
 
 The probe is a protocol client on `/ws/session` (no browser), so it rides the
 plain WebSocket. Run with /usr/bin/python3 (it has websockets).
@@ -156,12 +158,14 @@ async def collect(ws, seconds):
     return found
 
 
-def apply_files(port, workdir, entries):
+def apply_files(port, workdir, entries, replace=False):
     """Stage and put one file list on the aux core's clipboard.
 
     Returns the host-side paths the list now names, in order. That is the
     signature the host sees on the selection (text/uri-list), so the caller can
-    copy the same list again by putting the same paths back.
+    copy the same list again by putting the same paths back. With `replace`
+    each entry is staged under the exact path the previous copy used and
+    renamed over it, so the paths never stop existing.
     """
     client = read_text(os.path.join(workdir, f"cfg-{port}", "client_token"))
     device = http_json(port, "/api/device", client_token=client)
@@ -175,8 +179,10 @@ def apply_files(port, workdir, entries):
     ids = []
     paths = []
     for name, blob in entries:
-        staged = http_json(port, "/api/clipboard-stage",
-                           {"name": name, "size": len(blob)},
+        request = {"name": name, "size": len(blob)}
+        if replace:
+            request["replace"] = True
+        staged = http_json(port, "/api/clipboard-stage", request,
                            client_token=client, bearer=session)
         http_post_bytes(port, f"/api/clipboard-stage/{staged['id']}?offset=0",
                         blob, client_token=client, bearer=session)
@@ -243,7 +249,7 @@ async def main_async(args):
                                              ensure_ascii=False))
         await drain(viewer, 1.5)
 
-        paths = apply_files(args.aux_port, workdir, entries)
+        paths = apply_files(args.aux_port, workdir, entries, replace=True)
         print("aux copied file list:", json.dumps(paths, ensure_ascii=False))
         first = await collect(viewer, args.collect)
         for item in first:
@@ -253,16 +259,12 @@ async def main_async(args):
             failures.append(problem)
 
         # The same list again: put the same paths back on the selection. The
-        # aux core keeps applied files for a day and names a second file with
-        # the same name differently, so clear the tree first to make the
-        # selection name the exact paths the host already announced.
+        # aux core numbers a second file with the same name, so the re-copy
+        # asks the stage to replace each entry in place: the paths never stop
+        # existing, and the host's 800 ms poll can never catch a list with one
+        # entry missing (which it would rightly announce as a shorter list).
         await asyncio.sleep(args.recopy_gap)
-        for path in paths:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        again = apply_files(args.aux_port, workdir, entries)
+        again = apply_files(args.aux_port, workdir, entries, replace=True)
         print("aux copied the same list again:",
               json.dumps(again, ensure_ascii=False))
         if again != paths:

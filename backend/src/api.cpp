@@ -2234,11 +2234,15 @@ app.get("/api/state",
              if (body.contains("is_dir") && body["is_dir"].is_boolean()) {
                is_dir = body["is_dir"].get<bool>();
              }
+             bool replace = false;
+             if (body.contains("replace") && body["replace"].is_boolean()) {
+               replace = body["replace"].get<bool>();
+             }
              std::string id;
              std::string path;
              const stage_error error =
                  staging->begin(body["name"].get<std::string>(), size, id,
-                                path, batch, rel, is_dir);
+                                path, batch, rel, is_dir, replace);
              if (error != stage_error::none) {
                send_stage_error(resp, error);
                return;

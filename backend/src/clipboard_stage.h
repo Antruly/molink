@@ -41,6 +41,9 @@ struct staged_clipboard_entry {
   /// A directory the viewer recreated. It has no bytes and is passed to the
   /// clipboard as one of the selection's roots.
   bool is_directory = false;
+  /// This entry was staged with `replace`: apply renames it over the file that
+  /// already holds its final path instead of failing on the collision.
+  bool replace = false;
 };
 
 /// Sequential staging for "remote clipboard file -> this machine's clipboard".
@@ -84,9 +87,16 @@ class clipboard_stage {
   /// clipboard selection, e.g. `~/.cache/molink/clipboard/<sha1>/`. Isolating
   /// batches keeps a later copy of the same file from colliding with an
   /// earlier one and makes it obvious which files belong together.
+  ///
+  /// `replace` (optional, files only) stages the entry under the exact final
+  /// path its name already has, and `apply` renames it over the file there.
+  /// The default picks a free name (`a (1).txt`) so a download from a viewer
+  /// never overwrites a local file; a caller that means "the same copy again"
+  /// asks for replace and the old file never disappears in between.
   stage_error begin(const std::string& name, uint64_t size, std::string& id,
                     std::string& path, const std::string& batch = {},
-                    const std::string& rel = {}, bool is_dir = false);
+                    const std::string& rel = {}, bool is_dir = false,
+                    bool replace = false);
 
   /// Appends one contiguous chunk. `offset` must equal the bytes received so
   /// far (`conflict`) and the chunk may not cross the declared size
