@@ -191,6 +191,66 @@ void test_same_name_numbering() {
   fs::remove_all(dir, ec);
 }
 
+void test_replace_same_path() {
+  const fs::path dir = fs::temp_directory_path() / "molink-clipboard-stage-replace";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+
+  std::vector<std::vector<std::string>> applied;
+  clipboard_stage stage(dir.string(),
+                        [&applied](const std::vector<std::string>& paths) {
+                          applied.push_back(paths);
+                          return true;
+                        });
+  std::string first_id;
+  std::string first_path;
+  expect(stage.begin("again.txt", 3, first_id, first_path) ==
+             stage_error::none,
+         "the first copy is accepted");
+  uint64_t received = 0;
+  expect(stage.append(first_id, 0, "one", 3, received) == stage_error::none &&
+             received == 3,
+         "the first copy takes its bytes");
+  std::size_t count = 0;
+  expect(stage.apply({first_id}, count) == stage_error::none && count == 1,
+         "the first copy is applied");
+  expect(read_file(first_path) == "one", "the first copy is on disk");
+
+  // Without replace the same name is numbered: a viewer's download must not
+  // overwrite the file already there.
+  std::string numbered_id;
+  std::string numbered_path;
+  expect(stage.begin("again.txt", 3, numbered_id, numbered_path) ==
+             stage_error::none,
+         "a plain second copy is accepted");
+  expect(numbered_path != first_path,
+         "a plain second copy is numbered instead of replacing");
+  stage.abort(numbered_id);
+
+  // With replace the entry keeps the exact final path, and the old file is
+  // renamed over (never removed first), so the selection's path stays valid
+  // while the new copy lands.
+  std::string replace_id;
+  std::string replace_path;
+  expect(stage.begin("again.txt", 3, replace_id, replace_path, {}, {}, false,
+                     true) == stage_error::none,
+         "the replace copy is accepted");
+  expect(replace_path == first_path,
+         "the replace copy names the same final path");
+  received = 0;
+  expect(stage.append(replace_id, 0, "two", 3, received) == stage_error::none,
+         "the replace copy takes its bytes");
+  count = 0;
+  expect(stage.apply({replace_id}, count) == stage_error::none && count == 1,
+         "the replace copy is applied");
+  expect(read_file(first_path) == "two", "the replace copy replaced the file");
+  expect(applied.size() == 2 && applied[1] == applied[0],
+         "both applies hand the clipboard the same path");
+
+  fs::remove_all(dir, ec);
+}
+
 void test_platform_file_name_rules() {
   using molink::platform::file_names_case_insensitive;
   using molink::platform::file_names_equal;
@@ -421,6 +481,7 @@ int main() {
   test_append_and_apply();
   test_offset_gap_and_incomplete_apply();
   test_same_name_numbering();
+  test_replace_same_path();
   test_platform_file_name_rules();
   test_case_only_duplicate_numbering();
   test_limits_and_bad_names();

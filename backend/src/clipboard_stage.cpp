@@ -264,7 +264,8 @@ void clipboard_stage::sweep_orphan_files_locked(uint64_t now) {
 stage_error clipboard_stage::begin(const std::string& name, uint64_t size,
                                    std::string& id, std::string& path,
                                    const std::string& batch,
-                                   const std::string& rel, bool is_dir) {
+                                   const std::string& rel, bool is_dir,
+                                   bool replace) {
   std::lock_guard<std::mutex> lock(mutex_);
   const uint64_t now = now_ms();
   sweep_locked(now);
@@ -299,7 +300,10 @@ stage_error clipboard_stage::begin(const std::string& name, uint64_t size,
   while (entries_.find(stage_id) != entries_.end()) {
     stage_id = random_stage_id();
   }
-  const std::string final_path = unique_final_path_locked(relative, directory);
+  const std::string final_path =
+      replace && !is_dir
+          ? path_to_utf8(path_from_utf8(directory) / path_from_utf8(relative))
+          : unique_final_path_locked(relative, directory);
   const fs::path final_fs_path = path_from_utf8(final_path);
 
   staged_clipboard_entry entry;
@@ -311,6 +315,7 @@ stage_error clipboard_stage::begin(const std::string& name, uint64_t size,
   entry.updated_ms = now;
   entry.rel = relative;
   entry.is_directory = is_dir;
+  entry.replace = replace && !is_dir;
 
   std::error_code ec;
   if (is_dir) {
@@ -396,6 +401,13 @@ stage_error clipboard_stage::apply(const std::vector<std::string>& ids,
       std::error_code ec;
       fs::rename(path_from_utf8(entry.temp_path),
                  path_from_utf8(entry.final_path), ec);
+      if (ec && entry.replace) {
+        // Windows rename refuses an existing destination; a replace entry
+        // means "the same copy again", so drop the old file and retry.
+        fs::remove(path_from_utf8(entry.final_path), ec);
+        fs::rename(path_from_utf8(entry.temp_path),
+                   path_from_utf8(entry.final_path), ec);
+      }
       if (ec) return stage_error::io_error;
       // A retry after a failed applier must not rename again.
       entry.temp_path = entry.final_path;
