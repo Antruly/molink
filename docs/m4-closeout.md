@@ -589,6 +589,30 @@ main 的构建，与 0.12.556 并行：
 （`probe stall: worst loop lag … at cycle N`；失败周期行下另有 `stall: probe loop lag …`），
 见 `docs/soak.md`。
 
+### 2026-12-21 18:00 两轮读数（进行中）
+
+`tools/soak_report.py <log> --progress`：
+
+```
+0.12.556 soak-2026-12-20c.log
+  elapsed: 21.3h of 24.0h (89%), eta 2026-12-21 20:39
+  cycles: 99901 rows, 99901 ok, 0 failed (last #99901 ok)
+  rss: start=44.2MB current=25.9MB min=22.8MB peak=47.6MB samples=99901
+  trend: rss -0.31MB/h over 21.3h, -0.25MB/h projected at 24.0h (limit ±1.00MB/h)
+  welcome latency: p50=1ms p95=3ms ok=99901
+0.13.3 soak-2026-12-21.log
+  elapsed: 10.5h of 24.0h (44%), eta 2026-12-22 07:28
+  cycles: 50707 rows, 50707 ok, 0 failed (last #50707 ok)
+  rss: start=87.0MB current=38.7MB min=35.5MB peak=88.8MB samples=50707
+  trend: rss -1.64MB/h over 10.5h, -0.37MB/h projected at 24.0h (limit ±1.00MB/h)
+  welcome latency: p50=1ms p95=3ms ok=50707
+```
+
+两轮仍是 0 失败，峰值 47.6MB / 88.8MB（预算 600MB），外推斜率 -0.25 / -0.37MB/h 都在门槛内；
+0.12.556 那轮还剩 2.7 h，`.report` 由启动器在 20:39 写出。同机 Docker `win10` 容器仍在运行
+（`StartedAt=2026-12-20T12:47:22Z`、`RestartCount=0`，同一时刻 `docker stats` 报
+5.29 GiB / 15.4% CPU），长稳期间仍需人工 `docker stop win10` 把它停掉，见 `docs/soak.md` §1。
+
 ## 7. 复核命令
 
 ```sh
