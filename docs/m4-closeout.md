@@ -277,7 +277,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），
   0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），
   0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
-  （见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -461,6 +461,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   把行上编码固定改成 h264 的变异重编前端后同一探针报
   `FAIL: row stream text 'H.264 · 146 kbps' is not 'VP9 · 146 kbps'`，还原后 PASS；
   `ctest` 144/144 全过、`npm test` 600 项全过、`check-version-sources` 报 0.13.28。
+- 0.13.29 在摘要卡补回采集存活两行：`HostStatsSummary` 在「采集帧率 / 编码帧率」后按
+  `pipeline.since_frame_ms` 显示「最后一帧」（`inputAgo`，悬停沿用 `stats.frameAgeHint` 给出
+  最近读屏时间与窗口内跳过采样数），按 `pipeline.state` 显示「采集状态」（直接打印宿主判定词
+  `stats.livenessState.*`，悬停为 `stats.livenessHint`），旧核不带这两个字段时整行隐藏。
+  `tools/session_kick_page_probe.py` 改用 `data-metric` 读整张卡的指标：帧龄按 `inputAgo`
+  解析后与 `/api/stats.pipeline.since_frame_ms` 相差不超过一个 2 秒轮询窗口（4 秒），悬停必须
+  同时提到读屏年龄与跳过采样；采集状态词与悬停文案必须与 zh-CN 文案逐字一致；`--self-test`
+  90 项（新增 14 项，覆盖缺行、差值过大、格式不符、悬停缺失、状态词不符、未知状态与旧核无
+  字段）。本机（0.13.29 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the live status card shows frame age (10 ms) and capture state (出帧中, /api/stats state 'live', since_frame_ms 13 ms)`；
+  把帧龄固定改成 `12.4 s` 的变异重编前端后同一探针报
+  `FAIL: frame age 12400 ms disagrees with /api/stats since_frame_ms 30`，还原后 PASS；
+  `ctest` 144/144 全过、`npm test` 600 项全过、`check-version-sources` 报 0.13.29。
 
 ## 4. Telegram 通知
 
