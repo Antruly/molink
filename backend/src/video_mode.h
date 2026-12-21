@@ -160,12 +160,20 @@ inline stream_gate_result evaluate_stream_gate(
                                    stream_choice::none, false);
   }
   bool any_declared = false;
+  bool any_legacy = false;
   for (const viewer_stream_caps& caps : viewers) {
     if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
       any_declared = true;
+    } else {
+      any_legacy = true;
     }
   }
-  out.declared_without_plan = live && any_declared && !out.plan.usable;
+  // A coverage conflict is "every live viewer declared decoders and this host
+  // cannot cover them". A viewer that declared nothing (legacy page, decoder
+  // probe not reported yet) takes the primary stream rung, so a plan that
+  // only misses that viewer is not a conflict.
+  out.declared_without_plan =
+      live && any_declared && !out.plan.usable && !any_legacy;
   out.stream_allowed =
       secure_desktop || out.explicit_codec ||
       (normalize_video_mode(video_mode) != "tiles" && preference != "tiles") ||
@@ -193,17 +201,25 @@ inline stream_gate_result evaluate_stream_gate(
           break;
       }
     }
-  } else if (out.pinned_stream_mode) {
-    // Never hand a stream-only host an empty allowed set: keep every encoder
-    // this machine can actually run (AV1 also respects the host switch). The
-    // capture then walks the host fallback ladder instead of settling on
-    // tiles.
+  } else if (out.pinned_stream_mode && !out.declared_without_plan) {
+    // Keep every encoder this machine can actually run (AV1 also respects the
+    // host switch) when the plan is missing rather than conflicted: no hello
+    // codec flags yet, an idle viewer dropped from the registry or a 4:4:4
+    // request. The capture then walks the host fallback ladder instead of
+    // settling on tiles.
+    //
+    // A viewer that did declare decoders and still has no usable plan is a
+    // coverage conflict (it asked for a codec this host cannot encode). Handing
+    // it a stream in another codec leaves it with a picture it cannot decode,
+    // so that case keeps the tiles fallback. The secure desktop cannot fall
+    // back to tiles and keeps the whole host ladder.
     out.keep_av1 = av1_enabled && host.av1;
     out.keep_vp9 = host.vp9;
     out.keep_vp8 = host.vp8;
     out.keep_h264 = host.h264;
   }
-  out.fallback = out.pinned_stream_mode;
+  out.fallback =
+      out.pinned_stream_mode && (!out.declared_without_plan || secure_desktop);
   return out;
 }
 

@@ -1050,7 +1050,13 @@ class capture_base : public capture_source {
   /// stays on tiles so the welcome can report the screen size without
   /// building a stream encoder.
   bool stream_only_mode() const override {
-    return stream_always_.load() && active_.load();
+    // An empty allowed set means the supervisor found no encoder this viewer
+    // set can decode (a coverage conflict, or a host without stream encoders):
+    // the capture falls back to tiles, so the session must not hold the tile
+    // picture back.
+    return stream_always_.load() && active_.load() &&
+           (av1_stream_allowed_.load() || h264_stream_allowed_.load() ||
+            vp9_stream_allowed_.load() || vp8_stream_allowed_.load());
   }
   /// True while the AV1 stream is the active path. The backend should then
   /// publish a frame on every tick, even when nothing changed: a video stream
