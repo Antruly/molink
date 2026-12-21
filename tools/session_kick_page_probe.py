@@ -36,6 +36,10 @@ connects a protocol viewer from the same host:
   * that row names the stream rung the host is encoding for this viewer and
     the bits per second it receives now, matching `/api/stats.stream_codec`
     and `stream_kbps`, and stays silent on tiles;
+  * the card's capture liveness rows print the last frame age and the host's
+    own capture-state word, with the shared hover hint, matching
+    `/api/stats.pipeline.since_frame_ms` and `.state`, and stay hidden on a
+    core that reports neither;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -166,6 +170,38 @@ ROWS_JS = r"""(() => {
     };
   });
 })()"""
+
+METRICS_JS = r"""(() => {
+  const metrics = {};
+  for (const node of document.querySelectorAll('[data-metric]')) {
+    const label = node.getAttribute('data-metric') || '';
+    const value = node.querySelector('span:last-child');
+    metrics[label] = {
+      value: value ? (value.textContent || '').trim() : '',
+      title: value ? (value.getAttribute('title') || '') : '',
+    };
+  }
+  return metrics;
+})()"""
+
+# The zh-CN labels and hover text of the two capture liveness rows, matching
+# `stats.frameAge`, `stats.liveness` and `stats.livenessHint` in zh-CN.json.
+FRAME_AGE_LABEL = "最后一帧"
+LIVENESS_LABEL = "采集状态"
+LIVENESS_LABELS = {
+    "live": "出帧中",
+    "idle": "静止",
+    "paused": "无观众",
+    "stalled": "读屏停了",
+    "unknown": "启动中",
+}
+LIVENESS_HINT = (
+    "由上面两个年龄判定：「静止」表示读屏还在继续、只是画面没变；"
+    "「读屏停了」表示有人在看而读取已经停了；「无观众」表示采集线程按设计休眠。"
+)
+# The card polls every two seconds, so a reading may lag the host's own clock
+# by one poll plus scheduling; anything further is a disagreement.
+FRAME_AGE_WINDOW_MS = 4000
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -579,6 +615,99 @@ def live_stream_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def parse_input_ago(text: str) -> int | None:
+    """Mirror of `inputAgo` in frontend/src/lib/host-stream.ts."""
+    value = text.strip()
+    match = re.fullmatch(r"(\d+) ms", value)
+    if match:
+        return int(match.group(1))
+    match = re.fullmatch(r"(\d+\.\d) s", value)
+    if match:
+        return int(round(float(match.group(1)) * 1000))
+    match = re.fullmatch(r"(\d+) min", value)
+    if match:
+        return int(match.group(1)) * 60000
+    return None
+
+
+def frame_age_problem(metrics: dict, pipeline: dict) -> str | None:
+    """Why the card's last-frame row disagrees with `/api/stats`, or None.
+
+    The row appears when the host reports `since_frame_ms`; a core that omits
+    it (or has not produced a frame) hides the row instead of printing a dash.
+    The age grows on a still desktop, so a reading may lag the host's clock by
+    one two-second poll; anything further is a disagreement. The hover text
+    must name the read age and the skipped slots, since that pair is what
+    separates a still desktop from a stopped capture loop.
+    """
+    since = pipeline.get("since_frame_ms")
+    row = metrics.get(FRAME_AGE_LABEL)
+    if since is None:
+        if row is not None:
+            return (
+                f"page shows frame age {row.get('value')!r} on a core that "
+                "does not report since_frame_ms"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no frame age although /api/stats reports "
+            f"since_frame_ms {since}"
+        )
+    shown = parse_input_ago(str(row.get("value") or ""))
+    if shown is None:
+        return f"frame age {row.get('value')!r} is not an inputAgo duration"
+    if abs(shown - int(since)) > FRAME_AGE_WINDOW_MS:
+        return (
+            f"frame age {shown} ms disagrees with /api/stats "
+            f"since_frame_ms {since}"
+        )
+    title = str(row.get("title") or "")
+    if "最近一次读屏在" not in title or "个采样" not in title:
+        return (
+            f"frame age hover text {title!r} does not explain the read age "
+            "and skipped slots"
+        )
+    return None
+
+
+def liveness_problem(metrics: dict, pipeline: dict) -> str | None:
+    """Why the card's capture-state row disagrees with `/api/stats`, or None.
+
+    The host already turns the two ages into one of five words; the card must
+    print that word (not apply its own thresholds) and carry the shared hint.
+    A core that omits `state` hides the row.
+    """
+    state = pipeline.get("state")
+    row = metrics.get(LIVENESS_LABEL)
+    if not state:
+        if row is not None:
+            return (
+                f"page shows capture state {row.get('value')!r} on a core "
+                "that does not report it"
+            )
+        return None
+    want = LIVENESS_LABELS.get(str(state))
+    if want is None:
+        return f"/api/stats reports an unknown capture state {state!r}"
+    if row is None:
+        return (
+            f"page shows no capture state although /api/stats reports "
+            f"{state!r}"
+        )
+    if row.get("value") != want:
+        return (
+            f"capture state {row.get('value')!r} is not {want!r} "
+            f"(state {state!r})"
+        )
+    if row.get("title") != LIVENESS_HINT:
+        return (
+            f"capture state hover text {row.get('title')!r} is not the "
+            "shared liveness hint"
+        )
+    return None
+
+
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
     None. The line appears only after the viewer sent a health sample; before
@@ -879,6 +1008,16 @@ def self_test() -> int:
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
     }
+    frame_good = {
+        FRAME_AGE_LABEL: {
+            "value": "420 ms",
+            "title": "最近一次读屏在 30 ms 前，窗口内跳过 3 个采样。",
+        }
+    }
+    live_metrics = {
+        LIVENESS_LABEL: {"value": "出帧中", "title": LIVENESS_HINT},
+    }
+    age_pipeline = {"since_frame_ms": 500, "state": "live"}
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 0,
@@ -1123,6 +1262,48 @@ def self_test() -> int:
         (session_rows([{"id": "7", "text": "#7", "kickLabel": KICK_LABEL,
                         "kickId": "7", "stream": "VP9"}]) == [],
          "a malformed codec/rate pair is skipped instead of raising"),
+        (frame_age_problem(frame_good, age_pipeline) is None,
+         "a frame age within one poll of /api/stats passes"),
+        (frame_age_problem(
+            {FRAME_AGE_LABEL: {
+                "value": "12.4 s",
+                "title": frame_good[FRAME_AGE_LABEL]["title"],
+            }}, age_pipeline) is not None,
+         "a frame age far behind /api/stats is refused"),
+        (frame_age_problem({}, age_pipeline) is not None,
+         "a missing frame age row on a reporting core is refused"),
+        (frame_age_problem(frame_good, {}) is not None,
+         "a frame age row on a core without since_frame_ms is refused"),
+        (frame_age_problem({}, {}) is None,
+         "a core without since_frame_ms hides the frame age row and passes"),
+        (frame_age_problem(
+            {FRAME_AGE_LABEL: {
+                "value": "soon",
+                "title": frame_good[FRAME_AGE_LABEL]["title"],
+            }}, age_pipeline) is not None,
+         "a frame age that is not an inputAgo duration is refused"),
+        (frame_age_problem(
+            {FRAME_AGE_LABEL: {"value": "420 ms", "title": "420 ms"}},
+            age_pipeline) is not None,
+         "a frame age hover text without the read age is refused"),
+        (liveness_problem(live_metrics, age_pipeline) is None,
+         "the capture state row prints the host's own word and hint"),
+        (liveness_problem(
+            {LIVENESS_LABEL: {"value": "静止", "title": LIVENESS_HINT}},
+            age_pipeline) is not None,
+         "a capture state naming another state is refused"),
+        (liveness_problem({}, age_pipeline) is not None,
+         "a missing capture state row on a reporting core is refused"),
+        (liveness_problem({}, {}) is None,
+         "a core without a capture state hides the row and passes"),
+        (liveness_problem(
+            {LIVENESS_LABEL: {"value": "出帧中", "title": "x"}},
+            age_pipeline) is not None,
+         "a capture state row without the shared hint is refused"),
+        (liveness_problem(live_metrics, {"state": "sleeping"}) is not None,
+         "an unknown host capture state is refused"),
+        (liveness_problem(live_metrics, {}) is not None,
+         "a capture state row on a core without state is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1405,6 +1586,44 @@ async def run(args: argparse.Namespace) -> int:
                    f"({row['stream_text']}, /api/stats "
                    f"{session.get('stream_codec')} / "
                    f"{session.get('stream_kbps')} kbps)")
+
+            # The live status card also restores the capture liveness rows:
+            # the age of the newest published frame (with the read age and
+            # skipped slots in its hover text) and the host's own verdict
+            # derived from it. Same words and thresholds as the full card.
+            async def liveness_ready():
+                metrics = await cdp.eval(METRICS_JS)
+                pipeline = get_json(
+                    core.port, "/api/stats", token
+                ).get("pipeline") or {}
+                if frame_age_problem(metrics, pipeline) is not None:
+                    return None
+                if liveness_problem(metrics, pipeline) is not None:
+                    return None
+                return metrics, pipeline
+
+            try:
+                metrics, pipeline = await wait_for(
+                    liveness_ready, "the capture liveness rows", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                metrics = await cdp.eval(METRICS_JS)
+                pipeline = get_json(
+                    core.port, "/api/stats", token
+                ).get("pipeline") or {}
+                fail(
+                    frame_age_problem(metrics, pipeline)
+                    or liveness_problem(metrics, pipeline)
+                    or "the live status card has no capture liveness rows"
+                )
+            else:
+                age = metrics.get(FRAME_AGE_LABEL) or {}
+                state = metrics.get(LIVENESS_LABEL) or {}
+                ok(f"the live status card shows frame age "
+                   f"({age.get('value')}) and capture state "
+                   f"({state.get('value')}, /api/stats state "
+                   f"{pipeline.get('state')!r}, since_frame_ms "
+                   f"{pipeline.get('since_frame_ms')} ms)")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count
