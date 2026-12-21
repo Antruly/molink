@@ -26,6 +26,8 @@ connects a protocol viewer from the same host:
     stream frames and bytes this viewer received, and the audio packets and
     bytes when hello asked for the audio channel — in the same units as
     `/api/stats`, and hides a channel the connection does not carry;
+  * that row prints the viewer's reported round-trip time and the host's
+    first-frame latency once each exists, matching `/api/stats`;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -111,6 +113,7 @@ ROWS_JS = r"""(() => {
     const video = row.querySelector('[data-session-video]');
     const audio = row.querySelector('[data-session-audio]');
     const rtt = row.querySelector('[data-session-rtt]');
+    const firstFrame = row.querySelector('[data-session-firstframe]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -134,6 +137,12 @@ ROWS_JS = r"""(() => {
       audioText: audio ? (audio.textContent || '').trim() : '',
       rtt: rtt ? (rtt.getAttribute('data-session-rtt') || '') : null,
       rttText: rtt ? (rtt.textContent || '').trim() : '',
+      firstFrame: firstFrame
+        ? (firstFrame.getAttribute('data-session-firstframe') || '')
+        : null,
+      firstFrameText: firstFrame
+        ? (firstFrame.textContent || '').trim()
+        : '',
     };
   });
 })()"""
@@ -207,6 +216,12 @@ def session_rows(raw) -> list[dict]:
                         else None
                     ),
                     "rtt_text": str(item.get("rttText") or ""),
+                    "first_frame": (
+                        int(item["firstFrame"])
+                        if item.get("firstFrame") not in (None, "")
+                        else None
+                    ),
+                    "first_frame_text": str(item.get("firstFrameText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -436,6 +451,33 @@ def rtt_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def first_frame_problem(row: dict, session: dict) -> str | None:
+    """Why the row's first-frame line disagrees with `/api/stats`, or None.
+    The line appears only after the host put the first frame on the wire for
+    this viewer; before that the row must stay quiet rather than print a
+    made-up 0 ms."""
+    want = int(session.get("first_frame_ms") or 0)
+    value = row.get("first_frame")
+    if want <= 0:
+        if value is not None:
+            return (
+                f"row prints first frame {value} ms before the host sent one"
+            )
+        return None
+    if value is None:
+        return f"row shows no first frame although /api/stats reports {want} ms"
+    if value != want:
+        return (
+            f"row first frame {value} ms disagrees with /api/stats "
+            f"first_frame_ms {want}"
+        )
+    text = row.get("first_frame_text") or ""
+    expected = f"首帧 {want} ms"
+    if text != expected:
+        return f"row first frame text {text!r} is not {expected!r}"
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -526,6 +568,15 @@ def self_test() -> int:
         }])[0]
     reported_session = {"viewer": {"age_ms": 350, "rtt_ms": 42}}
     unreported_session = {"viewer": {"age_ms": 0, "rtt_ms": 0}}
+    def frow(first_frame: str | None = "185",
+             first_frame_text: str = "首帧 185 ms"):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "firstFrame": first_frame,
+            "firstFrameText": first_frame_text,
+        }])[0]
+    framed_session = {"first_frame_ms": 185}
+    unframed_session = {"first_frame_ms": 0}
     audio_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
@@ -655,6 +706,22 @@ def self_test() -> int:
          "a row printing RTT before the viewer reported is refused"),
         (rtt_problem(rrow(rtt=None, rtt_text=""), unreported_session) is None,
          "a session with no viewer report shows no RTT and passes"),
+        (first_frame_problem(frow(), framed_session) is None,
+         "a row printing the host's first frame latency in ms passes"),
+        (first_frame_problem(frow(first_frame=None, first_frame_text=""),
+                             framed_session) is not None,
+         "a row without first frame latency after a frame is refused"),
+        (first_frame_problem(frow(first_frame="186", first_frame_text="首帧 186 ms"),
+                             framed_session) is not None,
+         "a row first frame that disagrees with /api/stats is refused"),
+        (first_frame_problem(frow(first_frame_text="185 ms"), framed_session)
+         is not None,
+         "a row first frame printed without its label is refused"),
+        (first_frame_problem(frow(), unframed_session) is not None,
+         "a row printing first frame latency before any frame is refused"),
+        (first_frame_problem(frow(first_frame=None, first_frame_text=""),
+                             unframed_session) is None,
+         "a session with no frame sent shows no first frame line and passes"),
     ]
     failed = 0
     for ok, title in checks:
@@ -985,6 +1052,43 @@ async def run(args: argparse.Namespace) -> int:
                 ok(f"the session row shows the viewer's reported RTT "
                    f"({row['rtt_text']}, /api/stats "
                    f"{session['viewer']['rtt_ms']} ms)")
+
+            # The host records how long it took from accepting this viewer
+            # to putting its first frame on the wire; the row prints that in
+            # milliseconds once it exists, matching /api/stats.
+            async def first_frame_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if int(authed[0].get("first_frame_ms") or 0) <= 0:
+                    return None
+                if first_frame_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    first_frame_ready, "the session first frame line",
+                    timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (first_frame_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no first frame line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row shows the first frame latency "
+                   f"({row['first_frame_text']}, /api/stats "
+                   f"{session['first_frame_ms']} ms)")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":
