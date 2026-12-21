@@ -340,6 +340,14 @@ class Cdp:
                         self.last_error = {"handler": method, "error": str(exc)}
         except Exception:
             pass
+        finally:
+            # A socket that closed without a reply must fail the calls waiting
+            # on it now, not leave each `wait_for` to run into its timeout.
+            for future in list(self.pending.values()):
+                if not future.done():
+                    future.set_exception(
+                        ConnectionError("devtools connection closed"))
+            self.pending.clear()
 
     async def send(self, method: str, params: dict | None = None) -> dict:
         assert self.ws is not None
@@ -347,8 +355,18 @@ class Cdp:
         self.next_id += 1
         future = asyncio.get_running_loop().create_future()
         self.pending[message_id] = future
-        await self.ws.send(json.dumps({"id": message_id, "method": method,
-                                       "params": params or {}}))
+        try:
+            await self.ws.send(json.dumps({"id": message_id, "method": method,
+                                           "params": params or {}}))
+        except Exception:
+            # Nothing will answer a call the socket refused to carry; drop it
+            # here so the reader's close handler does not fail an orphan.
+            orphan = self.pending.pop(message_id, None)
+            for dropped in (orphan, future):
+                if dropped is not None and dropped.done() \
+                        and not dropped.cancelled():
+                    dropped.exception()  # retrieved: the send error is what counts
+            raise
         return await asyncio.wait_for(future, timeout=30)
 
     async def eval(self, expression: str):

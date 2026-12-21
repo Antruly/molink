@@ -29,6 +29,10 @@ What this probe drives:
     accepts both that outcome and the one where each session stays on its
     own rung.
 
+A devtools socket that drops while the probe reads the page (the emulator's
+WebView rebuilding its page target) is re-attached and the read is replayed,
+up to two times; a failure that remains dumps the app's logcat and pid.
+
 Usage:
   python3 tools/android_viewer_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist \\
@@ -62,6 +66,11 @@ try:
     import websockets  # noqa: F401 - imported by the sibling probes as well
 except ImportError:  # pragma: no cover - environment, not logic
     sys.exit("this check needs the `websockets` package (pip install websockets)")
+
+from websockets.exceptions import (  # noqa: E402 - after the check above
+    ConnectionClosed,
+    ConnectionClosedError,
+)
 
 from drag_probe import Cdp  # noqa: E402 - sys.path above
 from multi_viewer_probe import (  # noqa: E402
@@ -126,6 +135,8 @@ class Android:
         self.reversed_port = 0
         self.forwarded_port = 0
         self.devtools_port = 0
+        self.devtools_socket = ""
+        self.devtools_ports: list[int] = []
 
     def run(self, *args: str, check: bool = False) -> str:
         result = subprocess.run(
@@ -184,13 +195,22 @@ class Android:
         return {"button": bounds}
 
     def devtools_url(self) -> str:
-        """Attach to the app's WebView page over its devtools socket."""
+        """Attach to the app's WebView page over its devtools socket.
+
+        The forward is keyed to the process that owns the WebView, so a
+        re-attach after the app restarted (a new pid) opens a forward for the
+        new socket, while the same process keeps its existing forward.
+        """
         pids = self.shell("pidof", PACKAGE).split()
         if not pids:
             raise RuntimeError("the client process is not running")
         socket = f"webview_devtools_remote_{pids[0]}"
-        self.devtools_port = free_port()
-        self.run("forward", f"tcp:{self.devtools_port}", f"localabstract:{socket}", check=True)
+        if socket != self.devtools_socket or not self.devtools_port:
+            self.devtools_port = free_port()
+            self.run("forward", f"tcp:{self.devtools_port}",
+                     f"localabstract:{socket}", check=True)
+            self.devtools_socket = socket
+            self.devtools_ports.append(self.devtools_port)
         deadline = time.time() + 15
         while time.time() < deadline:
             try:
@@ -211,8 +231,9 @@ class Android:
             self.run("reverse", "--remove", f"tcp:{self.reversed_port}")
         if self.forwarded_port:
             self.run("forward", "--remove", f"tcp:{self.forwarded_port}")
-        if self.devtools_port:
-            self.run("forward", "--remove", f"tcp:{self.devtools_port}")
+        for port in self.devtools_ports:
+            self.run("forward", "--remove", f"tcp:{port}")
+        self.devtools_ports = []
 
 
 def draw_desktop(display: str) -> None:
@@ -351,6 +372,67 @@ def final_rung_verdict(
     return True, f"/api/stats lists two sessions on different rungs ({codes})"
 
 
+class WebViewDevtools:
+    """The Android WebView's devtools connection, with re-attach on a drop.
+
+    The emulator's WebView can lose its renderer or rebuild its page target
+    while the probe reads frame ages: the devtools socket then closes without
+    a close frame (seen on main as `ConnectionClosedError: no close frame
+    received or sent` on `FRAME_AGES_JS`) while the app comes back with a new
+    page target. One dropped socket must not fail the job, so the connection
+    is re-established from the target list and the interrupted evaluation is
+    replayed, at most `retries` times.
+    """
+
+    def __init__(self, android, opener=None, retries: int = 2,
+                 retry_delay: float = 0.4) -> None:
+        self.android = android
+        self.opener = opener or self._open
+        self.retries = retries
+        self.retry_delay = retry_delay
+        self.cdp: Cdp | None = None
+        self.attaches = 0
+
+    @staticmethod
+    async def _open(url: str) -> Cdp:
+        cdp = Cdp(url)
+        await cdp.open()
+        await cdp.send("Runtime.enable")
+        return cdp
+
+    async def attach(self) -> None:
+        url = self.android.devtools_url()
+        self.cdp = await self.opener(url)
+        self.attaches += 1
+
+    async def eval(self, expression: str):
+        assert self.cdp is not None, "attach() first"
+        while True:
+            try:
+                return await self.cdp.eval(expression)
+            except (ConnectionClosed, OSError, asyncio.TimeoutError) as error:
+                if self.attaches > self.retries:
+                    raise
+                print(
+                    "note: devtools connection lost (%s); re-attaching the "
+                    "WebView page" % (str(error) or type(error).__name__),
+                    flush=True,
+                )
+                await self.close()
+                await asyncio.sleep(self.retry_delay)
+                await self.attach()
+
+    async def close(self) -> None:
+        cdp = self.cdp
+        self.cdp = None
+        ws = getattr(cdp, "ws", None) if cdp is not None else None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001 - the socket may already be gone
+                pass
+
+
 async def run(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="molink-android-viewer-"))
     print(f"workdir: {workdir}", flush=True)
@@ -409,16 +491,20 @@ async def run(args: argparse.Namespace) -> int:
 
         # The WebView's own page: frame ages and diagnostic ring, read over
         # the devtools socket the debug shell exposes.
-        ws_url = android.devtools_url()
-        cdp: Cdp = Cdp(ws_url)
-        await cdp.open()
-        await cdp.send("Runtime.enable")
+        webview = WebViewDevtools(android)
+        await webview.attach()
 
         ages = None
         samples_before = 0
         deadline = time.time() + args.timeout
         while time.time() < deadline:
-            ages = await cdp.eval(FRAME_AGES_JS)
+            attaches_before = webview.attaches
+            ages = await webview.eval(FRAME_AGES_JS)
+            if webview.attaches != attaches_before:
+                # The page target was rebuilt (a reloaded page starts its
+                # ring over); give the fresh page the full frame wait.
+                deadline = time.time() + args.timeout
+                continue
             if ages and ages.get("count", 0) >= 8:
                 samples_before = ages["count"]
                 break
@@ -455,7 +541,7 @@ async def run(args: argparse.Namespace) -> int:
 
         await asyncio.sleep(args.seconds)
 
-        ages_after = await cdp.eval(FRAME_AGES_JS)
+        ages_after = await webview.eval(FRAME_AGES_JS)
         if ages_after:
             print(
                 "android frame ages after second viewer: count=%d ignored=%d "
@@ -467,7 +553,7 @@ async def run(args: argparse.Namespace) -> int:
         check(bool(ages_after) and ages_after.get("count", 0) > samples_before,
               f"the Android WebView keeps applying stream frames beside the {other_codec.upper()} viewer")
 
-        diag = await cdp.eval(DIAG_JS) or []
+        diag = await webview.eval(DIAG_JS) or []
         codec_ok = any(
             e.get("ev") == "video.codec"
             and (e.get("data") or {}).get("result") == "ok"
@@ -543,10 +629,27 @@ async def run(args: argparse.Namespace) -> int:
         alive = android.shell("pidof", PACKAGE).strip()
         check(bool(alive), f"client process is alive ({alive})")
 
-        if cdp.ws is not None:
-            await cdp.ws.close()
+        await webview.close()
         await viewer.close()
         viewer = None
+    except Exception:
+        # A failing probe has to leave the client's state in the job log: the
+        # WebView's logcat names a renderer crash, an ANR or a killed process.
+        print("probe aborted before finishing; dumping the client state:",
+              file=sys.stderr, flush=True)
+        try:
+            logcat = android.shell("logcat", "-d", "-t", "120")
+            tail = [line for line in logcat.splitlines() if line.strip()][-40:]
+            print(f"logcat tail ({len(tail)} lines):", file=sys.stderr, flush=True)
+            for line in tail:
+                print(f"  {line}", file=sys.stderr, flush=True)
+            alive = android.shell("pidof", PACKAGE).strip()
+            print(f"client process: {alive or 'not running'}",
+                  file=sys.stderr, flush=True)
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the failure
+            print(f"could not collect the client state: {exc}",
+                  file=sys.stderr, flush=True)
+        raise
     finally:
         if viewer is not None:
             await viewer.close()
@@ -620,6 +723,120 @@ def selftest() -> int:
           "a rung outside the two viewers' set is refused")
     check(not final_rung_verdict(rows("vp9"), "vp8", "vp9", True)[0],
           "a single session row is refused")
+
+    # A dropped devtools socket (seen on main as ConnectionClosedError inside
+    # FRAME_AGES_JS) must re-attach to the page target and replay the eval.
+    class _FakeWs:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    class _FakeCdp:
+        def __init__(self, script: list) -> None:
+            self.script = list(script)
+            self.ws = _FakeWs()
+
+        async def eval(self, expression: str):
+            item = self.script.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+    class _FakeAndroid:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def devtools_url(self) -> str:
+            self.calls += 1
+            return f"ws://devtools/page/{self.calls}"
+
+    def dropped() -> ConnectionClosedError:
+        return ConnectionClosedError(None, None)
+
+    async def fake_reattach_case() -> None:
+        android = _FakeAndroid()
+        opened: list[str] = []
+        sockets = [_FakeCdp([dropped()]), _FakeCdp([7])]
+
+        async def opener(url: str):
+            opened.append(url)
+            return sockets.pop(0)
+
+        view = WebViewDevtools(android, opener=opener, retry_delay=0.0)
+        await view.attach()
+        value = await view.eval("1 + 1")
+        check(value == 7 and view.attaches == 2 and android.calls == 2
+              and not sockets
+              and opened == ["ws://devtools/page/1", "ws://devtools/page/2"],
+              "a closed devtools socket re-attaches and replays the eval")
+
+        android = _FakeAndroid()
+
+        async def failing(url: str):
+            return _FakeCdp([dropped()])
+
+        view = WebViewDevtools(android, opener=failing, retry_delay=0.0)
+        await view.attach()
+        raised = False
+        try:
+            await view.eval("1 + 1")
+        except ConnectionClosed:
+            raised = True
+        check(raised and view.attaches == 3,
+              "a socket that keeps closing fails after the re-attach limit "
+              "(3 attaches)")
+
+        android = _FakeAndroid()
+
+        async def healthy(url: str):
+            return _FakeCdp([5])
+
+        view = WebViewDevtools(android, opener=healthy, retry_delay=0.0)
+        await view.attach()
+        value = await view.eval("1 + 1")
+        check(value == 5 and view.attaches == 1 and android.calls == 1,
+              "a healthy socket is not re-attached")
+
+    async def real_socket_case() -> None:
+        connections = {"count": 0}
+
+        async def handler(ws) -> None:
+            connections["count"] += 1
+            if connections["count"] == 1:
+                first = json.loads(await ws.recv())
+                await ws.send(json.dumps({"id": first["id"], "result": {}}))
+                # The page target went away mid-eval: drop the socket.
+                await ws.close()
+                return
+            async for raw in ws:
+                message = json.loads(raw)
+                if message.get("method") == "Runtime.evaluate":
+                    reply = {"id": message["id"],
+                             "result": {"result": {"type": "number", "value": 41}}}
+                else:
+                    reply = {"id": message["id"], "result": {}}
+                await ws.send(json.dumps(reply))
+
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+
+            class _LocalAndroid:
+                def devtools_url(self) -> str:
+                    return f"ws://127.0.0.1:{port}/devtools/page/1"
+
+            view = WebViewDevtools(_LocalAndroid(), retry_delay=0.05)
+            await view.attach()
+            value = await view.eval("1 + 1")
+            await view.close()
+            check(value == 41 and view.attaches == 2
+                  and connections["count"] == 2,
+                  "a dropped devtools websocket is followed to a new connection")
+
+    asyncio.run(fake_reattach_case())
+    asyncio.run(real_socket_case())
+
     if failures:
         print(f"android viewer probe self-test: FAIL ({checks} checks, "
               f"{failures} failed)", file=sys.stderr)
