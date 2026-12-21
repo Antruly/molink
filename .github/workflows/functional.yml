@@ -69,6 +69,18 @@ jobs:
             --core backend/build/molink-core \
             --capture-fps 30 --seconds 4
 
+      # `video_mode=stream` is the product default: the picture must stay on
+      # the stream even when the viewer declares no codec flags, a late hello
+      # adds them, and the idle warm-up frame before any viewer connects must
+      # not build a stream encoder. The manual tiles pick still wins.
+      - name: Stream mode probe self-test
+        run: python3 tools/stream_mode_probe.py --self-test
+
+      - name: Stream mode acceptance (synthetic source)
+        run: |
+          python3 tools/stream_mode_probe.py \
+            --core backend/build/molink-core --seconds 3
+
       - name: Multi-viewer carrier self-test
         run: python3 tools/multi_viewer_probe.py --self-test
 

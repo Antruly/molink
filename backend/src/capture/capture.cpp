@@ -520,6 +520,16 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
   // publishing tile frames the session could decode, yet it only ever saw
   // empty frames. A tile bootstrap is cheaper than a blank picture.
   stream_live_.store(false);
+  // The frame published before any viewer connects is only a warm-up for the
+  // welcome message's screen size. Building a stream encoder for it left a
+  // full encoder object allocated on an idle host (`video.encoder ... built`
+  // in the diag log with no viewer), and the frame goes out as tiles anyway
+  // because the policy is not streaming. The first frame after a viewer joins
+  // builds it then. A forced capture or the secure desktop is the one path
+  // that may need the stream without an attached viewer.
+  if (!active_.load() && !forced && !secure_desktop) {
+    return nullptr;
+  }
   // MOLINK_STREAM_LOG=1: one line per mode change, with the movement that
   // caused it. Without this a session that stays on tiles looks identical to
   // one the policy never armed.

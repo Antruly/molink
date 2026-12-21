@@ -372,6 +372,11 @@ async def scenario(
             sys.exit("the ready line carried no session token")
         # Warm up past the supervisor's 1 Hz tick before watching the frames.
         await asyncio.sleep(min(1.2, max(0.2, args.seconds / 4)))
+        idle_diag = ""
+        try:
+            idle_diag = core.diag_log().read_text(errors="replace")
+        except SystemExit:
+            pass
         result = await watch(
             core, token, token, args.seconds, late_hello_after, late_codecs
         )
@@ -407,10 +412,18 @@ async def scenario(
         + str(sorted({STREAM_CODECS.get(f['codec'], f['codec']) for f in stream_frames} or {f['codec'] for f in tile_frames})),
         f"  stream-epoch messages: {result['epochs']}",
         f"  capture log: on={counts['stream_on']} off={counts['stream_off']} "
-        f"rollbacks={counts['rollbacks']} no_codec={counts['no_codec_rollbacks']}",
+        f"rollbacks={counts['rollbacks']} no_codec={counts['no_codec_rollbacks']} "
+        f"idle_encoder={'yes' if 'video.encoder' in idle_diag else 'no'}",
     ]
 
     if video_mode == "stream" and stream_codec != "tiles":
+        if "video.encoder" in idle_diag:
+            failures.append(
+                "the warm-up frame before any viewer connected built a stream "
+                "encoder (video.encoder in the idle diag log)"
+            )
+        if "video.encoder" not in diag:
+            failures.append("no stream encoder was built after the viewer joined")
         if not stream_frames:
             failures.append("the viewer never received a stream frame")
         if tile_frames:
