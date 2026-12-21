@@ -23,7 +23,12 @@ import {
 import { logDiag } from './diag-log'
 import { noteFrameAge } from './frame-age'
 import { noteCursorPosition } from './cursor-position-probe'
-import { kNeverPainted, tilesHoldStream } from './stream-tiles'
+import {
+  isWireFrameHeartbeat,
+  kNeverPainted,
+  noteEmptyWireFrame,
+  tilesHoldStream,
+} from './stream-tiles'
 import {
   TERM_FRAME_OUTPUT,
   decodeControl,
@@ -825,6 +830,8 @@ export class MolinkClient {
   private transportPath = ''
   private lastFrameResponseAt = 0
   private videoProbeAt = 0
+  /// No-tiles heartbeat frames received in this session.
+  private emptyFrameCount = 0
   /** Re-evaluates the clock whenever the page is shown or hidden. */
   private visibilityListener: (() => void) | null = null
   /// When the unanswered frame request was sent, for the retry timeout.
@@ -1178,6 +1185,7 @@ export class MolinkClient {
     this.transportPath = ''
     this.lastFrameResponseAt = performance.now()
     this.videoProbeAt = 0
+    this.emptyFrameCount = 0
     this.stopWatchingVisibility()
     this.pushSupported = false
     this.frameAckSupported = false
@@ -3180,17 +3188,31 @@ export class MolinkClient {
       this.pendingFrame = false
       this.missedFrameResponses = 0
       const frame = parseFramePayload(packet.payload)
-      this.lastFrameResponseAt = performance.now()
+      const now = performance.now()
+      this.lastFrameResponseAt = now
       this.videoProbeAt = 0
       this.noteFrameClock(packet.tsUs)
-      this.noteReceived(frame, (packet.flags & PacketFlag.tileRefresh) !== 0)
-
-      if (
+      const streamCodec =
         frame.codec === Codec.h264Stream ||
         frame.codec === Codec.vp8Stream ||
         frame.codec === Codec.vp9Stream ||
         frame.codec === Codec.av1Stream
-      ) {
+      // A frame with no tiles is the host's "nothing changed, wait" heartbeat.
+      // It proves the link is alive, but paints nothing: keep the last picture
+      // (and the stream reference chain) untouched, and do not reject it,
+      // count it as a gap/drop, or ask for a keyframe. A real frame arriving
+      // later resumes normally.
+      if (isWireFrameHeartbeat(frame, FrameFlag.keyframe, streamCodec)) {
+        const beat = noteEmptyWireFrame(now, this.emptyFrameCount)
+        this.lastFrameResponseAt = beat.lastFrameResponseAt
+        this.videoProbeAt = beat.videoProbeAt
+        this.emptyFrameCount = beat.emptyFrameCount
+        this.handlers.onWireFrame?.()
+        return
+      }
+      this.noteReceived(frame, (packet.flags & PacketFlag.tileRefresh) !== 0)
+
+      if (streamCodec) {
         const streamCodecKey =
           frame.codec === Codec.av1Stream
             ? 'av1'
@@ -3213,10 +3235,6 @@ export class MolinkClient {
         // it only decodes on top of the previous picture, so nothing is
         // painted until a keyframe arrived.
         if ((frame.flags & FrameFlag.keyframe) !== 0) this.hasImage = true
-        if (frame.tiles.length === 0) {
-          this.rejectStream('empty', frame, packet.tsUs)
-          return
-        }
         if (!this.hasImage) {
           this.rejectStream('no-image', frame, packet.tsUs)
           this.requestKeyframeForMissingStream()

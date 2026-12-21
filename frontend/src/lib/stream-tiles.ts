@@ -47,3 +47,49 @@ export function tilesHoldStream(
   if (preferredCodec === 'tiles' || keyframe) return false
   return nowMs - lastStreamPaintAtMs < kStreamHoldTilesMs
 }
+
+/**
+ * Empty "nothing new, wait" heartbeats.
+ *
+ * When the host has no new capture it still answers with a FRAME carrying zero
+ * tiles (codec bgra, `frame_seq = last_capture_seq`). It means "wait", not an
+ * error: the last picture must stay on screen and the stream chain, keyframe
+ * wait and dropped-frame counters must not move.
+ */
+
+/// True when a wire frame must be treated as a no-picture heartbeat rather
+/// than a picture. Any stream-codec frame with no tiles is a heartbeat (there
+/// is no byte to decode); a tile-codec frame is a heartbeat unless it is a
+/// legacy keyframe, which the tile path already handles.
+export function isWireFrameHeartbeat(
+  frame: { tiles: readonly unknown[]; flags: number },
+  keyframeFlag: number,
+  streamCodec: boolean,
+): boolean {
+  if (frame.tiles.length !== 0) return false
+  if (streamCodec) return true
+  return (frame.flags & keyframeFlag) === 0
+}
+
+export interface EmptyFrameLiveness {
+  /** Page-clock time a frame last arrived on the wire. */
+  lastFrameResponseAt: number
+  /** Page-clock time the pending video probe was sent, 0 when none. */
+  videoProbeAt: number
+  /** Number of no-tiles heartbeat frames accepted in this session. */
+  emptyFrameCount: number
+}
+
+/// Liveness fields produced by one no-tiles heartbeat frame. Only these
+/// fields move: the picture, stream reference chain, keyframe waits and
+/// rejection/drop counters stay exactly as they were.
+export function noteEmptyWireFrame(
+  nowMs: number,
+  previousCount: number,
+): EmptyFrameLiveness {
+  return {
+    lastFrameResponseAt: nowMs,
+    videoProbeAt: 0,
+    emptyFrameCount: previousCount + 1,
+  }
+}
