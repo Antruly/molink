@@ -247,9 +247,10 @@ void clipboard_note_last_text(std::string key) {
 /// picture also carries this text, so the plain text event the backend reports
 /// for the same selection is that same copy. Marking it here is what stops the
 /// follow-up message from clearing the picture at the receiver.
-void clipboard_claim_text_with_image(const std::string& key) {
+void clipboard_claim_text_with_image(const std::string& key,
+                                     uint64_t generation) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
-  g_clipboard_sync.last_text.note_with_image(key, now_ms());
+  g_clipboard_sync.last_text.note_with_image(key, now_ms(), generation);
 }
 
 /// Claim one host copy for `watch` (the platform watcher) or `poll` (the
@@ -994,7 +995,8 @@ void publish_clipboard_image(
     const std::function<void(std::function<void()>)>& post,
     std::shared_ptr<const std::vector<uint8_t>> png, std::string text,
     const std::string& chain,
-    const std::shared_ptr<auth_state>& auth, bool nested_rdp) {
+    const std::shared_ptr<auth_state>& auth, bool nested_rdp,
+    uint64_t generation) {
   if (!registry || !png || png->empty()) return;
   if (png->size() > kClipboardImageMaxBytes) {
     clipboard_counters().images_dropped_too_large.fetch_add(
@@ -1014,7 +1016,7 @@ void publish_clipboard_image(
     // The image message carries the text too; stop the text watcher's own
     // copy of the same value from being announced as a text-only follow-up,
     // which would clear the image at the receiver.
-    clipboard_claim_text_with_image(text_key);
+    clipboard_claim_text_with_image(text_key, generation);
   }
   const uint64_t size = png->size();
 
@@ -7364,9 +7366,12 @@ void session_supervisor::start() {
           if (text.size() > 192 * 1024) text.clear();
           auto png = std::make_shared<const std::vector<uint8_t>>(
               std::move(image.png));
+          const uint64_t generation =
+              clipboard ? clipboard->content_generation() : 0;
           publish_clipboard_image(registry, post, std::move(png),
                                   std::move(text), device, auth,
-                                  clipboard && clipboard->nested_rdp());
+                                  clipboard && clipboard->nested_rdp(),
+                                  generation);
         });
   }
   thread_ = std::thread([this] { run(); });
