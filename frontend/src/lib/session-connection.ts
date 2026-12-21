@@ -8,6 +8,11 @@ import {
   type SessionEventListener,
   type Welcome,
 } from './client'
+import type {
+  DisconnectReason,
+  ViewerActivity,
+  ViewerState,
+} from './viewer-state'
 import type { Frame } from './protocol'
 import type { TerminalControl } from './terminal'
 import { FrameFlag } from './protocol'
@@ -109,6 +114,14 @@ export interface TabPatch {
   toast?: SessionToast | null
   label?: string
   displayIndex?: number
+  /// Connected(viewer) sub-state: playing while pictures arrive, waiting
+  /// while the host has no new picture (last frame stays on screen).
+  viewerActivity?: ViewerActivity
+  /// 5 s without a real picture: corner watermark, still connected.
+  lowFpsWatermark?: boolean
+  /// Why the viewer is disconnected (connect timeout / closed / heartbeat).
+  disconnectReason?: DisconnectReason | null
+  disconnectDetail?: string | null
 }
 
 export interface SessionSink {
@@ -234,6 +247,7 @@ export class SessionConnection {
   /// The retry path announces "connecting" twice (once before the timer, once
   /// when the socket opens); only a change is worth a log line.
   private lastLoggedPhase = ''
+  private lastLoggedViewerState = ''
   private readonly listeners = new Set<SessionEventListener>()
 
   constructor(
@@ -293,6 +307,8 @@ export class SessionConnection {
             approvalDeadline: null,
             retryAt: null,
             relayJoining: false,
+            disconnectReason: null,
+            disconnectDetail: null,
           })
           this.startClipboardSync()
           if (!this.foreground) this.startBackgroundPull()
@@ -303,9 +319,60 @@ export class SessionConnection {
         this.sink.onPatch({
           phase,
           ...(phase === 'connecting'
-            ? { error: null, errorCode: null, notice: null, relayJoining: false }
+            ? {
+                error: null,
+                errorCode: null,
+                notice: null,
+                relayJoining: false,
+                disconnectReason: null,
+                disconnectDetail: null,
+                lowFpsWatermark: false,
+              }
             : {}),
         })
+      },
+      onViewerState: (state: ViewerState) => {
+        const summary =
+          state.phase === 'connected'
+            ? `${state.phase}|${state.activity}|${state.watermark ? 1 : 0}`
+            : state.phase === 'disconnected'
+              ? `${state.phase}|${state.reason}|${state.detail}`
+              : state.phase
+        if (summary !== this.lastLoggedViewerState) {
+          this.lastLoggedViewerState = summary
+          logDiag(
+            state.phase === 'disconnected' ? 'warn' : 'info',
+            'viewer.state',
+            summary,
+            { target: this.target || undefined },
+          )
+        }
+        if (state.phase === 'connected') {
+          this.sink.onPatch({
+            viewerActivity: state.activity,
+            lowFpsWatermark: state.watermark,
+          })
+        } else if (state.phase === 'disconnected') {
+          this.sink.onPatch({
+            viewerActivity: 'waiting',
+            lowFpsWatermark: false,
+            disconnectReason: state.reason,
+            disconnectDetail: state.detail,
+          })
+        } else if (state.phase === 'connecting') {
+          this.sink.onPatch({
+            viewerActivity: 'waiting',
+            lowFpsWatermark: false,
+            disconnectReason: null,
+            disconnectDetail: null,
+          })
+        } else {
+          this.sink.onPatch({
+            lowFpsWatermark: false,
+            disconnectReason: null,
+            disconnectDetail: null,
+          })
+        }
       },
       onAccessRequested: () => {
         logDiag('info', 'session.access-requested', undefined, {
@@ -542,15 +609,15 @@ export class SessionConnection {
         this.sink.onPatch({ streamCodec: codec })
       },
       onStreamEpoch: (_epoch, mode) => {
-        // Only a video epoch clears the picture: the host starts it with a
-        // keyframe and nothing from the previous mode may show through. A
-        // tiles epoch must keep the current image until the forced full tile
-        // keyframe replaces every tile; clearing it here blanked the picture,
-        // and the 15 s "ignore tiles while streaming" window then froze it.
-        if (mode === 'video') {
-          forgetSessionScreenBuffer(this.sessionKey)
-          noteSessionFrame(this.sessionKey)
-        }
+        // Keep the last frame through a tile <-> video epoch hand-over. The
+        // host starts every new epoch with a keyframe; until it arrives the
+        // viewer is connected.waiting with the previous picture still visible
+        // (no black flash). The stream reference chain is dropped by the
+        // client's stream-epoch handler.
+        logDiag('info', 'session.stream-epoch', undefined, {
+          target: this.target || undefined,
+          mode,
+        })
       },
       onCodecOptions: (options) => this.sink.onPatch({ codecOptions: options }),
       onCodecRefusals: (codecs) =>
@@ -1046,7 +1113,11 @@ export class SessionConnection {
     this.stopBackgroundPull()
     this.stopFileSync()
     this.stopClipboardSync()
-    this.client.disconnect()
+    this.client.stopSession()
+    // Release the composited picture and its repaint listeners with the
+    // session; a later reconnect/tab builds a fresh canvas.
+    forgetSessionScreenBuffer(this.sessionKey)
+    forgetSessionFrames(this.sessionKey)
     // Closing the tab (or logging out) is the user deciding the session is
     // over; the Android shell can release the foreground service.
     shellSession.notifyEnded('user')

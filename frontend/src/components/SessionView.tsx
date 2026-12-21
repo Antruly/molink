@@ -3029,6 +3029,8 @@ export function SessionView({
   return (
     <div
       ref={sessionRootRef}
+      data-viewer-phase={tab.phase}
+      data-viewer-activity={tab.viewerActivity ?? 'waiting'}
       className="relative flex min-h-0 flex-1 flex-col"
       onDragEnter={onSessionDragEnter}
       onDragOver={onSessionDragOver}
@@ -3305,6 +3307,24 @@ export function SessionView({
                 mode={displayMode}
                 sessionKey={tab.id}
               />
+              {tab.lowFpsWatermark ? (
+                <div
+                  data-slow-frame-watermark="1"
+                  className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-md border border-warn/40 bg-black/55 px-2.5 py-1 text-[11px] text-white/85 backdrop-blur"
+                >
+                  {t('session.slowFrameWatermark')}
+                </div>
+              ) : null}
+              {tab.phase === 'live' &&
+              tab.viewerActivity === 'waiting' &&
+              !tab.lowFpsWatermark ? (
+                <div
+                  data-viewer-waiting="1"
+                  className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-white/15 bg-black/55 px-2 py-1 text-[10px] text-white/75 backdrop-blur"
+                >
+                  {t('session.waitingFrame')}
+                </div>
+              ) : null}
               {(!tab.controlEnabled || virtualMouse || pointerLocked) &&
               !synthetic &&
               !welcome?.tiles.embedded_cursor ? (
@@ -3395,6 +3415,11 @@ export function SessionView({
                   <span>{latency}</span>
                   <span>{formatBandwidth(tab.stats.bytesPerSec)}</span>
                   <span className="text-accent">{encodingLabel}</span>
+                  {tab.phase === 'live' && tab.viewerActivity === 'waiting' ? (
+                    <span data-stats-waiting="1" className="text-warn">
+                      {t('session.waitingFrame')}
+                    </span>
+                  ) : null}
                   <span className="text-muted/60">
                     {pathLabel}/{protocolLabel}/{httpVersionLabel}
                   </span>
@@ -3463,10 +3488,29 @@ export function SessionView({
           )}
 
           {tab.phase === 'disconnected' ? (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/65 px-4 text-center">
+            <div
+              data-disconnect-reason={tab.disconnectReason ?? ''}
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/65 px-4 text-center"
+            >
               <div className="text-base font-semibold text-ink">
                 {t('session.disconnected')}
               </div>
+              {tab.disconnectReason ? (
+                <div
+                  data-disconnect-reason-label="1"
+                  className="text-[12px] text-warn"
+                >
+                  {t(`session.disconnectReason.${tab.disconnectReason}`)}
+                </div>
+              ) : null}
+              {tab.disconnectDetail ? (
+                <div
+                  data-disconnect-detail="1"
+                  className="max-w-[80vw] break-words text-[11px] text-muted"
+                >
+                  {tab.disconnectDetail}
+                </div>
+              ) : null}
               {retryLeft !== null ? (
                 <div className="text-[12px] text-muted">
                   {t('session.retryIn', { seconds: retryLeft })}

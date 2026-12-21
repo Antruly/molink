@@ -53,6 +53,7 @@ import {
 } from '../lib/shell-clipboard'
 import type { ClipboardOfferPrompt } from '../lib/remote-clipboard'
 import type { Frame } from '../lib/protocol'
+import type { DisconnectReason, ViewerActivity } from '../lib/viewer-state'
 import { forgetSessionScreenBuffer } from '../lib/screen-buffer'
 import {
   ADVANCED_QUALITY_KEY,
@@ -214,6 +215,13 @@ export interface SessionTab {
   paneId?: string
   clipboardEnabled: boolean
   displayIndex: number
+  /// Connected viewer sub-state: waiting when no new picture is available.
+  viewerActivity?: ViewerActivity
+  /// 5 s without a new picture: slow-sampling watermark on the picture.
+  lowFpsWatermark?: boolean
+  /// Cause category shown on the disconnected overlay.
+  disconnectReason?: DisconnectReason | null
+  disconnectDetail?: string | null
 }
 
 /// One chat/files/terminal panel. It lives in PaneHost for as long as it is
@@ -1979,6 +1987,10 @@ export const useAppStore = create<AppState>((set, get) => {
         intent,
         clipboardEnabled: true,
         displayIndex: 0,
+        viewerActivity: 'waiting',
+        lowFpsWatermark: false,
+        disconnectReason: null,
+        disconnectDetail: null,
       }
       set((state) => ({
         tabs: [...state.tabs, tab],

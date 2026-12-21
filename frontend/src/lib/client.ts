@@ -73,6 +73,16 @@ import { shellSession } from './shell-session'
 import { ConnectWatchdog, watchdogMessage } from './connect-watchdog'
 import { retryDelayMs } from './connect-retry'
 import { isSameOriginTarget } from './same-origin'
+import {
+  ViewerStateTracker,
+  kHeartbeatTimeoutMs,
+  kNoNewFrameWaitMs,
+  kSlowFrameWatermarkMs,
+  type DisconnectReason,
+  type ViewerState,
+  type ViewerWaitingReason,
+} from './viewer-state'
+import { ViewerTimers, releaseDecoders } from './viewer-resources'
 
 export type ClientPhase = 'idle' | 'connecting' | 'live' | 'error' | 'disconnected'
 
@@ -139,8 +149,7 @@ export interface Welcome {
   session_token?: string
   /** Why the host's capture is not the native backend, in its own words
    *  (`--no-capture`, a missing screen-recording grant, a portal refusal).
-   *  Absent when capture is native; the first-frame banner shows it when a
-   *  session never gets a picture. */
+   *  Absent when capture is native; the host reports it for the status card. */
   capture_note?: string
   /** The host accepts per-second viewer health reports. */
   viewer_stats?: boolean
@@ -552,7 +561,11 @@ export interface ClientHandlers {
   /** The path the picture actually takes changed: "webrtc" while the track is
    *  live, null when it is gone. The header badge shows it. */
   onVideoPath?: (path: string | null) => void
-  /** A frame was dropped because it was stale or overtaken by a newer one. */
+  /// The central viewer state (connecting / connected.waiting|playing /
+  /// disconnected(reason)). `onPhase` keeps its historical values for the
+  /// store; this carries the waiting/watermark/disconnect-reason detail.
+  onViewerState?: (state: ViewerState) => void
+  /// A frame was dropped because it was stale or overtaken by a newer one.
   onFrameDropped?: () => void
   /** All quick retries failed; the next automatic attempt is at `atMs`. */
   onRetryScheduled?: (atMs: number) => void
@@ -733,16 +746,14 @@ const kHelloRetryMs = 2000
 const kHelloAttempts = 5
 
 
-/// A session whose pings go unanswered is dead even if the socket never
-/// reports a close: relay and NAT connections go half-open exactly like that,
-/// leaving a frozen picture and dead input until the user reconnects.
+/// One ping every 3 s keeps NAT mappings warm and gives the host a liveness
+/// signal. Disconnect is decided by kHeartbeatTimeoutMs (viewer-state.ts):
+/// 10 s with no inbound message of any kind. A session that only stops
+/// sending pictures is NOT disconnected while heartbeats/control still flow.
 const kPingIntervalMs = 3000
-const kPingMissLimit = 6
-
-
-/// Unanswered frame requests before the host is treated as unresponsive. The
-/// request is retried every second by requestFrame().
-const kFrameMissLimit = 15
+/// How often a quiet keyframe-less stream asks for a repair. A session that
+/// receives no new pictures stays connected and waiting; this only asks the
+/// host for a fresh frame.
 
 /// Asynchronous frames (decompression, stream submission) may be this far
 /// behind before newer ones are dropped. The chain used to grow without bound:
@@ -1017,24 +1028,36 @@ export class MolinkClient {
   private autoRetryTimer: number | null = null
   private refreshTimer: number | null = null
   private pingTimer: number | null = null
-  /// When the pending ping was sent, and how many pings in a row went
-  /// unanswered. A dead relay link never fires onclose, so this is the only
-  /// way to notice it.
-  private pendingPingAt = 0
-  private missedPongs = 0
-  /// Frame requests that timed out in a row, reset by every arriving frame.
-  private missedFrameResponses = 0
+  /// Heartbeat watchdog: fires after kHeartbeatTimeoutMs with no inbound
+  /// traffic (control, frame, pong or audio) and moves to disconnected.
+  private heartbeatTimer: number | null = null
+  /// Fires kSlowFrameWatermarkMs after the last real picture frame.
+  private watermarkTimer: number | null = null
+  /// Fires kNoNewFrameWaitMs after the last real picture frame to move the
+  /// connected state from playing to waiting while the host is quiet.
+  private waitingTimer: number | null = null
+  /// Codec re-probe timers armed by disableStreamCodec().
+  private codecReprobeTimers = new Set<number>()
+  /// All timers owned by the client (cleared together by cleanup()).
+  private readonly timers = new ViewerTimers()
+  /// Central viewer state machine.
+  private readonly viewer = new ViewerStateTracker()
+  /// True while an automatic reconnect after a live-session drop is running
+  /// behind the disconnected overlay; the phase stays disconnected until a
+  /// welcome arrives.
+  private retryingAfterDrop = false
+  /// Set by cleanup() so a second teardown is a no-op.
+  private cleanedUp = false
+  /// WebRTC video elements handed to the page; released on disconnect.
+  private remoteVideos: HTMLVideoElement[] = []
   private closedByUser = false
   private hasImage = false
-  /// Connect watchdog: a socket with no welcome, or a session with no first
-  /// picture, is reported instead of spinning forever.
+  /// Connect watchdog: a socket that never receives a welcome is reported as
+  /// a connect timeout. Once welcomed, no-picture is a waiting state, never
+  /// a failure.
   private readonly connectWatchdog = new ConnectWatchdog((kind) => {
-    this.failFast(watchdogMessage(kind, this.hostCaptureNote))
+    this.failFast(watchdogMessage(kind))
   })
-  /// The host's own reason for a non-native capture path
-  /// (`welcome.capture_note`). Empty when the host captures natively or is
-  /// too old to say; the first-frame banner then keeps its general wording.
-  private hostCaptureNote = ''
   /// Set by failFast() so the socket close handler does not overwrite the
   /// error with a neutral "idle" phase.
   private failFastReason = ''
@@ -1044,6 +1067,9 @@ export class MolinkClient {
   private frameQueueDepth = 0
 
   constructor() {
+    this.viewer.setOnChange((state) => {
+      this.handlers.onViewerState?.(state)
+    })
     // One probe, up front: hello goes out on the first connect, and the host
     // only streams H.264 to viewers that asked for it. `?codec=vp9` (or vp8 /
     // av1 / h264) skips the probe for that one codec while debugging, so the
@@ -1112,6 +1138,7 @@ export class MolinkClient {
     this.disconnect()
     this.stopRetryTimers()
     this.closedByUser = false
+    this.retryingAfterDrop = false
     this.retryAttempts = 0
     this.proxyFailed = false
     this.directFailed = false
@@ -1153,16 +1180,15 @@ export class MolinkClient {
     this.stopRetryTimers()
     this.retryAttempts = 0
     this.closedByUser = false
+    this.retryingAfterDrop = false
     this.directProxyFailed = false
     // A manual retry starts clean: a stale policy error would otherwise make
     // the next close look like a rejection even when the code is fine.
     this.lastErrorCode = ''
     this.lastErrorMessage = ''
     this.failFastReason = ''
-    // A retry may land on a host that captures natively now; the note has to
-    // come from this handshake's welcome, not the previous one.
-    this.hostCaptureNote = ''
     this.clearConnectWatchdogs()
+    this.viewer.startConnecting(performance.now())
     this.handlers.onPhase?.('connecting')
     this.openSocket()
   }
@@ -1170,6 +1196,7 @@ export class MolinkClient {
   private openSocket(): void {
     const args = this.lastConnect
     if (args === null) return
+    this.cleanedUp = false
     const {
       host,
       port,
@@ -1193,7 +1220,6 @@ export class MolinkClient {
     this.pushVideo = false
     this.pendingFrame = false
     this.pendingFrameAt = 0
-    this.missedFrameResponses = 0
     this.latestFrameSeq = -1
     this.lastKeyframeRequest = 0
     this.lastKeyframeRecovery = 0
@@ -1275,13 +1301,19 @@ export class MolinkClient {
       mode: connectMode,
       attempt: this.retryAttempts,
     })
-    this.handlers.onPhase?.('connecting')
+    if (!this.retryingAfterDrop) {
+      this.viewer.startConnecting(performance.now())
+      this.handlers.onPhase?.('connecting')
+    }
 
     let ws: WebSocket
     try {
       ws = new WebSocket(url)
     } catch {
-      this.handlers.onPhase?.('error', 'invalid endpoint')
+      if (!this.retryingAfterDrop) {
+        this.viewer.disconnect('connect_timeout', 'invalid endpoint')
+        this.handlers.onPhase?.('disconnected', 'invalid endpoint')
+      }
       shellSession.notifyEnded('close')
       return
     }
@@ -1371,21 +1403,9 @@ export class MolinkClient {
           error: this.lastErrorCode || undefined,
         },
       )
-      this.stopPing()
-      this.stopHelloRetry()
-      this.stopWatchingVisibility()
-      this.pushSupported = false
-      this.frameAckSupported = false
-      this.pushVideo = false
-      this.resetFrameQueue()
-      this.resetStreamSequence()
-      this.h264.close()
-      for (const decoder of Object.values(this.vpxDecoders)) decoder?.close()
-      this.vpxDecoders = {}
-      this.streamCodecNotified = false
-      this.closeRtc()
-      this.pendingFrame = false
+      this.releaseTransportResources()
       this.ws = null
+      const wasWelcomed = this.welcomed
       // A closed attempt must not leave the handshake deadline running: the
       // next `openSocket()` arms a fresh one, while the stale timer would
       // otherwise fire 12 seconds after a quick retry that already failed and
@@ -1534,15 +1554,36 @@ export class MolinkClient {
         return
       }
       const reason = event.reason ? `: ${event.reason}` : ''
+      const detail = `closed (${event.code})${reason}`
       // 1000/1008 are deliberate closes (host denied access, session ended).
       if (event.code === 1000 || event.code === 1008) {
-        this.handlers.onPhase?.('error', `closed (${event.code})${reason}`)
-        // The host ended the session on purpose; retrying would only bounce
-        // off the same policy answer.
+        // Not a policy answer (those returned above): show the reason
+        // category on the disconnected overlay and do not burn retries.
+        this.viewer.disconnect('closed', detail)
+        this.handlers.onPhase?.('disconnected', detail)
         shellSession.notifyEnded('close')
         return
       }
-      this.scheduleRetry(event.code)
+      if (wasWelcomed) {
+        // A live session lost its transport: this is one of the few real
+        // disconnect causes. Show it with reason=closed; retries continue in
+        // the background while the overlay stays visible until a welcome.
+        logDiag('warn', 'viewer.disconnect', detail, {
+          target: `${host}:${port}`,
+          reason: 'closed',
+          code: event.code,
+        })
+        this.retryingAfterDrop = true
+        this.viewer.disconnect('closed', detail)
+        this.handlers.onPhase?.('disconnected', detail)
+        this.scheduleRetry(event.code, 'closed', detail)
+        return
+      }
+      this.scheduleRetry(
+        event.code,
+        'connect_timeout',
+        `closed (${event.code})${reason}`,
+      )
     }
   }
 
@@ -1550,8 +1591,13 @@ export class MolinkClient {
   /// 12s) so a host restart or a brief network blip is recovered without the
   /// user doing anything. When the ladder is spent the UI shows the
   /// disconnect, followed by one attempt per minute for as long as the tab
-  /// stays open.
-  private scheduleRetry(code: number): void {
+  /// stays open. While retrying after a live-session drop the visible phase
+  /// stays `disconnected` until a welcome arrives.
+  private scheduleRetry(
+    code: number,
+    reason: DisconnectReason = 'closed',
+    detail = `closed (${code})`,
+  ): void {
     const delay = retryDelayMs(this.retryAttempts)
     if (delay !== null) {
       this.retryAttempts += 1
@@ -1559,9 +1605,10 @@ export class MolinkClient {
         code,
         attempt: this.retryAttempts,
         delayMs: delay,
+        reason,
       })
-      this.handlers.onPhase?.('connecting')
-      this.retryTimer = window.setTimeout(() => {
+      if (!this.retryingAfterDrop) this.handlers.onPhase?.('connecting')
+      this.retryTimer = this.timers.setTimeout(() => {
         this.retryTimer = null
         if (!this.closedByUser) this.openSocket()
       }, delay)
@@ -1571,42 +1618,46 @@ export class MolinkClient {
     logDiag('warn', 'ws.retry', 'quick retries exhausted', {
       code,
       nextMs: 60000,
+      reason,
     })
-    this.handlers.onPhase?.('disconnected', `closed (${code})`)
+    if (!(this.retryingAfterDrop && this.viewer.state.phase === 'disconnected')) {
+      this.viewer.disconnect(reason, detail)
+    }
+    this.handlers.onPhase?.('disconnected', detail)
     this.handlers.onRetryScheduled?.(deadline)
     // The quick reconnects all failed, so the user is looking at the
     // disconnected overlay. The page keeps retrying once a minute, but the
     // Android shell should not keep a foreground service for a session that
     // is not delivering anything.
     shellSession.notifyEnded('gave_up')
-    this.autoRetryTimer = window.setTimeout(() => {
+    this.retryingAfterDrop = true
+    this.autoRetryTimer = this.timers.setTimeout(() => {
       this.autoRetryTimer = null
       if (this.closedByUser) return
-      this.handlers.onPhase?.('connecting')
       this.openSocket()
     }, 60000)
   }
 
   private stopRetryTimers(): void {
     if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer)
+      this.timers.clearTimeout(this.retryTimer)
       this.retryTimer = null
     }
     if (this.autoRetryTimer !== null) {
-      window.clearTimeout(this.autoRetryTimer)
+      this.timers.clearTimeout(this.autoRetryTimer)
       this.autoRetryTimer = null
     }
   }
 
   /// Fails the current attempt instead of waiting forever. Used by the
-  /// connect watchdogs: a user who cannot reach the host must be told why, not
-  /// left watching a spinner.
+  /// handshake watchdog: a socket that never gets a welcome is a connect
+  /// timeout (disconnected, reason=connect_timeout), not a picture failure.
   private failFast(detail: string): void {
     this.closedByUser = true
     this.failFastReason = detail
     this.clearConnectWatchdogs()
     this.stopRetryTimers()
-    this.stopHelloRetry()
+    this.releaseTransportResources()
     const ws = this.ws
     this.ws = null
     if (ws !== null) {
@@ -1618,8 +1669,10 @@ export class MolinkClient {
     }
     logDiag('error', 'connect.failed', detail, {
       target: `${this.lastConnect?.host ?? ''}:${this.lastConnect?.port ?? 0}`,
+      reason: 'connect_timeout',
     })
-    this.handlers.onPhase?.('error', detail)
+    this.viewer.disconnect('connect_timeout', detail)
+    this.handlers.onPhase?.('disconnected', detail)
     shellSession.notifyEnded('close')
   }
 
@@ -1628,10 +1681,10 @@ export class MolinkClient {
   }
 
   private armFirstFrameWatchdog(): void {
-    // Every session gets its welcome; only a desktop tab then waits for a
-    // picture. File, chat and terminal tabs must still disarm the handshake
-    // half here -- leaving it armed closed them twelve seconds after connect.
-    this.connectWatchdog.noteWelcome(this.intent === 'desktop')
+    // A welcome ends the handshake deadline. A desktop session may then wait
+    // for its first picture (capture paused, monitor change, slow keyframe):
+    // that is connected.waiting, never an error or reconnect.
+    this.connectWatchdog.noteWelcome()
   }
 
   private clearConnectWatchdogs(): void {
@@ -1640,6 +1693,9 @@ export class MolinkClient {
 
   private noteFramePainted(seq = -1): void {
     this.connectWatchdog.noteFrame()
+    const now = performance.now()
+    this.viewer.notePicture(now)
+    this.scheduleWatermarkDeadline(now)
     if (seq >= 0) this.ackPaintedFrame(seq)
   }
 
@@ -1655,7 +1711,7 @@ export class MolinkClient {
     if (seq <= this.pendingFrameAck) return
     this.pendingFrameAck = seq
     if (this.frameAckTimer !== null) return
-    this.frameAckTimer = window.setTimeout(() => {
+    this.frameAckTimer = this.timers.setTimeout(() => {
       this.frameAckTimer = null
       const acked = this.pendingFrameAck
       this.pendingFrameAck = -1
@@ -1664,48 +1720,281 @@ export class MolinkClient {
     }, 100)
   }
 
-  disconnect(): void {
-    this.closedByUser = true
-    this.clearConnectWatchdogs()
+  private scheduleWatermarkDeadline(nowMs: number): void {
+    this.clearWatermarkTimer()
+    const last = this.viewer.lastFrameAt
+    if (last === null) return
+    const waitDelay = Math.max(0, last + kNoNewFrameWaitMs - nowMs)
+    this.waitingTimer = this.timers.setTimeout(() => {
+      this.waitingTimer = null
+      this.viewer.noteWaiting(performance.now(), 'no-picture')
+    }, waitDelay)
+    const delay = Math.max(0, last + kSlowFrameWatermarkMs - nowMs)
+    this.watermarkTimer = this.timers.setTimeout(() => {
+      this.watermarkTimer = null
+      this.viewer.noteWatermarkDeadline(performance.now())
+    }, delay)
+  }
+
+  private clearWatermarkTimer(): void {
+    if (this.waitingTimer !== null) {
+      this.timers.clearTimeout(this.waitingTimer)
+      this.waitingTimer = null
+    }
+    if (this.watermarkTimer === null) return
+    this.timers.clearTimeout(this.watermarkTimer)
+    this.watermarkTimer = null
+  }
+
+  private startHeartbeatWatchdog(): void {
+    this.stopHeartbeatWatchdog()
+    this.scheduleHeartbeatCheck()
+  }
+
+  private scheduleHeartbeatCheck(): void {
+    const now = performance.now()
+    const last = this.viewer.lastInboundAt
+    const delay =
+      last === null
+        ? kHeartbeatTimeoutMs
+        : Math.max(0, last + kHeartbeatTimeoutMs - now)
+    this.heartbeatTimer = this.timers.setTimeout(() => {
+      this.heartbeatTimer = null
+      if (!this.isLive()) return
+      if (this.viewer.heartbeatTimedOut(performance.now())) {
+        this.handleHeartbeatTimeout()
+        return
+      }
+      this.scheduleHeartbeatCheck()
+    }, Math.max(1, delay))
+  }
+
+  private stopHeartbeatWatchdog(): void {
+    if (this.heartbeatTimer === null) return
+    this.timers.clearTimeout(this.heartbeatTimer)
+    this.heartbeatTimer = null
+  }
+
+  private handleHeartbeatTimeout(): void {
+    if (this.closedByUser || !this.isLive()) return
+    const detail = `no inbound traffic for ${Math.round(
+      kHeartbeatTimeoutMs / 1000,
+    )}s`
+    logDiag('warn', 'viewer.disconnect', detail, {
+      target: this.lastConnect
+        ? `${this.lastConnect.host}:${this.lastConnect.port}`
+        : undefined,
+      reason: 'heartbeat',
+    })
+    const ws = this.ws
+    const wt = this.wt
+    this.ws = null
+    this.wt = null
+    this.wtPending = false
+    if (wt !== null) {
+      try {
+        wt.close()
+      } catch {
+        // Already gone.
+      }
+    }
+    this.releaseTransportResources()
+    if (ws !== null) {
+      try {
+        ws.close(4000, 'heartbeat timeout')
+      } catch {
+        // Already gone.
+      }
+    }
+    this.retryingAfterDrop = true
+    this.viewer.disconnect('heartbeat', detail)
+    this.handlers.onPhase?.('disconnected', detail)
+    this.scheduleRetry(4000, 'heartbeat', detail)
+  }
+
+  /// Drops per-socket media state without ending the user's session object.
+  private releaseTransportResources(): void {
+    this.stopPing()
+    this.stopHeartbeatWatchdog()
+    this.stopHelloRetry()
+    this.stopWatchingVisibility()
+    this.clearWatermarkTimer()
+    this.clearStreamGapWait()
     if (this.frameAckTimer !== null) {
-      window.clearTimeout(this.frameAckTimer)
+      this.timers.clearTimeout(this.frameAckTimer)
       this.frameAckTimer = null
     }
     this.pendingFrameAck = -1
-    this.stopRetryTimers()
-    this.stopPing()
-    this.stopHelloRetry()
-    this.stopWatchingVisibility()
+    if (this.refreshTimer !== null) {
+      this.timers.clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
     this.pushSupported = false
     this.frameAckSupported = false
     this.pushVideo = false
     this.resetFrameQueue()
     this.resetStreamSequence()
-    this.h264.close()
-    for (const decoder of Object.values(this.vpxDecoders)) decoder?.close()
+    this.streamPending = []
+    this.streamHasImage = false
+    this.lastStreamSeq = -1
+    this.lastStreamCodecKey = ''
+    this.lastStreamTsUs = 0
+    this.lastStreamPaintAt = kNeverPainted
+    this.streamKeyframeWaitStarted = 0
+    this.epochKeyframePendingAt = 0
+    const decoders = [this.h264, ...Object.values(this.vpxDecoders)]
     this.vpxDecoders = {}
+    const released = releaseDecoders(decoders)
+    if (released.failed > 0) {
+      logDiag('warn', 'viewer.decoder-release', 'decoder close failed', {
+        closed: released.closed,
+        failed: released.failed,
+      })
+    }
+    this.streamCodecNotified = false
     this.closeRtc()
-    const ws = this.ws
-    this.ws = null
-    if (ws && ws.readyState <= WebSocket.OPEN) {
-      ws.close(1000, 'client closing')
-    }
-    // A settings dialog waiting for a host answer must not hang for four
-    // seconds after the session is already gone.
-    if (this.logTailTimer !== null) {
-      window.clearTimeout(this.logTailTimer)
-      this.logTailTimer = null
-    }
-    if (this.logInfoTimer !== null) {
-      window.clearTimeout(this.logInfoTimer)
-      this.logInfoTimer = null
-    }
+    this.pendingFrame = false
+    this.pendingFrameAt = 0
+  }
+
+  /// Ends the remote session at the user's request (stop/close/switch device)
+  /// through the same idempotent cleanup path as disconnect().
+  stopSession(): void {
+    this.cleanup('user')
+    this.lastConnect = null
+  }
+
+  disconnect(): void {
+    this.cleanup('disconnect')
+  }
+
+  /// Unified teardown: render/decoder/network timers, decoders, canvas/WebRTC
+  /// surfaces, stream sequence/epoch state and session caches. Idempotent;
+  /// every resource release swallows its own exception so one failure never
+  /// leaves the rest running. After cleanup the client can connect again.
+  private cleanup(reason: string): void {
+    if (this.cleanedUp) return
+    this.cleanedUp = true
+    this.closedByUser = true
+    this.retryingAfterDrop = false
+    this.failFastReason = ''
+    this.clearConnectWatchdogs()
+    this.stopPing()
+    this.stopHeartbeatWatchdog()
+    this.stopHelloRetry()
+    this.stopWatchingVisibility()
+    this.clearStreamGapWait()
+    this.clearWatermarkTimer()
+    const clearedTimers = this.timers.clearAll()
+    this.frameAckTimer = null
+    this.retryTimer = null
+    this.autoRetryTimer = null
+    this.refreshTimer = null
+    this.pingTimer = null
+    this.heartbeatTimer = null
+    this.watermarkTimer = null
+    this.waitingTimer = null
+    this.streamGapTimer = null
+    this.logTailTimer = null
+    this.logInfoTimer = null
+    this.helloTimer = null
+    this.foregroundTimer = null
+    this.codecReprobeTimers.clear()
+    this.pendingFrameAck = -1
+    this.pendingFrame = false
+    this.pendingFrameAt = 0
+
+    // Pending diagnostics requests resolve immediately instead of waiting out
+    // their four-second timers.
     const pendingTail = this.pendingLogTail
     const pendingInfo = this.pendingLogInfo
     this.pendingLogTail = null
     this.pendingLogInfo = null
     pendingTail?.(null)
     pendingInfo?.(null)
+
+    // Frame queue, stream chain and session caches.
+    this.resetFrameQueue()
+    this.resetStreamSequence()
+    this.streamPending = []
+    this.streamHasImage = false
+    this.lastStreamSeq = -1
+    this.lastStreamCodecKey = ''
+    this.lastStreamTsUs = 0
+    this.lastStreamPaintAt = kNeverPainted
+    this.streamKeyframeWaitStarted = 0
+    this.lastBackpressureGapAt = 0
+    this.epochKeyframePendingAt = 0
+    this.streamBootKeyframeChain = -1
+    this.lastKeyframeRequest = 0
+    this.lastKeyframeRecovery = 0
+    this.lastStreamRejectLog = 0
+    this.lastFrameLuma = 0
+    this.lastFrameResponseAt = 0
+    this.videoProbeAt = 0
+    this.streamDecodeFailures.clear()
+    this.disabledStreamCodecs.clear()
+    this.tileAppliedAt.clear()
+    this.pendingTiles.clear()
+    this.cellReceivedSeq.clear()
+    this.frameClockSamples = []
+    this.recentInputPayloads = []
+    this.iceServers = []
+    this.preferredCodec = 'auto'
+    this.latestFrameSeq = -1
+    this.hasImage = false
+    this.emptyFrameCount = 0
+    this.streamCodecNotified = false
+    this.welcomed = false
+    this.helloPayload = null
+    this.helloAttempts = 0
+    this.pushSupported = false
+    this.frameAckSupported = false
+    this.pushVideo = false
+    this.transportPath = ''
+
+    const decoders = [this.h264, ...Object.values(this.vpxDecoders)]
+    this.vpxDecoders = {}
+    const released = releaseDecoders(decoders)
+    if (this.lumaCanvas !== null) {
+      try {
+        this.lumaCanvas.width = 0
+        this.lumaCanvas.height = 0
+      } catch {
+        // Canvas already detached.
+      }
+      this.lumaCanvas = null
+    }
+    this.closeRtc()
+
+    const wt = this.wt
+    this.wt = null
+    this.wtPending = false
+    this.wtConnecting = false
+    if (wt !== null) {
+      try {
+        wt.close()
+      } catch {
+        // Already closed.
+      }
+    }
+    const ws = this.ws
+    this.ws = null
+    if (ws && ws.readyState <= WebSocket.OPEN) {
+      try {
+        ws.close(1000, reason === 'user' ? 'client closing' : reason)
+      } catch {
+        // A socket that never opened throws here; nothing left to close.
+      }
+    }
+    this.viewer.idle()
+    logDiag('info', 'viewer.cleanup', reason, {
+      decoder: released.failed === 0 ? 'released' : 'release_failed',
+      decoders: released.closed,
+      timers: clearedTimers,
+      pendingTimers: this.timers.pendingCount,
+      state: 'idle',
+    })
   }
 
   isLive(): boolean {
@@ -1733,10 +2022,13 @@ export class MolinkClient {
   requestLogTail(lines = 500): Promise<HostLogTail | null> {
     if (!this.isLive()) return Promise.resolve(null)
     if (this.pendingLogTail !== null) this.pendingLogTail(null)
-    if (this.logTailTimer !== null) window.clearTimeout(this.logTailTimer)
+    if (this.logTailTimer !== null) {
+      this.timers.clearTimeout(this.logTailTimer)
+      this.logTailTimer = null
+    }
     return new Promise((resolve) => {
       this.pendingLogTail = resolve
-      this.logTailTimer = window.setTimeout(() => {
+      this.logTailTimer = this.timers.setTimeout(() => {
         this.logTailTimer = null
         const pending = this.pendingLogTail
         this.pendingLogTail = null
@@ -1750,10 +2042,13 @@ export class MolinkClient {
   requestLogInfo(): Promise<HostLogInfo | null> {
     if (!this.isLive()) return Promise.resolve(null)
     if (this.pendingLogInfo !== null) this.pendingLogInfo(null)
-    if (this.logInfoTimer !== null) window.clearTimeout(this.logInfoTimer)
+    if (this.logInfoTimer !== null) {
+      this.timers.clearTimeout(this.logInfoTimer)
+      this.logInfoTimer = null
+    }
     return new Promise((resolve) => {
       this.pendingLogInfo = resolve
-      this.logInfoTimer = window.setTimeout(() => {
+      this.logInfoTimer = this.timers.setTimeout(() => {
         this.logInfoTimer = null
         const pending = this.pendingLogInfo
         this.pendingLogInfo = null
@@ -1813,7 +2108,7 @@ export class MolinkClient {
     this.sendJson(this.helloPayload)
     this.helloAttempts += 1
     if (!retry || this.helloTimer !== null) return
-    this.helloTimer = window.setInterval(() => {
+    this.helloTimer = this.timers.setInterval(() => {
       if (this.helloPayload === null || this.helloAttempts >= kHelloAttempts) {
         this.stopHelloRetry()
         return
@@ -1824,7 +2119,7 @@ export class MolinkClient {
 
   private stopHelloRetry(): void {
     if (this.helloTimer !== null) {
-      window.clearInterval(this.helloTimer)
+      this.timers.clearInterval(this.helloTimer)
       this.helloTimer = null
     }
     // Keep the payload: capability probes finish after the welcome, and the
@@ -1922,7 +2217,7 @@ export class MolinkClient {
   /// it disconnects.
   private startForegroundRenewal(): void {
     this.stopForegroundRenewal()
-    this.foregroundTimer = window.setInterval(() => {
+    this.foregroundTimer = this.timers.setInterval(() => {
       if (!this.pushSupported || !this.pushVideo) {
         this.stopForegroundRenewal()
         return
@@ -1937,7 +2232,7 @@ export class MolinkClient {
 
   private stopForegroundRenewal(): void {
     if (this.foregroundTimer === null) return
-    window.clearInterval(this.foregroundTimer)
+    this.timers.clearInterval(this.foregroundTimer)
     this.foregroundTimer = null
   }
 
@@ -1979,14 +2274,8 @@ export class MolinkClient {
       if (Date.now() - this.pendingFrameAt < kFrameRequestTimeoutMs) {
         return false
       }
-      // The previous retry was not answered either. A host that keeps pongs
-      // flowing but stops answering frame pulls has a stuck capture/input
-      // path; reconnecting is the only client-side recovery.
-      this.missedFrameResponses += 1
-      if (this.missedFrameResponses >= kFrameMissLimit) {
-        this.recoverStalledSession('the host stopped sending frames')
-        return false
-      }
+      // Retry the pull. A quiet host is not disconnected: heartbeats keep the
+      // link alive and the viewer stays connected.waiting until a frame comes.
     }
     this.pendingFrame = true
     this.pendingFrameAt = Date.now()
@@ -2024,6 +2313,7 @@ export class MolinkClient {
       video.playsInline = true
       video.srcObject = stream
       void video.play().catch(() => undefined)
+      this.remoteVideos.push(video)
       this.handlers.onRemoteVideo?.(video)
       // The picture no longer travels as MOLK frames: say so, or the header
       // would keep claiming the WebSocket path.
@@ -2090,6 +2380,17 @@ export class MolinkClient {
       }
       this.rtc = null
     }
+    for (const video of this.remoteVideos) {
+      try {
+        video.pause()
+        video.srcObject = null
+        video.removeAttribute('src')
+        video.load?.()
+      } catch {
+        // Detached or already released.
+      }
+    }
+    this.remoteVideos = []
   }
 
   sendInput(payload: Record<string, unknown>): void {
@@ -2401,8 +2702,7 @@ export class MolinkClient {
         const switchedTransport = this.wtPending && this.wt !== null
         if (!this.welcomed || switchedTransport) this.sessionEpoch_ += 1
         this.welcomed = true
-        this.hostCaptureNote =
-          typeof welcome.capture_note === 'string' ? welcome.capture_note : ''
+        this.retryingAfterDrop = false
         this.armFirstFrameWatchdog()
         if (typeof welcome.transport_path === 'string' && this.transportPath === '') {
           this.transportPath = welcome.transport_path
@@ -2449,6 +2749,11 @@ export class MolinkClient {
         this.handlers.onWelcome?.(welcome)
         this.retryAttempts = 0
         this.stopRetryTimers()
+        const now = performance.now()
+        this.viewer.noteInbound(now)
+        this.viewer.connected(now)
+        this.scheduleWatermarkDeadline(now)
+        this.startHeartbeatWatchdog()
         this.handlers.onPhase?.('live')
         this.startPing()
         // Ask for the first picture immediately. WebKitGTK reports the page
@@ -2520,8 +2825,6 @@ export class MolinkClient {
         }
         break
       case 'pong': {
-        this.pendingPingAt = 0
-        this.missedPongs = 0
         const sent = (message as { t?: number }).t
         if (typeof sent === 'number') {
           this.lastRttMs = Math.max(0, performance.now() - sent)
@@ -2794,11 +3097,12 @@ export class MolinkClient {
       case 'stream-gap':
         if (message.reason === 'backpressure') {
           // The host dropped a frame from its own send queue. This is a local
-          // backlog, not a broken P2P path: remember it so a missing reference
+          // backlog, not a broken path: remember it so a missing reference
           // cannot arm the relay fallback, and clear any wait armed before the
-          // notice arrived.
+          // notice arrived. The viewer keeps its last picture and waits.
           this.lastBackpressureGapAt = performance.now()
           this.streamKeyframeWaitStarted = 0
+          this.viewer.noteWaiting(performance.now(), 'stream-gap')
         }
         break
       case 'stream-epoch': {
@@ -2811,6 +3115,7 @@ export class MolinkClient {
           message.mode === 'video' ? 'video' : 'tiles'
         this.lastStreamCodecKey = ''
         this.streamCodecNotified = false
+        this.viewer.noteWaiting(performance.now(), 'epoch')
         // Bump the stream chain through the official reset: a decode callback
         // queued under the old epoch must not paint into this one, and pending
         // reorder frames / gap timers have to be dropped with it.
@@ -2845,7 +3150,7 @@ export class MolinkClient {
           const pending = this.pendingLogTail
           this.pendingLogTail = null
           if (this.logTailTimer !== null) {
-            window.clearTimeout(this.logTailTimer)
+            this.timers.clearTimeout(this.logTailTimer)
             this.logTailTimer = null
           }
           pending?.({
@@ -2857,7 +3162,7 @@ export class MolinkClient {
           const pending = this.pendingLogInfo
           this.pendingLogInfo = null
           if (this.logInfoTimer !== null) {
-            window.clearTimeout(this.logInfoTimer)
+            this.timers.clearTimeout(this.logInfoTimer)
             this.logInfoTimer = null
           }
           pending?.({
@@ -2911,6 +3216,7 @@ export class MolinkClient {
               this.pendingFrame = false
               this.tileAppliedAt.clear()
               this.pendingTiles.clear()
+              this.viewer.noteWaiting(performance.now(), 'gap')
               this.requestKeyframeThrottled()
               if (this.wantsVideoPush()) this.sendRelayText({ type: 'request-frame' })
             }
@@ -3187,7 +3493,6 @@ export class MolinkClient {
       }
       if (packet.type !== PacketType.frame) return
       this.pendingFrame = false
-      this.missedFrameResponses = 0
       const frame = parseFramePayload(packet.payload)
       const now = performance.now()
       this.lastFrameResponseAt = now
@@ -3208,6 +3513,7 @@ export class MolinkClient {
         this.lastFrameResponseAt = beat.lastFrameResponseAt
         this.videoProbeAt = beat.videoProbeAt
         this.emptyFrameCount = beat.emptyFrameCount
+        this.viewer.noteWaiting(now, 'empty')
         this.handlers.onWireFrame?.()
         return
       }
@@ -3230,7 +3536,10 @@ export class MolinkClient {
         }
         // A codec this WebView already proved it cannot decode: ignore its
         // frames until the host switches (it will, on the next hello).
-        if (this.disabledStreamCodecs.has(streamCodecKey)) return
+        if (this.disabledStreamCodecs.has(streamCodecKey)) {
+          this.viewer.noteWaiting(performance.now(), 'dropped')
+          return
+        }
         // Low-delay stream: one whole screen per packet, decoded by WebCodecs
         // (H.264 as Annex-B, VP8/VP9 as raw codec frames). Like the AV1 stream
         // it only decodes on top of the previous picture, so nothing is
@@ -3357,6 +3666,7 @@ export class MolinkClient {
         this.forgetStreamPicture()
         if ((frame.flags & FrameFlag.keyframe) !== 0) this.hasImage = true
         if (!this.hasImage) {
+          this.viewer.noteWaiting(performance.now(), 'keyframe')
           this.requestKeyframeThrottled()
           return
         }
@@ -3720,7 +4030,7 @@ export class MolinkClient {
       })
     }
     if (this.pendingTiles.size === 0 || this.refreshTimer !== null) return
-    this.refreshTimer = window.setTimeout(() => {
+    this.refreshTimer = this.timers.setTimeout(() => {
       this.refreshTimer = null
       if (!this.isLive() || this.pendingTiles.size === 0) return
       // Re-check right before sending: a newer frame may have covered these
@@ -3748,32 +4058,22 @@ export class MolinkClient {
   }
 
   /// Any message proves the link is alive. A pong can sit behind a large frame
-  /// on the same TCP relay stream, so the watchdog measures total silence
-  /// rather than pong latency.
+  /// on the same TCP/QUIC stream, so the watchdog measures total silence
+  /// rather than pong latency. Empty heartbeat frames also prove the link is
+  /// alive: they never count as a picture and never cause a disconnect.
   private noteInbound(): void {
-    this.pendingPingAt = 0
-    this.missedPongs = 0
+    this.viewer.noteInbound(performance.now())
   }
 
   private startPing(): void {
     this.stopPing()
     const ping = () => {
       if (!this.isLive()) return
-      if (this.checkP2pVideo()) return
-      if (this.pendingPingAt !== 0) {
-        this.missedPongs += 1
-        if (this.missedPongs >= kPingMissLimit) {
-          this.recoverStalledSession('the link stopped responding')
-          return
-        }
-      } else {
-        this.missedPongs = 0
-      }
-      this.pendingPingAt = Date.now()
+      this.checkP2pVideo()
       this.sendJson({ type: 'ping', t: performance.now() })
     }
     ping()
-    this.pingTimer = window.setInterval(ping, kPingIntervalMs)
+    this.pingTimer = this.timers.setInterval(ping, kPingIntervalMs)
   }
 
   /// Coalesces keyframe requests while stale frames are being dropped.
@@ -3897,7 +4197,8 @@ export class MolinkClient {
     // Wait one retry interval before the first re-probe: the desktop may
     // still be switching, and an immediate probe used to fail for that
     // reason alone.
-    window.setTimeout(() => {
+    const timer = this.timers.setTimeout(() => {
+      this.codecReprobeTimers.delete(timer)
       if (!this.disabledStreamCodecs.has(codec)) return
       void probeWithRetry(() => probeStreamCodec(codec), {
         onFailure: (attempt, reason) =>
@@ -3911,6 +4212,7 @@ export class MolinkClient {
         this.setStreamCodecCapable(codec, true)
       })
     }, kCodecProbeRetryDelayMs)
+    this.codecReprobeTimers.add(timer)
   }
 
   /// Diagnostic: a picture that suddenly turns (nearly) black. Reported once
@@ -3994,24 +4296,13 @@ export class MolinkClient {
     }
   }
 
-  private retryP2pOnRelay(reason: string): boolean {
-    if (this.transportPath !== 'p2p' || this.closedByUser ||
-        this.lastConnect === null || this.lastConnect.forceRelay ||
-        !this.lastConnect.targetId || this.ws === null || !this.isLive()) return false
-    logDiag('warn', 'transport.p2p-stuck', reason, {
-      target: `${this.lastConnect.host}:${this.lastConnect.port}`,
-    })
-    this.lastConnect.forceRelay = true
-    this.proxyFailed = false
-    this.recoverStalledSession(reason)
-    return true
-  }
-
   /// Probe a quiet pushed session explicitly. A static desktop can answer
   /// with an empty frame, while control messages alone do not prove video works.
-  private checkP2pVideo(): boolean {
+  /// Never reconnects or falls back: no new picture keeps the viewer in
+  /// connected.waiting; only transport/heartbeat silence disconnects.
+  private checkP2pVideo(): void {
     if (this.transportPath !== 'p2p' || !this.foreground ||
-        document.visibilityState !== 'visible' || this.wt?.isOpen) return false
+        document.visibilityState !== 'visible' || this.wt?.isOpen) return
     const now = performance.now()
     const assessment = assessP2pVideo({
       now,
@@ -4023,24 +4314,16 @@ export class MolinkClient {
       keyframeWaitMs: kStreamKeyframeWaitMs,
       probeIntervalMs: kPingIntervalMs,
     })
-    if (assessment.action === 'fallback') {
-      return this.retryP2pOnRelay(
-        assessment.reason === 'keyframes'
-          ? 'keyframes stopped on p2p'
-          : 'video probes stopped on p2p',
-      )
-    }
     if (assessment.action === 'probe') {
       this.videoProbeAt = now
       if (!this.hasImage) this.requestKeyframeThrottled()
       this.sendRelayText({ type: 'request-frame' })
     }
-    return false
   }
 
   private clearStreamGapWait(): void {
     if (this.streamGapTimer === null) return
-    window.clearTimeout(this.streamGapTimer)
+    this.timers.clearTimeout(this.streamGapTimer)
     this.streamGapTimer = null
   }
 
@@ -4065,7 +4348,7 @@ export class MolinkClient {
       (left, right) => left.frame.frameSeq - right.frame.frameSeq,
     )
     if (this.streamGapTimer !== null) return
-    this.streamGapTimer = window.setTimeout(() => {
+    this.streamGapTimer = this.timers.setTimeout(() => {
       this.streamGapTimer = null
       const first = this.streamPending[0]
       this.streamPending = []
@@ -4177,6 +4460,16 @@ export class MolinkClient {
   }
 
   private rejectStream(reason: string, frame: Frame, tsUs = 0): void {
+    const waitingReason: ViewerWaitingReason =
+      reason === 'no-image' || reason === 'no-keyframe' ||
+      reason === 'late-keyframe'
+        ? 'keyframe'
+        : reason === 'reorder'
+          ? 'reorder'
+          : reason === 'gap'
+            ? 'gap'
+            : 'dropped'
+    this.viewer.noteWaiting(performance.now(), waitingReason)
     const now = performance.now()
     if (now - this.lastStreamRejectLog < 1000) return
     this.lastStreamRejectLog = now
@@ -4231,6 +4524,7 @@ export class MolinkClient {
   /// immediate repair request per chain, then the normal throttle keeps a
   /// burst of rejected deltas from becoming a keyframe storm.
   private requestKeyframeForMissingStream(): void {
+    this.viewer.noteWaiting(performance.now(), 'keyframe')
     if (
       shouldForceMissingStreamRequest(
         this.streamChain,
@@ -4247,11 +4541,9 @@ export class MolinkClient {
 
   private stopPing(): void {
     if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer)
+      this.timers.clearInterval(this.pingTimer)
       this.pingTimer = null
     }
-    this.pendingPingAt = 0
-    this.missedPongs = 0
   }
 
   /// Control that must pass through the local core's path routing. The RTC
@@ -4262,33 +4554,6 @@ export class MolinkClient {
       return
     }
     this.sendJson(payload)
-  }
-
-  /// The session looks live but nothing is coming back. Drop the socket and
-  /// reconnect; the resume token keeps this from spending another code use.
-  private recoverStalledSession(reason: string): void {
-    if (this.closedByUser || !this.isLive()) return
-    // Retry the local proxy on every reconnection. It may have failed once
-    // while the core was restarting (an update, a crash), and the fallback to
-    // the host's own socket has no AV1 and no AV1 stream: the session would
-    // stay on tiles until the tab was reopened.
-    this.directProxyFailed = false
-    const ws = this.ws
-    this.ws = null
-    this.closeRtc()
-    this.stopPing()
-    this.stopHelloRetry()
-    this.pendingFrame = false
-    this.missedFrameResponses = 0
-    if (ws !== null) {
-      try {
-        ws.close(4000, reason)
-      } catch {
-        // The socket may already be unusable; reconnecting is what matters.
-      }
-    }
-    this.handlers.onPhase?.('connecting')
-    this.openSocket()
   }
 
   /// One whole MOLK packet on the active transport.
