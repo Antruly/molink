@@ -160,12 +160,20 @@ inline stream_gate_result evaluate_stream_gate(
                                    stream_choice::none, false);
   }
   bool any_declared = false;
+  bool any_legacy = false;
   for (const viewer_stream_caps& caps : viewers) {
     if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
       any_declared = true;
+    } else {
+      any_legacy = true;
     }
   }
-  out.declared_without_plan = live && any_declared && !out.plan.usable;
+  // A coverage conflict is "every live viewer declared decoders and this host
+  // cannot cover them". A viewer that declared nothing (legacy page, decoder
+  // probe not reported yet) takes the primary stream rung, so a plan that
+  // only misses that viewer is not a conflict.
+  out.declared_without_plan =
+      live && any_declared && !out.plan.usable && !any_legacy;
   out.stream_allowed =
       secure_desktop || out.explicit_codec ||
       (normalize_video_mode(video_mode) != "tiles" && preference != "tiles") ||

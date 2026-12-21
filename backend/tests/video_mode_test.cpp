@@ -395,6 +395,26 @@ void test_stream_mode_gate_never_empties_allowed() {
     expect(!gate.fallback, "the host fallback ladder is off on a coverage conflict");
   }
 
+  // 2b. A legacy viewer (declared nothing) plus a declaring viewer: the
+  // legacy one takes the primary rung, so the plan is not a conflict and the
+  // host keeps streaming for the page whose decoder probe has not reported.
+  {
+    host_stream_caps h264_host;
+    h264_host.h264 = true;
+    viewer_stream_caps vp9_viewer;
+    vp9_viewer.vp9 = true;
+    const auto gate = evaluate_stream_gate(
+        "stream", "auto", {vp9_viewer, viewer_stream_caps{}}, h264_host,
+        /*av1_enabled=*/true, /*av1_auto=*/false, /*live=*/true,
+        /*viewer_count=*/2, /*no_subsampling=*/false, /*secure_desktop=*/false);
+    expect(!gate.plan.usable, "the declared pair still has no usable plan");
+    expect(!gate.declared_without_plan,
+           "a legacy viewer keeps the plan out of the conflict branch");
+    expect(gate.keep_h264 && !gate.keep_vp9,
+           "the host keeps the encoders it can run for the legacy viewer");
+    expect(gate.fallback, "the host fallback ladder stays on");
+  }
+
   // 3. A 4:4:4 / truecolour request does not park the plan at unusable.
   {
     viewer_stream_caps vp9_viewer;

@@ -292,9 +292,11 @@ capture
   `quic_probe --video-soak`（hello 只声明 H.264）与 Windows 功能套件的桌面会话
   （hello 不声明编码器、主机无流编码器）因此自 0.13.36 起连续失败，main 上的 `Functional`
   一直是红的。
-- `evaluate_stream_gate` 恢复 0.13.3 的规则：`declared_without_plan` 的覆盖冲突不保留编码器、
-  关闭兜底 ladder（安全桌面例外，它不能平铺）；没有观众声明时仍保留本机全部编码器，流模式
-  不平铺。supervisor 在冲突且非安全桌面时关闭本 tick 的 `stream_always`，捕获层于是走平铺。
+- `evaluate_stream_gate` 恢复 0.13.3 的规则：`declared_without_plan` 的覆盖冲突（所有在线
+  观看端都声明了解码器、却没有可用 plan）不保留编码器、关闭兜底 ladder（安全桌面例外，它
+  不能平铺）；有观看端不声明编码器（旧端 / 探测未上报）或没有 plan 时仍保留本机全部编码器，
+  流模式不平铺。supervisor 在冲突且非安全桌面时关闭本 tick 的 `stream_always`，捕获层于是
+  走平铺。
 - `stream_only_mode()`（`capture_base` 与 `capture_switch`）要求允许的编码器集合非空：主机
   完全没有流编码器时捕获层回滚到平铺，会话层不再拦平铺帧。
 - 证据：本机合成源复现（`video_mode=stream`、`stream_codec=auto`，6 秒）改前只声明
