@@ -185,9 +185,10 @@ M3（macOS 采集/注入/剪贴板 + 薄壳）的平台层在 CI 的 `macos-core
 剪贴板有运行时冒烟；采集/注入的 TCC 授权与薄壳启动仍要真机验收，见 `docs/macos.md`。
 M4 的音频回环、多显示器切换、统计与 Telegram 通知已随 0.12.x 落地，实现位置、门禁与
 实测数字见 `docs/m4-closeout.md`（细节见 `docs/linux-audio.md`、`docs/m4-telegram.md`）；
-24h 长稳已由 0.12.556 轮跑满并通过（`soak report: PASS`，`cycles=112250 ok=112250
-failed=0 elapsed=86400.6s`，峰值 47.6MB、斜率 -0.26MB/h），覆盖 0.13.x 较新 main 的
-0.13.3 轮仍在跑（预计 2026-12-22 07:28 写出报告）。
+24h 长稳已由 0.12.556 轮与覆盖 0.13.x 较新 main 的 0.13.3 轮分别跑满并通过
+（`soak report: PASS`：0.12.556 `cycles=112250 ok=112250 failed=0 elapsed=86400.6s`，
+峰值 47.6MB、斜率 -0.26MB/h；0.13.3 `cycles=116746 ok=116746 failed=0 elapsed=86400.7s`，
+峰值 88.8MB、斜率 -0.93MB/h）。
 
 ---
 
