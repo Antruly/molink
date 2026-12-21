@@ -19,6 +19,7 @@ import { sessionPressure } from '../lib/host-congestion'
 import {
   formatKbps,
   inputAgo,
+  memorySize,
   streamSummary,
   trafficSize,
 } from '../lib/host-stream'
@@ -45,15 +46,6 @@ function duration(ms: number): string {
 function percent(ratio: number): string {
   if (!Number.isFinite(ratio) || ratio <= 0) return '0%'
   return `${(ratio * 100).toFixed(ratio >= 0.1 ? 0 : 1)}%`
-}
-
-/// Host resident set. 0 means the platform could not report it, which is not
-/// the same as an empty process, so it shows as a dash.
-function memory(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  const mib = bytes / (1024 * 1024)
-  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`
-  return `${mib.toFixed(0)} MiB`
 }
 
 /// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The
@@ -232,11 +224,11 @@ export function HostStatsCard() {
         <Metric label={t('stats.queue')} value={String(pipeline.queue_depth)} />
         <Metric
           label={t('stats.memory')}
-          value={memory(totals.rss_bytes)}
+          value={memorySize(totals.rss_bytes)}
           hint={
             (totals.rss_peak_bytes ?? 0) > 0
               ? t('stats.memoryHint', {
-                  peak: memory(totals.rss_peak_bytes ?? 0),
+                  peak: memorySize(totals.rss_peak_bytes ?? 0),
                 })
               : undefined
           }

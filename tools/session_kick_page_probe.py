@@ -47,6 +47,10 @@ connects a protocol viewer from the same host:
     (damage watch / timer polling / DXGI), its encode P95 — and its grab P95
     when the source timed screen reads — matching `/api/stats`, hiding the
     rows the host cannot answer;
+  * the card's overall load rows name the capture queue depth and the host
+    memory peak since start on hover, matching `/api/stats.pipeline.queue_depth`
+    and `/api/stats.totals.rss_peak_bytes`, hiding the queue row on a core
+    that does not report it;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -257,6 +261,9 @@ GRAB_HINT = (
     "窗口内抓屏 {value} 次，最慢 {max} ms；另有 {skipped} 个采样因服务器"
     "没报变化被直接跳过。没有变化、没有发布帧的采样也算抓屏。"
 )
+QUEUE_LABEL = "队列深度"
+MEMORY_LABEL = "宿主内存"
+MEMORY_HINT_PREFIX = "启动以来峰值："
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -1005,6 +1012,87 @@ def grab_p95_problem(
     return None
 
 
+def queue_problem(
+    metrics: dict, pipeline: dict, seen: list[str] | None = None
+) -> str | None:
+    """Why the card's queue-depth row disagrees with `/api/stats`, or None.
+
+    The row appears when the host reports `queue_depth`; a core that omits it
+    hides the row instead of printing a placeholder. The host resets the
+    counter every stats window while the page polls every two seconds, so a
+    reading from an earlier window is accepted when `seen` holds it.
+    """
+    row = metrics.get(QUEUE_LABEL)
+    depth = pipeline.get("queue_depth")
+    if depth is None:
+        if row is not None:
+            return (
+                f"page shows queue depth {row.get('value')!r} on a core that "
+                "does not report queue_depth"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no queue depth although /api/stats reports "
+            f"queue_depth {depth}"
+        )
+    got = str(row.get("value") or "").strip()
+    if not re.fullmatch(r"\d+", got):
+        return f"queue depth {got!r} is not a whole number"
+    if int(got) != int(depth) and (seen is None or got not in seen):
+        return f"queue depth {got!r} disagrees with /api/stats {depth}"
+    return None
+
+
+def parse_memory(text: str) -> tuple[float, float] | None:
+    """Mirror of `memorySize` in host-stream.ts: printed size in MiB and the
+    half-width of the printed unit, so roundings compare instead of strings."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?) (MiB|GiB)", text.strip())
+    if not match:
+        return None
+    value = float(match.group(1))
+    if match.group(2) == "GiB":
+        return value * 1024.0, 0.051 * 1024.0
+    return value, 0.51
+
+
+def memory_peak_problem(metrics: dict, totals: dict | None) -> str | None:
+    """Why the card's host-memory hover text disagrees with `/api/stats`, or
+    None. The row always renders (a dash when the platform reports nothing),
+    and the hover names the peak since start only when the host reports one;
+    the page polls every two seconds, so the reading may lag the host."""
+    row = metrics.get(MEMORY_LABEL)
+    if row is None:
+        return "page shows no host memory row"
+    title = str(row.get("title") or "")
+    peak = int((totals or {}).get("rss_peak_bytes") or 0)
+    if peak <= 0:
+        if title.startswith(MEMORY_HINT_PREFIX):
+            return (
+                f"memory hover text {title!r} names a peak although "
+                "/api/stats reports none"
+            )
+        return None
+    if not title.startswith(MEMORY_HINT_PREFIX):
+        return f"memory hover text {title!r} does not name the peak since start"
+    parsed = parse_memory(title[len(MEMORY_HINT_PREFIX):])
+    if parsed is None:
+        return f"memory peak {title!r} is not a memory size"
+    shown, tolerance = parsed
+    want = peak / (1024 * 1024)
+    if shown - want > tolerance:
+        return (
+            f"memory peak {title!r} is ahead of /api/stats rss_peak_bytes "
+            f"{peak}"
+        )
+    if want - shown > tolerance:
+        return (
+            f"memory peak {title!r} disagrees with /api/stats "
+            f"rss_peak_bytes {peak}"
+        )
+    return None
+
+
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
     None. The line appears only after the viewer sent a health sample; before
@@ -1371,6 +1459,18 @@ def self_test() -> int:
     grab_pipeline = {
         "measured": True, "grabs": 40, "grab_p95_us": 2500,
         "grab_max_us": 7400, "grab_skips": 3,
+    }
+    queue_good = {QUEUE_LABEL: {"value": "3", "title": "3"}}
+    queue_pipeline = {"measured": True, "queue_depth": 3}
+    memory_good = {
+        MEMORY_LABEL: {
+            "value": "46 MiB",
+            "title": MEMORY_HINT_PREFIX + "48 MiB",
+        }
+    }
+    memory_totals = {
+        "rss_bytes": 46 * 1024 * 1024,
+        "rss_peak_bytes": 48 * 1024 * 1024,
     }
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
@@ -1802,6 +1902,62 @@ def self_test() -> int:
          "a host with no timed reads hides grab P95 and passes"),
         (grab_p95_problem({}, {**grab_pipeline, "measured": False}) is None,
          "a host without a measured window hides grab P95 and passes"),
+        (queue_problem(queue_good, queue_pipeline) is None,
+         "the queue depth row matches the host's window"),
+        (queue_problem({QUEUE_LABEL: {"value": "9", "title": "9"}},
+                       queue_pipeline) is not None,
+         "a queue depth disagreeing with /api/stats is refused"),
+        (queue_problem({QUEUE_LABEL: {"value": "1", "title": "1"}},
+                       queue_pipeline, ["1"]) is None,
+         "a queue depth from one poll earlier passes when the host reported "
+         "it"),
+        (queue_problem({}, queue_pipeline) is not None,
+         "a missing queue depth row on a reporting host is refused"),
+        (queue_problem({QUEUE_LABEL: {"value": "0", "title": "0"}},
+                       {"measured": False}) is not None,
+         "a queue depth row on a core without queue_depth is refused"),
+        (queue_problem({}, {"measured": False}) is None,
+         "a core without queue_depth hides the row and passes"),
+        (queue_problem({QUEUE_LABEL: {"value": "soon"}}, queue_pipeline)
+         is not None,
+         "a queue depth that is not a whole number is refused"),
+        (memory_peak_problem(memory_good, memory_totals) is None,
+         "the memory hover text names the peak since start"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {
+                "value": "46 MiB",
+                "title": MEMORY_HINT_PREFIX + "120 MiB",
+            }}, memory_totals) is not None,
+         "a memory peak ahead of /api/stats is refused"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {
+                "value": "46 MiB",
+                "title": MEMORY_HINT_PREFIX + "20 MiB",
+            }}, memory_totals) is not None,
+         "a memory peak behind /api/stats is refused"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {"value": "46 MiB", "title": "46 MiB"}},
+            memory_totals) is not None,
+         "a memory row without the peak hover text is refused"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {"value": "46 MiB", "title": "46 MiB"}},
+            {"rss_bytes": 46 * 1024 * 1024, "rss_peak_bytes": 0}) is None,
+         "a core that reports no peak keeps the plain value hover and passes"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {
+                "value": "46 MiB",
+                "title": MEMORY_HINT_PREFIX + "48 MiB",
+            }}, {"rss_bytes": 46 * 1024 * 1024, "rss_peak_bytes": 0})
+         is not None,
+         "a peak hover text on a host reporting no peak is refused"),
+        (memory_peak_problem(
+            {MEMORY_LABEL: {
+                "value": "46 MiB",
+                "title": MEMORY_HINT_PREFIX + "48",
+            }}, memory_totals) is not None,
+         "a memory peak without a unit is refused"),
+        (memory_peak_problem({}, memory_totals) is not None,
+         "a missing host memory row is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -2170,12 +2326,18 @@ async def run(args: argparse.Namespace) -> int:
             seen_encode: list[str] = []
             seen_grab: list[str] = []
             seen_grab_titles: list[str] = []
+            seen_queue: list[str] = []
 
             async def diagnostics_ready():
                 metrics = await cdp.eval(METRICS_JS)
                 stats = get_json(core.port, "/api/stats", token)
                 pipeline = stats.get("pipeline") or {}
                 capture = stats.get("capture") or {}
+                totals = stats.get("totals") or {}
+                if pipeline.get("queue_depth") is not None:
+                    seen_queue.append(str(pipeline.get("queue_depth")))
+                    if len(seen_queue) > 40:
+                        del seen_queue[0]
                 if pipeline.get("measured"):
                     seen_encode.append(p95_ms(pipeline.get("encode_p95_us")))
                     if len(seen_encode) > 40:
@@ -2196,13 +2358,15 @@ async def run(args: argparse.Namespace) -> int:
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
                     )
+                    or queue_problem(metrics, pipeline, seen_queue)
+                    or memory_peak_problem(metrics, totals)
                 )
                 if problem is not None:
                     return None
-                return metrics, pipeline, capture
+                return metrics, pipeline, capture, totals
 
             try:
-                metrics, pipeline, capture = await wait_for(
+                metrics, pipeline, capture, totals = await wait_for(
                     diagnostics_ready, "the capture diagnostic rows", timeout=15,
                 )
             except Exception:  # noqa: BLE001 - report what the page shows
@@ -2210,23 +2374,33 @@ async def run(args: argparse.Namespace) -> int:
                 stats = get_json(core.port, "/api/stats", token)
                 pipeline = stats.get("pipeline") or {}
                 capture = stats.get("capture") or {}
+                totals = stats.get("totals") or {}
                 fail(
                     capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
                     )
+                    or queue_problem(metrics, pipeline, seen_queue)
+                    or memory_peak_problem(metrics, totals)
                     or "the live status card has no capture diagnostic rows"
                 )
             else:
                 row = metrics.get(ENCODE_P95_LABEL) or {}
                 path_row = metrics.get(CAPTURE_PATH_LABEL) or {}
                 grab_row = metrics.get(GRAB_P95_LABEL) or {}
+                queue_row = metrics.get(QUEUE_LABEL) or {}
+                memory_row = metrics.get(MEMORY_LABEL) or {}
                 ok(f"the live status card shows capture diagnostics "
                    f"(encode P95 {row.get('value')}, damage "
                    f"{capture.get('damage')!r} -> "
                    f"{path_row.get('value')!r}, grabs "
                    f"{pipeline.get('grabs')} -> {grab_row.get('value')!r})")
+                ok(f"the live status card shows queue depth and memory peak "
+                   f"(queue {queue_row.get('value')}, memory "
+                   f"{memory_row.get('value')} hover "
+                   f"{memory_row.get('title')!r}, /api/stats peak "
+                   f"{totals.get('rss_peak_bytes')})")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count

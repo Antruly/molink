@@ -51,6 +51,15 @@ export function inputAgo(ms: number): string {
   return `${Math.round(ms / 60000)} min`
 }
 
+/// Host resident set, short enough to sit in the status card. Zero and
+/// non-finite mean the platform could not report it, which is not the same as
+/// an empty process, so they read as a dash rather than "0 MiB".
+export function memorySize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  const mib = bytes / (1024 * 1024)
+  return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${mib.toFixed(0)} MiB`
+}
+
 /// Wire bytes a session carried, short enough to sit in the session line.
 /// Audio and a still screen are both small enough that MiB would round them
 /// to zero, so KiB is the unit until it actually reaches a mebibyte. Zero and
