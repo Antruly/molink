@@ -283,6 +283,16 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（X11 分屏探针改从 /healthz 读采集后端）
+
+- `tools/display_probe.py` 在 `--source x11` 下判断采集后端时，原来只读 core 的
+  `--print-ready` stdout 行；`/healthz` 一应答探针就去读，ready 行有时还在 core 的 stdio
+  缓冲里，于是 CI 上误报 `FAIL: X11 capture backend in use ()`（core 日志里的 ready 行
+  明明写着 `"capture":"x11-shm"`）。
+- 改为读 `/healthz` 的 `services.capture`（免认证、与监控同一答案），仅在旧 core 不带
+  `services` 时回退到 ready 行；同步补一条 CI 步骤描述。
+- 版本 0.13.8。
+
 ### 2026-12-21（X11 多屏验收拆出同宽虚拟屏，1920 屏上分屏探针跑不通）
 
 - `tools/display_probe.py --source x11` 用 `xrandr --setmonitor` 把运行中的 X 屏幕拆成 N 台
@@ -301,8 +311,8 @@ capture
   - `.github/workflows/functional.yml` 的 `linux` 作业新增
     `xvfb-run -a -s "-screen 0 1920x1080x24" python3 tools/display_probe.py --source x11`，
     让真机分屏路径（X11 采集 + XRandR 虚拟屏）每个 PR 在 1920 宽屏上跑一遍。
-  - `./tools/check-version-sources.sh` 报 0.13.7；platform branches / includes 通过。
-- 版本 0.13.7。
+  - `./tools/check-version-sources.sh` 报 0.13.8；platform branches / includes 通过。
+- 版本 0.13.8。
 
 ### 2026-12-21（Android 探针接受主编码器互换后的同一档 rung）
 

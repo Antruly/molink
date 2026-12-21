@@ -550,17 +550,27 @@ async def run(args) -> int:
         # The device token reads loopback-only host endpoints such as
         # /api/stats; it is not a session credential.
         api_token = device.get("token", "")
-        # `--print-ready` writes one JSON line naming the backends; reading it
-        # avoids the authenticated /api/state on a host nobody has logged into.
+        # /healthz is unauthenticated and names services.capture, so it answers
+        # without reading the host's stdout: the ready line can still be in
+        # the core's stdio buffer right after /healthz first answers, which
+        # made this check fail on CI runners even though X11 was in use.
         backend = ""
-        with open(os.path.join(workdir, "core.log"), errors="replace") as log:
-            for line in log:
-                line = line.strip()
-                if line.startswith("{") and '"capture"' in line:
-                    try:
-                        backend = json.loads(line).get("capture", "") or ""
-                    except Exception:
-                        pass
+        health = http_json(port, "/healthz")
+        services = health.get("services") if isinstance(health, dict) else None
+        if isinstance(services, dict):
+            backend = services.get("capture", "") or ""
+        if not backend:
+            # Older cores without services: fall back to the --print-ready
+            # JSON line, which avoids the authenticated /api/state on a host
+            # nobody has logged into.
+            with open(os.path.join(workdir, "core.log"), errors="replace") as log:
+                for line in log:
+                    line = line.strip()
+                    if line.startswith("{") and '"capture"' in line:
+                        try:
+                            backend = json.loads(line).get("capture", "") or ""
+                        except Exception:
+                            pass
         print(f"host: capture backend {backend or 'unknown'}", flush=True)
         if args.source == "x11":
             check(backend.startswith("x11"), f"X11 capture backend in use ({backend})")

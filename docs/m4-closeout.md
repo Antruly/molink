@@ -181,9 +181,10 @@ ok: /api/stats lists the remaining monitor (1)
 
 本机复跑（同一探针）：切换 73 ms 内到新尺寸帧、`viewer B is told ... (0 ms)`、切回
 `640x360`、统计跟着回到 `current 0`，热插拔回退 456 ms 内到达。`--source x11 --display :0`
-走真实 XRandR 分屏，是真机验收路径；0.13.7 起 Xvfb 上的 1920×1080 分屏也进了 `Functional`
-的 `linux` 作业（宽度拆成 952 / 968，此前 1920 屏会拆成两个 960 宽的屏，探针自己的
-`monitors have distinct widths` 断言必然失败）。CI 仍同时跑合成源。
+走真实 XRandR 分屏，是真机验收路径；0.13.8 起 Xvfb 上的 1920×1080 分屏在 `Functional`
+的 `linux` 作业上通过（宽度拆成 952 / 968，此前 1920 屏会拆成两个 960 宽的屏，探针自己的
+`monitors have distinct widths` 断言必然失败；采集后端改从 `/healthz` 的 `services.capture`
+读取，不再抢读 core 的 stdout）。CI 仍同时跑合成源。
 
 **工具栏显示器选择器端到端验收（0.12.488）**：`tools/display_page_probe.py` 在真实宿主 +
 无头 Chrome 上走页面路径：宿主以 `--no-capture --synthetic-displays 2` 起两个
