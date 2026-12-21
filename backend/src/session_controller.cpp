@@ -6724,6 +6724,27 @@ void session_controller::on_text(const std::string& text) {
       }
     }
     if (!options_.input || !options_.input->available()) {
+      // The panel answers "did this viewer send anything", so a well-formed
+      // event that arrived still counts when this host has injection switched
+      // off or no injector: otherwise a host started with --no-input would
+      // claim "no input yet" while the viewer is already clicking. Malformed
+      // events do not count.
+      const auto batch = j.find("events");
+      if (batch != j.end() && batch->is_array()) {
+        for (const auto& event : *batch) {
+          input_event decoded;
+          std::string decode_error;
+          if (decode_input_event(event, decoded, decode_error)) {
+            ++session->input_events;
+          }
+        }
+      } else {
+        input_event decoded;
+        std::string decode_error;
+        if (decode_input_event(j, decoded, decode_error)) {
+          ++session->input_events;
+        }
+      }
       uvcpp_json e;
       e["type"] = "error";
       e["code"] = "not_implemented";

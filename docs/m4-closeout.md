@@ -416,6 +416,20 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   把会话行的显示条件改成恒为假的变异重编前端后同一探针报
   `FAIL: row shows no first frame although /api/stats reports 224 ms`，还原后 PASS；
   `npm test` 596 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.25。
+- 0.13.26 在摘要卡逐会话行补上输入活动：`HostStatsSummary` 在本查看端发过输入事件
+  （`/api/stats.sessions[].input_events > 0`）时显示「输入 N 次 · X 前」（`stats.inputActivity`，
+  年龄格式化复用从 `HostStatsCard` 提到 `frontend/src/lib/host-stream.ts` 的 `inputAgo`，
+  新增 1 组 8 个断言），带 `data-session-input` 供探针定位；尚未发过事件时整项隐藏。
+  同时修正宿主在 `--no-input` 或注入后端不可用时把已到达的合法事件直接丢弃计数的问题：
+  `session_controller` 在拒绝前解析事件并计入 `input_events`（畸形事件仍不计），与卡片
+  「这个查看端有没有发过输入」的语义一致。`tools/session_kick_page_probe.py` 新增断言：
+  发送输入前行上没有输入活动，发一条 `{"type":"input","k":"move",...}` 后行上的计数与
+  `/api/stats.input_events` 一致、文案为「输入 N 次 · <年龄> 前」；`--self-test` 53 项
+  （新增 7 项）。本机（0.13.26 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row counts the input this viewer sent (输入 1 次 · 1.9 s 前, /api/stats
+  input_events 1)`；把会话行的显示条件改成恒为假的变异重编前端后同一探针报
+  `FAIL: row shows no input activity although /api/stats counts 1`，还原后 PASS；
+  `npm test` 597 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.26。
 
 ## 4. Telegram 通知
 

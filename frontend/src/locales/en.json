@@ -752,6 +752,7 @@
     "videoStream": "video stream {{frames}} frames · {{bytes}}",
     "audioSilent": "silent now",
     "inputAge": "input {{value}} ago",
+    "inputActivity": "input {{events}}× · {{age}} ago",
     "noInput": "no input yet",
     "noViewer": "no viewer report",
     "stale": "stale",

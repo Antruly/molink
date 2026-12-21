@@ -12,7 +12,12 @@ import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
-import { formatKbps, streamSummary, trafficSize } from '../lib/host-stream'
+import {
+  formatKbps,
+  inputAgo,
+  streamSummary,
+  trafficSize,
+} from '../lib/host-stream'
 import {
   telegramBindPhase,
   telegramEventDelivery,
@@ -45,16 +50,6 @@ function memory(bytes: number): string {
   const mib = bytes / (1024 * 1024)
   if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`
   return `${mib.toFixed(0)} MiB`
-}
-
-/// Time since an input event, short enough to sit in the session line. The
-/// first few hundred milliseconds matter when a drag "feels frozen", so they
-/// keep millisecond resolution.
-function inputAgo(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return '0 ms'
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`
-  return `${Math.round(ms / 60000)} min`
 }
 
 /// Output format the audio hub hands to viewers, e.g. "24 kHz · mono". The

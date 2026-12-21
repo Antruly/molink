@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
-import { formatKbps, trafficSize } from '../../lib/host-stream'
+import { formatKbps, inputAgo, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -518,6 +518,17 @@ export function HostStatsSummary() {
                       data-session-firstframe={session.first_frame_ms}
                     >
                       {t('stats.firstFrame', { value: session.first_frame_ms })}
+                    </span>
+                  ) : null}
+                  {session.input_events > 0 ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-input={session.input_events}
+                    >
+                      {t('stats.inputActivity', {
+                        events: session.input_events,
+                        age: inputAgo(session.input_age_ms),
+                      })}
                     </span>
                   ) : null}
                 </div>
