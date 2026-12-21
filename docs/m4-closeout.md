@@ -272,8 +272,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   诊断行目前没有 UI 落点，是否在精简布局里恢复待定（探针 `tools/audio_quality_ui_probe.py`
   与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
-  Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），完整卡片里的诊断
-  行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
+  恢复了传输载体（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -347,6 +347,17 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: the clipboard rows did not follow the copy: row 剪贴板 value is '0 份 · 0 份带格式',
   expected '1 份 · 1 份带格式'`，恢复后 PASS；探针加入 `Functional` 的 `drag` 作业；
   `env -u LD_LIBRARY_PATH ctest` 144 项全过、`npm test` 595 项全过。
+- 0.13.21 在摘要卡逐会话行补上传输载体：`HostStatsSummary` 复用 `sessionTransport`
+  （`frontend/src/lib/transport-stats.ts`）显示该会话控制与文件流量的承载标签（`ws`、`quic`…），
+  QUIC 用强调色、回退用静默色，悬停说明与完整卡片一致（QUIC 说明或「未使用 QUIC：原因」），
+  标签带 `data-session-carrier` / `data-session-carrier-kind` 供探针定位；旧核不带 `transport`
+  时该标签不渲染。`tools/session_kick_page_probe.py` 追加断言：页面行上的载体标签等于
+  `/api/stats.sessions[].transport.label`，回退时 `kind=fallback` 且悬停给出宿主自己的原因；
+  `--self-test` 13 项（新增 7 项，覆盖标签不符、kind 不符、悬停缺原因、QUIC 标签与旧核无标签）。
+  本机（0.13.21 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row names its carrier 'ws' with the host's own reason in the hover text`；
+  把回退标签改成只在 QUIC 时渲染的变异重编前端后同一探针报
+  `FAIL: row carrier None does not match the host's label 'ws'`，恢复后 PASS。
 
 ## 4. Telegram 通知
 
