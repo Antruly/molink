@@ -25,6 +25,31 @@ inline replay_action choose_replay_action(uint32_t missing_frames,
                    : replay_action::request_keyframe;
 }
 
+/// What the sender must do when the replay decision is `skip_to_latest`.
+///
+/// The point of skipping the backlog is to discard obsolete pictures, not the
+/// newest one: the sender must always transmit the newest frame immediately.
+/// Tiles are self-contained (the tile clock repairs skipped cells). A stream
+/// delta references the previous picture, so skipping the chain means it
+/// cannot be decoded; the sender asks the capture for one fresh keyframe
+/// instead of sending an empty frame or replaying an old history keyframe.
+struct skip_to_latest_plan {
+  bool send_latest = true;
+  bool request_keyframe = false;
+};
+
+inline skip_to_latest_plan plan_skip_to_latest(bool stream_delta,
+                                               bool latest_is_keyframe) {
+  skip_to_latest_plan plan;
+  if (!stream_delta || latest_is_keyframe) {
+    plan.send_latest = true;
+    return plan;
+  }
+  plan.send_latest = false;
+  plan.request_keyframe = true;
+  return plan;
+}
+
 /// True when a pushed, acknowledging viewer should be given only the newest
 /// picture instead of the capture backlog.
 ///

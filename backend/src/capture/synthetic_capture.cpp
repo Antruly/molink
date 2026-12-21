@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -27,16 +30,24 @@ uint64_t epoch_us() {
           .count());
 }
 
+int env_int(const char* name, int fallback) {
+  const char* value = std::getenv(name);
+  if (value == nullptr || *value == '\0') return fallback;
+  char* end = nullptr;
+  const long parsed = std::strtol(value, &end, 10);
+  if (end == value || parsed < 0) return fallback;
+  return static_cast<int>(parsed);
+}
+
 /// Fallback source: the animated test pattern, exposed through the same
 /// interface as a real display so the rest of the pipeline never branches on
 /// where frames came from.
 ///
-/// It renders one BGRA picture per tick and then goes through the same
-/// `build_changed_tiles` + `encode_capture_frame` path as the Windows and X11
-/// backends, including `stream_for_frame`. A source that only built a tile
-/// payload could never exercise the video stream: the mode switch, the
-/// encoder ladder and every viewer-side decoder stayed untested on a machine
-/// without a display, which is exactly where the automated runs happen.
+/// Rendering (sampling) and encoding run on separate threads with a bounded
+/// sample queue between them. The sampler renders at the capture target rate
+/// and pushes timestamped pixels; the encoder picks frames at the adaptive
+/// waterline depth (see capture_pacing_policy), so a slow encoder drops old
+/// samples instead of stalling the sampler or leaving the queue empty.
 class synthetic_capture : public capture_base {
  public:
   explicit synthetic_capture(const capture_options& options)
@@ -44,6 +55,9 @@ class synthetic_capture : public capture_base {
     if (const char* path = std::getenv("MOLINK_SYNTHETIC_HOTPLUG_FILE")) {
       if (*path) hotplug_file_ = path;
     }
+    encode_delay_ms_ = env_int("MOLINK_SYNTHETIC_ENCODE_MS", 0);
+    stall_ms_ = env_int("MOLINK_SYNTHETIC_STALL_MS", 0);
+    stall_after_ms_ = env_int("MOLINK_SYNTHETIC_STALL_AFTER_MS", 0);
     monitors_ = make_monitors(options_.synthetic_displays,
                               options_.synthetic_width,
                               options_.synthetic_height, rotation_);
@@ -64,14 +78,19 @@ class synthetic_capture : public capture_base {
       return false;
     }
 
+    pacing_.reset(target_fps());
     running_.store(true);
-    thread_ = std::thread([this] { run(); });
+    encode_thread_ = std::thread([this] { encode_run(); });
+    thread_ = std::thread([this] { sample_run(); });
     return true;
   }
 
   void stop() override {
     running_.store(false);
+    queue_cv_.notify_all();
+    notify_wake();
     if (thread_.joinable()) thread_.join();
+    if (encode_thread_.joinable()) encode_thread_.join();
   }
 
   std::string backend() const override { return "synthetic"; }
@@ -94,6 +113,24 @@ class synthetic_capture : public capture_base {
   }
 
  private:
+  /// One sampled picture waiting for the encoder. `seq` is the sampler's
+  /// monotonic sequence used by the waterline policy; `render_seq` feeds the
+  /// animated pattern.
+  struct sample {
+    uint64_t seq = 0;
+    uint32_t render_seq = 0;
+    uint64_t ts_us = 0;
+    uint64_t capture_start_us = 0;
+    uint64_t capture_done_us = 0;
+    uint64_t trigger_us = 0;
+    capture_trigger trigger = capture_trigger::timer;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t tile = 0;
+    bool force_keyframe = false;
+    std::vector<uint8_t> pixels;
+  };
+
   /// Lay out the monitors this source publishes. Every extra monitor is
   /// narrower and shorter than the one before it, which keeps a switch visible
   /// in the frame size and in the welcome list without a display server.
@@ -158,17 +195,7 @@ class synthetic_capture : public capture_base {
   }
 
   /// Re-read the hotplug control file, when one was configured, and apply a
-  /// new monitor list. Only the synthetic source uses this: it lets the
-  /// end-to-end probe unplug the captured monitor without a display server,
-  /// through the same display_change_notice path the real backends use.
-  ///
-  /// The file holds `<count>` or `<count> <width>x<height>` with an optional
-  /// trailing `rot=<degrees>` (0/90/180/270). The optional geometry sets the
-  /// size of the first monitor (the others keep their per-index shrink), and
-  /// the rotation applies to every synthetic panel: a quarter turn swaps its
-  /// width and height. That lets the same file drive a resize (notice carries
-  /// `resize`) or a rotation (notice carries `rotate`, the more specific
-  /// reason even when the dimensions change too).
+  /// new monitor list.
   bool poll_hotplug() {
     if (hotplug_file_.empty()) return false;
     std::ifstream input(hotplug_file_);
@@ -249,14 +276,43 @@ class synthetic_capture : public capture_base {
     return true;
   }
 
-  void run() {
+  void push_sample(sample item) {
+    const uint64_t now_us = item.ts_us != 0 ? item.ts_us : epoch_us();
+    const std::size_t max_frames = static_cast<std::size_t>(
+        std::clamp(pacing_target_fps() * 3, 8, 180));
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      queue_bytes_ += item.pixels.size();
+      queue_.push_back(std::move(item));
+      // Keep the newest frame even when everything else is over the limits.
+      while (queue_.size() > 1) {
+        const sample& front = queue_.front();
+        const bool too_old =
+            front.ts_us < now_us && now_us - front.ts_us > kPacingMaxAgeUs;
+        const bool too_many = queue_.size() > max_frames;
+        const bool too_big = queue_bytes_ > kMaxQueueBytes;
+        if (!too_old && !too_many && !too_big) break;
+        queue_bytes_ -= front.pixels.size();
+        queue_.pop_front();
+      }
+    }
+    pacing_.note_sample(now_us);
+    queue_cv_.notify_one();
+  }
+
+  /// Sampling thread: render at the capture cadence and push raw pixels. It
+  /// never encodes, so a slow encoder cannot slow the sampler down.
+  void sample_run() {
+    const uint16_t tile = static_cast<uint16_t>(
+        std::max<int>(64, options_.tile_size == 0 ? 128 : options_.tile_size));
+    pattern_.tile = tile;
     auto next = std::chrono::steady_clock::now();
-    uint32_t seq = 0;
+    uint64_t sample_seq = 0;
+    uint32_t render_seq = 0;
+    bool pending_force_keyframe = true;
 
     // One frame up front so the welcome message and /api/info can report the
     // screen size before any client asks for pixels.
-    if (publish_one(seq)) ++seq;
-
     while (running_.load()) {
       if (!active_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -265,15 +321,13 @@ class synthetic_capture : public capture_base {
       }
 
       // A viewer asked for another monitor. The size of the picture changes,
-      // so the next frame has to be a keyframe: a delta built for the previous
-      // monitor would be painted against the wrong canvas.
+      // so the next frame has to be a keyframe.
       const int requested = requested_display_.exchange(-1);
       if (requested >= 0 && requested != current_.load() &&
           valid_monitor(requested)) {
         current_.store(requested);
         apply_monitor(requested);
-        if (publish_one(seq, /*force_keyframe=*/true)) ++seq;
-        next = std::chrono::steady_clock::now();
+        pending_force_keyframe = true;
       }
 
       if (!hotplug_file_.empty() &&
@@ -282,49 +336,142 @@ class synthetic_capture : public capture_base {
             std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         if (poll_hotplug()) {
           apply_monitor(current_.load());
-          if (publish_one(seq, /*force_keyframe=*/true)) ++seq;
-          next = std::chrono::steady_clock::now();
+          pending_force_keyframe = true;
         }
       }
 
-      if (publish_one(seq)) ++seq;
+      sample item;
+      item.seq = ++sample_seq;
+      item.render_seq = render_seq;
+      item.tile = tile;
+      item.capture_start_us = epoch_us();
+      item.trigger_us = item.capture_start_us;
+      item.trigger = sample_seq == 1 ? capture_trigger::initial
+                                     : capture_trigger::timer;
+      if (keyframe_requested_.exchange(false)) pending_force_keyframe = true;
+      item.force_keyframe = pending_force_keyframe;
+      pending_force_keyframe = false;
+      std::string err;
+      if (render_test_frame(render_seq, pattern_, item.pixels, err)) {
+        item.capture_done_us = epoch_us();
+        item.ts_us = item.capture_done_us;
+        item.width = pattern_.width;
+        item.height = pattern_.height;
+        push_sample(std::move(item));
+      }
+      ++render_seq;
 
-      next += std::chrono::milliseconds(1000 / std::max(1, target_fps()));
+      const int fps = std::max(1, pacing_target_fps());
+      next += std::chrono::milliseconds(1000 / fps);
       const auto now = std::chrono::steady_clock::now();
       if (next < now) next = now;
-      std::this_thread::sleep_until(next);
+      wait_until(next);
     }
   }
 
-  /// Renders one frame and publishes it through the shared encode path. The
-  /// tile payload and the stream encoder read the same BGRA picture, so a
-  /// viewer on either path sees the same content. Returns true when a frame
-  /// was published; a held stream picture returns false without consuming the
-  /// sequence number.
-  bool publish_one(uint32_t seq, bool force_keyframe = false) {
-    const uint16_t tile = static_cast<uint16_t>(
-        std::max<int>(64, options_.tile_size == 0 ? 128 : options_.tile_size));
-    pattern_.tile = tile;
+  /// Encoding thread: pick samples at the adaptive waterline and encode them.
+  void encode_run() {
+    const auto start = std::chrono::steady_clock::now();
+    bool stalled_once = false;
+    while (running_.load()) {
+      // Test hook: simulate a long encoder stall between frames. The sampler
+      // keeps running, so when the encoder resumes the waterline sees an
+      // expired backlog and takes the newest sample immediately.
+      if (stall_ms_ > 0 && !stalled_once) {
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count();
+        if (elapsed_ms >= stall_after_ms_) {
+          stalled_once = true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(stall_ms_));
+        }
+      }
+      sample chosen;
+      bool have_chosen = false;
+      bool pick_forced = false;
+      uint64_t pick_age_us = 0;
+      int pick_queue = 0;
+      {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        while (running_.load() && queue_.empty()) {
+          queue_cv_.wait_for(lock, std::chrono::milliseconds(20));
+        }
+        if (queue_.empty()) continue;
+        std::vector<uint64_t> seqs;
+        std::vector<uint64_t> timestamps;
+        seqs.reserve(queue_.size());
+        timestamps.reserve(queue_.size());
+        for (const sample& queued : queue_) {
+          seqs.push_back(queued.seq);
+          timestamps.push_back(queued.ts_us);
+        }
+        const pacing_pick pick = pacing_.pick(seqs, timestamps, last_picked_seq_,
+                                             epoch_us());
+        if (pick.status == pacing_pick_status::wait) {
+          queue_cv_.wait_for(lock, std::chrono::milliseconds(2));
+          continue;
+        }
+        if (pick.status != pacing_pick_status::ready) {
+          queue_cv_.wait_for(lock, std::chrono::milliseconds(5));
+          continue;
+        }
+        const int end = std::min<int>(pick.index,
+                                      static_cast<int>(queue_.size()) - 1);
+        for (int i = 0; i <= end; ++i) {
+          const std::size_t bytes = queue_.front().pixels.size();
+          if (i == end) chosen = std::move(queue_.front());
+          queue_bytes_ -= bytes;
+          queue_.pop_front();
+        }
+        last_picked_seq_ = static_cast<int64_t>(chosen.seq);
+        pick_forced = pick.forced_latest;
+        pick_age_us = pick.age_us;
+        pick_queue = pick.queue_size;
+        have_chosen = true;
+      }
+      if (!have_chosen) continue;
+      if (pick_forced && std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+        std::fprintf(stderr,
+                     "host: capture pacing forced_latest picked_age_ms=%llu "
+                     "queue=%d\n",
+                     static_cast<unsigned long long>(pick_age_us / 1000),
+                     pick_queue);
+      }
+      const uint64_t encode_start = epoch_us();
+      if (encode_delay_ms_ > 0) {
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(encode_delay_ms_));
+      }
+      const bool force_keyframe = chosen.force_keyframe || !have_previous_;
+      publish_sample(chosen, force_keyframe);
+      const uint64_t encode_us =
+          epoch_us() > encode_start ? epoch_us() - encode_start : 0;
+      note_build_time(encode_us);
+      pacing_.note_encode_done(encode_us, epoch_us());
+    }
+  }
 
-    const uint64_t capture_start_us = epoch_us();
-    std::string err;
-    if (!render_test_frame(seq, pattern_, pixels_, err)) return false;
-
-    const uint16_t width = pattern_.width;
-    const uint16_t height = pattern_.height;
+  /// Encodes one sampled picture through the shared encode path.
+  bool publish_sample(const sample& item, bool force_keyframe) {
+    const uint16_t tile = item.tile;
+    const uint16_t width = item.width;
+    const uint16_t height = item.height;
     const std::size_t stride = static_cast<std::size_t>(width) * 4u;
-    if (previous_.size() != pixels_.size()) {
-      previous_.assign(pixels_.size(), 0);
+    if (item.pixels.size() != stride * height) return false;
+    if (previous_.size() != item.pixels.size()) {
+      previous_.assign(item.pixels.size(), 0);
       have_previous_ = false;
     }
     // The pattern advances every frame, so a keyframe every 60 frames keeps
     // the delta and keyframe paths both exercised; a monitor switch forces
     // one because the canvas size changed underneath the decoder.
     const bool keyframe = force_keyframe || !have_previous_ ||
-                          (seq % 60u == 0u);
+                          (item.render_seq % 60u == 0u);
 
     protocol::frame_header header;
-    header.frame_seq = seq;
+    const uint32_t frame_seq = peek_capture_seq();
+    header.frame_seq = frame_seq;
     header.codec = static_cast<uint8_t>(protocol::codec::bgra);
     header.flags = keyframe ? protocol::kFrameFlagKeyframe
                             : protocol::kFrameFlagPartial;
@@ -334,7 +481,7 @@ class synthetic_capture : public capture_base {
     header.tile_h = tile;
 
     std::vector<protocol::tile_blob> tiles;
-    build_changed_tiles(pixels_.data(), stride, width, height, tile,
+    build_changed_tiles(item.pixels.data(), stride, width, height, tile,
                         previous_.data(), keyframe, /*dirty=*/nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
@@ -358,25 +505,26 @@ class synthetic_capture : public capture_base {
     std::vector<uint8_t> av1_payload;
     bool av1_only = false;
     bool held = false;
+    std::string err;
     const uint64_t encode_start_us = epoch_us();
-    if (!encode_capture_frame(header, tiles, encoding, pixels_.data(), stride,
-                              payload, &av1_payload, err, &av1_only, &held)) {
+    if (!encode_capture_frame(header, tiles, encoding, item.pixels.data(),
+                              stride, payload, &av1_payload, err, &av1_only,
+                              &held)) {
       return false;
     }
     const uint64_t encode_end_us = epoch_us();
 
+    const uint32_t published_seq =
+        publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
-    frame->seq = seq;
+    frame->seq = published_seq;
     frame->ts_us = encode_end_us;
-    frame->capture_start_us = capture_start_us;
-    frame->capture_done_us = encode_start_us;
-    // Encoding is real work now (tiles, deflate, the stream encoder), so the
-    // latency line reports the actual encode time instead of the render time.
+    frame->capture_start_us = item.capture_start_us;
+    frame->capture_done_us = item.capture_done_us;
     frame->encode_start_us = encode_start_us;
     frame->encode_end_us = encode_end_us;
-    frame->trigger =
-        have_previous_ ? capture_trigger::timer : capture_trigger::initial;
-    frame->trigger_us = capture_start_us;
+    frame->trigger = item.trigger;
+    frame->trigger_us = item.trigger_us;
     frame->keyframe = keyframe;
     frame->width = width;
     frame->height = height;
@@ -393,11 +541,13 @@ class synthetic_capture : public capture_base {
 
   capture_options options_;
   test_pattern_options pattern_;
-  /// Current picture and the last picture the clients saw; the delta between
-  /// them is what `build_changed_tiles` turns into tiles.
-  std::vector<uint8_t> pixels_;
+  /// Previous encoded picture; only the encoding thread touches it.
   std::vector<uint8_t> previous_;
   bool have_previous_ = false;
+  /// Simulated encoder cost / stall for the pacing probe.
+  int encode_delay_ms_ = 0;
+  int stall_ms_ = 0;
+  int stall_after_ms_ = 0;
   /// Published monitors. The synthetic hotplug path can re-enumerate them at
   /// runtime, so readers take monitors_mutex_ (only current_ is atomic).
   mutable std::mutex monitors_mutex_;
@@ -410,7 +560,17 @@ class synthetic_capture : public capture_base {
   /// Control file for the simulated hotplug (empty when not configured).
   std::string hotplug_file_;
   std::chrono::steady_clock::time_point next_hotplug_poll_{};
+  /// Sample queue between the sampler and the encoder. Raw pixels are bounded
+  /// by both a frame count (about 3 s at the target rate) and a byte cap; the
+  /// newest frame always stays.
+  static constexpr std::size_t kMaxQueueBytes = 128u * 1024u * 1024u;
+  std::mutex queue_mutex_;
+  std::condition_variable queue_cv_;
+  std::deque<sample> queue_;
+  std::size_t queue_bytes_ = 0;
+  int64_t last_picked_seq_ = -1;
   std::thread thread_;
+  std::thread encode_thread_;
 };
 
 }  // namespace

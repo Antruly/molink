@@ -81,6 +81,18 @@ jobs:
           python3 tools/stream_mode_probe.py \
             --core backend/build/molink-core --seconds 3
 
+      # Sampling -> encoding waterline: the queue absorbs jitter, never
+      # re-encodes the same frame, drops old samples when the encoder is slow,
+      # and recovers from a 1.5 s stall by sending the newest frame with no
+      # empty-frame gap or keyframe storm.
+      - name: Capture pacing probe self-test
+        run: python3 tools/capture_pacing_probe.py --self-test
+
+      - name: Capture pacing acceptance (synthetic source)
+        run: |
+          python3 tools/capture_pacing_probe.py \
+            --core backend/build/molink-core
+
       # Painted-frame acknowledgements (`frame_ack`): a viewer that paints
       # every frame keeps the host sending, while one that paints once a second
       # narrows the host's send window to one picture. The slow viewer's

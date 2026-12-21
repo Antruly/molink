@@ -87,6 +87,7 @@ class wayland_capture final : public capture_base {
       err = init_error;
       return false;
     }
+    start_pacing_worker();
     return true;
   }
 
@@ -95,7 +96,9 @@ class wayland_capture final : public capture_base {
     // A start() blocked on the permission dialog must not delay shutdown for
     // the whole timeout.
     wayland::portal::instance().cancel();
+    notify_wake();
     if (thread_.joinable()) thread_.join();
+    stop_pacing_worker();
     teardown();
   }
 
@@ -186,56 +189,46 @@ class wayland_capture final : public capture_base {
     }
     ready.set_value("");
 
-    const auto interval = std::chrono::milliseconds(1000 / target_fps());
-    auto next_frame = std::chrono::steady_clock::now();
     while (running_.load()) {
-      // A short iterate timeout keeps the keyframe/rate checks alive even when
-      // the compositor sends nothing (a still desktop has no new frames).
+      // A short iterate timeout keeps the keyframe checks alive even when the
+      // compositor sends nothing (a still desktop has no new frames). The
+      // PipeWire callback only copies pixels into the paced sample queue; the
+      // encoder worker picks them at the waterline depth.
       if (loop_ != nullptr) {
         const int iterated = pw_loop_iterate(loop_, 20);
         // A closed stream keeps returning immediately; do not spin.
         if (iterated < 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
-      if (!active_.load()) {
-        frame_ready_ = false;
-        continue;
-      }
+      if (!active_.load()) continue;
       // Consume the request only while active: a viewer that joins while the
       // source is idle must still get its keyframe once it becomes active.
-      const bool keyframe = keyframe_requested_.exchange(false);
-      const auto now = std::chrono::steady_clock::now();
-      const bool input_waiting = input_capture_ready(last_capture_);
-      const bool due = now >= next_frame;
-      const bool have_frame = frame_ready_;
-      frame_ready_ = false;
-      if (!have_frame && !(keyframe && have_previous_)) continue;
-      if (!have_frame && keyframe && have_previous_) {
+      if (keyframe_requested_.exchange(false)) {
         // A viewer joined or a decoder lost its reference while the screen was
-        // still: resend the newest pixels instead of waiting for damage.
-      } else if (!due && !input_waiting && !keyframe) {
-        // The compositor delivered faster than the target frame rate; keep the
-        // newest pixels for the next due tick.
-        frame_ready_ = true;
-        continue;
-      }
-
-      bool key = keyframe || !have_previous_;
-      std::string encode_error;
-      if (input_waiting) note_input_trigger(trigger_us_, trigger_);
-      else {
-        trigger_us_ = epoch_us();
-        trigger_ = capture_trigger::timer;
-      }
-      if (!publish_frame(key, encode_error)) {
-        if (!encode_error.empty()) {
-          diag().log(diag_level::warn, "capture.wayland",
-                     "frame encode failed: " + encode_error);
-          std::fprintf(stderr, "molink wayland capture: %s\n",
-                       encode_error.c_str());
+        // still: resend the newest sampled pixels so the encoder produces a
+        // fresh keyframe without waiting for the compositor.
+        capture_sample sample;
+        {
+          std::lock_guard<std::mutex> lock(pixels_mutex_);
+          if (!frame_.empty() && width_ > 0 && height_ > 0 &&
+              frame_.size() ==
+                  static_cast<std::size_t>(width_) * height_ * 4) {
+            const uint64_t now_us = epoch_us();
+            sample.ts_us = now_us;
+            sample.capture_start_us = now_us;
+            sample.capture_done_us = now_us;
+            sample.trigger_us = now_us;
+            sample.trigger = capture_trigger::keyframe;
+            sample.width = width_;
+            sample.height = height_;
+            sample.tile = static_cast<uint16_t>(std::max<int>(
+                64, options_.tile_size == 0 ? 256 : options_.tile_size));
+            sample.force_keyframe = true;
+            sample.pixels = frame_;
+          }
         }
-      } else {
-        last_capture_ = now;
-        next_frame = now + interval;
+        if (!sample.pixels.empty()) {
+          submit_sample(std::move(sample));
+        }
       }
     }
     teardown();
@@ -371,8 +364,7 @@ class wayland_capture final : public capture_base {
       if (width != self->width_ || height != self->height_) {
         self->width_ = static_cast<uint16_t>(width);
         self->height_ = static_cast<uint16_t>(height);
-        self->previous_.clear();
-        self->have_previous_ = false;
+        self->have_sampled_ = false;
         self->frame_.clear();
         self->keyframe_requested_.store(true);
         std::lock_guard<std::mutex> display_lock(self->display_mutex_);
@@ -394,58 +386,89 @@ class wayland_capture final : public capture_base {
     // limiter so typing stays responsive.
     const auto copy_now = std::chrono::steady_clock::now();
     const bool urgent = self->keyframe_requested_.load() ||
-                        self->input_priority_pending() || !self->have_previous_;
+                        self->input_priority_pending() || !self->have_sampled_;
     if (!urgent && copy_now < self->next_copy_) {
       pw_stream_queue_buffer(self->stream_handle_, buffer);
       return;
     }
     if (buffer->buffer != nullptr && buffer->buffer->n_datas > 0) {
+      if (!self->active_.load()) {
+        pw_stream_queue_buffer(self->stream_handle_, buffer);
+        return;
+      }
       self->next_copy_ =
-          copy_now + std::chrono::milliseconds(1000 / self->target_fps());
-      std::lock_guard<std::mutex> lock(self->pixels_mutex_);
-      spa_data& plane = buffer->buffer->datas[0];
-      if (plane.data != nullptr && plane.chunk != nullptr) {
-        const int width = self->width_;
-        const int height = self->height_;
-        if (width > 0 && height > 0) {
-          const int stride = plane.chunk->stride != 0
-                                 ? plane.chunk->stride
-                                 : width * 4;
-          const std::size_t expected =
-              static_cast<std::size_t>(width) * height * 4;
-          if (self->frame_.size() != expected) self->frame_.resize(expected);
-          const uint8_t* source =
-              static_cast<const uint8_t*>(plane.data) + plane.chunk->offset;
-          const auto copy_start = std::chrono::steady_clock::now();
-          copy_bgra_rows(source, stride, width, height, self->format_,
-                         self->frame_.data());
-          const uint64_t grab_us =
-              static_cast<uint64_t>(std::chrono::duration_cast<
-                                        std::chrono::microseconds>(
-                                        std::chrono::steady_clock::now() -
-                                        copy_start)
-                                        .count());
-          self->frame_ready_ = true;
-          self->note_grab(true, self->width_, self->height_);
-          video_pipeline().note_grab(grab_us);
+          copy_now + std::chrono::milliseconds(1000 / self->pacing_target_fps());
+      capture_sample sample;
+      {
+        std::lock_guard<std::mutex> lock(self->pixels_mutex_);
+        spa_data& plane = buffer->buffer->datas[0];
+        if (plane.data != nullptr && plane.chunk != nullptr) {
+          const int width = self->width_;
+          const int height = self->height_;
+          if (width > 0 && height > 0) {
+            const int stride = plane.chunk->stride != 0
+                                   ? plane.chunk->stride
+                                   : width * 4;
+            const std::size_t expected =
+                static_cast<std::size_t>(width) * height * 4;
+            if (self->frame_.size() != expected) self->frame_.resize(expected);
+            const uint8_t* source =
+                static_cast<const uint8_t*>(plane.data) + plane.chunk->offset;
+            const uint64_t capture_start = epoch_us();
+            const auto copy_start = std::chrono::steady_clock::now();
+            copy_bgra_rows(source, stride, width, height, self->format_,
+                           self->frame_.data());
+            const uint64_t grab_us =
+                static_cast<uint64_t>(std::chrono::duration_cast<
+                                          std::chrono::microseconds>(
+                                          std::chrono::steady_clock::now() -
+                                          copy_start)
+                                          .count());
+            const uint64_t capture_done = epoch_us();
+            self->note_grab(true, self->width_, self->height_);
+            video_pipeline().note_grab(grab_us);
+            const bool keyframe = self->keyframe_requested_.exchange(false);
+            const bool input = self->input_priority_pending();
+            sample.ts_us = capture_done;
+            sample.capture_start_us = capture_start;
+            sample.capture_done_us = capture_done;
+            sample.trigger_us =
+                input ? self->pending_input_us() : capture_start;
+            sample.trigger = input ? capture_trigger::input
+                                   : (keyframe ? capture_trigger::keyframe
+                                               : capture_trigger::timer);
+            sample.width = static_cast<uint16_t>(width);
+            sample.height = static_cast<uint16_t>(height);
+            sample.tile = static_cast<uint16_t>(std::max<int>(
+                64, self->options_.tile_size == 0 ? 256
+                                                  : self->options_.tile_size));
+            sample.force_keyframe = keyframe || !self->have_sampled_;
+            sample.pixels = self->frame_;
+            self->have_sampled_ = true;
+            self->last_sample_ = copy_now;
+          }
         }
       }
+      if (!sample.pixels.empty()) self->submit_sample(std::move(sample));
     }
     pw_stream_queue_buffer(self->stream_handle_, buffer);
   }
 
-  bool publish_frame(bool keyframe, std::string& err) {
-    std::lock_guard<std::mutex> pixels_lock(pixels_mutex_);
-    const uint16_t tile = std::max<uint16_t>(
-        64, options_.tile_size == 0 ? 256 : options_.tile_size);
-    const std::size_t stride = static_cast<std::size_t>(width_) * 4;
-    if (frame_.size() != stride * height_) {
-      err = "pixel buffer size mismatch";
-      return false;
-    }
-    if (previous_.size() != frame_.size()) {
-      previous_.assign(frame_.size(), 0);
-      have_previous_ = false;
+  bool encode_sample(const capture_sample& sample) override {
+    const uint16_t width = sample.width;
+    const uint16_t height = sample.height;
+    const uint16_t tile =
+        sample.tile != 0
+            ? sample.tile
+            : static_cast<uint16_t>(
+                  std::max<int>(64, options_.tile_size == 0 ? 256
+                                                            : options_.tile_size));
+    const std::size_t stride = static_cast<std::size_t>(width) * 4;
+    if (sample.pixels.size() != stride * height) return false;
+    const bool keyframe =
+        sample.force_keyframe || previous_.size() != sample.pixels.size();
+    if (previous_.size() != sample.pixels.size()) {
+      previous_.assign(sample.pixels.size(), 0);
     }
 
     protocol::frame_header header;
@@ -454,15 +477,15 @@ class wayland_capture final : public capture_base {
     header.codec = static_cast<uint8_t>(protocol::codec::bgra);
     header.flags = keyframe ? protocol::kFrameFlagKeyframe
                             : protocol::kFrameFlagPartial;
-    header.screen_w = width_;
-    header.screen_h = height_;
+    header.screen_w = width;
+    header.screen_h = height;
     header.tile_w = tile;
     header.tile_h = tile;
 
     const auto build_start = std::chrono::steady_clock::now();
     const uint64_t encode_start_us = epoch_us();
     std::vector<protocol::tile_blob> tiles;
-    build_changed_tiles(frame_.data(), stride, width_, height_, tile,
+    build_changed_tiles(sample.pixels.data(), stride, width, height, tile,
                         previous_.data(), keyframe, nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
@@ -481,14 +504,12 @@ class wayland_capture final : public capture_base {
     encoding.av1_full_frame = quality_av1_full_frame();
     encoding.av1_full_screen_until_us = av1_full_screen_until();
     bool stream_keyframe = false;
-    encoding.av1_stream = stream_for_frame(tiles, header.screen_w,
-                                           header.screen_h, stream_keyframe);
+    encoding.av1_stream =
+        stream_for_frame(tiles, header.screen_w, header.screen_h,
+                         stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
     encoding.stream_only = stream_only_mode();
-    // A viewer that cannot decode the primary gets the second rung of the
-    // ladder from the same picture. The encoder is built once and kept; the
-    // tile set is copied before the primary encode consumes it.
     const bool want_secondary =
         encoding.av1_stream != nullptr && secondary_stream_possible();
     std::vector<protocol::tile_blob> tiles_backup;
@@ -498,15 +519,23 @@ class wayland_capture final : public capture_base {
     bool held = false;
 
     std::vector<uint8_t> payload;
-    if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride,
-                              payload, &av1_payload, err, &av1_only, &held)) {
+    std::string err;
+    if (!encode_capture_frame(header, tiles, encoding, sample.pixels.data(),
+                              stride, payload, &av1_payload, err, &av1_only,
+                              &held)) {
+      if (!err.empty()) {
+        diag().log(diag_level::warn, "capture.wayland",
+                   "frame encode failed: " + err);
+        std::fprintf(stderr, "molink wayland capture: %s\n", err.c_str());
+      }
       return false;
     }
     std::vector<captured_frame::stream_variant> variants;
     bool secondary_keyframe = false;
     av1_stream_encoder* secondary =
-        (want_secondary && av1_only) ? secondary_stream_encoder(secondary_keyframe)
-                                     : nullptr;
+        (want_secondary && av1_only)
+            ? secondary_stream_encoder(secondary_keyframe)
+            : nullptr;
     if (av1_only && secondary != nullptr) {
       std::vector<protocol::tile_blob> tiles_second = tiles_backup;
       encode_options second = encoding;
@@ -523,7 +552,7 @@ class wayland_capture final : public capture_base {
       std::string second_error;
       bool second_only = false;
       if (encode_capture_frame(second_header, tiles_second, second,
-                               frame_.data(), stride, second_payload,
+                               sample.pixels.data(), stride, second_payload,
                                &second_stream, second_error, &second_only) &&
           second_only && second_stream.size() > 6) {
         captured_frame::stream_variant variant;
@@ -543,16 +572,16 @@ class wayland_capture final : public capture_base {
         publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
     frame->seq = published_seq;
-    frame->ts_us = epoch_us();
-    frame->capture_start_us = capture_start_us_;
-    frame->capture_done_us = capture_done_us_;
+    frame->ts_us = encode_end_us;
+    frame->capture_start_us = sample.capture_start_us;
+    frame->capture_done_us = sample.capture_done_us;
     frame->encode_start_us = encode_start_us;
     frame->encode_end_us = encode_end_us;
-    frame->trigger = trigger_;
-    frame->trigger_us = trigger_us_;
+    frame->trigger = sample.trigger;
+    frame->trigger_us = sample.trigger_us;
     frame->keyframe = keyframe;
-    frame->width = width_;
-    frame->height = height_;
+    frame->width = width;
+    frame->height = height;
     frame->tile_w = tile;
     frame->tile_h = tile;
     frame->codec = header.codec;
@@ -561,8 +590,6 @@ class wayland_capture final : public capture_base {
     frame->av1_only = av1_only;
     frame->variants = std::move(variants);
     publish(std::move(frame));
-
-    have_previous_ = true;
     return true;
   }
 
@@ -578,19 +605,15 @@ class wayland_capture final : public capture_base {
   pw_stream* stream_handle_ = nullptr;
   spa_hook stream_listener_{};
   uint32_t format_ = SPA_VIDEO_FORMAT_BGRx;
-  bool frame_ready_ = false;
+  bool have_sampled_ = false;
 
   mutable std::mutex pixels_mutex_;
   std::vector<uint8_t> frame_;
+  /// Previous encoded picture; owned by the encoder worker.
   std::vector<uint8_t> previous_;
-  bool have_previous_ = false;
   uint16_t width_ = 0;
   uint16_t height_ = 0;
-  uint64_t capture_start_us_ = 0;
-  uint64_t capture_done_us_ = 0;
-  uint64_t trigger_us_ = 0;
-  capture_trigger trigger_ = capture_trigger::timer;
-  std::chrono::steady_clock::time_point last_capture_{};
+  std::chrono::steady_clock::time_point last_sample_{};
   std::chrono::steady_clock::time_point next_copy_{};
   mutable std::mutex display_mutex_;
   display_info display_;
