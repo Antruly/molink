@@ -1,18 +1,21 @@
 name: android
 
-# The Android shell is a separate Gradle project under mobile/android. It has
-# nothing to share with the CMake/pnpm build, so it gets its own workflow and
-# only runs when that tree (or this file) changes.
+# The Android shells are separate Gradle projects under mobile/android and
+# mobile/android-native. They share nothing with the CMake/pnpm build, so they
+# get their own workflow and only run when one of those trees (or this file)
+# changes.
 
 on:
   pull_request:
     paths:
       - 'mobile/android/**'
+      - 'mobile/android-native/**'
       - '.github/workflows/android.yml'
   push:
     branches: [main]
     paths:
       - 'mobile/android/**'
+      - 'mobile/android-native/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
@@ -61,4 +64,48 @@ jobs:
         with:
           name: molink-android-debug
           path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  native:
+    name: android-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile/android-native
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Same pin as the WebView shell job: the runner image already ships the
+      # Android SDK, and the project declares android-34.
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
+
+      - name: Run JVM unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      # A clean runner has no release keystore (it is gitignored), so this
+      # also proves the build falls back to AGP's debug signing.
+      - name: Assemble debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Report artifact details
+        run: |
+          apk=$(ls app/build/outputs/apk/debug/*-universal-debug.apk 2>/dev/null || ls app/build/outputs/apk/debug/*.apk | head -1)
+          ls -lh app/build/outputs/apk/debug/*.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt2" dump badging "$apk" | head -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: molink-android-native-debug
+          path: mobile/android-native/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

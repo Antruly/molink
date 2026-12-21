@@ -4,10 +4,10 @@ plugins {
 }
 
 // Same key for every build: an APK installed over the previous one must keep
-// the signature, otherwise Android refuses the update. The keystore lives in
-// the repo so a fresh clone can still publish an update; the password is not a
-// secret for a self-hosted app, and keeping it beside the key is what makes
-// "install over the old version" work on every machine.
+// the signature, otherwise Android refuses the update. The keystore is kept
+// out of the repository (see .gitignore), so a machine that has it keeps its
+// signature across updates; a clean clone or CI runner without the file falls
+// back to AGP's debug key instead of failing the build.
 android {
     namespace = "com.molink.app"
     compileSdk = 34
@@ -31,16 +31,20 @@ android {
         }
     }
 
+    val hasReleaseKeystore = file("../keystore/molink-release.jks").exists()
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release").takeIf { hasReleaseKeystore }
+                ?: signingConfigs.getByName("debug")
         }
         debug {
-            // Debug builds use the same key: a debug APK installed over a
-            // release one is still an update, which is how the phone is used
-            // during development.
-            signingConfig = signingConfigs.getByName("release")
+            // Debug builds use the same key when it is present: a debug APK
+            // installed over a release one is still an update, which is how
+            // the phone is used during development.
+            signingConfig = signingConfigs.findByName("release").takeIf { hasReleaseKeystore }
+                ?: signingConfigs.getByName("debug")
         }
     }
 

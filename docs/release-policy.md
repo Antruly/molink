@@ -30,7 +30,8 @@
   必跑；`drag-windows` / `pointerlock-windows` / `android` 只在带 `drag-functional` /
   `pointerlock-functional` / `android-functional` 标签、push 到 `main` 或手动触发时跑）、
   `Platform gates`（`platform-gates`）、`Version sources`（`version-sources`）；
-  改动 `mobile/android/**` 时 `android`（`android.yml`）也会跑。
+  改动 `mobile/android/**` 时 `android`（`android.yml`）会跑；改动
+  `mobile/android-native/**` 时同一工作流里的 `android-native` 作业会跑单测与 `assembleDebug`。
 - `CI` 工作流里的 `versions`、`policy`、`frontend`、`protocol`、`shell`、`windows-shell`、
   `windows-core`、`macos-shell`、`macos-core` 只在 `v*` tag 与手动触发时运行，是发布门禁，
   不参与 PR。仓库目前也没有配置 `required_status_checks`，合并前须人工确认上述 PR 检查全绿。
