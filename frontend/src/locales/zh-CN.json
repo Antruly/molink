@@ -478,6 +478,13 @@
     "qualityHigh": "清晰",
     "qualityAuto": "自适应",
     "disconnected": "连接已断开",
+    "disconnectReason": {
+      "connect_timeout": "连接超时",
+      "closed": "传输关闭",
+      "heartbeat": "心跳超时"
+    },
+    "slowFrameWatermark": "对方采样性能过低，建议降低画质或帧率",
+    "waitingFrame": "等待画面…",
     "retryIn": "{{seconds}} 秒后自动重连",
     "retryNow": "立即重连",
     "stopRetry": "停止重连",

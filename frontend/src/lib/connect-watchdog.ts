@@ -1,7 +1,13 @@
-/// Connect deadlines. A socket that never receives a welcome is not a slow
+/// Connect deadline. A socket that never receives a welcome is not a slow
 /// session: the host is offline, the port is filtered, or the code was already
-/// spent. Showing "等待第一帧…" forever hides all three, so the connect fails
-/// loudly with a reason instead.
+/// spent. Showing "connecting" forever hides all three, so the connect fails
+/// with disconnected(reason=connect_timeout) and a retry entry.
+///
+/// Once a welcome arrives, waiting for a picture is normal: a paused host,
+/// lock screen, encoder switch or slow keyframe all take arbitrary time. The
+/// first-frame timer that used to fail the session after 12 s is gone; the
+/// 5 s slow-frame watermark and the 10 s heartbeat timeout (viewer-state.ts)
+/// describe those states instead.
 export const kHandshakeDeadlineMs = 12000
 
 /// Once the local core reports `relay-progress` (the relay endpoint accepted
@@ -9,29 +15,16 @@ export const kHandshakeDeadlineMs = 12000
 /// socket: give the peer up to 45 seconds to attach.
 export const kRelayJoinDeadlineMs = 45000
 
-/// A welcome without a single picture is just as useless: the host may be
-/// locked on the Winlogon desktop, busy, or not allowed to capture.
-export const kFirstFrameDeadlineMs = 12000
-
-export type WatchdogKind = 'handshake' | 'first-frame'
+export type WatchdogKind = 'handshake'
 
 export const kWatchdogMessages: Record<WatchdogKind, string> = {
   handshake:
     '主机 12 秒没有响应：请确认地址/端口可达、防火墙放通，或验证码是否已被用完',
-  'first-frame':
-    '已连上主机但 12 秒没有画面：主机可能已锁屏、未允许采集，或正忙',
 }
 
-/// What to show when a deadline expires. For the first frame the host may know
-/// why no picture is coming -- capture turned off in the settings, a refused
-/// screen-recording grant, a portal that said no -- and it says so in the
-/// welcome. That reason replaces the guess; an empty note keeps it.
-export function watchdogMessage(kind: WatchdogKind, hostNote = ''): string {
-  const base = kWatchdogMessages[kind]
-  if (kind !== 'first-frame') return base
-  const note = hostNote.trim()
-  if (note === '') return base
-  return `已连上主机但 12 秒没有画面：${note}`
+/// What to show when the handshake deadline expires.
+export function watchdogMessage(kind: WatchdogKind): string {
+  return kWatchdogMessages[kind]
 }
 
 interface TimerApi {
@@ -44,13 +37,11 @@ const defaultTimers: TimerApi = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
 
-/// Two-stage connect watchdog: the handshake must produce a welcome, and a
-/// desktop session must produce one picture. Either deadline expiring reports
-/// through onExpire exactly once.
+/// Connect watchdog: only the handshake (welcome) has a deadline. Once the
+/// welcome arrives the timer is disarmed; a missing picture never fails the
+/// session.
 export class ConnectWatchdog {
   private handshakeHandle: unknown = null
-  private firstFrameHandle: unknown = null
-  private painted = false
 
   private readonly onExpire: (kind: WatchdogKind) => void
   private readonly timers: TimerApi
@@ -65,7 +56,6 @@ export class ConnectWatchdog {
 
   reset(): void {
     this.clear()
-    this.painted = false
   }
 
   armHandshake(ms: number = kHandshakeDeadlineMs): void {
@@ -84,44 +74,24 @@ export class ConnectWatchdog {
     this.armHandshake(ms)
   }
 
-  /// Called once the welcome arrives: the handshake half is done. A desktop
-  /// session then waits for one picture; a files/chat/terminal session has no
-  /// picture to wait for, so its first-frame half stays off -- otherwise the
-  /// handshake timer would still be armed and fail the session twelve seconds
-  /// after a perfectly good welcome.
-  noteWelcome(expectFrame: boolean, ms: number = kFirstFrameDeadlineMs): void {
+  /// Called once the welcome arrives: the only deadline is satisfied.
+  noteWelcome(): void {
     this.disarmHandshake()
-    this.disarmFirstFrame()
-    if (!expectFrame) return
-    this.firstFrameHandle = this.timers.set(() => {
-      this.firstFrameHandle = null
-      if (this.painted) return
-      this.onExpire('first-frame')
-    }, ms)
   }
 
-  /// The first painted frame satisfies the session; later frames ignore this.
+  /// Kept for the caller's first-picture path; no deadline is armed.
   noteFrame(): void {
-    this.painted = true
-    this.disarmFirstFrame()
+    this.disarmHandshake()
   }
 
   clear(): void {
     this.disarmHandshake()
-    this.disarmFirstFrame()
   }
 
   private disarmHandshake(): void {
     if (this.handshakeHandle !== null) {
       this.timers.clear(this.handshakeHandle)
       this.handshakeHandle = null
-    }
-  }
-
-  private disarmFirstFrame(): void {
-    if (this.firstFrameHandle !== null) {
-      this.timers.clear(this.firstFrameHandle)
-      this.firstFrameHandle = null
     }
   }
 }

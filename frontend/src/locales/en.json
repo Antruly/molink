@@ -478,6 +478,13 @@
     "qualityHigh": "Quality",
     "qualityAuto": "Auto",
     "disconnected": "Connection lost",
+    "disconnectReason": {
+      "connect_timeout": "Connection timed out",
+      "closed": "Transport closed",
+      "heartbeat": "Heartbeat timed out"
+    },
+    "slowFrameWatermark": "The remote capture rate is low. Consider lowering quality or frame rate.",
+    "waitingFrame": "Waiting for picture…",
     "retryIn": "Reconnecting in {{seconds}}s",
     "retryNow": "Reconnect now",
     "stopRetry": "Stop retrying",

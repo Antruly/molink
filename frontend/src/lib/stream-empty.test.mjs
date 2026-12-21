@@ -144,13 +144,21 @@ test('10 seconds of empty heartbeats keep the P2P video watchdog from falling ba
     assert.equal(assessment.action, 'none', `t=${i}s must not probe or fallback`)
     assert.equal(assessment.reason, '')
   }
-  // And the same 10s of silence without heartbeats really would fall back.
+  // And the same 10s of silence without heartbeats only probes; it must not
+  // fall back or reconnect while the transport is alive.
   const silent = assessP2pVideo({
     ...health,
     now: start + 11_000,
     lastFrameResponseAt: start,
-    videoProbeAt: start + 6_000,
+    videoProbeAt: start + 7_000,
   })
-  assert.equal(silent.action, 'fallback')
-  assert.equal(silent.reason, 'probes')
+  assert.equal(silent.action, 'none')
+  const silentAgain = assessP2pVideo({
+    ...health,
+    now: start + 14_000,
+    lastFrameResponseAt: start,
+    videoProbeAt: start + 9_000,
+  })
+  assert.equal(silentAgain.action, 'probe')
+  assert.notEqual(silentAgain.action, 'fallback')
 })
