@@ -71,6 +71,23 @@ export function welcomeAudioQuality(
   return statsAudioQuality(welcome.audio_quality)
 }
 
+/// Output format the audio hub hands to viewers, e.g. "24 kHz · 单声道".
+/// Shared by both stats cards so the live summary names the same format (and
+/// the same downmix) the full card reports.
+export function audioFormatText(
+  sampleRate: number,
+  channels: number,
+  mono: string,
+  stereo: string,
+): string {
+  const rate =
+    sampleRate >= 1000
+      ? `${Math.round(sampleRate / 1000)} kHz`
+      : `${sampleRate} Hz`
+  const layout = channels === 1 ? mono : channels === 2 ? stereo : `${channels} ch`
+  return `${rate} · ${layout}`
+}
+
 /// Null when the core does not report the block at all.
 export function audioVerdict(
   audio: HostAudioCounts | null | undefined,

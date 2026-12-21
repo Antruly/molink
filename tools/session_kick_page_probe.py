@@ -203,6 +203,24 @@ LIVENESS_HINT = (
 # by one poll plus scheduling; anything further is a disagreement.
 FRAME_AGE_WINDOW_MS = 4000
 
+# The zh-CN labels and wording of the loopback audio rows, matching
+# `stats.audio`, `stats.audioBitrate`, `stats.audioQuality`, `stats.audioOff`,
+# `stats.listeners`, `stats.audioBackendHint`, `stats.mono` / `stats.stereo`
+# and `stats.audioQuality*` in zh-CN.json.
+AUDIO_LABEL = "音频"
+AUDIO_BITRATE_LABEL = "音频码率"
+AUDIO_QUALITY_LABEL = "音频质量"
+AUDIO_OFF = "未启用"
+AUDIO_BACKEND_PREFIX = "回环音频后端："
+AUDIO_QUALITY_LABELS = {
+    "high": "高",
+    "balanced": "均衡",
+    "low": "低",
+}
+AUDIO_MONO = "单声道"
+AUDIO_STEREO = "立体声"
+AUDIO_LISTENERS_SUFFIX = " 路收听"
+
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
 # with lang=zh-CN, so a missing reason in the title means the fallback
@@ -708,6 +726,108 @@ def liveness_problem(metrics: dict, pipeline: dict) -> str | None:
     return None
 
 
+def audio_format(sample_rate: int, channels: int) -> str:
+    """Mirror of `audioFormatText` in frontend/src/lib/audio-stats.ts."""
+    rate = (
+        f"{math.floor(sample_rate / 1000 + 0.5)} kHz"
+        if sample_rate >= 1000
+        else f"{sample_rate} Hz"
+    )
+    layout = (
+        AUDIO_MONO if channels == 1
+        else AUDIO_STEREO if channels == 2
+        else f"{channels} ch"
+    )
+    return f"{rate} · {layout}"
+
+
+def audio_problem(metrics: dict, audio: dict | None) -> str | None:
+    """Why the card's loopback audio rows disagree with `/api/stats`, or None.
+
+    An available hub names the format viewers receive, how many are listening
+    and the current bitrate, plus the quality profile when the core reports
+    one; an unavailable hub says so and carries the host's own reason on
+    hover, and hides the bitrate and quality rows rather than printing zeros.
+    A core without the block hides all three rows.
+    """
+    row = metrics.get(AUDIO_LABEL)
+    bitrate = metrics.get(AUDIO_BITRATE_LABEL)
+    quality = metrics.get(AUDIO_QUALITY_LABEL)
+    if not audio:
+        if row is not None or bitrate is not None or quality is not None:
+            return (
+                "page shows loopback audio rows on a core that reports no "
+                "audio block"
+            )
+        return None
+    if audio.get("available") is True:
+        if row is None:
+            return (
+                "page shows no audio row although the host reports loopback "
+                "audio available"
+            )
+        want = (
+            f"{audio_format(int(audio.get('sample_rate') or 0), int(audio.get('channels') or 0))}"
+            f" · {int(audio.get('listeners') or 0)}{AUDIO_LISTENERS_SUFFIX}"
+        )
+        if row.get("value") != want:
+            return f"audio row {row.get('value')!r} is not {want!r}"
+        backend = str(audio.get("backend") or "").strip()
+        want_title = f"{AUDIO_BACKEND_PREFIX}{backend}" if backend else want
+        if row.get("title") != want_title:
+            return (
+                f"audio row hover text {row.get('title')!r} is not "
+                f"{want_title!r}"
+            )
+        if bitrate is None:
+            return (
+                "page shows no audio bitrate row although the host reports "
+                "loopback audio available"
+            )
+        want_rate = format_kbps(float(audio.get("kbps") or 0))
+        if bitrate.get("value") != want_rate:
+            return (
+                f"audio bitrate {bitrate.get('value')!r} is not {want_rate!r}"
+            )
+        want_quality = AUDIO_QUALITY_LABELS.get(str(audio.get("quality")))
+        if want_quality is None:
+            if quality is not None:
+                return (
+                    f"page shows audio quality {quality.get('value')!r} on a "
+                    "core that reports no known profile"
+                )
+        elif quality is None:
+            return (
+                "page shows no audio quality row although /api/stats reports "
+                f"{audio.get('quality')!r}"
+            )
+        elif quality.get("value") != want_quality:
+            return (
+                f"audio quality {quality.get('value')!r} is not "
+                f"{want_quality!r}"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no audio row although the host reports loopback "
+            "audio unavailable"
+        )
+    if row.get("value") != AUDIO_OFF:
+        return f"audio row {row.get('value')!r} is not {AUDIO_OFF!r}"
+    note = str(audio.get("note") or "").strip()
+    want_title = note or AUDIO_OFF
+    if row.get("title") != want_title:
+        return (
+            f"audio row hover text {row.get('title')!r} is not {want_title!r}"
+        )
+    if bitrate is not None or quality is not None:
+        return (
+            "page prints audio bitrate/quality rows while the host reports "
+            "loopback audio unavailable"
+        )
+    return None
+
+
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
     None. The line appears only after the viewer sent a health sample; before
@@ -1018,6 +1138,18 @@ def self_test() -> int:
         LIVENESS_LABEL: {"value": "出帧中", "title": LIVENESS_HINT},
     }
     age_pipeline = {"since_frame_ms": 500, "state": "live"}
+    audio_up = {
+        "available": True, "backend": "pipewire", "quality": "balanced",
+        "sample_rate": 24000, "channels": 1, "listeners": 0, "kbps": 0,
+    }
+    audio_good_metrics = {
+        AUDIO_LABEL: {
+            "value": "24 kHz · 单声道 · 0 路收听",
+            "title": AUDIO_BACKEND_PREFIX + "pipewire",
+        },
+        AUDIO_BITRATE_LABEL: {"value": "—"},
+        AUDIO_QUALITY_LABEL: {"value": "均衡"},
+    }
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 0,
@@ -1304,6 +1436,71 @@ def self_test() -> int:
          "an unknown host capture state is refused"),
         (liveness_problem(live_metrics, {}) is not None,
          "a capture state row on a core without state is refused"),
+        (audio_problem(audio_good_metrics, audio_up) is None,
+         "the audio rows print the hub format, listeners, bitrate and profile"),
+        (audio_problem(
+            {**audio_good_metrics,
+             AUDIO_LABEL: {"value": "48 kHz · 立体声 · 0 路收听",
+                           "title": AUDIO_BACKEND_PREFIX + "pipewire"}},
+            audio_up) is not None,
+         "an audio row whose format disagrees with /api/stats is refused"),
+        (audio_problem(
+            {**audio_good_metrics,
+             AUDIO_LABEL: {"value": audio_good_metrics[AUDIO_LABEL]["value"],
+                           "title": audio_good_metrics[AUDIO_LABEL]["value"]}},
+            audio_up) is not None,
+         "an available audio row without the backend hover text is refused"),
+        (audio_problem(
+            {**audio_good_metrics,
+             AUDIO_BITRATE_LABEL: {"value": "48 kbps"}},
+            audio_up) is not None,
+         "an audio bitrate row disagreeing with /api/stats is refused"),
+        (audio_problem(
+            {AUDIO_LABEL: audio_good_metrics[AUDIO_LABEL],
+             AUDIO_BITRATE_LABEL: audio_good_metrics[AUDIO_BITRATE_LABEL],
+             AUDIO_QUALITY_LABEL: {"value": "高"}},
+            audio_up) is not None,
+         "an audio quality row disagreeing with /api/stats is refused"),
+        (audio_problem(
+            {AUDIO_LABEL: audio_good_metrics[AUDIO_LABEL],
+             AUDIO_BITRATE_LABEL: audio_good_metrics[AUDIO_BITRATE_LABEL]},
+            audio_up) is not None,
+         "a missing audio quality row when /api/stats reports a profile is "
+         "refused"),
+        (audio_problem(
+            {AUDIO_LABEL: {"value": "24 kHz · 单声道 · 1 路收听",
+                           "title": AUDIO_BACKEND_PREFIX + "pulse"},
+             AUDIO_BITRATE_LABEL: {"value": "63 kbps"}},
+            {"available": True, "backend": "pulse", "quality": "unknown",
+             "sample_rate": 24000, "channels": 1, "listeners": 1,
+             "kbps": 63}) is None,
+         "an available hub without a known profile hides the quality row and "
+         "passes"),
+        (audio_problem(
+            {AUDIO_LABEL: {"value": AUDIO_OFF, "title": "no default output"},
+             AUDIO_BITRATE_LABEL: {"value": "—"}},
+            {"available": False, "note": "no default output"}) is not None,
+         "audio bitrate printed while the hub is unavailable is refused"),
+        (audio_problem(
+            {AUDIO_LABEL: {"value": AUDIO_OFF, "title": AUDIO_OFF}},
+            {"available": False}) is None,
+         "an unavailable hub says so and passes without a note"),
+        (audio_problem(
+            {AUDIO_LABEL: {"value": "可用", "title": "no default output"}},
+            {"available": False, "note": "no default output"}) is not None,
+         "an unavailable hub that does not say off is refused"),
+        (audio_problem(
+            {AUDIO_LABEL: {"value": AUDIO_OFF, "title": "stale reason"}},
+            {"available": False, "note": "no default output"}) is not None,
+         "an unavailable hub whose hover text disagrees with the note is "
+         "refused"),
+        (audio_problem({}, {"available": False}) is not None,
+         "a missing audio row on an unavailable host is refused"),
+        (audio_problem({}, None) is None,
+         "a core without an audio block hides all audio rows and passes"),
+        (audio_problem({AUDIO_LABEL: {"value": AUDIO_OFF, "title": AUDIO_OFF}},
+                       None) is not None,
+         "an audio row on a core without an audio block is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1624,6 +1821,41 @@ async def run(args: argparse.Namespace) -> int:
                    f"({state.get('value')}, /api/stats state "
                    f"{pipeline.get('state')!r}, since_frame_ms "
                    f"{pipeline.get('since_frame_ms')} ms)")
+
+            # The live status card also names the loopback hub: format and
+            # listener count when audio is up (with its bitrate and profile),
+            # or the host's own reason when it is down, matching /api/stats.
+            async def audio_ready():
+                metrics = await cdp.eval(METRICS_JS)
+                audio = get_json(core.port, "/api/stats", token).get("audio")
+                if audio_problem(metrics, audio) is not None:
+                    return None
+                return metrics, audio
+
+            try:
+                metrics, audio_stats = await wait_for(
+                    audio_ready, "the loopback audio rows", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                metrics = await cdp.eval(METRICS_JS)
+                audio_stats = get_json(
+                    core.port, "/api/stats", token
+                ).get("audio")
+                fail(
+                    audio_problem(metrics, audio_stats)
+                    or "the live status card has no loopback audio rows"
+                )
+            else:
+                row = metrics.get(AUDIO_LABEL) or {}
+                if audio_stats.get("available") is True:
+                    ok(f"the live status card names loopback audio "
+                       f"({row.get('value')}, /api/stats available: true, "
+                       f"backend {audio_stats.get('backend')!r}, quality "
+                       f"{audio_stats.get('quality')!r})")
+                else:
+                    ok(f"the live status card reports loopback audio off "
+                       f"({row.get('value')}, /api/stats available: false, "
+                       f"note {audio_stats.get('note')!r})")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count

@@ -2,7 +2,7 @@ import { Activity, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
-import { statsAudioQuality } from '../../lib/audio-stats'
+import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
@@ -118,9 +118,12 @@ export function HostStatsSummary() {
     : null
   const measured = Boolean(pipeline?.measured)
 
+  // Loopback hub state: an available hub names its format, listener count
+  // and bitrate; a down hub says so with the host's own reason; an older
+  // core without the block hides the rows instead of printing zeros.
+  const audio = audioVerdict(stats?.audio)
   // Which loopback profile the hub is encoding at, the same value the
-  // settings page edits. A host with audio down, or an older core that does
-  // not report the profile, hides the row instead of guessing the default.
+  // settings page edits; a hub without a reported profile hides the row.
   const audioQuality = statsAudioQuality(stats?.audio?.quality)
   const audioQualityLabel =
     audioQuality === 'high'
@@ -276,8 +279,39 @@ export function HostStatsSummary() {
           label={t('stats.inputBackend')}
           value={stats?.input?.backend || '—'}
         />
-        {audioQualityLabel ? (
-          <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
+        {audio?.available ? (
+          <>
+            <Metric
+              label={t('stats.audio')}
+              value={`${audioFormatText(
+                stats?.audio?.sample_rate ?? 0,
+                stats?.audio?.channels ?? 0,
+                t('stats.mono'),
+                t('stats.stereo'),
+              )} · ${t('stats.listeners', { value: stats?.audio?.listeners ?? 0 })}`}
+              hint={
+                audio.backend
+                  ? t('stats.audioBackendHint', { backend: audio.backend })
+                  : undefined
+              }
+            />
+            <Metric
+              label={t('stats.audioBitrate')}
+              value={formatKbps(stats?.audio?.kbps ?? 0)}
+            />
+            {audioQualityLabel ? (
+              <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
+            ) : null}
+          </>
+        ) : null}
+        {audio?.off ? (
+          // A host with no loopback must not look like one with nobody
+          // listening: name the state and keep the host's reason on hover.
+          <Metric
+            label={t('stats.audio')}
+            value={t('stats.audioOff')}
+            hint={audio.note || undefined}
+          />
         ) : null}
         {clipboard ? (
           <Metric
