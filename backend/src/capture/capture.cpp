@@ -815,10 +815,13 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     const uint64_t now = monotonic_ms();
     if (now - last_mode_log >= 1000) {
       last_mode_log = now;
+      const capture_pacing_stats pacing = pacing_.snapshot(pipeline_now_us());
       std::fprintf(stderr,
                    "host: capture mode streaming=%d epoch=%u avg=%.1f%% "
                    "dragging=%d congested=%d blocked=%d secure=%d ladder=%zu "
-                   "encoder=%d backend=%s kf_requests=%llu kf_starts=%llu\n",
+                   "encoder=%d backend=%s kf_requests=%llu kf_starts=%llu "
+                   "depth=%d queue=%d picked_age_ms=%llu encode_ms=%llu "
+                   "sampled_fps=%.1f encoded_fps=%.1f\n",
                    stream_policy_.streaming ? 1 : 0, stream_policy_.epoch(),
                    stream_policy_.average() * 100.0, dragging ? 1 : 0,
                    congested ? 1 : 0, encoder_blocked ? 1 : 0,
@@ -827,7 +830,11 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
                    static_cast<unsigned long long>(
                        stream_keyframe_requests_.load()),
                    static_cast<unsigned long long>(
-                       stream_keyframe_starts_.load()));
+                       stream_keyframe_starts_.load()),
+                   pacing.depth, pacing.queue_size,
+                   static_cast<unsigned long long>(pacing.picked_age_us / 1000),
+                   static_cast<unsigned long long>(pacing.encode_us / 1000),
+                   pacing.sampled_fps, pacing.encoded_fps);
     }
   }
   if (!stream_policy_.streaming || !stream_encoder_) return nullptr;
@@ -959,6 +966,107 @@ void capture_base::note_build_time(uint64_t us) {
       offset >= kMaxAv1QpOffset && av1_downscale_.load(), monotonic_ms());
 }
 
+void capture_base::start_pacing_worker() {
+  if (pacing_worker_running_.exchange(true)) return;
+  pacing_.reset(target_fps());
+  pacing_worker_ = std::thread([this] {
+    while (pacing_worker_running_.load()) {
+      capture_sample chosen;
+      bool have_chosen = false;
+      bool pick_forced = false;
+      uint64_t pick_age_us = 0;
+      int pick_queue = 0;
+      {
+        std::unique_lock<std::mutex> lock(sample_queue_mutex_);
+        while (pacing_worker_running_.load() && sample_queue_.empty()) {
+          sample_queue_cv_.wait_for(lock, std::chrono::milliseconds(20));
+        }
+        if (!pacing_worker_running_.load()) break;
+        if (sample_queue_.empty()) continue;
+        std::vector<uint64_t> seqs;
+        std::vector<uint64_t> timestamps;
+        seqs.reserve(sample_queue_.size());
+        timestamps.reserve(sample_queue_.size());
+        for (const capture_sample& queued : sample_queue_) {
+          seqs.push_back(queued.seq);
+          timestamps.push_back(queued.ts_us);
+        }
+        const pacing_pick pick = pacing_.pick(
+            seqs, timestamps, last_picked_sample_seq_, pipeline_now_us());
+        if (pick.status == pacing_pick_status::wait) {
+          sample_queue_cv_.wait_for(lock, std::chrono::milliseconds(2));
+          continue;
+        }
+        if (pick.status != pacing_pick_status::ready) {
+          sample_queue_cv_.wait_for(lock, std::chrono::milliseconds(5));
+          continue;
+        }
+        const int end = std::min<int>(pick.index,
+                                      static_cast<int>(sample_queue_.size()) - 1);
+        for (int i = 0; i <= end; ++i) {
+          const std::size_t bytes = sample_queue_.front().pixels.size();
+          if (i == end) chosen = std::move(sample_queue_.front());
+          sample_queue_bytes_ -= bytes;
+          sample_queue_.pop_front();
+        }
+        last_picked_sample_seq_ = static_cast<int64_t>(chosen.seq);
+        pick_forced = pick.forced_latest;
+        pick_age_us = pick.age_us;
+        pick_queue = pick.queue_size;
+        have_chosen = true;
+      }
+      if (!have_chosen) continue;
+      if (pick_forced && std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+        std::fprintf(stderr,
+                     "host: capture pacing forced_latest picked_age_ms=%llu "
+                     "queue=%d\n",
+                     static_cast<unsigned long long>(pick_age_us / 1000),
+                     pick_queue);
+      }
+      const uint64_t start = pipeline_now_us();
+      encode_sample(chosen);
+      const uint64_t end = pipeline_now_us();
+      pacing_.note_encode_done(end > start ? end - start : 0, end);
+    }
+  });
+}
+
+void capture_base::stop_pacing_worker() {
+  if (!pacing_worker_running_.exchange(false)) return;
+  {
+    std::lock_guard<std::mutex> lock(sample_queue_mutex_);
+    sample_queue_.clear();
+    sample_queue_bytes_ = 0;
+  }
+  sample_queue_cv_.notify_all();
+  if (pacing_worker_.joinable()) pacing_worker_.join();
+}
+
+void capture_base::submit_sample(capture_sample sample) {
+  const uint64_t now_us = sample.ts_us != 0 ? sample.ts_us : pipeline_now_us();
+  sample.ts_us = now_us;
+  sample.seq = ++sample_seq_counter_;
+  const std::size_t max_frames = static_cast<std::size_t>(
+      std::clamp(pacing_target_fps() * 3, 8, 180));
+  {
+    std::lock_guard<std::mutex> lock(sample_queue_mutex_);
+    sample_queue_bytes_ += sample.pixels.size();
+    sample_queue_.push_back(std::move(sample));
+    while (sample_queue_.size() > 1) {
+      const capture_sample& front = sample_queue_.front();
+      const bool too_old =
+          front.ts_us < now_us && now_us - front.ts_us > kPacingMaxAgeUs;
+      const bool too_many = sample_queue_.size() > max_frames;
+      const bool too_big = sample_queue_bytes_ > kSampleQueueMaxBytes;
+      if (!too_old && !too_many && !too_big) break;
+      sample_queue_bytes_ -= front.pixels.size();
+      sample_queue_.pop_front();
+    }
+  }
+  pacing_.note_sample(now_us);
+  sample_queue_cv_.notify_one();
+}
+
 void capture_base::publish(std::shared_ptr<captured_frame> frame) {
   stat_frames_.fetch_add(1);
   stat_bytes_.fetch_add(frame->payload.size());
@@ -1014,10 +1122,11 @@ void capture_base::publish(std::shared_ptr<captured_frame> frame) {
   history_bytes_ += frame->payload.size() + frame->av1_payload.size();
   history_.push_back(std::move(frame));
   const uint64_t newest_ts = history_.back()->ts_us;
-  while (history_.size() > kHistoryMaxFrames ||
-         history_bytes_ > kHistoryMaxBytes ||
-         (newest_ts > history_.front()->ts_us &&
-          newest_ts - history_.front()->ts_us > kHistoryMaxAgeUs)) {
+  while (history_.size() > 1 &&
+         (history_.size() > kHistoryMaxFrames ||
+          history_bytes_ > kHistoryMaxBytes ||
+          (newest_ts > history_.front()->ts_us &&
+           newest_ts - history_.front()->ts_us > kHistoryMaxAgeUs))) {
     const auto& oldest = history_.front();
     history_bytes_ -=
         oldest->payload.size() + oldest->av1_payload.size();

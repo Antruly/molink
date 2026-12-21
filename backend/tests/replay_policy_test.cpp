@@ -46,6 +46,23 @@ void test_new_client_requests_keyframe() {
          "old pending frame cannot bootstrap a new client");
 }
 
+void test_skip_to_latest_sends_newest_frame() {
+  using molink::plan_skip_to_latest;
+  // Tiles are self-contained: skipping the backlog must transmit newest.
+  const auto tiles = plan_skip_to_latest(false, false);
+  expect(tiles.send_latest && !tiles.request_keyframe,
+         "tile skip sends the newest frame immediately, not an empty frame");
+  // A stream keyframe is also self-contained and goes out immediately.
+  const auto key = plan_skip_to_latest(true, true);
+  expect(key.send_latest && !key.request_keyframe,
+         "stream skip sends the newest keyframe immediately");
+  // A stream delta with its reference chain skipped needs a fresh keyframe,
+  // never an empty frame or an old history keyframe.
+  const auto delta = plan_skip_to_latest(true, false);
+  expect(!delta.send_latest && delta.request_keyframe,
+         "stream delta skip asks capture for one fresh keyframe");
+}
+
 void test_push_backlog_window() {
   using molink::viewer_backlog_beyond_window;
   constexpr int window = 3;
@@ -253,6 +270,7 @@ int main() {
   test_normal_replay();
   test_slow_client_skips();
   test_new_client_requests_keyframe();
+  test_skip_to_latest_sends_newest_frame();
   test_push_backlog_window();
   test_ack_bookkeeping();
   test_window_holds_send();

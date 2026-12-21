@@ -282,6 +282,10 @@ struct session_info {
   /// enough to recover and stops it from turning each tick into a full-screen
   /// encode that also advances every cell of the tile clock.
   uint64_t last_keyframe_request_ms = 0;
+  /// Epoch microseconds when the capture was last asked for a keyframe. Used
+  /// to accept only a keyframe produced after the request, so a skipped
+  /// stream never restarts from an obsolete history keyframe.
+  uint64_t keyframe_requested_us = 0;
   /// True once this session's own `request-keyframe` reached the capture. The
   /// viewer's first request must not be swallowed by the rate limit above: an
   /// internal recovery path may have set it moments before (a session start,

@@ -1609,6 +1609,17 @@ set_target_properties(molink-core-replay-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME replay_policy COMMAND molink-core-replay-policy-test)
 
+# Sampling -> encoding waterline: the queue never encodes twice, drains to
+# newest when the encoder is slow, keeps depth 3..5 when it is fast, and
+# forces the newest frame when the backlog is older than one second.
+add_executable(molink-core-pacing-policy-test
+  tests/pacing_policy_test.cpp
+)
+target_include_directories(molink-core-pacing-policy-test PRIVATE src)
+set_target_properties(molink-core-pacing-policy-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME pacing_policy COMMAND molink-core-pacing-policy-test)
+
 # video_push.h is included after <windows.h> in api.cpp, where min/max are
 # macros: this unit reproduces that order so the header cannot regress into a
 # Windows-only build failure.

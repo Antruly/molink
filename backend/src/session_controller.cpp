@@ -1777,6 +1777,7 @@ void send_capture_frame(session_transport* transport,
       return;
     }
     session->last_keyframe_request_ms = now;
+    session->keyframe_requested_us = pipeline_now_us();
     opt.capture->request_keyframe();
   };
 
@@ -1791,18 +1792,35 @@ void send_capture_frame(session_transport* transport,
 
   int64_t start_seq = -1;
   if (!session->has_image) {
+    const uint64_t request_now_us = pipeline_now_us();
+    // History keyframes past the 1 s replay window are obsolete, and a
+    // keyframe older than the session's own request cannot answer it (a
+    // skipped stream needs a fresh intra picture, not an old one).
+    const auto keyframe_still_useful = [&](const captured_frame& frame) {
+      if (frame.ts_us != 0 && request_now_us > frame.ts_us &&
+          request_now_us - frame.ts_us > kReplayMaxAgeUs) {
+        return false;
+      }
+      if (session->keyframe_requested_us != 0 &&
+          frame.ts_us < session->keyframe_requested_us) {
+        return false;
+      }
+      return true;
+    };
     // The newest frame is usually a delta. Look back through the short
     // capture history for the keyframe instead of waiting for a fresh one;
     // otherwise a client that misses the exact keyframe moment keeps getting
     // empty frames.
-    start_seq = frame_is_keyframe_for(session, *latest)
+    start_seq = frame_is_keyframe_for(session, *latest) &&
+                        keyframe_still_useful(*latest)
                     ? static_cast<int64_t>(latest->seq)
                     : -1;
     if (start_seq < 0) {
       for (uint32_t back = 0;
            back < kReplayMaxFrames && latest->seq >= back; ++back) {
         const auto candidate = opt.capture->find(latest->seq - back);
-        if (candidate && frame_is_keyframe_for(session, *candidate)) {
+        if (candidate && frame_is_keyframe_for(session, *candidate) &&
+            keyframe_still_useful(*candidate)) {
           start_seq = candidate->seq;
           break;
         }
@@ -1830,6 +1848,7 @@ void send_capture_frame(session_transport* transport,
         if (session->last_keyframe_request_ms == 0 ||
             now - session->last_keyframe_request_ms >= 1000) {
           session->last_keyframe_request_ms = now;
+          session->keyframe_requested_us = pipeline_now_us();
           const std::vector<refresh_rect> full{{0, 0, latest->width,
                                                 latest->height}};
           std::string refresh_error;
@@ -1950,107 +1969,30 @@ void send_capture_frame(session_transport* transport,
   // for a keyframe and restart from it at the rate the viewer can paint.
   // The comparison uses the constant window: it is about how many capture
   // frames a viewer can be behind, not how many pictures it may hold unpainted.
-  bool restart_from_keyframe = false;
   if (viewer_backlog_beyond_window(video_push_clock::kAckWindowFrames, push,
                                    session->frame_ack,
                                    latest->seq - first + 1)) {
-    if (latest->av1_only && !frame_is_keyframe_for(session, *latest)) {
-      // A stream delta references the picture before it, so the backlog
-      // cannot be resumed mid-way. The keyframe the previous tick asked for
-      // is usually already behind the newest picture by the time this tick
-      // runs (a viewer painting 4 fps checks every ~8 capture frames), and
-      // waiting for a keyframe that is "latest right now" never happens:
-      // every tick lands on a delta and asks again. Restart from the newest
-      // keyframe the history still holds instead, and send only that one --
-      // replaying the deltas behind it is the queue this branch exists to
-      // avoid.
-      const int64_t key =
-          newest_keyframe_seq(first, latest->seq, [&](uint32_t seq) {
-            const auto candidate = opt.capture->find(seq);
-            return candidate != nullptr && candidate->av1_only &&
-                   frame_is_keyframe_for(session, *candidate);
-          });
-      if (key >= 0) {
-        if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
-          static thread_local uint64_t last_restart_log_ms = 0;
-          const uint64_t restart_now = now_ms();
-          if (restart_now - last_restart_log_ms >= 1000) {
-            last_restart_log_ms = restart_now;
-            const auto key_frame =
-                opt.capture->find(static_cast<uint32_t>(key));
-            const uint64_t key_now_us = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::system_clock::now().time_since_epoch())
-                    .count());
-            long long key_age_ms = -1;
-            if (key_frame && key_now_us > key_frame->ts_us) {
-              key_age_ms = static_cast<long long>(
-                  (key_now_us - key_frame->ts_us) / 1000);
-            }
-            std::fprintf(stderr,
-                         "host: push restart key=%lld latest=%u last=%lld "
-                         "behind=%u key_age_ms=%lld\n",
-                         static_cast<long long>(key), latest->seq,
-                         static_cast<long long>(last),
-                         latest->seq - static_cast<uint32_t>(key), key_age_ms);
-          }
-        }
-        video_pipeline().note_dropped(latest->seq -
-                                      static_cast<uint32_t>(key) + 1);
-        first = static_cast<uint32_t>(key);
-        restart_from_keyframe = true;
-        // Keep a keyframe in the pipeline for the next restart. The supply is
-        // request-driven (measured: ~2.6 requests and ~2.75 starts a second
-        // against a 5 fps clock), so a tick that only reuses an older keyframe
-        // never asks for the next one and every other tick has nothing the
-        // viewer can decode from.
-        ask_keyframe(200);
-      } else {
-        video_pipeline().note_dropped(latest->seq - first + 1);
-        // A slow viewer needs a fresh keyframe every tick it is behind, not
-        // once a second: the picture it asked for is superseded within ~8
-        // capture frames, and the one-second throttle kept it frozen.
-        ask_keyframe(200);
-        // A viewer that never got the keyframe looks exactly like a host that
-        // sends nothing. Name the wait once a second so the stall is visible in
-        // the host log: the sequence it is stuck behind, how far capture has
-        // moved on, and whether the newest picture is the keyframe it needs.
-        static thread_local uint64_t last_wait_log_ms = 0;
-        const uint64_t wait_now = now_ms();
-        if (wait_now - last_wait_log_ms >= 1000) {
-          last_wait_log_ms = wait_now;
-          const std::vector<uint8_t>* payload =
-              stream_payload_for(session, *latest);
-          const bool payload_kf =
-              payload != nullptr &&
-              protocol::frame_payload_is_keyframe(payload->data(),
-                                                  payload->size());
-          diag().log(diag_level::info, "video.push.wait",
-                     "waiting for a stream keyframe",
-                     {{"last", std::to_string(static_cast<long long>(last))},
-                      {"latest", std::to_string(latest->seq)},
-                      {"missing", std::to_string(latest->seq - first + 1)},
-                      {"keyframe", latest->keyframe ? "1" : "0"},
-                      {"payload_kf", payload_kf ? "1" : "0"},
-                      {"payload_bytes",
-                       std::to_string(payload != nullptr ? payload->size() : 0)},
-                      {"variants", std::to_string(latest->variants.size())},
-                      {"codec", std::to_string(latest->codec)}});
-        }
-        if (!push) {
-          send_empty_frame(transport, session, latest->width, latest->height,
-                           false);
-        }
-        return;
-      }
-    } else {
-      video_pipeline().note_dropped(latest->seq - first);
+    // Drop the backlog, but never the newest picture. Tiles jump to the newest
+    // delta (the tile clock repairs skipped cells). A stream delta references
+    // the previous picture, so skipping its chain needs one fresh keyframe
+    // from capture -- never an old history keyframe and never an empty frame.
+    video_pipeline().note_dropped(latest->seq - first + 1);
+    const skip_to_latest_plan plan = plan_skip_to_latest(
+        latest->av1_only, frame_is_keyframe_for(session, *latest));
+    if (plan.send_latest) {
       first = latest->seq;
+    } else {
+      session->has_image = false;
+      session->last_capture_seq = -1;
+      ask_keyframe(1000);
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
+      return;
     }
   }
-  // A restart sends one intra picture; the frames between it and the newest
-  // capture are deltas the slow viewer could not paint and does not need.
-  const uint32_t last_to_send = restart_from_keyframe ? first : latest->seq;
+  const uint32_t last_to_send = latest->seq;
   const uint32_t missing = last_to_send - first + 1;
 
   const uint64_t now_us = static_cast<uint64_t>(
@@ -2058,73 +2000,114 @@ void send_capture_frame(session_transport* transport,
           std::chrono::system_clock::now().time_since_epoch())
           .count());
   const auto oldest_pending = opt.capture->find(first);
-  // A restart frame is intra-coded: its age is how old the picture is, not
-  // whether the viewer can apply it, so it must not trip the stale-frame
-  // action that would skip to a delta the viewer cannot decode.
   const uint64_t oldest_age_us =
-      !restart_from_keyframe && oldest_pending && now_us > oldest_pending->ts_us
+      oldest_pending && now_us > oldest_pending->ts_us
           ? now_us - oldest_pending->ts_us
           : 0;
   const replay_action action =
       choose_replay_action(missing, oldest_age_us, session->has_image);
+  const char* action_name =
+      action == replay_action::replay
+          ? "replay"
+          : (action == replay_action::skip_to_latest ? "skip_latest"
+                                                      : "keyframe");
+  const uint32_t selected_seq =
+      action == replay_action::replay ? first : latest->seq;
+  const auto selected_frame = opt.capture->find(selected_seq);
+  const uint64_t selected_ts =
+      selected_frame ? selected_frame->ts_us : latest->ts_us;
+  const long long selected_age_ms =
+      now_us > selected_ts
+          ? static_cast<long long>((now_us - selected_ts) / 1000)
+          : 0;
   if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
     static thread_local uint64_t last_action_log = 0;
     const uint64_t action_now = now_ms();
     if (action_now - last_action_log >= 1000) {
       last_action_log = action_now;
       std::fprintf(stderr,
-                   "host: replay action=%d missing=%u oldest_age_us=%llu "
-                   "last=%lld latest=%u\n",
-                   static_cast<int>(action), missing,
+                   "host: replay action=%d name=%s missing=%u "
+                   "oldest_age_us=%llu last=%lld latest=%u selected=%u "
+                   "selected_age_ms=%lld\n",
+                   static_cast<int>(action), action_name, missing,
                    static_cast<unsigned long long>(oldest_age_us),
-                   static_cast<long long>(last), latest->seq);
+                   static_cast<long long>(last), latest->seq, selected_seq,
+                   selected_age_ms);
     }
   }
   if (action == replay_action::skip_to_latest) {
-    // Do not make a slow viewer replay a queue of obsolete deltas. Advance it
-    // to the current capture sequence; the periodic tile clock repairs any
-    // regions that were skipped.
-    video_pipeline().note_dropped(latest->seq - first + 1);
-    session->last_capture_seq = latest->seq;
-    send_empty_frame(transport, session, latest->width, latest->height, false);
-    return;
+    // Discard the obsolete backlog and transmit the newest frame now. A stream
+    // delta whose reference chain was skipped needs a fresh keyframe from
+    // capture; ask (throttled) and wait for it rather than sending an empty
+    // frame or replaying an old history keyframe.
+    video_pipeline().note_dropped(missing);
+    const skip_to_latest_plan plan = plan_skip_to_latest(
+        latest->av1_only, frame_is_keyframe_for(session, *latest));
+    if (!plan.send_latest) {
+      session->has_image = false;
+      session->last_capture_seq = -1;
+      ask_keyframe(1000);
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
+      return;
+    }
+    first = latest->seq;
   }
   if (action == replay_action::request_keyframe) {
     session->last_capture_seq = -1;
-    ask_keyframe();
-    send_empty_frame(transport, session, latest->width, latest->height, false);
+    ask_keyframe(1000);
+    if (!push) {
+      send_empty_frame(transport, session, latest->width, latest->height,
+                       false);
+    }
     return;
   }
 
 
-  for (uint32_t seq = first; seq <= last_to_send; ++seq) {
+  uint32_t seq = first;
+  while (seq <= last_to_send) {
     const std::shared_ptr<const captured_frame> frame = opt.capture->find(seq);
     if (!frame) {
       if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
         std::fprintf(stderr, "host: replay missing frame seq=%u\n", seq);
       }
       // The replay history has evicted this frame. A viewer with a valid base
-      // can skip to the latest capture and repair stale cells from tile_clock;
-      // a new viewer still needs a keyframe to establish its base image.
+      // can jump to the newest picture (tile clock repairs skipped cells); a
+      // stream delta that lost its reference chain needs a fresh keyframe.
       if (session->has_image) {
         video_pipeline().note_dropped(latest->seq - seq + 1);
-        session->last_capture_seq = latest->seq;
+        if (latest->av1_only &&
+            !frame_is_keyframe_for(session, *latest)) {
+          session->has_image = false;
+          session->last_capture_seq = -1;
+          ask_keyframe(1000);
+          if (!push) {
+            send_empty_frame(transport, session, latest->width, latest->height,
+                             false);
+          }
+          return;
+        }
+        // Jump to the newest frame instead of dropping the whole tick.
+        seq = latest->seq;
+        continue;
+      }
+      session->has_image = false;
+      session->last_capture_seq = -1;
+      ask_keyframe(1000);
+      if (!push) {
         send_empty_frame(transport, session, latest->width, latest->height,
                          false);
-        return;
       }
-      session->last_capture_seq = -1;
-      ask_keyframe();
-      send_empty_frame(transport, session, latest->width, latest->height,
-                       false);
       return;
     }
     if (now_us > frame->ts_us && now_us - frame->ts_us > 1000000ULL) {
       // The client missed this and everything after it. If it already has a
-      // picture, patch just the missed rectangles from the current pixels;
-      // that is far cheaper than a keyframe on a bad link. With no picture
-      // yet, only a keyframe can bootstrap it.
-      if (session->has_image) {
+      // picture on the tile path, patch just the missed rectangles from the
+      // current pixels; that is far cheaper than a keyframe on a bad link.
+      // A stream delta cannot be patched from tiles: ask for a fresh keyframe.
+      if (session->has_image && !latest->av1_only) {
         std::vector<refresh_rect> rects;
         for (uint32_t s = static_cast<uint32_t>(last) + 1;
              s <= latest->seq && rects.size() < 64; ++s) {
@@ -2159,8 +2142,11 @@ void send_capture_frame(session_transport* transport,
       }
       session->has_image = false;
       session->last_capture_seq = -1;
-      ask_keyframe();
-      send_empty_frame(transport, session, latest->width, latest->height, false);
+      ask_keyframe(1000);
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
       return;
     }
     if (frame->av1_only && !frame_decodable(session, *frame)) {
@@ -2170,8 +2156,11 @@ void send_capture_frame(session_transport* transport,
       // capture because not every session supports it.
       session->has_image = false;
       session->last_capture_seq = -1;
-      ask_keyframe();
-      send_empty_frame(transport, session, frame->width, frame->height, false);
+      ask_keyframe(1000);
+      if (!push) {
+        send_empty_frame(transport, session, frame->width, frame->height,
+                         false);
+      }
       return;
     }
     if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
@@ -2215,7 +2204,7 @@ void send_capture_frame(session_transport* transport,
     // Treat it as "nothing to send"; only a viewer without a picture still
     // needs a keyframe.
     if (frame->av1_only && frame->av1_payload.empty()) {
-      if (!session->has_image) ask_keyframe();
+      if (!session->has_image) ask_keyframe(1000);
       return;
     }
     const frame_send_outcome outcome =
@@ -2274,6 +2263,7 @@ void send_capture_frame(session_transport* transport,
           static_cast<int>(session->unacked_sent.size());
     }
     if (frame_is_keyframe_for(session, *frame)) session->has_image = true;
+    ++seq;
   }
 }
 

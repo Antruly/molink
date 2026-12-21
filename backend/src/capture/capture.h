@@ -11,12 +11,14 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "capture/av1_encoder.h"
 #include "platform/display_awake.h"
 #include "platform/display_layout.h"
 #include "capture/frame_budget.h"
+#include "capture/pacing_policy.h"
 #include "capture/pipeline_stats.h"
 #include "capture/stream_policy.h"
 #include "capture/frame_encode.h"
@@ -155,6 +157,28 @@ struct captured_frame {
     std::vector<uint8_t> payload;
   };
   std::vector<stream_variant> variants;
+};
+
+/// One raw sampled picture travelling from a capture backend's sampler to its
+/// encoder thread through the paced sample queue.
+struct capture_sample {
+  uint64_t seq = 0;  ///< sampler sequence assigned by submit_sample()
+  uint64_t ts_us = 0;  ///< sampling completion, epoch microseconds
+  uint64_t capture_start_us = 0;
+  uint64_t capture_done_us = 0;
+  uint64_t trigger_us = 0;
+  capture_trigger trigger = capture_trigger::timer;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  uint16_t tile = 0;
+  bool force_keyframe = false;
+  /// Optional dirty rectangle (X11 partial reads, DXGI changed rect).
+  bool has_damage = false;
+  int damage_x = 0;
+  int damage_y = 0;
+  int damage_w = 0;
+  int damage_h = 0;
+  std::vector<uint8_t> pixels;
 };
 
 /// The pointer cursor as the display reports it. Cursor pixels are not part of
@@ -611,7 +635,9 @@ class capture_source {
 /// request flag, running flag.
 class capture_base : public capture_source {
  public:
-  explicit capture_base(int fps = 15) : target_fps_(clamp_fps(fps)) {}
+  explicit capture_base(int fps = 15) : target_fps_(clamp_fps(fps)) {
+    pacing_.set_target_fps(target_fps_.load());
+  }
 
   std::shared_ptr<const captured_frame> latest() const override;
   std::shared_ptr<const captured_frame> find(uint32_t seq) const override;
@@ -628,8 +654,24 @@ class capture_base : public capture_source {
   }
   void set_active(bool active) override;
   bool active() const override { return active_.load(); }
-  void set_target_fps(int fps) override { target_fps_.store(clamp_fps(fps)); }
+  void set_target_fps(int fps) override {
+    const int clamped = clamp_fps(fps);
+    target_fps_.store(clamped);
+    pacing_.set_target_fps(clamped);
+  }
   int target_fps() const override { return target_fps_.load(); }
+  /// Sampling target after the queue-pressure closed loop (<= target_fps()).
+  int pacing_target_fps() const {
+    const int base = target_fps_.load();
+    const double scale = pacing_.sampling_scale();
+    const int scaled = static_cast<int>(base * scale + 0.5);
+    return clamp_fps(scaled);
+  }
+  capture_pacing_policy& pacing_policy() { return pacing_; }
+  const capture_pacing_policy& pacing_policy() const { return pacing_; }
+  capture_pacing_stats pacing_stats(uint64_t now_us) const {
+    return pacing_.snapshot(now_us);
+  }
   void set_quality(quality_mode mode) override {
     // Repeated pushes of the same preset (the viewer re-sends it whenever its
     // frame rate changes) must not restart the encoder-quality adaptation,
@@ -1083,6 +1125,19 @@ class capture_base : public capture_source {
   void note_input_trigger(uint64_t& trigger_us, capture_trigger& trigger) const;
 
   void publish(std::shared_ptr<captured_frame> frame);
+  /// Starts/stops the shared encoder worker used by backends that separate
+  /// sampling from encoding. The worker picks samples at the waterline depth
+  /// and calls encode_sample().
+  void start_pacing_worker();
+  void stop_pacing_worker();
+  /// Sampler side: pushes one raw sample into the bounded queue (keeps newest).
+  void submit_sample(capture_sample sample);
+  /// Encoder side: encodes the chosen sample. Backends that use the worker
+  /// override this; the default ignores the sample.
+  virtual bool encode_sample(const capture_sample& sample) {
+    (void)sample;
+    return false;
+  }
   /// Records the CPU time spent building/encoding one frame (EMA, 1/8 weight).
   void note_build_time(uint64_t us);
   /// Updates the per-cell freshness grid from a published frame's tiles.
@@ -1150,6 +1205,20 @@ class capture_base : public capture_source {
   uint64_t av1_full_screen_until_us_ = 0;
   /// Tile <-> AV1 stream hand-over, fed once per frame.
   stream_policy stream_policy_;
+  /// Sampling -> encoding waterline state: depth, queue depth, picked-frame
+  /// age, sampled/encoded rates. Fed by each backend's sampler/encoder pair.
+  capture_pacing_policy pacing_;
+  /// Raw sample queue between a backend's sampling loop and the worker.
+  std::mutex sample_queue_mutex_;
+  std::condition_variable sample_queue_cv_;
+  std::deque<capture_sample> sample_queue_;
+  std::size_t sample_queue_bytes_ = 0;
+  uint64_t sample_seq_counter_ = 0;
+  int64_t last_picked_sample_seq_ = -1;
+  std::thread pacing_worker_;
+  std::atomic<bool> pacing_worker_running_{false};
+  static constexpr std::size_t kSampleQueueMaxBytes =
+      128u * 1024u * 1024u;
   /// Mirror of stream_policy_.epoch() for other threads (session layer).
   std::atomic<uint32_t> stream_epoch_{0};
   /// Adaptive switching stands down until this deadline: a send was refused,

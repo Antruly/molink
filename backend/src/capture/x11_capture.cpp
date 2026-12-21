@@ -215,12 +215,15 @@ class x11_capture final : public capture_base {
       err = init_error;
       return false;
     }
+    start_pacing_worker();
     return true;
   }
 
   void stop() override {
     running_.store(false);
+    notify_wake();
     if (thread_.joinable()) thread_.join();
+    stop_pacing_worker();
   }
 
   std::string backend() const override {
@@ -325,7 +328,7 @@ class x11_capture final : public capture_base {
               .count());
     };
     const auto frame_interval_us = [this]() -> int64_t {
-      return 1000000 / (std::max)(1, target_fps());
+      return 1000000 / (std::max)(1, pacing_target_fps());
     };
     // Cadence while the desktop is not changing. A viewer is attached (without
     // one the loop sleeps below), so the screen still has to be sampled to
@@ -777,7 +780,6 @@ class x11_capture final : public capture_base {
     width_ = info.width;
     height_ = info.height;
     frame_.clear();
-    previous_.clear();
     have_previous_ = false;
     return setup_image(err);
   }
@@ -1110,7 +1112,25 @@ class x11_capture final : public capture_base {
     compose_damage(frame_.data(), width_, height_, patch.data(), region);
     note_grab(false, static_cast<uint16_t>(region.width),
               static_cast<uint16_t>(region.height));
-    return publish_frame(false, err, produced, &region);
+    capture_sample sample;
+    sample.ts_us = epoch_us();
+    sample.capture_start_us = capture_start_us_;
+    sample.capture_done_us = capture_done_us_;
+    sample.trigger_us = trigger_us_;
+    sample.trigger = trigger_;
+    sample.width = width_;
+    sample.height = height_;
+    sample.tile = static_cast<uint16_t>(
+        std::max<int>(64, options_.tile_size == 0 ? 256 : options_.tile_size));
+    sample.has_damage = true;
+    sample.damage_x = region.x;
+    sample.damage_y = region.y;
+    sample.damage_w = region.width;
+    sample.damage_h = region.height;
+    sample.pixels = frame_;
+    submit_sample(std::move(sample));
+    produced = true;
+    return true;
   }
 
   bool capture_full(bool keyframe, std::string& err, bool& produced) {
@@ -1140,11 +1160,22 @@ class x11_capture final : public capture_base {
     frame_ = std::move(pixels);
     capture_done_us_ = epoch_us();
     note_grab(true, width_, height_);
-    if (keyframe || size_changed || previous_.size() != frame_.size()) {
-      previous_.assign(frame_.size(), 0);
-      have_previous_ = false;  // every tile goes into the keyframe
-    }
-    return publish_frame(keyframe || size_changed, err, produced);
+    have_previous_ = true;
+    capture_sample sample;
+    sample.ts_us = capture_done_us_;
+    sample.capture_start_us = capture_start_us_;
+    sample.capture_done_us = capture_done_us_;
+    sample.trigger_us = trigger_us_;
+    sample.trigger = trigger_;
+    sample.width = width_;
+    sample.height = height_;
+    sample.tile = static_cast<uint16_t>(
+        std::max<int>(64, options_.tile_size == 0 ? 256 : options_.tile_size));
+    sample.force_keyframe = keyframe || size_changed;
+    sample.pixels = frame_;
+    submit_sample(std::move(sample));
+    produced = true;
+    return true;
   }
 
   /// Publishes one grab. `produced` says a frame went out: a sample that found
@@ -1157,37 +1188,48 @@ class x11_capture final : public capture_base {
   /// changed; a full read passes nullptr and still compares every tile, which
   /// keeps the periodic refresh as the safety net for a compositor that
   /// forgets to report damage.
-  bool publish_frame(bool keyframe, std::string& err, bool& produced,
-                     const damage_rect* region = nullptr) {
-    produced = false;
-    const uint16_t tile = std::max<uint16_t>(
-        64, options_.tile_size == 0 ? 256 : options_.tile_size);
-    const std::size_t stride = static_cast<std::size_t>(width_) * 4;
-
-    if (previous_.size() != frame_.size()) {
-      previous_.assign(frame_.size(), 0);
-      have_previous_ = false;
+  bool encode_sample(const capture_sample& sample) override {
+    const uint16_t width = sample.width;
+    const uint16_t height = sample.height;
+    const uint16_t tile =
+        sample.tile != 0
+            ? sample.tile
+            : static_cast<uint16_t>(
+                  std::max<int>(64, options_.tile_size == 0 ? 256
+                                                            : options_.tile_size));
+    const std::size_t stride = static_cast<std::size_t>(width) * 4;
+    if (sample.pixels.size() != stride * height) return false;
+    const bool keyframe =
+        sample.force_keyframe || previous_.size() != sample.pixels.size();
+    if (previous_.size() != sample.pixels.size()) {
+      previous_.assign(sample.pixels.size(), 0);
     }
 
+    damage_rect region;
     tile_dirty_rect dirty;
-    if (!keyframe && region != nullptr && !region->empty()) {
-      dirty.x = region->x;
-      dirty.y = region->y;
-      dirty.width = region->width;
-      dirty.height = region->height;
+    if (!keyframe && sample.has_damage && sample.damage_w > 0 &&
+        sample.damage_h > 0) {
+      region.x = sample.damage_x;
+      region.y = sample.damage_y;
+      region.width = sample.damage_w;
+      region.height = sample.damage_h;
+      dirty.x = region.x;
+      dirty.y = region.y;
+      dirty.width = region.width;
+      dirty.height = region.height;
       dirty.valid = true;
     }
-    const uint32_t tiles_on_screen = total_tiles(width_, height_, tile);
+    const uint32_t tiles_on_screen = total_tiles(width, height, tile);
     uint32_t scanned = 0;
     if (!keyframe) {
       scanned = dirty.valid
-                    ? tiles_overlapping(*region, width_, height_, tile)
+                    ? tiles_overlapping(region, width, height, tile)
                     : tiles_on_screen;
     }
     note_tile_scan(scanned, tiles_on_screen);
 
     std::vector<protocol::tile_blob> tiles;
-    build_changed_tiles(frame_.data(), stride, width_, height_, tile,
+    build_changed_tiles(sample.pixels.data(), stride, width, height, tile,
                         previous_.data(), keyframe,
                         dirty.valid ? &dirty : nullptr,
                         /*force_opaque=*/false,
@@ -1197,8 +1239,7 @@ class x11_capture final : public capture_base {
       // The screen read after the pending input had nothing to send: clear it
       // the way publish() would, or the input path keeps asking for captures
       // at the minimum gap for an event the viewer already saw the result of.
-      note_input_served(capture_start_us_);
-      have_previous_ = true;
+      note_input_served(sample.capture_start_us);
       return true;
     }
 
@@ -1208,8 +1249,8 @@ class x11_capture final : public capture_base {
     header.codec = static_cast<uint8_t>(protocol::codec::bgra);
     header.flags = keyframe ? protocol::kFrameFlagKeyframe
                             : protocol::kFrameFlagPartial;
-    header.screen_w = width_;
-    header.screen_h = height_;
+    header.screen_w = width;
+    header.screen_h = height;
     header.tile_w = tile;
     header.tile_h = tile;
 
@@ -1229,14 +1270,12 @@ class x11_capture final : public capture_base {
     encoding.av1_full_frame = quality_av1_full_frame();
     encoding.av1_full_screen_until_us = av1_full_screen_until();
     bool stream_keyframe = false;
-    encoding.av1_stream = stream_for_frame(tiles, header.screen_w,
-                                           header.screen_h, stream_keyframe);
+    encoding.av1_stream =
+        stream_for_frame(tiles, header.screen_w, header.screen_h,
+                         stream_keyframe);
     encoding.av1_stream_keyframe = stream_keyframe;
     encoding.av1_stream_qp = quality_av1_qp_stream();
     encoding.stream_only = stream_only_mode();
-    // A viewer that cannot decode the primary gets the second rung of the
-    // ladder from the same picture. The encoder is built on demand and kept,
-    // and the tile set is copied before the primary encode consumes it.
     const bool want_secondary =
         encoding.av1_stream != nullptr && secondary_stream_possible();
     std::vector<protocol::tile_blob> tiles_backup;
@@ -1246,17 +1285,18 @@ class x11_capture final : public capture_base {
     bool held = false;
 
     std::vector<uint8_t> payload;
-    if (!encode_capture_frame(header, tiles, encoding, frame_.data(), stride, payload,
-                           &av1_payload, err, &av1_only, &held)) {
-      // A held stream picture produces no packet; skip the publish entirely
-      // (and leave the capture sequence untouched).
+    std::string err;
+    if (!encode_capture_frame(header, tiles, encoding, sample.pixels.data(),
+                              stride, payload, &av1_payload, err, &av1_only,
+                              &held)) {
       return false;
     }
     std::vector<captured_frame::stream_variant> variants;
     bool secondary_keyframe = false;
     av1_stream_encoder* secondary =
-        (want_secondary && av1_only) ? secondary_stream_encoder(secondary_keyframe)
-                                     : nullptr;
+        (want_secondary && av1_only)
+            ? secondary_stream_encoder(secondary_keyframe)
+            : nullptr;
     if (av1_only && secondary != nullptr) {
       std::vector<protocol::tile_blob> tiles_second = tiles_backup;
       encode_options second = encoding;
@@ -1273,7 +1313,7 @@ class x11_capture final : public capture_base {
       std::string second_error;
       bool second_only = false;
       if (encode_capture_frame(second_header, tiles_second, second,
-                               frame_.data(), stride, second_payload,
+                               sample.pixels.data(), stride, second_payload,
                                &second_stream, second_error, &second_only) &&
           second_only && second_stream.size() > 6) {
         captured_frame::stream_variant variant;
@@ -1293,16 +1333,16 @@ class x11_capture final : public capture_base {
         publish_capture_seq(frame_seq, payload, av1_payload);
     auto frame = std::make_shared<captured_frame>();
     frame->seq = published_seq;
-    frame->ts_us = epoch_us();
-    frame->capture_start_us = capture_start_us_;
-    frame->capture_done_us = capture_done_us_;
+    frame->ts_us = encode_end_us;
+    frame->capture_start_us = sample.capture_start_us;
+    frame->capture_done_us = sample.capture_done_us;
     frame->encode_start_us = encode_start_us;
     frame->encode_end_us = encode_end_us;
-    frame->trigger = trigger_;
-    frame->trigger_us = trigger_us_;
+    frame->trigger = sample.trigger;
+    frame->trigger_us = sample.trigger_us;
     frame->keyframe = keyframe;
-    frame->width = width_;
-    frame->height = height_;
+    frame->width = width;
+    frame->height = height;
     frame->tile_w = tile;
     frame->tile_h = tile;
     frame->codec = header.codec;
@@ -1311,9 +1351,6 @@ class x11_capture final : public capture_base {
     frame->av1_only = av1_only;
     frame->variants = std::move(variants);
     publish(std::move(frame));
-
-    have_previous_ = true;
-    produced = true;
     return true;
   }
 
