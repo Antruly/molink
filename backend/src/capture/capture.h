@@ -521,6 +521,13 @@ class capture_source {
   /// path. A session that joins now must wait for a stream keyframe instead of
   /// replaying the tile keyframe, which is the expensive full-screen one.
   virtual bool stream_on() const { return false; }
+  /// True while "仅使用视频流" is pinned on and the source is about to produce
+  /// stream frames, but has not produced one yet (only the pre-viewer warm-up
+  /// tile frame exists). A joining session waits for the stream keyframe
+  /// instead of replaying that tile frame. False once the encoder rolled back
+  /// (no stream will come), so a host without a usable encoder still falls
+  /// back to the tile picture.
+  virtual bool stream_fallback_pending() const { return false; }
   /// The label for what the picture path currently uses: "tiles", "av1",
   /// "h264", "vp9" or "vp8". Reported to the viewer in the `session-preset`
   /// reply; advisory, never used to pick an encoder.
@@ -927,6 +934,10 @@ class capture_base : public capture_source {
   bool stream_on() const override {
     if (stream_nudge_until_.load() > monotonic_ms()) return true;
     return stream_live_.load();
+  }
+  bool stream_fallback_pending() const override {
+    return stream_always_.load() && stream_fallback_.load() &&
+           !stream_force_latched_.load();
   }
   std::string stream_codec_name() const override {
     if (!stream_live_.load()) return "tiles";

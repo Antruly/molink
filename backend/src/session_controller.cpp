@@ -1833,8 +1833,12 @@ void send_capture_frame(session_transport* transport,
     // Only while the newest frame really is a stream frame: a capture whose
     // encoder fell back to tiles (or whose viewer set cannot decode the
     // stream) must let the session start from the tile keyframe, otherwise
-    // it waits for a keyframe that will never be produced.
-    if (opt.capture->stream_on() && latest->av1_only) {
+    // it waits for a keyframe that will never be produced. A stream-pinned
+    // host that has not had a viewer yet only has its pre-viewer warm-up tile
+    // frame cached; stream_fallback_pending() reports that the first stream
+    // keyframe is coming, so wait for it instead of replaying that tile.
+    if ((opt.capture->stream_on() && latest->av1_only) ||
+        (opt.capture->stream_fallback_pending() && !latest->av1_only)) {
       const std::shared_ptr<const captured_frame> start =
           opt.capture->find(static_cast<uint32_t>(start_seq));
       if (!start || !start->av1_only) {

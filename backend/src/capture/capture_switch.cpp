@@ -291,6 +291,14 @@ bool capture_switch::stream_on() const {
   return result;
 }
 
+bool capture_switch::stream_fallback_pending() const {
+  bool result = false;
+  with([&result](const capture_source& s) {
+    result = s.stream_fallback_pending();
+  });
+  return result;
+}
+
 std::string capture_switch::stream_codec_name() const {
   std::string result = "tiles";
   with([&result](const capture_source& s) {
