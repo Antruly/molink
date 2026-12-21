@@ -283,6 +283,30 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-22（流模式覆盖冲突回退平铺，只声明 H.264 的观看端不再收不到帧）
+
+- 0.13.36 起 supervisor 的编码器门在 `video_mode=stream` 且观众声明了解码器却无可用 plan
+  （覆盖冲突：观众只声明 H.264，而本机只有 VP9/AV1 编码器；或本机没有流编码器）时仍保留
+  主机编码器并保持兜底 ladder，捕获层继续产出观众解不了的流；会话层 `stream_payload_for`
+  对该观众返回空、`stream_only_mode()` 又挡住平铺帧，观看端一帧都收不到。CI 的
+  `quic_probe --video-soak`（hello 只声明 H.264）与 Windows 功能套件的桌面会话
+  （hello 不声明编码器、主机无流编码器）因此自 0.13.36 起连续失败，main 上的 `Functional`
+  一直是红的。
+- `evaluate_stream_gate` 恢复 0.13.3 的规则：`declared_without_plan` 的覆盖冲突不保留编码器、
+  关闭兜底 ladder（安全桌面例外，它不能平铺）；没有观众声明时仍保留本机全部编码器，流模式
+  不平铺。supervisor 在冲突且非安全桌面时关闭本 tick 的 `stream_always`，捕获层于是走平铺。
+- `stream_only_mode()`（`capture_base` 与 `capture_switch`）要求允许的编码器集合非空：主机
+  完全没有流编码器时捕获层回滚到平铺，会话层不再拦平铺帧。
+- 证据：本机合成源复现（`video_mode=stream`、`stream_codec=auto`，6 秒）改前只声明
+  `h264` 的观看端 0 帧，改后 112 帧平铺；只声明 `vp9` 与不声明编码器的查看端仍是 160+ 帧
+  VP9 流。CI 同参数的 `tools/quic_probe.py --core build-quic/molink-core --no-bootstrap
+  --loss 0.03 --reorder 0.01 --video-soak 8 --min-frames 20` 改前
+  `FAIL: no video frame arrived in 8 s`，改后
+  `video: 120 frames in 8.0 s (15.0 fps), max gap 157 ms, 163.1 KiB/frame, first frame 123 ms`
+  与 `quic probe: PASS`；`tools/stream_probe.py` `STREAM PROBE: PASS`（92 vp9 帧、0 回滚）；
+  `ctest` 142 项 142 通过（6 项环境 skip）；`video_mode_test` 的覆盖冲突用例改为断言回退平铺。
+- 版本 0.13.40。
+
 ### 2026-12-21（X11 分屏探针改从 /healthz 读采集后端）
 
 - `tools/display_probe.py` 在 `--source x11` 下判断采集后端时，原来只读 core 的

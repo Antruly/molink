@@ -8233,6 +8233,13 @@ void session_supervisor::run() {
         options_.capture->set_stream_plan(gate.keep_av1, gate.keep_vp9,
                                           gate.keep_vp8, gate.keep_h264,
                                           gate.fallback);
+        // A coverage conflict (a viewer declared decoders this host cannot
+        // encode) hands the picture back to tiles: leave the stream-only
+        // promise off this tick, otherwise capture keeps walking the host
+        // ladder and sends a stream the viewer cannot decode.
+        if (declared_without_plan && !secure_desktop) {
+          options_.capture->set_stream_always(false);
+        }
       }
       // An explicit encoder is a lock: it also overrides a "tiles" video
       // mode. Only the explicit "tiles" preference itself means tiles.

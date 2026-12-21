@@ -330,7 +330,9 @@ void capture_switch::set_stream_plan(bool av1, bool vp9, bool vp8, bool h264,
 }
 
 bool capture_switch::stream_only_mode() const {
-  return stream_always_.load() && active_.load();
+  return stream_always_.load() && active_.load() &&
+         (av1_stream_allowed_.load() || h264_stream_allowed_.load() ||
+          vp9_stream_allowed_.load() || vp8_stream_allowed_.load());
 }
 
 void capture_switch::set_av1_enabled(bool enabled) {

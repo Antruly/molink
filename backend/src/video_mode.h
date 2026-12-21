@@ -193,17 +193,25 @@ inline stream_gate_result evaluate_stream_gate(
           break;
       }
     }
-  } else if (out.pinned_stream_mode) {
-    // Never hand a stream-only host an empty allowed set: keep every encoder
-    // this machine can actually run (AV1 also respects the host switch). The
-    // capture then walks the host fallback ladder instead of settling on
-    // tiles.
+  } else if (out.pinned_stream_mode && !out.declared_without_plan) {
+    // Keep every encoder this machine can actually run (AV1 also respects the
+    // host switch) when the plan is missing rather than conflicted: no hello
+    // codec flags yet, an idle viewer dropped from the registry or a 4:4:4
+    // request. The capture then walks the host fallback ladder instead of
+    // settling on tiles.
+    //
+    // A viewer that did declare decoders and still has no usable plan is a
+    // coverage conflict (it asked for a codec this host cannot encode). Handing
+    // it a stream in another codec leaves it with a picture it cannot decode,
+    // so that case keeps the tiles fallback. The secure desktop cannot fall
+    // back to tiles and keeps the whole host ladder.
     out.keep_av1 = av1_enabled && host.av1;
     out.keep_vp9 = host.vp9;
     out.keep_vp8 = host.vp8;
     out.keep_h264 = host.h264;
   }
-  out.fallback = out.pinned_stream_mode;
+  out.fallback =
+      out.pinned_stream_mode && (!out.declared_without_plan || secure_desktop);
   return out;
 }
 

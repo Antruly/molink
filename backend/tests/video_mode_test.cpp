@@ -376,7 +376,9 @@ void test_stream_mode_gate_never_empties_allowed() {
     expect(gate.fallback, "stream mode enables the host fallback ladder");
   }
 
-  // 2. A viewer that declares a codec the host cannot serve: still no tiles.
+  // 2. A viewer that declares a codec the host cannot serve: the tiles
+  // fallback stays, otherwise the viewer gets a stream in a codec it cannot
+  // decode (a black picture).
   {
     host_stream_caps h264_host;
     h264_host.h264 = true;
@@ -389,10 +391,8 @@ void test_stream_mode_gate_never_empties_allowed() {
     expect(!gate.plan.usable, "a coverage conflict has no usable plan");
     expect(gate.declared_without_plan, "the conflict is recorded");
     expect(gate.stream_allowed, "stream_allowed survives a coverage conflict");
-    expect(gate.keep_h264 && !gate.keep_vp9,
-           "the host keeps only the encoders it can actually run");
-    expect(gate.has_keep() && gate.fallback,
-           "the host fallback ladder stays enabled");
+    expect(!gate.has_keep(), "a coverage conflict hands the picture back to tiles");
+    expect(!gate.fallback, "the host fallback ladder is off on a coverage conflict");
   }
 
   // 3. A 4:4:4 / truecolour request does not park the plan at unusable.
