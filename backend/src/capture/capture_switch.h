@@ -80,6 +80,7 @@ class capture_switch final : public capture_source {
   void request_stream(uint64_t ms) override;
   bool stream_on() const override;
   std::string stream_codec_name() const override;
+  bool stream_fallback_pending() const override;
   void set_stream_always(bool always) override;
   void set_stream_fallback(bool allowed) override;
   void set_av1_enabled(bool enabled) override;

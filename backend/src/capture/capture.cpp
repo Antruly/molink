@@ -415,11 +415,20 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
                                     : (locked ? "pinned-codec" : "forced");
     stream_policy_.armed = true;
     mode_changed = try_force_stream();
-  } else if (stream_always && stream_fallback) {
+  } else if (stream_always && stream_fallback && active_.load()) {
     // "仅使用视频流" with the auto codec: the stream is the picture even
     // before the supervisor has a viewer plan (no hello codecs yet, a caps
     // race, or an idle viewer dropped from the registry). The capture walks
     // the host's own backend ladder below until a real plan arrives.
+    //
+    // Only while a viewer is watching. Every source publishes a warm-up
+    // frame before anyone connects so the welcome message can report the
+    // screen size; forcing the stream for that frame built a full video
+    // encoder (VP9 ~40MB, three worker threads) on an idle host with the
+    // default "stream" video mode and kept it allocated for the rest of the
+    // process. With no viewer the stream is not being sent anywhere; the
+    // first frame after a viewer joins is still published as the stream
+    // because active_ turns the branch on.
     switch_trigger = "video-mode";
     stream_policy_.note(moving, now, /*allow_switch=*/false);
     stream_policy_.exiting = false;
