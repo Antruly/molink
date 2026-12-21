@@ -274,7 +274,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
   恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），0.13.23 在逐会话行
-  恢复了视频流帧数/字节与音频包数/字节（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -392,6 +392,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `ok: the session row counts the video this viewer received (22 frames / 35551 B on the page,
   23 / 35979 on /api/stats) and hides audio, which hello did not ask for`；把视频行条件改成
   永假的变异重编前端后同一探针报 `FAIL: row shows no video traffic`，恢复后 PASS。
+- 0.13.24 在摘要卡逐会话行补上查看端往返时延：`HostStatsSummary` 在查看端上报过健康样本
+  （`viewer.age_ms > 0`）时在会话行显示「RTT N ms」（与完整卡片同一个 `stats.rtt` 文案），
+  带 `data-session-rtt` 供探针定位；查看端尚未上报时整项隐藏，不打印误导的 0 ms。
+  `tools/session_kick_page_probe.py` 在媒体流量断言后先确认行上没有 RTT，再按协议发
+  `{"type":"viewer","fps":30,"dropped":0,"rx":12000,"rtt":42}`，等待 `/api/stats` 的
+  `viewer.age_ms > 0` 且行上的 `data-session-rtt` 与文案（`RTT 42 ms`）和 API 的
+  `viewer.rtt_ms` 一致；`--self-test` 40 项（新增 6 项，覆盖缺行、数值不符、缺单位、
+  未上报却打印与未上报时不显示）。本机（0.13.24 构建）`SESSION KICK PAGE PROBE: PASS`，
+  新增检查 `ok: the session row shows no RTT before the viewer reports one` 与
+  `ok: the session row shows the viewer's reported RTT (RTT 42 ms, /api/stats 42.0 ms)`；
+  把会话行的显示条件改成永假的变异重编前端后同一探针报
+  `FAIL: row shows no RTT although the viewer reported 42 ms`，还原后 PASS；
+  `npm test` 596 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.24。
 
 ## 4. Telegram 通知
 
