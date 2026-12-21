@@ -58,14 +58,17 @@ class copy_claim {
       // The poll announces one value once; a second poll for the same value is
       // the same copy as far as this host is concerned.
       if (source == copy_source::poll) return false;
-      // The platform generation names the copy itself: a watcher notice that
-      // arrives late (a slow reader, or a busy machine) for the copy the poll
-      // already claimed is still that copy, however long it took.
-      if (generation != 0 && generation == generation_) return false;
-      // The watcher only stands down for the copy the poll just sent, or for
-      // the text that already travelled with the picture.
-      if (recent && (source_ == copy_source::poll ||
-                     source_ == copy_source::image)) {
+      // When both notices carry a platform generation, the generation names
+      // the copy itself: the same one is the same copy however late it arrives
+      // (a slow reader, or a busy machine), and a new one is a fresh copy even
+      // inside the time window.
+      if (generation != 0 && generation_ != 0) {
+        if (generation == generation_) return false;
+      } else if (recent && (source_ == copy_source::poll ||
+                            source_ == copy_source::image)) {
+        // Without generations on both sides the watcher only stands down for
+        // the copy the poll just sent, or for the text that already travelled
+        // with the picture.
         return false;
       }
     }

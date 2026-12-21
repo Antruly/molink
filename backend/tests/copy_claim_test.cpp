@@ -97,6 +97,35 @@ void test_different_value_inside_window() {
          "going back to the previous value is a new copy too");
 }
 
+/// A picture announce names the copy's generation too, so the text notice for
+/// that selection is the same copy even when the watcher arrives after the
+/// window; a newer generation is a fresh copy.
+void test_image_announce_with_generation() {
+  copy_claim claim;
+  claim.note_with_image("k1", 1000, 42);
+  expect(!claim.take("k1", copy_source::watch, 9000, 42),
+         "a late text notice of the pictured copy is dropped past the window");
+  expect(!claim.take("k1", copy_source::poll, 9100, 42),
+         "the poll stays quiet for the pictured copy too");
+  expect(claim.take("k1", copy_source::watch, 9200, 43),
+         "the same text copied again (new generation) travels");
+  claim.note_with_image("k1", 10000, 50);
+  expect(claim.take("k1", copy_source::watch, 10100, 51),
+         "a new generation travels even inside the window after a picture");
+}
+
+/// Two notices with different non-zero generations are different copies even
+/// inside the time window, whatever recorded the first one.
+void test_recopy_new_generation_inside_window() {
+  copy_claim claim;
+  expect(claim.take("k1", copy_source::poll, 1000, 42),
+         "the poll announces the first copy");
+  expect(claim.take("k1", copy_source::watch, 1100, 43),
+         "a second copy inside the window travels");
+  expect(!claim.take("k1", copy_source::watch, 5000, 43),
+         "the second copy is announced once");
+}
+
 /// The connect/switch snapshot records a value without claiming it: the watcher
 /// still has to announce the copy the user makes next, even when it is the same
 /// text.
@@ -195,6 +224,8 @@ int main() {
   test_recopy_new_generation();
   test_watch_twice_same_generation();
   test_snapshot_ignores_generation();
+  test_image_announce_with_generation();
+  test_recopy_new_generation_inside_window();
   if (failures != 0) {
     std::printf("%d checks, %d failures\n", checks, failures);
     return 1;
