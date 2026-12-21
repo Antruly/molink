@@ -1494,6 +1494,10 @@ class windows_clipboard final : public clipboard_service {
 
   bool available() const override { return true; }
   std::string backend() const override { return "win32-clipboard"; }
+  /// GetClipboardSequenceNumber increments on every clipboard write.
+  uint64_t content_generation() const override {
+    return static_cast<uint64_t>(GetClipboardSequenceNumber());
+  }
 
   /// Polls GetClipboardSequenceNumber (cheap; no window needed) and reports
   /// the new text. This is what pushes what the host user copied to the

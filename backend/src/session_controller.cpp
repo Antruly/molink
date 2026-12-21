@@ -258,15 +258,18 @@ void clipboard_claim_text_with_image(const std::string& key) {
 /// Both paths read the same clipboard, so one copy can be seen twice: the poll
 /// reads text and html in one request and can win against the watcher, which
 /// reports the change later and needs a second round trip for the fragment.
-/// The first claimer announces; the other path stays quiet for the same value
-/// inside `kClipboardSameCopyMs`, so one copy is one `clipboard.announce` line
-/// and one set of counters. The rules themselves live in
-/// `clipboard/copy_claim.h` so they are unit tested on every OS.
-bool clipboard_claim_host_copy(const std::string& key, bool watch) {
+/// The first claimer announces; the other path stays quiet for the same copy.
+/// `generation` is the platform change counter for the copy; when both paths
+/// report the same non-zero generation the watcher stands down however late it
+/// arrives, so a slow reader does not re-announce the copy the poll sent.
+/// The rules themselves live in `clipboard/copy_claim.h` so they are unit
+/// tested on every OS.
+bool clipboard_claim_host_copy(const std::string& key, bool watch,
+                               uint64_t generation) {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
   const uint64_t now = now_ms();
   return g_clipboard_sync.last_text.take(
-      key, watch ? copy_source::watch : copy_source::poll, now);
+      key, watch ? copy_source::watch : copy_source::poll, now, generation);
 }
 
 /// Reads the host clipboard's `text/html` flavour that belongs to `text`.
@@ -7303,7 +7306,9 @@ void session_supervisor::start() {
                        {{"direction", "echo"}, {"kind", "text"}});
             return;
           }
-          if (!clipboard_claim_host_copy(key, /*watch=*/true)) {
+          const uint64_t generation =
+              clipboard != nullptr ? clipboard->content_generation() : 0;
+          if (!clipboard_claim_host_copy(key, /*watch=*/true, generation)) {
             diag().log(diag_level::debug, "clipboard.announce", std::string(),
                        {{"direction", "same-copy"},
                         {"kind", "text"},
@@ -8534,8 +8539,10 @@ void session_supervisor::run() {
       auto post = options_.post;
       const std::string device = options_.device_id;
       const std::shared_ptr<auth_state> auth = options_.auth;
+      const std::shared_ptr<clipboard_service> clipboard = options_.clipboard;
       options_.clipboard->request_rich_text(
-          [registry_ref, post, device, auth](clipboard_rich_text value) {
+          [registry_ref, post, device, auth, clipboard](
+              clipboard_rich_text value) {
             g_clipboard_sync.fetch_pending.store(false);
             std::string text = std::move(value.text);
             std::string html = std::move(value.html);
@@ -8547,8 +8554,14 @@ void session_supervisor::run() {
             clipboard_reset_files_signature();
             // The watcher reads the same value on its own schedule; whichever
             // path claims the copy first announces it, the other one sees the
-            // claim and stays quiet (issue #670).
-            if (!clipboard_claim_host_copy(key, /*watch=*/false)) return;
+            // claim and stays quiet (issue #670). The platform generation
+            // names the copy, so a watcher notice that arrives after the time
+            // window is still recognised as the copy this poll claimed.
+            const uint64_t generation =
+                clipboard != nullptr ? clipboard->content_generation() : 0;
+            if (!clipboard_claim_host_copy(key, /*watch=*/false, generation)) {
+              return;
+            }
             // Same fan-out as the watcher, from the poll: one announce line,
             // one set of counters, `source=poll`. This path keeps the
             // delivered-echo check the watcher leaves out — the poll re-reads
