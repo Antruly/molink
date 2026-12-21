@@ -465,6 +465,7 @@ class x11_capture final : public capture_base {
                                : false;
       const bool static_slot =
           damage_watch_.available() && !whole && !input_ready && !damaged &&
+          !tile_refresh_pending() &&
           std::chrono::steady_clock::now() - last_capture < kStaticGrabGap;
       if (static_slot) {
         video_pipeline().note_grab_skip();
@@ -1228,14 +1229,21 @@ class x11_capture final : public capture_base {
     }
     note_tile_scan(scanned, tiles_on_screen);
 
+    std::size_t served_cells = 0;
+    std::vector<tile_dirty_rect> forced = take_tile_refresh(&served_cells);
+    const bool had_refresh = !forced.empty();
+    const tile_pack_strategy pack_strategy = tile_pack_mode();
     std::vector<protocol::tile_blob> tiles;
     build_changed_tiles(sample.pixels.data(), stride, width, height, tile,
                         previous_.data(), keyframe,
                         dirty.valid ? &dirty : nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
-                        tiles);
-    if (!keyframe && tiles.empty() && !stream_active()) {
+                        tiles, had_refresh ? &forced : nullptr,
+                        pack_strategy == tile_pack_strategy::cells
+                            ? tile_pack_layout::cells
+                            : tile_pack_layout::rects);
+    if (!keyframe && tiles.empty() && !stream_active() && !had_refresh) {
       // The screen read after the pending input had nothing to send: clear it
       // the way publish() would, or the input path keeps asking for captures
       // at the minimum gap for an event the viewer already saw the result of.

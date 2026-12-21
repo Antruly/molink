@@ -323,12 +323,19 @@ class macos_capture final : public capture_base {
 
     const auto build_start = std::chrono::steady_clock::now();
     const uint64_t encode_start_us = epoch_us();
+    std::size_t served_cells = 0;
+    std::vector<tile_dirty_rect> forced = take_tile_refresh(&served_cells);
+    const bool had_refresh = !forced.empty();
+    const tile_pack_strategy pack_strategy = tile_pack_mode();
     std::vector<protocol::tile_blob> tiles;
     build_changed_tiles(pixels.data(), stride, width_, height_, tile,
                         previous_.data(), keyframe, nullptr,
                         /*force_opaque=*/true,
                         quality_change_threshold(options_.change_threshold),
-                        tiles);
+                        tiles, had_refresh ? &forced : nullptr,
+                        pack_strategy == tile_pack_strategy::cells
+                            ? tile_pack_layout::cells
+                            : tile_pack_layout::rects);
 
     encode_options encoding;
     encoding.compress = options_.compress && quality_compress();

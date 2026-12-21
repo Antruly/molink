@@ -952,6 +952,247 @@ bool capture_base::tile_seq(std::vector<uint8_t>& out) {
   return true;
 }
 
+void capture_base::request_tiles(const std::vector<tile_rect>& rects) {
+  if (rects.empty()) return;
+  bool added = false;
+  {
+    std::lock_guard<std::mutex> lock(tile_refresh_mutex_);
+    for (const tile_rect& rect : rects) {
+      if (rect.w <= 0 || rect.h <= 0) continue;
+      tile_dirty_rect dirty;
+      dirty.x = rect.x;
+      dirty.y = rect.y;
+      dirty.width = rect.w;
+      dirty.height = rect.h;
+      dirty.valid = true;
+      tile_refresh_rects_.push_back(dirty);
+      added = true;
+    }
+  }
+  if (!added) return;
+  tile_refresh_pending_.store(true);
+  // A static desktop sleeps between grabs; wake it so the dirty blocks ride
+  // the next normal frame instead of waiting for a screen change.
+  notify_wake();
+}
+
+bool capture_base::tile_refresh_pending() const {
+  return tile_refresh_pending_.load();
+}
+
+std::vector<tile_dirty_rect> capture_base::take_tile_refresh(
+    std::size_t* served_cells) {
+  std::vector<tile_dirty_rect> rects;
+  {
+    std::lock_guard<std::mutex> lock(tile_refresh_mutex_);
+    rects.swap(tile_refresh_rects_);
+    tile_refresh_pending_.store(false);
+  }
+  if (rects.empty()) return rects;
+  if (served_cells != nullptr) {
+    uint16_t cols = 0;
+    uint16_t rows = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      cols = clock_cols_;
+      rows = clock_rows_;
+    }
+    std::uint64_t cells = 0;
+    if (cols > 0 && rows > 0) {
+      std::vector<uint8_t> seen(static_cast<std::size_t>(cols) * rows, 0);
+      for (const tile_dirty_rect& rect : rects) {
+        const int c0 = std::max(0, rect.x / 128);
+        const int c1 = std::min<int>(cols - 1, (rect.x + rect.width - 1) / 128);
+        const int r0 = std::max(0, rect.y / 128);
+        const int r1 =
+            std::min<int>(rows - 1, (rect.y + rect.height - 1) / 128);
+        for (int row = r0; row <= r1; ++row) {
+          for (int col = c0; col <= c1; ++col) {
+            const std::size_t at = static_cast<std::size_t>(row) * cols + col;
+            if (seen[at] == 0) {
+              seen[at] = 1;
+              ++cells;
+            }
+          }
+        }
+      }
+    } else {
+      for (const tile_dirty_rect& rect : rects) {
+        cells += static_cast<std::uint64_t>(
+            (rect.width + 127) / 128) * ((rect.height + 127) / 128);
+      }
+    }
+    *served_cells = static_cast<std::size_t>(cells);
+    tile_refresh_served_cells_.fetch_add(cells);
+  }
+  return rects;
+}
+
+void capture_base::touch_cell_clock(const std::vector<std::pair<int, int>>& cells,
+                                    uint64_t ts_us, uint32_t seq) {
+  if (cells.empty()) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (clock_cols_ == 0 || clock_rows_ == 0 || cell_clock_.empty()) return;
+  for (const auto& cell : cells) {
+    if (cell.first < 0 || cell.second < 0 || cell.first >= clock_cols_ ||
+        cell.second >= clock_rows_) {
+      continue;
+    }
+    const std::size_t at =
+        static_cast<std::size_t>(cell.second) * clock_cols_ + cell.first;
+    cell_clock_[at] = ts_us;
+    cell_seq_[at] = seq;
+  }
+}
+
+void capture_base::note_tile_send(uint64_t bytes, uint64_t send_us) {
+  if (bytes == 0) return;
+  const double seconds = send_us == 0 ? 1e-6
+                                      : static_cast<double>(send_us) / 1e6;
+  double bps = static_cast<double>(bytes) / seconds;
+  bps = std::clamp(bps, 64.0 * 1024.0, 2.0 * 1024.0 * 1024.0 * 1024.0);
+  std::lock_guard<std::mutex> lock(tile_refresh_mutex_);
+  tile_send_bps_ = tile_send_bps_ * 0.8 + bps * 0.2;
+}
+
+void capture_base::note_tile_pack_metrics(const captured_frame& frame) {
+  if (frame.av1_only || frame.payload.empty()) return;
+  protocol::parsed_frame parsed;
+  std::string error;
+  if (!protocol::parse_frame_payload(frame.payload.data(),
+                                     frame.payload.size(), parsed, error)) {
+    return;
+  }
+  if (parsed.tiles.empty()) return;
+  const uint16_t width = parsed.header.screen_w;
+  const uint16_t height = parsed.header.screen_h;
+  if (width == 0 || height == 0) return;
+  const int cols = (width + 127) / 128;
+  const int rows = (height + 127) / 128;
+  std::vector<uint8_t> seen(static_cast<std::size_t>(cols) * rows, 0);
+  std::size_t cells = 0;
+  for (const protocol::tile_view& tile : parsed.tiles) {
+    if (tile.w == 0 || tile.h == 0) continue;
+    const int c0 = tile.x / 128;
+    const int c1 = std::min<int>(cols - 1, (tile.x + tile.w - 1) / 128);
+    const int r0 = tile.y / 128;
+    const int r1 = std::min<int>(rows - 1, (tile.y + tile.h - 1) / 128);
+    for (int row = r0; row <= r1; ++row) {
+      for (int col = c0; col <= c1; ++col) {
+        const std::size_t at = static_cast<std::size_t>(row) * cols + col;
+        if (seen[at] == 0) {
+          seen[at] = 1;
+          ++cells;
+        }
+      }
+    }
+  }
+  const std::size_t blobs = parsed.tiles.size();
+  const double covered_pixels =
+      static_cast<double>(cells) * 128.0 * 128.0;
+  const double area_pct =
+      100.0 * covered_pixels / (static_cast<double>(width) * height);
+  uint64_t build_us = frame.encode_end_us > frame.encode_start_us
+                          ? frame.encode_end_us - frame.encode_start_us
+                          : 0;
+  const uint64_t forced_us = tile_pack_forced_build_us_.exchange(0);
+  build_us += forced_us;
+  const uint64_t bytes = frame.payload.size();
+  double bps = 4.0 * 1024.0 * 1024.0;
+  {
+    std::lock_guard<std::mutex> lock(tile_refresh_mutex_);
+    bps = tile_send_bps_;
+  }
+  const uint64_t send_us =
+      static_cast<uint64_t>(static_cast<double>(bytes) * 1e6 / bps);
+  const double raw_us =
+      covered_pixels * 4.0 * 1e6 / std::max(1.0, bps);
+  const double instant_ratio =
+      raw_us > 0.0 ? static_cast<double>(build_us + send_us) / raw_us : 0.0;
+  if (tile_pack_ratio_ema_ <= 0.0) {
+    tile_pack_ratio_ema_ = instant_ratio;
+  } else {
+    tile_pack_ratio_ema_ =
+        tile_pack_ratio_ema_ * 0.75 + instant_ratio * 0.25;
+  }
+  const double ratio = tile_pack_ratio_ema_;
+  const uint64_t now_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  const char* strategy_names[] = {"cells", "rects", "full"};
+  tile_pack_strategy strategy = tile_pack_mode();
+  bool switched = false;
+  if (tile_pack_baseline_ <= 0.0) {
+    tile_pack_baseline_ = ratio;
+  } else if (strategy == tile_pack_strategy::full) {
+    if (ratio < tile_pack_baseline_) {
+      ++tile_pack_low_streak_;
+      tile_pack_high_streak_ = 0;
+    } else {
+      tile_pack_low_streak_ = 0;
+    }
+    if (tile_pack_low_streak_ >= 10) {
+      tile_pack_mode_.store(static_cast<uint8_t>(tile_pack_strategy::rects));
+      tile_pack_baseline_ = ratio;
+      tile_pack_low_streak_ = 0;
+      tile_pack_high_streak_ = 0;
+      tile_pack_reason_ = "ratio_recovered";
+      ++tile_pack_switches_;
+      switched = true;
+      strategy = tile_pack_strategy::rects;
+    }
+  } else {
+    if (ratio > tile_pack_baseline_ * 1.25) {
+      ++tile_pack_high_streak_;
+      tile_pack_low_streak_ = 0;
+    } else if (ratio < tile_pack_baseline_) {
+      ++tile_pack_low_streak_;
+      tile_pack_high_streak_ = 0;
+      if (strategy == tile_pack_strategy::rects && tile_pack_low_streak_ >= 10) {
+        tile_pack_mode_.store(static_cast<uint8_t>(tile_pack_strategy::cells));
+        tile_pack_reason_ = "ratio_recovered";
+        ++tile_pack_switches_;
+        tile_pack_low_streak_ = 0;
+        switched = true;
+        strategy = tile_pack_strategy::cells;
+      }
+    } else {
+      tile_pack_high_streak_ = 0;
+      tile_pack_low_streak_ = 0;
+    }
+    if (tile_pack_high_streak_ >= 3) {
+      if (strategy == tile_pack_strategy::cells) {
+        tile_pack_mode_.store(static_cast<uint8_t>(tile_pack_strategy::rects));
+        strategy = tile_pack_strategy::rects;
+      } else if (strategy == tile_pack_strategy::rects) {
+        tile_pack_mode_.store(static_cast<uint8_t>(tile_pack_strategy::full));
+        strategy = tile_pack_strategy::full;
+      }
+      tile_pack_reason_ = "cost_ratio_high";
+      ++tile_pack_switches_;
+      tile_pack_high_streak_ = 0;
+      tile_pack_low_streak_ = 0;
+      switched = true;
+    }
+    if (strategy != tile_pack_strategy::full) {
+      tile_pack_baseline_ = tile_pack_baseline_ * 0.92 + ratio * 0.08;
+    }
+  }
+  if (std::getenv("MOLINK_STREAM_LOG") != nullptr &&
+      (switched || now_ms >= tile_pack_last_log_ms_ + 1000)) {
+    tile_pack_last_log_ms_ = now_ms;
+    std::fprintf(stderr,
+                 "host: tile pack strategy=%s blobs=%zu cells=%zu "
+                 "area_pct=%.1f build_us=%llu bytes=%zu send_us=%llu "
+                 "ratio=%.4f switches=%u reason=%s\n",
+                 strategy_names[static_cast<int>(strategy)], blobs, cells,
+                 area_pct, static_cast<unsigned long long>(build_us), bytes,
+                 static_cast<unsigned long long>(send_us), ratio,
+                 tile_pack_switches_, tile_pack_reason_.c_str());
+  }
+}
+
 void capture_base::note_build_time(uint64_t us) {
   // A preset change asks the capture thread to forget the previous preset's
   // measurements; the API thread only sets the flag.
@@ -1153,6 +1394,15 @@ void capture_base::publish(std::shared_ptr<captured_frame> frame) {
                                          frame->av1_payload.size())}});
   }
 
+  note_tile_pack_metrics(*frame);
+  const uint64_t refresh_cells =
+      tile_refresh_served_cells_.exchange(0);
+  if (refresh_cells > 0 &&
+      std::getenv("MOLINK_AV1_LOG") != nullptr) {
+    std::fprintf(stderr, "host: tile refresh cells=%zu bytes=%zu\n",
+                 static_cast<std::size_t>(refresh_cells),
+                 frame->payload.size());
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   update_cell_clock(*frame);
   latest_ = frame;

@@ -15,7 +15,7 @@ struct test_pattern_options {
   uint16_t tile = 128;
 
   /// Largest total frame payload this source will produce.
-  static constexpr std::size_t kMaxBytes = 4u * 1024u * 1024u;
+  static constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
 };
 
 /// Builds a FRAME payload for frame @p frame_seq. Every 60th frame is marked

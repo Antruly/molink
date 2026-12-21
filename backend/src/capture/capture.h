@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "capture/av1_encoder.h"
@@ -105,6 +106,15 @@ bool commit_capture_seq(uint32_t seq);
 /// sequence the caller must stamp on the captured_frame.
 uint32_t publish_capture_seq(uint32_t peeked, std::vector<uint8_t>& payload,
                              std::vector<uint8_t>& av1_payload);
+
+/// One screen rectangle requested by a viewer's `request-tiles`. Coordinates
+/// are screen pixels; the host aligns them to the 128 px clock grid.
+struct tile_rect {
+  int x = 0;
+  int y = 0;
+  int w = 0;
+  int h = 0;
+};
 
 struct captured_frame {
   uint32_t seq = 0;
@@ -484,6 +494,20 @@ class capture_source {
     return false;
   }
 
+  /// A viewer asked for these cells to be refreshed from the newest pixels.
+  /// The host marks them as dirty blocks; the next normal tile frame carries
+  /// them (there is deliberately no synchronous separate reply).
+  virtual void request_tiles(const std::vector<tile_rect>& rects) {
+    (void)rects;
+  }
+
+  /// Send-side timing for one tile frame, fed back for the adaptive pack
+  /// strategy's cost rate. Default no-op for sources without the policy.
+  virtual void note_tile_send(uint64_t bytes, uint64_t send_us) {
+    (void)bytes;
+    (void)send_us;
+  }
+
   /// A viewer reported that it cannot keep up (dropped frames or a painted
   /// rate far below the request). The capture then sends less detail instead
   /// of waiting for the viewer's own frame-rate controller to give up.
@@ -644,6 +668,15 @@ class capture_source {
     (void)height;
     return false;
   }
+};
+
+/// Packing granularity chosen by the adaptive tile-pack controller. `cells`
+/// sends each changed cell separately, `rects` merges adjacent cells into
+/// maximal rectangles, and `full` sends one full-screen keyframe.
+enum class tile_pack_strategy : uint8_t {
+  cells,
+  rects,
+  full,
 };
 
 /// Shared bookkeeping for concrete sources: latest-frame slot, keyframe
@@ -1109,6 +1142,30 @@ class capture_base : public capture_source {
   virtual capture_stats stats() const override;
   bool tile_clock(std::vector<uint8_t>& out) override;
   bool tile_seq(std::vector<uint8_t>& out) override;
+  /// Current adaptive packing shape, read by backends on the capture thread.
+  tile_pack_strategy tile_pack_mode() const {
+    return static_cast<tile_pack_strategy>(tile_pack_mode_.load());
+  }
+  /// Note a test/diagnostic forced build cost so the strategy state machine
+  /// reacts the same way as a slow real encode.
+  void note_tile_pack_build_us(uint64_t us) {
+    tile_pack_forced_build_us_.store(us);
+  }
+  void request_tiles(const std::vector<tile_rect>& rects) override;
+  void note_tile_send(uint64_t bytes, uint64_t send_us) override;
+
+  /// True while a viewer-requested tile refresh has not yet been handed to a
+  /// frame builder. Backends check it so a static screen still produces the
+  /// heartbeat frame that carries the dirty blocks (at most one second).
+  bool tile_refresh_pending() const;
+  /// Snapshot the pending refresh rectangles for the capture thread. Cleared
+  /// so each request is sent once; @p served_cells gets the covered 128 px
+  /// cell count for diagnostics.
+  std::vector<tile_dirty_rect> take_tile_refresh(std::size_t* served_cells);
+  /// Record timestamps for cells whose newest pixels were captured even
+  /// though the frame deliberately withheld them (probe/repair diagnostics).
+  void touch_cell_clock(const std::vector<std::pair<int, int>>& cells,
+                        uint64_t ts_us, uint32_t seq);
 
   bool cursor(cursor_snapshot& out) const override;
   bool take_display_change(display_change_notice& out) override;
@@ -1176,6 +1233,9 @@ class capture_base : public capture_source {
   void note_build_time(uint64_t us);
   /// Updates the per-cell freshness grid from a published frame's tiles.
   void update_cell_clock(const captured_frame& frame);
+  /// Records one tile frame's packing cost and runs the adaptive strategy
+  /// state machine (cells -> rects -> full and back down).
+  void note_tile_pack_metrics(const captured_frame& frame);
   void note_grab(bool full, uint16_t dirty_w, uint16_t dirty_h);
   /// Count a slot the source ruled out without reading the screen.
   void note_grab_skip();
@@ -1390,6 +1450,23 @@ class capture_base : public capture_source {
   std::vector<uint32_t> cell_seq_;
   uint16_t clock_cols_ = 0;
   uint16_t clock_rows_ = 0;
+  /// Viewer-requested refresh rectangles waiting for the next normal frame.
+  mutable std::mutex tile_refresh_mutex_;
+  std::vector<tile_dirty_rect> tile_refresh_rects_;
+  std::atomic<bool> tile_refresh_pending_{false};
+  std::atomic<uint64_t> tile_refresh_served_cells_{0};
+  /// Adaptive tile-pack policy state (capture thread, published to readers).
+  std::atomic<uint8_t> tile_pack_mode_{
+      static_cast<uint8_t>(tile_pack_strategy::rects)};
+  std::atomic<uint64_t> tile_pack_forced_build_us_{0};
+  double tile_pack_baseline_ = 0.0;
+  double tile_pack_ratio_ema_ = 0.0;
+  int tile_pack_high_streak_ = 0;
+  int tile_pack_low_streak_ = 0;
+  uint32_t tile_pack_switches_ = 0;
+  uint64_t tile_pack_last_log_ms_ = 0;
+  double tile_send_bps_ = 4.0 * 1024.0 * 1024.0;
+  std::string tile_pack_reason_ = "initial";
   std::atomic<uint64_t> stat_frames_{0};
   std::atomic<uint64_t> stat_keyframes_{0};
   std::atomic<uint64_t> stat_full_grabs_{0};

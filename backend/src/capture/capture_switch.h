@@ -68,6 +68,8 @@ class capture_switch final : public capture_source {
   void set_keyframe_interval_ms(int ms) override;
   bool tile_clock(std::vector<uint8_t>& out) override;
   bool tile_seq(std::vector<uint8_t>& out) override;
+  void request_tiles(const std::vector<tile_rect>& rects) override;
+  void note_tile_send(uint64_t bytes, uint64_t send_us) override;
   void set_viewer_pressure(bool pressure) override;
   void note_viewer_rate(double fps, int target_fps, bool demand,
                         uint64_t now_ms) override;
