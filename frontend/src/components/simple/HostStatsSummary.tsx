@@ -1,7 +1,7 @@
-import { Activity, RefreshCw } from 'lucide-react'
+import { Activity, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { fetchHostStats, type HostStats } from '../../lib/api'
+import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { formatKbps } from '../../lib/host-stream'
 import { useAppStore } from '../../store/app'
@@ -43,6 +43,7 @@ export function HostStatsSummary() {
   const token = useAppStore((state) => state.token)
   const server = useAppStore((state) => state.server)
   const [stats, setStats] = useState<HostStats | null>(null)
+  const [kicking, setKicking] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     if (!token) return
@@ -65,6 +66,21 @@ export function HostStatsSummary() {
 
   if (!localMode) return null
 
+  const kick = async (id: number) => {
+    if (!token || kicking !== null) return
+    setKicking(id)
+    try {
+      await postKickSession(token, id)
+    } catch {
+      // The next poll shows whether the session is still there; a failed kick
+      // needs no separate banner, the row stays as it was.
+    } finally {
+      setKicking(null)
+      void load()
+    }
+  }
+
+  const sessions = stats?.sessions ?? []
   const pipeline = stats?.pipeline
   const totals = stats?.totals
   const viewers = stats
@@ -175,6 +191,47 @@ export function HostStatsSummary() {
           <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
         ) : null}
       </div>
+      {sessions.length > 0 ? (
+        <div
+          className="mt-2 space-y-1 border-t border-line-soft pt-2"
+          data-session-list=""
+        >
+          {sessions.map((session) => (
+            <div
+              key={session.id}
+              className="flex min-w-0 items-center gap-1.5"
+              data-session-id={session.id}
+            >
+              <span className="shrink-0 tabular-nums text-muted">
+                #{session.id}
+              </span>
+              <span
+                className="min-w-0 flex-1 truncate text-ink"
+                title={session.intent}
+              >
+                {session.intent || '—'}
+                {session.authenticated ? '' : ` · ${t('stats.pending')}`}
+              </span>
+              <span className="shrink-0 tabular-nums text-muted">
+                {session.viewer.paint_fps > 0
+                  ? `${session.viewer.paint_fps.toFixed(0)} fps`
+                  : '—'}
+              </span>
+              <button
+                type="button"
+                className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink disabled:opacity-40"
+                onClick={() => void kick(session.id)}
+                disabled={kicking !== null}
+                title={t('stats.kickHint')}
+                aria-label={t('stats.kick')}
+                data-kick={session.id}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-line-soft pt-2 text-[10px] text-muted">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
         <span className="shrink-0">{t('simple.statusServer')}</span>
