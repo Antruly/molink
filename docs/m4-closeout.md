@@ -278,7 +278,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），
   0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
   （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），0.13.30 在摘要卡
-  补上回环音频三行（见本节末）。「宿主内存」悬停显示启动以来峰值
+  补上回环音频三行（见本节末），0.13.31 在摘要卡补上变化来源与编码/抓屏耗时 P95（见本节末）。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -484,6 +484,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `ok: the live status card names loopback audio (24 kHz · 单声道 · 0 路收听, /api/stats available: true, backend 'pulse', quality 'balanced')`；
   把码率固定改成 42 的变异重编前端后同一探针报 `FAIL: audio bitrate '42 kbps' is not '—'`，
   还原后 PASS；`ctest` 144/144 全过、`npm test` 601 项全过、`check-version-sources` 报 0.13.30。
+- 0.13.31 在摘要卡补上变化来源与编码/抓屏耗时 P95 三行：`HostStatsSummary` 按
+  `/api/stats.capture` 显示「变化来源」（damage 订阅 / 定时采样 / DXGI 脏矩形，悬停给出整屏与
+  局部读次数、tile 比较数、多个 damage 矩形时的并集范围），按 `/api/stats.pipeline` 在
+  `measured` 后显示「编码耗时 P95」（`encode_p95_us`），在 `grabs > 0` 时显示「抓屏耗时 P95」
+  （悬停给出窗口内抓屏次数、最慢一次与跳过采样数）；合成源或旧核没有变化来源/未计时读屏时
+  对应行隐藏。判定抽到 `frontend/src/lib/capture-stats.ts` 的 `capturePathView`
+  （完整卡片 `HostStatsCard` 也改用它，文案逐字不变），`capture-stats.test.mjs` 新增 4 组断言。
+  `tools/session_kick_page_probe.py` 追加诊断行断言（`--self-test` 104 → 128）并加
+  `--capture` 本地真采集开关；本机合成源跑出
+  `ok: the live status card shows capture diagnostics (encode P95 2.6 ms, damage None -> '', grabs 0 -> '')`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）跑出
+  `ok: ... (encode P95 13.1 ms, damage 'timer-only' -> '定时采样', grabs 22 -> '4.1 ms')`，均
+  `SESSION KICK PAGE PROBE: PASS`；把编码 P95 固定写成 9.9 的变异重编前端后探针报
+  `FAIL: encode P95 '9.9 ms' disagrees with /api/stats '3.6 ms'`，还原后 PASS；
+  `ctest` 144/144、`npm test` 605 项全过、`check-version-sources` 报 0.13.31。
 
 ## 4. Telegram 通知
 

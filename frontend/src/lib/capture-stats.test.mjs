@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { captureChipHint } from './capture-stats.ts'
+import { captureChipHint, capturePathView } from './capture-stats.ts'
 
 test('the home screen chip names the backend the host reports', () => {
   assert.deepEqual(captureChipHint({ available: true, backend: ' x11-shm ' }), {
@@ -48,4 +48,69 @@ test('no capture block or no reason leaves the chip without a tooltip', () => {
   // A note on a working host is not a hint: the backend name wins, and
   // without one there is nothing to print.
   assert.equal(captureChipHint({ available: true, note: 'x11 grab' }), null)
+})
+
+test('an x11 damage watch names the subscription and its counts', () => {
+  assert.deepEqual(
+    capturePathView({
+      damage: 'xcb',
+      full_grabs: 3,
+      rect_grabs: 7,
+      tile_scan: 6,
+      tile_total: 135,
+    }),
+    {
+      valueKey: 'stats.damageWatch',
+      hintKey: 'stats.capturePathHint',
+      hintParams: { full: 3, rect: 7, scan: 6, total: 135 },
+    },
+  )
+})
+
+test('a timer-only source names its polling and keeps the damage spread', () => {
+  assert.deepEqual(
+    capturePathView({
+      damage: 'timer-only',
+      full_grabs: 2,
+      rect_grabs: 0,
+      tile_scan: 12,
+      tile_total: 135,
+      damage_rects: 3,
+      damage_area: 480000,
+    }),
+    {
+      valueKey: 'stats.timerPoll',
+      hintKey: 'stats.capturePathHint',
+      hintParams: { full: 2, rect: 0, scan: 12, total: 135 },
+      spread: { rects: 3, area: 480000 },
+    },
+  )
+  // One rectangle needs no extra sentence: the hint already names it.
+  assert.equal(capturePathView({ damage: 'xcb', damage_rects: 1 }).spread, undefined)
+})
+
+test('a dxgi source reports dirty rectangles without the x11 spread', () => {
+  assert.deepEqual(
+    capturePathView({
+      damage: 'dxgi',
+      full_grabs: 4,
+      rect_grabs: 9,
+      tile_scan: 20,
+      tile_total: 64,
+      damage_rects: 2,
+      damage_area: 100,
+    }),
+    {
+      valueKey: 'stats.dxgiRects',
+      hintKey: 'stats.capturePathHintDxgi',
+      hintParams: { full: 4, scan: 20, total: 64 },
+    },
+  )
+})
+
+test('a core without a change source hides the capture path row', () => {
+  assert.equal(capturePathView(undefined), null)
+  assert.equal(capturePathView(null), null)
+  assert.equal(capturePathView({}), null)
+  assert.equal(capturePathView({ damage: 'unknown' }), null)
 })

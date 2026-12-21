@@ -40,6 +40,13 @@ connects a protocol viewer from the same host:
     own capture-state word, with the shared hover hint, matching
     `/api/stats.pipeline.since_frame_ms` and `.state`, and stay hidden on a
     core that reports neither;
+  * the card's loopback audio rows name the hub format, listeners, bitrate and
+    quality profile when available (or the host's reason when down), matching
+    `/api/stats.audio`, and stay hidden on a core without the block;
+  * the card's capture diagnostic rows name how the host notices change
+    (damage watch / timer polling / DXGI), its encode P95 — and its grab P95
+    when the source timed screen reads — matching `/api/stats`, hiding the
+    rows the host cannot answer;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -220,6 +227,36 @@ AUDIO_QUALITY_LABELS = {
 AUDIO_MONO = "单声道"
 AUDIO_STEREO = "立体声"
 AUDIO_LISTENERS_SUFFIX = " 路收听"
+
+# The zh-CN labels and wording of the capture diagnostic rows, matching
+# `stats.capturePath`, `stats.damageWatch`, `stats.timerPoll`,
+# `stats.dxgiRects`, `stats.capturePathHint`, `stats.capturePathHintDxgi`,
+# `stats.capturePathSpread`, `stats.encodeP95`, `stats.grabP95` and
+# `stats.grabHint` in zh-CN.json.
+CAPTURE_PATH_LABEL = "变化来源"
+CAPTURE_PATH_VALUES = {
+    "xcb": "damage 订阅",
+    "timer-only": "定时采样",
+    "dxgi": "DXGI 脏矩形",
+}
+CAPTURE_PATH_HINT = (
+    "整屏读 {full} 次，局部读 {rect} 次；上一帧比较了 {scan}/{total} 个 tile。"
+    "显示「定时采样」说明 X 服务器没报变化，静止画面仍会照常读屏。"
+)
+CAPTURE_PATH_HINT_DXGI = (
+    "整帧拷贝 {full} 次；上一帧比较了 {scan}/{total} 个 tile。"
+    "DXGI 给出变化的矩形，其余 tile 不再比较；只有指针移动的帧不拷贝。"
+)
+CAPTURE_PATH_SPREAD = (
+    "最近一次变化由 {rects} 个矩形组成、并集覆盖 {area} 像素，"
+    "读取只能覆盖它们的并集。"
+)
+ENCODE_P95_LABEL = "编码耗时 P95"
+GRAB_P95_LABEL = "抓屏耗时 P95"
+GRAB_HINT = (
+    "窗口内抓屏 {value} 次，最慢 {max} ms；另有 {skipped} 个采样因服务器"
+    "没报变化被直接跳过。没有变化、没有发布帧的采样也算抓屏。"
+)
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -828,6 +865,146 @@ def audio_problem(metrics: dict, audio: dict | None) -> str | None:
     return None
 
 
+def p95_ms(us) -> str:
+    """Mirror of the summary card's `${(us / 1000).toFixed(1)} ms`."""
+    return f"{float(us or 0) / 1000:.1f} ms"
+
+
+def capture_path_problem(metrics: dict, capture: dict | None) -> str | None:
+    """Why the card's capture-path row disagrees with `/api/stats`, or None.
+
+    The row appears only when the host reports how it notices change (xcb
+    damage watch, timer polling or DXGI rectangles); a synthetic source or an
+    older core reports none and must hide the row. The hover text names the
+    read counts and, for several X11 rectangles, their union.
+    """
+    row = metrics.get(CAPTURE_PATH_LABEL)
+    data = capture or {}
+    damage = str(data.get("damage") or "").strip()
+    want = CAPTURE_PATH_VALUES.get(damage)
+    if want is None:
+        if row is not None:
+            return (
+                f"page shows capture path {row.get('value')!r} on a core that "
+                f"reports damage {damage!r}"
+            )
+        return None
+    if row is None:
+        return (
+            f"page shows no capture path row although /api/stats reports "
+            f"damage {damage!r}"
+        )
+    if row.get("value") != want:
+        return (
+            f"capture path {row.get('value')!r} is not {want!r} "
+            f"(damage {damage!r})"
+        )
+    if damage == "dxgi":
+        want_title = CAPTURE_PATH_HINT_DXGI.format(
+            full=int(data.get("full_grabs") or 0),
+            scan=int(data.get("tile_scan") or 0),
+            total=int(data.get("tile_total") or 0),
+        )
+    else:
+        want_title = CAPTURE_PATH_HINT.format(
+            full=int(data.get("full_grabs") or 0),
+            rect=int(data.get("rect_grabs") or 0),
+            scan=int(data.get("tile_scan") or 0),
+            total=int(data.get("tile_total") or 0),
+        )
+        rects = int(data.get("damage_rects") or 0)
+        if rects > 1:
+            want_title += CAPTURE_PATH_SPREAD.format(
+                rects=rects, area=int(data.get("damage_area") or 0)
+            )
+    if row.get("title") != want_title:
+        return (
+            f"capture path hover text {row.get('title')!r} is not "
+            f"{want_title!r}"
+        )
+    return None
+
+
+def encode_p95_problem(
+    metrics: dict, pipeline: dict, seen: list[str] | None = None
+) -> str | None:
+    """Why the card's encode-P95 row disagrees with `/api/stats`, or None.
+
+    The page polls every two seconds while the host closes a stats window each
+    second, so a reading may lag the current API value; `seen` collects the
+    formats the host reported during the wait and accepts a matching older
+    reading. Before the first measured window the row must stay hidden.
+    """
+    row = metrics.get(ENCODE_P95_LABEL)
+    if not pipeline.get("measured"):
+        if row is not None:
+            return (
+                f"page shows encode P95 {row.get('value')!r} before the host "
+                "measured a window"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no encode P95 row although /api/stats reports a "
+            f"measured window ({p95_ms(pipeline.get('encode_p95_us'))})"
+        )
+    got = str(row.get("value") or "")
+    if not re.fullmatch(r"\d+\.\d ms", got):
+        return f"encode P95 {got!r} is not a millisecond reading"
+    want = p95_ms(pipeline.get("encode_p95_us"))
+    if got != want and (seen is None or got not in seen):
+        return (
+            f"encode P95 {got!r} disagrees with /api/stats {want!r}"
+        )
+    return None
+
+
+def grab_p95_problem(
+    metrics: dict,
+    pipeline: dict,
+    seen: list[str] | None = None,
+    seen_titles: list[str] | None = None,
+) -> str | None:
+    """Why the card's grab-P95 row disagrees with `/api/stats`, or None.
+
+    The row only exists when the host timed at least one screen read in the
+    window; a synthetic or non-reading source leaves `grabs` at zero and must
+    hide the row instead of printing 0.0 ms. The hover text repeats the read
+    count, slowest read and skipped slots from the same reading as the value.
+    """
+    row = metrics.get(GRAB_P95_LABEL)
+    grabs = int(pipeline.get("grabs") or 0)
+    if not pipeline.get("measured") or grabs <= 0:
+        if row is not None:
+            return (
+                f"page shows grab P95 {row.get('value')!r} on a host with "
+                f"grabs={grabs} measured={bool(pipeline.get('measured'))}"
+            )
+        return None
+    if row is None:
+        return (
+            f"page shows no grab P95 row although /api/stats reports {grabs} "
+            "screen reads"
+        )
+    got = str(row.get("value") or "")
+    if not re.fullmatch(r"\d+\.\d ms", got):
+        return f"grab P95 {got!r} is not a millisecond reading"
+    want = p95_ms(pipeline.get("grab_p95_us"))
+    if got != want and (seen is None or got not in seen):
+        return f"grab P95 {got!r} disagrees with /api/stats {want!r}"
+    want_title = GRAB_HINT.format(
+        value=grabs,
+        max=f"{float(pipeline.get('grab_max_us') or 0) / 1000:.1f}",
+        skipped=int(pipeline.get("grab_skips") or 0),
+    )
+    title = str(row.get("title") or "")
+    if title != want_title and (seen_titles is None or title not in seen_titles):
+        return (
+            f"grab P95 hover text {title!r} is not {want_title!r}"
+        )
+    return None
+
+
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
     None. The line appears only after the viewer sent a health sample; before
@@ -1149,6 +1326,51 @@ def self_test() -> int:
         },
         AUDIO_BITRATE_LABEL: {"value": "—"},
         AUDIO_QUALITY_LABEL: {"value": "均衡"},
+    }
+    capture_xcb = {
+        "damage": "xcb", "full_grabs": 3, "rect_grabs": 7,
+        "tile_scan": 6, "tile_total": 135,
+    }
+    capture_xcb_metrics = {
+        CAPTURE_PATH_LABEL: {
+            "value": "damage 订阅",
+            "title": CAPTURE_PATH_HINT.format(full=3, rect=7, scan=6, total=135),
+        }
+    }
+    capture_dxgi = {
+        "damage": "dxgi", "full_grabs": 4, "tile_scan": 20, "tile_total": 64,
+    }
+    capture_dxgi_metrics = {
+        CAPTURE_PATH_LABEL: {
+            "value": "DXGI 脏矩形",
+            "title": CAPTURE_PATH_HINT_DXGI.format(full=4, scan=20, total=64),
+        }
+    }
+    capture_spread = {
+        "damage": "timer-only", "full_grabs": 2, "rect_grabs": 0,
+        "tile_scan": 12, "tile_total": 135,
+        "damage_rects": 3, "damage_area": 480000,
+    }
+    capture_spread_metrics = {
+        CAPTURE_PATH_LABEL: {
+            "value": "定时采样",
+            "title": CAPTURE_PATH_HINT.format(full=2, rect=0, scan=12, total=135)
+            + CAPTURE_PATH_SPREAD.format(rects=3, area=480000),
+        }
+    }
+    encode_good = {ENCODE_P95_LABEL: {"value": "1.2 ms"}}
+    encode_pipeline = {
+        "measured": True, "encode_p95_us": 1234, "grabs": 0,
+    }
+    grab_good = {
+        GRAB_P95_LABEL: {
+            "value": "2.5 ms",
+            "title": GRAB_HINT.format(value=40, max="7.4", skipped=3),
+        }
+    }
+    grab_pipeline = {
+        "measured": True, "grabs": 40, "grab_p95_us": 2500,
+        "grab_max_us": 7400, "grab_skips": 3,
     }
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
@@ -1501,6 +1723,85 @@ def self_test() -> int:
         (audio_problem({AUDIO_LABEL: {"value": AUDIO_OFF, "title": AUDIO_OFF}},
                        None) is not None,
          "an audio row on a core without an audio block is refused"),
+        (capture_path_problem(capture_xcb_metrics, capture_xcb) is None,
+         "the capture path row names the damage watch and its read counts"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "定时采样",
+                "title": capture_xcb_metrics[CAPTURE_PATH_LABEL]["title"],
+            }}, capture_xcb) is not None,
+         "a capture path naming another change source is refused"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "damage 订阅", "title": "damage watch",
+            }}, capture_xcb) is not None,
+         "a capture path without the read-count hover text is refused"),
+        (capture_path_problem({}, capture_xcb) is not None,
+         "a missing capture path row on a reporting host is refused"),
+        (capture_path_problem(capture_xcb_metrics, {}) is not None,
+         "a capture path row on a core without a change source is refused"),
+        (capture_path_problem({}, {}) is None,
+         "a synthetic source hides the capture path row and passes"),
+        (capture_path_problem(capture_dxgi_metrics, capture_dxgi) is None,
+         "a dxgi source names its dirty rectangles without the x11 hint"),
+        (capture_path_problem(capture_spread_metrics, capture_spread) is None,
+         "several x11 damage rectangles add the union sentence to the hover"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "定时采样",
+                "title": CAPTURE_PATH_HINT.format(
+                    full=2, rect=0, scan=12, total=135),
+            }}, capture_spread) is not None,
+         "a spread of damage rectangles without the union sentence is refused"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "定时采样",
+                "title": CAPTURE_PATH_HINT.format(
+                    full=2, rect=0, scan=12, total=135)
+                + CAPTURE_PATH_SPREAD.format(rects=3, area=480000),
+            }}, {**capture_spread, "damage_rects": 1}) is not None,
+         "a union sentence on a single-rectangle change is refused"),
+        (encode_p95_problem(encode_good, encode_pipeline) is None,
+         "the encode P95 row matches the host's measured window"),
+        (encode_p95_problem(
+            {ENCODE_P95_LABEL: {"value": "9.9 ms"}}, encode_pipeline) is not None,
+         "an encode P95 disagreeing with /api/stats is refused"),
+        (encode_p95_problem({}, encode_pipeline) is not None,
+         "a missing encode P95 row on a measured host is refused"),
+        (encode_p95_problem(encode_good, {"measured": False}) is not None,
+         "an encode P95 row before the first measured window is refused"),
+        (encode_p95_problem({}, {"measured": False}) is None,
+         "a host without a measured window hides encode P95 and passes"),
+        (encode_p95_problem(
+            {ENCODE_P95_LABEL: {"value": "1.0 ms"}}, encode_pipeline,
+            ["1.0 ms"]) is None,
+         "an encode P95 from one poll earlier passes when the host reported it"),
+        (encode_p95_problem(
+            {ENCODE_P95_LABEL: {"value": "soon"}}, encode_pipeline) is not None,
+         "an encode P95 that is not a millisecond reading is refused"),
+        (grab_p95_problem(grab_good, grab_pipeline) is None,
+         "the grab P95 row carries the read count, slowest read and skips"),
+        (grab_p95_problem(
+            {GRAB_P95_LABEL: {
+                "value": "2.5 ms",
+                "title": GRAB_HINT.format(value=40, max="7.4", skipped=3),
+            }},
+            {**grab_pipeline, "grab_max_us": 9900}) is not None,
+         "a grab P95 hover text disagreeing with the slowest read is refused"),
+        (grab_p95_problem(
+            {GRAB_P95_LABEL: {
+                "value": "9.9 ms",
+                "title": GRAB_HINT.format(value=40, max="7.4", skipped=3),
+            }}, grab_pipeline) is not None,
+         "a grab P95 disagreeing with /api/stats is refused"),
+        (grab_p95_problem({}, grab_pipeline) is not None,
+         "a missing grab P95 row on a host that read the screen is refused"),
+        (grab_p95_problem(grab_good, {**grab_pipeline, "grabs": 0}) is not None,
+         "a grab P95 row on a host with no timed reads is refused"),
+        (grab_p95_problem({}, {**grab_pipeline, "grabs": 0}) is None,
+         "a host with no timed reads hides grab P95 and passes"),
+        (grab_p95_problem({}, {**grab_pipeline, "measured": False}) is None,
+         "a host without a measured window hides grab P95 and passes"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1526,7 +1827,11 @@ async def run(args: argparse.Namespace) -> int:
         str(Path(args.web_root).resolve()),
         workdir,
         CODE,
-        extra_args=["--no-capture", "--no-input", "--no-clipboard"],
+        extra_args=(
+            ["--no-input", "--no-clipboard"]
+            if args.capture
+            else ["--no-capture", "--no-input", "--no-clipboard"]
+        ),
         # Pin the low-delay stream so the viewer's media traffic line has real
         # video frames to count on the synthetic source (auto mode only
         # offers tiles until the movement heuristic switches).
@@ -1857,6 +2162,72 @@ async def run(args: argparse.Namespace) -> int:
                        f"({row.get('value')}, /api/stats available: false, "
                        f"note {audio_stats.get('note')!r})")
 
+            # The live status card also names how the host notices screen
+            # changes and how long capture/encode take. The synthetic probe
+            # host has no change source and times no screen reads, so those
+            # two rows must stay hidden; the encode P95 row must match a
+            # reading the host reported while the page polled.
+            seen_encode: list[str] = []
+            seen_grab: list[str] = []
+            seen_grab_titles: list[str] = []
+
+            async def diagnostics_ready():
+                metrics = await cdp.eval(METRICS_JS)
+                stats = get_json(core.port, "/api/stats", token)
+                pipeline = stats.get("pipeline") or {}
+                capture = stats.get("capture") or {}
+                if pipeline.get("measured"):
+                    seen_encode.append(p95_ms(pipeline.get("encode_p95_us")))
+                    if len(seen_encode) > 40:
+                        del seen_encode[0]
+                    if int(pipeline.get("grabs") or 0) > 0:
+                        seen_grab.append(p95_ms(pipeline.get("grab_p95_us")))
+                        seen_grab_titles.append(GRAB_HINT.format(
+                            value=int(pipeline.get("grabs") or 0),
+                            max=f"{float(pipeline.get('grab_max_us') or 0) / 1000:.1f}",
+                            skipped=int(pipeline.get("grab_skips") or 0),
+                        ))
+                        if len(seen_grab) > 40:
+                            del seen_grab[0]
+                            del seen_grab_titles[0]
+                problem = (
+                    capture_path_problem(metrics, capture)
+                    or encode_p95_problem(metrics, pipeline, seen_encode)
+                    or grab_p95_problem(
+                        metrics, pipeline, seen_grab, seen_grab_titles
+                    )
+                )
+                if problem is not None:
+                    return None
+                return metrics, pipeline, capture
+
+            try:
+                metrics, pipeline, capture = await wait_for(
+                    diagnostics_ready, "the capture diagnostic rows", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                metrics = await cdp.eval(METRICS_JS)
+                stats = get_json(core.port, "/api/stats", token)
+                pipeline = stats.get("pipeline") or {}
+                capture = stats.get("capture") or {}
+                fail(
+                    capture_path_problem(metrics, capture)
+                    or encode_p95_problem(metrics, pipeline, seen_encode)
+                    or grab_p95_problem(
+                        metrics, pipeline, seen_grab, seen_grab_titles
+                    )
+                    or "the live status card has no capture diagnostic rows"
+                )
+            else:
+                row = metrics.get(ENCODE_P95_LABEL) or {}
+                path_row = metrics.get(CAPTURE_PATH_LABEL) or {}
+                grab_row = metrics.get(GRAB_P95_LABEL) or {}
+                ok(f"the live status card shows capture diagnostics "
+                   f"(encode P95 {row.get('value')}, damage "
+                   f"{capture.get('damage')!r} -> "
+                   f"{path_row.get('value')!r}, grabs "
+                   f"{pipeline.get('grabs')} -> {grab_row.get('value')!r})")
+
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count
             # them (possibly an earlier poll) in the same units the full card
@@ -2168,6 +2539,12 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=900)
     parser.add_argument("--json", default=None)
+    parser.add_argument(
+        "--capture",
+        action="store_true",
+        help="use the real screen source instead of synthetic frames "
+             "(local X11 check; the CI run stays synthetic)",
+    )
     parser.add_argument("--self-test", action="store_true",
                         help="check the page row verdict without a browser")
     args = parser.parse_args()
