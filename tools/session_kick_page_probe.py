@@ -30,6 +30,9 @@ connects a protocol viewer from the same host:
     first-frame latency once each exists, matching `/api/stats`;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, and stays silent before the first event;
+  * that row prints the transport's three pressure counts (dropped frames,
+    queued video bytes, queued control bytes) when `/api/stats` reports any
+    of them non-zero, and hides the line when all three are zero;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -118,6 +121,7 @@ ROWS_JS = r"""(() => {
     const rtt = row.querySelector('[data-session-rtt]');
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
+    const pressure = row.querySelector('[data-session-pressure]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -149,6 +153,10 @@ ROWS_JS = r"""(() => {
         : '',
       input: input ? (input.getAttribute('data-session-input') || '') : null,
       inputText: input ? (input.textContent || '').trim() : '',
+      pressure: pressure
+        ? (pressure.getAttribute('data-session-pressure') || '')
+        : null,
+      pressureText: pressure ? (pressure.textContent || '').trim() : '',
     };
   });
 })()"""
@@ -189,6 +197,14 @@ def session_rows(raw) -> list[dict]:
         if len(parts) != 2:
             raise ValueError(f"not a count/byte pair: {value!r}")
         return int(parts[0]), int(parts[1])
+
+    def triple(value) -> tuple[int, int, int] | None:
+        if value in (None, ""):
+            return None
+        parts = str(value).split(",")
+        if len(parts) != 3:
+            raise ValueError(f"not a drops/backlog/control triple: {value!r}")
+        return int(parts[0]), int(parts[1]), int(parts[2])
 
     rows: list[dict] = []
     for item in raw or []:
@@ -234,6 +250,8 @@ def session_rows(raw) -> list[dict]:
                         else None
                     ),
                     "input_text": str(item.get("inputText") or ""),
+                    "pressure": triple(item.get("pressure")),
+                    "pressure_text": str(item.get("pressureText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -523,6 +541,84 @@ def input_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def pressure_problem(row: dict, session: dict) -> str | None:
+    """Why the row's pressure counts disagree with `/api/stats`, or None.
+
+    The line appears only when at least one of the three counters is non-zero:
+    a viewer with nothing dropped and nothing queued must not print a row of
+    zeros. When present, the counts are compared with the raw numbers the host
+    reports and the text with the same words the full stats card uses."""
+    want = (
+        int(session.get("egress_drops") or 0),
+        int(session.get("backlog_bytes") or 0),
+        int(session.get("control_backlog_bytes") or 0),
+    )
+    value = row.get("pressure")
+    if max(want) <= 0:
+        if value is not None:
+            return (
+                f"row prints pressure {value} although /api/stats reports "
+                "no drops, no video backlog and no control backlog"
+            )
+        return None
+    if value is None:
+        return (
+            "row shows no pressure although /api/stats reports "
+            f"drops={want[0]} backlog={want[1]} control={want[2]}"
+        )
+    if tuple(value) != want:
+        return (
+            f"row pressure {value} disagrees with /api/stats "
+            f"drops={want[0]} backlog={want[1]} control={want[2]}"
+        )
+    queue_kib = (want[1] + 512) // 1024
+    expected = (
+        f"累计丢帧 {want[0]} · 画面排队 {queue_kib} KiB · 控制排队 {want[2]} B"
+    )
+    text = row.get("pressure_text") or ""
+    if text != expected:
+        return f"row pressure text {text!r} is not {expected!r}"
+    return None
+
+
+def live_pressure_problem(row: dict, session: dict) -> str | None:
+    """Why the live page's pressure line cannot be trusted against `/api/stats`.
+
+    The page polls every two seconds, so its instantaneous queue sizes can lag
+    the host reading taken a moment later and are not compared by equality; the
+    cumulative drop count is monotonic and must not run ahead of the host's.
+    The line's text must still match the numbers the row itself carries."""
+    want = (
+        int(session.get("egress_drops") or 0),
+        int(session.get("backlog_bytes") or 0),
+        int(session.get("control_backlog_bytes") or 0),
+    )
+    value = row.get("pressure")
+    if value is None:
+        if max(want) <= 0:
+            return None
+        return (
+            "row shows no pressure although /api/stats reports "
+            f"drops={want[0]} backlog={want[1]} control={want[2]}"
+        )
+    drops, backlog, control = value
+    if drops > want[0]:
+        return (
+            f"row drop count {drops} is ahead of /api/stats "
+            f"egress_drops {want[0]}"
+        )
+    if drops <= 0 and backlog <= 0 and control <= 0:
+        return "row prints an all-zero pressure line"
+    queue_kib = (backlog + 512) // 1024
+    expected = (
+        f"累计丢帧 {drops} · 画面排队 {queue_kib} KiB · 控制排队 {control} B"
+    )
+    text = row.get("pressure_text") or ""
+    if text != expected:
+        return f"row pressure text {text!r} is not {expected!r}"
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -631,6 +727,20 @@ def self_test() -> int:
         }])[0]
     inputted_session = {"input_events": 1}
     quiet_session = {"input_events": 0}
+    def prow(pressure: str | None = "3,614400,64",
+             pressure_text: str = "累计丢帧 3 · 画面排队 600 KiB · 控制排队 64 B"):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "pressure": pressure,
+            "pressureText": pressure_text,
+        }])[0]
+    pressured_session = {
+        "egress_drops": 3, "backlog_bytes": 614400,
+        "control_backlog_bytes": 64,
+    }
+    calm_session = {
+        "egress_drops": 0, "backlog_bytes": 0, "control_backlog_bytes": 0,
+    }
     audio_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
@@ -796,6 +906,39 @@ def self_test() -> int:
         (input_problem(irow(input_count=None, input_text=""), quiet_session)
          is None,
          "a session with no input sent shows no input line and passes"),
+        (pressure_problem(prow(), pressured_session) is None,
+         "a row carrying the three pressure counts passes"),
+        (pressure_problem(prow(pressure=None, pressure_text=""),
+                          pressured_session) is not None,
+         "a row without pressure counts after the host reports some is refused"),
+        (pressure_problem(prow(pressure="2,614400,64",
+                               pressure_text="累计丢帧 3 · 画面排队 600 KiB · 控制排队 64 B"),
+                          pressured_session) is not None,
+         "a row whose drop count is behind /api/stats is refused"),
+        (pressure_problem(prow(pressure="3,614400,64",
+                               pressure_text="累计丢帧 3 · 画面排队 600 KiB"),
+                          pressured_session) is not None,
+         "a row pressure line missing the control backlog is refused"),
+        (pressure_problem(prow(pressure=None, pressure_text=""),
+                          calm_session) is None,
+         "a session with no pressure shows no pressure line and passes"),
+        (pressure_problem(prow(), calm_session) is not None,
+         "a row printing pressure counts on a calm session is refused"),
+        (live_pressure_problem(prow(pressure="0,493,0",
+                                    pressure_text="累计丢帧 0 · 画面排队 0 KiB · 控制排队 0 B"),
+                               {"egress_drops": 0, "backlog_bytes": 1906,
+                                "control_backlog_bytes": 0}) is None,
+         "a live row whose queue lags the host's next reading passes"),
+        (live_pressure_problem(prow(pressure="4,493,0",
+                                    pressure_text="累计丢帧 4 · 画面排队 0 KiB · 控制排队 0 B"),
+                               {"egress_drops": 3, "backlog_bytes": 1906,
+                                "control_backlog_bytes": 0}) is not None,
+         "a live row whose drop count runs ahead of /api/stats is refused"),
+        (live_pressure_problem(prow(pressure=None, pressure_text=""),
+                               {"egress_drops": 0, "backlog_bytes": 1906,
+                                "control_backlog_bytes": 0}) is not None,
+         "a live row with no pressure line while the host holds a backlog "
+         "is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1214,6 +1357,47 @@ async def run(args: argparse.Namespace) -> int:
                 ok(f"the session row counts the input this viewer sent "
                    f"({row['input_text']}, /api/stats "
                    f"input_events {session.get('input_events')})")
+
+            # The row also prints the transport's pressure counts only when
+            # the host reports some; a quiet loopback session must not carry
+            # a row of zeros. Retry while the page's own two-second poll is
+            # one reading behind the host.
+            async def pressure_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if live_pressure_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    pressure_ready, "the session pressure line", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (live_pressure_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no pressure line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                row = [r for r in rows if r["id"] == session_id][0]
+                session = authed[0]
+                if row["pressure"] is None:
+                    ok("the session row hides pressure counts on a quiet "
+                       "session (drops 0, queue 0, control 0)")
+                else:
+                    ok(f"the session row prints the transport pressure "
+                       f"({row['pressure_text']}, /api/stats "
+                       f"drops {session.get('egress_drops')}, queue "
+                       f"{session.get('backlog_bytes')} B, control "
+                       f"{session.get('control_backlog_bytes')} B)")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

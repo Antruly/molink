@@ -274,7 +274,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
   恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），0.13.23 在逐会话行
-  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），0.13.25 在逐会话行补上首帧耗时（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），0.13.27 在逐会话行补上传输压力计数（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -430,6 +430,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   input_events 1)`；把会话行的显示条件改成恒为假的变异重编前端后同一探针报
   `FAIL: row shows no input activity although /api/stats counts 1`，还原后 PASS；
   `npm test` 597 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.26。
+- 0.13.27 在摘要卡逐会话行补上传输压力计数：`HostStatsSummary` 在宿主为该会话报出
+  丢帧数、画面排队字节数或控制排队字节数任一非零时，显示与完整卡片同一句
+  `stats.pressureCounts`（「累计丢帧 N · 画面排队 K KiB · 控制排队 M B」），带
+  `data-session-pressure`（`丢帧,画面排队字节,控制排队字节`）供探针定位；三项全零时整行隐藏，
+  不打印一行 0。判定与取整抽到 `frontend/src/lib/host-congestion.ts` 的
+  `sessionPressureCounts`（非有限值与负值按 0 处理，队列 KiB 与完整卡片同样 `Math.round`），
+  `host-congestion.test.mjs` 新增 3 组断言，`npm test` 600 项全过。
+  `tools/session_kick_page_probe.py` 在输入活动断言后追加压力检查：页面每 2 秒轮询一次，
+  瞬时队列字节数允许落后一次读数，累计丢帧数不得超前 `/api/stats.egress_drops`，行内文案
+  必须与行自身属性一致，宿主全零时行上不得有压力项；`--self-test` 62 项（新增 9 项，覆盖
+  精确对照与实时滞后/超前/缺行）。本机（0.13.27 构建）`SESSION KICK PAGE PROBE: PASS`，
+  新增检查 `ok: the session row prints the transport pressure (累计丢帧 4 · 画面排队 1 KiB ·
+  控制排队 0 B, /api/stats drops 4, queue 1455 B, control 0 B)`；把行上丢帧数改成 9999 的
+  变异重编前端后同一探针报 `FAIL: row drop count 9999 is ahead of /api/stats egress_drops 3`，
+  还原后 PASS；`ctest` 144/144 全过，`check-version-sources` 报 0.13.27。
 
 ## 4. Telegram 通知
 

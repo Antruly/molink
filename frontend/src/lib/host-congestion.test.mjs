@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import {
   BACKLOG_WARN_BYTES,
   sessionPressure,
+  sessionPressureCounts,
 } from './host-congestion.ts'
 
 test('an idle session has no pressure', () => {
@@ -73,5 +74,43 @@ test('a live drop rate outranks a backlog even though the total is small', () =>
       control_backlog_bytes: 64,
     }),
     'drops',
+  )
+})
+
+test('an idle session has no pressure counts to print', () => {
+  assert.equal(
+    sessionPressureCounts({
+      egress_drops: 0,
+      backlog_bytes: 0,
+      control_backlog_bytes: 0,
+    }),
+    null,
+  )
+  assert.equal(sessionPressureCounts({}), null)
+})
+
+test('a core feeding a non-finite count is not printed as NaN', () => {
+  assert.equal(
+    sessionPressureCounts({ egress_drops: Number.NaN, backlog_bytes: undefined }),
+    null,
+  )
+})
+
+test('pressure counts keep the three numbers apart and round queue KiB', () => {
+  assert.deepEqual(
+    sessionPressureCounts({
+      egress_drops: 3,
+      backlog_bytes: 600 * 1024,
+      control_backlog_bytes: 64,
+    }),
+    { drops: 3, queueKiB: 600, control: 64 },
+  )
+  assert.deepEqual(
+    sessionPressureCounts({ backlog_bytes: 511 }),
+    { drops: 0, queueKiB: 0, control: 0 },
+  )
+  assert.deepEqual(
+    sessionPressureCounts({ control_backlog_bytes: 12 }),
+    { drops: 0, queueKiB: 0, control: 12 },
   )
 })
