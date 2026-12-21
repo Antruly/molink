@@ -193,10 +193,12 @@ jobs:
       # monitors with xrandr --setmonitor. A 1920 px screen used to split into
       # two equal 960 px monitors, which the probe cannot tell apart, so this
       # also pins the split to distinct widths while exercising the X11
-      # capture and XRandR monitor enumeration.
+      # capture and XRandR monitor enumeration. `-noreset` keeps the server
+      # from resetting (and dropping the virtual monitors) when the xrandr
+      # client disconnects before the core connects.
       - name: Display switch on a real X11 framebuffer (Xvfb, two monitors)
         run: |
-          xvfb-run -a -s "-screen 0 1920x1080x24" \
+          xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" \
             python3 tools/display_probe.py \
               --core backend/build/molink-core \
               --workdir "$RUNNER_TEMP/display-x11" \
