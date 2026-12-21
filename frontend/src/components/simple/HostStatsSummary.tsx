@@ -504,6 +504,14 @@ export function HostStatsSummary() {
                       {audioText}
                     </span>
                   ) : null}
+                  {session.viewer.age_ms > 0 ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-rtt={session.viewer.rtt_ms}
+                    >
+                      {t('stats.rtt', { value: session.viewer.rtt_ms })}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             )

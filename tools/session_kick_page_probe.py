@@ -110,6 +110,7 @@ ROWS_JS = r"""(() => {
     const refused = row.querySelector('[data-session-refused]');
     const video = row.querySelector('[data-session-video]');
     const audio = row.querySelector('[data-session-audio]');
+    const rtt = row.querySelector('[data-session-rtt]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -131,6 +132,8 @@ ROWS_JS = r"""(() => {
       videoText: video ? (video.textContent || '').trim() : '',
       audio: audio ? (audio.getAttribute('data-session-audio') || '') : null,
       audioText: audio ? (audio.textContent || '').trim() : '',
+      rtt: rtt ? (rtt.getAttribute('data-session-rtt') || '') : null,
+      rttText: rtt ? (rtt.textContent || '').trim() : '',
     };
   });
 })()"""
@@ -198,6 +201,12 @@ def session_rows(raw) -> list[dict]:
                     "video_text": str(item.get("videoText") or ""),
                     "audio": pair(item.get("audio")),
                     "audio_text": str(item.get("audioText") or ""),
+                    "rtt": (
+                        int(item["rtt"])
+                        if item.get("rtt") not in (None, "")
+                        else None
+                    ),
+                    "rtt_text": str(item.get("rttText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -400,6 +409,33 @@ def live_media_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def rtt_problem(row: dict, session: dict) -> str | None:
+    """Why the row's viewer round-trip line disagrees with `/api/stats`, or
+    None. The line appears only after the viewer sent a health sample; before
+    that the row must stay quiet rather than print a made-up 0 ms."""
+    viewer = session.get("viewer") or {}
+    reported = int(viewer.get("age_ms") or 0) > 0
+    rtt = row.get("rtt")
+    if not reported:
+        if rtt is not None:
+            return (
+                f"row prints RTT {rtt} ms before the viewer reported a sample"
+            )
+        return None
+    want = int(viewer.get("rtt_ms") or 0)
+    if rtt is None:
+        return f"row shows no RTT although the viewer reported {want} ms"
+    if rtt != want:
+        return (
+            f"row RTT {rtt} ms disagrees with /api/stats viewer.rtt_ms {want}"
+        )
+    text = row.get("rtt_text") or ""
+    expected = f"RTT {want} ms"
+    if text != expected:
+        return f"row RTT text {text!r} is not {expected!r}"
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -483,6 +519,13 @@ def self_test() -> int:
         "stream_bytes": 4096,
     }
     legacy_video_session = {"channels": {"video": True, "audio": False}}
+    def rrow(rtt: str | None = "42", rtt_text: str = "RTT 42 ms"):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "rtt": rtt, "rttText": rtt_text,
+        }])[0]
+    reported_session = {"viewer": {"age_ms": 350, "rtt_ms": 42}}
+    unreported_session = {"viewer": {"age_ms": 0, "rtt_ms": 0}}
     audio_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
@@ -599,6 +642,19 @@ def self_test() -> int:
         (session_rows([{"id": "7", "text": "#7", "kickLabel": KICK_LABEL,
                         "kickId": "7", "video": "12"}]) == [],
          "a malformed traffic pair is skipped instead of raising"),
+        (rtt_problem(rrow(), reported_session) is None,
+         "a row printing the viewer's reported RTT in ms passes"),
+        (rtt_problem(rrow(rtt=None, rtt_text=""), reported_session)
+         is not None,
+         "a row without RTT after a viewer report is refused"),
+        (rtt_problem(rrow(rtt="43"), reported_session) is not None,
+         "a row RTT that disagrees with /api/stats is refused"),
+        (rtt_problem(rrow(rtt_text="42 ms"), reported_session) is not None,
+         "a row RTT printed without its unit label is refused"),
+        (rtt_problem(rrow(), unreported_session) is not None,
+         "a row printing RTT before the viewer reported is refused"),
+        (rtt_problem(rrow(rtt=None, rtt_text=""), unreported_session) is None,
+         "a session with no viewer report shows no RTT and passes"),
     ]
     failed = 0
     for ok, title in checks:
@@ -875,6 +931,60 @@ async def run(args: argparse.Namespace) -> int:
                    f"page, {session.get('stream_frames')} / "
                    f"{session.get('stream_bytes')} on /api/stats) and hides "
                    "audio, which hello did not ask for")
+
+            # The row also prints the viewer's own round-trip once the viewer
+            # reports a health sample; before any sample it must stay silent
+            # instead of printing a made-up 0 ms.
+            rows = await page_rows()
+            mine = [row for row in rows if row["id"] == session_id]
+            if not mine or mine[0]["rtt"] is not None:
+                fail(
+                    f"session #{session_id} shows an RTT before the viewer "
+                    f"reported one (row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the session row shows no RTT before the viewer reports one")
+
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 0, "rx": 12000,
+                "rtt": 42,
+            }))
+
+            async def rtt_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                # `age_ms` can read 0 for the poll that races the sample, and
+                # an unreported session is supposed to have no RTT line; wait
+                # for a real reading before comparing the two sides.
+                if int((authed[0].get("viewer") or {}).get("age_ms") or 0) <= 0:
+                    return None
+                if rtt_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    rtt_ready, "the session RTT line", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (rtt_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no RTT line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row shows the viewer's reported RTT "
+                   f"({row['rtt_text']}, /api/stats "
+                   f"{session['viewer']['rtt_ms']} ms)")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":
