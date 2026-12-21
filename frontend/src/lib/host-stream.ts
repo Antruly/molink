@@ -40,3 +40,17 @@ export function streamSummary(
   if (kbps === undefined || !Number.isFinite(kbps) || kbps <= 0) return label
   return `${label} · ${formatKbps(kbps)}`
 }
+
+/// Wire bytes a session carried, short enough to sit in the session line.
+/// Audio and a still screen are both small enough that MiB would round them
+/// to zero, so KiB is the unit until it actually reaches a mebibyte. Zero and
+/// non-finite mean "nothing sent yet", which is a dash and not "0 B".
+export function trafficSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (bytes >= 1024 * 1024) {
+    const mib = bytes / (1024 * 1024)
+    return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${mib.toFixed(0)} MiB`
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`
+  return `${bytes} B`
+}

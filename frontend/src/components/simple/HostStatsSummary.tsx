@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
-import { formatKbps } from '../../lib/host-stream'
+import { formatKbps, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -397,6 +397,31 @@ export function HostStatsSummary() {
                       .join(' · '),
                   })
                 : ''
+            // What each media channel put on the wire for this viewer: video
+            // frames and bytes, audio packets and bytes. A channel the
+            // connection does not carry has nothing to count, and a core that
+            // does not report the video totals hides that part instead of
+            // printing a zero.
+            const streamFrames = session.stream_frames
+            const videoText =
+              session.channels?.video && (streamFrames ?? 0) > 0
+                ? t('stats.videoStream', {
+                    frames: streamFrames,
+                    bytes: trafficSize(session.stream_bytes ?? 0),
+                  })
+                : ''
+            const audioText = session.channels?.audio
+              ? `${t('stats.audioStream', {
+                  packets: session.audio_packets,
+                  bytes: trafficSize(session.audio_bytes),
+                })}${
+                  session.audio_kbps === undefined
+                    ? ''
+                    : session.audio_kbps > 0
+                      ? ` · ${formatKbps(session.audio_kbps)}`
+                      : ` · ${t('stats.audioSilent')}`
+                }`
+              : ''
             return (
               <div
                 key={session.id}
@@ -461,6 +486,22 @@ export function HostStatsSummary() {
                       data-session-refused={refusedChannels.join(',')}
                     >
                       {refusedText}
+                    </span>
+                  ) : null}
+                  {videoText ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-video={`${streamFrames},${session.stream_bytes ?? 0}`}
+                    >
+                      {videoText}
+                    </span>
+                  ) : null}
+                  {audioText ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-audio={`${session.audio_packets},${session.audio_bytes}`}
+                    >
+                      {audioText}
                     </span>
                   ) : null}
                 </div>
