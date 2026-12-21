@@ -110,6 +110,20 @@ TELEGRAM_STATE_JS = r"""
 })()
 """
 
+TELEGRAM_CARD_JS = r"""
+(() => {
+  const row = [...document.querySelectorAll('[data-metric]')]
+    .find((el) => el.getAttribute('data-metric') === 'Telegram 通知');
+  if (!row) return { present: false, value: '', title: '' };
+  const value = row.querySelector('span:last-child');
+  return {
+    present: true,
+    value: value ? (value.textContent || '').trim() : '',
+    title: value ? (value.getAttribute('title') || '') : '',
+  };
+})()
+"""
+
 REFRESH_JS = r"""
 (() => {
   const heading = [...document.querySelectorAll('h3')]
@@ -174,6 +188,19 @@ async def open_page(cdp: Cdp, origin: str) -> None:
         ),
         "the local home page", timeout=45,
     )
+
+
+async def wait_telegram_card(cdp: Cdp) -> dict:
+    async def read():
+        card = await cdp.eval(TELEGRAM_CARD_JS)
+        if not isinstance(card, dict):
+            return None
+        if not card.get("present") or not card.get("value"):
+            return None
+        return card
+
+    return await wait_for(read, "the Telegram row on the live status card",
+                          timeout=16)
 
 
 async def open_telegram_tab(cdp: Cdp) -> None:
@@ -353,6 +380,15 @@ async def run(args: argparse.Namespace) -> int:
         cdp = Cdp(target["webSocketDebuggerUrl"])
         await cdp.open()
         await open_page(cdp, origin)
+        await wait_for(
+            lambda: cdp.eval("document.querySelector('[data-metric]') !== null"),
+            "the live status card on the disabled home page", timeout=16,
+        )
+        disabled_card = await cdp.eval(TELEGRAM_CARD_JS)
+        if disabled_card.get("present") is False:
+            ok("the live status card hides the Telegram row while disabled")
+        else:
+            fail(f"the Telegram row is visible while disabled: {disabled_card!r}")
         await open_telegram_tab(cdp)
 
         async def settled_state(nav_states: tuple[str, ...]):
@@ -462,6 +498,17 @@ async def run(args: argparse.Namespace) -> int:
             ),
             "the waiting local home page", timeout=45,
         )
+        card = await wait_telegram_card(cdp)
+        if card.get("value") == "等待绑定":
+            ok("the live status card shows 等待绑定 for the Telegram row")
+        else:
+            fail(f"the waiting Telegram row reads {card.get('value')!r},"
+                 " not 等待绑定")
+        if "已订阅：访问请求 · 会话事件" in (card.get("title") or ""):
+            ok("the Telegram row tooltip lists the subscribed events")
+        else:
+            fail(f"the Telegram row tooltip is missing its subscriptions:"
+                 f" {card.get('title')!r}")
         await open_telegram_tab(cdp)
         state = await wait_for(
             lambda: settled_state(("waiting",)),
@@ -553,6 +600,25 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 fail(f"bound nav tooltip is {state.get('navTitle')!r}")
 
+        # Back on the home page: the live status card now shows the bound
+        # row with the access-request counters and the same subscription
+        # tooltip.
+        await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "bound home page load", timeout=45,
+        )
+        card = await wait_telegram_card(cdp)
+        if card.get("value") == "已发送 0 · 失败 0":
+            ok("the live status card shows the bound Telegram counters")
+        else:
+            fail(f"the bound Telegram row reads {card.get('value')!r},"
+                 " not 已发送 0 · 失败 0")
+        if "已订阅：访问请求 · 会话事件" in (card.get("title") or ""):
+            ok("the bound Telegram row tooltip lists the subscribed events")
+        else:
+            fail(f"the bound Telegram row tooltip is missing its subscriptions:"
+                 f" {card.get('title')!r}")
         await connect_page(cdp, origin, core.port)
         transport = await wait_for_carrier(core.logs)
         result["transport"]["waiting"] = transport
