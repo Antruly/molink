@@ -81,6 +81,17 @@ jobs:
           python3 tools/stream_mode_probe.py \
             --core backend/build/molink-core --seconds 3
 
+      # Painted-frame acknowledgements (`frame_ack`): a viewer that paints
+      # every frame keeps the host sending, while one that paints once a second
+      # narrows the host's send window to one picture. The slow viewer's
+      # cadence is a second so the measurement is the host's own window and
+      # picture count, not the Python client's receive rate.
+      - name: Frame acknowledgement window acceptance (synthetic source)
+        run: |
+          python3 tools/video_ack_probe.py \
+            --core backend/build/molink-core \
+            --capture-fps 24 --seconds 4
+
       - name: Multi-viewer carrier self-test
         run: python3 tools/multi_viewer_probe.py --self-test
 

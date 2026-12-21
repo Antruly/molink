@@ -9,9 +9,10 @@ with synthetic frames:
   * a viewer that paints and acknowledges every frame is not throttled: it
     receives the capture rate and `/api/stats` reports a small `inflight_frames`
     with no `video.ack` line in the log;
-  * a viewer that paints four times a second leaves a full window unpainted, so
-    the log says `video.ack`, `/api/stats` reports `inflight_frames` at or above
-    the window, and the host sends fewer frames per second than before.
+  * a viewer that paints once a second holds one picture unpainted: the host
+    narrows its window to one (`/api/stats` shows `ack_window=1`), logs
+    `video.ack`, and sends at most one new picture per paint instead of every
+    capture frame.
 
 Usage:
   python3 tools/video_ack_probe.py [--core backend/build/molink-core]
@@ -275,25 +276,30 @@ async def run_fast(core: Core, token: str, api_token: str, seconds: float) -> di
 
 
 async def run_slow(core: Core, token: str, api_token: str, seconds: float) -> dict:
-    """Paint four times a second: the host must notice the unpainted window."""
+    """Paint once a second: the host must hold to one picture per paint.
+
+    The cadence is deliberately slow enough that the host narrows its
+    acknowledgement window to one (an ack interval of a second is past the
+    800 ms threshold). Counting what the host actually sent against the paints
+    it received is the measurement; comparing receive rates between the two
+    viewers was not, because the receiving side is Python and its throughput
+    moves with the machine's load.
+    """
     received = 0
     worst_inflight = 0
     acked_seq = -1
     newest = -1
-    last_ack = 0.0
+    last_ack = -1.0
+    acks = 0
+    ack_windows: list[int] = []
+    ack_intervals: list[int] = []
     async with websockets.connect(core.session_url(), max_size=None) as ws:
         hello = hello_fields()
         hello["token"] = token
         await ws.send(json.dumps(hello))
         started = asyncio.get_running_loop().time()
         end = started + seconds
-        # The first two seconds acknowledge every frame, exactly like a viewer
-        # that has just opened its window. Without that warm-up a session can
-        # sit on empty frames until the synthetic source republishes a
-        # keyframe, and "the host never sent a picture" is not the queue this
-        # probe is measuring.
-        warmup = started + 2.0
-        next_sample = started + 1.0
+        next_sample = started + 0.5
         while asyncio.get_running_loop().time() < end:
             try:
                 message = await asyncio.wait_for(ws.recv(), timeout=0.05)
@@ -303,15 +309,13 @@ async def run_slow(core: Core, token: str, api_token: str, seconds: float) -> di
             if isinstance(message, bytes) and is_frame(message):
                 received += 1
                 newest = frame_seq(message)
-                if now < warmup:
-                    await ws.send(
-                        json.dumps({"type": "viewer-frames", "acked": newest})
-                    )
-            # Four paints a second afterwards: acknowledge only what "reached
-            # the screen".
-            if newest >= 0 and now >= warmup and now - last_ack >= 0.25:
+            # One paint a second: acknowledge only what "reached the screen".
+            if newest >= 0 and last_ack < 0:
+                last_ack = now
+            if newest >= 0 and now - last_ack >= 1.0:
                 last_ack = now
                 await ws.send(json.dumps({"type": "viewer-frames", "acked": newest}))
+                acks += 1
             if now >= next_sample:
                 next_sample = now + 0.25
                 viewer = await viewer_stats(core.port, api_token, token)
@@ -320,6 +324,10 @@ async def run_slow(core: Core, token: str, api_token: str, seconds: float) -> di
                 )
                 if "ack_seq" in viewer:
                     acked_seq = max(acked_seq, int(viewer["ack_seq"]))
+                if "ack_window" in viewer:
+                    ack_windows.append(int(viewer["ack_window"]))
+                if "ack_interval_ms" in viewer:
+                    ack_intervals.append(int(viewer["ack_interval_ms"]))
     text = core.diag_log().read_text(errors="replace")
     lines = [
         line for line in text.splitlines()
@@ -336,8 +344,11 @@ async def run_slow(core: Core, token: str, api_token: str, seconds: float) -> di
         "worst_inflight": max(worst_inflight, log_inflight),
         "ack_seq": acked_seq,
         "newest": newest,
+        "acks": acks,
         "ack_logs": len(lines),
         "ack_log_line": lines[-1] if lines else "",
+        "ack_windows": ack_windows,
+        "ack_intervals": ack_intervals,
     }
 
 
@@ -382,8 +393,9 @@ async def run(args: argparse.Namespace) -> int:
         print(
             "slow viewer: "
             f"{slow['received']} frames, newest seq {slow['newest']}, "
-            f"stats ack_seq {slow['ack_seq']}, {slow['fps']:.1f} fps, "
-            f"worst inflight {slow['worst_inflight']}, "
+            f"{slow['acks']} acks, stats ack_seq {slow['ack_seq']}, "
+            f"{slow['fps']:.1f} fps, worst inflight {slow['worst_inflight']}, "
+            f"ack windows {slow['ack_windows']}, "
             f"{slow['ack_logs']} video.ack lines"
         )
         if slow["ack_log_line"]:
@@ -402,17 +414,26 @@ async def run(args: argparse.Namespace) -> int:
             )
         if fast["ack_log"]:
             problems.append("a viewer that acknowledges every frame still logged video.ack")
+        if slow["ack_seq"] < 0:
+            problems.append(
+                "the slow viewer's acknowledgement never reached /api/stats"
+            )
         if slow["ack_logs"] == 0:
             problems.append("the slow viewer never produced a video.ack line")
-        if slow["worst_inflight"] < 3:
+        if slow["worst_inflight"] < 1:
             problems.append(
                 f"inflight stayed at {slow['worst_inflight']} for a viewer "
-                "painting four times a second"
+                "painting once a second"
             )
-        if slow["fps"] >= fast["fps"]:
+        if slow["ack_windows"] and slow["ack_windows"][-1] != 1:
             problems.append(
-                f"the host kept sending {slow['fps']:.1f} fps to a viewer "
-                "painting 4 fps (no throttle)"
+                f"the host kept a window of {slow['ack_windows'][-1]} pictures "
+                "for a viewer painting once a second"
+            )
+        if slow["received"] > slow["acks"] + 2:
+            problems.append(
+                f"the host sent {slow['received']} pictures for "
+                f"{slow['acks']} paints: the one-picture window is not enforced"
             )
         print()
         if problems:
