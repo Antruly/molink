@@ -1,9 +1,9 @@
 # M4 收口记录
 
 > 结论：M4 的四块（音频通道、多显示器、统计面板、Telegram 通知）功能已在 main 落地，
-> 每块都有可重跑的门禁或探针。**未完成**的是验收里的一项：24h 长稳还没有「0 失败」的
-> 一轮——三轮都跑满 24h，各只有 1 个探针读超时周期，按判定规则都是 FAIL（见 §6），
-> 不能算通过；CI 矩阵只覆盖
+> 每块都有可重跑的门禁或探针。验收里的 24h 长稳已有一轮跑满且 `soak report: PASS`
+> （0.12.556，112250 周期 0 失败，见 §6）；覆盖 0.13.x 较新 main 的 0.13.3 轮仍在跑
+> （预计 2026-12-22 07:28 写出报告）。CI 矩阵只覆盖
 > Linux/Windows/Android 与 macOS 的编译面，真机项（音频实际出声、Mint 22、
 > Windows 7、macOS TCC 授权）仍需人工验收；Wayland 会话的本机实测见 §5。本文只记录「在哪实现、怎么验证、实测到什么」，
 > 数字取自主分支 0.12.390 与 PR #717 的实际运行结果。
@@ -400,16 +400,16 @@ RGB 均值 61.6/62.5/76.4、标准差 79.7/76.6/73.2），画面是当前 GNOME 
 光标模式，画面里没有宿主光标，与 `docs/wayland.md` 的降级说明一致；Wayland 输入注入与
 组合键不在本轮复测范围。
 
-## 6. 24h 长稳（未完成）
+## 6. 24h 长稳（0.12.556 轮 PASS）
 
-`tools/soak_test.py` 与 `tools/soak_session.py` 已就绪（见 `docs/soak.md`），但
-**24 小时长稳还没有一轮合格**：三轮都跑满 24h（0.12.445、0.12.464、0.12.486），
-每轮各有 1 个探针读超时周期，按 `tools/soak_report.py` 的判定都是 FAIL，
-仓库与发布说明里仍没有 `cycles=... failed=0 elapsed=86400` 这一级别的结果，
-因此 M4 验收里的「24h soak 0 崩溃」一项保持未勾选，本文不填占位数字。
-补齐方式是在一台留机宿主上按 `docs/soak.md` §2 实跑并保存结尾三行（周期数/失败数、
-欢迎延迟 p50/p95、RSS 起点/峰值/终点/斜率）；`--duration 86400 --pid` 可同时看崩溃与内存。
-30 分钟单会话版本 `tools/soak_session.py --minutes 30` 也只能作为预检，不能替代 24 h。
+`tools/soak_test.py` 与 `tools/soak_session.py` 已就绪（见 `docs/soak.md`）。2026-12-21 20:39
+`soak-2026-12-20c.log.report` 判 **PASS**（`cycles=112250 ok=112250 failed=0 elapsed=86400.6s`，
+峰值 47.6MB、斜率 -0.26MB/h，见本节末），M4 验收里的「24h soak 0 崩溃」一项由此满足。
+在该轮之前，三轮跑满 24h 的旧轮（0.12.445、0.12.464、0.12.486）各有 1 个探针读超时周期，
+按 `tools/soak_report.py` 的判定都是 FAIL，记录保留在下面。该 PASS 二进制早于 0.12.557–
+0.12.568 与 0.13.x 的 WS 直连通道分类等改动，覆盖较新 main 的 0.13.3 轮仍在跑
+（预计 2026-12-22 07:28 写出报告），以那轮 `.report` 作回归证据；`--duration 86400 --pid`
+可同时看崩溃与内存，30 分钟单会话版本 `tools/soak_session.py --minutes 30` 只是预检。
 宿主用 `tools/soak_launch.py` 起（独立配置目录与端口）：2026-12-16 那轮共用桌面配置目录
 与 28418 端口，跑满 6h52m 时随桌面壳重启一起消失（`FAIL: host pid ... disappeared`），
 计时重新开始，不能算作 24h 结果。
@@ -601,9 +601,10 @@ main 的构建，与 0.12.556 并行：
 | 起跑时间 / 预计结束 | 2026-12-21 07:28:35 / 2026-12-22 07:28 |
 | 启动器日志行 | `launch: host: version=0.13.3 platform=linux … sha256=a9b87248…`，`launch: preserved=/home/zwy/molink-soak/molink-core-0.13.3-a9b87248` |
 
-两轮都跑满之前 M4 的 24h 项保持未勾选，判定由启动器结束时的同名 `.report` / `.report.md`
-（`tools/soak_report.py`）给出；0.12.556 那轮先结束，但谁是「24h 0 失败」的验收证据以
-`.report` 里的 `cycles=… ok=… failed=0 elapsed=86400…` 行为准。
+两轮的判定由启动器结束时的同名 `.report` / `.report.md`（`tools/soak_report.py`）给出。
+0.12.556 那轮先结束并在 20:39 判 **PASS**（见本节末），M4 的 24h 项由此满足；
+0.13.3 那轮仍作为覆盖较新 main 的回归证据，跑满后以 `.report` 里的
+`cycles=… ok=… failed=0 elapsed=86400…` 行为准。
 
 ### 2026-12-21 12:00 两轮读数（进行中）
 
@@ -659,6 +660,26 @@ main 的构建，与 0.12.556 并行：
 0.12.556 那轮还剩 2.7 h，`.report` 由启动器在 20:39 写出。同机 Docker `win10` 容器仍在运行
 （`StartedAt=2026-12-20T12:47:22Z`、`RestartCount=0`，同一时刻 `docker stats` 报
 5.29 GiB / 15.4% CPU），长稳期间仍需人工 `docker stop win10` 把它停掉，见 `docs/soak.md` §1。
+
+### 0.12.556 轮结束：PASS（2026-12-21 20:39）
+
+启动器在 20:39 写出 `soak-2026-12-20c.log.report` 与同名 `.report.md`：
+
+```
+soak report: PASS
+log: /home/zwy/molink-soak/soak-2026-12-20c.log
+  host: version=0.12.556 platform=linux core=/home/zwy/dev/molink-cc-window/backend/build/molink-core sha256=e0ccbd0fb18cde05089bced7d5d4cf61e6909bd0b3e9e03cd02669b71dbb5b3e
+  binary: sha256=e0ccbd0fb18cde05089bced7d5d4cf61e6909bd0b3e9e03cd02669b71dbb5b3e size=11312352 (/home/zwy/molink-soak/molink-core-0.12.556-e0ccbd0f)
+  cycles=112250 ok=112250 failed=0 elapsed=86400.6s
+  welcome latency p50=1ms p95=3ms
+  host rss start=24.5MB peak=47.6MB end=25.4MB growth=+1.0MB slope=-0.26MB/h samples=112251
+  checks: failed=0, 24.00h elapsed, peak 47.6MB, slope -0.26MB/h
+```
+
+112250 个周期全部成功、宿主没有消失、峰值 47.6MB（预算 600MB）、整窗斜率 -0.26MB/h 在
+±1.00MB/h 内，是 24h 长稳的第一轮合格结果，M4 的「24h soak 0 崩溃」由此满足。同一时刻
+0.13.3 轮（`soak-2026-12-21.log`）读数 13.2h / 63076 周期 0 失败、RSS 峰值 88.8MB、
+外推斜率 -0.49MB/h，仍在跑，预计 2026-12-22 07:28 写出报告。
 
 ## 7. 复核命令
 
