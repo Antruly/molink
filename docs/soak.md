@@ -78,6 +78,12 @@ not finished`，`--progress` 的状态从 `running` 改成 `stopped` 并给出 `
 设置里的 `allow_remote_access=0` 只在连接钩子上拒绝远程来源；一次性长稳宿主没有理由
 让局域网连上这些端口，所以启动器直接把监听地址收窄到回环，探针仍从 `127.0.0.1` 连入。
 
+起跑前把同机不用的 Windows 虚拟机停掉（`docker stop win10`，需要 Windows 验收时再
+`docker start win10`）：`dockur` 的 guest 空闲也占约 5 GB 内存与几个百分点的 CPU，而这台
+30 GB 机器的整机卡顿正是前面几轮单周期读超时的来源（见 §3「探针读超时」）。
+2026-12-21 12:00 的读数里它已空闲运行 15 小时（4.96 GiB、2.72% CPU、无 VNC/RDP 连接），
+0.12.556 与 0.13.3 两轮 24h 因此是在内存偏紧的机器上跑的。
+
 ```sh
 python3 tools/soak_launch.py --core build/molink-core --port 28518 \
     --workdir ~/molink-soak/cfg-28518 --log ~/molink-soak/soak-$(date +%F).log \

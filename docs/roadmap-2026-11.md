@@ -204,11 +204,22 @@
   - 安装包脚本与 CI 产物
 
 ### 6.6 任务
-- [ ] H1 core `host_only` 模式（出站拒绝 + `/api/state` 暴露 `host_only`）+ 单测
-- [ ] H2 Web 前端 host-only 分支（隐藏连接、只允许 loopback 自看）+ 前端测试
-- [ ] H3 极简 D2D 壳：状态页（ID/验证码/地址/在线）、托盘、关闭语义
-- [ ] H4 设置页：网络三项 + 安全四项 + 服务安装/卸载/自启
-- [ ] H5 安装包（x86/x64）+ CI 产物 + Win7 实机验证
+- [x] H1 core `host_only` 模式（出站拒绝 + `/api/state` 暴露 `host_only`）+ 单测
+- [x] H2 Web 前端 host-only 分支（隐藏连接、只允许 loopback 自看）+ 前端测试
+- [x] H3 极简 D2D 壳：状态页（ID/验证码/地址/在线）、托盘、关闭语义
+- [x] H4 设置页：网络三项 + 安全四项 + 服务安装/卸载/自启
+- [x] H5 安装包（x86/x64）+ CI 产物
+- [ ] H5b x86 包在 32 位 Windows 7 SP1 实机安装、开机自启、可被远程（仍缺）
+
+**2026-12-21 状态**：H1–H4 与 H5 的打包/CI 部分已在 main 落地，H5b 的 Win7 x86 真机仍是空白。
+证据：`/api/state` 的 `host_only` 字段与出站拒绝在 `backend/src/api.cpp`、
+`backend/src/net/outbound_policy.cpp`，`backend/tests/outbound_policy_test.cpp` 与
+`settings_test.cpp` 覆盖；前端分支在
+`frontend/src/lib/host-only.ts` 与 `SimpleHomeView.tsx`，`node --test
+frontend/tests/host-only.test.mjs` 为 `pass 3 / fail 0`；薄壳在 `shell/windows/host_only/`
+（`main.cpp` 约 2400 行、`host_state.cpp` 约 400 行，含状态页、设置页、服务控制）；安装包、
+并存与卸载验收见 `docs/host-only.md`（2026-12-11 以 `moLinkHost-0.12.248-x86.exe`、
+`0.12.252` 在 Win10 x64 测试机实测），其中 `[ ]` 那一条就是 H5b。
 - **验收**：Win7 x86 装上 → 只显示 ID/验证码 → 另一台机器连进来能看能控 → 关窗口后**仍可被控** → 卸载服务后关窗口即全退 → Web 打开只能看自己，改 URL 也连不到别人。
 
 ### 6.7 风险
@@ -306,7 +317,12 @@
 
 ### 10.1 现状（代码证据）
 - `backend/src/config.h` 绑定地址默认 `::`，`uvcpp` 在 Linux/Windows/macOS 上都不设 `IPV6_V6ONLY`，实际是双栈：`ss -ltn` 看到 `*:28418`，`[::1]` 与 `127.0.0.1` 都能连（`v4` 客户端的对端地址是 `::ffff:127.0.0.1`）
-- `backend/src/util.cpp:50` 的 `is_loopback_peer` 只认 `127.0.0.1` / `::1` / `::ffff:127.0.0.1`，`127.0.0.2` 之类的回环段和完整的 v6 判定还没做
+- `backend/src/util.cpp` 的 `is_loopback_peer` 现在整体委托给 `net::is_loopback_address`
+  （`backend/src/net/endpoint.cpp`）：`127.0.0.0/8`、`::1`、双栈 socket 上报的
+  `::ffff:127.0.0.0/104`、`[::1]:port` 这种带方括号写法和 `localhost` 都算回环；
+  `backend/tests/endpoint_test.cpp` 的 `test_loopback()` 逐项断言（`ctest -R endpoint`
+  通过，11 条正反例）。早先手写的三项清单已删掉，`127.0.0.2` 这类回环别名不会再被当成 LAN
+  对端而被局域网访问闸门拒绝
 - `backend/src/discovery.cpp` 局域网发现原本只有 **IPv4 组播**（`AF_INET`）；V3 起同时有 v6 组播通道，v4 行为不变
 - `backend/src/p2p/ice_agent.cpp` 用 libjuice 收集候选，但没显式区分 v4/v6，也没有「v6 全局地址直接连」的快速路径
 - 连接框（`frontend/src/lib/target.ts`）已接受 `[2001:db8::1]:28418` 和裸 v6；但 `/api/state` 的 `host` 是通配 `::`，前端曾把它当成可拨地址写进设备卡片
