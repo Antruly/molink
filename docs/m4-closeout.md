@@ -589,9 +589,10 @@ main 的构建，与 0.12.556 并行：
 | 起跑时间 / 预计结束 | 2026-12-21 07:28:35 / 2026-12-22 07:28 |
 | 启动器日志行 | `launch: host: version=0.13.3 platform=linux … sha256=a9b87248…`，`launch: preserved=/home/zwy/molink-soak/molink-core-0.13.3-a9b87248` |
 
-两轮都跑满之前 M4 的 24h 项保持未勾选，判定由启动器结束时的同名 `.report` / `.report.md`
-（`tools/soak_report.py`）给出；0.12.556 那轮先结束，但谁是「24h 0 失败」的验收证据以
-`.report` 里的 `cycles=… ok=… failed=0 elapsed=86400…` 行为准。
+两轮的判定由启动器结束时的同名 `.report` / `.report.md`（`tools/soak_report.py`）给出。
+0.12.556 那轮先结束并在 20:39 判 **PASS**（见本节末），M4 的 24h 项由此满足；
+0.13.3 那轮仍作为覆盖较新 main 的回归证据，跑满后以 `.report` 里的
+`cycles=… ok=… failed=0 elapsed=86400…` 行为准。
 
 ### 2026-12-21 12:00 两轮读数（进行中）
 
