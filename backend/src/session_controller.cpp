@@ -38,6 +38,7 @@
 #include "capture/video_push.h"
 #include "clipboard/clipboard_counters.h"
 #include "clipboard/copy_claim.h"
+#include "clipboard/files_claim.h"
 #include "clipboard_pull.h"
 #include "input/input_event.h"
 #include "net/ip_allowlist.h"
@@ -85,12 +86,12 @@ struct clipboard_sync_state {
   std::mutex mutex;
   std::atomic<bool> fetch_pending{false};
   std::atomic<bool> files_pending{false};
-  /// The list most recently announced (or written for a viewer). Unlike the
-  /// per-session echo window this is not time bounded: the periodic poll must
-  /// not re-announce an unchanged clipboard every two minutes, which would
-  /// make a viewer download its own files back.
-  std::string last_files_signature;
-  bool has_last_files = false;
+  /// The file list most recently announced (or written for a viewer). The
+  /// platform generation names the copy: the periodic poll must not
+  /// re-announce an unchanged clipboard every two minutes (a viewer
+  /// downloading its own files back), while copying the same list again is a
+  /// new copy and travels again (`clipboard/files_claim.h`).
+  files_claim last_files{kClipboardSameCopyMs};
   /// Same guard for the periodic text poll, plus the rule that a picture
   /// announce also claims its copy's text: one host copy is announced once no
   /// matter how many paths noticed it (issue #670, `clipboard/copy_claim.h`).
@@ -177,27 +178,39 @@ std::string clipboard_files_signature(
   return signature;
 }
 
-/// True the first time this exact file list is seen; the signature is also
-/// remembered so the periodic poll does not announce an unchanged clipboard
-/// every two minutes.
-bool clipboard_take_files_signature(const std::string& signature) {
+/// True when this exact file list is a new copy for the watcher or the poll.
+/// `generation` is the platform change counter for the copy; the rules live in
+/// `clipboard/files_claim.h` so they are unit tested on every OS.
+bool clipboard_take_files_signature(const std::string& signature,
+                                    uint64_t generation = 0) {
   if (signature.empty()) return false;
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
-  if (g_clipboard_sync.has_last_files &&
-      g_clipboard_sync.last_files_signature == signature) {
-    return false;
-  }
-  g_clipboard_sync.last_files_signature = signature;
-  g_clipboard_sync.has_last_files = true;
-  return true;
+  return g_clipboard_sync.last_files.take(signature, now_ms(), generation);
+}
+
+/// The file list most recently claimed holds this signature: the periodic
+/// poll lets the path that claimed it announce, the same way the text poll
+/// stands down for `clipboard_same_as_last_text`.
+bool clipboard_same_as_last_files(const std::string& signature) {
+  std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
+  return g_clipboard_sync.last_files.same(signature);
+}
+
+/// Record the platform counter of the file list the host just wrote, so a
+/// later copy of the same paths (new counter) is announced again while the
+/// write itself is not echoed back.
+void clipboard_note_files_generation(
+    const std::shared_ptr<clipboard_service>& clipboard) {
+  if (!clipboard) return;
+  std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
+  g_clipboard_sync.last_files.note_generation(clipboard->content_generation());
 }
 
 /// The clipboard now holds text (or nothing). A later copy of the same files
 /// is a new action and must be announced again.
 void clipboard_reset_files_signature() {
   std::lock_guard<std::mutex> lock(g_clipboard_sync.mutex);
-  g_clipboard_sync.last_files_signature.clear();
-  g_clipboard_sync.has_last_files = false;
+  g_clipboard_sync.last_files.reset();
 }
 
 /// Remembers files the host just materialised for a viewer so the clipboard
@@ -940,7 +953,8 @@ void publish_clipboard_files(
     const std::shared_ptr<session_registry>& registry,
     const std::function<void(std::function<void()>)>& post,
     std::vector<clipboard_file> files, bool nested_rdp,
-    bool allow_broadcast) {
+    bool allow_broadcast, uint64_t generation = 0,
+    bool respect_delivered_echo = false) {
   files.erase(std::remove_if(files.begin(), files.end(),
                              [](const clipboard_file& file) {
                                return !clipboard_file_is_announceable(file);
@@ -948,11 +962,11 @@ void publish_clipboard_files(
               files.end());
   if (files.empty()) return;
   const std::string signature = clipboard_files_signature(files);
-  if (!clipboard_take_files_signature(signature)) return;
+  if (!clipboard_take_files_signature(signature, generation)) return;
   const std::string echo_key = clipboard_files_key(signature);
 
   auto deliver = [registry, files = std::move(files), nested_rdp, echo_key,
-                  allow_broadcast] {
+                  allow_broadcast, respect_delivered_echo] {
     const clipboard_route route =
         clipboard_active_route(registry, allow_broadcast);
     log_clipboard_route(route, "local", "kind", "files");
@@ -962,7 +976,11 @@ void publish_clipboard_files(
       // send_clipboard_files_to() locks the transport itself; no raw pointer
       // is carried across this loop.
       const uint64_t now = now_ms();
-      if (g_clipboard_echoes.suppress(id, echo_key, now)) {
+      // The watcher's host copy is a new event even when the viewer already
+      // received the same paths (a re-copy inside the echo TTL); the periodic
+      // poll is the safety net and skips a list this viewer already has.
+      if (respect_delivered_echo &&
+          g_clipboard_echoes.suppress(id, echo_key, now)) {
         std::vector<diag_field> fields;
         fields.push_back({"target", std::to_string(id)});
         fields.push_back({"direction", "echo"});
@@ -3421,9 +3439,11 @@ void session_controller::announce_current_clipboard(const char* reason) {
                 files.end());
     if (files.empty()) return;
     // This session gets the list directly; the periodic poll must not send it
-    // again a moment later.
+    // again a moment later. The generation names the copy, so a later copy of
+    // the same paths still travels.
     const std::string signature = clipboard_files_signature(files);
-    clipboard_take_files_signature(signature);
+    clipboard_take_files_signature(
+        signature, clipboard ? clipboard->content_generation() : 0);
     const bool nested = clipboard && clipboard->nested_rdp();
     const std::string key = clipboard_files_key(signature);
     auto deliver = [registry, session_id, files = std::move(files), nested,
@@ -6619,6 +6639,7 @@ void session_controller::on_text(const std::string& text) {
         clipboard_mark_files_written(session->id, resolved);
         applied = options_.clipboard && options_.clipboard->available() &&
                   !resolved.empty() && options_.clipboard->set_files(resolved);
+        if (applied) clipboard_note_files_generation(options_.clipboard);
         if (!applied) {
           failure = options_.clipboard && options_.clipboard->available()
                         ? "no valid files to copy"
@@ -7334,7 +7355,9 @@ void session_supervisor::start() {
           if (files.empty()) return;
           publish_clipboard_files(registry, post, std::move(files),
                                   clipboard && clipboard->nested_rdp(),
-                                  clipboard_allow_broadcast(auth));
+                                  clipboard_allow_broadcast(auth),
+                                  clipboard ? clipboard->content_generation()
+                                            : 0);
         });
     // Images copied on the host (a screenshot, or a picture in a document)
     // travel as one virtual file over the existing pull channel. The same
@@ -8591,10 +8614,24 @@ void session_supervisor::run() {
           [registry_ref, post, clipboard,
            auth](std::vector<clipboard_file> files) {
             g_clipboard_sync.files_pending.store(false);
+            files.erase(std::remove_if(files.begin(), files.end(),
+                                       [](const clipboard_file& file) {
+                                         return !clipboard_file_is_announceable(
+                                             file);
+                                       }),
+                        files.end());
             if (files.empty()) return;
+            // The watcher (or a snapshot, or the host's own write) already
+            // claimed this list: let that path announce the copy instead of
+            // consuming the claim here and then standing down for the echo.
+            const std::string signature = clipboard_files_signature(files);
+            if (clipboard_same_as_last_files(signature)) return;
             publish_clipboard_files(registry_ref, post, std::move(files),
                                     clipboard && clipboard->nested_rdp(),
-                                    clipboard_allow_broadcast(auth));
+                                    clipboard_allow_broadcast(auth),
+                                    clipboard ? clipboard->content_generation()
+                                              : 0,
+                                    /*respect_delivered_echo=*/true);
           });
     }
 

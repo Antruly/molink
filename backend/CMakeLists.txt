@@ -1827,6 +1827,17 @@ set_target_properties(molink-core-copy-claim-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME copy_claim COMMAND molink-core-copy-claim-test)
 
+# One host file list is announced once, and copying the same files again is a
+# new copy: the rules the clipboard watcher, the poll and the host's own write
+# share. Header-only, so a Windows runner checks the same table as Linux.
+add_executable(molink-core-files-claim-test
+  tests/files_claim_test.cpp
+)
+target_include_directories(molink-core-files-claim-test PRIVATE src)
+set_target_properties(molink-core-files-claim-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME files_claim COMMAND molink-core-files-claim-test)
+
 # The host stats view behind /api/stats: window rates, drop ratio and the
 # channel-set reduction. Pure arithmetic over the pipeline window, so it runs
 # wherever the core builds.

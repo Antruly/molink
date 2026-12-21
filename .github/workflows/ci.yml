@@ -283,7 +283,7 @@ jobs:
       # cannot see.
       - name: Platform tests
         shell: bash
-        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|adaptive_input)$" --output-on-failure
+        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|files_claim|adaptive_input)$" --output-on-failure
 
   macos-core:
     if: vars.UVCPP_REPO != '' && github.ref_type == 'tag'

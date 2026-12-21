@@ -133,6 +133,19 @@ jobs:
             --core backend/build/molink-core \
             --workdir "$RUNNER_TEMP/clipimg"
 
+      # Copying the same file list again is a new copy. The list's signature
+      # (its paths) is unchanged, so the platform selection serial has to name
+      # the copy; a host that only compares signatures stays silent forever and
+      # the viewer never hears about the second Ctrl+C.
+      - name: Clipboard file list re-copy self-test
+        run: /usr/bin/python3 tools/clipboard_files_recopy_probe.py --self-test
+
+      - name: Clipboard file list re-copy (same paths twice)
+        run: |
+          xvfb-run -a python3 tools/clipboard_files_recopy_probe.py \
+            --core backend/build/molink-core \
+            --workdir "$RUNNER_TEMP/clipfiles"
+
       # The liveness verdict a viewer acts on. An attached desktop viewer must
       # never be told its capture is paused (a viewer that pulls frames has not
       # necessarily declared a decoder yet), and a host with nobody attached
@@ -576,7 +589,7 @@ jobs:
       # this step a PR can change the proxy with a green CI.
       - name: Platform tests
         shell: bash
-        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|adaptive_input)$" --output-on-failure
+        run: ctest --test-dir backend/build -C Release -R "^(keymap|platform_host|process_prepare|host_process|cf_html|copy_claim|files_claim|adaptive_input)$" --output-on-failure
 
       - name: Locate the built core
         shell: bash
