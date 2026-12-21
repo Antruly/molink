@@ -51,5 +51,6 @@ python3 tools/android_functional.py --apk "$apk" --host 10.0.2.2 --port 28418
 # viewer. This starts its own host (stream mode, auto codec) on the same Xvfb
 # display and reaches it through `adb reverse`, so the WebView page runs on
 # 127.0.0.1 and its WebCodecs decoders are available.
+python3 tools/android_viewer_probe.py --self-test
 python3 tools/android_viewer_probe.py --apk "$apk" --display :99 \
   --out android-viewer.png

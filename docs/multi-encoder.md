@@ -127,6 +127,9 @@
   模拟器截图 1080×2340（54739 B）里能直接看到红、白两个色块，不是黑屏。
   探针进 `Functional` 的 `android` 作业（main / `android-functional` 标签触发），该作业
   为此补装 `xvfb libvpx-dev` 与 X11 头文件、核心带 `MOLINK_ENABLE_VPX=ON` 构建。
+  0.13.6 起探针也接受探针晚到后的主编码器互换：WebView 的 VP9 探针在连上之后才成功
+  并重发 hello 时，宿主把主编码器重建为 VP9，`/api/stats` 两行同为 `vp9`；判定在
+  `final_rung_verdict()`，探针另带 `--self-test`（11 项），android 作业在真机探针前先跑它。
 - WebRTC 备注：构建开启 WebRTC 时，H.264 走 RTP 的捷径只在会话实际选到
   H.264 流时生效；本仓库默认关闭 WebRTC，未在开启构建上回归。
 

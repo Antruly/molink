@@ -283,6 +283,42 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（Android 探针接受主编码器互换后的同一档 rung）
+
+- 0.13.2 让 `tools/android_viewer_probe.py` 的次级编码器判定接受「主编码器重建到
+  第二观看端的编码、Android 那一路降为次级」的顺序，但同一探针的 `/api/stats`
+  断言仍要求两行分别落在两个 rung 上（`set(by_codec) == {android_codec, other_codec}`），
+  且按 codec 建字典，同一 rung 的两行会被合并成一行。页面的 WebCodecs 探针在连上
+  之后才出结果，`setStreamCodecCapable()` 会带着新的能力重发 hello；宿主因此把主编码器
+  重建为第二观看端的 rung（`action=rebuild reason=codec` + `:: switched`），Android
+  会话随后改收主编码器。2026-12-21 的 main push `Functional` android 作业就是这样失败的：
+  `android session: stream_codec=vp8 ...`，第二个观看端（VP9）连上后 diag 依次为
+  `vp9 built` / `vp8 built secondary` / `vp8 promoted` / `rebuild reason=codec vp9` /
+  `:: switched` / `vp8 built secondary`，`/api/stats` 两行都是 `vp9`，
+  `FAIL: /api/stats lists two sessions on different rungs (['vp9'])`。
+- `primary_swapped_to()` 从 diag 的 `action=rebuild reason=codec` + `:: switched` +
+  被降级 rung 的 `:: built secondary` 判定这次互换，`secondary_encoder_verdict()` 复用；
+  新增 `final_rung_verdict()`：两行都必须落在两个 rung 之内、第二观看端的 rung 必须出现、
+  未互换时两个 rung 都要有；互换后允许两行都在新主编码器上（Android 也声明了它），
+  也允许 Android 留在降级 rung。`each session counts its own stream frames and bytes`
+  改为遍历两行（以前按 codec 建字典，同 codec 时只看得到一行）。
+- 探针新增 `--self-test`（11 项）：两种顺序的判定、互换后两行同 rung / 各一 rung、
+  未互换时的单一 rung、缺第二观看端 rung、非法 rung、只有一行；
+  `tools/ci_android_session.sh` 在真机探针前先跑它。
+- 证据：
+  - `python3 tools/android_viewer_probe.py --self-test` →
+    `android viewer probe self-test: PASS (11 checks)`。
+  - 本机用真实宿主复现（不经模拟器）：协议观看端先只声明 VP8，第二个只声明 VP9，
+    随后第一个重发包含 VP9 的 hello；`/api/stats` 两行都是 `vp9`（81 / 62 帧），
+    diag 与 CI 失败的六行同型（`vp8 promoted` → `action=rebuild reason=codec vp9` →
+    `:: switched` → `vp8 built secondary`）；旧断言 `set(codes) == {vp8, vp9}` 为
+    `False`，`final_rung_verdict(rows, "vp8", "vp9", swapped=True)` 为
+    `True (/api/stats follows the swapped primary: both sessions on VP9)`，
+    同一行数据传 `swapped=False` 时为
+    `False (the primary stayed VP8 but /api/stats lists ['vp9'])`。
+  - `tools/check-version-sources.sh` 报 0.13.6；platform branches / includes 通过。
+- 版本 0.13.6。
+
 ### 2026-12-21（流模式固定编码器不回退平铺，补次级编码器关键帧）
 
 - `video_mode=stream` 与 `stream_codec=auto` 在还没有观众 plan（没有 hello 解码器声明、
