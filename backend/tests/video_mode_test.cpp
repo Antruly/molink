@@ -344,6 +344,126 @@ void test_rtc_track_needs_an_h264_encoder() {
          "media stack plus H.264 encoder offers the track");
 }
 
+
+void test_stream_mode_gate_never_empties_allowed() {
+  using molink::evaluate_stream_gate;
+  using molink::host_stream_caps;
+  using molink::stream_choice;
+  using molink::stream_only_for;
+  using molink::viewer_stream_caps;
+
+  expect(stream_only_for("stream", "auto"), "stream + auto is stream-only");
+  expect(stream_only_for("stream", "tiles") == false,
+         "the manual tiles choice still wins over stream mode");
+  expect(stream_only_for("auto", "auto") == false,
+         "auto mode is not stream-only");
+
+  host_stream_caps host;
+  host.av1 = host.h264 = host.vp9 = host.vp8 = true;
+
+  // 1. A viewer that declared no decoder flags (legacy / hello race).
+  {
+    const auto gate = evaluate_stream_gate(
+        "stream", "auto", {}, host, /*av1_enabled=*/true,
+        /*av1_auto=*/false, /*live=*/true, /*viewer_count=*/1,
+        /*no_subsampling=*/false, /*secure_desktop=*/false);
+    expect(gate.pinned_stream_mode, "stream + auto is pinned");
+    expect(gate.stream_allowed, "stream mode keeps stream_allowed on");
+    expect(!gate.plan.usable, "no declared decoder has no plan");
+    expect(gate.has_keep(), "stream mode keeps host encoders when the plan is empty");
+    expect(gate.keep_av1 && gate.keep_vp9 && gate.keep_vp8 && gate.keep_h264,
+           "all host encoders are kept");
+    expect(gate.fallback, "stream mode enables the host fallback ladder");
+  }
+
+  // 2. A viewer that declares a codec the host cannot serve: still no tiles.
+  {
+    host_stream_caps h264_host;
+    h264_host.h264 = true;
+    viewer_stream_caps vp9_viewer;
+    vp9_viewer.vp9 = true;
+    const auto gate = evaluate_stream_gate(
+        "stream", "auto", {vp9_viewer}, h264_host, /*av1_enabled=*/true,
+        /*av1_auto=*/false, /*live=*/true, /*viewer_count=*/1,
+        /*no_subsampling=*/false, /*secure_desktop=*/false);
+    expect(!gate.plan.usable, "a coverage conflict has no usable plan");
+    expect(gate.declared_without_plan, "the conflict is recorded");
+    expect(gate.stream_allowed, "stream_allowed survives a coverage conflict");
+    expect(gate.keep_h264 && !gate.keep_vp9,
+           "the host keeps only the encoders it can actually run");
+    expect(gate.has_keep() && gate.fallback,
+           "the host fallback ladder stays enabled");
+  }
+
+  // 3. A 4:4:4 / truecolour request does not park the plan at unusable.
+  {
+    viewer_stream_caps vp9_viewer;
+    vp9_viewer.vp9 = true;
+    const auto gate = evaluate_stream_gate(
+        "stream", "auto", {vp9_viewer}, host, /*av1_enabled=*/true,
+        /*av1_auto=*/false, /*live=*/true, /*viewer_count=*/1,
+        /*no_subsampling=*/true, /*secure_desktop=*/false);
+    expect(!gate.no_subsampling_effective,
+           "stream mode resolves a 4:4:4 request to the 4:2:0 stream");
+    expect(gate.plan.usable && gate.stream == stream_choice::vp9,
+           "the 4:2:0 plan still selects a stream codec");
+    expect(gate.has_keep() && gate.fallback,
+           "the kept encoder set is non-empty and fallback is on");
+  }
+
+  // 4. No viewers at all (warm-up / everyone idle-evicted).
+  {
+    const auto gate = evaluate_stream_gate(
+        "stream", "auto", {}, host, /*av1_enabled=*/true,
+        /*av1_auto=*/false, /*live=*/false, /*viewer_count=*/0,
+        /*no_subsampling=*/false, /*secure_desktop=*/false);
+    expect(gate.stream == stream_choice::none, "no viewers means no plan");
+    expect(gate.stream_allowed, "stream_allowed is still on");
+    expect(gate.has_keep(), "the host encoders are still allowed");
+    expect(gate.fallback, "the host fallback ladder is still enabled");
+  }
+
+  // Non-stream modes keep the old tiles fallback when the plan is unusable.
+  {
+    viewer_stream_caps vp9_viewer;
+    vp9_viewer.vp9 = true;
+    host_stream_caps h264_host;
+    h264_host.h264 = true;
+    const auto gate = evaluate_stream_gate(
+        "auto", "auto", {vp9_viewer}, h264_host, /*av1_enabled=*/true,
+        /*av1_auto=*/false, /*live=*/true, /*viewer_count=*/1,
+        /*no_subsampling=*/false, /*secure_desktop=*/false);
+    expect(!gate.pinned_stream_mode, "auto mode is not pinned");
+    expect(!gate.has_keep() && !gate.fallback,
+           "auto mode still falls back to tiles on a conflict");
+  }
+}
+
+void test_viewer_stream_codec_is_session_scoped_in_stream_mode() {
+  using molink::resolve_viewer_stream_codec;
+  const auto stream_tiles =
+      resolve_viewer_stream_codec("stream", "auto", "tiles");
+  expect(!stream_tiles.apply_global,
+         "stream mode never rewrites the host global stream_codec");
+  expect(stream_tiles.session_tiles,
+         "the tiles choice is recorded for that session only");
+
+  const auto stream_auto =
+      resolve_viewer_stream_codec("stream", "auto", "auto");
+  expect(!stream_auto.apply_global && !stream_auto.session_tiles,
+         "stream mode clears the session tile override on auto");
+
+  const auto auto_tiles =
+      resolve_viewer_stream_codec("auto", "auto", "tiles");
+  expect(auto_tiles.apply_global,
+         "auto mode keeps the existing host-global codec behaviour");
+
+  const auto host_tiles =
+      resolve_viewer_stream_codec("stream", "tiles", "tiles");
+  expect(host_tiles.apply_global,
+         "a host already configured on tiles keeps the old path");
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +475,8 @@ int main() {
   test_auto_releases_stream_always();
   test_apply_video_choice_matches_both_paths();
   test_rtc_track_needs_an_h264_encoder();
+  test_stream_mode_gate_never_empties_allowed();
+  test_viewer_stream_codec_is_session_scoped_in_stream_mode();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

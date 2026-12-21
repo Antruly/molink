@@ -346,6 +346,15 @@ bool encode_capture_frame(protocol::frame_header& header,
   if (av1_payload != nullptr) av1_payload->clear();
   if (av1_only != nullptr) *av1_only = false;
   if (held != nullptr) *held = false;
+  if (options.stream_only && options.av1_stream == nullptr) {
+    // Stream-only mode without an encoder (the host has no buildable stream
+    // rung, or the switch rolled back): never smuggle the picture out as a
+    // tile frame. Nothing is published; the session sends empty heartbeats
+    // until a stream encoder exists.
+    payload.clear();
+    err.clear();
+    return false;
+  }
   const bool keyframe = (header.flags & protocol::kFrameFlagKeyframe) != 0;
   // Low-delay stream: one full-screen picture per frame, decoded with the
   // receiver's reference frames. The capture switches to it while the content

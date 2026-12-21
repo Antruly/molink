@@ -111,6 +111,15 @@ class synthetic_capture : public capture_base {
     requested_display_.store(index);
     return true;
   }
+  bool copy_pixels(std::vector<uint8_t>& out, int& width,
+                   int& height) override {
+    std::lock_guard<std::mutex> lock(pixels_mutex_);
+    if (pixels_.empty() || last_width_ == 0 || last_height_ == 0) return false;
+    out = pixels_;
+    width = last_width_;
+    height = last_height_;
+    return true;
+  }
 
  private:
   /// One sampled picture waiting for the encoder. `seq` is the sampler's
@@ -457,6 +466,14 @@ class synthetic_capture : public capture_base {
     const uint16_t tile = item.tile;
     const uint16_t width = item.width;
     const uint16_t height = item.height;
+    {
+      // Latest sampled pixels for tile refresh (copy_pixels): the host packs
+      // requested cells straight from the newest sample, never from history.
+      std::lock_guard<std::mutex> lock(pixels_mutex_);
+      pixels_ = item.pixels;
+      last_width_ = width;
+      last_height_ = height;
+    }
     const std::size_t stride = static_cast<std::size_t>(width) * 4u;
     if (item.pixels.size() != stride * height) return false;
     if (previous_.size() != item.pixels.size()) {
@@ -548,6 +565,11 @@ class synthetic_capture : public capture_base {
   int encode_delay_ms_ = 0;
   int stall_ms_ = 0;
   int stall_after_ms_ = 0;
+  /// Latest sampled picture kept for copy_pixels (tile refresh).
+  mutable std::mutex pixels_mutex_;
+  std::vector<uint8_t> pixels_;
+  int last_width_ = 0;
+  int last_height_ = 0;
   /// Published monitors. The synthetic hotplug path can re-enumerate them at
   /// runtime, so readers take monitors_mutex_ (only current_ is atomic).
   mutable std::mutex monitors_mutex_;

@@ -1790,6 +1790,49 @@ void send_capture_frame(session_transport* transport,
     return;
   }
 
+  // Per-session toolbar "平铺" while the host itself stays in stream mode:
+  // send this viewer full-screen tile refreshes and never the shared stream
+  // picture. Host settings and every other session keep streaming.
+  if (session->stream_tiles) {
+    const uint64_t now = now_ms();
+    if (push && session->has_image && session->last_capture_seq >= 0 &&
+        static_cast<uint32_t>(session->last_capture_seq) >= latest->seq) {
+      return;
+    }
+    if (session->has_image && session->last_tile_send_ms != 0 &&
+        now >= session->last_tile_send_ms &&
+        now - session->last_tile_send_ms < 100) {
+      if (!push) {
+        send_empty_frame(transport, session, latest->width, latest->height,
+                         false);
+      }
+      return;
+    }
+    const std::vector<refresh_rect> full{{0, 0, latest->width,
+                                          latest->height}};
+    std::string refresh_error;
+    if (send_tile_refresh(transport, session, opt, full, refresh_error)) {
+      session->last_capture_seq = static_cast<int64_t>(latest->seq);
+      session->last_tile_send_ms = now;
+      return;
+    }
+    if (!push) {
+      send_empty_frame(transport, session, latest->width, latest->height,
+                       false);
+    }
+    return;
+  }
+  // Stream-only capture with no stream picture yet (or no buildable encoder
+  // after a rollback): never hand the viewer a tile picture. A pull gets an
+  // empty keepalive; a pushed session waits for the first stream frame.
+  if (opt.capture->stream_only_mode() && !latest->av1_only) {
+    if (!push) {
+      send_empty_frame(transport, session, latest->width, latest->height,
+                       false);
+    }
+    return;
+  }
+
   int64_t start_seq = -1;
   if (!session->has_image) {
     const uint64_t request_now_us = pipeline_now_us();
@@ -5029,6 +5072,8 @@ void session_controller::on_text(const std::string& text) {
     // alone (the advanced panel did not choose an encoder).
     std::string preference =
         options_.auth ? options_.auth->settings().stream_codec : "auto";
+    const std::string host_video_mode =
+        options_.auth ? options_.auth->settings().video_mode : "tiles";
     bool codec_changed = false;
     if (resolved.preset == "custom" && resolved.codec != "auto") {
       bool ok = resolved.codec == "tiles";
@@ -5053,25 +5098,53 @@ void session_controller::on_text(const std::string& text) {
                    std::string(),
                    {{"peer", peer_ip}, {"codec", resolved.codec}});
       } else {
-        if (options_.auth) options_.auth->set_stream_codec(resolved.codec);
-        preference = resolved.codec;
-        codec_changed = true;
-        if (options_.capture) {
-          const std::string mode =
-              options_.auth ? options_.auth->settings().video_mode : "auto";
-          apply_video_choice(*options_.capture, mode, resolved.codec);
-        }
-        // The encoder is host-global; every tab's codec selector has to show
-        // the value the advanced request just pinned.
-        uvcpp_json shared;
-        shared["type"] = "stream-codec";
-        shared["value"] = resolved.codec;
-        shared["scope"] = "global";
-        for (const session_info& peer : registry_->snapshot()) {
-          if (!peer.authenticated) continue;
-          const std::shared_ptr<session_transport> transport =
-              peer.transport.lock();
-          if (transport) send_json(transport.get(), shared);
+        const viewer_stream_codec_update update =
+            resolve_viewer_stream_codec(host_video_mode, preference,
+                                        resolved.codec);
+        if (!update.apply_global) {
+          // Stream-only host: a viewer's toolbar choice never rewrites the
+          // host's saved codec. "tiles" is scoped to this session.
+          session->stream_tiles = update.session_tiles;
+          if (update.session_tiles) {
+            session->last_capture_seq = -1;
+            session->last_tile_send_ms = 0;
+            if (options_.capture) {
+              const uint32_t epoch = options_.capture->stream_epoch();
+              session->stream_epoch = epoch;
+              uvcpp_json epoch_msg;
+              epoch_msg["type"] = "stream-epoch";
+              epoch_msg["epoch"] = epoch;
+              epoch_msg["mode"] = "tiles";
+              send_json(transport.get(), epoch_msg);
+            }
+          }
+          uvcpp_json reply;
+          reply["type"] = "stream-codec";
+          reply["value"] = resolved.codec;
+          reply["scope"] = "session";
+          send_json(transport.get(), reply);
+          codec_changed = true;
+        } else {
+          if (options_.auth) options_.auth->set_stream_codec(resolved.codec);
+          preference = resolved.codec;
+          codec_changed = true;
+          if (options_.capture) {
+            const std::string mode =
+                options_.auth ? options_.auth->settings().video_mode : "auto";
+            apply_video_choice(*options_.capture, mode, resolved.codec);
+          }
+          // The encoder is host-global; every tab's codec selector has to
+          // show the value the advanced request just pinned.
+          uvcpp_json shared;
+          shared["type"] = "stream-codec";
+          shared["value"] = resolved.codec;
+          shared["scope"] = "global";
+          for (const session_info& peer : registry_->snapshot()) {
+            if (!peer.authenticated) continue;
+            const std::shared_ptr<session_transport> transport =
+                peer.transport.lock();
+            if (transport) send_json(transport.get(), shared);
+          }
         }
       }
     }
@@ -5080,7 +5153,12 @@ void session_controller::on_text(const std::string& text) {
     // encoder) by name: keep the stream and reduce the colour depth. The
     // viewer's UI states this instead of the stream silently staying off.
     const bool explicit_codec = is_explicit_stream_codec(preference);
-    if (explicit_codec) {
+    const bool stream_only_mode =
+        stream_only_for(host_video_mode, preference);
+    if (explicit_codec || stream_only_mode) {
+      // Every stream encoder is 4:2:0. In stream-only mode a truecolour
+      // request keeps the stream at 4:2:0 and the ack below tells the viewer
+      // (instead of parking the plan at unusable and falling back to tiles).
       resolved.chroma = "420";
       resolved.no_subsampling = false;
     }
@@ -5797,6 +5875,59 @@ void session_controller::on_text(const std::string& text) {
     if (!ok) {
       send_error(transport.get(), "bad_codec",
                  "this host cannot encode that codec");
+      return;
+    }
+    const std::string host_video_mode =
+        options_.auth ? options_.auth->settings().video_mode : "tiles";
+    const std::string host_preference =
+        options_.auth ? options_.auth->settings().stream_codec : "auto";
+    const viewer_stream_codec_update update =
+        resolve_viewer_stream_codec(host_video_mode, host_preference, value);
+    if (!update.apply_global) {
+      // Stream-only host: the toolbar "平铺" choice belongs to this viewer
+      // alone. It must not rewrite the host's saved stream_codec, pull other
+      // sessions off the stream, or stop the capture from streaming.
+      session->stream_tiles = update.session_tiles;
+      const uint32_t epoch =
+          options_.capture ? options_.capture->stream_epoch() : 0;
+      if (update.session_tiles) {
+        session->last_capture_seq = -1;
+        session->last_tile_send_ms = 0;
+        session->stream_epoch = epoch;
+        uvcpp_json epoch_msg;
+        epoch_msg["type"] = "stream-epoch";
+        epoch_msg["epoch"] = epoch;
+        epoch_msg["mode"] = "tiles";
+        send_json(transport.get(), epoch_msg);
+      } else {
+        // Back to the shared video path: drop the tile state and wait for a
+        // fresh stream keyframe under a video epoch.
+        session->has_image = false;
+        session->last_capture_seq = -1;
+        session->stream_epoch = epoch;
+        uvcpp_json epoch_msg;
+        epoch_msg["type"] = "stream-epoch";
+        epoch_msg["epoch"] = epoch;
+        epoch_msg["mode"] = "video";
+        send_json(transport.get(), epoch_msg);
+        if (options_.capture) options_.capture->request_keyframe();
+      }
+      uvcpp_json reply;
+      reply["type"] = "stream-codec";
+      reply["value"] = value;
+      reply["scope"] = "session";
+      send_json(transport.get(), reply);
+      if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+        std::fprintf(stderr,
+                     "host: stream-codec session=%u value=%s scope=session "
+                     "video_mode=%s stream_tiles=%d\n",
+                     session->id, value.c_str(), host_video_mode.c_str(),
+                     update.session_tiles ? 1 : 0);
+      }
+      diag().log(diag_level::info, "video.mode", "viewer tile preference",
+                 {{"session_id", std::to_string(session->id)},
+                  {"value", value},
+                  {"scope", "session"}});
       return;
     }
     if (options_.auth) options_.auth->set_stream_codec(value);
@@ -7869,12 +8000,6 @@ void session_supervisor::run() {
       /// tile path is what actually reaches that viewer.
       bool no_subsampling = false;
       int viewers = 0;
-      /// At least one watching viewer advertised a stream decoder. Distinguishes
-      /// "the supervisor has no plan yet / a legacy viewer with no codec
-      /// flags" (fall back to the host ladder in stream mode) from a real
-      /// coverage conflict (for example a viewer that only decodes H.264 on a
-      /// host without an H.264 encoder), where tiles must stay the fallback.
-      bool any_declared = false;
       // A tab that is gone but left its socket half-open keeps its hello
       // capabilities in the registry for minutes, and one such session with a
       // stale codec list vetoed the codec every live viewer could take. A
@@ -7911,9 +8036,6 @@ void session_supervisor::run() {
         caps.h264 = peer.h264_stream;
         caps.vp9 = peer.vp9_stream;
         caps.vp8 = peer.vp8_stream;
-        if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
-          any_declared = true;
-        }
         viewer_caps.push_back(caps);
       }
       // Video frames the transports discarded locally (the relay's egress
@@ -8023,12 +8145,14 @@ void session_supervisor::run() {
       // and 4:2:0 wins over a truecolour request).
       const std::string preference =
           options_.auth ? options_.auth->settings().stream_codec : "auto";
+      const std::string video_mode =
+          options_.auth ? options_.auth->settings().video_mode : "tiles";
       const bool explicit_codec = is_explicit_stream_codec(preference);
-      // Every stream encoder is 4:2:0. A user who pinned VP9 gets the stream
-      // at 4:2:0 even if the viewer's active tier asked for 4:4:4; the UI
-      // says so instead of silently leaving the stream off.
-      const bool no_subsampling_effective =
-          effective_no_subsampling(no_subsampling, preference);
+      // The secure desktop cannot use tiles: it is captured through the
+      // helper at a few frames per second, so a pinned "tiles" is ignored
+      // there and the stream is always forced.
+      const bool secure_desktop =
+          options_.capture && options_.capture->is_secure_desktop();
       // Single-frame AV1 is retired, so the hello's `av1` flag is gone and the
       // permission now follows the low-delay stream capability. Without this
       // the pinned/laddered AV1 was always refused and silently fell back to
@@ -8046,49 +8170,33 @@ void session_supervisor::run() {
         host_caps.vp8 = host_caps.vp8 || backend.vp8_stream;
         if (backend.hardware && backend.av1_stream) host_caps.av1_hardware = true;
       }
-      // A pinned codec is strict: this host must encode it and every live
-      // viewer must decode it. It is never substituted by another rung, so a
-      // missing encoder is reported to the viewer instead of a silent switch.
-      stream_choice pinned = stream_choice::none;
-      if (preference == "av1" && enabled && host_caps.av1) {
-        pinned = stream_choice::av1;
-      } else if (preference == "h264" && host_caps.h264) {
-        pinned = stream_choice::h264;
-      } else if (preference == "vp9" && host_caps.vp9) {
-        pinned = stream_choice::vp9;
-      } else if (preference == "vp8" && host_caps.vp8) {
-        pinned = stream_choice::vp8;
-      }
-      const bool codec_available =
-          !explicit_codec || pinned != stream_choice::none;
       // Auto mode keeps the union of what the viewers decode: the best rung
       // any viewer decodes becomes the primary, and one more rung covers the
       // viewers the primary cannot. AV1 seeds that primary only when this
       // host has a hardware encoder or measured its CPU encoder fast enough,
-      // and a 4:4:4 request keeps every 4:2:0 stream off; an explicit pin
-      // overrides both.
-      stream_routing plan;
-      if (explicit_codec) {
-        if (pinned != stream_choice::none) {
-          plan = plan_stream_routing(viewer_caps, host_caps, false, pinned,
-                                     /*explicit_pin=*/true);
-        }
-      } else if (!no_subsampling_effective) {
-        // AV1 used to seed the auto rung only on a host with a hardware AV1
-        // encoder, because "CPU AV1 runs at a few frames per second" was
-        // taken as a fact about every machine. `molink-av1-bench` times a
-        // current SVT-AV1 at ~11 ms per 1080p frame, so the host now measures
-        // its own encoder and AV1 joins the ladder when that number leaves
-        // room for the rest of the pipeline (see av1_speed.h).
-        bool cpu_av1_fast = false;
-        if (enabled && host_caps.av1 && !host_caps.av1_hardware) {
-          cpu_av1_fast = av1_cpu_fast();
-        }
-        const bool av1_auto = enabled && host_caps.av1 &&
-                              (host_caps.av1_hardware || cpu_av1_fast);
-        plan = plan_stream_routing(viewer_caps, host_caps, av1_auto,
-                                   stream_choice::none, /*explicit_pin=*/false);
+      // and a 4:4:4 request keeps every 4:2:0 stream off in non-stream modes;
+      // an explicit pin overrides both.
+      bool cpu_av1_fast = false;
+      const bool no_subsampling_requested =
+          effective_no_subsampling(no_subsampling, preference);
+      const bool stream_only = stream_only_for(video_mode, preference);
+      if (!explicit_codec && !(no_subsampling_requested && !stream_only) &&
+          enabled && host_caps.av1 && !host_caps.av1_hardware) {
+        // `molink-av1-bench` times a current SVT-AV1 at ~11 ms per 1080p
+        // frame, so the host now measures its own encoder and AV1 joins the
+        // ladder when that number leaves room for the rest of the pipeline
+        // (see av1_speed.h).
+        cpu_av1_fast = av1_cpu_fast();
       }
+      const bool av1_auto = enabled && host_caps.av1 &&
+                            (host_caps.av1_hardware || cpu_av1_fast);
+      const stream_gate_result gate = evaluate_stream_gate(
+          video_mode, preference, viewer_caps, host_caps, enabled, av1_auto,
+          live, viewers, no_subsampling, secure_desktop);
+      const stream_routing plan = gate.plan;
+      const bool pinned_stream_mode = gate.pinned_stream_mode;
+      const bool declared_without_plan = gate.declared_without_plan;
+      const bool codec_available = gate.codec_available;
       const bool allow = plan.usable && plan.primary == stream_choice::av1;
       // A stream round is only worth starting when the plan covers every live
       // viewer. A pair that leaves someone without a decodable stream keeps
@@ -8105,28 +8213,6 @@ void session_supervisor::run() {
       // slower and larger" behaviour that was reported. AV1 now means the
       // low-delay stream only; the stream encoder below is the sole AV1 path.
       options_.capture->set_av1_allowed(false);
-      // The low-delay stream needs a stateful decoder on every viewer; a
-      // single session without one keeps the host on tiles and patches.
-      // AV1 is preferred; when it is not decodable by everyone but H.264 is,
-      // the stream switches codec instead of dropping back to tiles.
-      const std::string video_mode =
-          options_.auth ? options_.auth->settings().video_mode : "tiles";
-      // "仅使用视频流" with the auto codec must not be downgraded to tiles
-      // just because the supervisor has no viewer plan yet (hello not here,
-      // legacy viewer with no codec flags, 30 s idle eviction). Capture uses
-      // the host's own backend ladder until a real plan arrives.
-      const bool pinned_stream_mode =
-          stream_fallback_for(video_mode, preference);
-      // A viewer that did declare a decoder and still has no usable plan is a
-      // coverage conflict, not a missing plan: keep the old tiles fallback
-      // instead of streaming a rung that viewer cannot decode.
-      const bool declared_without_plan =
-          live && any_declared && !plan.usable;
-      // The secure desktop cannot use tiles: it is captured through the
-      // helper at a few frames per second, so a pinned "tiles" is ignored
-      // there and the stream is always forced.
-      const bool secure_desktop =
-          options_.capture && options_.capture->is_secure_desktop();
       if (options_.capture) {
         // "stream" forces the stream unless the viewer picked tiles by hand;
         // "auto" and "tiles" release it, and the capture's stream_policy
@@ -8138,20 +8224,37 @@ void session_supervisor::run() {
         // cannot run on this host; the viewer gets an explicit
         // "codec unavailable" status instead of a frozen stream.
         apply_video_mode(*options_.capture, video_mode, preference,
-                         enter_percent, secure_desktop, codec_available);
+                         enter_percent, secure_desktop, codec_available,
+                         gate.fallback ? 1 : 0);
         options_.capture->set_av1_enabled(enabled);
-        // "仅使用视频流" only borrows the host ladder when there is no
-        // declared viewer codec set yet; a declared viewer the host cannot
-        // serve stays on the tiles path.
-        if (pinned_stream_mode) {
-          options_.capture->set_stream_fallback(!declared_without_plan);
-        }
+        // Publish the allowed set and the fallback bit together, and never
+        // hand stream-only mode an empty allowed set: capture walks the host
+        // fallback ladder instead of rolling back to tiles.
+        options_.capture->set_stream_plan(gate.keep_av1, gate.keep_vp9,
+                                          gate.keep_vp8, gate.keep_h264,
+                                          gate.fallback);
       }
       // An explicit encoder is a lock: it also overrides a "tiles" video
       // mode. Only the explicit "tiles" preference itself means tiles.
-      const bool stream_allowed =
-          secure_desktop || explicit_codec ||
-          (video_mode != "tiles" && preference != "tiles");
+      const bool stream_allowed = gate.stream_allowed;
+      if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+        static int last_keep_gate = -1;
+        const int keep_bits = (gate.keep_av1 ? 1 : 0) |
+                              (gate.keep_vp9 ? 2 : 0) |
+                              (gate.keep_vp8 ? 4 : 0) |
+                              (gate.keep_h264 ? 8 : 0);
+        if (keep_bits != last_keep_gate) {
+          last_keep_gate = keep_bits;
+          std::fprintf(stderr,
+                       "host: stream gate stream=%d live=%d viewers=%d "
+                       "allowed=%d plan_usable=%d declared_without_plan=%d "
+                       "no_subsampling=%d preference=%s video_mode=%s\n",
+                       static_cast<int>(gate.stream), live ? 1 : 0, viewers,
+                       stream_allowed ? 1 : 0, plan.usable ? 1 : 0,
+                       declared_without_plan ? 1 : 0, no_subsampling ? 1 : 0,
+                       preference.c_str(), video_mode.c_str());
+        }
+      }
       // While the secure desktop is in front, keep renewing the forced-stream
       // window: a one-shot request expired after ten seconds and the static
       // logon screen fell back to tiles in the middle of a login.
@@ -8170,58 +8273,9 @@ void session_supervisor::run() {
       } else if (!live) {
         had_viewers_ = false;
       }
-      // A CPU AV1 stream is only auto-selected when this host measured it
-      // inside the frame budget (see av1_cpu_fast); with a hardware encoder
-      // the measurement is skipped. Pinning AV1 by hand still selects it.
-      // An explicit codec is never substituted: if it is unavailable the
-      // result is `none` (tiles) and the viewer shows the error, rather than
-      // silently switching to another encoder.
-      stream_choice stream = stream_choice::none;
-      if (live && viewers > 0 && stream_allowed && plan.usable) {
-        stream = plan.primary;
-      }
-      // Keep the primary plus the rung that covers the viewers the primary
-      // cannot decode. A tiles picture (no usable plan, or the host on tiles
-      // mode) keeps both off, so the capture's ladder closes its encoders.
-      bool keep_av1 = false;
-      bool keep_vp9 = false;
-      bool keep_vp8 = false;
-      bool keep_h264 = false;
-      if (stream != stream_choice::none) {
-        const stream_choice kept[2] = {plan.primary, plan.secondary};
-        for (const stream_choice codec : kept) {
-          switch (codec) {
-            case stream_choice::av1:
-              keep_av1 = true;
-              break;
-            case stream_choice::vp9:
-              keep_vp9 = true;
-              break;
-            case stream_choice::vp8:
-              keep_vp8 = true;
-              break;
-            case stream_choice::h264:
-              keep_h264 = true;
-              break;
-            case stream_choice::none:
-              break;
-          }
-        }
-      } else if (pinned_stream_mode && !declared_without_plan &&
-                 options_.capture) {
-        // "仅使用视频流": keep every encoder this host can actually run even
-        // when no viewer plan is available yet (or the viewer declared no
-        // codec). Capture then walks the host fallback ladder instead of
-        // settling on tiles; the next ticks converge it to the real plan.
-        keep_av1 = enabled && host_caps.av1;
-        keep_vp9 = host_caps.vp9;
-        keep_vp8 = host_caps.vp8;
-        keep_h264 = host_caps.h264;
-      }
-      options_.capture->set_av1_stream_allowed(keep_av1);
-      options_.capture->set_vp9_stream_allowed(keep_vp9);
-      options_.capture->set_vp8_stream_allowed(keep_vp8);
-      options_.capture->set_h264_stream_allowed(keep_h264);
+      // The supervisor's gate already decided which encoders stay open in
+      // stream-only mode; non-stream modes keep the plan's primary/secondary.
+      const stream_choice stream = gate.stream;
       // Tell viewers when an explicit codec cannot run here. The status is
       // sent on change only; `available` false keeps the picture on tiles but
       // the UI names the encoder instead of pretending it is running.

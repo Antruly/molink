@@ -165,6 +165,30 @@ inline std::vector<video_codec> host_fallback_stream_ladder(
   return ladder;
 }
 
+/// Assembles the ladder capture will walk for one frame.
+///
+/// The supervisor's allowed bits are the first choice. In stream-only mode
+/// (`stream_always` or `stream_fallback`) an empty allowed set never means
+/// tiles: the host's own backend ladder is used instead, independent of which
+/// of the two flags the capture thread happened to read first. Only a host
+/// with no stream encoder at all yields an empty ladder, which is the one
+/// case where capture rolls the switch back once and stays put.
+inline std::vector<video_codec> choose_stream_ladder(
+    const std::vector<video_codec>& allowed, bool stream_fallback,
+    bool stream_always, const std::vector<video_codec>& host_ladder,
+    bool forced_or_secure) {
+  if (!allowed.empty()) return allowed;
+  if ((stream_fallback || stream_always) && !host_ladder.empty()) {
+    return host_ladder;
+  }
+  if (forced_or_secure) {
+    return video_ladder(/*av1_stream_ok=*/false, /*h264_stream_ok=*/true,
+                        /*av1_patches_ok=*/false, /*vp9_stream_ok=*/true,
+                        /*vp8_stream_ok=*/false);
+  }
+  return {};
+}
+
 /// True when an available stream backend can carry 4:4:4 chroma. This is the
 /// capability the preset resolver probes before it allows "444 + video
 /// stream"; when it is false a 4:4:4 request becomes 4:2:0, not tiles.

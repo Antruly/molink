@@ -154,12 +154,53 @@ void test_stream_bitrate_default() {
          "the base stream interface refuses an unsupported rate change");
 }
 
+
+void test_stream_mode_ladder_fallback() {
+  using molink::video_codec;
+  const std::vector<video_codec> host_ladder = {video_codec::vp9_stream};
+  // Allowed set empty, stream_always set: the host fallback ladder wins even
+  // when stream_fallback has not been published yet.
+  const auto fallback = molink::choose_stream_ladder(
+      {}, /*stream_fallback=*/false, /*stream_always=*/true, host_ladder,
+      /*forced_or_secure=*/false);
+  expect(fallback.size() == 1 && fallback[0] == video_codec::vp9_stream,
+         "stream_always adopts the host fallback ladder");
+
+  // Neither stream-only flag: an empty allowed set stays empty (tiles).
+  const auto tiles = molink::choose_stream_ladder(
+      {}, /*stream_fallback=*/false, /*stream_always=*/false, host_ladder,
+      /*forced_or_secure=*/false);
+  expect(tiles.empty(), "adaptive mode still falls back to tiles");
+
+  // An allowed set is never replaced by the host ladder.
+  const std::vector<video_codec> allowed = {video_codec::h264_stream};
+  const auto kept = molink::choose_stream_ladder(
+      allowed, /*stream_fallback=*/true, /*stream_always=*/true, host_ladder,
+      /*forced_or_secure=*/false);
+  expect(kept.size() == 1 && kept[0] == video_codec::h264_stream,
+         "an explicit allowed ladder is kept as-is");
+
+  // Only a host with no stream encoder at all leaves the ladder empty.
+  const auto none = molink::choose_stream_ladder(
+      {}, /*stream_fallback=*/true, /*stream_always=*/true, {},
+      /*forced_or_secure=*/false);
+  expect(none.empty(), "an encoder-less host yields an empty ladder");
+
+  const auto secure = molink::choose_stream_ladder(
+      {}, /*stream_fallback=*/false, /*stream_always=*/false, {},
+      /*forced_or_secure=*/true);
+  expect(secure.size() == 2 && secure[0] == video_codec::vp9_stream &&
+             secure[1] == video_codec::h264_stream,
+         "the secure desktop keeps its browser-decodable fallback");
+}
+
 }  // namespace
 
 int main() {
   test_ladder_order();
   test_backend_list_is_consistent();
   test_host_fallback_ladder();
+  test_stream_mode_ladder_fallback();
   test_codec_names();
   test_base_defaults();
   test_stream_bitrate_default();

@@ -12,15 +12,23 @@ capture source (no display needed):
   2. Same as 1, with a repeat hello 2 s later that adds vp9/vp8. The stream
      keeps running; no rollback and no further epoch change.
   3. `video_mode=stream` with `stream_codec=tiles`: the manual "平铺" choice
-     still wins and the picture stays on tiles.
+     still wins and the picture stays on tiles (host settings set it).
+  4. `video_mode=stream`, `stream_codec=auto` lifecycle with two viewers:
+     hello with no codec flags, repeat hello, a viewer silent past the 30 s
+     idle eviction, reconnect, a truecolour (4:4:4) preset, and the toolbar
+     "平铺" choice. The host stays streaming for the other viewer, its saved
+     `stream_codec` stays `auto`, and only the viewer that clicked "平铺" gets
+     tile frames and a tiles epoch.
 
 The probe also counts the `host: stream on/off` lines and the original
 `stream switch rollback` lines from the capture log, so a 60 s soak can assert
-`off=0` and `rollback=0`.
+`off=0` and `rollback=0`. Scenario 4 waits `--idle-seconds` (default 45) so it
+crosses the supervisor's 30 s idle eviction.
 
 Usage:
   python3 tools/stream_mode_probe.py [--core backend/build/molink-core]
-                                     [--seconds 4] [--scenario all|1|2|3]
+                                     [--seconds 4] [--scenario all|1|2|3|4]
+                                     [--idle-seconds 45]
                                      [--log-file /tmp/stream-mode.log]
   python3 tools/stream_mode_probe.py --self-test
 """
@@ -338,6 +346,107 @@ async def watch(
     }
 
 
+class ProbeViewer:
+    """One desktop viewer with optional frame acknowledgements."""
+
+    def __init__(self, core: Core, token: str, codecs: dict | None = None,
+                 name: str = "stream-mode-probe") -> None:
+        self.core = core
+        self.token = token
+        self.codecs = codecs or {}
+        self.name = name
+        self.ws = None
+        self.frames: list[dict] = []
+        self.epochs: list[dict] = []
+        self.preset_acks: list[dict] = []
+        self.codec_messages: list[dict] = []
+        self.welcome: dict = {}
+        self.errors: list[str] = []
+        self.ack_enabled = True
+        self._task = None
+
+    async def start(self) -> "ProbeViewer":
+        self.ws = await websockets.connect(
+            self.core.session_url(), max_size=None, open_timeout=10
+        )
+        hello = hello_fields(self.token, self.codecs)
+        hello["client"] = self.name
+        await self.ws.send(json.dumps(hello))
+        self._task = asyncio.create_task(self._read())
+        return self
+
+    async def send(self, payload: dict) -> None:
+        assert self.ws is not None
+        await self.ws.send(json.dumps(payload))
+
+    async def resend_hello(self, codecs: dict | None = None) -> None:
+        hello = hello_fields(self.token, codecs if codecs is not None else self.codecs)
+        hello["client"] = self.name
+        await self.send(hello)
+
+    async def _read(self) -> None:
+        try:
+            async for message in self.ws:
+                if isinstance(message, (bytes, bytearray)):
+                    data = bytes(message)
+                    if is_frame(data):
+                        fields = frame_fields(data)
+                        self.frames.append(fields)
+                        if self.ack_enabled:
+                            await self.ws.send(
+                                json.dumps(
+                                    {"type": "viewer-frames",
+                                     "acked": fields["seq"]}
+                                )
+                            )
+                    continue
+                try:
+                    parsed = json.loads(message)
+                except ValueError:
+                    continue
+                kind = parsed.get("type")
+                if kind == "welcome":
+                    self.welcome = parsed
+                elif kind == "stream-epoch":
+                    self.epochs.append(parsed)
+                elif kind == "session-preset":
+                    self.preset_acks.append(parsed)
+                elif kind == "stream-codec":
+                    self.codec_messages.append(parsed)
+                elif kind == "error":
+                    self.errors.append(
+                        f"{parsed.get('code')}: {parsed.get('message')}"
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a probe, not a library
+            self.errors.append(f"reader: {exc}")
+
+    async def wait_idle(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    async def wait_for(self, predicate, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            await asyncio.sleep(0.05)
+        return predicate()
+
+    async def close(self) -> None:
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if self.ws:
+            try:
+                await self.ws.close()
+            except Exception:
+                pass
+
+
 def count_capture_log(text: str) -> dict:
     stream_off = len(re.findall(r"host: stream off\b", text))
     stream_on = len(re.findall(r"host: stream on\b", text))
@@ -472,6 +581,201 @@ async def scenario(
     return ok, "\n".join(lines)
 
 
+async def scenario_lifecycle(args: argparse.Namespace) -> tuple[bool, str]:
+    """Scenario 4: stream mode survives every viewer-side disturbance.
+
+    A viewer with no declared codecs, a repeat hello, a 45 s silent viewer
+    (past the supervisor's 30 s idle eviction), a reconnect, a truecolour
+    4:4:4 request and finally the toolbar "平铺" choice. Throughout, the host
+    stays in `video` mode for every other viewer, no tile frame is sent to the
+    other viewer, host settings stay `stream_codec=auto`, and the only tile
+    frames/epoch are the ones scoped to the viewer that clicked "平铺".
+    """
+    workdir = Path(tempfile.mkdtemp(prefix="molink-stream-mode-4-"))
+    core = Core(args.core, workdir, args.capture_fps, "stream", "auto")
+    failures: list[str] = []
+    a: ProbeViewer | None = None
+    b: ProbeViewer | None = None
+    a2: ProbeViewer | None = None
+
+    def check(condition: bool, title: str) -> bool:
+        if not condition:
+            failures.append(title)
+        return condition
+
+    try:
+        core.start()
+        token = core.ready.get("token", "")
+        if not token:
+            core.stop()
+            sys.exit("the ready line carried no session token")
+        await asyncio.sleep(1.0)
+        b = await ProbeViewer(core, token, {"vp9": True}, "probe-b").start()
+        a = await ProbeViewer(core, token, {}, "probe-a").start()
+        check(await b.wait_for(lambda: bool(b.welcome) and bool(b.frames), 8),
+              "viewer B authenticated and received a stream frame")
+        check(await a.wait_for(lambda: bool(a.welcome) and bool(a.frames), 8),
+              "viewer A (no declared codecs) authenticated and got a frame")
+        await asyncio.sleep(1.5)
+
+        # 2. Repeat hello with the decoder flags now reported.
+        await a.resend_hello({"vp9": True})
+        await asyncio.sleep(1.2)
+        check(bool(a.frames) and bool(b.frames),
+              "frames kept flowing after the repeat hello")
+
+        # 3. Viewer A goes silent for longer than the 30 s idle eviction.
+        a.ack_enabled = False
+        b_before = len(b.frames)
+        await asyncio.sleep(args.idle_seconds)
+        b_after = b.frames[b_before:]
+        check(len(b_after) > 0 and
+              any(f["codec"] in STREAM_CODECS for f in b_after) and
+              all(f["codec"] in STREAM_CODECS or f["tiles"] == 0
+                  for f in b_after),
+              "viewer B kept receiving stream frames while A was idle")
+        await a.close()
+        a = None
+
+        # 4. Reconnect A and confirm the stream is intact.
+        a2 = await ProbeViewer(core, token, {"vp9": True}, "probe-a2").start()
+        check(await a2.wait_for(lambda: bool(a2.welcome) and bool(a2.frames), 8),
+              "reconnected viewer A received stream frames")
+        await asyncio.sleep(1.0)
+
+        # 5. A truecolour (4:4:4) preset request: the stream stays on 4:2:0.
+        a2_before_preset = len(a2.frames)
+        await a2.send(
+            {
+                "type": "session-preset",
+                "preset": "truecolor",
+                "fps": 18,
+                "quality": 0,
+                "bitrate_kbps": 0,
+                "rate_mode": "cq",
+                "format": "bgra",
+                "chroma": "444",
+                "codec": "auto",
+            }
+        )
+        check(await a2.wait_for(lambda: bool(a2.preset_acks), 5),
+              "truecolour preset was acknowledged")
+        check(await a2.wait_for(
+            lambda: any(f["codec"] in STREAM_CODECS
+                        for f in a2.frames[a2_before_preset:]), 8),
+            "the requesting viewer kept receiving stream frames after the "
+            "truecolour preset (encoder rebuild can take a moment)")
+        await asyncio.sleep(0.5)
+        ack = a2.preset_acks[-1] if a2.preset_acks else {}
+        actual = ack.get("actual") or {}
+        check(actual.get("chroma") == "420",
+              f"truecolour in stream mode reports 4:2:0 (actual={actual})")
+        check(actual.get("codec") in ("av1", "vp9", "vp8", "h264"),
+              f"truecolour in stream mode stays on a stream codec ({actual})")
+        a2_new = a2.frames[a2_before_preset:]
+        check(len(a2_new) > 0 and
+              any(f["codec"] in STREAM_CODECS for f in a2_new) and
+              all(f["codec"] in STREAM_CODECS or f["tiles"] == 0
+                  for f in a2_new),
+              "the requesting viewer received only stream frames after "
+              f"truecolour (new={len(a2_new)}, "
+              f"codecs={sorted({f['codec'] for f in a2_new})})")
+
+        # 6. Toolbar "平铺": scoped to A only, host settings untouched.
+        b_epochs_before = len(b.epochs)
+        b_frames_before = len(b.frames)
+        await a2.send({"type": "stream-codec", "value": "tiles"})
+        check(await a2.wait_for(
+            lambda: any(e.get("mode") == "tiles" for e in a2.epochs), 5),
+            "the requesting viewer received a tiles epoch")
+        check(await a2.wait_for(
+            lambda: any(f["codec"] not in STREAM_CODECS and f["tiles"] > 0
+                        for f in a2.frames), 5),
+            "the requesting viewer received tile frames")
+        await asyncio.sleep(1.5)
+
+        a_tail = a2.frames
+        a_tile_frames = [
+            f for f in a_tail
+            if f["codec"] not in STREAM_CODECS and f["tiles"] > 0
+        ]
+        b_tail = b.frames[b_frames_before:]
+        b_tile_frames = [
+            f for f in b_tail
+            if f["codec"] not in STREAM_CODECS and f["tiles"] > 0
+        ]
+        check(bool(a_tile_frames),
+              f"viewer A receives its per-session tile frames ({len(a_tile_frames)})")
+        check(bool(b_tail) and
+              any(f["codec"] in STREAM_CODECS for f in b_tail) and
+              all(f["codec"] in STREAM_CODECS or f["tiles"] == 0
+                  for f in b_tail),
+              f"viewer B stays on the stream ({len(b_tail)} frames)")
+        check(not b_tile_frames,
+              f"no tile frame reached viewer B ({len(b_tile_frames)})")
+        b_epoch_modes = [e.get("mode") for e in b.epochs[b_epochs_before:]]
+        check(all(mode == "video" for mode in b_epoch_modes),
+              f"viewer B only saw video epochs ({b_epoch_modes})")
+        check(all(e.get("mode") == "video" for e in b.epochs),
+              "viewer B never saw a tiles stream-epoch")
+
+        encoding = http_json(core.port, "/api/encoding", token=token)
+        check(encoding.get("codec_preference") == "auto",
+              "host stream_codec setting stayed auto "
+              f"({encoding.get('codec_preference')!r})")
+        check(encoding.get("video_mode") == "stream",
+              "host video_mode setting stayed stream")
+        stats = http_json(core.port, "/api/stats", token=token)
+        rows = stats.get("sessions") or []
+        b_rows = [r for r in rows if r.get("stream_frames")]
+        check(bool(b_rows) and any(
+            r.get("stream_codec") in ("av1", "vp9", "vp8", "h264")
+            for r in b_rows),
+            "the host is still streaming to the other viewer")
+    finally:
+        if a is not None:
+            await a.close()
+        if a2 is not None:
+            await a2.close()
+        if b is not None:
+            await b.close()
+        core.stop()
+
+    text = core.text()
+    counts = count_capture_log(text)
+    epoch_tiles = re.findall(r"host: stream off\b", text)
+    forbidden_choice = re.findall(
+        r"host: stream choice=0[^\n]*usable=1", text
+    )
+    check(counts["rollbacks"] == 0,
+          f"no stream switch rollback ({counts['rollbacks']})")
+    check(counts["no_codec_rollbacks"] == 0,
+          f"no no-decodable-codec rollback ({counts['no_codec_rollbacks']})")
+    check(not forbidden_choice,
+          f"no empty choice with a usable plan ({forbidden_choice})")
+    check("host: no stream codec every viewer can decode" not in text,
+          "the legacy no-codec line never appeared")
+    check(not epoch_tiles, f"no host-wide stream off ({len(epoch_tiles)})")
+    settings_text = (core.config / "settings").read_text(encoding="utf-8")
+    check("stream_codec=auto" in settings_text,
+          "settings file still has stream_codec=auto")
+
+    lines = [
+        "scenario 4: video_mode=stream stream_codec=auto lifecycle",
+        f"  A frames={len(a2.frames) if a2 else 0}, "
+        f"B frames={len(b.frames) if b else 0}",
+        f"  capture log: on={counts['stream_on']} off={counts['stream_off']} "
+        f"rollbacks={counts['rollbacks']} no_codec={counts['no_codec_rollbacks']}",
+        f"  core output log: {core.output}",
+    ]
+    if failures:
+        for failure in failures:
+            lines.append(f"  FAIL: {failure}")
+    else:
+        lines.append("  PASS")
+    return not failures, "\n".join(lines)
+
+
 def selftest() -> int:
     """Capture-log counters on synthetic lines (no core)."""
     text = "\n".join(
@@ -497,10 +801,11 @@ def selftest() -> int:
 
 async def run(args: argparse.Namespace) -> int:
     selected = {
-        "all": [1, 2, 3],
+        "all": [1, 2, 3, 4],
         "1": [1],
         "2": [2],
         "3": [3],
+        "4": [4],
     }[args.scenario]
     all_ok = True
     reports: list[str] = []
@@ -518,8 +823,10 @@ async def run(args: argparse.Namespace) -> int:
                 late_hello_after=2.0,
                 late_codecs={"vp9": True, "vp8": True},
             )
-        else:
+        elif number == 3:
             ok, report = await scenario(args, 3, "stream", "tiles")
+        else:
+            ok, report = await scenario_lifecycle(args)
         all_ok = all_ok and ok
         reports.append(report)
     print("\n".join(reports))
@@ -534,7 +841,9 @@ def main() -> None:
     parser.add_argument("--core", default="backend/build/molink-core")
     parser.add_argument("--capture-fps", type=int, default=30)
     parser.add_argument("--seconds", type=float, default=4.0)
-    parser.add_argument("--scenario", choices=["all", "1", "2", "3"], default="all")
+    parser.add_argument("--scenario", choices=["all", "1", "2", "3", "4"],
+                        default="all")
+    parser.add_argument("--idle-seconds", type=float, default=45.0)
     parser.add_argument("--log-file", default="")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()

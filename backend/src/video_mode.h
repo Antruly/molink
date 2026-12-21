@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "capture/stream_routing.h"
+
 namespace molink {
 
 /// The three host video paths.
@@ -67,6 +69,19 @@ inline bool stream_fallback_for(const std::string& video_mode,
   return normalize_video_mode(video_mode) == "stream";
 }
 
+/// True when the host is pinned to the video stream: `video_mode=stream` and
+/// the user did not explicitly choose "tiles". Unlike stream_fallback_for
+/// this also covers an explicitly pinned encoder: "仅使用视频流" is a promise
+/// that the host never hands the picture back to tiles, even while the
+/// supervisor has no viewer plan (no hello, a stale idle peer, a 4:4:4
+/// request) or an explicit encoder is unavailable. The toolbar's manual
+/// "tiles" choice still wins for that viewer's own session.
+inline bool stream_only_for(const std::string& video_mode,
+                            const std::string& preference) {
+  if (preference == "tiles") return false;
+  return normalize_video_mode(video_mode) == "stream";
+}
+
 /// Every stream encoder in this tree produces 4:2:0. Picking one therefore
 /// wins over a 4:4:4 (truecolour) request: the colour depth is reduced to
 /// 4:2:0 instead of silently dropping the video stream.
@@ -79,7 +94,142 @@ inline bool effective_no_subsampling(bool requested,
   return requested && !is_explicit_stream_codec(preference);
 }
 
-/// Which codecs a host can encode and a viewer can decode.
+/// The supervisor's per-tick codec-gate verdict. Kept pure so the "stream mode
+/// never produces an empty allowed set" rule is covered without a live
+/// capture source.
+struct stream_gate_result {
+  bool pinned_stream_mode = false;
+  bool explicit_codec = false;
+  bool no_subsampling_effective = false;
+  bool codec_available = true;
+  bool stream_allowed = false;
+  bool declared_without_plan = false;
+  bool fallback = false;
+  stream_choice stream = stream_choice::none;
+  bool keep_av1 = false;
+  bool keep_vp9 = false;
+  bool keep_vp8 = false;
+  bool keep_h264 = false;
+  stream_routing plan;
+
+  bool has_keep() const {
+    return keep_av1 || keep_vp9 || keep_vp8 || keep_h264;
+  }
+};
+
+/// Evaluates one supervisor tick.
+///
+/// In stream-only mode the gate never emits an empty allowed set:
+///  * stream_allowed stays on regardless of plan/no_subsampling;
+///  * a 4:4:4 request does not park the plan at unusable (the stream is
+///    4:2:0 and the viewer is told so);
+///  * when there is no stream plan (no viewers, undeclared viewer codecs or a
+///    coverage conflict) every encoder this host can run is kept, and the
+///    host fallback ladder is enabled so capture keeps producing video.
+/// Non-stream modes keep the old behaviour: an unusable plan clears every
+/// encoder and stays on tiles.
+inline stream_gate_result evaluate_stream_gate(
+    const std::string& video_mode, const std::string& preference,
+    const std::vector<viewer_stream_caps>& viewers,
+    const host_stream_caps& host, bool av1_enabled, bool av1_auto, bool live,
+    int viewer_count, bool no_subsampling, bool secure_desktop) {
+  stream_gate_result out;
+  out.explicit_codec = is_explicit_stream_codec(preference);
+  out.pinned_stream_mode = stream_only_for(video_mode, preference);
+  out.no_subsampling_effective =
+      effective_no_subsampling(no_subsampling, preference) &&
+      !out.pinned_stream_mode;
+  stream_choice pinned = stream_choice::none;
+  if (preference == "av1" && av1_enabled && host.av1) {
+    pinned = stream_choice::av1;
+  } else if (preference == "h264" && host.h264) {
+    pinned = stream_choice::h264;
+  } else if (preference == "vp9" && host.vp9) {
+    pinned = stream_choice::vp9;
+  } else if (preference == "vp8" && host.vp8) {
+    pinned = stream_choice::vp8;
+  }
+  out.codec_available = !out.explicit_codec || pinned != stream_choice::none;
+  if (out.explicit_codec) {
+    if (pinned != stream_choice::none) {
+      out.plan = plan_stream_routing(viewers, host, false, pinned,
+                                     /*explicit_pin=*/true);
+    }
+  } else if (!out.no_subsampling_effective) {
+    out.plan = plan_stream_routing(viewers, host, av1_auto,
+                                   stream_choice::none, false);
+  }
+  bool any_declared = false;
+  for (const viewer_stream_caps& caps : viewers) {
+    if (caps.av1 || caps.h264 || caps.vp9 || caps.vp8) {
+      any_declared = true;
+    }
+  }
+  out.declared_without_plan = live && any_declared && !out.plan.usable;
+  out.stream_allowed =
+      secure_desktop || out.explicit_codec ||
+      (normalize_video_mode(video_mode) != "tiles" && preference != "tiles") ||
+      out.pinned_stream_mode;
+  if (live && viewer_count > 0 && out.stream_allowed && out.plan.usable) {
+    out.stream = out.plan.primary;
+  }
+  if (out.stream != stream_choice::none) {
+    const stream_choice kept[2] = {out.plan.primary, out.plan.secondary};
+    for (const stream_choice codec : kept) {
+      switch (codec) {
+        case stream_choice::av1:
+          out.keep_av1 = true;
+          break;
+        case stream_choice::vp9:
+          out.keep_vp9 = true;
+          break;
+        case stream_choice::vp8:
+          out.keep_vp8 = true;
+          break;
+        case stream_choice::h264:
+          out.keep_h264 = true;
+          break;
+        case stream_choice::none:
+          break;
+      }
+    }
+  } else if (out.pinned_stream_mode) {
+    // Never hand a stream-only host an empty allowed set: keep every encoder
+    // this machine can actually run (AV1 also respects the host switch). The
+    // capture then walks the host fallback ladder instead of settling on
+    // tiles.
+    out.keep_av1 = av1_enabled && host.av1;
+    out.keep_vp9 = host.vp9;
+    out.keep_vp8 = host.vp8;
+    out.keep_h264 = host.h264;
+  }
+  out.fallback = out.pinned_stream_mode;
+  return out;
+}
+
+/// Whether a viewer's `stream-codec` toolbar message is host-global or scoped
+/// to that session. In stream-only mode the toolbar "平铺" choice belongs to
+/// the viewer that clicked it: it must not rewrite the host's saved
+/// `stream_codec`, nor pull every other viewer back to tiles.
+struct viewer_stream_codec_update {
+  bool apply_global = true;
+  bool session_tiles = false;
+};
+
+inline viewer_stream_codec_update resolve_viewer_stream_codec(
+    const std::string& video_mode, const std::string& host_preference,
+    const std::string& value) {
+  viewer_stream_codec_update out;
+  const bool host_streams =
+      normalize_video_mode(video_mode) == "stream" &&
+      host_preference != "tiles";
+  if (host_streams) {
+    out.apply_global = false;
+    out.session_tiles = value == "tiles";
+  }
+  return out;
+}
+
 struct stream_codec_capabilities {
   bool av1 = false;
   bool vp9 = false;
@@ -150,12 +300,15 @@ template <typename Capture>
 inline void apply_video_mode(Capture& capture, const std::string& video_mode,
                              const std::string& preference, int enter_percent,
                              bool force_stream = false,
-                             bool codec_available = true) {
+                             bool codec_available = true,
+                             int stream_fallback_override = -1) {
   capture.set_stream_always(force_stream ||
                             stream_always_for(video_mode, preference));
   capture.set_stream_locked(codec_available && stream_locked_for(preference));
-  capture.set_stream_fallback(force_stream ||
-                              stream_fallback_for(video_mode, preference));
+  capture.set_stream_fallback(
+      stream_fallback_override >= 0
+          ? stream_fallback_override != 0
+          : (force_stream || stream_fallback_for(video_mode, preference)));
   capture.set_stream_enter_percent(enter_percent);
 }
 

@@ -55,12 +55,12 @@ void capture_switch::replay_settings(capture_source& source) const {
   source.set_av1_allowed(av1_allowed_.load());
   source.set_keyframe_interval_ms(keyframe_interval_ms_.load());
   source.set_viewer_pressure(pressure_.load());
-  source.set_av1_stream_allowed(av1_stream_allowed_.load());
-  source.set_h264_stream_allowed(h264_stream_allowed_.load());
-  source.set_vp9_stream_allowed(vp9_stream_allowed_.load());
-  source.set_vp8_stream_allowed(vp8_stream_allowed_.load());
   source.set_stream_always(stream_always_.load());
-  source.set_stream_fallback(stream_fallback_.load());
+  source.set_stream_plan(av1_stream_allowed_.load(),
+                         vp9_stream_allowed_.load(),
+                         vp8_stream_allowed_.load(),
+                         h264_stream_allowed_.load(),
+                         stream_fallback_.load());
   source.set_av1_enabled(av1_enabled_.load());
   source.set_stream_locked(stream_locked_.load());
   source.set_stream_enter_percent(stream_enter_percent_.load());
@@ -315,6 +315,22 @@ void capture_switch::set_stream_always(bool always) {
 void capture_switch::set_stream_fallback(bool allowed) {
   stream_fallback_.store(allowed);
   with([allowed](capture_source& s) { s.set_stream_fallback(allowed); });
+}
+
+void capture_switch::set_stream_plan(bool av1, bool vp9, bool vp8, bool h264,
+                                     bool fallback) {
+  stream_fallback_.store(fallback);
+  av1_stream_allowed_.store(av1);
+  vp9_stream_allowed_.store(vp9);
+  vp8_stream_allowed_.store(vp8);
+  h264_stream_allowed_.store(h264);
+  with([av1, vp9, vp8, h264, fallback](capture_source& s) {
+    s.set_stream_plan(av1, vp9, vp8, h264, fallback);
+  });
+}
+
+bool capture_switch::stream_only_mode() const {
+  return stream_always_.load() && active_.load();
 }
 
 void capture_switch::set_av1_enabled(bool enabled) {
