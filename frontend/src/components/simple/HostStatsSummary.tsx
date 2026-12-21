@@ -83,6 +83,7 @@ export function HostStatsSummary() {
   const sessions = stats?.sessions ?? []
   const pipeline = stats?.pipeline
   const totals = stats?.totals
+  const display = stats?.display
   const viewers = stats
     ? stats.sessions.filter((session) => session.authenticated).length
     : null
@@ -191,6 +192,32 @@ export function HostStatsSummary() {
           <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
         ) : null}
       </div>
+      {display && display.count > 0 ? (
+        <div
+          className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line-soft pt-2 text-[10px] text-muted"
+          data-display-list=""
+        >
+          <span className="shrink-0">
+            {t('stats.displays', { value: display.count })}
+          </span>
+          {display.items.map((monitor) => (
+            <span
+              key={monitor.index}
+              className={
+                monitor.current
+                  ? 'shrink-0 font-medium tabular-nums text-ink'
+                  : 'shrink-0 tabular-nums text-muted/80'
+              }
+              title={monitor.name}
+              data-display-index={monitor.index}
+              data-display-current={monitor.current ? '1' : '0'}
+            >
+              #{monitor.index} {monitor.width}×{monitor.height}
+              {monitor.primary ? ` · ${t('stats.primary')}` : ''}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {sessions.length > 0 ? (
         <div
           className="mt-2 space-y-1 border-t border-line-soft pt-2"

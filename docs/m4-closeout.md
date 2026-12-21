@@ -310,6 +310,14 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   6/6；把按钮的 `data-kick` 改成别的属性名重编前端后同一探针报 5 项 FAIL（`row #1 carries
   disconnect id None instead of 1`、`no-button`、观看端未关闭等），改回后 PASS。探针加入
   `Functional` 的 `drag` 作业；`env -u LD_LIBRARY_PATH ctest` 144 项 `100% tests passed`。
+- 0.13.18 在摘要卡恢复显示器列表：`HostStatsSummary` 读 `/api/stats.display`，`count > 0` 时
+  列出「显示器 N 块」及每台 `#index W×H`（主屏标注「主屏」，当前采集屏加粗，
+  `data-display-list` / `data-display-index` / `data-display-current` 供探针定位），后端无法
+  枚举显示器时整块不渲染。`tools/display_page_probe.py` 在首页连接前断言状态卡列出两台合成
+  显示器 `#0 640×360 · 主屏` 与 `#1 560×320` 且主屏/当前屏标记正确；本机（0.13.18 构建）
+  `DISPLAY PAGE PROBE: PASS`，62 项检查全过（新增 1 项），把 `data-display-list` 改名重编前端
+  后同一探针报 `FAIL: the live status card lists both monitors and marks the primary and
+  current one (None)`，改回后 PASS。
 
 ## 4. Telegram 通知
 
