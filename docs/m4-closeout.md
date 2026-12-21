@@ -272,7 +272,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   诊断行目前没有 UI 落点，是否在精简布局里恢复待定（探针 `tools/audio_quality_ui_probe.py`
   与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
-  Telegram 行（见本节末），只剩剪贴板诊断行仍未在精简布局里恢复。「宿主内存」悬停显示启动以来峰值
+  Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），完整卡片里的诊断
+  行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -330,6 +331,22 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `--require-webtransport`，本机无 TLS 构建）；把摘要卡里这一行条件改成永假的变异让探针报
   `FAIL: RuntimeError: timed out waiting for the Telegram row on the live status card`，
   改回后 PASS；`npm test` 595 项全过。
+- 0.13.20 在摘要卡恢复剪贴板三行诊断：`HostStatsSummary` 读 `/api/stats.clipboard`，经
+  `clipboardVerdict`（`frontend/src/lib/clipboard-stats.ts`）渲染「剪贴板」「剪贴板下发」
+  「剪贴板图片」三行——进入方向显示「N 份 · M 份带格式」（不支持富文本的后端显示「N 份」
+  并在 title 末尾注明「本机后端不发布富文本」）与「格式丢弃：超限 L 份 · 无富文本 P 份」；
+  出方向与图片行只在核报告对应字段且剪贴板启用时出现；`available=false` / `disabled` 时
+  只显示「未启用」，悬停用宿主自己的说明（`clipboard.note`，缺省「宿主没有剪贴板后端，或
+  本机已关闭剪贴板同步」）；旧核不带 `clipboard` 对象时整块不渲染。`tools/clipboard_ui_probe.py`
+  用真实宿主 + 无头 Chrome 验证：启用宿主初始三行与 `/api/stats.clipboard` 一致（0 份 / 0 份
+  带格式、0 张 · 0 张带文本）；协议观看端发一条带 `html` 的 `clipboard-sync` 后宿主计到
+  `applied=1 applied_rich=1`，页面不刷新即变成「1 份 · 1 份带格式」；`--no-clipboard` 的宿主
+  显示「未启用」（title 为宿主 note「clipboard sync disabled by configuration」）且不渲染
+  出/图片两行；`--self-test` 10 项覆盖格式、缺行、多余行与旧核判定。本机（0.13.20 构建）
+  `CLIPBOARD UI PROBE: PASS`，自检 10/10；把 `applied` 强制归零的变异重编前端后探针报
+  `FAIL: the clipboard rows did not follow the copy: row 剪贴板 value is '0 份 · 0 份带格式',
+  expected '1 份 · 1 份带格式'`，恢复后 PASS；探针加入 `Functional` 的 `drag` 作业；
+  `env -u LD_LIBRARY_PATH ctest` 144 项全过、`npm test` 595 项全过。
 
 ## 4. Telegram 通知
 

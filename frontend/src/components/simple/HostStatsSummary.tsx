@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
+import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { formatKbps } from '../../lib/host-stream'
 import {
   telegramBindPhase,
@@ -115,6 +116,12 @@ export function HostStatsSummary() {
         : audioQuality === 'balanced'
           ? t('stats.audioQualityBalanced')
           : ''
+
+  // Clipboard diagnostics: the same three answers as the full stats card —
+  // copies that landed here (and how many kept their formatting), copies made
+  // here and offered to viewers, and pictures over the pull channel. An absent
+  // block (older core) hides the rows instead of printing a zero.
+  const clipboard = clipboardVerdict(stats?.clipboard)
 
   // Telegram alerts: only shown when the host says the bot is enabled, so a
   // core without a token (or without the feature) keeps the row hidden.
@@ -235,6 +242,66 @@ export function HostStatsSummary() {
         />
         {audioQualityLabel ? (
           <Metric label={t('stats.audioQuality')} value={audioQualityLabel} />
+        ) : null}
+        {clipboard ? (
+          <Metric
+            label={t('stats.clipboard')}
+            value={
+              clipboard.off
+                ? t('stats.clipboardOff')
+                : clipboard.richCapable
+                  ? t('stats.clipboardValue', {
+                      applied: clipboard.applied,
+                      rich: clipboard.rich,
+                    })
+                  : t('stats.clipboardValuePlain', {
+                      applied: clipboard.applied,
+                    })
+            }
+            hint={
+              clipboard.off
+                ? clipboard.note || t('stats.clipboardOffHint')
+                : `${t('stats.clipboardHint', {
+                    large: clipboard.large,
+                    plain: clipboard.plain,
+                  })}${
+                    clipboard.richCapable
+                      ? ''
+                      : ` · ${t('stats.clipboardNoRich')}`
+                  }`
+            }
+          />
+        ) : null}
+        {clipboard && clipboard.outKnown && !clipboard.off ? (
+          <Metric
+            label={t('stats.clipboardOut')}
+            value={
+              clipboard.richCapable
+                ? t('stats.clipboardOutValue', {
+                    announced: clipboard.announced,
+                    rich: clipboard.announcedRich,
+                  })
+                : t('stats.clipboardOutValuePlain', {
+                    announced: clipboard.announced,
+                  })
+            }
+            hint={t('stats.clipboardOutHint', {
+              unrouted: clipboard.announcedUnrouted,
+            })}
+          />
+        ) : null}
+        {clipboard && clipboard.imageKnown && !clipboard.off ? (
+          <Metric
+            label={t('stats.clipboardImage')}
+            value={t('stats.clipboardImageValue', {
+              images: clipboard.images,
+              withText: clipboard.imagesWithText,
+            })}
+            hint={t('stats.clipboardImageHint', {
+              unrouted: clipboard.imagesUnrouted,
+              tooLarge: clipboard.imagesTooLarge,
+            })}
+          />
         ) : null}
         {telegram ? (
           <Metric

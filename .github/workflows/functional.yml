@@ -575,6 +575,19 @@ jobs:
             --web-root frontend/dist \
             --chrome "$(command -v google-chrome || command -v chromium)"
 
+      # The live status card's clipboard rows: totals from /api/stats on an
+      # enabled host, a viewer rich copy landing and being offered back, and
+      # the 未启用 row on a host started with --no-clipboard.
+      - name: Clipboard status rows self-test
+        run: python3 tools/clipboard_ui_probe.py --self-test
+
+      - name: Clipboard status rows acceptance
+        run: |
+          xvfb-run -a python3 tools/clipboard_ui_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)"
+
   windows:
     runs-on: windows-latest
     steps:
