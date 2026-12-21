@@ -527,6 +527,16 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: capture backend 'synthetic (未运行)' is not 'synthetic'`，把悬停文案去掉的变异报
   `FAIL: capture backend hover text 'x11-shm' is not '采集后端：x11-shm'`，还原后均 PASS；
   `npm run build` 通过、`check-version-sources` 报 0.13.34。
+- 0.13.38 在摘要卡给输入后端补上不可用标记与悬停说明：`HostStatsSummary` 的「输入后端」行
+  复用 `inputVerdict`，按 `/api/stats.input.available !== true` 追加 ` (不可用)`，悬停显示
+  宿主给出的原因（`note`），旧核不带该块或后端名为空时整行隐藏，与完整卡片
+  `HostStatsCard` 逐字一致。`tools/session_kick_page_probe.py` 追加输入后端行与悬停断言
+  （`--self-test` 152 → 161），本机合成源跑出
+  `ok: the live status card names the input backend (none (不可用), hover 'input disabled by configuration', /api/stats backend 'none' available False)`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）同样 `SESSION KICK PAGE PROBE: PASS`；
+  把不可用标记去掉的变异重编前端后探针报
+  `FAIL: input backend 'none' is not 'none (不可用)'`，还原后 PASS；`npm test` 614/614、
+  `ctest` 145/145、`check-version-sources` 报 0.13.38。
 
 ## 4. Telegram 通知
 

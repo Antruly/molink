@@ -5,6 +5,7 @@ import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { captureBackendView, capturePathView } from '../../lib/capture-stats'
+import { inputVerdict } from '../../lib/input-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
@@ -139,6 +140,11 @@ export function HostStatsSummary() {
   // when the capture loop is not running) or why the host is on synthetic
   // frames, with that reason on hover.
   const captureBackend = captureBackendView(stats?.capture)
+  // Which backend turns this viewer's input into host events, in the same
+  // words as the full stats card: a backend that exists but cannot reach the
+  // desktop says so with the host's reason on hover. An absent block (older
+  // core) hides the row instead of printing a dash.
+  const hostInput = inputVerdict(stats?.input)
   const captureBackendHint =
     captureBackend?.hint === null || captureBackend?.hint === undefined
       ? undefined
@@ -318,10 +324,15 @@ export function HostStatsSummary() {
             }`}
           />
         ) : null}
-        <Metric
-          label={t('stats.inputBackend')}
-          value={stats?.input?.backend || '—'}
-        />
+        {hostInput && hostInput.backend ? (
+          <Metric
+            label={t('stats.inputBackend')}
+            value={`${hostInput.backend}${
+              hostInput.available ? '' : ` (${t('stats.inputUnavailable')})`
+            }`}
+            hint={hostInput.note || undefined}
+          />
+        ) : null}
         {audio?.available ? (
           <>
             <Metric
