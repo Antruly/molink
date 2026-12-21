@@ -15,6 +15,9 @@ connects a protocol viewer from the same host:
   * a fresh host shows no session rows in the live status card;
   * the viewer shows up as one `[data-session-id]` row whose text names its
     intent and whose disconnect button is labelled `断开此会话`;
+  * that row also carries the viewer's carrier label (`ws`, `quic`, …)
+    matching `/api/stats.sessions[].transport.label`, with the host's own
+    fallback reason in its hover text;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -68,14 +71,29 @@ HOME_READY_JS = (
 ROWS_JS = r"""(() => {
   return [...document.querySelectorAll('[data-session-id]')].map((row) => {
     const button = row.querySelector('[data-kick]');
+    const badge = row.querySelector('[data-session-carrier]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
       kickLabel: button ? (button.getAttribute('aria-label') || '') : null,
       kickId: button ? button.getAttribute('data-kick') : null,
+      carrier: badge ? badge.getAttribute('data-session-carrier') : null,
+      carrierKind: badge ? badge.getAttribute('data-session-carrier-kind') : null,
+      carrierTitle: badge ? (badge.getAttribute('title') || '') : '',
     };
   });
 })()"""
+
+# The zh-CN hover strings the card prints for a carrier that is not QUIC,
+# keyed by the reason code `/api/stats` reports. The probe reloads the page
+# with lang=zh-CN, so a missing reason in the title means the fallback
+# explanation never reached the UI.
+CARRIER_REASONS = {
+    "peer-not-quic": "宿主在服务 QUIC，但对端从别的协议接入",
+    "quic-unavailable": "本机没有可用的 QUIC 监听",
+    "relay-fallback": "中继阶梯选中了非 QUIC 端点",
+    "carrier-closed": "传输在会话开始前就已关闭",
+}
 
 KICK_JS = r"""(() => {
   const row = document.querySelector('[data-session-id="%s"]');
@@ -100,11 +118,57 @@ def session_rows(raw) -> list[dict]:
                     "text": str(item.get("text") or ""),
                     "kick_label": item.get("kickLabel"),
                     "kick_id": int(kick_id) if kick_id not in (None, "") else None,
+                    "carrier": (
+                        str(item["carrier"]).strip()
+                        if item.get("carrier") not in (None, "")
+                        else None
+                    ),
+                    "carrier_kind": item.get("carrierKind"),
+                    "carrier_title": str(item.get("carrierTitle") or ""),
                 }
             )
         except (TypeError, ValueError):
             continue
     return rows
+
+
+def carrier_problem(row: dict, transport: dict | None) -> str | None:
+    """Why the row's carrier badge disagrees with `/api/stats`, or None."""
+    label = str((transport or {}).get("label") or "").strip()
+    if not label:
+        # An older core that does not report the carrier shows no badge.
+        if row["carrier"] is None:
+            return None
+        return (
+            f"row shows carrier {row['carrier']!r} but /api/stats reports none"
+        )
+    if row["carrier"] != label:
+        return (
+            f"row carrier {row['carrier']!r} does not match the host's "
+            f"label {label!r}"
+        )
+    quic = (transport or {}).get("carrier") == "quic"
+    want_kind = "quic" if quic else "fallback"
+    if row["carrier_kind"] != want_kind:
+        return (
+            f"row carrier {label!r} is marked {row['carrier_kind']!r} "
+            f"instead of {want_kind!r}"
+        )
+    title = row["carrier_title"]
+    if label not in title:
+        return (
+            f"row carrier {label!r} hover text does not name it "
+            f"(title {title!r})"
+        )
+    if not quic:
+        reason = str((transport or {}).get("reason") or "").strip()
+        expected = CARRIER_REASONS.get(reason, reason)
+        if expected and expected not in title:
+            return (
+                f"row carrier {label!r} hover text does not give the fallback "
+                f"reason {expected!r} (title {title!r})"
+            )
+    return None
 
 
 def kick_row_problem(rows: list[dict], session_id: int,
@@ -140,6 +204,19 @@ def self_test() -> int:
         {"id": "7", "text": "#7 desktop — 0 fps", "kickLabel": KICK_LABEL,
          "kickId": "7"},
     ])
+    ws_fallback = {"label": "ws", "protocol": "websocket", "path": "direct",
+                   "carrier": "fallback", "reason": "quic-unavailable"}
+    ws_title = "该连接的控制与文件流量走 ws，未使用 QUIC：本机没有可用的 QUIC 监听"
+    quic = {"label": "quic", "protocol": "quic", "path": "direct",
+            "carrier": "quic"}
+    quic_title = "该连接的控制与文件流量走 QUIC（quic），与宿主控制台打印的承载一致。"
+    def badge(carrier: str | None = "ws", kind: str | None = "fallback",
+              title: str = ws_title):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "carrier": carrier, "carrierKind": kind,
+            "carrierTitle": title,
+        }])[0]
     checks = [
         (kick_row_problem(good, 7) is None,
          "a row with the kick button labelled for its own id passes"),
@@ -162,6 +239,22 @@ def self_test() -> int:
          "a row that does not name its intent is refused"),
         (session_rows([{"id": "junk", "kickId": "7"}]) == [],
          "a malformed row is skipped instead of raising"),
+        (carrier_problem(badge(), ws_fallback) is None,
+         "a fallback carrier badge names the host's label and reason"),
+        (carrier_problem(badge(carrier="quic"), ws_fallback) is not None,
+         "a badge naming another carrier is refused"),
+        (carrier_problem(badge(kind="quic"), ws_fallback) is not None,
+         "a fallback marked as quic is refused"),
+        (carrier_problem(badge(title="该连接走 ws"), ws_fallback) is not None,
+         "a fallback badge without the reason in its hover text is refused"),
+        (carrier_problem(badge(carrier="quic", kind="quic",
+                               title=quic_title), quic) is None,
+         "a QUIC badge matches its label"),
+        (carrier_problem(badge(carrier=None, kind=None, title=""), None)
+         is None,
+         "a core that reports no carrier shows no badge and passes"),
+        (carrier_problem(badge(), None) is not None,
+         "a badge on a core that reports no carrier is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -336,6 +429,34 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 ok(f"the live status card lists session #{session_id} with a "
                    "disconnect button (断开此会话)")
+
+            # The row also names the carrier that moves this viewer's control
+            # and file bytes, in the same words /api/stats reports, with the
+            # host's own fallback reason in its hover text. Without this the
+            # panel could not say why a viewer is not on QUIC.
+            transport = authed[0].get("transport") or {}
+
+            async def carrier_ready():
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or carrier_problem(mine[0], transport) is not None:
+                    return None
+                return mine
+
+            try:
+                await wait_for(carrier_ready, "the session carrier badge",
+                               timeout=10)
+            except Exception:  # noqa: BLE001 - report what the page shows
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (carrier_problem(mine[0], transport) if mine else None)
+                    or f"session #{session_id} has no carrier badge "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok(f"the session row names its carrier {transport.get('label')!r} "
+                   "with the host's own reason in the hover text")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

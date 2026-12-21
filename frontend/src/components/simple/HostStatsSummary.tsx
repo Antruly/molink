@@ -5,6 +5,7 @@ import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { formatKbps } from '../../lib/host-stream'
+import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
   telegramEventDelivery,
@@ -342,40 +343,76 @@ export function HostStatsSummary() {
           className="mt-2 space-y-1 border-t border-line-soft pt-2"
           data-session-list=""
         >
-          {sessions.map((session) => (
-            <div
-              key={session.id}
-              className="flex min-w-0 items-center gap-1.5"
-              data-session-id={session.id}
-            >
-              <span className="shrink-0 tabular-nums text-muted">
-                #{session.id}
-              </span>
-              <span
-                className="min-w-0 flex-1 truncate text-ink"
-                title={session.intent}
+          {sessions.map((session) => {
+            // Which carrier moves this viewer's control and file bytes, in
+            // the same words the host console prints as `session
+            // transport=...`. Its hover text names the fallback reason when
+            // QUIC was offered but not used, so "why is this on ws" is
+            // answered here and not only in the log.
+            const carrier = sessionTransport(session.transport)
+            const carrierHint = carrier
+              ? carrier.quic
+                ? t('stats.transportQuicHint', { label: carrier.label })
+                : carrier.reason
+                  ? t('stats.transportFallbackHint', {
+                      label: carrier.label,
+                      reason: t(`stats.transportReasons.${carrier.reason}`, {
+                        defaultValue: carrier.reason,
+                      }),
+                    })
+                  : t('stats.transportLabelHint', { label: carrier.label })
+              : ''
+            return (
+              <div
+                key={session.id}
+                className="flex min-w-0 items-center gap-1.5"
+                data-session-id={session.id}
               >
-                {session.intent || '—'}
-                {session.authenticated ? '' : ` · ${t('stats.pending')}`}
-              </span>
-              <span className="shrink-0 tabular-nums text-muted">
-                {session.viewer.paint_fps > 0
-                  ? `${session.viewer.paint_fps.toFixed(0)} fps`
-                  : '—'}
-              </span>
-              <button
-                type="button"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink disabled:opacity-40"
-                onClick={() => void kick(session.id)}
-                disabled={kicking !== null}
-                title={t('stats.kickHint')}
-                aria-label={t('stats.kick')}
-                data-kick={session.id}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          ))}
+                <span className="shrink-0 tabular-nums text-muted">
+                  #{session.id}
+                </span>
+                <span
+                  className="min-w-0 flex-1 truncate text-ink"
+                  title={session.intent}
+                >
+                  {session.intent || '—'}
+                  {session.authenticated ? '' : ` · ${t('stats.pending')}`}
+                </span>
+                {carrier ? (
+                  <span
+                    className={`shrink-0 rounded border px-1 text-[10px] leading-4 tabular-nums ${
+                      carrier.quic
+                        ? 'border-accent/40 text-accent'
+                        : 'border-line-soft text-muted'
+                    }`}
+                    title={carrierHint}
+                    data-session-carrier={carrier.label}
+                    data-session-carrier-kind={
+                      carrier.quic ? 'quic' : 'fallback'
+                    }
+                  >
+                    {carrier.label}
+                  </span>
+                ) : null}
+                <span className="shrink-0 tabular-nums text-muted">
+                  {session.viewer.paint_fps > 0
+                    ? `${session.viewer.paint_fps.toFixed(0)} fps`
+                    : '—'}
+                </span>
+                <button
+                  type="button"
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink disabled:opacity-40"
+                  onClick={() => void kick(session.id)}
+                  disabled={kicking !== null}
+                  title={t('stats.kickHint')}
+                  aria-label={t('stats.kick')}
+                  data-kick={session.id}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )
+          })}
         </div>
       ) : null}
       <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-line-soft pt-2 text-[10px] text-muted">
