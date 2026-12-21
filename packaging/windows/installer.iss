@@ -14,7 +14,7 @@
 ; add a rule; Windows prompts on first LAN listen instead.
 
 #ifndef AppVersion
-  #define AppVersion "0.13.32"
+  #define AppVersion "0.13.33"
 #endif
 #ifndef PkgDir
   #error PkgDir must point at the staged package directory
