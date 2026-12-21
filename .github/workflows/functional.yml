@@ -562,6 +562,19 @@ jobs:
             --chrome "$(command -v google-chrome || command -v chromium)" \
             --require-webtransport
 
+      # The protocol probe covers /api/sessions/kick at the wire; this is the
+      # user path from the host page: the live status card lists the viewer
+      # and its disconnect button really closes the socket with 1008.
+      - name: Session list kick page self-test
+        run: python3 tools/session_kick_page_probe.py --self-test
+
+      - name: Session list kick page acceptance
+        run: |
+          xvfb-run -a python3 tools/session_kick_page_probe.py \
+            --core backend/build/molink-core \
+            --web-root frontend/dist \
+            --chrome "$(command -v google-chrome || command -v chromium)"
+
   windows:
     runs-on: windows-latest
     steps:

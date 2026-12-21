@@ -270,7 +270,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `frontend/src/components/HostStatsCard.tsx` 仍留在仓库里但已不被任何页面引用，其中的逐会话行
   （transport/path、视频/音频包数、请求/被拒通道）、会话「断开」按钮与剪贴板/显示器/Telegram
   诊断行目前没有 UI 落点，是否在精简布局里恢复待定（探针 `tools/audio_quality_ui_probe.py`
-  与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。「宿主内存」悬停显示启动以来峰值
+  与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
+  与「断开此会话」按钮（见本节末），其余诊断行仍未在精简布局里恢复。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -297,6 +298,18 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
 - 本机 `ctest` 中 `host_stats`、`pipeline_stats`、`stream_rate`、`drop_rate`、`display_selector`
   均通过（`100% tests passed, 0 tests failed out of 135`，6 项 skip 为
   `update_network`、三条 `x11_clipboard_*`、两条 `nvenc*`）。
+- 0.13.17 在摘要卡恢复逐会话行与断开按钮：`HostStatsSummary` 对 `/api/stats.sessions` 的每个
+  会话列出一行（`#id`、intent、未认证标记、观看端帧率），行尾按钮 `aria-label` 为
+  「断开此会话」、`title` 为同一说明，点按调用 `postKickSession`（`POST /api/sessions/kick`）
+  并立即重新拉取统计；行上带 `data-session-id` / `data-kick` 供探针定位，没有会话时整块不渲染。
+  `tools/session_kick_page_probe.py` 用真实宿主 + 无头 Chrome 走页面路径：空宿主没有会话行 →
+  协议观看端连上后页面出现一行且按钮标注指向同一个 id → 点按后观看端套接字以
+  `1008 kicked by host` 关闭、行从页面消失、该会话离开 `/api/stats`、诊断日志有 `session.kick`
+  行；`--self-test` 覆盖行判定（缺行、按钮指向别的 id、标注不对、未写 intent、坏行跳过）6 项。
+  本机（0.13.17 构建）`SESSION KICK PAGE PROBE: PASS`，`session_kick_page_probe.py --self-test`
+  6/6；把按钮的 `data-kick` 改成别的属性名重编前端后同一探针报 5 项 FAIL（`row #1 carries
+  disconnect id None instead of 1`、`no-button`、观看端未关闭等），改回后 PASS。探针加入
+  `Functional` 的 `drag` 作业；`env -u LD_LIBRARY_PATH ctest` 144 项 `100% tests passed`。
 
 ## 4. Telegram 通知
 

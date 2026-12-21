@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""End-to-end proof that the host page's live status card can kick a viewer.
+
+`tools/session_kick_probe.py` covers `POST /api/sessions/kick` and the closing
+handshake at the wire, and the full stats card used to carry one row per
+session with a disconnect button. The simplified home page (0.12.540) mounts
+`components/simple/HostStatsSummary.tsx` instead; that card only counted
+sessions (`会话（认证/全部）`), so the host had no way to see who was connected
+or to end one viewer's connection from the UI after a redesign, and the API
+probe could not tell.
+
+This probe starts a real host, opens the real web UI in headless Chrome, then
+connects a protocol viewer from the same host:
+
+  * a fresh host shows no session rows in the live status card;
+  * the viewer shows up as one `[data-session-id]` row whose text names its
+    intent and whose disconnect button is labelled `断开此会话`;
+  * clicking that button kicks the viewer: its socket closes with policy
+    1008 and reason `kicked by host`, the row disappears from the page and
+    the session leaves `/api/stats`;
+  * the host diagnostic log records one `session.kick` line, so the page
+    really went through the loopback kick endpoint.
+
+Usage:
+  python3 tools/session_kick_page_probe.py --core backend/build/molink-core \\
+      --web-root frontend/dist
+  python3 tools/session_kick_page_probe.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import websockets
+    from websockets.exceptions import ConnectionClosed
+except ImportError:  # pragma: no cover - dependency hint
+    sys.exit("session_kick_page_probe needs the 'websockets' package")
+
+from drag_probe import (  # noqa: E402 - sys.path above
+    Cdp,
+    Core,
+    find_chrome,
+    host_log_lines,
+    wait_for,
+)
+
+CODE = "kickpage0c0ffee5a5a5a5a5"
+HELLO = {"type": "hello", "name": "kick-probe", "intent": "desktop"}
+KICK_LABEL = "断开此会话"
+
+HOME_READY_JS = (
+    "document.readyState === 'complete' &&"
+    " document.querySelector('button[aria-label=\"偏好设置\"]') !== null"
+)
+
+ROWS_JS = r"""(() => {
+  return [...document.querySelectorAll('[data-session-id]')].map((row) => {
+    const button = row.querySelector('[data-kick]');
+    return {
+      id: row.getAttribute('data-session-id'),
+      text: (row.textContent || '').trim(),
+      kickLabel: button ? (button.getAttribute('aria-label') || '') : null,
+      kickId: button ? button.getAttribute('data-kick') : null,
+    };
+  });
+})()"""
+
+KICK_JS = r"""(() => {
+  const row = document.querySelector('[data-session-id="%s"]');
+  if (!row) return 'no-row';
+  const button = row.querySelector('[data-kick]');
+  if (!button) return 'no-button';
+  if (button.disabled) return 'disabled';
+  button.click();
+  return 'clicked';
+})()"""
+
+
+def session_rows(raw) -> list[dict]:
+    """Normalize the rows read from the page; malformed entries are skipped."""
+    rows: list[dict] = []
+    for item in raw or []:
+        try:
+            kick_id = item.get("kickId")
+            rows.append(
+                {
+                    "id": int(item.get("id")),
+                    "text": str(item.get("text") or ""),
+                    "kick_label": item.get("kickLabel"),
+                    "kick_id": int(kick_id) if kick_id not in (None, "") else None,
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+    return rows
+
+
+def kick_row_problem(rows: list[dict], session_id: int,
+                     label: str = KICK_LABEL) -> str | None:
+    """Why the page's row for @p session_id is not kickable, or None."""
+    matching = [row for row in rows if row["id"] == session_id]
+    if len(matching) != 1:
+        return (
+            f"expected exactly one row for session {session_id}, "
+            f"page shows {len(matching)} ({[row['id'] for row in rows]})"
+        )
+    row = matching[0]
+    if row["kick_id"] != session_id:
+        return (
+            f"row #{session_id} carries disconnect id {row['kick_id']!r} "
+            f"instead of {session_id}"
+        )
+    if row["kick_label"] != label:
+        return (
+            f"row #{session_id} disconnect button is labelled "
+            f"{row['kick_label']!r}, not {label!r}"
+        )
+    if "desktop" not in row["text"]:
+        return (
+            f"row #{session_id} does not name its intent "
+            f"(text {row['text']!r})"
+        )
+    return None
+
+
+def self_test() -> int:
+    good = session_rows([
+        {"id": "7", "text": "#7 desktop — 0 fps", "kickLabel": KICK_LABEL,
+         "kickId": "7"},
+    ])
+    checks = [
+        (kick_row_problem(good, 7) is None,
+         "a row with the kick button labelled for its own id passes"),
+        (kick_row_problem([], 7) is not None,
+         "a missing row is refused"),
+        (kick_row_problem(session_rows([
+            {"id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+             "kickId": "8"},
+        ]), 7) is not None,
+         "a row whose button kicks another id is refused"),
+        (kick_row_problem(session_rows([
+            {"id": "7", "text": "#7 desktop", "kickLabel": "close",
+             "kickId": "7"},
+        ]), 7) is not None,
+         "a row without the disconnect label is refused"),
+        (kick_row_problem(session_rows([
+            {"id": "7", "text": "#7 —", "kickLabel": KICK_LABEL,
+             "kickId": "7"},
+        ]), 7) is not None,
+         "a row that does not name its intent is refused"),
+        (session_rows([{"id": "junk", "kickId": "7"}]) == [],
+         "a malformed row is skipped instead of raising"),
+    ]
+    failed = 0
+    for ok, title in checks:
+        print(("ok: " if ok else "FAIL: ") + title)
+        if not ok:
+            failed += 1
+    print(f"{len(checks) - failed}/{len(checks)} checks passed")
+    return 0 if failed == 0 else 1
+
+
+def get_json(port: int, path: str, token: str) -> dict:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5.0) as reply:
+        return json.loads(reply.read())
+
+
+async def run(args: argparse.Namespace) -> int:
+    workdir = Path(tempfile.mkdtemp(prefix="molink-kick-page-"))
+    print(f"workdir: {workdir}", flush=True)
+    core = Core(
+        args.core,
+        str(Path(args.web_root).resolve()),
+        workdir,
+        CODE,
+        extra_args=["--no-capture", "--no-input", "--no-clipboard"],
+    )
+    result: dict = {"steps": [], "failures": []}
+
+    def ok(message: str) -> None:
+        result["steps"].append(message)
+        print(f"ok: {message}", flush=True)
+
+    def fail(message: str) -> None:
+        result["failures"].append(message)
+        print(f"FAIL: {message}", file=sys.stderr, flush=True)
+
+    chrome_proc = None
+    try:
+        core.start(require_input=False)
+        token = core.ready.get("token", "")
+        if not token:
+            sys.exit("the ready line carried no session token")
+        origin = core.ui_url
+        print(f"viewer url: {origin}", flush=True)
+
+        chrome = find_chrome(args.chrome)
+        profile = workdir / "chrome-profile"
+        env = dict(os.environ)
+        env["DISPLAY"] = env.get("DISPLAY", ":99")
+        chrome_proc = subprocess.Popen(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                f"--window-size={args.width},{args.height}",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={profile}",
+                "--lang=zh-CN",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        port_file = profile / "DevToolsActivePort"
+
+        def devtools_port():
+            if not port_file.exists():
+                return None
+            try:
+                return int(port_file.read_text().splitlines()[0])
+            except (ValueError, IndexError):
+                return None
+
+        devtools = await wait_for(devtools_port, "Chrome DevTools port")
+
+        def page_target():
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{devtools}/json/list", timeout=3
+                ) as response:
+                    targets = json.load(response)
+            except Exception:
+                return None
+            for target in targets:
+                if target.get("type") == "page" and target.get(
+                    "webSocketDebuggerUrl"
+                ):
+                    return target
+            return None
+
+        target = await wait_for(page_target, "page target")
+        cdp = Cdp(target["webSocketDebuggerUrl"])
+        await cdp.open()
+        await cdp.send("Runtime.enable")
+        await cdp.send("Page.enable")
+        await cdp.send("Page.navigate", {"url": origin})
+        await wait_for(
+            lambda: cdp.eval("document.readyState === 'complete'"),
+            "first page load", timeout=45,
+        )
+        await cdp.eval(
+            "(() => { try { localStorage.setItem('molink.lang', 'zh-CN'); }"
+            " catch (error) { return false; } return true; })()"
+        )
+        await cdp.send("Page.reload", {})
+        await wait_for(
+            lambda: cdp.eval(HOME_READY_JS), "the local home page", timeout=45,
+        )
+
+        async def page_rows() -> list[dict]:
+            return session_rows(await cdp.eval(ROWS_JS))
+
+        initial = await page_rows()
+        if initial:
+            fail(f"a fresh host already lists sessions: {initial}")
+        else:
+            ok("a fresh host shows no session row in the live status card")
+
+        url = f"ws://127.0.0.1:{core.port}/ws/session?token={CODE}"
+        ws = await websockets.connect(url, max_size=None, open_timeout=10)
+        try:
+            await ws.send(json.dumps(HELLO))
+            welcome = None
+            deadline = time.time() + 10
+            while time.time() < deadline and welcome is None:
+                message = await asyncio.wait_for(ws.recv(), timeout=5)
+                if isinstance(message, (bytes, bytearray)):
+                    continue
+                data = json.loads(message)
+                if data.get("type") == "welcome":
+                    welcome = data
+            if welcome is None:
+                raise RuntimeError("the viewer never received a welcome")
+            ok("a protocol viewer is authenticated against the host")
+
+            authed: list[dict] = []
+
+            def host_sessions() -> list[dict]:
+                nonlocal authed
+                stats = get_json(core.port, "/api/stats", token)
+                authed = [
+                    session
+                    for session in stats.get("sessions") or []
+                    if session.get("authenticated")
+                ]
+                return authed
+
+            await wait_for(
+                lambda: len(host_sessions()) == 1,
+                "one authenticated session on /api/stats", timeout=10,
+            )
+            session_id = int(authed[0]["id"])
+            print(f"probe: viewer session id={session_id}", flush=True)
+
+            async def row_ready():
+                rows = await page_rows()
+                return None if kick_row_problem(rows, session_id) else rows
+
+            try:
+                rows = await wait_for(
+                    row_ready,
+                    f"the page row for session {session_id}", timeout=10,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                rows = await page_rows()
+                fail(kick_row_problem(rows, session_id)
+                     or f"the page row for session {session_id} never showed")
+            else:
+                ok(f"the live status card lists session #{session_id} with a "
+                   "disconnect button (断开此会话)")
+
+            clicked = await cdp.eval(KICK_JS % session_id)
+            if clicked != "clicked":
+                fail(f"the disconnect button could not be clicked ({clicked})")
+            else:
+                ok("the page disconnect button for that row was clicked")
+
+            closed = None
+            close_deadline = time.time() + 6
+            try:
+                while time.time() < close_deadline:
+                    await asyncio.wait_for(ws.recv(), timeout=3)
+            except ConnectionClosed as error:
+                closed = error
+            except asyncio.TimeoutError:
+                pass
+            if closed is None:
+                fail("the viewer socket stayed open after the page kick")
+            else:
+                print(f"probe: close code={ws.close_code} "
+                      f"reason={ws.close_reason}", flush=True)
+                if ws.close_code != 1008 or ws.close_reason != "kicked by host":
+                    fail(
+                        "the viewer was closed with "
+                        f"{ws.close_code} {ws.close_reason!r}, not "
+                        "1008 'kicked by host'"
+                    )
+                else:
+                    ok("the viewer socket closed with 1008 kicked by host")
+
+            try:
+                await wait_for(
+                    lambda: _rows_empty(cdp, ROWS_JS),
+                    "the kicked row to disappear", timeout=8,
+                )
+                ok("the kicked session row disappeared from the page")
+            except Exception as error:  # noqa: BLE001 - reported as failure
+                fail(f"the kicked row stayed in the page: {error}")
+
+            def stats_empty() -> bool:
+                stats = get_json(core.port, "/api/stats", token)
+                return not any(
+                    int(session.get("id", 0)) == session_id
+                    for session in stats.get("sessions") or []
+                )
+
+            await wait_for(stats_empty, "the kicked session to leave stats",
+                           timeout=8)
+            ok("the kicked session left /api/stats")
+
+            def kicked_log() -> bool:
+                return any("session.kick" in line
+                           for line in host_log_lines(core.logs))
+
+            await wait_for(kicked_log, "the session.kick diag line", timeout=8)
+            ok("the host diagnostic log recorded a session.kick line")
+        finally:
+            await ws.close()
+    except Exception as error:  # noqa: BLE001 - reported in the verdict
+        fail(f"{type(error).__name__}: {error}")
+    finally:
+        if chrome_proc is not None and chrome_proc.poll() is None:
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+        core.stop()
+
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps(result, indent=2, sort_keys=True) + "\n")
+    if result["failures"]:
+        print("SESSION KICK PAGE PROBE: FAIL", file=sys.stderr)
+        return 1
+    print("SESSION KICK PAGE PROBE: PASS")
+    return 0
+
+
+async def _rows_empty(cdp: Cdp, script: str) -> bool:
+    return len(session_rows(await cdp.eval(script))) == 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", default="backend/build/molink-core")
+    parser.add_argument("--web-root", default="frontend/dist")
+    parser.add_argument("--chrome", default=None)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--json", default=None)
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the page row verdict without a browser")
+    args = parser.parse_args()
+    if args.self_test:
+        sys.exit(self_test())
+    sys.exit(asyncio.run(run(args)))
+
+
+if __name__ == "__main__":
+    main()
