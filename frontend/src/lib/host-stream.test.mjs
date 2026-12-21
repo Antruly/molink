@@ -8,6 +8,7 @@ import {
   formatKbps,
   streamCodecLabel,
   streamSummary,
+  trafficSize,
 } from './host-stream.ts'
 
 test('the host codec bytes map to the names people know', () => {
@@ -45,4 +46,14 @@ test('the summary drops the rate while the first window is open', () => {
 test('a session without a stream reports nothing at all', () => {
   assert.equal(streamSummary('none', 1200), '')
   assert.equal(streamSummary(undefined, undefined), '')
+})
+
+test('session traffic stays in KiB until a mebibyte, then reads in MiB', () => {
+  assert.equal(trafficSize(0), '—')
+  assert.equal(trafficSize(-5), '—')
+  assert.equal(trafficSize(768), '768 B')
+  assert.equal(trafficSize(19200), '19 KiB')
+  assert.equal(trafficSize(1024 * 1024), '1 MiB')
+  assert.equal(trafficSize(3 * 1024 * 1024), '3 MiB')
+  assert.equal(trafficSize(2.5 * 1024 * 1024 * 1024), '2.5 GiB')
 })

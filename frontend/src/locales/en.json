@@ -749,6 +749,7 @@
     "rtt": "RTT {{value}} ms",
     "firstFrame": "First frame {{value}} ms",
     "audioStream": "audio {{packets}} pkts · {{bytes}}",
+    "videoStream": "video stream {{frames}} frames · {{bytes}}",
     "audioSilent": "silent now",
     "inputAge": "input {{value}} ago",
     "noInput": "no input yet",

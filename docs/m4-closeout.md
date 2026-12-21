@@ -273,7 +273,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
-  恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），0.13.23 在逐会话行
+  恢复了视频流帧数/字节与音频包数/字节（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -374,6 +375,23 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   'files': True, 'input': True, 'terminal': False, 'video': True} and refused ['clipboard']
   with the host's own gate hint`；把「未授予」标签改成永不渲染的变异重编前端后同一探针报
   `FAIL: row refused channels [] do not match /api/stats ['clipboard']`，恢复后 PASS。
+- 0.13.23 在摘要卡逐会话行恢复媒体流量计数：`HostStatsSummary` 对承载视频流的会话显示
+  「视频流 N 帧 · X」（`stream_frames`/`stream_bytes`，走非低延迟平铺路径或旧核不报计数时
+  整项隐藏，不打印误导的 0），对 `channels.audio` 为真的会话显示「音频 N 包 · X」并在
+  `audio_kbps` 已有时追加速率或「当前静音」，两处分别带 `data-session-video` /
+  `data-session-audio`（`帧数,字节` / `包数,字节`）供探针定位；字节格式化 `trafficSize`
+  从 `HostStatsCard` 提到 `frontend/src/lib/host-stream.ts`（两处共用，新增 1 组 7 个断言，
+  `npm test` 596 项全过）。
+  `tools/session_kick_page_probe.py` 的开始配置改为 `video_mode=stream`、`stream_codec=vp9`，
+  观看端 hello 声明 `vp9_stream` 与 `video_push` 并在 welcome 后请求 `video-push on`，
+  探针宿主 `--no-capture` 合成源会真的推送 VP9 流帧；新增断言对照行上的 `帧数,字节` 与
+  `/api/stats` 的 `stream_frames`/`stream_bytes`（计数只允许落后于 API，不允许超前），
+  并断言未请求音频通道时音频行不出现；`--self-test` 34 项（新增 11 项，覆盖帧数/单位
+  不符、无视频通道却报流量、旧核无计数、平铺路径不显示、音频速率缺失与静音文案）。
+  本机（0.13.23 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row counts the video this viewer received (22 frames / 35551 B on the page,
+  23 / 35979 on /api/stats) and hides audio, which hello did not ask for`；把视频行条件改成
+  永假的变异重编前端后同一探针报 `FAIL: row shows no video traffic`，恢复后 PASS。
 
 ## 4. Telegram 通知
 

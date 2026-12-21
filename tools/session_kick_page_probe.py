@@ -18,10 +18,14 @@ connects a protocol viewer from the same host:
   * that row also carries the viewer's carrier label (`ws`, `quic`, …)
     matching `/api/stats.sessions[].transport.label`, with the host's own
     fallback reason in its hover text;
-  * that row lists the channels this connection carries (in the host's own
+  * that row also lists the channels this connection carries (in the host's own
     order and words) and names the channels the viewer asked for in hello
     but the host refused (the host runs without clipboard), matching
     `/api/stats.sessions[].channels` and `.channels_refused`;
+  * that row counts what the media channels put on the wire — the video
+    stream frames and bytes this viewer received, and the audio packets and
+    bytes when hello asked for the audio channel — in the same units as
+    `/api/stats`, and hides a channel the connection does not carry;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -39,6 +43,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import subprocess
 import sys
@@ -71,6 +76,8 @@ HELLO = {
     "type": "hello",
     "name": "kick-probe",
     "intent": "desktop",
+    "vp9_stream": True,
+    "video_push": True,
     "capabilities": {"channels": ["video", "input", "files", "clipboard"]},
 }
 KICK_LABEL = "断开此会话"
@@ -101,6 +108,8 @@ ROWS_JS = r"""(() => {
     const badge = row.querySelector('[data-session-carrier]');
     const channels = row.querySelector('[data-session-channels]');
     const refused = row.querySelector('[data-session-refused]');
+    const video = row.querySelector('[data-session-video]');
+    const audio = row.querySelector('[data-session-audio]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -118,6 +127,10 @@ ROWS_JS = r"""(() => {
         : null,
       refusedText: refused ? (refused.textContent || '').trim() : '',
       refusedTitle: refused ? (refused.getAttribute('title') || '') : '',
+      video: video ? (video.getAttribute('data-session-video') || '') : null,
+      videoText: video ? (video.textContent || '').trim() : '',
+      audio: audio ? (audio.getAttribute('data-session-audio') || '') : null,
+      audioText: audio ? (audio.textContent || '').trim() : '',
     };
   });
 })()"""
@@ -151,6 +164,14 @@ def session_rows(raw) -> list[dict]:
             return None
         return [name for name in str(value).split(",") if name]
 
+    def pair(value) -> tuple[int, int] | None:
+        if value in (None, ""):
+            return None
+        parts = str(value).split(",")
+        if len(parts) != 2:
+            raise ValueError(f"not a count/byte pair: {value!r}")
+        return int(parts[0]), int(parts[1])
+
     rows: list[dict] = []
     for item in raw or []:
         try:
@@ -173,6 +194,10 @@ def session_rows(raw) -> list[dict]:
                     "refused": names(item.get("refused")) or [],
                     "refused_text": str(item.get("refusedText") or ""),
                     "refused_title": str(item.get("refusedTitle") or ""),
+                    "video": pair(item.get("video")),
+                    "video_text": str(item.get("videoText") or ""),
+                    "audio": pair(item.get("audio")),
+                    "audio_text": str(item.get("audioText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -268,6 +293,113 @@ def carrier_problem(row: dict, transport: dict | None) -> str | None:
     return None
 
 
+def traffic_size(size: int) -> str:
+    """Mirror of `trafficSize` in frontend/src/lib/host-stream.ts."""
+    if size <= 0:
+        return "—"
+    if size >= 1024 * 1024:
+        mib = size / (1024 * 1024)
+        return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib:.0f} MiB"
+    if size >= 1024:
+        return f"{math.floor(size / 1024 + 0.5)} KiB"
+    return f"{size} B"
+
+
+def format_kbps(kbps: float) -> str:
+    """Mirror of `formatKbps` in frontend/src/lib/host-stream.ts."""
+    if not math.isfinite(kbps) or kbps <= 0:
+        return "—"
+    if kbps >= 1000:
+        return f"{kbps / 1000:.1f} Mbps"
+    return f"{math.floor(kbps + 0.5)} kbps"
+
+
+def media_problem(row: dict, session: dict) -> str | None:
+    """Why the row's per-channel traffic disagrees with `/api/stats`, or None."""
+    channels = session.get("channels") or {}
+    frames = int(session.get("stream_frames") or 0)
+    if channels.get("video") and frames > 0:
+        want = (frames, int(session.get("stream_bytes") or 0))
+        if row.get("video") != want:
+            return (
+                f"row video traffic {row.get('video')!r} does not match "
+                f"/api/stats {want!r}"
+            )
+        want_text = f"视频流 {want[0]} 帧 · {traffic_size(want[1])}"
+        if row.get("video_text") != want_text:
+            return (
+                f"row video text {row.get('video_text')!r} is not {want_text!r}"
+            )
+    elif row.get("video") is not None:
+        return (
+            f"row counts video {row['video']!r} but the session carries no "
+            "reported video traffic"
+        )
+    if channels.get("audio"):
+        want = (
+            int(session.get("audio_packets") or 0),
+            int(session.get("audio_bytes") or 0),
+        )
+        if row.get("audio") != want:
+            return (
+                f"row audio traffic {row.get('audio')!r} does not match "
+                f"/api/stats {want!r}"
+            )
+        want_text = f"音频 {want[0]} 包 · {traffic_size(want[1])}"
+        kbps = session.get("audio_kbps")
+        if kbps is not None:
+            want_text += (
+                " · 当前静音" if int(kbps) == 0
+                else f" · {format_kbps(float(kbps))}"
+            )
+        if row.get("audio_text") != want_text:
+            return (
+                f"row audio text {row.get('audio_text')!r} is not {want_text!r}"
+            )
+    elif row.get("audio") is not None:
+        return (
+            f"row counts audio {row['audio']!r} but the session carries no "
+            "audio channel"
+        )
+    return None
+
+
+def video_message_problem(row: dict, session: dict) -> str | None:
+    """Live check for a growing counter: the row's snapshot may lag behind
+    `/api/stats` (the card polls every 2 s), so the numbers only have to be a
+    real earlier reading and the text has to match the numbers it shows."""
+    traffic = row.get("video")
+    if traffic is None:
+        return "row shows no video traffic"
+    frames, size = traffic
+    if frames <= 0 or size <= 0:
+        return f"row video traffic {traffic!r} is empty"
+    want_text = f"视频流 {frames} 帧 · {traffic_size(size)}"
+    if row.get("video_text") != want_text:
+        return f"row video text {row.get('video_text')!r} is not {want_text!r}"
+    host = (
+        int(session.get("stream_frames") or 0),
+        int(session.get("stream_bytes") or 0),
+    )
+    if frames > host[0] or size > host[1]:
+        return f"row video traffic {traffic!r} is ahead of /api/stats {host!r}"
+    return None
+
+
+def live_media_problem(row: dict, session: dict) -> str | None:
+    """The live row's media lines: video counts a real (possibly earlier)
+    reading, audio is absent because this viewer never asked for it."""
+    problem = video_message_problem(row, session)
+    if problem is not None:
+        return problem
+    if row.get("audio") is not None:
+        return (
+            f"row prints audio traffic {row['audio']!r} on a session that "
+            "carries no audio channel"
+        )
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -339,6 +471,26 @@ def self_test() -> int:
     }
     refused_row = chrow(refused="clipboard", refused_text="未授予：剪贴板",
                         refused_title=CHANNELS_REFUSED_HINT + "：可能是远程终端开关已关闭。")
+    def mrow(video: str | None = None, video_text: str = "",
+             audio: str | None = None, audio_text: str = ""):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "video": video, "videoText": video_text,
+            "audio": audio, "audioText": audio_text,
+        }])[0]
+    video_session = {
+        "channels": {"video": True, "audio": False}, "stream_frames": 12,
+        "stream_bytes": 4096,
+    }
+    legacy_video_session = {"channels": {"video": True, "audio": False}}
+    audio_session = {
+        "channels": {"video": False, "audio": True}, "audio_packets": 20,
+        "audio_bytes": 19200, "audio_kbps": 30,
+    }
+    silent_session = {
+        "channels": {"video": False, "audio": True}, "audio_packets": 20,
+        "audio_bytes": 19200, "audio_kbps": 0,
+    }
     checks = [
         (kick_row_problem(good, 7) is None,
          "a row with the kick button labelled for its own id passes"),
@@ -402,6 +554,51 @@ def self_test() -> int:
          "a refused channel printed without its label is refused"),
         (channel_problem(refused_row, base_session) is not None,
          "a row naming refused channels the host never refused is refused"),
+        (media_problem(mrow(video="12,4096",
+                            video_text="视频流 12 帧 · 4 KiB"),
+                       video_session) is None,
+         "a row counting video frames and bytes like /api/stats passes"),
+        (media_problem(mrow(video="11,4096",
+                            video_text="视频流 11 帧 · 4 KiB"),
+                       video_session) is not None,
+         "a video frame count that disagrees with /api/stats is refused"),
+        (media_problem(mrow(video="12,4096",
+                            video_text="视频流 12 帧 · 4 KB"),
+                       video_session) is not None,
+         "a video byte total printed in the wrong unit is refused"),
+        (media_problem(mrow(video="12,4096",
+                            video_text="视频流 12 帧 · 4 KiB"),
+                       audio_session) is not None,
+         "a video traffic line on a session without video is refused"),
+        (media_problem(mrow(), legacy_video_session) is None,
+         "a core that does not report video totals shows none and passes"),
+        (media_problem(mrow(), {"channels": {"video": True, "audio": False},
+                                "stream_frames": 0, "stream_bytes": 0})
+         is None,
+         "a viewer on tiled frames (no low-delay stream) shows no stream line"),
+        (media_problem(mrow(video="1,512",
+                            video_text="视频流 1 帧 · 512 B"),
+                       legacy_video_session) is not None,
+         "video traffic on a core that reports no totals is refused"),
+        (media_problem(mrow(audio="20,19200",
+                            audio_text="音频 20 包 · 19 KiB · 30 kbps"),
+                       audio_session) is None,
+         "an audio line names its packets, bytes and rate like /api/stats"),
+        (media_problem(mrow(audio="20,19200",
+                            audio_text="音频 20 包 · 19 KiB"),
+                       audio_session) is not None,
+         "an audio line missing the current rate is refused"),
+        (media_problem(mrow(audio="20,19200",
+                            audio_text="音频 20 包 · 19 KiB · 当前静音"),
+                       silent_session) is None,
+         "an audio channel gated on silence says so instead of 0 kbps"),
+        (media_problem(mrow(audio="20,19200",
+                            audio_text="音频 20 包 · 19 KiB · 30 kbps"),
+                       video_session) is not None,
+         "an audio traffic line on a session without audio is refused"),
+        (session_rows([{"id": "7", "text": "#7", "kickLabel": KICK_LABEL,
+                        "kickId": "7", "video": "12"}]) == [],
+         "a malformed traffic pair is skipped instead of raising"),
     ]
     failed = 0
     for ok, title in checks:
@@ -428,6 +625,10 @@ async def run(args: argparse.Namespace) -> int:
         workdir,
         CODE,
         extra_args=["--no-capture", "--no-input", "--no-clipboard"],
+        # Pin the low-delay stream so the viewer's media traffic line has real
+        # video frames to count on the synthetic source (auto mode only
+        # offers tiles until the movement heuristic switches).
+        extra_settings={"video_mode": "stream", "stream_codec": "vp9"},
     )
     result: dict = {"steps": [], "failures": []}
 
@@ -540,6 +741,10 @@ async def run(args: argparse.Namespace) -> int:
             if welcome is None:
                 raise RuntimeError("the viewer never received a welcome")
             ok("a protocol viewer is authenticated against the host")
+            # Ask for the foreground push lease so the host actually puts
+            # frames on the wire for this viewer; the card's video line has
+            # nothing real to count otherwise.
+            await ws.send(json.dumps({"type": "video-push", "on": True}))
 
             authed: list[dict] = []
 
@@ -632,6 +837,44 @@ async def run(args: argparse.Namespace) -> int:
                    f"{(authed[0].get('channels') or {})} and refused "
                    f"{(authed[0].get('channels_refused') or [])} with the "
                    "host's own gate hint")
+
+            # What the media channels put on the wire for this viewer: the
+            # synthetic host sends real frames, so the video line must count
+            # them (possibly an earlier poll) in the same units the full card
+            # uses, while the audio line stays hidden because hello never
+            # asked for that channel.
+            async def media_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if live_media_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    media_ready, "the session media traffic", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (live_media_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no media traffic line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row counts the video this viewer received "
+                   f"({row['video'][0]} frames / {row['video'][1]} B on the "
+                   f"page, {session.get('stream_frames')} / "
+                   f"{session.get('stream_bytes')} on /api/stats) and hides "
+                   "audio, which hello did not ask for")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

@@ -12,7 +12,7 @@ import { captureChipHint } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import { sessionPressure } from '../lib/host-congestion'
-import { formatKbps, streamSummary } from '../lib/host-stream'
+import { formatKbps, streamSummary, trafficSize } from '../lib/host-stream'
 import {
   telegramBindPhase,
   telegramEventDelivery,
@@ -45,15 +45,6 @@ function memory(bytes: number): string {
   const mib = bytes / (1024 * 1024)
   if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`
   return `${mib.toFixed(0)} MiB`
-}
-
-/// Audio traffic per session is small enough that MiB would round it to zero,
-/// so show KiB until it actually reaches a mebibyte.
-function audioSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  if (bytes >= 1024 * 1024) return memory(bytes)
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`
-  return `${bytes} B`
 }
 
 /// Time since an input event, short enough to sit in the session line. The
@@ -606,7 +597,7 @@ export function HostStatsCard() {
                   {session.channels.audio
                     ? ` · ${t('stats.audioStream', {
                         packets: session.audio_packets,
-                        bytes: audioSize(session.audio_bytes),
+                        bytes: trafficSize(session.audio_bytes),
                       })}${
                         session.audio_kbps === undefined
                           ? ''
