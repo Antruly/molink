@@ -20,15 +20,20 @@ What this probe drives:
   * the WebView's own page over its devtools socket: `window.__molinkFrameAges`
     must grow with sane ages and `molink.diag.v1` must record the decoder
     probe for the negotiated rung with no decode errors;
-  * a protocol viewer that advertises only the *other* rung: both sessions
-    stay on different rungs at once, `/api/stats` lists them separately with
-    their own `stream_frames` / `stream_bytes`, and the WebView keeps
-    decoding while the second viewer runs.
+  * a protocol viewer that advertises only the *other* rung: `/api/stats`
+    lists both sessions with their own `stream_frames` / `stream_bytes`, and
+    the WebView keeps applying frames while the second viewer runs. The page
+    probes its decoders after connecting and re-sends its hello when a probe
+    settles, so the host may rebuild the primary to the second viewer's rung
+    and the WebView may end up on that primary too; `final_rung_verdict()`
+    accepts both that outcome and the one where each session stays on its
+    own rung.
 
 Usage:
   python3 tools/android_viewer_probe.py --core backend/build/molink-core \\
       --web-root frontend/dist \\
       --apk mobile/android/app/build/outputs/apk/debug/app-debug.apk
+  python3 tools/android_viewer_probe.py --self-test
 
 Requires the `websockets` package, a running emulator (any AVD of API 34+),
 `adb`, an X display (`$DISPLAY` or `--display`), and a core built with
@@ -256,6 +261,26 @@ def stream_row(rows: list[dict]) -> dict:
     return {}
 
 
+def primary_swapped_to(
+    encoder_lines: list[str], android_codec: str, other_codec: str
+) -> bool:
+    """True when the host rebuilt the primary to `other_codec`.
+
+    That is order 2 below: the second viewer's rung became the primary and
+    `android_codec` was demoted to a secondary encoder.
+    """
+    built_secondary = [
+        line for line in encoder_lines if ":: built secondary" in line
+    ]
+    rebuilt = any("action=rebuild" in line and "reason=codec" in line
+                  for line in encoder_lines)
+    switched = any(":: switched" in line and
+                   f"codec={other_codec}-stream" in line
+                   for line in encoder_lines)
+    return rebuilt and switched and any(
+        f"codec={android_codec}-stream" in line for line in built_secondary)
+
+
 def secondary_encoder_verdict(
     encoder_lines: list[str], android_codec: str, other_codec: str
 ) -> tuple[bool, str]:
@@ -272,13 +297,7 @@ def secondary_encoder_verdict(
     ]
     direct = any(f"codec={other_codec}-stream" in line
                  for line in built_secondary)
-    rebuilt = any("action=rebuild" in line and "reason=codec" in line
-                  for line in encoder_lines)
-    switched = any(":: switched" in line and
-                   f"codec={other_codec}-stream" in line
-                   for line in encoder_lines)
-    swapped = rebuilt and switched and any(
-        f"codec={android_codec}-stream" in line for line in built_secondary)
+    swapped = primary_swapped_to(encoder_lines, android_codec, other_codec)
     if direct:
         return True, (f"the host built the {other_codec.upper()} secondary "
                       f"encoder beside {android_codec.upper()}")
@@ -293,6 +312,43 @@ def secondary_encoder_verdict(
         f"codec={other_codec}-stream) with {android_codec.upper()} in "
         f"':: built secondary'"
     )
+
+
+def final_rung_verdict(
+    rows: list[dict], android_codec: str, other_codec: str, swapped: bool
+) -> tuple[bool, str]:
+    """Judge the rungs `/api/stats` reports for the two sessions.
+
+    The WebView probes its decoders after connecting and re-sends its hello
+    when a probe settles, so the rung sampled before the second viewer
+    joined can move. After a swap the host rebuilt the primary to
+    `other_codec`; if the WebView then declares that rung too, both sessions
+    legitimately move to the primary and the demoted secondary sits idle.
+    Otherwise the WebView keeps `android_codec` from the secondary encoder.
+    Either way every session must be on one of the two rungs, the second
+    viewer's rung must be present, and (when the primary never moved) both
+    rungs must be represented.
+    """
+    allowed = {android_codec, other_codec}
+    codes = sorted({str(row.get("stream_codec")) for row in rows
+                    if row.get("stream_codec")})
+    if len(rows) < 2:
+        return False, (f"/api/stats lists {len(rows)} session(s) on a stream "
+                       f"rung, expected two")
+    stray = sorted(set(codes) - allowed)
+    if stray:
+        return False, (f"/api/stats lists rungs outside the two viewers' set: "
+                       f"{stray} (allowed {sorted(allowed)})")
+    if other_codec not in codes:
+        return False, (f"/api/stats has no session on the second viewer's "
+                       f"{other_codec.upper()} rung ({codes})")
+    if not swapped and set(codes) != allowed:
+        return False, (f"the primary stayed {android_codec.upper()} but "
+                       f"/api/stats lists {codes}")
+    if swapped and codes == [other_codec]:
+        return True, (f"/api/stats follows the swapped primary: both sessions "
+                      f"on {other_codec.upper()}")
+    return True, f"/api/stats lists two sessions on different rungs ({codes})"
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -409,7 +465,7 @@ async def run(args: argparse.Namespace) -> int:
                 flush=True,
             )
         check(bool(ages_after) and ages_after.get("count", 0) > samples_before,
-              f"the Android WebView keeps decoding {android_codec.upper()} beside the {other_codec.upper()} viewer")
+              f"the Android WebView keeps applying stream frames beside the {other_codec.upper()} viewer")
 
         diag = await cdp.eval(DIAG_JS) or []
         codec_ok = any(
@@ -430,17 +486,30 @@ async def run(args: argparse.Namespace) -> int:
               f"the WebView diag records the {android_codec.upper()} decoder probe as ok")
         check(not decode_errors, "the WebView diag has no decode errors")
 
+        text = host.diag_log().read_text(errors="replace")
+        encoder_lines = [line for line in text.splitlines()
+                         if "video.encoder" in line]
+        print(f"diag video.encoder lines: {len(encoder_lines)}", flush=True)
+        for line in encoder_lines:
+            print(f"  {line}", flush=True)
+        secondary_ok, secondary_detail = secondary_encoder_verdict(
+            encoder_lines, android_codec, other_codec)
+        check(secondary_ok, secondary_detail)
+        swapped = primary_swapped_to(encoder_lines, android_codec, other_codec)
+
         stats = http_json(host.port, "/api/stats", token=api_token)
-        rows = stats.get("sessions") or []
-        by_codec = {s.get("stream_codec"): s for s in rows if s.get("stream_codec")}
+        rows = [s for s in (stats.get("sessions") or [])
+                if s.get("stream_codec")]
         print("stats while both connected: " + ", ".join(
             f"{s.get('stream_codec')} frames={s.get('stream_frames')} "
             f"bytes={s.get('stream_bytes')}" for s in rows), flush=True)
-        check(set(by_codec) == {android_codec, other_codec},
-              f"/api/stats lists two sessions on different rungs ({sorted(by_codec)})")
-        check(all(int(s.get("stream_frames") or 0) > 0 and
-                  int(s.get("stream_bytes") or 0) > 0 for s in by_codec.values()),
-              "each session counts its own stream frames and bytes")
+        rungs_ok, rungs_detail = final_rung_verdict(
+            rows, android_codec, other_codec, swapped)
+        check(rungs_ok, rungs_detail)
+        check(len(rows) >= 2 and all(
+            int(s.get("stream_frames") or 0) > 0 and
+            int(s.get("stream_bytes") or 0) > 0 for s in rows),
+            "each session counts its own stream frames and bytes")
 
         first_index = next(
             (i for i, f in enumerate(viewer.frames)
@@ -474,16 +543,6 @@ async def run(args: argparse.Namespace) -> int:
         alive = android.shell("pidof", PACKAGE).strip()
         check(bool(alive), f"client process is alive ({alive})")
 
-        text = host.diag_log().read_text(errors="replace")
-        encoder_lines = [line for line in text.splitlines()
-                         if "video.encoder" in line]
-        print(f"diag video.encoder lines: {len(encoder_lines)}", flush=True)
-        for line in encoder_lines:
-            print(f"  {line}", flush=True)
-        secondary_ok, secondary_detail = secondary_encoder_verdict(
-            encoder_lines, android_codec, other_codec)
-        check(secondary_ok, secondary_detail)
-
         if cdp.ws is not None:
             await cdp.ws.close()
         await viewer.close()
@@ -504,6 +563,71 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def selftest() -> int:
+    """Pure checks: which rung orders and `/api/stats` rows are accepted."""
+    checks = 0
+    failures = 0
+
+    def check(condition: bool, title: str) -> None:
+        nonlocal checks, failures
+        checks += 1
+        if condition:
+            print(f"ok: {title}", flush=True)
+        else:
+            failures += 1
+            print(f"FAIL: {title}", file=sys.stderr, flush=True)
+
+    swapped_lines = [
+        "INFO video.encoder codec=vp9-stream kbps=6000 backend=x11-shm :: built",
+        "INFO video.encoder codec=vp8-stream kbps=6000 :: built secondary",
+        "INFO video.encoder codec=vp8-stream kbps=6000 backend=x11-shm :: promoted",
+        "INFO video.encoder action=rebuild reason=codec codec=vp9-stream "
+        "kbps=5100 backend=x11-shm",
+        "INFO video.encoder codec=vp9-stream kbps=5100 backend=x11-shm :: switched",
+        "INFO video.encoder codec=vp8-stream kbps=4334 :: built secondary",
+    ]
+    direct_lines = [
+        "INFO video.encoder codec=vp9-stream kbps=6000 backend=x11-shm :: built",
+        "INFO video.encoder codec=vp8-stream kbps=6000 :: built secondary",
+    ]
+    check(primary_swapped_to(swapped_lines, "vp8", "vp9")
+          and not primary_swapped_to(direct_lines, "vp9", "vp8"),
+          "the swap is read from the rebuild + switched lines")
+    check(secondary_encoder_verdict(swapped_lines, "vp8", "vp9")[0],
+          "the swapped order passes the secondary encoder verdict")
+    check(secondary_encoder_verdict(direct_lines, "vp9", "vp8")[0],
+          "the direct order passes the secondary encoder verdict")
+    check(not secondary_encoder_verdict(direct_lines, "vp8", "vp9")[0],
+          "a missing secondary encoder is refused")
+
+    def rows(*codes: str) -> list[dict]:
+        return [{"stream_codec": codec, "stream_frames": 8,
+                 "stream_bytes": 1024} for codec in codes]
+
+    ok, detail = final_rung_verdict(rows("vp9", "vp8"), "vp9", "vp8", False)
+    check(ok and "different rungs" in detail,
+          "the direct order accepts both rungs in /api/stats")
+    ok, detail = final_rung_verdict(rows("vp9", "vp9"), "vp8", "vp9", True)
+    check(ok and "swapped primary" in detail,
+          "the swapped order accepts both sessions on the new primary")
+    ok, _ = final_rung_verdict(rows("vp8", "vp9"), "vp8", "vp9", True)
+    check(ok, "the swapped order still accepts a WebView on the demoted rung")
+    check(not final_rung_verdict(rows("vp9", "vp9"), "vp8", "vp9", False)[0],
+          "one rung for both is refused when the primary never moved")
+    check(not final_rung_verdict(rows("vp8", "vp8"), "vp8", "vp9", True)[0],
+          "a missing second-viewer rung is refused even after a swap")
+    check(not final_rung_verdict(rows("vp9", "h264"), "vp8", "vp9", True)[0],
+          "a rung outside the two viewers' set is refused")
+    check(not final_rung_verdict(rows("vp9"), "vp8", "vp9", True)[0],
+          "a single session row is refused")
+    if failures:
+        print(f"android viewer probe self-test: FAIL ({checks} checks, "
+              f"{failures} failed)", file=sys.stderr)
+        return 1
+    print(f"android viewer probe self-test: PASS ({checks} checks)")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", default="backend/build/molink-core")
@@ -518,7 +642,11 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument("--display", default="",
                         help="X display for the X11 capture (default: $DISPLAY, then :99)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the rung verdict helpers on synthetic data, no core")
     args = parser.parse_args()
+    if args.self_test:
+        sys.exit(selftest())
     if not Path(args.apk).exists():
         sys.exit(f"APK not found: {args.apk}")
     sys.exit(asyncio.run(run(args)))
