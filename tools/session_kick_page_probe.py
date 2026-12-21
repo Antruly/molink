@@ -33,6 +33,9 @@ connects a protocol viewer from the same host:
   * that row prints the transport's three pressure counts (dropped frames,
     queued video bytes, queued control bytes) when `/api/stats` reports any
     of them non-zero, and hides the line when all three are zero;
+  * that row names the stream rung the host is encoding for this viewer and
+    the bits per second it receives now, matching `/api/stats.stream_codec`
+    and `stream_kbps`, and stays silent on tiles;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -122,6 +125,7 @@ ROWS_JS = r"""(() => {
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
     const pressure = row.querySelector('[data-session-pressure]');
+    const stream = row.querySelector('[data-session-stream]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -157,6 +161,8 @@ ROWS_JS = r"""(() => {
         ? (pressure.getAttribute('data-session-pressure') || '')
         : null,
       pressureText: pressure ? (pressure.textContent || '').trim() : '',
+      stream: stream ? (stream.getAttribute('data-session-stream') || '') : null,
+      streamText: stream ? (stream.textContent || '').trim() : '',
     };
   });
 })()"""
@@ -206,6 +212,14 @@ def session_rows(raw) -> list[dict]:
             raise ValueError(f"not a drops/backlog/control triple: {value!r}")
         return int(parts[0]), int(parts[1]), int(parts[2])
 
+    def rung(value) -> tuple[str, float | None] | None:
+        if value in (None, ""):
+            return None
+        parts = str(value).split(",")
+        if len(parts) != 2 or not parts[0]:
+            raise ValueError(f"not a codec/rate pair: {value!r}")
+        return parts[0], (float(parts[1]) if parts[1] != "" else None)
+
     rows: list[dict] = []
     for item in raw or []:
         try:
@@ -252,6 +266,8 @@ def session_rows(raw) -> list[dict]:
                     "input_text": str(item.get("inputText") or ""),
                     "pressure": triple(item.get("pressure")),
                     "pressure_text": str(item.get("pressureText") or ""),
+                    "stream": rung(item.get("stream")),
+                    "stream_text": str(item.get("streamText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -451,6 +467,115 @@ def live_media_problem(row: dict, session: dict) -> str | None:
             f"row prints audio traffic {row['audio']!r} on a session that "
             "carries no audio channel"
         )
+    return None
+
+
+# The codec names the stats card prints for the host's `stream_codec` bytes,
+# matching `streamCodecLabel` in frontend/src/lib/host-stream.ts.
+STREAM_CODEC_LABELS = {
+    "h264": "H.264",
+    "vp8": "VP8",
+    "vp9": "VP9",
+    "av1": "AV1",
+}
+
+
+def stream_label(codec) -> str:
+    """Mirror of `streamCodecLabel` in the frontend's host-stream helpers."""
+    return STREAM_CODEC_LABELS.get(str(codec or "").strip().lower(), "")
+
+
+def stream_summary(codec, kbps) -> str:
+    """Mirror of `streamSummary`: codec, and its rate once a window closed."""
+    label = stream_label(codec)
+    if not label:
+        return ""
+    if kbps is None or not math.isfinite(float(kbps)) or float(kbps) <= 0:
+        return label
+    return f"{label} · {format_kbps(float(kbps))}"
+
+
+def stream_problem(row: dict, session: dict) -> str | None:
+    """Why the row's stream rung disagrees with `/api/stats`, or None.
+
+    The row names the codec the host is encoding for this viewer and, once a
+    rate window has closed, the bits per second it receives now, in the same
+    words the full stats card uses. A session on tiles (or a core that reports
+    no codec) hides the item instead of printing a placeholder."""
+    codec = session.get("stream_codec")
+    kbps = session.get("stream_kbps")
+    expected = stream_summary(codec, kbps)
+    value = row.get("stream")
+    if not expected:
+        if value is not None:
+            return (
+                f"row prints stream {row.get('stream_text')!r} although "
+                f"/api/stats reports codec {codec!r}"
+            )
+        return None
+    if value is None:
+        return (
+            f"row shows no stream rung although /api/stats reports {expected!r}"
+        )
+    shown_label, shown_kbps = value
+    if shown_label != stream_label(codec):
+        return (
+            f"row stream codec {shown_label!r} disagrees with /api/stats "
+            f"codec {codec!r}"
+        )
+    if kbps is not None and shown_kbps != float(kbps):
+        return (
+            f"row stream rate {shown_kbps!r} disagrees with /api/stats "
+            f"stream_kbps {kbps}"
+        )
+    text = row.get("stream_text") or ""
+    if text != expected:
+        return f"row stream text {text!r} is not {expected!r}"
+    return None
+
+
+def live_stream_problem(row: dict, session: dict) -> str | None:
+    """Why the live page's stream rung cannot be trusted against `/api/stats`.
+
+    The codec the host encodes for a viewer is stable, so it must match
+    exactly. The rate comes from the host's last closed window while the card
+    polls every two seconds, so a page reading may be an earlier window and is
+    not compared by equality; it has to be present once the host reports one
+    and the text has to match the number the row itself carries."""
+    codec = session.get("stream_codec")
+    label = stream_label(codec)
+    value = row.get("stream")
+    if not label:
+        if value is not None:
+            return (
+                f"row prints stream {row.get('stream_text')!r} although "
+                f"/api/stats reports codec {codec!r}"
+            )
+        return None
+    if value is None:
+        return (
+            f"row shows no stream rung although /api/stats reports codec "
+            f"{codec!r}"
+        )
+    shown_label, shown_kbps = value
+    if shown_label != label:
+        return (
+            f"row stream codec {shown_label!r} disagrees with /api/stats "
+            f"codec {codec!r}"
+        )
+    host_kbps = session.get("stream_kbps")
+    if shown_kbps is None or shown_kbps <= 0:
+        if host_kbps is not None and float(host_kbps) > 0:
+            return (
+                "row shows no stream rate although /api/stats reports "
+                f"stream_kbps {host_kbps}"
+            )
+        expected = label
+    else:
+        expected = f"{label} · {format_kbps(shown_kbps)}"
+    text = row.get("stream_text") or ""
+    if text != expected:
+        return f"row stream text {text!r} is not {expected!r}"
     return None
 
 
@@ -741,6 +866,15 @@ def self_test() -> int:
     calm_session = {
         "egress_drops": 0, "backlog_bytes": 0, "control_backlog_bytes": 0,
     }
+    def srow(stream: str | None = "VP9,8200",
+             stream_text: str = "VP9 · 8.2 Mbps"):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "stream": stream, "streamText": stream_text,
+        }])[0]
+    streamed_session = {"stream_codec": "vp9", "stream_kbps": 8200}
+    rated_session = {"stream_codec": "vp9"}
+    tiled_session = {"stream_codec": "none"}
     audio_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
@@ -939,6 +1073,56 @@ def self_test() -> int:
                                 "control_backlog_bytes": 0}) is not None,
          "a live row with no pressure line while the host holds a backlog "
          "is refused"),
+        (stream_problem(srow(), streamed_session) is None,
+         "a row naming the stream codec and its current rate passes"),
+        (stream_problem(srow(stream=None, stream_text=""), streamed_session)
+         is not None,
+         "a row without the stream rung after the host names a codec is "
+         "refused"),
+        (stream_problem(srow(stream="H.264,8200",
+                             stream_text="H.264 · 8.2 Mbps"),
+                        streamed_session) is not None,
+         "a row naming another codec than /api/stats is refused"),
+        (stream_problem(srow(stream="VP9,9000",
+                             stream_text="VP9 · 9.0 Mbps"),
+                        streamed_session) is not None,
+         "a row stream rate that disagrees with /api/stats is refused"),
+        (stream_problem(srow(stream="VP9,8200",
+                             stream_text="VP9 8.2 Mbps"),
+                        streamed_session) is not None,
+         "a row stream text not matching the codec-and-rate wording is "
+         "refused"),
+        (stream_problem(srow(stream="VP9,", stream_text="VP9"),
+                        rated_session) is None,
+         "a stream before its first rate window prints only the codec and "
+         "passes"),
+        (stream_problem(srow(stream=None, stream_text=""), tiled_session)
+         is None,
+         "a viewer on tiles shows no stream rung and passes"),
+        (stream_problem(srow(), rated_session) is not None,
+         "a row printing a stream rate before /api/stats reports one is "
+         "refused"),
+        (stream_problem(srow(), tiled_session) is not None,
+         "a row printing a stream rung on a session with no codec is refused"),
+        (live_stream_problem(srow(stream="VP9,7900",
+                                  stream_text="VP9 · 7.9 Mbps"),
+                             streamed_session) is None,
+         "a live row whose rate lags the host's last window passes"),
+        (live_stream_problem(srow(stream=None, stream_text=""),
+                             streamed_session) is not None,
+         "a live row without the stream rung on a streaming session is "
+         "refused"),
+        (live_stream_problem(srow(stream="H.264,8200",
+                                  stream_text="H.264 · 8.2 Mbps"),
+                             streamed_session) is not None,
+         "a live row naming another codec is refused"),
+        (live_stream_problem(srow(stream="VP9,", stream_text="VP9"),
+                             streamed_session) is not None,
+         "a live row without the current rate after the host reports one is "
+         "refused"),
+        (session_rows([{"id": "7", "text": "#7", "kickLabel": KICK_LABEL,
+                        "kickId": "7", "stream": "VP9"}]) == [],
+         "a malformed codec/rate pair is skipped instead of raising"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1177,6 +1361,50 @@ async def run(args: argparse.Namespace) -> int:
                    f"{(authed[0].get('channels') or {})} and refused "
                    f"{(authed[0].get('channels_refused') or [])} with the "
                    "host's own gate hint")
+
+            # The row also names the rung the host is encoding for this viewer
+            # and the rate it receives now, in the same words the full stats
+            # card uses. The codec is stable and must match /api/stats; the
+            # rate comes from the host's last closed window while the card
+            # polls every two seconds, so a page reading may lag one window.
+            async def stream_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if authed[0].get("stream_kbps") is None:
+                    return None
+                rung = mine[0].get("stream")
+                if not rung or rung[1] is None or rung[1] <= 0:
+                    return None
+                if live_stream_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    stream_ready, "the session stream rung line", timeout=25,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (live_stream_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no stream rung line "
+                    f"(row {mine[0] if mine else None!r}, /api/stats "
+                    f"{authed[0].get('stream_codec') if authed else None!r} / "
+                    f"{authed[0].get('stream_kbps') if authed else None} kbps)"
+                )
+            else:
+                row = [r for r in rows if r["id"] == session_id][0]
+                session = authed[0]
+                ok(f"the session row names the stream rung "
+                   f"({row['stream_text']}, /api/stats "
+                   f"{session.get('stream_codec')} / "
+                   f"{session.get('stream_kbps')} kbps)")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count

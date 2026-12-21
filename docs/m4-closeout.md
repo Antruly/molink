@@ -274,7 +274,10 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
   恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），0.13.23 在逐会话行
-  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），0.13.27 在逐会话行补上传输压力计数（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），
+  0.13.25 在逐会话行补上首帧耗时（见本节末），0.13.26 在逐会话行补上输入活动（见本节末），
+  0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
+  （见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -445,6 +448,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   控制排队 0 B, /api/stats drops 4, queue 1455 B, control 0 B)`；把行上丢帧数改成 9999 的
   变异重编前端后同一探针报 `FAIL: row drop count 9999 is ahead of /api/stats egress_drops 3`，
   还原后 PASS；`ctest` 144/144 全过，`check-version-sources` 报 0.13.27。
+- 0.13.28 在摘要卡逐会话行补上流编码档位与当前码率：`HostStatsSummary` 复用 `streamSummary`
+  （`frontend/src/lib/host-stream.ts`，与完整卡片同一句，如「VP9 · 8.2 Mbps」），在宿主为该会话
+  报出已识别的 `stream_codec`（h264 / vp8 / vp9 / av1）时显示，带 `data-session-stream`
+  （`编码,码率`）供探针定位；平铺路径（`none`）或旧核不带该字段时整项隐藏，不打印占位符。
+  `tools/session_kick_page_probe.py` 在通道断言后追加流档位检查：页面编码必须与
+  `/api/stats.stream_codec` 一致，码率在宿主已给出读数时必须为正、文案与行自身属性相符
+  （页面每 2 秒轮询一次，速率允许落后宿主一个窗口）；`--self-test` 76 项（新增 14 项，
+  覆盖缺行、编码不符、码率不符、文案不符、首个窗口前只有编码、平铺不显示与旧核无字段）。
+  本机（0.13.28 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row names the stream rung (VP9 · 178 kbps, /api/stats vp9 / 178 kbps)`；
+  把行上编码固定改成 h264 的变异重编前端后同一探针报
+  `FAIL: row stream text 'H.264 · 146 kbps' is not 'VP9 · 146 kbps'`，还原后 PASS；
+  `ctest` 144/144 全过、`npm test` 600 项全过、`check-version-sources` 报 0.13.28。
 
 ## 4. Telegram 通知
 

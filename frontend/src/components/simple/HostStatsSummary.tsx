@@ -5,7 +5,7 @@ import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
-import { formatKbps, inputAgo, trafficSize } from '../../lib/host-stream'
+import { formatKbps, inputAgo, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -398,6 +398,14 @@ export function HostStatsSummary() {
                       .join(' · '),
                   })
                 : ''
+            // Which rung the host is encoding for this viewer and how many
+            // bits per second it is receiving now, in the same words the full
+            // stats card uses. A viewer on tiles (or a core that reports no
+            // codec) hides the item instead of printing a placeholder.
+            const stream = streamSummary(
+              session.stream_codec,
+              session.stream_kbps,
+            )
             // What each media channel put on the wire for this viewer: video
             // frames and bytes, audio packets and bytes. A channel the
             // connection does not carry has nothing to count, and a core that
@@ -494,6 +502,14 @@ export function HostStatsSummary() {
                       data-session-refused={refusedChannels.join(',')}
                     >
                       {refusedText}
+                    </span>
+                  ) : null}
+                  {stream ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-stream={`${streamCodecLabel(session.stream_codec)},${session.stream_kbps ?? ''}`}
+                    >
+                      {stream}
                     </span>
                   ) : null}
                   {videoText ? (
