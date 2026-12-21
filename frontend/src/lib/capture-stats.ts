@@ -8,6 +8,12 @@ export interface HostCaptureCounts {
   note?: string
 }
 
+/// `/api/stats.capture` also reports whether the capture loop is running; a
+/// stopped loop keeps its backend name but the cards mark it as stopped.
+export interface HostCaptureStatus extends HostCaptureCounts {
+  running?: boolean
+}
+
 /// The change-detection fields `/api/stats.capture` adds on top of the
 /// backend name: how the source notices change and how many screen reads the
 /// last window took. Kept separate so the chip helper above stays the small
@@ -55,6 +61,26 @@ export function captureChipHint(
       : { kind: 'backend', value: backend }
   }
   return note === '' ? null : { kind: 'note', value: note }
+}
+
+/// How the stats cards print the capture backend row: the backend name, a
+/// stopped flag when `/api/stats.capture.running` is false, and the hover hint
+/// from `captureChipHint`. Null when the host reports no backend name (an old
+/// core without the block), so the cards keep their dash and add no tooltip.
+export function captureBackendView(
+  capture: HostCaptureStatus | null | undefined,
+): {
+  name: string
+  stopped: boolean
+  hint: { kind: 'backend' | 'note'; value: string } | null
+} | null {
+  const name = text(capture?.backend)
+  if (name === '') return null
+  return {
+    name,
+    stopped: capture?.running === false,
+    hint: captureChipHint(capture),
+  }
 }
 
 /// How the host notices screen changes, in the same words the full stats card

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { captureChipHint, capturePathView } from './capture-stats.ts'
+import { captureBackendView, captureChipHint, capturePathView } from './capture-stats.ts'
 
 test('the home screen chip names the backend the host reports', () => {
   assert.deepEqual(captureChipHint({ available: true, backend: ' x11-shm ' }), {
@@ -48,6 +48,57 @@ test('no capture block or no reason leaves the chip without a tooltip', () => {
   // A note on a working host is not a hint: the backend name wins, and
   // without one there is nothing to print.
   assert.equal(captureChipHint({ available: true, note: 'x11 grab' }), null)
+})
+
+test('the backend row names the grabber, its hover, and a stopped loop', () => {
+  assert.deepEqual(
+    captureBackendView({
+      available: true,
+      backend: ' x11-shm ',
+      running: true,
+    }),
+    {
+      name: 'x11-shm',
+      stopped: false,
+      hint: { kind: 'backend', value: 'x11-shm' },
+    },
+  )
+  assert.deepEqual(
+    captureBackendView({
+      available: true,
+      backend: 'dxgi-duplication',
+      running: false,
+    }),
+    {
+      name: 'dxgi-duplication',
+      stopped: true,
+      hint: { kind: 'backend', value: 'dxgi-duplication' },
+    },
+  )
+})
+
+test('the backend row carries the fallback reason and hides on no name', () => {
+  assert.deepEqual(
+    captureBackendView({
+      available: false,
+      backend: 'synthetic',
+      note: ' capture disabled by configuration ',
+      running: true,
+    }),
+    {
+      name: 'synthetic',
+      stopped: false,
+      hint: { kind: 'note', value: 'capture disabled by configuration' },
+    },
+  )
+  // A core that predates `running` must not look stopped.
+  assert.equal(
+    captureBackendView({ available: true, backend: 'x11-shm' })?.stopped,
+    false,
+  )
+  assert.equal(captureBackendView(undefined), null)
+  assert.equal(captureBackendView(null), null)
+  assert.equal(captureBackendView({ available: true, backend: '  ' }), null)
 })
 
 test('an x11 damage watch names the subscription and its counts', () => {
