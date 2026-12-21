@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
-import { capturePathView } from '../../lib/capture-stats'
+import { captureBackendView, capturePathView } from '../../lib/capture-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
@@ -134,6 +134,17 @@ export function HostStatsSummary() {
   // here and offered to viewers, and pictures over the pull channel. An absent
   // block (older core) hides the rows instead of printing a zero.
   const clipboard = clipboardVerdict(stats?.clipboard)
+  // The capture backend row says the same words as the home page's screen
+  // chip and the full stats card: the real grabber's name (marked stopped
+  // when the capture loop is not running) or why the host is on synthetic
+  // frames, with that reason on hover.
+  const captureBackend = captureBackendView(stats?.capture)
+  const captureBackendHint =
+    captureBackend?.hint === null || captureBackend?.hint === undefined
+      ? undefined
+      : captureBackend.hint.kind === 'backend'
+        ? t('session.captureBackendHint', { backend: captureBackend.hint.value })
+        : captureBackend.hint.value
   // How the host notices screen changes (damage watch / timer polling / DXGI
   // rectangles) with the read-count explanation on hover. A core without a
   // change source hides the row instead of printing a dash.
@@ -287,7 +298,14 @@ export function HostStatsSummary() {
         />
         <Metric
           label={t('stats.backend')}
-          value={stats?.capture?.backend || '—'}
+          value={
+            captureBackend
+              ? `${captureBackend.name}${
+                  captureBackend.stopped ? ` (${t('stats.stopped')})` : ''
+                }`
+              : '—'
+          }
+          hint={captureBackendHint}
         />
         {capturePath ? (
           <Metric

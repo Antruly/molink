@@ -279,7 +279,8 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   0.13.27 在逐会话行补上传输压力计数（见本节末），0.13.28 在逐会话行补上流编码档位与当前码率
   （见本节末），0.13.29 在摘要卡补回最后一帧与采集状态两行（见本节末），0.13.30 在摘要卡
   补上回环音频三行（见本节末），0.13.31 在摘要卡补上变化来源与编码/抓屏耗时 P95（见本节末），
-  0.13.32 在摘要卡补上画面排队深度与宿主内存峰值悬停（见本节末）。「宿主内存」悬停显示启动以来峰值
+  0.13.32 在摘要卡补上画面排队深度与宿主内存峰值悬停（见本节末），0.13.34 在摘要卡给采集后端
+  补上停止标记与悬停说明（见本节末）。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -513,6 +514,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: memory peak '启动以来峰值：1 MiB' disagrees with /api/stats rss_peak_bytes 121241600`，
   把队列深度固定写成 9 的变异报 `FAIL: queue depth '9' disagrees with /api/stats 2`，
   还原后均 PASS；`ctest` 144/144、`npm test` 607 项全过、`check-version-sources` 报 0.13.32。
+- 0.13.34 在摘要卡给采集后端补上停止标记与悬停说明：`HostStatsSummary` 的「采集后端」行
+  按 `/api/stats.capture.running === false` 追加 ` (未运行)`（旧核不带该字段时不加标记），
+  悬停文案与完整卡片、首页屏幕芯片共用 `captureChipHint`：真实后端显示「采集后端：<名字>」，
+  合成回退显示宿主给出的原因；判定抽到 `frontend/src/lib/capture-stats.ts` 的
+  `captureBackendView`，`capture-stats.test.mjs` 新增 2 组断言（`npm test` 607 → 609）。
+  `tools/session_kick_page_probe.py` 追加采集后端行与悬停断言（`--self-test` 143 → 152），
+  本机合成源跑出 `ok: the live status card names the capture backend (synthetic, hover 'capture disabled by configuration; using synthetic frames', /api/stats backend 'synthetic' running True)`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）跑出
+  `ok: ... (x11-shm, hover '采集后端：x11-shm', /api/stats backend 'x11-shm' running True)`，
+  均 `SESSION KICK PAGE PROBE: PASS`；把停止标记固定为总是显示的重编前端变异报
+  `FAIL: capture backend 'synthetic (未运行)' is not 'synthetic'`，把悬停文案去掉的变异报
+  `FAIL: capture backend hover text 'x11-shm' is not '采集后端：x11-shm'`，还原后均 PASS；
+  `npm run build` 通过、`check-version-sources` 报 0.13.34。
 
 ## 4. Telegram 通知
 

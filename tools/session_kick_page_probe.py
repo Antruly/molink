@@ -36,6 +36,10 @@ connects a protocol viewer from the same host:
   * that row names the stream rung the host is encoding for this viewer and
     the bits per second it receives now, matching `/api/stats.stream_codec`
     and `stream_kbps`, and stays silent on tiles;
+  * the card's capture backend row names the grabber (marked stopped when
+    `/api/stats.capture.running` is false) and carries the home screen chip's
+    hover text: the backend name, or the host's reason on a synthetic fallback,
+    matching `/api/stats.capture`;
   * the card's capture liveness rows print the last frame age and the host's
     own capture-state word, with the shared hover hint, matching
     `/api/stats.pipeline.since_frame_ms` and `.state`, and stay hidden on a
@@ -261,6 +265,9 @@ GRAB_HINT = (
     "窗口内抓屏 {value} 次，最慢 {max} ms；另有 {skipped} 个采样因服务器"
     "没报变化被直接跳过。没有变化、没有发布帧的采样也算抓屏。"
 )
+BACKEND_LABEL = "采集后端"
+CAPTURE_BACKEND_HINT_PREFIX = "采集后端："
+CAPTURE_STOPPED_SUFFIX = " (未运行)"
 QUEUE_LABEL = "队列深度"
 MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
@@ -1044,6 +1051,50 @@ def queue_problem(
     return None
 
 
+def capture_backend_problem(metrics: dict, capture: dict | None) -> str | None:
+    """Why the card's capture backend row disagrees with `/api/stats`, or None.
+
+    The value is the backend name, marked ` (未运行)` when
+    `/api/stats.capture.running` is false; an older core that omits `running`
+    must not look stopped. The hover text repeats the home screen chip's
+    explanation: the backend name on a real grabber, or the host's own reason
+    when capture fell back to synthetic frames. Without either the plain value
+    is the tooltip.
+    """
+    row = metrics.get(BACKEND_LABEL)
+    if row is None:
+        return "page shows no capture backend row"
+    capture = capture or {}
+    backend = str(capture.get("backend") or "").strip()
+    value = str(row.get("value") or "").strip()
+    if backend == "":
+        if value != "—":
+            return (
+                f"capture backend {value!r} is printed on a host that "
+                "reports no backend"
+            )
+        return None
+    want = backend
+    if capture.get("running") is False:
+        want = f"{backend}{CAPTURE_STOPPED_SUFFIX}"
+    if value != want:
+        return f"capture backend {value!r} is not {want!r}"
+    available = capture.get("available")
+    note = str(capture.get("note") or "").strip()
+    if available is True and backend != "none":
+        want_title = f"{CAPTURE_BACKEND_HINT_PREFIX}{backend}"
+    elif available is not True and note != "":
+        want_title = note
+    else:
+        want_title = want
+    title = str(row.get("title") or "").strip()
+    if title != want_title:
+        return (
+            f"capture backend hover text {title!r} is not {want_title!r}"
+        )
+    return None
+
+
 def parse_memory(text: str) -> tuple[float, float] | None:
     """Mirror of `memorySize` in host-stream.ts: printed size in MiB and the
     half-width of the printed unit, so roundings compare instead of strings."""
@@ -1471,6 +1522,27 @@ def self_test() -> int:
     memory_totals = {
         "rss_bytes": 46 * 1024 * 1024,
         "rss_peak_bytes": 48 * 1024 * 1024,
+    }
+    capture_backend_good = {
+        BACKEND_LABEL: {
+            "value": "x11-shm",
+            "title": CAPTURE_BACKEND_HINT_PREFIX + "x11-shm",
+        }
+    }
+    capture_backend_stats = {
+        "backend": "x11-shm", "available": True, "running": True,
+    }
+    capture_backend_stopped = {
+        BACKEND_LABEL: {
+            "value": "x11-shm" + CAPTURE_STOPPED_SUFFIX,
+            "title": CAPTURE_BACKEND_HINT_PREFIX + "x11-shm",
+        }
+    }
+    capture_backend_fallback = {
+        BACKEND_LABEL: {
+            "value": "synthetic",
+            "title": "capture disabled by configuration",
+        }
     }
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
@@ -1958,6 +2030,39 @@ def self_test() -> int:
          "a memory peak without a unit is refused"),
         (memory_peak_problem({}, memory_totals) is not None,
          "a missing host memory row is refused"),
+        (capture_backend_problem(capture_backend_good, capture_backend_stats)
+         is None,
+         "the capture backend row names the grabber and its hover text"),
+        (capture_backend_problem(
+            capture_backend_stopped,
+            {**capture_backend_stats, "running": False}) is None,
+         "a stopped capture loop is marked on the backend row"),
+        (capture_backend_problem(
+            capture_backend_good,
+            {**capture_backend_stats, "running": False}) is not None,
+         "a stopped capture loop without the marker is refused"),
+        (capture_backend_problem(
+            capture_backend_stopped, capture_backend_stats) is not None,
+         "a stop marker on a running capture loop is refused"),
+        (capture_backend_problem(
+            {BACKEND_LABEL: {"value": "x11-shm", "title": "x11-shm"}},
+            capture_backend_stats) is not None,
+         "a backend row without the backend hover text is refused"),
+        (capture_backend_problem(
+            capture_backend_fallback,
+            {"backend": "synthetic", "available": False, "running": True,
+             "note": "capture disabled by configuration"}) is None,
+         "a synthetic fallback names the host's reason on hover"),
+        (capture_backend_problem(
+            capture_backend_good, {"backend": "x11-shm", "running": True})
+         is not None,
+         "a real grabber's hover text without available=true is refused"),
+        (capture_backend_problem({}, capture_backend_stats) is not None,
+         "a missing capture backend row is refused"),
+        (capture_backend_problem(
+            {BACKEND_LABEL: {"value": "x11-shm", "title": "x11-shm"}},
+            {"backend": "x11-shm", "running": True}) is None,
+         "an older core without available keeps the plain value hover"),
     ]
     failed = 0
     for ok, title in checks:
@@ -2353,7 +2458,8 @@ async def run(args: argparse.Namespace) -> int:
                             del seen_grab[0]
                             del seen_grab_titles[0]
                 problem = (
-                    capture_path_problem(metrics, capture)
+                    capture_backend_problem(metrics, capture)
+                    or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
@@ -2376,7 +2482,8 @@ async def run(args: argparse.Namespace) -> int:
                 capture = stats.get("capture") or {}
                 totals = stats.get("totals") or {}
                 fail(
-                    capture_path_problem(metrics, capture)
+                    capture_backend_problem(metrics, capture)
+                    or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
@@ -2387,10 +2494,16 @@ async def run(args: argparse.Namespace) -> int:
                 )
             else:
                 row = metrics.get(ENCODE_P95_LABEL) or {}
+                backend_row = metrics.get(BACKEND_LABEL) or {}
                 path_row = metrics.get(CAPTURE_PATH_LABEL) or {}
                 grab_row = metrics.get(GRAB_P95_LABEL) or {}
                 queue_row = metrics.get(QUEUE_LABEL) or {}
                 memory_row = metrics.get(MEMORY_LABEL) or {}
+                ok(f"the live status card names the capture backend "
+                   f"({backend_row.get('value')}, hover "
+                   f"{backend_row.get('title')!r}, /api/stats backend "
+                   f"{capture.get('backend')!r} running "
+                   f"{capture.get('running')!r})")
                 ok(f"the live status card shows capture diagnostics "
                    f"(encode P95 {row.get('value')}, damage "
                    f"{capture.get('damage')!r} -> "
