@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
+import { sessionPressureCounts } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, trafficSize } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
@@ -422,6 +423,13 @@ export function HostStatsSummary() {
                       : ` · ${t('stats.audioSilent')}`
                 }`
               : ''
+            // What this viewer's transport had to sacrifice or is still
+            // holding: dropped video frames, video bytes behind the bounded
+            // writer, reliable-channel bytes behind a full write window. A
+            // session with nothing waiting hides the whole line rather than
+            // printing three zeros.
+            const pressure = sessionPressureCounts(session)
+            const pressureBacklog = Math.max(0, session.backlog_bytes ?? 0)
             return (
               <div
                 key={session.id}
@@ -528,6 +536,18 @@ export function HostStatsSummary() {
                       {t('stats.inputActivity', {
                         events: session.input_events,
                         age: inputAgo(session.input_age_ms),
+                      })}
+                    </span>
+                  ) : null}
+                  {pressure ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-pressure={`${pressure.drops},${pressureBacklog},${pressure.control}`}
+                    >
+                      {t('stats.pressureCounts', {
+                        drops: pressure.drops,
+                        queue: pressure.queueKiB,
+                        control: pressure.control,
                       })}
                     </span>
                   ) : null}

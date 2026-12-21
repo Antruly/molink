@@ -44,3 +44,28 @@ export function sessionPressure(pressure: SessionPressure): PressureLevel {
   if ((pressure.backlog_bytes ?? 0) >= BACKLOG_WARN_BYTES) return 'queue'
   return 'ok'
 }
+
+/// The three pressure numbers as the session line prints them: frames
+/// sacrificed, video KiB waiting, control bytes waiting. Returns null when all
+/// three are zero, so a healthy viewer carries no pressure text at all rather
+/// than a row of zeros. Queue KiB is rounded the same way the full stats card
+/// prints it, so the two cards never disagree about the same session.
+export function sessionPressureCounts(
+  pressure: SessionPressure,
+): { drops: number; queueKiB: number; control: number } | null {
+  const drops =
+    Number.isFinite(pressure.egress_drops) && pressure.egress_drops! > 0
+      ? pressure.egress_drops!
+      : 0
+  const backlog =
+    Number.isFinite(pressure.backlog_bytes) && pressure.backlog_bytes! > 0
+      ? pressure.backlog_bytes!
+      : 0
+  const control =
+    Number.isFinite(pressure.control_backlog_bytes) &&
+    pressure.control_backlog_bytes! > 0
+      ? pressure.control_backlog_bytes!
+      : 0
+  if (drops === 0 && backlog === 0 && control === 0) return null
+  return { drops, queueKiB: Math.round(backlog / 1024), control }
+}
