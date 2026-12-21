@@ -283,6 +283,37 @@ capture
 
 ## 5. 当前变更记录
 
+### 2026-12-21（X11 分屏探针改从 /healthz 读采集后端）
+
+- `tools/display_probe.py` 在 `--source x11` 下判断采集后端时，原来只读 core 的
+  `--print-ready` stdout 行；`/healthz` 一应答探针就去读，ready 行有时还在 core 的 stdio
+  缓冲里，于是 CI 上误报 `FAIL: X11 capture backend in use ()`（core 日志里的 ready 行
+  明明写着 `"capture":"x11-shm"`）。
+- 改为读 `/healthz` 的 `services.capture`（免认证、与监控同一答案），仅在旧 core 不带
+  `services` 时回退到 ready 行；同步补一条 CI 步骤描述。
+- 版本 0.13.8。
+
+### 2026-12-21（X11 多屏验收拆出同宽虚拟屏，1920 屏上分屏探针跑不通）
+
+- `tools/display_probe.py --source x11` 用 `xrandr --setmonitor` 把运行中的 X 屏幕拆成 N 台
+  虚拟屏，再断言各屏宽度互不相同（切换要在帧尺寸上可辨）。旧拆分把每段向下取 8 的倍数、
+  余数归最后一段：1920 宽的屏幕拆成 960 + 960（2560 → 1280 + 1280、3840 → 1920 + 1920），
+  探针自己的 `monitors have distinct widths` 断言在真机验收路径上必然失败；CI 只跑合成源，
+  所以这条路径一直没有暴露。
+- 新增 `split_monitor_widths(width, count)`：前 count−1 段在 8 像素网格上依次比份额小
+  8、16…，余数仍归最后一段。1920 → [952, 968]、2560 → [1272, 1288]、1366 → [672, 694]、
+  1920 三屏 → [624, 632, 664]，总和不变、互不相同、均大于 0；屏幕过小仍报错。
+- 证据：
+  - `python3 tools/display_probe.py --self-test` → `self-test: PASS (0 failed)`，新增 12 项：
+    7 组宽度拆分、1920 的结果是 [952, 968] 而非旧的 [960, 960]，以及用 Xvfb 形状的假
+    `xrandr` 跑 `X11Monitors.create()`，得到宽度 `[952, 968]`、偏移 `[0, 952]` 和两条
+    `--setmonitor` 的几何串。
+  - `.github/workflows/functional.yml` 的 `linux` 作业新增
+    `xvfb-run -a -s "-screen 0 1920x1080x24" python3 tools/display_probe.py --source x11`，
+    让真机分屏路径（X11 采集 + XRandR 虚拟屏）每个 PR 在 1920 宽屏上跑一遍。
+  - `./tools/check-version-sources.sh` 报 0.13.8；platform branches / includes 通过。
+- 版本 0.13.8。
+
 ### 2026-12-21（Android 探针接受主编码器互换后的同一档 rung）
 
 - 0.13.2 让 `tools/android_viewer_probe.py` 的次级编码器判定接受「主编码器重建到

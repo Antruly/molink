@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
-            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev libxcb-damage0-dev \
+            libssl-dev zlib1g-dev libuv1-dev xvfb x11-xserver-utils libx11-dev libxext-dev libxtst-dev libxcb-damage0-dev \
             libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev libvpx-dev
           python3 -m pip install --user websockets aioquic
 
@@ -189,6 +189,21 @@ jobs:
             --workdir "$RUNNER_TEMP/display" \
             --timeout 20
 
+      # The real X11 acceptance path: split an Xvfb framebuffer into two
+      # monitors with xrandr --setmonitor. A 1920 px screen used to split into
+      # two equal 960 px monitors, which the probe cannot tell apart, so this
+      # also pins the split to distinct widths while exercising the X11
+      # capture and XRandR monitor enumeration. `-noreset` keeps the server
+      # from resetting (and dropping the virtual monitors) when the xrandr
+      # client disconnects before the core connects.
+      - name: Display switch on a real X11 framebuffer (Xvfb, two monitors)
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" \
+            python3 tools/display_probe.py \
+              --core backend/build/molink-core \
+              --workdir "$RUNNER_TEMP/display-x11" \
+              --source x11 --timeout 20
+
       # M4 Telegram alerts: a local HTTP server impersonates the Bot API and
       # the real core talks to it, so alert delivery, /approve /deny, the
       # one-shot inline buttons, session events and the /bind flow are all
@@ -267,7 +282,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build build-essential pkg-config \
-            libssl-dev zlib1g-dev libuv1-dev xvfb libx11-dev libxext-dev libxtst-dev libxcb-damage0-dev \
+            libssl-dev zlib1g-dev libuv1-dev xvfb x11-xserver-utils libx11-dev libxext-dev libxtst-dev libxcb-damage0-dev \
             libvpx-dev ffmpeg
           python3 -m pip install --user websockets
 
