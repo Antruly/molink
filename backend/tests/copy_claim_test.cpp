@@ -131,6 +131,54 @@ void test_empty_key() {
          "an empty copy is not announced by the poll either");
 }
 
+/// The platform generation names the copy, so a watcher notice that arrives
+/// after the time window is still the copy the poll already sent. CI saw a
+/// slow runner take more than the 2 s window between the poll reading a copy
+/// and the watcher reading the same one; the watcher then announced it again
+/// (announced grew by three for two copies).
+void test_late_watch_same_generation() {
+  copy_claim claim;
+  expect(claim.take("k1", copy_source::poll, 1000, 42),
+         "the poll announces a copy with a generation");
+  expect(!claim.take("k1", copy_source::watch, 9000, 42),
+         "a late watcher notice of the same generation is dropped past the window");
+}
+
+/// A fresh copy of the same text has a new generation and still travels, no
+/// matter how soon it follows the previous one.
+void test_recopy_new_generation() {
+  copy_claim claim;
+  expect(claim.take("k1", copy_source::poll, 1000, 42),
+         "the poll announces the first copy");
+  expect(claim.take("k1", copy_source::watch, 9000, 43),
+         "a second copy of the same text with a new generation travels");
+  expect(!claim.take("k1", copy_source::watch, 12000, 43),
+         "the second copy is announced once, however late its duplicate arrives");
+}
+
+/// Two watcher notices for the same generation are one copy; the same text
+/// with a new generation is a new copy.
+void test_watch_twice_same_generation() {
+  copy_claim claim;
+  expect(claim.take("k1", copy_source::watch, 1000, 7),
+         "the watcher announces the copy");
+  expect(!claim.take("k1", copy_source::watch, 5000, 7),
+         "the same platform copy is not announced twice by the watcher");
+  expect(claim.take("k1", copy_source::watch, 5200, 8),
+         "the same text copied again (new generation) is announced");
+}
+
+/// A snapshot still never silences the watcher, even when generations are in
+/// play: the connecting session's snapshot is not a broadcast.
+void test_snapshot_ignores_generation() {
+  copy_claim claim;
+  expect(claim.take("k1", copy_source::poll, 1000, 42),
+         "the poll announces the copy");
+  claim.note_snapshot("k1");
+  expect(claim.take("k1", copy_source::watch, 9000, 42),
+         "the watcher still announces a copy the snapshot only noted");
+}
+
 }  // namespace
 
 int main() {
@@ -143,6 +191,10 @@ int main() {
   test_snapshot_does_not_claim();
   test_poll_never_repeats();
   test_empty_key();
+  test_late_watch_same_generation();
+  test_recopy_new_generation();
+  test_watch_twice_same_generation();
+  test_snapshot_ignores_generation();
   if (failures != 0) {
     std::printf("%d checks, %d failures\n", checks, failures);
     return 1;

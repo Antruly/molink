@@ -84,6 +84,13 @@ class clipboard_service {
   virtual bool available() const = 0;
   virtual std::string backend() const = 0;
 
+  /// Monotonic counter that changes every time the local clipboard gets a new
+  /// copy (X11 selection serial, GetClipboardSequenceNumber, NSPasteboard
+  /// changeCount). Zero means the backend cannot tell copies apart; callers
+  /// then fall back to the time-bounded same-copy rule. It names the copy, not
+  /// the content, so two copies of the same text have different generations.
+  virtual uint64_t content_generation() const { return 0; }
+
   /// Take ownership of CLIPBOARD and serve this text to local applications.
   virtual void set_text(std::string text) = 0;
 

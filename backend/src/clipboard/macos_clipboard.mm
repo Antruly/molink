@@ -35,6 +35,11 @@ class macos_clipboard final : public clipboard_service {
 
   bool available() const override { return true; }
   std::string backend() const override { return "nspasteboard"; }
+  /// NSPasteboard changeCount increments on every clipboard write.
+  uint64_t content_generation() const override {
+    return static_cast<uint64_t>(
+        [[NSPasteboard generalPasteboard] changeCount]);
+  }
 
   void set_text(std::string text) override {
     write_text(std::move(text), std::string());

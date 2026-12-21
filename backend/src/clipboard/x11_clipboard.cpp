@@ -160,6 +160,11 @@ class x11_clipboard final : public clipboard_service {
 
   bool available() const override { return available_.load(); }
   std::string backend() const override { return "x11-selection"; }
+  /// Every XSetSelectionOwner on CLIPBOARD bumps `selection_serial_` (XFixes,
+  /// or the owner fallback), including a second copy of the same text.
+  uint64_t content_generation() const override {
+    return selection_serial_.load(std::memory_order_relaxed);
+  }
 
   void set_text(std::string text) override {
     if (text.size() > kMaxClipboardBytes) text.resize(kMaxClipboardBytes);

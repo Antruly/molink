@@ -43,8 +43,14 @@ class copy_claim {
   explicit copy_claim(uint64_t window_ms = 2000) : window_ms_(window_ms) {}
 
   /// True when the notice at `now_ms` should be announced. `key` is the copy's
-  /// content key; an empty key is never announced.
-  bool take(const std::string& key, copy_source source, uint64_t now_ms) {
+  /// content key; an empty key is never announced. `generation` is the
+  /// platform's change counter for the copy (`clipboard_service::
+  /// content_generation()`), or 0 when the backend cannot name it: two notices
+  /// with the same key and the same non-zero generation are the same copy, no
+  /// matter how far apart they arrive. The time window is only the fallback
+  /// for a backend without a generation.
+  bool take(const std::string& key, copy_source source, uint64_t now_ms,
+            uint64_t generation = 0) {
     if (key.empty()) return false;
     if (has_ && key_ == key) {
       const bool recent = at_ != 0 && now_ms >= at_ &&
@@ -52,6 +58,10 @@ class copy_claim {
       // The poll announces one value once; a second poll for the same value is
       // the same copy as far as this host is concerned.
       if (source == copy_source::poll) return false;
+      // The platform generation names the copy itself: a watcher notice that
+      // arrives late (a slow reader, or a busy machine) for the copy the poll
+      // already claimed is still that copy, however long it took.
+      if (generation != 0 && generation == generation_) return false;
       // The watcher only stands down for the copy the poll just sent, or for
       // the text that already travelled with the picture.
       if (recent && (source_ == copy_source::poll ||
@@ -63,18 +73,21 @@ class copy_claim {
     has_ = true;
     at_ = now_ms;
     source_ = source;
+    generation_ = generation;
     return true;
   }
 
   /// Record that `key` travelled inside a picture announce at `now_ms`: the
   /// plain-text notice the backend reports for the same selection is that same
   /// copy.
-  void note_with_image(const std::string& key, uint64_t now_ms) {
+  void note_with_image(const std::string& key, uint64_t now_ms,
+                       uint64_t generation = 0) {
     if (key.empty()) return;
     key_ = key;
     has_ = true;
     at_ = now_ms;
     source_ = copy_source::image;
+    generation_ = generation;
   }
 
   /// Record a value handed to a session by the connect/switch snapshot. It says
@@ -84,6 +97,7 @@ class copy_claim {
     has_ = true;
     at_ = 0;
     source_ = copy_source::snapshot;
+    generation_ = 0;
   }
 
   /// Whether `key` is the value of the copy claimed last.
@@ -97,6 +111,7 @@ class copy_claim {
   copy_source source_ = copy_source::snapshot;
   uint64_t at_ = 0;
   uint64_t window_ms_ = 2000;
+  uint64_t generation_ = 0;
   bool has_ = false;
 };
 
