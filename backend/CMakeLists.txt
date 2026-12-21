@@ -1609,6 +1609,14 @@ set_target_properties(molink-core-replay-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME replay_policy COMMAND molink-core-replay-policy-test)
 
+add_executable(molink-core-tile-pack-dp-test
+  tests/tile_pack_dp_test.cpp
+)
+target_include_directories(molink-core-tile-pack-dp-test PRIVATE src)
+set_target_properties(molink-core-tile-pack-dp-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME tile_pack_dp COMMAND molink-core-tile-pack-dp-test)
+
 # Sampling -> encoding waterline: the queue never encodes twice, drains to
 # newest when the encoder is slow, keeps depth 3..5 when it is fast, and
 # forces the newest frame when the backlog is older than one second.
