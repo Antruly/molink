@@ -512,6 +512,14 @@ export function HostStatsSummary() {
                       {t('stats.rtt', { value: session.viewer.rtt_ms })}
                     </span>
                   ) : null}
+                  {session.first_frame_ms > 0 ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-firstframe={session.first_frame_ms}
+                    >
+                      {t('stats.firstFrame', { value: session.first_frame_ms })}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             )

@@ -274,7 +274,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
   恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），0.13.23 在逐会话行
-  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了视频流帧数/字节与音频包数/字节（见本节末），0.13.24 在逐会话行补上查看端往返时延（见本节末），0.13.25 在逐会话行补上首帧耗时（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -405,6 +405,17 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   把会话行的显示条件改成永假的变异重编前端后同一探针报
   `FAIL: row shows no RTT although the viewer reported 42 ms`，还原后 PASS；
   `npm test` 596 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.24。
+- 0.13.25 在摘要卡逐会话行补上首帧耗时：`HostStatsSummary` 在宿主已为该查看端送出首帧
+  （`/api/stats.sessions[].first_frame_ms > 0`）时在会话行显示「首帧 N ms」（与完整卡片同一个
+  `stats.firstFrame` 文案），带 `data-session-firstframe` 供探针定位；尚未送出首帧时整项隐藏，
+  不打印误导的 0 ms。`tools/session_kick_page_probe.py` 在 RTT 断言后追加一条检查：对照行上的
+  `data-session-firstframe` / 文案与 `/api/stats` 的 `first_frame_ms`；`--self-test` 46 项
+  （新增 6 项，覆盖缺行、数值不符、缺标签、未送帧却打印与未送帧时不显示）。
+  本机（0.13.25 构建）`SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row shows the first frame latency (首帧 148 ms, /api/stats 148 ms)`；
+  把会话行的显示条件改成恒为假的变异重编前端后同一探针报
+  `FAIL: row shows no first frame although /api/stats reports 224 ms`，还原后 PASS；
+  `npm test` 596 项、`ctest` 144 项全过，`check-version-sources` 报 0.13.25。
 
 ## 4. Telegram 通知
 
