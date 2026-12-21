@@ -14,6 +14,18 @@ import {
 } from '../../lib/telegram-stats'
 import { useAppStore } from '../../store/app'
 
+// Host channel vocabulary in the protocol's own order, so the summary row
+// lists them the same way the welcome and /api/stats do.
+const CHANNEL_ORDER = [
+  'video',
+  'audio',
+  'input',
+  'clipboard',
+  'files',
+  'chat',
+  'terminal',
+] as const
+
 function memory(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—'
   const mib = bytes / (1024 * 1024)
@@ -362,12 +374,36 @@ export function HostStatsSummary() {
                     })
                   : t('stats.transportLabelHint', { label: carrier.label })
               : ''
+            // Which channels this connection actually carries, and which ones
+            // it asked for in hello but the host would not serve (the remote
+            // terminal switch is off, the host runs without clipboard, …).
+            // Same words and order as the full stats card, so a held-back
+            // channel reads as refused rather than never requested.
+            const grantedChannels = CHANNEL_ORDER.filter(
+              (name) => session.channels?.[name],
+            )
+            const channelText =
+              grantedChannels.length > 0
+                ? grantedChannels
+                    .map((name) => t(`stats.channels.${name}`))
+                    .join(' · ')
+                : t('stats.noChannels')
+            const refusedChannels = session.channels_refused ?? []
+            const refusedText =
+              refusedChannels.length > 0
+                ? t('stats.channelsRefused', {
+                    names: refusedChannels
+                      .map((name) => t(`stats.channels.${name}`))
+                      .join(' · '),
+                  })
+                : ''
             return (
               <div
                 key={session.id}
-                className="flex min-w-0 items-center gap-1.5"
+                className="min-w-0"
                 data-session-id={session.id}
               >
+                <div className="flex min-w-0 items-center gap-1.5">
                 <span className="shrink-0 tabular-nums text-muted">
                   #{session.id}
                 </span>
@@ -410,6 +446,24 @@ export function HostStatsSummary() {
                 >
                   <X size={11} />
                 </button>
+                </div>
+                <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-[10px] leading-4 text-muted/80">
+                  <span
+                    className="min-w-0 truncate"
+                    data-session-channels={grantedChannels.join(',')}
+                  >
+                    {channelText}
+                  </span>
+                  {refusedText ? (
+                    <span
+                      className="min-w-0 truncate text-warn"
+                      title={t('stats.channelsRefusedHint')}
+                      data-session-refused={refusedChannels.join(',')}
+                    >
+                      {refusedText}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             )
           })}

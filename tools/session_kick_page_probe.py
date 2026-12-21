@@ -18,6 +18,10 @@ connects a protocol viewer from the same host:
   * that row also carries the viewer's carrier label (`ws`, `quic`, …)
     matching `/api/stats.sessions[].transport.label`, with the host's own
     fallback reason in its hover text;
+  * that row lists the channels this connection carries (in the host's own
+    order and words) and names the channels the viewer asked for in hello
+    but the host refused (the host runs without clipboard), matching
+    `/api/stats.sessions[].channels` and `.channels_refused`;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -60,8 +64,31 @@ from drag_probe import (  # noqa: E402 - sys.path above
 )
 
 CODE = "kickpage0c0ffee5a5a5a5a5"
-HELLO = {"type": "hello", "name": "kick-probe", "intent": "desktop"}
+# Declares its channel set so the host's gates have something to refuse: the
+# probe host runs with `--no-clipboard`, so clipboard is asked for but not
+# granted and must show up as a refused channel on the row.
+HELLO = {
+    "type": "hello",
+    "name": "kick-probe",
+    "intent": "desktop",
+    "capabilities": {"channels": ["video", "input", "files", "clipboard"]},
+}
 KICK_LABEL = "断开此会话"
+
+# The host channel vocabulary in protocol order and its zh-CN label in the
+# card, matching frontend/src/locales/zh-CN.json `stats.channels.*`.
+CHANNEL_ORDER = ("video", "audio", "input", "clipboard", "files", "chat",
+                 "terminal")
+CHANNEL_LABELS = {
+    "video": "画面",
+    "audio": "音频",
+    "input": "输入",
+    "clipboard": "剪贴板",
+    "files": "文件",
+    "chat": "聊天",
+    "terminal": "终端",
+}
+CHANNELS_REFUSED_HINT = "对端在 hello 里请求了这些通道，但宿主没有提供"
 
 HOME_READY_JS = (
     "document.readyState === 'complete' &&"
@@ -72,6 +99,8 @@ ROWS_JS = r"""(() => {
   return [...document.querySelectorAll('[data-session-id]')].map((row) => {
     const button = row.querySelector('[data-kick]');
     const badge = row.querySelector('[data-session-carrier]');
+    const channels = row.querySelector('[data-session-channels]');
+    const refused = row.querySelector('[data-session-refused]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -80,6 +109,15 @@ ROWS_JS = r"""(() => {
       carrier: badge ? badge.getAttribute('data-session-carrier') : null,
       carrierKind: badge ? badge.getAttribute('data-session-carrier-kind') : null,
       carrierTitle: badge ? (badge.getAttribute('title') || '') : '',
+      channels: channels
+        ? (channels.getAttribute('data-session-channels') || '')
+        : null,
+      channelsText: channels ? (channels.textContent || '').trim() : '',
+      refused: refused
+        ? (refused.getAttribute('data-session-refused') || '')
+        : null,
+      refusedText: refused ? (refused.textContent || '').trim() : '',
+      refusedTitle: refused ? (refused.getAttribute('title') || '') : '',
     };
   });
 })()"""
@@ -108,6 +146,11 @@ KICK_JS = r"""(() => {
 
 def session_rows(raw) -> list[dict]:
     """Normalize the rows read from the page; malformed entries are skipped."""
+    def names(value) -> list[str] | None:
+        if value is None:
+            return None
+        return [name for name in str(value).split(",") if name]
+
     rows: list[dict] = []
     for item in raw or []:
         try:
@@ -125,11 +168,65 @@ def session_rows(raw) -> list[dict]:
                     ),
                     "carrier_kind": item.get("carrierKind"),
                     "carrier_title": str(item.get("carrierTitle") or ""),
+                    "channels": names(item.get("channels")),
+                    "channels_text": str(item.get("channelsText") or ""),
+                    "refused": names(item.get("refused")) or [],
+                    "refused_text": str(item.get("refusedText") or ""),
+                    "refused_title": str(item.get("refusedTitle") or ""),
                 }
             )
         except (TypeError, ValueError):
             continue
     return rows
+
+
+def channel_problem(row: dict, session: dict) -> str | None:
+    """Why the row's channel list disagrees with `/api/stats`, or None."""
+    channels = session.get("channels") or {}
+    granted = [name for name in CHANNEL_ORDER if channels.get(name)]
+    if row.get("channels") is None:
+        return "row shows no channel list"
+    if row["channels"] != granted:
+        return (
+            f"row channels {row['channels']!r} do not match /api/stats "
+            f"{granted!r}"
+        )
+    want_text = (
+        " · ".join(CHANNEL_LABELS[name] for name in granted)
+        if granted
+        else "未协商通道"
+    )
+    if row.get("channels_text") != want_text:
+        return (
+            f"row channel text {row.get('channels_text')!r} is not "
+            f"{want_text!r}"
+        )
+    refused = [str(name) for name in (session.get("channels_refused") or [])]
+    if row.get("refused") != refused:
+        return (
+            f"row refused channels {row.get('refused')!r} do not match "
+            f"/api/stats {refused!r}"
+        )
+    if refused:
+        want_refused = "未授予：" + " · ".join(
+            CHANNEL_LABELS.get(name, name) for name in refused
+        )
+        if row.get("refused_text") != want_refused:
+            return (
+                f"row refused text {row.get('refused_text')!r} is not "
+                f"{want_refused!r}"
+            )
+        if CHANNELS_REFUSED_HINT not in row.get("refused_title", ""):
+            return (
+                "row refused channels hover text does not explain the host "
+                f"gate (title {row.get('refused_title')!r})"
+            )
+    elif row.get("refused_text"):
+        return (
+            f"row prints refused text {row.get('refused_text')!r} but "
+            "/api/stats reports none"
+        )
+    return None
 
 
 def carrier_problem(row: dict, transport: dict | None) -> str | None:
@@ -217,6 +314,31 @@ def self_test() -> int:
             "kickId": "7", "carrier": carrier, "carrierKind": kind,
             "carrierTitle": title,
         }])[0]
+    def chrow(channels: str | None = "video,input,files",
+              channels_text: str = "画面 · 输入 · 文件",
+              refused: str | None = None,
+              refused_text: str = "",
+              refused_title: str = ""):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "channels": channels,
+            "channelsText": channels_text, "refused": refused,
+            "refusedText": refused_text, "refusedTitle": refused_title,
+        }])[0]
+    base_session = {
+        "channels": {"video": True, "audio": False, "input": True,
+                     "clipboard": False, "files": True, "chat": False,
+                     "terminal": False},
+        "channels_refused": [],
+    }
+    refused_session = {
+        "channels": {"video": True, "audio": False, "input": True,
+                     "clipboard": False, "files": True, "chat": False,
+                     "terminal": False},
+        "channels_refused": ["clipboard"],
+    }
+    refused_row = chrow(refused="clipboard", refused_text="未授予：剪贴板",
+                        refused_title=CHANNELS_REFUSED_HINT + "：可能是远程终端开关已关闭。")
     checks = [
         (kick_row_problem(good, 7) is None,
          "a row with the kick button labelled for its own id passes"),
@@ -255,6 +377,31 @@ def self_test() -> int:
          "a core that reports no carrier shows no badge and passes"),
         (carrier_problem(badge(), None) is not None,
          "a badge on a core that reports no carrier is refused"),
+        (channel_problem(chrow(), base_session) is None,
+         "a row listing the granted channels in host order passes"),
+        (channel_problem(chrow(channels="video,input"), base_session)
+         is not None,
+         "a row missing a granted channel is refused"),
+        (channel_problem(chrow(channels=None, channels_text=""), base_session)
+         is not None,
+         "a row without a channel list is refused"),
+        (channel_problem(chrow(channels="", channels_text="未协商通道"),
+                         {"channels": {}, "channels_refused": []}) is None,
+         "a session with no granted channel says so instead of blank"),
+        (channel_problem(refused_row, refused_session) is None,
+         "a refused channel is named with the host's own hint"),
+        (channel_problem(chrow(), refused_session) is not None,
+         "a row that omits the refused channel is refused"),
+        (channel_problem(chrow(refused="clipboard",
+                               refused_text="未授予：剪贴板"),
+                         refused_session) is not None,
+         "a refused channel without the gate hint in its hover is refused"),
+        (channel_problem(chrow(refused="clipboard", refused_text="剪贴板",
+                               refused_title=CHANNELS_REFUSED_HINT),
+                         refused_session) is not None,
+         "a refused channel printed without its label is refused"),
+        (channel_problem(refused_row, base_session) is not None,
+         "a row naming refused channels the host never refused is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -457,6 +604,34 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 ok(f"the session row names its carrier {transport.get('label')!r} "
                    "with the host's own reason in the hover text")
+
+            # The row lists the channels this connection carries in the
+            # host's own order and words, and names the ones hello asked for
+            # that the host withheld (here: clipboard, because the probe host
+            # runs with --no-clipboard). Same numbers as /api/stats.
+            async def channels_ready():
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or channel_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                await wait_for(channels_ready, "the session channel list",
+                               timeout=10)
+            except Exception:  # noqa: BLE001 - report what the page shows
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (channel_problem(mine[0], authed[0]) if mine else None)
+                    or f"session #{session_id} has no channel list "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok(f"the session row lists its channels "
+                   f"{(authed[0].get('channels') or {})} and refused "
+                   f"{(authed[0].get('channels_refused') or [])} with the "
+                   "host's own gate hint")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

@@ -273,7 +273,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   与本文 0.12.x 段落里的界面检查当时针对的是那张卡片）。0.13.17 在摘要卡里恢复了逐会话行
   与「断开此会话」按钮（见本节末），0.13.18 在摘要卡恢复了显示器列表，0.13.19 恢复了
   Telegram 行（见本节末），0.13.20 恢复了剪贴板三行诊断（见本节末），0.13.21 在逐会话行
-  恢复了传输载体（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
+  恢复了传输载体（见本节末），0.13.22 在逐会话行恢复了通道列表（见本节末），完整卡片里的诊断行已全部在精简版落地。「宿主内存」悬停显示启动以来峰值
   （`totals.rss_peak_bytes`，与 `totals.rss_bytes` 同一时刻采样）。音频质量行读
   `/api/stats.audio.quality`（`statsAudioQuality`，见 `frontend/src/lib/audio-stats.ts`），
   旧核不带该字段或值未知时整行隐藏，不冒充默认档位。
@@ -358,6 +358,22 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `ok: the session row names its carrier 'ws' with the host's own reason in the hover text`；
   把回退标签改成只在 QUIC 时渲染的变异重编前端后同一探针报
   `FAIL: row carrier None does not match the host's label 'ws'`，恢复后 PASS。
+- 0.13.22 在摘要卡逐会话行补上通道列表：`HostStatsSummary` 按协议顺序
+  （video/audio/input/clipboard/files/chat/terminal）列出本次连接实际承载的通道
+  （`/api/stats.sessions[].channels`，中文标签复用 `stats.channels.*`，无通道时显示
+  「未协商通道」），并在对端 hello 请求但宿主未授予时追加警示色「未授予：…」
+  （`channels_refused`，悬停为完整卡片同一句 `stats.channelsRefusedHint`，说明宿主可能在
+  关闭远程终端或剪贴板）；两处分别带 `data-session-channels` / `data-session-refused`
+  （逗号分隔通道名）供探针定位。`tools/session_kick_page_probe.py` 的观看端 hello 改为声明
+  `capabilities.channels = ["video","input","files","clipboard"]`，探针宿主以
+  `--no-clipboard` 启动因此剪贴板被拒；新增断言把行上的通道清单、中文标签与「未授予」文案
+  （及悬停原因）逐项对照 `/api/stats`，`--self-test` 22 项（新增 9 项，覆盖缺通道、顺序
+  不符、缺被拒通道、缺悬停说明、无通道文案与多报被拒）。本机（0.13.22 构建）
+  `SESSION KICK PAGE PROBE: PASS`，新增检查
+  `ok: the session row lists its channels {'audio': False, 'chat': False, 'clipboard': False,
+  'files': True, 'input': True, 'terminal': False, 'video': True} and refused ['clipboard']
+  with the host's own gate hint`；把「未授予」标签改成永不渲染的变异重编前端后同一探针报
+  `FAIL: row refused channels [] do not match /api/stats ['clipboard']`，恢复后 PASS。
 
 ## 4. Telegram 通知
 
