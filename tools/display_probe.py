@@ -355,6 +355,46 @@ def self_test() -> int:
     expect(parse_frame(b"NOPE" + bytes(header[4:] + payload)) is None,
            "a packet without the MOLK magic is ignored")
 
+    # The X11 source splits the real screen with `xrandr --setmonitor`; the
+    # default splitter used to hand common 1920 px / 2560 px screens two
+    # equal-width monitors, which the probe then rejected as indistinguishable.
+    for total, count in ((1920, 2), (2560, 2), (1280, 2), (1366, 2),
+                         (1920, 3), (3840, 2), (400, 2)):
+        widths = split_monitor_widths(total, count)
+        expect(len(widths) == count and sum(widths) == total
+               and len(set(widths)) == count and min(widths) > 0,
+               f"{total}px splits into {count} distinct monitors "
+               f"({widths})")
+    expect(split_monitor_widths(1920, 2) == [952, 968],
+           "the 1920px split is [952, 968], not the old [960, 960]")
+
+    class FakeMonitors(X11Monitors):
+        """Xvfb-shaped xrandr: one 1920x1080 automatic monitor."""
+
+        def __init__(self) -> None:
+            super().__init__(":0", 2)
+            self.setmonitor: list[tuple[str, ...]] = []
+
+        def _run(self, *args: str) -> str:
+            if args[0] == "--listmonitors":
+                return ("Monitors: 1\n"
+                        " 0: +*screen 1920/508x1080/286+0+0  screen\n")
+            if args[0] == "--setmonitor":
+                self.setmonitor.append(args[1:])
+                return ""
+            return ""
+
+    fake = FakeMonitors()
+    monitors = fake.create()
+    expect([m["width"] for m in monitors] == [952, 968],
+           "xrandr create() publishes distinct 952 / 968 widths for 1920px")
+    expect([m["x"] for m in monitors] == [0, 952],
+           "the second virtual monitor starts where the first ends")
+    expect(len(fake.setmonitor) == 2
+           and fake.setmonitor[0][1].startswith("952/300x1080/340+0+0")
+           and fake.setmonitor[1][1].startswith("968/300x1080/340+952+0"),
+           "the setmonitor commands carry the distinct geometry and offsets")
+
     print(f"self-test: {'PASS' if failures == 0 else 'FAIL'} ({failures} failed)")
     return 0 if failures == 0 else 1
 
@@ -380,6 +420,27 @@ def start_core(core: str, workdir: str, port: int, extra: list[str],
         args += ["--web-root", web_root]
     log = open(os.path.join(workdir, "core.log"), "wb")
     return subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def split_monitor_widths(width: int, count: int) -> list[int]:
+    """Split a framebuffer @p width into @p count strips of distinct widths.
+
+    The strips have to differ, otherwise a switch between monitors is
+    invisible in the frame size and the probe's own distinct-width check
+    cannot tell the monitors apart. The previous splitter rounded each share
+    down to a multiple of 8 and handed the rest to the last strip, so a
+    1920 px screen produced two 960 px monitors (and a 2560 px screen two
+    1280 px ones). Stepping every strip but the last down by one 8 px cell
+    keeps them on the same grid and still lands the remainder on the last.
+    """
+    if count <= 0:
+        raise ValueError("monitor count must be positive")
+    share = (width // count) // 8 * 8
+    if share <= 8 * count:
+        raise ValueError(f"screen {width}px is too small for {count} monitors")
+    widths = [share - 8 * (count - 1 - index) for index in range(count - 1)]
+    widths.append(width - sum(widths))
+    return widths
 
 
 class X11Monitors:
@@ -415,13 +476,7 @@ class X11Monitors:
         # The first strip keeps the server's output; the rest are bare monitor
         # objects on the same framebuffer. The widths deliberately differ, so a
         # switch is visible in the frame size alone.
-        widths = []
-        left = width
-        for index in range(self.count - 1):
-            share = (left // (self.count - index)) // 8 * 8
-            widths.append(share)
-            left -= share
-        widths.append(left)
+        widths = split_monitor_widths(width, self.count)
 
         output = ""
         for line in self._run("--listmonitors").splitlines():

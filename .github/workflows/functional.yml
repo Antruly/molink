@@ -189,6 +189,19 @@ jobs:
             --workdir "$RUNNER_TEMP/display" \
             --timeout 20
 
+      # The real X11 acceptance path: split an Xvfb framebuffer into two
+      # monitors with xrandr --setmonitor. A 1920 px screen used to split into
+      # two equal 960 px monitors, which the probe cannot tell apart, so this
+      # also pins the split to distinct widths while exercising the X11
+      # capture and XRandR monitor enumeration.
+      - name: Display switch on a real X11 framebuffer (Xvfb, two monitors)
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            python3 tools/display_probe.py \
+              --core backend/build/molink-core \
+              --workdir "$RUNNER_TEMP/display-x11" \
+              --source x11 --timeout 20
+
       # M4 Telegram alerts: a local HTTP server impersonates the Bot API and
       # the real core talks to it, so alert delivery, /approve /deny, the
       # one-shot inline buttons, session events and the /bind flow are all
