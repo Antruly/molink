@@ -41,6 +41,16 @@ export function streamSummary(
   return `${label} · ${formatKbps(kbps)}`
 }
 
+/// Time since an input event, short enough to sit in the session line. The
+/// first few hundred milliseconds matter when a drag "feels frozen", so they
+/// keep millisecond resolution.
+export function inputAgo(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms'
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`
+  return `${Math.round(ms / 60000)} min`
+}
+
 /// Wire bytes a session carried, short enough to sit in the session line.
 /// Audio and a still screen are both small enough that MiB would round them
 /// to zero, so KiB is the unit until it actually reaches a mebibyte. Zero and

@@ -28,6 +28,8 @@ connects a protocol viewer from the same host:
     `/api/stats`, and hides a channel the connection does not carry;
   * that row prints the viewer's reported round-trip time and the host's
     first-frame latency once each exists, matching `/api/stats`;
+  * that row counts the input events this viewer sent and how long ago the
+    last one arrived, and stays silent before the first event;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -47,6 +49,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -114,6 +117,7 @@ ROWS_JS = r"""(() => {
     const audio = row.querySelector('[data-session-audio]');
     const rtt = row.querySelector('[data-session-rtt]');
     const firstFrame = row.querySelector('[data-session-firstframe]');
+    const input = row.querySelector('[data-session-input]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -143,6 +147,8 @@ ROWS_JS = r"""(() => {
       firstFrameText: firstFrame
         ? (firstFrame.textContent || '').trim()
         : '',
+      input: input ? (input.getAttribute('data-session-input') || '') : null,
+      inputText: input ? (input.textContent || '').trim() : '',
     };
   });
 })()"""
@@ -222,6 +228,12 @@ def session_rows(raw) -> list[dict]:
                         else None
                     ),
                     "first_frame_text": str(item.get("firstFrameText") or ""),
+                    "input": (
+                        int(item["input"])
+                        if item.get("input") not in (None, "")
+                        else None
+                    ),
+                    "input_text": str(item.get("inputText") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -478,6 +490,39 @@ def first_frame_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def input_problem(row: dict, session: dict) -> str | None:
+    """Why the row's input activity line disagrees with `/api/stats`, or None.
+    The line appears only after this viewer sent an input event; before that
+    the row must stay quiet rather than print a made-up zero."""
+    want = int(session.get("input_events") or 0)
+    value = row.get("input")
+    if want <= 0:
+        if value is not None:
+            return (
+                f"row prints {value} input event(s) before the viewer sent one"
+            )
+        return None
+    if value is None:
+        return f"row shows no input activity although /api/stats counts {want}"
+    if value <= 0 or value > want:
+        return (
+            f"row input count {value} disagrees with /api/stats "
+            f"input_events {want}"
+        )
+    text = row.get("input_text") or ""
+    match = re.fullmatch(
+        r"输入 ([0-9]+) 次 · ([0-9]+(?:\.[0-9])? (?:ms|s|min)) 前", text
+    )
+    if not match:
+        return f"row input text {text!r} is not '输入 N 次 · <age> 前'"
+    if int(match.group(1)) != value:
+        return (
+            f"row input text {text!r} names {match.group(1)} events, "
+            f"not {value}"
+        )
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -577,6 +622,15 @@ def self_test() -> int:
         }])[0]
     framed_session = {"first_frame_ms": 185}
     unframed_session = {"first_frame_ms": 0}
+    def irow(input_count: str | None = "1",
+             input_text: str = "输入 1 次 · 420 ms 前"):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "input": input_count,
+            "inputText": input_text,
+        }])[0]
+    inputted_session = {"input_events": 1}
+    quiet_session = {"input_events": 0}
     audio_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
         "audio_bytes": 19200, "audio_kbps": 30,
@@ -722,6 +776,26 @@ def self_test() -> int:
         (first_frame_problem(frow(first_frame=None, first_frame_text=""),
                              unframed_session) is None,
          "a session with no frame sent shows no first frame line and passes"),
+        (input_problem(irow(), inputted_session) is None,
+         "a row counting input events and age since the last one passes"),
+        (input_problem(irow(input_count=None, input_text=""),
+                       inputted_session) is not None,
+         "a row without input activity after the viewer sent one is refused"),
+        (input_problem(irow(input_count="2",
+                            input_text="输入 2 次 · 420 ms 前"),
+                       inputted_session) is not None,
+         "a row input count ahead of /api/stats is refused"),
+        (input_problem(irow(input_text="输入 1 次 前"), inputted_session)
+         is not None,
+         "a row input line without the age since the last event is refused"),
+        (input_problem(irow(input_text="输入 2 次 · 420 ms 前"),
+                       inputted_session) is not None,
+         "a row input text naming another count than its badge is refused"),
+        (input_problem(irow(), quiet_session) is not None,
+         "a row printing input activity before any event is refused"),
+        (input_problem(irow(input_count=None, input_text=""), quiet_session)
+         is None,
+         "a session with no input sent shows no input line and passes"),
     ]
     failed = 0
     for ok, title in checks:
@@ -1089,6 +1163,57 @@ async def run(args: argparse.Namespace) -> int:
                 ok(f"the session row shows the first frame latency "
                    f"({row['first_frame_text']}, /api/stats "
                    f"{session['first_frame_ms']} ms)")
+
+            # The row counts the input this viewer sent and how long ago the
+            # last event arrived; before any event it must stay silent.
+            rows = await page_rows()
+            mine = [row for row in rows if row["id"] == session_id]
+            if not mine or mine[0]["input"] is not None:
+                fail(
+                    f"session #{session_id} shows input activity before the "
+                    f"viewer sent any (row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the session row shows no input activity before the "
+                   "viewer sends input")
+
+            await ws.send(json.dumps({
+                "type": "input", "k": "move", "x": 0.5, "y": 0.5,
+            }))
+
+            async def input_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if int(authed[0].get("input_events") or 0) <= 0:
+                    return None
+                if input_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    input_ready, "the session input activity line",
+                    timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (input_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no input activity line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row counts the input this viewer sent "
+                   f"({row['input_text']}, /api/stats "
+                   f"input_events {session.get('input_events')})")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

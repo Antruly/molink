@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import {
   formatKbps,
+  inputAgo,
   streamCodecLabel,
   streamSummary,
   trafficSize,
@@ -46,6 +47,17 @@ test('the summary drops the rate while the first window is open', () => {
 test('a session without a stream reports nothing at all', () => {
   assert.equal(streamSummary('none', 1200), '')
   assert.equal(streamSummary(undefined, undefined), '')
+})
+
+test('time since an input event keeps ms, then s, then min', () => {
+  assert.equal(inputAgo(0), '0 ms')
+  assert.equal(inputAgo(-5), '0 ms')
+  assert.equal(inputAgo(Number.NaN), '0 ms')
+  assert.equal(inputAgo(420), '420 ms')
+  assert.equal(inputAgo(999), '999 ms')
+  assert.equal(inputAgo(1500), '1.5 s')
+  assert.equal(inputAgo(59900), '59.9 s')
+  assert.equal(inputAgo(120000), '2 min')
 })
 
 test('session traffic stays in KiB until a mebibyte, then reads in MiB', () => {
