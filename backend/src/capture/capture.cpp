@@ -33,6 +33,26 @@ double env_double(const char* name, double fallback) {
 
 std::atomic<uint32_t> g_capture_seq{0};
 
+/// Host stream encoder capabilities in one compact string for the stream
+/// diagnostics (`host_caps=av1=1,h264=0,vp9=1,vp8=0`).
+std::string host_caps_text() {
+  bool av1 = false;
+  bool h264 = false;
+  bool vp9 = false;
+  bool vp8 = false;
+  for (const video_encoder_backend& backend : video_encoder_backends()) {
+    if (!backend.available) continue;
+    av1 = av1 || backend.av1_stream;
+    h264 = h264 || backend.h264_stream;
+    vp9 = vp9 || backend.vp9_stream;
+    vp8 = vp8 || backend.vp8_stream;
+  }
+  char text[96] = {};
+  std::snprintf(text, sizeof(text), "av1=%d,h264=%d,vp9=%d,vp8=%d",
+                av1 ? 1 : 0, h264 ? 1 : 0, vp9 ? 1 : 0, vp8 ? 1 : 0);
+  return text;
+}
+
 }  // namespace
 
 void capture_base::set_active(bool active) {
@@ -500,16 +520,19 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     // settles on tiles until the allowed codec set or host settings change.
     // The latch is only consulted by the stream-mode path; an explicit codec
     // selection or a settings change clears it.
-    if (stream_fallback) stream_force_latched_.store(true);
+    if (stream_fallback || stream_always) stream_force_latched_.store(true);
+    const std::string host_caps = host_caps_text();
     std::fprintf(stderr,
                  "host: stream switch rollback (%s) epoch=%u budget=%dkbps "
-                 "build_us=%llu fps=%d\n",
+                 "build_us=%llu fps=%d stream_mode=%d host_caps=%s\n",
                  reason, stream_policy_.epoch(), applied_budget_kbps_,
                  static_cast<unsigned long long>(build_time_us_.load()),
-                 target_fps_.load());
+                 target_fps_.load(), stream_always ? 1 : 0, host_caps.c_str());
     diag().log(diag_level::warn, "video.mode", "stream switch rolled back",
                {{"reason", reason},
-                {"epoch", std::to_string(stream_policy_.epoch())}});
+                {"epoch", std::to_string(stream_policy_.epoch())},
+                {"stream_mode", stream_always ? "1" : "0"},
+                {"host_caps", host_caps}});
   };
   // Mirror the mode for other threads: a session that joins now uses it to
   // wait for the stream keyframe instead of replaying a tile keyframe.
@@ -601,28 +624,42 @@ av1_stream_encoder* capture_base::stream_for_frame_moving(
     budget_kbps = std::clamp(
         static_cast<int>(budget_kbps * qos_scale_.load()), 200, 60000);
   }
-  std::vector<video_codec> ladder =
-      video_ladder(av1_stream_allowed_.load(), h264_stream_allowed_.load(),
-                   /*av1_patches_ok=*/false, vp9_stream_allowed_.load(),
-                   vp8_stream_allowed_.load());
-  if (ladder.empty() && stream_fallback) {
+  const std::vector<video_codec> allowed_ladder = video_ladder(
+      av1_stream_allowed_.load(), h264_stream_allowed_.load(),
+      /*av1_patches_ok=*/false, vp9_stream_allowed_.load(),
+      vp8_stream_allowed_.load());
+  std::vector<video_codec> host_ladder;
+  if (allowed_ladder.empty() && (stream_fallback || stream_always)) {
     // No viewer plan yet (or the viewer declared no codec at all): the host's
     // own stream backends still have to produce a picture in "仅使用视频流"
     // instead of rolling back to tiles. Once the supervisor's plan arrives
     // the allowed flags converge this ladder to what the viewer can decode.
-    ladder = host_fallback_ladder();
+    host_ladder = host_fallback_ladder();
   }
-  if (ladder.empty() && (forced || secure_desktop)) {
-    // The secure desktop must stream. If the supervisor has not enabled a
-    // codec for this viewer set yet (it evaluates once a second, and the lock
-    // can land between ticks), fall back to the two the browsers decode
-    // rather than dropping to tiles.
-    ladder = video_ladder(/*av1_stream_ok=*/false, /*h264_stream_ok=*/true,
-                          /*av1_patches_ok=*/false, /*vp9_stream_ok=*/true,
-                          /*vp8_stream_ok=*/false);
-  }
+  const std::vector<video_codec> ladder =
+      choose_stream_ladder(allowed_ladder, stream_fallback, stream_always,
+                           host_ladder, forced || secure_desktop);
   if (ladder.empty()) {
-    if (std::getenv("MOLINK_STREAM_LOG") != nullptr) {
+    const bool stream_log = std::getenv("MOLINK_STREAM_LOG") != nullptr;
+    if (stream_log) {
+      static uint64_t last_ladder_log_ms = 0;
+      const uint64_t log_now = monotonic_ms();
+      if (last_ladder_log_ms == 0 ||
+          log_now >= last_ladder_log_ms + 1000) {
+        last_ladder_log_ms = log_now;
+        const std::string host_caps = host_caps_text();
+        std::fprintf(stderr,
+                     "host: ladder empty stream_always=%d fallback=%d "
+                     "host_caps=%s\n",
+                     stream_always ? 1 : 0, stream_fallback ? 1 : 0,
+                     host_caps.c_str());
+      }
+    }
+    // The legacy line means "the viewer set conflicts with this host's
+    // codecs"; in stream mode that is no longer a tiles decision, so it is
+    // only reported for the adaptive tile fallback path.
+    if (!stream_always && !stream_fallback &&
+        std::getenv("MOLINK_STREAM_LOG") != nullptr) {
       static bool logged = false;
       if (!logged) {
         logged = true;

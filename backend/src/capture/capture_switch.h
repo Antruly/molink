@@ -83,7 +83,10 @@ class capture_switch final : public capture_source {
   bool stream_fallback_pending() const override;
   void set_stream_always(bool always) override;
   void set_stream_fallback(bool allowed) override;
+  void set_stream_plan(bool av1, bool vp9, bool vp8, bool h264,
+                       bool fallback) override;
   void set_av1_enabled(bool enabled) override;
+  bool stream_only_mode() const override;
   void set_stream_locked(bool locked) override;
   void set_vp9_stream_allowed(bool allowed) override;
   void set_vp8_stream_allowed(bool allowed) override;

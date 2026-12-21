@@ -561,8 +561,23 @@ class capture_source {
   /// True when "仅使用视频流" (stream + auto codec) must use the host's own
   /// backend ladder if the supervisor has not published a viewer plan yet.
   virtual void set_stream_fallback(bool allowed) { (void)allowed; }
+  /// Publishes the supervisor's whole codec gate in one step. The fallback
+  /// flag lands before the allowed bits so a capture frame can never observe
+  /// "allowed set empty + fallback still false", which used to roll the
+  /// stream switch back and emit a tile frame in stream mode.
+  virtual void set_stream_plan(bool av1, bool vp9, bool vp8, bool h264,
+                               bool fallback) {
+    set_stream_fallback(fallback);
+    set_av1_stream_allowed(av1);
+    set_vp9_stream_allowed(vp9);
+    set_vp8_stream_allowed(vp8);
+    set_h264_stream_allowed(h264);
+  }
   /// Host setting: AV1 may be used by the stream fallback ladder.
   virtual void set_av1_enabled(bool enabled) { (void)enabled; }
+  /// True when the capture is pinned to the stream while a viewer is
+  /// watching, so an encoder-less frame must not be published as tiles.
+  virtual bool stream_only_mode() const { return false; }
   /// The user pinned a codec (not "auto"): the adaptive policy must not hand
   /// the picture back to tiles. Unlike set_stream_always, this also ignores
   /// the drag/back-pressure/encoder-timeout vetoes.
@@ -959,6 +974,14 @@ class capture_base : public capture_source {
     stream_force_latched_.store(false);
     manual_switch_.store(true);
   }
+  void set_stream_plan(bool av1, bool vp9, bool vp8, bool h264,
+                       bool fallback) override {
+    set_stream_fallback(fallback);
+    set_av1_stream_allowed(av1);
+    set_vp9_stream_allowed(vp9);
+    set_vp8_stream_allowed(vp8);
+    set_h264_stream_allowed(h264);
+  }
   void set_av1_enabled(bool enabled) override {
     if (av1_enabled_.exchange(enabled) == enabled) return;
     stream_force_latched_.store(false);
@@ -1022,8 +1045,13 @@ class capture_base : public capture_source {
                               std::memory_order_relaxed);
   }
   /// True when the source is pinned to the stream ("仅使用视频流" or a locked
-  /// encoder), so an encode failure must not be emitted as a tile frame.
-  bool stream_only_mode() const { return stream_always_.load(); }
+  /// encoder) while a viewer is watching, so an encode failure must not be
+  /// emitted as a tile frame. Before the first viewer joins the warm-up frame
+  /// stays on tiles so the welcome can report the screen size without
+  /// building a stream encoder.
+  bool stream_only_mode() const override {
+    return stream_always_.load() && active_.load();
+  }
   /// True while the AV1 stream is the active path. The backend should then
   /// publish a frame on every tick, even when nothing changed: a video stream
   /// needs a steady cadence, and a P frame of an unchanged screen costs a few

@@ -132,6 +132,12 @@ struct session_info {
   /// The preset asked for 4:4:4. While any live session wants it the
   /// low-delay 4:2:0 stream stays off and the host keeps the BGRA tile path.
   bool no_subsampling = false;
+  /// This viewer picked "平铺" in its own toolbar while the host stays in
+  /// stream mode. Only this session is served full-screen tile refreshes; the
+  /// host settings and every other viewer keep streaming.
+  bool stream_tiles = false;
+  /// Throttle for the per-session tile override (monotonic ms).
+  uint64_t last_tile_send_ms = 0;
   /// Last time (monotonic ms) this session received a sequence map, so a
   /// polling client is not flooded while the screen is static.
   uint64_t last_seq_ms = 0;

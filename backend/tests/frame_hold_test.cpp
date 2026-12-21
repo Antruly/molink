@@ -221,6 +221,40 @@ int main() {
     expect(!payload.empty(), "adaptive mode falls back to a tile payload");
   }
 
+  // Stream-only mode without any encoder: no tile frame is built at all.
+  {
+    molink::encode_options no_encoder = options;
+    no_encoder.stream_only = true;
+    no_encoder.av1_stream = nullptr;
+    molink::protocol::frame_header header;
+    header.frame_seq = 14;
+    header.flags = molink::protocol::kFrameFlagKeyframe;
+    header.screen_w = kWidth;
+    header.screen_h = kHeight;
+    header.tile_w = 64;
+    header.tile_h = 64;
+    std::vector<molink::protocol::tile_blob> tiles;
+    molink::protocol::tile_blob tile;
+    tile.x = 0;
+    tile.y = 0;
+    tile.w = kWidth;
+    tile.h = kHeight;
+    tile.data.assign(static_cast<std::size_t>(kWidth) * kHeight * 4, 0x80);
+    tiles.push_back(std::move(tile));
+    std::vector<uint8_t> payload;
+    std::vector<uint8_t> av1_payload;
+    std::string err;
+    bool av1_only = true;
+    bool held = false;
+    const bool encoded = molink::encode_capture_frame(
+        header, tiles, no_encoder, pixels.data(), kStride, payload,
+        &av1_payload, err, &av1_only, &held);
+    expect(!encoded, "stream-only mode without an encoder encodes nothing");
+    expect(payload.empty(), "no tile payload is built without a stream encoder");
+    expect(!av1_only, "an encoder-less frame is not a stream picture");
+    expect(!held, "an encoder-less frame is not reported as held");
+  }
+
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
