@@ -23,6 +23,7 @@ import {
   streamSummary,
   trafficSize,
   uptimeSpan,
+  viewerStale,
 } from '../lib/host-stream'
 import {
   telegramBindPhase,
@@ -448,7 +449,7 @@ export function HostStatsCard() {
       {stats.sessions.length > 0 ? (
         <div className="mt-3 space-y-1 border-t border-line/70 pt-2">
           {stats.sessions.map((session) => {
-            const stale = session.viewer.age_ms > 6000
+            const stale = viewerStale(session.viewer.age_ms)
             const pressure = sessionPressure(session)
             const pressureNote =
               pressure === 'drops'

@@ -28,6 +28,9 @@ connects a protocol viewer from the same host:
     `/api/stats`, and hides a channel the connection does not carry;
   * that row prints the viewer's reported round-trip time and the host's
     first-frame latency once each exists, matching `/api/stats`;
+  * that row marks a viewer that has not reported for over six seconds as
+    `数据过期` (with the shared hover hint), matching `/api/stats.viewer.age_ms`,
+    and drops the mark once the viewer reports again;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, and stays silent before the first event;
   * that row prints the transport's three pressure counts (dropped frames,
@@ -151,6 +154,7 @@ ROWS_JS = r"""(() => {
     const input = row.querySelector('[data-session-input]');
     const pressure = row.querySelector('[data-session-pressure]');
     const stream = row.querySelector('[data-session-stream]');
+    const stale = row.querySelector('[data-session-stale]');
     return {
       id: row.getAttribute('data-session-id'),
       text: (row.textContent || '').trim(),
@@ -188,6 +192,9 @@ ROWS_JS = r"""(() => {
       pressureText: pressure ? (pressure.textContent || '').trim() : '',
       stream: stream ? (stream.getAttribute('data-session-stream') || '') : null,
       streamText: stream ? (stream.textContent || '').trim() : '',
+      stale: stale ? (stale.getAttribute('data-session-stale') || '') : null,
+      staleText: stale ? (stale.textContent || '').trim() : '',
+      staleTitle: stale ? (stale.getAttribute('title') || '') : '',
     };
   });
 })()"""
@@ -382,6 +389,13 @@ def session_rows(raw) -> list[dict]:
                     "pressure_text": str(item.get("pressureText") or ""),
                     "stream": rung(item.get("stream")),
                     "stream_text": str(item.get("streamText") or ""),
+                    "stale": (
+                        int(item["stale"])
+                        if item.get("stale") not in (None, "")
+                        else None
+                    ),
+                    "stale_text": str(item.get("staleText") or ""),
+                    "stale_title": str(item.get("staleTitle") or ""),
                 }
             )
         except (TypeError, ValueError):
@@ -893,13 +907,42 @@ def p95_ms(us) -> str:
     return f"{float(us or 0) / 1000:.1f} ms"
 
 
-def capture_path_problem(metrics: dict, capture: dict | None) -> str | None:
+def capture_path_title(capture: dict | None) -> str:
+    """The hover text the summary card builds for a capture reading."""
+    data = capture or {}
+    damage = str(data.get("damage") or "").strip()
+    if damage == "dxgi":
+        return CAPTURE_PATH_HINT_DXGI.format(
+            full=int(data.get("full_grabs") or 0),
+            scan=int(data.get("tile_scan") or 0),
+            total=int(data.get("tile_total") or 0),
+        )
+    title = CAPTURE_PATH_HINT.format(
+        full=int(data.get("full_grabs") or 0),
+        rect=int(data.get("rect_grabs") or 0),
+        scan=int(data.get("tile_scan") or 0),
+        total=int(data.get("tile_total") or 0),
+    )
+    rects = int(data.get("damage_rects") or 0)
+    if rects > 1:
+        title += CAPTURE_PATH_SPREAD.format(
+            rects=rects, area=int(data.get("damage_area") or 0)
+        )
+    return title
+
+
+def capture_path_problem(
+    metrics: dict, capture: dict | None, seen_titles: list[str] | None = None
+) -> str | None:
     """Why the card's capture-path row disagrees with `/api/stats`, or None.
 
     The row appears only when the host reports how it notices change (xcb
     damage watch, timer polling or DXGI rectangles); a synthetic source or an
     older core reports none and must hide the row. The hover text names the
-    read counts and, for several X11 rectangles, their union.
+    read counts and, for several X11 rectangles, their union. Those counters
+    keep climbing on a real capture while the page polls every two seconds,
+    so a reading the host reported during the wait is accepted when `seen`
+    holds it.
     """
     row = metrics.get(CAPTURE_PATH_LABEL)
     data = capture or {}
@@ -922,27 +965,11 @@ def capture_path_problem(metrics: dict, capture: dict | None) -> str | None:
             f"capture path {row.get('value')!r} is not {want!r} "
             f"(damage {damage!r})"
         )
-    if damage == "dxgi":
-        want_title = CAPTURE_PATH_HINT_DXGI.format(
-            full=int(data.get("full_grabs") or 0),
-            scan=int(data.get("tile_scan") or 0),
-            total=int(data.get("tile_total") or 0),
-        )
-    else:
-        want_title = CAPTURE_PATH_HINT.format(
-            full=int(data.get("full_grabs") or 0),
-            rect=int(data.get("rect_grabs") or 0),
-            scan=int(data.get("tile_scan") or 0),
-            total=int(data.get("tile_total") or 0),
-        )
-        rects = int(data.get("damage_rects") or 0)
-        if rects > 1:
-            want_title += CAPTURE_PATH_SPREAD.format(
-                rects=rects, area=int(data.get("damage_area") or 0)
-            )
-    if row.get("title") != want_title:
+    want_title = capture_path_title(data)
+    title = row.get("title")
+    if title != want_title and (seen_titles is None or title not in seen_titles):
         return (
-            f"capture path hover text {row.get('title')!r} is not "
+            f"capture path hover text {title!r} is not "
             f"{want_title!r}"
         )
     return None
@@ -1338,6 +1365,45 @@ def input_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+STALE_LABEL = "数据过期"
+STALE_HINT = "观看端超过 6 秒没有上报状态"
+
+
+def stale_problem(row: dict, session: dict) -> str | None:
+    """Why the row's stale mark disagrees with `/api/stats`, or None.
+
+    The host calls a viewer stale once its last stats sample is more than six
+    seconds old. The page polls on its own clock, so its age can lag the host
+    reading by up to one poll; the check therefore compares each side with the
+    six-second window rather than the two ages with each other."""
+    age = int((session.get("viewer") or {}).get("age_ms") or 0)
+    want = age > 6000
+    value = row.get("stale")
+    if not want:
+        if value is not None:
+            return (
+                f"row marks the viewer stale although /api/stats age_ms {age} "
+                "is within 6000 ms"
+            )
+        return None
+    if value is None:
+        return (
+            f"row shows no stale mark although /api/stats age_ms {age} is "
+            "over 6000 ms"
+        )
+    if value <= 6000:
+        return (
+            f"row stale mark carries age_ms {value}, which is not over 6000 ms"
+        )
+    text = row.get("stale_text") or ""
+    if text != STALE_LABEL:
+        return f"row stale text {text!r} is not {STALE_LABEL!r}"
+    title = row.get("stale_title") or ""
+    if title != STALE_HINT:
+        return f"row stale hover {title!r} is not {STALE_HINT!r}"
+    return None
+
+
 def pressure_problem(row: dict, session: dict) -> str | None:
     """Why the row's pressure counts disagree with `/api/stats`, or None.
 
@@ -1538,6 +1604,15 @@ def self_test() -> int:
     calm_session = {
         "egress_drops": 0, "backlog_bytes": 0, "control_backlog_bytes": 0,
     }
+    def strow(stale: str | None = "9000", stale_text: str = STALE_LABEL,
+              stale_title: str = STALE_HINT):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "stale": stale, "staleText": stale_text,
+            "staleTitle": stale_title,
+        }])[0]
+    stale_session = {"viewer": {"age_ms": 9000}}
+    fresh_session = {"viewer": {"age_ms": 350}}
     def srow(stream: str | None = "VP9,8200",
              stream_text: str = "VP9 · 8.2 Mbps"):
         return session_rows([{
@@ -1828,6 +1903,22 @@ def self_test() -> int:
         (input_problem(irow(input_count=None, input_text=""), quiet_session)
          is None,
          "a session with no input sent shows no input line and passes"),
+        (stale_problem(strow(), stale_session) is None,
+         "a row marking a silent viewer stale with the shared hover passes"),
+        (stale_problem(strow(stale=None, stale_text="", stale_title=""),
+                       stale_session) is not None,
+         "a row without a stale mark after six silent seconds is refused"),
+        (stale_problem(strow(stale="3000"), stale_session) is not None,
+         "a row stale mark whose age is within 6000 ms is refused"),
+        (stale_problem(strow(stale_text="stale"), stale_session) is not None,
+         "a row stale mark using another word than 数据过期 is refused"),
+        (stale_problem(strow(stale_title=""), stale_session) is not None,
+         "a row stale mark without its hover explanation is refused"),
+        (stale_problem(strow(stale=None, stale_text="", stale_title=""),
+                       fresh_session) is None,
+         "a fresh viewer shows no stale mark and passes"),
+        (stale_problem(strow(), fresh_session) is not None,
+         "a row marking a fresh viewer stale is refused"),
         (pressure_problem(prow(), pressured_session) is None,
          "a row carrying the three pressure counts passes"),
         (pressure_problem(prow(pressure=None, pressure_text=""),
@@ -2041,6 +2132,23 @@ def self_test() -> int:
          "a dxgi source names its dirty rectangles without the x11 hint"),
         (capture_path_problem(capture_spread_metrics, capture_spread) is None,
          "several x11 damage rectangles add the union sentence to the hover"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "damage 订阅",
+                "title": CAPTURE_PATH_HINT.format(
+                    full=2, rect=6, scan=6, total=135),
+            }}, capture_xcb,
+            [CAPTURE_PATH_HINT.format(full=2, rect=6, scan=6, total=135),
+             capture_path_title(capture_xcb)]) is None,
+         "a hover text from an earlier poll reading is accepted when seen"),
+        (capture_path_problem(
+            {CAPTURE_PATH_LABEL: {
+                "value": "damage 订阅",
+                "title": CAPTURE_PATH_HINT.format(
+                    full=1, rect=0, scan=6, total=135),
+            }}, capture_xcb,
+            [capture_path_title(capture_xcb)]) is not None,
+         "a hover text the host never reported is refused even with seen"),
         (capture_path_problem(
             {CAPTURE_PATH_LABEL: {
                 "value": "定时采样",
@@ -2614,6 +2722,7 @@ async def run(args: argparse.Namespace) -> int:
             seen_grab: list[str] = []
             seen_grab_titles: list[str] = []
             seen_queue: list[str] = []
+            seen_capture_titles: list[str] = []
 
             async def diagnostics_ready():
                 metrics = await cdp.eval(METRICS_JS)
@@ -2622,6 +2731,10 @@ async def run(args: argparse.Namespace) -> int:
                 capture = stats.get("capture") or {}
                 input_stats = stats.get("input") or {}
                 totals = stats.get("totals") or {}
+                if capture.get("damage") in CAPTURE_PATH_VALUES:
+                    seen_capture_titles.append(capture_path_title(capture))
+                    if len(seen_capture_titles) > 20:
+                        del seen_capture_titles[0]
                 if pipeline.get("queue_depth") is not None:
                     seen_queue.append(str(pipeline.get("queue_depth")))
                     if len(seen_queue) > 40:
@@ -2643,7 +2756,7 @@ async def run(args: argparse.Namespace) -> int:
                 problem = (
                     capture_backend_problem(metrics, capture)
                     or input_backend_problem(metrics, input_stats)
-                    or capture_path_problem(metrics, capture)
+                    or capture_path_problem(metrics, capture, seen_capture_titles)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
@@ -2670,7 +2783,7 @@ async def run(args: argparse.Namespace) -> int:
                 fail(
                     capture_backend_problem(metrics, capture)
                     or input_backend_problem(metrics, input_stats)
-                    or capture_path_problem(metrics, capture)
+                    or capture_path_problem(metrics, capture, seen_capture_titles)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
@@ -2804,6 +2917,89 @@ async def run(args: argparse.Namespace) -> int:
                 ok(f"the session row shows the viewer's reported RTT "
                    f"({row['rtt_text']}, /api/stats "
                    f"{session['viewer']['rtt_ms']} ms)")
+
+            # A viewer that stops reporting is still held by the host, but its
+            # fps and RTT are no longer live. The row must say 数据过期 (with
+            # the shared hover hint) once /api/stats.viewer.age_ms passes six
+            # seconds, and clear the mark as soon as the viewer reports again.
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 0, "rx": 12000,
+                "rtt": 42,
+            }))
+
+            async def stale_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                age = int((authed[0].get("viewer") or {}).get("age_ms") or 0)
+                if age <= 6000:
+                    return None
+                if stale_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    stale_ready, "the session stale mark", timeout=20,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (stale_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no stale mark "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row marks a silent viewer stale "
+                   f"({row['stale_text']}, hover {row['stale_title']!r}, "
+                   f"/api/stats age_ms {session['viewer']['age_ms']})")
+
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 0, "rx": 12000,
+                "rtt": 42,
+            }))
+
+            async def fresh_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                age = int((authed[0].get("viewer") or {}).get("age_ms") or 0)
+                if age <= 0 or age > 6000:
+                    return None
+                if stale_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    fresh_ready, "the stale mark to clear", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (stale_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} kept its stale mark after the "
+                    f"viewer reported again "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok("the session row clears its stale mark once the viewer "
+                   f"reports again (stale {row['stale']!r}, /api/stats "
+                   f"age_ms {session['viewer']['age_ms']})")
 
             # The host records how long it took from accepting this viewer
             # to putting its first frame on the wire; the row prints that in

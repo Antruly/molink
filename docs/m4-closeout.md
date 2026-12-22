@@ -548,6 +548,23 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   固定写成 9 小时的变异重编前端后探针报
   `FAIL: uptime '9h 0m' is ahead of /api/stats uptime_ms 19570`，还原后 PASS；
   `npm run build` 通过、`check-version-sources` 报 0.13.41。
+- 0.13.42 在摘要卡给沉默的观看端补上 `数据过期` 标记：`HostStatsSummary` 的会话行按
+  `/api/stats.sessions[].viewer.age_ms > 6000` 显示 `数据过期`（新增 `stats.staleHint`
+  悬停说明「观看端超过 6 秒没有上报状态」），观看端重新上报后标记消失。判定从完整卡片
+  `HostStatsCard` 的内联比较提到 `frontend/src/lib/host-stream.ts` 的 `viewerStale`
+  （两张卡片共用，非法或缺失读作不陈旧），`host-stream.test.mjs` 新增 2 组断言
+  （`npm test` 616 → 618）。`tools/session_kick_page_probe.py` 追加会话行陈旧标记与
+  清除断言（`--self-test` 169 → 178），本机合成源跑出
+  `ok: the session row marks a silent viewer stale (数据过期, hover '观看端超过 6 秒没有上报状态', /api/stats age_ms 7913)`
+  与 `ok: the session row clears its stale mark once the viewer reports again (stale None, /api/stats age_ms 1975)`，
+  `SESSION KICK PAGE PROBE: PASS`；真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）
+  同样跑出 `ok: the session row marks a silent viewer stale (数据过期, hover '观看端超过 6 秒没有上报状态', /api/stats age_ms 7913)`，
+  同样 PASS；把标记条件固定为不显示的重编前端变异报
+  `FAIL: row shows no stale mark although /api/stats age_ms 20090 is over 6000 ms`，
+  还原后 PASS。探针同时把「变化来源」悬停里的读屏计数按 `seen` 列表对照（真实采集下计数
+  在两次轮询之间会涨，探针原本要求逐字相等，加入 6 秒等待后必然失败，`--self-test` 新增
+  「早一次轮询的悬停文案通过 / 宿主没报过的文案拒绝」两项）；`npm run build` 通过、
+  `check-version-sources` 报 0.13.42。
 
 ## 4. Telegram 通知
 

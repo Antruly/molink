@@ -7,7 +7,7 @@ import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { captureBackendView, capturePathView } from '../../lib/capture-stats'
 import { inputVerdict } from '../../lib/input-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
-import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
+import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan, viewerStale } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -576,6 +576,10 @@ export function HostStatsSummary() {
             // printing three zeros.
             const pressure = sessionPressureCounts(session)
             const pressureBacklog = Math.max(0, session.backlog_bytes ?? 0)
+            // Same stale window as the full stats card: the host still holds
+            // this session, but its fps and RTT are no longer being refreshed
+            // by the viewer, so the row says so with a hover explanation.
+            const stale = viewerStale(session.viewer.age_ms)
             return (
               <div
                 key={session.id}
@@ -691,6 +695,15 @@ export function HostStatsSummary() {
                         events: session.input_events,
                         age: inputAgo(session.input_age_ms),
                       })}
+                    </span>
+                  ) : null}
+                  {stale ? (
+                    <span
+                      className="shrink-0 text-warn"
+                      title={t('stats.staleHint')}
+                      data-session-stale={session.viewer.age_ms}
+                    >
+                      {t('stats.stale')}
                     </span>
                   ) : null}
                   {pressure ? (
