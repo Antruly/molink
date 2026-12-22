@@ -675,6 +675,7 @@
     "live": "Capturing",
     "idle": "Idle",
     "uptime": "up {{value}}",
+    "uptimeLabel": "Uptime",
     "capture": "Capture",
     "encode": "Encode",
     "bitrate": "Bitrate",

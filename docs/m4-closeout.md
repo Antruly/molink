@@ -537,6 +537,17 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   把不可用标记去掉的变异重编前端后探针报
   `FAIL: input backend 'none' is not 'none (不可用)'`，还原后 PASS；`npm test` 614/614、
   `ctest` 146/146、`check-version-sources` 报 0.13.41。
+- 在摘要卡补上宿主运行时长：`HostStatsSummary` 按 `/api/stats.totals.uptime_ms` 显示
+  「运行时长」一行，与完整卡片标题里的 `已运行 …` 共用从 `HostStatsCard` 提到
+  `frontend/src/lib/host-stream.ts` 的 `uptimeSpan`（秒 → 分秒 → 时分 → 天时，旧核不带
+  `uptime_ms` 时整行隐藏），`host-stream.test.mjs` 新增 2 组断言（`npm test` 614 → 616）。
+  `tools/session_kick_page_probe.py` 追加运行时长行断言（`--self-test` 161 → 169），
+  本机合成源跑出 `ok: the live status card shows the host uptime (4s, /api/stats uptime_ms 4764)`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）跑出
+  `ok: ... (8s, /api/stats uptime_ms 8479)`，均 `SESSION KICK PAGE PROBE: PASS`；把行上的值
+  固定写成 9 小时的变异重编前端后探针报
+  `FAIL: uptime '9h 0m' is ahead of /api/stats uptime_ms 19570`，还原后 PASS；
+  `npm run build` 通过、`check-version-sources` 报 0.13.41。
 
 ## 4. Telegram 通知
 

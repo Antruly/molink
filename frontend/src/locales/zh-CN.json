@@ -675,6 +675,7 @@
     "live": "采集中",
     "idle": "空闲",
     "uptime": "已运行 {{value}}",
+    "uptimeLabel": "运行时长",
     "capture": "采集帧率",
     "encode": "编码帧率",
     "bitrate": "码率",

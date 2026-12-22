@@ -51,6 +51,22 @@ export function inputAgo(ms: number): string {
   return `${Math.round(ms / 60000)} min`
 }
 
+/// How long the host process has been up, short enough to sit in the status
+/// card: seconds while it is fresh, then minutes, hours and days at the unit
+/// that is still moving. Negative and non-finite readings are a host that
+/// could not tell, which reads as "0s" rather than a negative span.
+export function uptimeSpan(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${minutes}m`
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`
+  return `${seconds}s`
+}
+
 /// Host resident set, short enough to sit in the status card. Zero and
 /// non-finite mean the platform could not report it, which is not the same as
 /// an empty process, so they read as a dash rather than "0 MiB".
