@@ -10,6 +10,7 @@ import { sessionDropTrend, sessionPressureCounts, sessionPressureNote, sessionSt
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
+  telegramApprovalCounts,
   telegramBindPhase,
   telegramEventDelivery,
   telegramEventLabelKey,
@@ -186,6 +187,22 @@ export function HostStatsSummary() {
         })}`
       : subscribed
   })()
+  const telegramApproval = telegramApprovalCounts(stats?.telegram)
+  const telegramApprovalValue = telegramApproval
+    ? `${t('stats.telegramApprovalValue', {
+        commands: telegramApproval.commands,
+        approved: telegramApproval.approved,
+        denied: telegramApproval.denied,
+      })}${
+        telegramApproval.ignored > 0
+          ? ` · ${t('stats.telegramIgnored', { value: telegramApproval.ignored })}`
+          : ''
+      }${
+        telegramApproval.stale > 0
+          ? ` · ${t('stats.telegramStale', { value: telegramApproval.stale })}`
+          : ''
+      }`
+    : ''
 
   const info = server?.server
   const enabled = info?.enabled ?? true
@@ -457,6 +474,17 @@ export function HostStatsSummary() {
             label={t('stats.telegram')}
             value={telegramValue}
             hint={telegramHint}
+          />
+        ) : null}
+        {telegram &&
+        telegramApproval &&
+        telegramBindPhase(telegram) !== 'binding' ? (
+          // Chat commands and inline buttons: an approval typed as /approve
+          // and a stale button tap both land here instead of only in the log.
+          <Metric
+            label={t('stats.telegramApproval')}
+            value={telegramApprovalValue}
+            hint={t('stats.telegramApprovalHint')}
           />
         ) : null}
         {pipeline?.measured ? (
