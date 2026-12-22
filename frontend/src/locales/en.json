@@ -747,6 +747,8 @@
     "encodeP95": "Encode P95",
     "sendLatencyP95": "Send latency P95",
     "sendLatencyHint": "P95 time from capture complete until the frame leaves the host, encode and queue included.",
+    "keyframes": "Keyframes",
+    "keyframesHint": "{{keyframes}} of the {{frames}} frames sent since start were keyframes; the first frame, an encoder rebuild or a viewer request triggers one.",
     "frameAge": "Last frame",
     "frameAgeHint": "Last screen read {{read}} ago, {{skipped}} slots skipped in the window. On a still desktop this keeps growing while reads continue, which is normal; both growing together means capture stopped.",
     "liveness": "Capture state",

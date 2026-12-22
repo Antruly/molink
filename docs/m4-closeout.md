@@ -655,7 +655,7 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: send latency '9.9 ms' disagrees with /api/stats '399.3 ms'`，还原后构建哈希一致
   并 PASS；`npm test` 619/619、`npm run build`、`npx tsc --noEmit` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.49。
-- 0.13.50 在两张状态卡的 Telegram 通知行后补上「Telegram 审批」：读
+- 0.13.53 在两张状态卡的 Telegram 通知行后补上「Telegram 审批」：读
   `/api/stats.telegram` 的 `commands`、`approved`、`denied`、`ignored`、
   `callbacks_stale`，值为「命令 N · 批准 N · 拒绝 N」，非零时追加「忽略 N」与
   「过期按钮 N」，悬停说明写明统计口径；等待绑定期间整行隐藏，旧核不带这些计数时
@@ -664,7 +664,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   悬停文案，再向假 Bot 推 `/approve 999`，断言核心应答后页面行为「命令 1 · 批准 0 ·
   拒绝 0」；实跑 `TELEGRAM UI PROBE: PASS`（含新增四条 ok 行）。`npm test` 619 → 622、
   `npx tsc --noEmit`、`npm run build` 通过、`ctest` 162/162、`check-version-sources`
-  报 0.13.50。
+  报 0.13.53。
+- 0.13.53 在两张状态卡的采集诊断区补上「关键帧」：`HostStatsSummary` 与 `HostStatsCard`
+  按 `/api/stats.capture.keyframes` 与 `.frames` 显示 `关键帧/总帧数`，悬停重复这两个数字并说明
+  首帧、编码器重建或观看端请求都会触发关键帧；判定抽到 `frontend/src/lib/capture-stats.ts`
+  的 `captureKeyframesView`，旧核不带计数器或尚未送出任何帧时整行隐藏，不打印 `0/0`。
+  `capture-stats.test.mjs` 新增 2 组断言（`npm test` 619 → 621）。
+  `tools/session_kick_page_probe.py` 新增 `keyframes_problem` 校验数值、格式与悬停文案
+  （`--self-test` 229 → 240，新增命中、计数不符、悬停数字不符、悬停缺说明、非键值对、
+  有帧缺行、无帧带行、无帧隐藏、缺计数器带行、无计数器隐藏、上一轮采样十一条）。本机合成源
+  跑出 `ok: the live status card counts the capture keyframes (4/143, /api/stats 4/143)`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）跑出 `(1/198, /api/stats 1/198)`，
+  均 `SESSION KICK PAGE PROBE: PASS`；把摘要卡数值写成固定 `9` 后重编前端，探针报
+  `FAIL: keyframes '9/264' disagrees with /api/stats '6/280'`，还原后构建哈希一致并 PASS；
+  `npm test` 621/621、`npm run build`、`npx tsc --noEmit` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.53。
 
 ## 4. Telegram 通知
 

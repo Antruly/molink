@@ -4,7 +4,11 @@ import { useTranslation } from 'react-i18next'
 import { fetchHostStats, postKickSession, type HostStats } from '../../lib/api'
 import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audio-stats'
 import { clipboardVerdict } from '../../lib/clipboard-stats'
-import { captureBackendView, capturePathView } from '../../lib/capture-stats'
+import {
+  captureBackendView,
+  captureKeyframesView,
+  capturePathView,
+} from '../../lib/capture-stats'
 import { inputVerdict } from '../../lib/input-stats'
 import { sessionDropTrend, sessionPressureCounts, sessionPressureNote, sessionStale } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
@@ -156,6 +160,10 @@ export function HostStatsSummary() {
   // rectangles) with the read-count explanation on hover. A core without a
   // change source hides the row instead of printing a dash.
   const capturePath = capturePathView(stats?.capture)
+  // How often the capture published a keyframe: a viewer asking for one or an
+  // encoder rebuild shows up here before the bandwidth spike is noticed. A
+  // core without the counters hides the row instead of printing 0/0.
+  const captureKeyframes = captureKeyframesView(stats?.capture)
 
   // Telegram alerts: only shown when the host says the bot is enabled, so a
   // core without a token (or without the feature) keeps the row hidden.
@@ -513,6 +521,19 @@ export function HostStatsSummary() {
               value: pipeline.grabs ?? 0,
               max: ((pipeline.grab_max_us ?? 0) / 1000).toFixed(1),
               skipped: pipeline.grab_skips ?? 0,
+            })}
+          />
+        ) : null}
+        {captureKeyframes ? (
+          // Lifetime keyframe count over the frames the capture published:
+          // the same two counters /api/stats.capture reports, so a stream
+          // that keeps rebuilding keyframes is visible without the log.
+          <Metric
+            label={t('stats.keyframes')}
+            value={`${captureKeyframes.keyframes}/${captureKeyframes.frames}`}
+            hint={t('stats.keyframesHint', {
+              frames: captureKeyframes.frames,
+              keyframes: captureKeyframes.keyframes,
             })}
           />
         ) : null}

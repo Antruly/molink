@@ -74,6 +74,10 @@ connects a protocol viewer from the same host:
     (damage watch / timer polling / DXGI), its encode P95 — and its grab P95
     when the source timed screen reads — matching `/api/stats`, hiding the
     rows the host cannot answer;
+  * the card's keyframes row prints the host's lifetime pair
+    `keyframes/frames` from `/api/stats.capture`, with both numbers repeated
+    on hover, and disappears on a core without the counters or a host that
+    has published no frame yet;
   * the card's overall load rows name the capture queue depth and the host
     memory peak since start on hover, matching `/api/stats.pipeline.queue_depth`
     and `/api/stats.totals.rss_peak_bytes`, hiding the queue row on a core
@@ -384,6 +388,11 @@ CAPTURE_PATH_SPREAD = (
 ENCODE_P95_LABEL = "编码耗时 P95"
 SEND_LATENCY_LABEL = "送出延迟 P95"
 SEND_LATENCY_HINT = "从采集完成到画面被送出宿主所耗时间的 P95，含编码与排队。"
+KEYFRAMES_LABEL = "关键帧"
+KEYFRAMES_HINT = (
+    "自启动累计送出 {frames} 帧画面，其中 {keyframes} 帧为关键帧；"
+    "首帧、编码器重建或观看端请求都会触发关键帧。"
+)
 GRAB_P95_LABEL = "抓屏耗时 P95"
 GRAB_HINT = (
     "窗口内抓屏 {value} 次，最慢 {max} ms；另有 {skipped} 个采样因服务器"
@@ -1205,6 +1214,49 @@ def send_latency_problem(
             f"send latency hover text {row.get('title')!r} is not "
             f"{SEND_LATENCY_HINT!r}"
         )
+    return None
+
+
+def keyframes_problem(
+    metrics: dict,
+    capture: dict | None,
+    seen: list[str] | None = None,
+    seen_titles: list[str] | None = None,
+) -> str | None:
+    """Why the card's keyframes row disagrees with `/api/stats`, or None.
+
+    The row prints the host's lifetime pair as `keyframes/frames`. A core that
+    does not report the counters, or a host that published no frame yet, must
+    hide the row instead of printing 0/0. The hover text repeats both numbers,
+    so it is accepted from an earlier poll the same way the value is.
+    """
+    data = capture or {}
+    row = metrics.get(KEYFRAMES_LABEL)
+    frames = int(data.get("frames") or 0)
+    raw_keyframes = data.get("keyframes")
+    if frames <= 0 or raw_keyframes is None:
+        if row is not None:
+            return (
+                f"page shows keyframes {row.get('value')!r} on a host with "
+                f"frames={frames} keyframes={raw_keyframes!r}"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no keyframes row although /api/stats reports "
+            f"{raw_keyframes}/{frames}"
+        )
+    got = str(row.get("value") or "").strip()
+    if not re.fullmatch(r"\d+/\d+", got):
+        return f"keyframes {got!r} is not a keyframes/frames pair"
+    keyframes = int(raw_keyframes)
+    want = f"{keyframes}/{frames}"
+    if got != want and (seen is None or got not in seen):
+        return f"keyframes {got!r} disagrees with /api/stats {want!r}"
+    want_title = KEYFRAMES_HINT.format(frames=frames, keyframes=keyframes)
+    title = str(row.get("title") or "")
+    if title != want_title and (seen_titles is None or title not in seen_titles):
+        return f"keyframes hover text {title!r} is not {want_title!r}"
     return None
 
 
@@ -2131,6 +2183,14 @@ def self_test() -> int:
         "measured": True, "grabs": 40, "grab_p95_us": 2500,
         "grab_max_us": 7400, "grab_skips": 3,
     }
+    keyframes_good = {
+        KEYFRAMES_LABEL: {
+            "value": "3/58",
+            "title": KEYFRAMES_HINT.format(frames=58, keyframes=3),
+        }
+    }
+    keyframes_capture = {"frames": 58, "keyframes": 3}
+    keyframes_stale_capture = {"frames": 70, "keyframes": 4}
     queue_good = {QUEUE_LABEL: {"value": "3", "title": "3"}}
     queue_pipeline = {"measured": True, "queue_depth": 3}
     memory_good = {
@@ -2783,6 +2843,47 @@ def self_test() -> int:
             {SEND_LATENCY_LABEL: {"value": "soon", "title": SEND_LATENCY_HINT}},
             send_pipeline) is not None,
          "a send latency that is not a millisecond reading is refused"),
+        (keyframes_problem(keyframes_good, keyframes_capture) is None,
+         "the keyframes row matches the host's lifetime counter pair"),
+        (keyframes_problem(
+            {KEYFRAMES_LABEL: {
+                "value": "9/58",
+                "title": KEYFRAMES_HINT.format(frames=58, keyframes=3),
+            }}, keyframes_capture) is not None,
+         "a keyframes count disagreeing with /api/stats is refused"),
+        (keyframes_problem(
+            {KEYFRAMES_LABEL: {
+                "value": "3/58",
+                "title": KEYFRAMES_HINT.format(frames=58, keyframes=9),
+            }}, keyframes_capture) is not None,
+         "a keyframes hover stating a different count is refused"),
+        (keyframes_problem(
+            {KEYFRAMES_LABEL: {"value": "3/58", "title": "3/58"}},
+            keyframes_capture) is not None,
+         "a keyframes hover missing the explanation is refused"),
+        (keyframes_problem(
+            {KEYFRAMES_LABEL: {
+                "value": "3", "title": KEYFRAMES_HINT.format(frames=58, keyframes=3),
+            }}, keyframes_capture) is not None,
+         "a keyframes value that is not a pair is refused"),
+        (keyframes_problem({}, keyframes_capture) is not None,
+         "a missing keyframes row on a host with frames is refused"),
+        (keyframes_problem(keyframes_good, {"frames": 0, "keyframes": 0})
+         is not None,
+         "a keyframes row on a host with no frames yet is refused"),
+        (keyframes_problem({}, {"frames": 0, "keyframes": 0}) is None,
+         "a host with no frames yet hides keyframes and passes"),
+        (keyframes_problem(
+            keyframes_good, {"frames": 58, "keyframes": None}) is not None,
+         "a keyframes row on a core that does not report the counters is "
+         "refused"),
+        (keyframes_problem({}, {"frames": 58}) is None,
+         "a core without keyframe counters hides the row and passes"),
+        (keyframes_problem(
+            keyframes_good, keyframes_stale_capture,
+            ["3/58"], [KEYFRAMES_HINT.format(frames=58, keyframes=3)]) is None,
+         "a keyframes pair from one poll earlier passes when the host "
+         "reported it"),
         (grab_p95_problem(grab_good, grab_pipeline) is None,
          "the grab P95 row carries the read count, slowest read and skips"),
         (grab_p95_problem(
@@ -3399,6 +3500,8 @@ async def run(args: argparse.Namespace) -> int:
             seen_grab_titles: list[str] = []
             seen_queue: list[str] = []
             seen_age: list[str] = []
+            seen_keyframes: list[str] = []
+            seen_keyframe_titles: list[str] = []
 
             async def diagnostics_ready():
                 metrics = await cdp.eval(METRICS_JS)
@@ -3429,6 +3532,15 @@ async def run(args: argparse.Namespace) -> int:
                         if len(seen_grab) > 40:
                             del seen_grab[0]
                             del seen_grab_titles[0]
+                frames = int(capture.get("frames") or 0)
+                raw_keyframes = capture.get("keyframes")
+                if frames > 0 and raw_keyframes is not None:
+                    seen_keyframes.append(f"{int(raw_keyframes)}/{frames}")
+                    seen_keyframe_titles.append(KEYFRAMES_HINT.format(
+                        frames=frames, keyframes=int(raw_keyframes)))
+                    if len(seen_keyframes) > 40:
+                        del seen_keyframes[0]
+                        del seen_keyframe_titles[0]
                 problem = (
                     capture_backend_problem(metrics, capture)
                     or input_backend_problem(metrics, input_stats)
@@ -3437,6 +3549,10 @@ async def run(args: argparse.Namespace) -> int:
                     or send_latency_problem(metrics, pipeline, seen_age)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
+                    )
+                    or keyframes_problem(
+                        metrics, capture, seen_keyframes,
+                        seen_keyframe_titles,
                     )
                     or queue_problem(metrics, pipeline, seen_queue)
                     or memory_peak_problem(metrics, totals)
@@ -3466,6 +3582,10 @@ async def run(args: argparse.Namespace) -> int:
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
                     )
+                    or keyframes_problem(
+                        metrics, capture, seen_keyframes,
+                        seen_keyframe_titles,
+                    )
                     or queue_problem(metrics, pipeline, seen_queue)
                     or memory_peak_problem(metrics, totals)
                     or uptime_problem(metrics, totals)
@@ -3481,6 +3601,7 @@ async def run(args: argparse.Namespace) -> int:
                 queue_row = metrics.get(QUEUE_LABEL) or {}
                 memory_row = metrics.get(MEMORY_LABEL) or {}
                 uptime_row = metrics.get(UPTIME_LABEL) or {}
+                keyframes_row = metrics.get(KEYFRAMES_LABEL) or {}
                 ok(f"the live status card names the capture backend "
                    f"({backend_row.get('value')}, hover "
                    f"{backend_row.get('title')!r}, /api/stats backend "
@@ -3505,6 +3626,9 @@ async def run(args: argparse.Namespace) -> int:
                 ok(f"the live status card shows the host uptime "
                    f"({uptime_row.get('value')}, /api/stats uptime_ms "
                    f"{totals.get('uptime_ms')})")
+                ok(f"the live status card counts the capture keyframes "
+                   f"({keyframes_row.get('value')}, /api/stats "
+                   f"{capture.get('keyframes')}/{capture.get('frames')})")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count
