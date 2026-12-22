@@ -600,6 +600,18 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: session #1 does not show '暂无客户端上报' before the viewer reports a sample`，
   还原后 PASS；`npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.45。
+- 0.13.46 在摘要卡表头补上「采集中 / 空闲」状态标：`HostStatsSummary` 在拿到
+  `/api/stats` 读数后按 `pipeline.measured` 显示完整卡片同一对词 `stats.live`
+  （「采集中」）或 `stats.idle`（「空闲」），带 `data-live-state` 供探针定位；尚未拿到
+  读数时不渲染，避免把首次轮询误读成空闲。`tools/session_kick_page_probe.py` 新增
+  `live_state_problem` 校验该标记的属性、文案与 `/api/stats.pipeline.measured` 一致
+  （`--self-test` 191 → 197，新增实测/未实测通过、属性不符、缺字段、缺标记、文案不符
+  六条）。本机合成源跑出 `ok: the card header shows the live-state chip (采集中,
+  /api/stats measured True)`，真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）
+  同样 `SESSION KICK PAGE PROBE: PASS`；把标记改成不渲染的变异重编前端后探针报
+  `FAIL: card header shows no live-state chip although /api/stats reports measured=True`，
+  还原后 PASS；`npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.46。
 
 ## 4. Telegram 通知
 
