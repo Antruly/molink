@@ -675,7 +675,14 @@ export function HostStatsSummary() {
                     >
                       {t('stats.rtt', { value: session.viewer.rtt_ms })}
                     </span>
-                  ) : null}
+                  ) : (
+                    // Same placeholder as the full stats card until this
+                    // viewer sends its first health sample: an empty slot
+                    // read as a missing row instead of a silent viewer.
+                    <span className="shrink-0" data-session-noviewer="">
+                      {t('stats.noViewer')}
+                    </span>
+                  )}
                   {session.first_frame_ms > 0 ? (
                     <span
                       className="shrink-0 tabular-nums"

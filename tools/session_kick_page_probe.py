@@ -28,8 +28,10 @@ connects a protocol viewer from the same host:
     stream frames and bytes this viewer received, and the audio packets and
     bytes when hello asked for the audio channel — in the same units as
     `/api/stats`, and hides a channel the connection does not carry;
-  * that row prints the viewer's reported round-trip time and the host's
-    first-frame latency once each exists, matching `/api/stats`;
+  * that row prints the viewer's reported round-trip time once a health sample
+    exists (showing the full card's `暂无客户端上报` placeholder before that)
+    and the host's first-frame latency once a frame was sent, matching
+    `/api/stats`;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, showing the full card's `暂无输入` placeholder while no
     event has arrived yet;
@@ -158,6 +160,7 @@ ROWS_JS = r"""(() => {
     const video = row.querySelector('[data-session-video]');
     const audio = row.querySelector('[data-session-audio]');
     const rtt = row.querySelector('[data-session-rtt]');
+    const noViewer = row.querySelector('[data-session-noviewer]');
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
     const noInput = row.querySelector('[data-session-noinput]');
@@ -188,6 +191,8 @@ ROWS_JS = r"""(() => {
       audioText: audio ? (audio.textContent || '').trim() : '',
       rtt: rtt ? (rtt.getAttribute('data-session-rtt') || '') : null,
       rttText: rtt ? (rtt.textContent || '').trim() : '',
+      noViewer: noViewer !== null,
+      noViewerText: noViewer ? (noViewer.textContent || '').trim() : '',
       firstFrame: firstFrame
         ? (firstFrame.getAttribute('data-session-firstframe') || '')
         : null,
@@ -312,6 +317,7 @@ MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
 UPTIME_LABEL = "运行时长"
 NO_INPUT_TEXT = "暂无输入"
+NO_VIEWER_TEXT = "暂无客户端上报"
 NO_SESSIONS_TEXT = "当前没有连接。"
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
@@ -399,6 +405,8 @@ def session_rows(raw) -> list[dict]:
                         else None
                     ),
                     "rtt_text": str(item.get("rttText") or ""),
+                    "no_viewer": bool(item.get("noViewer")),
+                    "no_viewer_text": str(item.get("noViewerText") or ""),
                     "first_frame": (
                         int(item["firstFrame"])
                         if item.get("firstFrame") not in (None, "")
@@ -1296,8 +1304,9 @@ def uptime_problem(metrics: dict, totals: dict | None) -> str | None:
 
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
-    None. The line appears only after the viewer sent a health sample; before
-    that the row must stay quiet rather than print a made-up 0 ms."""
+    None. Before the viewer sends its first health sample the row carries the
+    full card's `暂无客户端上报` placeholder; once a sample arrives that
+    placeholder gives way to the reported round-trip."""
     viewer = session.get("viewer") or {}
     reported = int(viewer.get("age_ms") or 0) > 0
     rtt = row.get("rtt")
@@ -1306,7 +1315,20 @@ def rtt_problem(row: dict, session: dict) -> str | None:
             return (
                 f"row prints RTT {rtt} ms before the viewer reported a sample"
             )
+        if not row.get("no_viewer"):
+            return (
+                "row hides the no-viewer placeholder before the viewer "
+                "reports a sample"
+            )
+        text = row.get("no_viewer_text") or ""
+        if text != NO_VIEWER_TEXT:
+            return (
+                f"row no-viewer placeholder text {text!r} is not "
+                f"{NO_VIEWER_TEXT!r}"
+            )
         return None
+    if row.get("no_viewer"):
+        return "row still prints the no-viewer placeholder after the viewer reported"
     want = int(viewer.get("rtt_ms") or 0)
     if rtt is None:
         return f"row shows no RTT although the viewer reported {want} ms"
@@ -1637,10 +1659,12 @@ def self_test() -> int:
         "stream_bytes": 4096,
     }
     legacy_video_session = {"channels": {"video": True, "audio": False}}
-    def rrow(rtt: str | None = "42", rtt_text: str = "RTT 42 ms"):
+    def rrow(rtt: str | None = "42", rtt_text: str = "RTT 42 ms",
+             no_viewer: bool = False, no_viewer_text: str = ""):
         return session_rows([{
             "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
             "kickId": "7", "rtt": rtt, "rttText": rtt_text,
+            "noViewer": no_viewer, "noViewerText": no_viewer_text,
         }])[0]
     reported_session = {"viewer": {"age_ms": 350, "rtt_ms": 42}}
     unreported_session = {"viewer": {"age_ms": 0, "rtt_ms": 0}}
@@ -1946,10 +1970,22 @@ def self_test() -> int:
          "a row RTT that disagrees with /api/stats is refused"),
         (rtt_problem(rrow(rtt_text="42 ms"), reported_session) is not None,
          "a row RTT printed without its unit label is refused"),
+        (rtt_problem(rrow(no_viewer=True, no_viewer_text=NO_VIEWER_TEXT),
+                     reported_session) is not None,
+         "a row keeping the no-viewer placeholder after a report is refused"),
         (rtt_problem(rrow(), unreported_session) is not None,
          "a row printing RTT before the viewer reported is refused"),
-        (rtt_problem(rrow(rtt=None, rtt_text=""), unreported_session) is None,
-         "a session with no viewer report shows no RTT and passes"),
+        (rtt_problem(rrow(rtt=None, rtt_text=""), unreported_session)
+         is not None,
+         "a row without the no-viewer placeholder before a report is refused"),
+        (rtt_problem(rrow(rtt=None, rtt_text="", no_viewer=True,
+                          no_viewer_text="无上报"), unreported_session)
+         is not None,
+         "a no-viewer placeholder with another word than the full card is refused"),
+        (rtt_problem(rrow(rtt=None, rtt_text="", no_viewer=True,
+                          no_viewer_text=NO_VIEWER_TEXT), unreported_session)
+         is None,
+         "a session with no viewer report shows 暂无客户端上报 and passes"),
         (first_frame_problem(frow(), framed_session) is None,
          "a row printing the host's first frame latency in ms passes"),
         (first_frame_problem(frow(first_frame=None, first_frame_text=""),
@@ -2989,8 +3025,9 @@ async def run(args: argparse.Namespace) -> int:
                    "audio, which hello did not ask for")
 
             # The row also prints the viewer's own round-trip once the viewer
-            # reports a health sample; before any sample it must stay silent
-            # instead of printing a made-up 0 ms.
+            # reports a health sample; before any sample it must carry the
+            # full card's `暂无客户端上报` placeholder instead of a made-up
+            # 0 ms or an empty slot.
             rows = await page_rows()
             mine = [row for row in rows if row["id"] == session_id]
             if not mine or mine[0]["rtt"] is not None:
@@ -2998,8 +3035,16 @@ async def run(args: argparse.Namespace) -> int:
                     f"session #{session_id} shows an RTT before the viewer "
                     f"reported one (row {mine[0] if mine else None!r})"
                 )
+            elif (not mine[0]["no_viewer"]
+                  or mine[0]["no_viewer_text"] != NO_VIEWER_TEXT):
+                fail(
+                    f"session #{session_id} does not show "
+                    f"'{NO_VIEWER_TEXT}' before the viewer reports a sample "
+                    f"(row {mine[0] if mine else None!r})"
+                )
             else:
-                ok("the session row shows no RTT before the viewer reports one")
+                ok(f"the session row shows '{NO_VIEWER_TEXT}' before the "
+                   "viewer reports a sample")
 
             await ws.send(json.dumps({
                 "type": "viewer", "fps": 30, "dropped": 0, "rx": 12000,
@@ -3038,9 +3083,15 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 session = authed[0]
                 row = [r for r in rows if r["id"] == session_id][0]
+                if row["no_viewer"]:
+                    fail(
+                        f"session #{session_id} keeps the '{NO_VIEWER_TEXT}' "
+                        f"placeholder after the viewer reported (row {row!r})"
+                    )
                 ok(f"the session row shows the viewer's reported RTT "
                    f"({row['rtt_text']}, /api/stats "
-                   f"{session['viewer']['rtt_ms']} ms)")
+                   f"{session['viewer']['rtt_ms']} ms) and replaces "
+                   f"'{NO_VIEWER_TEXT}'")
 
             # The host records how long it took from accepting this viewer
             # to putting its first frame on the wire; the row prints that in
