@@ -57,6 +57,9 @@ connects a protocol viewer from the same host:
     own capture-state word, with the shared hover hint, matching
     `/api/stats.pipeline.since_frame_ms` and `.state`, and stay hidden on a
     core that reports neither;
+  * the card header carries the full card's live/idle chip (`采集中` / `空闲`)
+    matching `/api/stats.pipeline.measured`, so a host that has not measured a
+    capture window yet reads as idle instead of looking like a stalled one;
   * the card's loopback audio rows name the hub format, listeners, bitrate and
     quality profile when available (or the host's reason when down), matching
     `/api/stats.audio`, and stay hidden on a core without the block;
@@ -241,6 +244,15 @@ METRICS_JS = r"""(() => {
   return metrics;
 })()"""
 
+LIVE_JS = r"""(() => {
+  const node = document.querySelector('[data-live-state]');
+  return {
+    present: node !== null,
+    state: node ? (node.getAttribute('data-live-state') || '') : '',
+    text: node ? (node.textContent || '').trim() : '',
+  };
+})()"""
+
 # The zh-CN labels and hover text of the two capture liveness rows, matching
 # `stats.frameAge`, `stats.liveness` and `stats.livenessHint` in zh-CN.json.
 FRAME_AGE_LABEL = "最后一帧"
@@ -316,6 +328,8 @@ QUEUE_LABEL = "队列深度"
 MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
 UPTIME_LABEL = "运行时长"
+# The header chip's two words, matching `stats.live` / `stats.idle` in zh-CN.json.
+LIVE_STATE_LABELS = {"live": "采集中", "idle": "空闲"}
 NO_INPUT_TEXT = "暂无输入"
 NO_VIEWER_TEXT = "暂无客户端上报"
 NO_SESSIONS_TEXT = "当前没有连接。"
@@ -833,6 +847,37 @@ def liveness_problem(metrics: dict, pipeline: dict) -> str | None:
         return (
             f"capture state hover text {row.get('title')!r} is not the "
             "shared liveness hint"
+        )
+    return None
+
+
+def live_state_problem(view: dict, pipeline: dict) -> str | None:
+    """Why the card header's live/idle chip disagrees with `/api/stats`, or None.
+
+    The full card pairs the host's `pipeline.measured` flag with two words:
+    `采集中` once a capture window was measured, `空闲` before that. The
+    summary card's header must carry the same chip and the same word for the
+    same flag, and must not print either word before a reading landed.
+    """
+    measured = bool(pipeline.get("measured"))
+    want_state = "live" if measured else "idle"
+    want_text = LIVE_STATE_LABELS[want_state]
+    if not view.get("present"):
+        return (
+            "card header shows no live-state chip although /api/stats "
+            f"reports measured={measured}"
+        )
+    state = str(view.get("state") or "")
+    if state != want_state:
+        return (
+            f"live-state chip reports {state!r} although /api/stats "
+            f"reports measured={measured}"
+        )
+    text = str(view.get("text") or "")
+    if text != want_text:
+        return (
+            f"live-state chip text {text!r} is not {want_text!r} "
+            f"(measured={measured})"
         )
     return None
 
@@ -2497,6 +2542,30 @@ def self_test() -> int:
                 "title": "none" + INPUT_UNAVAILABLE_SUFFIX,
             }}, {"backend": "none", "available": False}) is None,
          "an unavailable injector without a note keeps the plain value hover"),
+        (live_state_problem(
+            {"present": True, "state": "live", "text": "采集中"},
+            {"measured": True}) is None,
+         "a measured capture window shows 采集中 in the header chip"),
+        (live_state_problem(
+            {"present": True, "state": "idle", "text": "空闲"},
+            {"measured": False}) is None,
+         "an unmeasured capture window shows 空闲 in the header chip"),
+        (live_state_problem(
+            {"present": True, "state": "idle", "text": "空闲"},
+            {"measured": True}) is not None,
+         "空闲 on a measured window is refused"),
+        (live_state_problem(
+            {"present": True, "state": "live", "text": "采集中"},
+            {}) is not None,
+         "采集中 on a core that does not report measured is refused"),
+        (live_state_problem(
+            {"present": False, "state": "", "text": ""},
+            {"measured": True}) is not None,
+         "a missing header chip on a reporting host is refused"),
+        (live_state_problem(
+            {"present": True, "state": "live", "text": "实时"},
+            {"measured": True}) is not None,
+         "a header chip with another word than the full card is refused"),
     ]
     failed = 0
     for ok, title in checks:
@@ -2842,6 +2911,36 @@ async def run(args: argparse.Namespace) -> int:
                    f"({state.get('value')}, /api/stats state "
                    f"{pipeline.get('state')!r}, since_frame_ms "
                    f"{pipeline.get('since_frame_ms')} ms)")
+
+            # The card header also carries the full card's live/idle chip:
+            # 采集中 once the host measured a capture window, 空闲 before
+            # that, with the same word for the same /api/stats.pipeline flag.
+            async def live_state_ready():
+                view = await cdp.eval(LIVE_JS)
+                pipeline = get_json(
+                    core.port, "/api/stats", token
+                ).get("pipeline") or {}
+                if live_state_problem(view, pipeline) is not None:
+                    return None
+                return view, pipeline
+
+            try:
+                live_view, live_pipeline = await wait_for(
+                    live_state_ready, "the header live-state chip", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                live_view = await cdp.eval(LIVE_JS)
+                live_pipeline = get_json(
+                    core.port, "/api/stats", token
+                ).get("pipeline") or {}
+                fail(
+                    live_state_problem(live_view, live_pipeline)
+                    or "the live status card header has no live-state chip"
+                )
+            else:
+                ok(f"the card header shows the live-state chip "
+                   f"({live_view.get('text')}, /api/stats measured "
+                   f"{bool(live_pipeline.get('measured'))})")
 
             # The live status card also names the loopback hub: format and
             # listener count when audio is up (with its bitrate and profile),

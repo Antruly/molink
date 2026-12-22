@@ -214,6 +214,22 @@ export function HostStatsSummary() {
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
           {t('simple.liveStatus')}
         </span>
+        {stats ? (
+          // The full stats card's header chip, in its own two words: whether
+          // the host has a measured capture window (`采集中`) or not yet
+          // (`空闲`). Shown only after a reading landed, so the first poll
+          // does not read as idle; the attribute lets the page probe find it.
+          <span
+            className={`shrink-0 rounded border px-1 text-[10px] leading-4 ${
+              measured
+                ? 'border-accent/40 text-accent'
+                : 'border-line-soft text-muted'
+            }`}
+            data-live-state={measured ? 'live' : 'idle'}
+          >
+            {measured ? t('stats.live') : t('stats.idle')}
+          </span>
+        ) : null}
         <button
           type="button"
           className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted transition hover:bg-panel hover:text-ink"
