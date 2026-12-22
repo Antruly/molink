@@ -13,6 +13,7 @@
 #include "capture/av1_encoder.h"
 #include "capture/av1_frame.h"
 #include "capture/dirty_rects.h"
+#include "capture/tile_pack_dp.h"
 #include "capture/tile_scale.h"
 #include "compression.h"
 
@@ -248,83 +249,33 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
     return;
   }
 
-  // Merge each row's changed cells into runs, then stack runs with the same
-  // column range vertically into one rectangle. This is the same shape rule
-  // the viewer applies to a tile clock request, so a full-screen refresh
-  // travels as a handful of big blobs (often one) instead of tiny tiles.
-  struct run {
-    uint32_t cx0 = 0;
-    uint32_t cx1 = 0;
-    uint32_t row0 = 0;
-    uint32_t row1 = 0;
-    bool open = false;
-  };
-  std::vector<run> active;
-  for (uint32_t ty = 0; ty <= rows; ++ty) {
-    std::vector<std::pair<uint32_t, uint32_t>> row_runs;
-    if (ty < rows) {
-      for (uint32_t cx = 0; cx < cols;) {
-        if (changed[static_cast<std::size_t>(ty) * cols + cx] == 0) {
-          ++cx;
-          continue;
+  // Optimal merged rectangles: cells are merged only when it pays off.
+  // Measured cost model: every blob pays a fixed pack/send overhead, every
+  // covered cell pays for its pixels (merged boxes re-send interior cells).
+  // Below 10 changed cells merging is never worth the extra bandwidth, so
+  // the cells travel as they are (and keyframe escalation is left to the
+  // adaptive pack controller, never below 50 cells).
+  int changed_cells = 0;
+  for (uint8_t v : changed) changed_cells += v ? 1 : 0;
+  constexpr int kMergeMinCells = 10;
+  if (changed_cells < kMergeMinCells) {
+    for (uint32_t ty = 0; ty < rows; ++ty) {
+      for (uint32_t cx = 0; cx < cols; ++cx) {
+        if (changed[static_cast<std::size_t>(ty) * cols + cx] != 0) {
+          emit(cx, ty, cx, ty);
         }
-        uint32_t end = cx + 1;
-        while (end < cols &&
-               changed[static_cast<std::size_t>(ty) * cols + end] != 0) {
-          ++end;
-        }
-        row_runs.emplace_back(cx, end - 1);
-        cx = end;
       }
     }
-    std::vector<run> next;
-    for (const run& previous_run : active) {
-      bool extended = false;
-      if (ty < rows) {
-        for (const auto& [start, end] : row_runs) {
-          if (start == previous_run.cx0 && end == previous_run.cx1) {
-            run grown = previous_run;
-            grown.row1 = ty;
-            next.push_back(grown);
-            extended = true;
-            break;
-          }
-        }
-      }
-      if (!extended) {
-        emit(previous_run.cx0, previous_run.row0, previous_run.cx1,
-             previous_run.row1);
-      }
-    }
-    if (ty < rows) {
-      for (const auto& [start, end] : row_runs) {
-        bool carried = false;
-        for (const run& grown : next) {
-          if (grown.cx0 == start && grown.cx1 == end) {
-            carried = true;
-            break;
-          }
-        }
-        if (carried) continue;
-        bool was_active = false;
-        for (const run& previous_run : active) {
-          if (previous_run.cx0 == start && previous_run.cx1 == end) {
-            was_active = true;
-            break;
-          }
-        }
-        if (was_active) continue;
-        run fresh;
-        fresh.cx0 = start;
-        fresh.cx1 = end;
-        fresh.row0 = ty;
-        fresh.row1 = ty;
-        fresh.open = true;
-        next.push_back(fresh);
-      }
-    }
-    active = std::move(next);
+    return;
   }
+  const tile_pack_cost pack_cost{/*blob_cost=*/1.0, /*cell_cost=*/0.25};
+  const std::vector<tile_pack_rect> merged = plan_tile_pack(
+      static_cast<int>(rows), static_cast<int>(cols), changed, pack_cost);
+  for (const tile_pack_rect& rect : merged) {
+    emit(static_cast<uint32_t>(rect.col0), static_cast<uint32_t>(rect.row0),
+         static_cast<uint32_t>(rect.col1), static_cast<uint32_t>(rect.row1));
+  }
+
 }
 
 double tiles_coverage(const std::vector<protocol::tile_blob>& tiles,
