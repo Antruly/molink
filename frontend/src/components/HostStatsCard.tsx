@@ -15,7 +15,11 @@ import {
 import { captureChipHint, capturePathView } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
-import { sessionPressure } from '../lib/host-congestion'
+import {
+  sessionDropTrend,
+  sessionPressure,
+  sessionStale,
+} from '../lib/host-congestion'
 import {
   formatKbps,
   inputAgo,
@@ -448,7 +452,7 @@ export function HostStatsCard() {
       {stats.sessions.length > 0 ? (
         <div className="mt-3 space-y-1 border-t border-line/70 pt-2">
           {stats.sessions.map((session) => {
-            const stale = session.viewer.age_ms > 6000
+            const stale = sessionStale(session.viewer.age_ms)
             const pressure = sessionPressure(session)
             const pressureNote =
               pressure === 'drops'
@@ -466,7 +470,7 @@ export function HostStatsCard() {
                         value: Math.round(session.backlog_bytes / 1024),
                       })
                     : ''
-            const trend = session.drop_rate_per_min ?? null
+            const trend = sessionDropTrend(session)
             // Which rung the host is actually encoding for this viewer, and
             // what it is receiving now. Two viewers can sit on different
             // codecs, so this is per session.
@@ -575,11 +579,11 @@ export function HostStatsCard() {
                       queue: Math.round((session.backlog_bytes ?? 0) / 1024),
                       control: session.control_backlog_bytes ?? 0,
                     })}
-                    {trend === null || (session.egress_drops ?? 0) === 0
+                    {trend === null
                       ? null
-                      : trend > 0
-                        ? ` · ${t('stats.dropRate', { value: trend })}`
-                        : ` · ${t('stats.dropSettled')}`}
+                      : trend === 'settled'
+                        ? ` · ${t('stats.dropSettled')}`
+                        : ` · ${t('stats.dropRate', { value: trend.rate })}`}
                   </div>
                 ) : null}
               </div>

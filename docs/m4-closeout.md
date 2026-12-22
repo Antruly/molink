@@ -548,6 +548,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   固定写成 9 小时的变异重编前端后探针报
   `FAIL: uptime '9h 0m' is ahead of /api/stats uptime_ms 19570`，还原后 PASS；
   `npm run build` 通过、`check-version-sources` 报 0.13.41。
+- 0.13.42 在摘要卡给会话行补上数据过期标记与丢帧速率文案：`HostStatsSummary` 对
+  `viewer.age_ms > 6000` 的会话追加 `数据过期`，并按宿主窗口丢帧率在累计丢帧后追加
+  `N 帧/分`（窗口归零时显示「当前不再丢帧」），与完整卡片 `HostStatsCard` 共用抽到
+  `frontend/src/lib/host-congestion.ts` 的 `sessionStale` / `sessionDropTrend`
+  （`VIEWER_STALE_MS = 6000`），`host-congestion.test.mjs` 新增 2 组断言（`npm test`
+  616 → 618）。`tools/session_kick_page_probe.py` 追加会话行过期/丢帧趋势断言
+  （`--self-test` 169 → 181），探针在停报健康 7 秒后跑出
+  `ok: the session row marks the viewer stale after seven silent seconds ('数据过期', /api/stats viewer age_ms 11266)`，
+  恢复上报后跑出 `ok: the session row clears the stale marker once the viewer reports health again`，
+  安静会话跑出 `ok: the quiet session row carries no drop trend (egress_drops 0)`；
+  本机合成源与真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）均
+  `SESSION KICK PAGE PROBE: PASS`；`npm run build` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.42。
 
 ## 4. Telegram 通知
 

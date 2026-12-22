@@ -69,3 +69,26 @@ export function sessionPressureCounts(
   if (drops === 0 && backlog === 0 && control === 0) return null
   return { drops, queueKiB: Math.round(backlog / 1024), control }
 }
+
+/// A viewer whose last health sample is older than this is shown as stale in
+/// both stats cards. A live viewer reports every second, so six seconds means
+/// the numbers beside it describe a viewer that stopped answering rather than
+/// a slow poll.
+export const VIEWER_STALE_MS = 6000
+
+export function sessionStale(ageMs?: number): boolean {
+  return Number.isFinite(ageMs) && ageMs! > VIEWER_STALE_MS
+}
+
+/// How the session row narrates the host's windowed drop rate next to the
+/// lifetime counts: a live rate while frames are still being lost, `settled`
+/// once the lifetime count is non-zero but the host's window reads zero, and
+/// nothing when no frame was lost or the core does not report a rate.
+export type DropTrend = { rate: number } | 'settled'
+
+export function sessionDropTrend(pressure: SessionPressure): DropTrend | null {
+  const drops = pressure.egress_drops ?? 0
+  const rate = pressure.drop_rate_per_min
+  if (drops <= 0 || rate === undefined || !Number.isFinite(rate)) return null
+  return rate > 0 ? { rate } : 'settled'
+}
