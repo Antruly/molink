@@ -22,6 +22,7 @@ import {
   memorySize,
   streamSummary,
   trafficSize,
+  uptimeSpan,
 } from '../lib/host-stream'
 import {
   telegramBindPhase,
@@ -31,17 +32,6 @@ import {
 } from '../lib/telegram-stats'
 import { sessionTransport } from '../lib/transport-stats'
 import { useAppStore } from '../store/app'
-
-function duration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m ${seconds % 60}s`
-  return `${seconds}s`
-}
 
 function percent(ratio: number): string {
   if (!Number.isFinite(ratio) || ratio <= 0) return '0%'
@@ -168,7 +158,7 @@ export function HostStatsCard() {
           {pipeline.measured ? t('stats.live') : t('stats.idle')}
         </span>
         <span className="text-[10px] text-muted/80">
-          {t('stats.uptime', { value: duration(totals.uptime_ms) })}
+          {t('stats.uptime', { value: uptimeSpan(totals.uptime_ms) })}
         </span>
         <button
           type="button"

@@ -6,7 +6,7 @@ import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audi
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { captureBackendView, capturePathView } from '../../lib/capture-stats'
 import { sessionPressureCounts } from '../../lib/host-congestion'
-import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize } from '../../lib/host-stream'
+import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
   telegramBindPhase,
@@ -259,6 +259,15 @@ export function HostStatsSummary() {
             totals ? `${totals.authenticated_sessions}/${totals.sessions}` : '—'
           }
         />
+        {totals?.uptime_ms !== undefined ? (
+          // How long this host process has been up, in the same words as the
+          // full stats card; an older core without the field hides the row
+          // instead of printing a dash or a made-up start time.
+          <Metric
+            label={t('stats.uptimeLabel')}
+            value={uptimeSpan(totals.uptime_ms)}
+          />
+        ) : null}
         {pipeline?.queue_depth !== undefined ? (
           // Frames captured but not yet encoded: a non-zero reading explains
           // why the capture and encode rates diverge before drops show up.
