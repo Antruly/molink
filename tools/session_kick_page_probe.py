@@ -40,6 +40,9 @@ connects a protocol viewer from the same host:
     `/api/stats.capture.running` is false) and carries the home screen chip's
     hover text: the backend name, or the host's reason on a synthetic fallback,
     matching `/api/stats.capture`;
+  * the card's input backend row names the injector, marked ` (不可用)` when
+    `/api/stats.input.available` is not true, with the host's own reason on
+    hover, and disappears on a core without the block;
   * the card's capture liveness rows print the last frame age and the host's
     own capture-state word, with the shared hover hint, matching
     `/api/stats.pipeline.since_frame_ms` and `.state`, and stay hidden on a
@@ -268,6 +271,8 @@ GRAB_HINT = (
 BACKEND_LABEL = "采集后端"
 CAPTURE_BACKEND_HINT_PREFIX = "采集后端："
 CAPTURE_STOPPED_SUFFIX = " (未运行)"
+INPUT_BACKEND_LABEL = "输入后端"
+INPUT_UNAVAILABLE_SUFFIX = " (不可用)"
 QUEUE_LABEL = "队列深度"
 MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
@@ -1095,6 +1100,45 @@ def capture_backend_problem(metrics: dict, capture: dict | None) -> str | None:
     return None
 
 
+def input_backend_problem(
+    metrics: dict, input_stats: dict | None
+) -> str | None:
+    """Why the card's input backend row disagrees with `/api/stats`, or None.
+
+    Same words as the full stats card: the backend name, marked ` (不可用)`
+    when `/api/stats.input.available` is not true, and the host's own reason
+    on hover. A core without the block (or with an empty backend) hides the
+    row instead of printing a dash.
+    """
+    row = metrics.get(INPUT_BACKEND_LABEL)
+    input_stats = input_stats or {}
+    backend = str(input_stats.get("backend") or "").strip()
+    if backend == "":
+        if row is not None:
+            return (
+                f"input backend {row.get('value')!r} is printed on a host "
+                "that reports no input backend"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no input backend row although /api/stats reports "
+            f"{backend!r}"
+        )
+    want = backend
+    if input_stats.get("available") is not True:
+        want = f"{backend}{INPUT_UNAVAILABLE_SUFFIX}"
+    value = str(row.get("value") or "").strip()
+    if value != want:
+        return f"input backend {value!r} is not {want!r}"
+    note = str(input_stats.get("note") or "").strip()
+    want_title = note if note != "" else want
+    title = str(row.get("title") or "").strip()
+    if title != want_title:
+        return f"input backend hover text {title!r} is not {want_title!r}"
+    return None
+
+
 def parse_memory(text: str) -> tuple[float, float] | None:
     """Mirror of `memorySize` in host-stream.ts: printed size in MiB and the
     half-width of the printed unit, so roundings compare instead of strings."""
@@ -1543,6 +1587,20 @@ def self_test() -> int:
             "value": "synthetic",
             "title": "capture disabled by configuration",
         }
+    }
+    input_backend_good = {
+        INPUT_BACKEND_LABEL: {"value": "x11-xtest", "title": "x11-xtest"}
+    }
+    input_backend_stats = {"backend": "x11-xtest", "available": True}
+    input_backend_unavailable = {
+        INPUT_BACKEND_LABEL: {
+            "value": "none" + INPUT_UNAVAILABLE_SUFFIX,
+            "title": "input disabled by configuration",
+        }
+    }
+    input_backend_note = {
+        "backend": "none", "available": False,
+        "note": "input disabled by configuration",
     }
     silent_session = {
         "channels": {"video": False, "audio": True}, "audio_packets": 20,
@@ -2063,6 +2121,41 @@ def self_test() -> int:
             {BACKEND_LABEL: {"value": "x11-shm", "title": "x11-shm"}},
             {"backend": "x11-shm", "running": True}) is None,
          "an older core without available keeps the plain value hover"),
+        (input_backend_problem(input_backend_good, input_backend_stats) is None,
+         "the input backend row names the injector"),
+        (input_backend_problem(
+            input_backend_unavailable, input_backend_note) is None,
+         "an unavailable injector is marked with the host's reason on hover"),
+        (input_backend_problem(
+            {INPUT_BACKEND_LABEL: {"value": "none", "title": "none"}},
+            input_backend_note) is not None,
+         "an unavailable injector without the marker is refused"),
+        (input_backend_problem(
+            {INPUT_BACKEND_LABEL: {
+                "value": "x11-xtest" + INPUT_UNAVAILABLE_SUFFIX,
+                "title": "x11-xtest",
+            }}, input_backend_stats) is not None,
+         "an unavailable marker on an available injector is refused"),
+        (input_backend_problem(
+            {INPUT_BACKEND_LABEL: {
+                "value": "none" + INPUT_UNAVAILABLE_SUFFIX,
+                "title": "none" + INPUT_UNAVAILABLE_SUFFIX,
+            }}, input_backend_note) is not None,
+         "an unavailable injector without the host reason on hover is refused"),
+        (input_backend_problem({}, input_backend_stats) is not None,
+         "a missing input backend row on a reporting host is refused"),
+        (input_backend_problem(
+            {INPUT_BACKEND_LABEL: {"value": "x11-xtest", "title": "x11-xtest"}},
+            {}) is not None,
+         "an input backend row on a core without the block is refused"),
+        (input_backend_problem({}, {}) is None,
+         "a core without the input block hides the row and passes"),
+        (input_backend_problem(
+            {INPUT_BACKEND_LABEL: {
+                "value": "none" + INPUT_UNAVAILABLE_SUFFIX,
+                "title": "none" + INPUT_UNAVAILABLE_SUFFIX,
+            }}, {"backend": "none", "available": False}) is None,
+         "an unavailable injector without a note keeps the plain value hover"),
     ]
     failed = 0
     for ok, title in checks:
@@ -2438,6 +2531,7 @@ async def run(args: argparse.Namespace) -> int:
                 stats = get_json(core.port, "/api/stats", token)
                 pipeline = stats.get("pipeline") or {}
                 capture = stats.get("capture") or {}
+                input_stats = stats.get("input") or {}
                 totals = stats.get("totals") or {}
                 if pipeline.get("queue_depth") is not None:
                     seen_queue.append(str(pipeline.get("queue_depth")))
@@ -2459,6 +2553,7 @@ async def run(args: argparse.Namespace) -> int:
                             del seen_grab_titles[0]
                 problem = (
                     capture_backend_problem(metrics, capture)
+                    or input_backend_problem(metrics, input_stats)
                     or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
@@ -2469,10 +2564,10 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 if problem is not None:
                     return None
-                return metrics, pipeline, capture, totals
+                return metrics, pipeline, capture, input_stats, totals
 
             try:
-                metrics, pipeline, capture, totals = await wait_for(
+                metrics, pipeline, capture, input_stats, totals = await wait_for(
                     diagnostics_ready, "the capture diagnostic rows", timeout=15,
                 )
             except Exception:  # noqa: BLE001 - report what the page shows
@@ -2480,9 +2575,11 @@ async def run(args: argparse.Namespace) -> int:
                 stats = get_json(core.port, "/api/stats", token)
                 pipeline = stats.get("pipeline") or {}
                 capture = stats.get("capture") or {}
+                input_stats = stats.get("input") or {}
                 totals = stats.get("totals") or {}
                 fail(
                     capture_backend_problem(metrics, capture)
+                    or input_backend_problem(metrics, input_stats)
                     or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
                     or grab_p95_problem(
@@ -2495,6 +2592,7 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 row = metrics.get(ENCODE_P95_LABEL) or {}
                 backend_row = metrics.get(BACKEND_LABEL) or {}
+                input_row = metrics.get(INPUT_BACKEND_LABEL) or {}
                 path_row = metrics.get(CAPTURE_PATH_LABEL) or {}
                 grab_row = metrics.get(GRAB_P95_LABEL) or {}
                 queue_row = metrics.get(QUEUE_LABEL) or {}
@@ -2504,6 +2602,11 @@ async def run(args: argparse.Namespace) -> int:
                    f"{backend_row.get('title')!r}, /api/stats backend "
                    f"{capture.get('backend')!r} running "
                    f"{capture.get('running')!r})")
+                ok(f"the live status card names the input backend "
+                   f"({input_row.get('value')}, hover "
+                   f"{input_row.get('title')!r}, /api/stats backend "
+                   f"{input_stats.get('backend')!r} available "
+                   f"{input_stats.get('available')!r})")
                 ok(f"the live status card shows capture diagnostics "
                    f"(encode P95 {row.get('value')}, damage "
                    f"{capture.get('damage')!r} -> "
