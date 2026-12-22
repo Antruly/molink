@@ -32,6 +32,10 @@ connects a protocol viewer from the same host:
     exists (showing the full card's `暂无客户端上报` placeholder before that)
     and the host's first-frame latency once a frame was sent, matching
     `/api/stats`;
+  * that row prints the viewer's reported receive rate (`接收 N KiB/s`),
+    hides a zero drop count, then names the frames the viewer dropped
+    (`查看端丢弃 N 帧`) and follows the new rate once a sample reports them,
+    matching `/api/stats.sessions[].viewer.rx_rate` and `.dropped`;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, showing the full card's `暂无输入` placeholder while no
     event has arrived yet;
@@ -176,6 +180,8 @@ ROWS_JS = r"""(() => {
     const audio = row.querySelector('[data-session-audio]');
     const rtt = row.querySelector('[data-session-rtt]');
     const noViewer = row.querySelector('[data-session-noviewer]');
+    const viewerDropped = row.querySelector('[data-session-viewer-dropped]');
+    const rx = row.querySelector('[data-session-rx]');
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
     const noInput = row.querySelector('[data-session-noinput]');
@@ -209,6 +215,14 @@ ROWS_JS = r"""(() => {
       rttText: rtt ? (rtt.textContent || '').trim() : '',
       noViewer: noViewer !== null,
       noViewerText: noViewer ? (noViewer.textContent || '').trim() : '',
+      viewerDropped: viewerDropped
+        ? (viewerDropped.getAttribute('data-session-viewer-dropped') || '')
+        : null,
+      viewerDroppedText: viewerDropped
+        ? (viewerDropped.textContent || '').trim()
+        : '',
+      rx: rx ? (rx.getAttribute('data-session-rx') || '') : null,
+      rxText: rx ? (rx.textContent || '').trim() : '',
       firstFrame: firstFrame
         ? (firstFrame.getAttribute('data-session-firstframe') || '')
         : null,
@@ -475,6 +489,20 @@ def session_rows(raw) -> list[dict]:
                     "rtt_text": str(item.get("rttText") or ""),
                     "no_viewer": bool(item.get("noViewer")),
                     "no_viewer_text": str(item.get("noViewerText") or ""),
+                    "viewer_dropped": (
+                        int(item["viewerDropped"])
+                        if item.get("viewerDropped") not in (None, "")
+                        else None
+                    ),
+                    "viewer_dropped_text": str(
+                        item.get("viewerDroppedText") or ""
+                    ),
+                    "rx": (
+                        int(item["rx"])
+                        if item.get("rx") not in (None, "")
+                        else None
+                    ),
+                    "rx_text": str(item.get("rxText") or ""),
                     "first_frame": (
                         int(item["firstFrame"])
                         if item.get("firstFrame") not in (None, "")
@@ -1448,6 +1476,72 @@ def rtt_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def viewer_health_problem(row: dict, session: dict) -> str | None:
+    """Why the row's viewer-reported drop count or receive rate disagrees
+    with `/api/stats`, or None. Both come from the same health sample the
+    viewer sends each second; they stay hidden before the first sample and
+    a zero value (dropped no frames / received nothing) is not printed."""
+    viewer = session.get("viewer") or {}
+    reported = int(viewer.get("age_ms") or 0) > 0
+    dropped = int(viewer.get("dropped") or 0)
+    rx = int(viewer.get("rx_rate") or 0)
+    shown_dropped = row.get("viewer_dropped")
+    shown_rx = row.get("rx")
+    if not reported:
+        if shown_dropped is not None:
+            return (
+                f"row prints viewer drops {shown_dropped} before the viewer "
+                "reported a sample"
+            )
+        if shown_rx is not None:
+            return (
+                f"row prints viewer rx {shown_rx} before the viewer "
+                "reported a sample"
+            )
+        return None
+    if dropped > 0:
+        if shown_dropped is None:
+            return (
+                f"row hides viewer drops although /api/stats counts "
+                f"{dropped}"
+            )
+        if shown_dropped != dropped:
+            return (
+                f"row viewer drops {shown_dropped} disagrees with "
+                f"/api/stats viewer.dropped {dropped}"
+            )
+        expected = f"查看端丢弃 {dropped} 帧"
+        text = row.get("viewer_dropped_text") or ""
+        if text != expected:
+            return f"row viewer drops text {text!r} is not {expected!r}"
+    elif shown_dropped is not None:
+        return (
+            f"row prints viewer drops {shown_dropped} on a viewer that "
+            "dropped none"
+        )
+    if rx > 0:
+        if shown_rx is None:
+            return (
+                f"row hides viewer receive rate although /api/stats "
+                f"reports {rx} B/s"
+            )
+        if shown_rx != rx:
+            return (
+                f"row viewer rx {shown_rx} disagrees with /api/stats "
+                f"viewer.rx_rate {rx}"
+            )
+        expected = f"接收 {traffic_size(rx)}/s"
+        text = row.get("rx_text") or ""
+        if text != expected:
+            return f"row viewer rx text {text!r} is not {expected!r}"
+    elif shown_rx is not None:
+        return (
+            f"row prints viewer rx {shown_rx} on a viewer that received "
+            "nothing"
+        )
+    return None
+
+
 def first_frame_problem(row: dict, session: dict) -> str | None:
     """Why the row's first-frame line disagrees with `/api/stats`, or None.
     The line appears only after the host put the first frame on the wire for
@@ -1836,6 +1930,20 @@ def self_test() -> int:
         }])[0]
     reported_session = {"viewer": {"age_ms": 350, "rtt_ms": 42}}
     unreported_session = {"viewer": {"age_ms": 0, "rtt_ms": 0}}
+    def hrow(dropped: str | None = None,
+             dropped_text: str = "",
+             rx: str | None = None, rx_text: str = ""):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "viewerDropped": dropped,
+            "viewerDroppedText": dropped_text, "rx": rx, "rxText": rx_text,
+        }])[0]
+    healthy_session = {
+        "viewer": {"age_ms": 350, "dropped": 0, "rx_rate": 12000},
+    }
+    lagging_session = {
+        "viewer": {"age_ms": 350, "dropped": 1, "rx_rate": 48000},
+    }
     def frow(first_frame: str | None = "185",
              first_frame_text: str = "首帧 185 ms"):
         return session_rows([{
@@ -2158,6 +2266,48 @@ def self_test() -> int:
                           no_viewer_text=NO_VIEWER_TEXT), unreported_session)
          is None,
          "a session with no viewer report shows 暂无客户端上报 and passes"),
+        (viewer_health_problem(hrow(rx="12000", rx_text="接收 12 KiB/s"),
+                               healthy_session) is None,
+         "a healthy viewer report names its receive rate and hides zero drops"),
+        (viewer_health_problem(hrow(dropped="1",
+                                    dropped_text="查看端丢弃 1 帧",
+                                    rx="48000", rx_text="接收 47 KiB/s"),
+                               lagging_session) is None,
+         "a lagging viewer report names its drops and receive rate"),
+        (viewer_health_problem(hrow(rx="12000", rx_text="接收 12 KiB/s"),
+                               lagging_session) is not None,
+         "a row hiding the viewer's reported drops is refused"),
+        (viewer_health_problem(hrow(dropped="2",
+                                    dropped_text="查看端丢弃 2 帧",
+                                    rx="48000", rx_text="接收 47 KiB/s"),
+                               lagging_session) is not None,
+         "a row viewer drop count ahead of /api/stats is refused"),
+        (viewer_health_problem(hrow(dropped="1", dropped_text="丢帧 1",
+                                    rx="48000", rx_text="接收 47 KiB/s"),
+                               lagging_session) is not None,
+         "viewer drop text in another wording than the full card is refused"),
+        (viewer_health_problem(hrow(dropped="1",
+                                    dropped_text="查看端丢弃 1 帧",
+                                    rx="48000", rx_text="接收 48000 B/s"),
+                               lagging_session) is not None,
+         "viewer receive rate in raw bytes instead of the shared unit is refused"),
+        (viewer_health_problem(hrow(dropped="1",
+                                    dropped_text="查看端丢弃 1 帧",
+                                    rx="48000", rx_text="接收 47 KiB/s"),
+                               healthy_session) is not None,
+         "a row printing viewer drops on a viewer that dropped none is refused"),
+        (viewer_health_problem(hrow(), healthy_session) is not None,
+         "a row hiding the viewer's receive rate is refused"),
+        (viewer_health_problem(hrow(rx="12000", rx_text="接收 12 KiB/s"),
+                               unreported_session) is not None,
+         "a row printing a receive rate before the viewer reported is refused"),
+        (viewer_health_problem(hrow(dropped="1",
+                                    dropped_text="查看端丢弃 1 帧",
+                                    rx="12000", rx_text="接收 12 KiB/s"),
+                               unreported_session) is not None,
+         "a row printing viewer drops before the viewer reported is refused"),
+        (viewer_health_problem(hrow(), unreported_session) is None,
+         "a session with no viewer report names no drops or receive rate"),
         (first_frame_problem(frow(), framed_session) is None,
          "a row printing the host's first frame latency in ms passes"),
         (first_frame_problem(frow(first_frame=None, first_frame_text=""),
@@ -3369,6 +3519,95 @@ async def run(args: argparse.Namespace) -> int:
                    f"({row['rtt_text']}, /api/stats "
                    f"{session['viewer']['rtt_ms']} ms) and replaces "
                    f"'{NO_VIEWER_TEXT}'")
+
+            # The same health sample carries the viewer's own receive rate
+            # and how many frames it dropped. The quiet sample above
+            # reported 12000 B/s and no drops: the row must name the rate
+            # and stay silent about drops.
+            async def health_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                viewer = authed[0].get("viewer") or {}
+                if int(viewer.get("age_ms") or 0) <= 0:
+                    return None
+                if viewer_health_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    health_ready, "the session viewer health line", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (viewer_health_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no viewer health line "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row prints the viewer's receive rate "
+                   f"({row['rx_text']}, /api/stats viewer.rx_rate "
+                   f"{session['viewer']['rx_rate']} B/s) and hides a zero "
+                   "drop count")
+
+            # A viewer that starts dropping frames reports it in the next
+            # sample; the row must name the count and follow the new rate.
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 1, "rx": 48000,
+                "rtt": 42,
+            }))
+
+            async def lagging_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                viewer = authed[0].get("viewer") or {}
+                if int(viewer.get("dropped") or 0) <= 0:
+                    return None
+                if viewer_health_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    lagging_ready, "the session viewer drop count", timeout=15,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (viewer_health_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no viewer drop count "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                session = authed[0]
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row names the frames the viewer dropped "
+                   f"({row['viewer_dropped_text']}, /api/stats "
+                   f"viewer.dropped {session['viewer']['dropped']}) and the "
+                   f"new rate ({row['rx_text']})")
+
+            # Back to a healthy sample right away: the host lowers the
+            # capture clock while a viewer reports drops, and the checks
+            # below expect this quiet viewer's normal cadence.
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 0, "rx": 12000,
+                "rtt": 42,
+            }))
 
             # The host records how long it took from accepting this viewer
             # to putting its first frame on the wire; the row prints that in

@@ -756,6 +756,8 @@
     "inputActivity": "输入 {{events}} 次 · {{age}} 前",
     "noInput": "暂无输入",
     "noViewer": "暂无客户端上报",
+    "viewerDropped": "查看端丢弃 {{value}} 帧",
+    "viewerRx": "接收 {{rate}}/s",
     "stale": "数据过期",
     "pressureDrops": "已丢弃 {{value}} 帧",
     "pressureDropRate": "每分钟丢 {{value}} 帧",
