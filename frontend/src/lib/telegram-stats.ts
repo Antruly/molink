@@ -67,6 +67,53 @@ export function telegramEventDelivery(
   }
 }
 
+export interface TelegramApprovalCounters {
+  commands?: number
+  approved?: number
+  denied?: number
+  ignored?: number
+  callbacks_stale?: number
+}
+
+export interface TelegramApprovalCounts {
+  commands: number
+  approved: number
+  denied: number
+  ignored: number
+  stale: number
+}
+
+/// `/approve` and `/deny` usage behind the stats card's Telegram approval
+/// row: commands typed in the chat, the ones that acted on a pending request,
+/// messages ignored from other chats, and button presses that arrived after
+/// the request was already handled or expired. Returns null for a core old
+/// enough to omit all five fields: "this core cannot say" is not "zero".
+export function telegramApprovalCounts(
+  telegram: TelegramApprovalCounters | null | undefined,
+): TelegramApprovalCounts | null {
+  if (!telegram) return null
+  if (
+    telegram.commands === undefined &&
+    telegram.approved === undefined &&
+    telegram.denied === undefined &&
+    telegram.ignored === undefined &&
+    telegram.callbacks_stale === undefined
+  ) {
+    return null
+  }
+  const count = (value: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? Math.floor(value)
+      : 0
+  return {
+    commands: count(telegram.commands),
+    approved: count(telegram.approved),
+    denied: count(telegram.denied),
+    ignored: count(telegram.ignored),
+    stale: count(telegram.callbacks_stale),
+  }
+}
+
 export interface TelegramBindingState {
   bound?: boolean
   binding?: boolean

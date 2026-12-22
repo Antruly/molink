@@ -124,6 +124,25 @@ TELEGRAM_CARD_JS = r"""
 })()
 """
 
+TELEGRAM_APPROVAL_JS = r"""
+(() => {
+  const row = [...document.querySelectorAll('[data-metric]')]
+    .find((el) => el.getAttribute('data-metric') === 'Telegram 审批');
+  if (!row) return { present: false, value: '', title: '' };
+  const value = row.querySelector('span:last-child');
+  return {
+    present: true,
+    value: value ? (value.textContent || '').trim() : '',
+    title: value ? (value.getAttribute('title') || '') : '',
+  };
+})()
+"""
+
+TELEGRAM_APPROVAL_HINT = (
+    "来自 Telegram 的 /approve、/deny 命令与按钮点击统计；"
+    "「过期按钮」指请求已处理或失效之后才点的按钮。"
+)
+
 REFRESH_JS = r"""
 (() => {
   const heading = [...document.querySelectorAll('h3')]
@@ -619,6 +638,42 @@ async def run(args: argparse.Namespace) -> int:
         else:
             fail(f"the bound Telegram row tooltip is missing its subscriptions:"
                  f" {card.get('title')!r}")
+        approval = await cdp.eval(TELEGRAM_APPROVAL_JS)
+        if approval.get("present") and approval.get("value") == (
+            "命令 0 · 批准 0 · 拒绝 0"
+        ):
+            ok("the live status card shows the Telegram approval counters")
+        else:
+            fail(f"the bound Telegram approval row reads {approval!r},"
+                 " not 命令 0 · 批准 0 · 拒绝 0")
+        if approval.get("title") == TELEGRAM_APPROVAL_HINT:
+            ok("the Telegram approval row tooltip explains the counters")
+        else:
+            fail(f"the Telegram approval tooltip is {approval.get('title')!r},"
+                 f" not {TELEGRAM_APPROVAL_HINT!r}")
+        # A chat command that names no pending request still counts as a
+        # command: the row must move off zero once the host parses it.
+        before = len(bot.snapshot())
+        bot.push_command("/approve 999", chat=chat)
+        if bot.wait_for(before + 1, args.timeout):
+            ok("the core answered the /approve command")
+        else:
+            fail("the core never answered the /approve command")
+
+        async def approval_updated():
+            row = await cdp.eval(TELEGRAM_APPROVAL_JS)
+            if row.get("value") == "命令 1 · 批准 0 · 拒绝 0":
+                return row
+            return None
+
+        approval = await wait_for(
+            approval_updated,
+            "the Telegram approval row after /approve 999", timeout=16,
+        )
+        if approval.get("value") == "命令 1 · 批准 0 · 拒绝 0":
+            ok("the approval row counts the /approve command")
+        else:
+            fail(f"after /approve 999 the approval row reads {approval!r}")
         await connect_page(cdp, origin, core.port)
         transport = await wait_for_carrier(core.logs)
         result["transport"]["waiting"] = transport

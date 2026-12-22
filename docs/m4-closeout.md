@@ -655,6 +655,16 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: send latency '9.9 ms' disagrees with /api/stats '399.3 ms'`，还原后构建哈希一致
   并 PASS；`npm test` 619/619、`npm run build`、`npx tsc --noEmit` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.49。
+- 0.13.50 在两张状态卡的 Telegram 通知行后补上「Telegram 审批」：读
+  `/api/stats.telegram` 的 `commands`、`approved`、`denied`、`ignored`、
+  `callbacks_stale`，值为「命令 N · 批准 N · 拒绝 N」，非零时追加「忽略 N」与
+  「过期按钮 N」，悬停说明写明统计口径；等待绑定期间整行隐藏，旧核不带这些计数时
+  整行隐藏（`telegramApprovalCounts()`，3 组单测进 `telegram-stats.test.mjs`）。
+  `tools/telegram_ui_probe.py` 在绑定后断言该行显示「命令 0 · 批准 0 · 拒绝 0」与
+  悬停文案，再向假 Bot 推 `/approve 999`，断言核心应答后页面行为「命令 1 · 批准 0 ·
+  拒绝 0」；实跑 `TELEGRAM UI PROBE: PASS`（含新增四条 ok 行）。`npm test` 619 → 622、
+  `npx tsc --noEmit`、`npm run build` 通过、`ctest` 162/162、`check-version-sources`
+  报 0.13.50。
 
 ## 4. Telegram 通知
 

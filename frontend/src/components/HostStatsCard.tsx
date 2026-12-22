@@ -30,6 +30,7 @@ import {
   uptimeSpan,
 } from '../lib/host-stream'
 import {
+  telegramApprovalCounts,
   telegramBindPhase,
   telegramEventDelivery,
   telegramEventLabelKey,
@@ -152,6 +153,22 @@ export function HostStatsCard() {
         ? t('session.captureBackendHint', { backend: captureHintInfo.value })
         : captureHintInfo.value
   const capturePath = capturePathView(capture)
+  const telegramApproval = telegramApprovalCounts(stats.telegram)
+  const telegramApprovalValue = telegramApproval
+    ? `${t('stats.telegramApprovalValue', {
+        commands: telegramApproval.commands,
+        approved: telegramApproval.approved,
+        denied: telegramApproval.denied,
+      })}${
+        telegramApproval.ignored > 0
+          ? ` · ${t('stats.telegramIgnored', { value: telegramApproval.ignored })}`
+          : ''
+      }${
+        telegramApproval.stale > 0
+          ? ` · ${t('stats.telegramStale', { value: telegramApproval.stale })}`
+          : ''
+      }`
+    : ''
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -405,6 +422,19 @@ export function HostStatsCard() {
                   })}`
                 : subscribed
             })()}
+          />
+        ) : null}
+        {stats.telegram?.enabled &&
+        telegramApproval &&
+        telegramBindPhase(stats.telegram) !== 'binding' ? (
+          // What the chat's /approve, /deny and inline buttons actually did:
+          // a stale button press names itself here instead of vanishing into
+          // the host log. Hidden while binding (nothing to approve yet) and on
+          // cores that do not report these counters.
+          <Metric
+            label={t('stats.telegramApproval')}
+            value={telegramApprovalValue}
+            hint={t('stats.telegramApprovalHint')}
           />
         ) : null}
         {stats.pipeline.measured ? (

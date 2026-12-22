@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  telegramApprovalCounts,
   telegramBindPhase,
   telegramEventDelivery,
   telegramEvents,
@@ -91,5 +92,44 @@ test('event delivery coerces missing or invalid counters to zero', () => {
       events_dropped: Number.NaN,
     }),
     { sent: 0, failed: 0, dropped: 0 },
+  )
+})
+
+test('approval counters are absent when an old core omits all five fields', () => {
+  assert.equal(telegramApprovalCounts(undefined), null)
+  assert.equal(telegramApprovalCounts(null), null)
+  assert.equal(telegramApprovalCounts({}), null)
+  assert.equal(telegramApprovalCounts({ sent: 3, failed: 1 }), null)
+})
+
+test('approval counters report commands, outcomes and stale buttons', () => {
+  assert.deepEqual(
+    telegramApprovalCounts({
+      commands: 4,
+      approved: 2,
+      denied: 1,
+      ignored: 3,
+      callbacks_stale: 5,
+    }),
+    { commands: 4, approved: 2, denied: 1, ignored: 3, stale: 5 },
+  )
+})
+
+test('approval counters coerce missing or invalid values to zero', () => {
+  assert.deepEqual(telegramApprovalCounts({ commands: 1 }), {
+    commands: 1,
+    approved: 0,
+    denied: 0,
+    ignored: 0,
+    stale: 0,
+  })
+  assert.deepEqual(
+    telegramApprovalCounts({
+      approved: -2,
+      denied: Number.NaN,
+      ignored: 2.9,
+      callbacks_stale: 0,
+    }),
+    { commands: 0, approved: 0, denied: 0, ignored: 2, stale: 0 },
   )
 })
