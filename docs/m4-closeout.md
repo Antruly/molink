@@ -627,6 +627,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   重编前端，探针报 `FAIL: row shows no pressure note although /api/stats reports
   drops=0 backlog=614400 control=0 drop_rate_per_min=0`，还原后 PASS；
   `npm test` 619/619、`npm run build` 通过、`ctest` 146/146、`check-version-sources` 报 0.13.47。
+- 0.13.48 在摘要卡会话行补上查看端自报的丢帧数与接收速率：`HostStatsSummary` 在查看端上报过
+  健康样本（`viewer.age_ms > 0`）后，`viewer.dropped > 0` 时显示「查看端丢弃 N 帧」
+  （`data-session-viewer-dropped`），`viewer.rx_rate > 0` 时以与媒体行相同的单位显示
+  「接收 N KiB/s」（`data-session-rx`，复用 `trafficSize`）；两者为 0 或尚未上报时整项隐藏，
+  完整卡片 `HostStatsCard` 会话行同步同一份措辞（共用 `stats.viewerDropped` / `stats.viewerRx`
+  文案）。`tools/session_kick_page_probe.py` 新增 `viewer_health_problem` 校验属性、文案与
+  `/api/stats.sessions[].viewer.dropped` / `.rx_rate` 一致（`--self-test` 208 → 219，新增健康
+  上报、落后上报、缺丢帧、丢帧数不符、文案不符、单位不符、无丢帧误报、缺接收速率、未上报却显示
+  速率、未上报却显示丢帧、未上报时保持安静十一条）；实跑先断言 12000 B/s 样本显示
+  「接收 12 KiB/s」且不显示丢帧，再发送 `dropped: 1, rx: 48000` 断言更新为「查看端丢弃 1 帧」
+  与「接收 47 KiB/s」，随后立刻发回健康样本以免宿主降速影响后续检查。本机合成源与真 X11 采集
+  （`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）均 `SESSION KICK PAGE PROBE: PASS`；把丢帧文案
+  改成「查看端丢了 {{value}} 帧」后重编前端，探针报 `FAIL: row viewer drops text '查看端丢了 1 帧'
+  is not '查看端丢弃 1 帧'`，还原后 PASS；`npm test` 619/619、`npm run build`、`npx tsc --noEmit`
+  通过、`ctest` 146/146、`check-version-sources` 报 0.13.48。
 
 ## 4. Telegram 通知
 

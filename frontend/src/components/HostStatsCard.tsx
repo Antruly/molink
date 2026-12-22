@@ -523,6 +523,16 @@ export function HostStatsCard() {
                   {session.viewer.age_ms > 0
                     ? t('stats.rtt', { value: session.viewer.rtt_ms })
                     : t('stats.noViewer')}
+                  {session.viewer.age_ms > 0 && session.viewer.dropped > 0
+                    ? ` · ${t('stats.viewerDropped', {
+                        value: session.viewer.dropped,
+                      })}`
+                    : ''}
+                  {session.viewer.age_ms > 0 && session.viewer.rx_rate > 0
+                    ? ` · ${t('stats.viewerRx', {
+                        rate: trafficSize(session.viewer.rx_rate),
+                      })}`
+                    : ''}
                   {session.first_frame_ms > 0
                     ? ` · ${t('stats.firstFrame', { value: session.first_frame_ms })}`
                     : ''}

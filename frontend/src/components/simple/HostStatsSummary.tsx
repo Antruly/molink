@@ -700,6 +700,32 @@ export function HostStatsSummary() {
                       {t('stats.noViewer')}
                     </span>
                   )}
+                  {session.viewer.age_ms > 0 && session.viewer.dropped > 0 ? (
+                    // Frames this viewer reported dropping in its last
+                    // health sample: the host sees the viewer falling
+                    // behind even when the network looks healthy.
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-viewer-dropped={session.viewer.dropped}
+                    >
+                      {t('stats.viewerDropped', {
+                        value: session.viewer.dropped,
+                      })}
+                    </span>
+                  ) : null}
+                  {session.viewer.age_ms > 0 && session.viewer.rx_rate > 0 ? (
+                    // Bytes per second this viewer reported receiving:
+                    // the same number the host's own viewer= log line
+                    // carries, in the units the media rows use.
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-rx={session.viewer.rx_rate}
+                    >
+                      {t('stats.viewerRx', {
+                        rate: trafficSize(session.viewer.rx_rate),
+                      })}
+                    </span>
+                  ) : null}
                   {session.first_frame_ms > 0 ? (
                     <span
                       className="shrink-0 tabular-nums"
