@@ -41,6 +41,18 @@ export function streamSummary(
   return `${label} · ${formatKbps(kbps)}`
 }
 
+/// How long a viewer may go without reporting its own stats before the
+/// session line marks it stale. The host still holds the connection, but the
+/// fps and RTT beside it no longer describe a live picture.
+export const VIEWER_STALE_MS = 6000
+
+/// True when the host's last viewer report is older than the stale window.
+/// A missing or non-finite age means the host never reported one, which is
+/// "no viewer yet" rather than stale.
+export function viewerStale(ageMs: number | undefined): boolean {
+  return Number.isFinite(ageMs) && (ageMs as number) > VIEWER_STALE_MS
+}
+
 /// Time since an input event, short enough to sit in the session line. The
 /// first few hundred milliseconds matter when a drag "feels frozen", so they
 /// keep millisecond resolution.

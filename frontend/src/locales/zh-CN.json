@@ -757,6 +757,7 @@
     "noInput": "暂无输入",
     "noViewer": "暂无客户端上报",
     "stale": "数据过期",
+    "staleHint": "观看端超过 6 秒没有上报状态",
     "pressureDrops": "已丢弃 {{value}} 帧",
     "pressureDropRate": "每分钟丢 {{value}} 帧",
     "pressureControl": "控制通道排队 {{value}} 字节",

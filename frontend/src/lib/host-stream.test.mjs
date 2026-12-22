@@ -12,6 +12,7 @@ import {
   streamSummary,
   trafficSize,
   uptimeSpan,
+  viewerStale,
 } from './host-stream.ts'
 
 test('the host codec bytes map to the names people know', () => {
@@ -85,6 +86,19 @@ test('host uptime drops the finer unit as the span grows', () => {
 test('uptime the host could not report reads as zero, not negative', () => {
   assert.equal(uptimeSpan(-5), '0s')
   assert.equal(uptimeSpan(Number.NaN), '0s')
+})
+
+test('a viewer that has been silent for over six seconds reads stale', () => {
+  assert.equal(viewerStale(6001), true)
+  assert.equal(viewerStale(9000), true)
+})
+
+test('a fresh or unreported viewer age is not stale', () => {
+  assert.equal(viewerStale(0), false)
+  assert.equal(viewerStale(6000), false)
+  assert.equal(viewerStale(350), false)
+  assert.equal(viewerStale(undefined), false)
+  assert.equal(viewerStale(Number.NaN), false)
 })
 
 test('session traffic stays in KiB until a mebibyte, then reads in MiB', () => {
