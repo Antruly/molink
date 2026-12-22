@@ -10,6 +10,7 @@ import {
   sessionDropTrend,
   sessionPressure,
   sessionPressureCounts,
+  sessionPressureNote,
   sessionStale,
 } from './host-congestion.ts'
 
@@ -125,6 +126,42 @@ test('a viewer is stale only after its last health sample is older than six seco
   assert.equal(sessionStale(VIEWER_STALE_MS), false)
   assert.equal(sessionStale(VIEWER_STALE_MS + 1), true)
   assert.equal(sessionStale(Number.NaN), false)
+})
+
+test('the pressure note names the highest-ranked problem in the shared words', () => {
+  assert.equal(sessionPressureNote({}), null)
+  assert.equal(
+    sessionPressureNote({ backlog_bytes: BACKLOG_WARN_BYTES - 1 }),
+    null,
+  )
+  assert.deepEqual(
+    sessionPressureNote({
+      egress_drops: 3,
+      drop_rate_per_min: 120,
+      backlog_bytes: 4 * BACKLOG_WARN_BYTES,
+      control_backlog_bytes: 64,
+    }),
+    { level: 'drops', key: 'stats.pressureDropRate', params: { value: 120 } },
+  )
+  assert.deepEqual(sessionPressureNote({ egress_drops: 4 }), {
+    level: 'drops',
+    key: 'stats.pressureDrops',
+    params: { value: 4 },
+  })
+  assert.deepEqual(
+    sessionPressureNote({ backlog_bytes: 4 * BACKLOG_WARN_BYTES, control_backlog_bytes: 64 }),
+    { level: 'control', key: 'stats.pressureControl', params: { value: 64 } },
+  )
+  assert.deepEqual(sessionPressureNote({ backlog_bytes: 600 * 1024 }), {
+    level: 'queue',
+    key: 'stats.pressureQueue',
+    params: { value: 600 },
+  })
+  // A settled lifetime count is no longer pressure, so no note is printed.
+  assert.equal(
+    sessionPressureNote({ egress_drops: 40, drop_rate_per_min: 0 }),
+    null,
+  )
 })
 
 test('the drop trend narrates the windowed rate only once frames were lost', () => {

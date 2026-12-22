@@ -18,6 +18,7 @@ import { inputVerdict } from '../lib/input-stats'
 import {
   sessionDropTrend,
   sessionPressure,
+  sessionPressureNote,
   sessionStale,
 } from '../lib/host-congestion'
 import {
@@ -454,22 +455,7 @@ export function HostStatsCard() {
           {stats.sessions.map((session) => {
             const stale = sessionStale(session.viewer.age_ms)
             const pressure = sessionPressure(session)
-            const pressureNote =
-              pressure === 'drops'
-                ? (session.drop_rate_per_min ?? 0) > 0
-                  ? t('stats.pressureDropRate', {
-                      value: session.drop_rate_per_min,
-                    })
-                  : t('stats.pressureDrops', { value: session.egress_drops })
-                : pressure === 'control'
-                  ? t('stats.pressureControl', {
-                      value: session.control_backlog_bytes,
-                    })
-                  : pressure === 'queue'
-                    ? t('stats.pressureQueue', {
-                        value: Math.round(session.backlog_bytes / 1024),
-                      })
-                    : ''
+            const pressureNote = sessionPressureNote(session)
             const trend = sessionDropTrend(session)
             // Which rung the host is actually encoding for this viewer, and
             // what it is receiving now. Two viewers can sit on different
@@ -559,7 +545,10 @@ export function HostStatsCard() {
                     : ` · ${t('stats.noInput')}`}
                   {stale ? ` · ${t('stats.stale')}` : ''}
                   {pressureNote ? (
-                    <span className="text-warn"> · {pressureNote}</span>
+                    <span className="text-warn">
+                      {' · '}
+                      {t(pressureNote.key, pressureNote.params)}
+                    </span>
                   ) : null}
                 </span>
                 <button
