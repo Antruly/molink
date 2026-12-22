@@ -22,49 +22,44 @@ function health(overrides = {}) {
   }
 }
 
-test('a fresh host backpressure notice suppresses the keyframe fallback', () => {
+test('a fresh host backpressure notice suppresses probing', () => {
   const assessment = assessP2pVideo(
     health({
-      // The keyframe wait is far past its deadline, but the host just said the
-      // missing reference came from its own send queue.
-      streamKeyframeWaitStarted: 100_000 - waitMs - 1,
+      lastFrameResponseAt: 0,
+      videoProbeAt: 50_000,
       lastBackpressureGapAt: 100_000 - 500,
     }),
   )
   assert.deepEqual(assessment, { action: 'none', reason: '' })
 })
 
-test('a fresh backpressure notice also suppresses the quiet-link probe', () => {
-  const assessment = assessP2pVideo(
-    health({
-      lastFrameResponseAt: 0,
-      videoProbeAt: 50_000,
-      lastBackpressureGapAt: 100_000 - 100,
-    }),
-  )
-  assert.deepEqual(assessment, { action: 'none', reason: '' })
-})
-
-test('without a backpressure notice the keyframe wait still falls back', () => {
-  const assessment = assessP2pVideo(
-    health({
-      streamKeyframeWaitStarted: 100_000 - waitMs - 1,
-      lastBackpressureGapAt: 100_000 - kBackpressureGapFreshMs - 1,
-    }),
-  )
-  assert.deepEqual(assessment, { action: 'fallback', reason: 'keyframes' })
-})
-
-test('a quiet link probes once, then falls back after the probe interval', () => {
+test('a quiet link probes once, repeats probes, and never falls back or reconnects', () => {
   const quiet = health({ lastFrameResponseAt: 0 })
   assert.deepEqual(assessP2pVideo(quiet), { action: 'probe', reason: '' })
   assert.deepEqual(
+    assessP2pVideo({ ...quiet, videoProbeAt: 100_000 - 1_000 }),
+    { action: 'none', reason: '' },
+  )
+  assert.deepEqual(
     assessP2pVideo({ ...quiet, videoProbeAt: 100_000 - probeIntervalMs }),
-    { action: 'fallback', reason: 'probes' },
+    { action: 'probe', reason: '' },
   )
 })
 
-test('the relay path is never assessed for a P2P fallback', () => {
+test('a long keyframe wait does not force a P2P fallback', () => {
+  // Paused capture / waiting keyframe is connected.waiting, not a path fault.
+  const assessment = assessP2pVideo(
+    health({
+      streamKeyframeWaitStarted: 100_000 - waitMs - 60_000,
+      lastBackpressureGapAt: 100_000 - kBackpressureGapFreshMs - 1,
+      lastFrameResponseAt: 100_000 - 60_000,
+      videoProbeAt: 100_000 - probeIntervalMs,
+    }),
+  )
+  assert.equal(assessment.action, 'probe')
+})
+
+test('the relay path is never assessed for a P2P probe', () => {
   assert.deepEqual(assessP2pVideo(health({ transportPath: 'relay' })), {
     action: 'none',
     reason: '',

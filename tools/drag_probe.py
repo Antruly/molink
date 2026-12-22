@@ -166,12 +166,14 @@ class Core:
     def __init__(self, binary: str, web_root: str, workdir: Path,
                  code: str = DEFAULT_CODE,
                  extra_args: list[str] | None = None,
-                 extra_settings: dict[str, str] | None = None) -> None:
+                 extra_settings: dict[str, str] | None = None,
+                 extra_env: dict[str, str] | None = None) -> None:
         self.binary = binary
         self.web_root = web_root
         self.workdir = workdir
         self.code = code
         self.extra_settings = dict(extra_settings or {})
+        self.extra_env = dict(extra_env or {})
         # Endpoints a probe wants on a fixed port (the WebTransport listener),
         # appended after the ports this class already picks.
         self.extra_args = list(extra_args or [])
@@ -196,6 +198,7 @@ class Core:
                 "MOLINK_DIAG_DEBUG": "1",
             }
         )
+        env.update(self.extra_env)
         cmd = [
             self.binary,
             "--port",

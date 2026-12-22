@@ -1,8 +1,7 @@
 /// How long a host "stream-gap" notice explains a missing frame. The host
 /// sends one (at most every 500 ms) when its own send queue refuses a frame.
-/// Within this window a gap is a local backpressure symptom, so neither the
-/// keyframe wait nor the video probe may blame the P2P path and force a relay
-/// reconnect.
+/// Within this window video probes are suppressed; nothing here ever
+/// disconnects or reconnects the viewer.
 export const kBackpressureGapFreshMs = 2000
 
 export interface P2pVideoHealth {
@@ -16,26 +15,28 @@ export interface P2pVideoHealth {
   lastFrameResponseAt: number
   /** When the current video probe was sent, 0 before the first probe. */
   videoProbeAt: number
-  /** How long to wait for a keyframe or a probe answer before giving up. */
+  /** How long a quiet link waits before the first probe. */
   keyframeWaitMs: number
-  /** Minimum gap between probes and the final fallback decision. */
+  /** Minimum gap between probes. */
   probeIntervalMs: number
 }
 
-export type P2pVideoAction = 'none' | 'probe' | 'fallback'
-export type P2pVideoReason = 'keyframes' | 'probes' | ''
+export type P2pVideoAction = 'none' | 'probe'
+export type P2pVideoReason = ''
 
 export interface P2pVideoAssessment {
   action: P2pVideoAction
   reason: P2pVideoReason
 }
 
-/// Decides whether a quiet P2P video path is a real path failure.
+/// Decides whether a quiet P2P path should send a harmless video probe.
 ///
-/// A recent host backpressure notice proves the media path is alive and
-/// explains the missing reference locally, so it suppresses both the keyframe
-/// timeout and the probe timeout. Without it, the two existing timeouts are
-/// unchanged and still fall back to the fixed relay.
+/// There is deliberately no fallback/reconnect action: a host that paused
+/// capture, switched encoder or is waiting for a keyframe sends no pictures
+/// while its control channel is perfectly alive. Reconnecting on "no frames"
+/// turned every paused capture into a reconnect loop. The viewer stays in
+/// connected.waiting until the host produces a picture again; only transport
+/// close/error or kHeartbeatTimeoutMs of total inbound silence disconnects.
 export function assessP2pVideo(health: P2pVideoHealth): P2pVideoAssessment {
   if (health.transportPath !== 'p2p') {
     return { action: 'none', reason: '' }
@@ -46,12 +47,6 @@ export function assessP2pVideo(health: P2pVideoHealth): P2pVideoAssessment {
   if (backpressureFresh) {
     return { action: 'none', reason: '' }
   }
-  if (
-    health.streamKeyframeWaitStarted !== 0 &&
-    health.now - health.streamKeyframeWaitStarted >= health.keyframeWaitMs
-  ) {
-    return { action: 'fallback', reason: 'keyframes' }
-  }
   if (health.now - health.lastFrameResponseAt < health.keyframeWaitMs) {
     return { action: 'none', reason: '' }
   }
@@ -59,6 +54,6 @@ export function assessP2pVideo(health: P2pVideoHealth): P2pVideoAssessment {
     return { action: 'probe', reason: '' }
   }
   return health.now - health.videoProbeAt >= health.probeIntervalMs
-    ? { action: 'fallback', reason: 'probes' }
+    ? { action: 'probe', reason: '' }
     : { action: 'none', reason: '' }
 }

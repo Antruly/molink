@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  ConnectWatchdog,
+  kRelayJoinDeadlineMs,
   kWatchdogMessages,
   watchdogMessage,
 } from './connect-watchdog.ts'
 
 test('relay progress extends the handshake deadline', async () => {
-  const { ConnectWatchdog, kRelayJoinDeadlineMs } = await import(
-    './connect-watchdog.ts'
-  )
   let next = 1
   const pending = new Map()
   const timers = {
@@ -35,35 +34,29 @@ test('relay progress extends the handshake deadline', async () => {
   assert.deepEqual(fired, ['handshake'])
 })
 
-// The host states why it is not capturing in the welcome. A viewer that never
-// gets a picture must show that reason: "locked, not allowed, or busy" is a
-// guess, and on a host started with --no-capture two of the three are wrong.
-
-test('first-frame banner keeps its general wording without a host note', () => {
-  assert.equal(watchdogMessage('first-frame'), kWatchdogMessages['first-frame'])
-  assert.equal(
-    watchdogMessage('first-frame', '   '),
-    kWatchdogMessages['first-frame'],
-  )
+test('a welcome removes the only deadline; no-picture is a waiting state', () => {
+  let next = 1
+  const pending = new Map()
+  const timers = {
+    set(callback, ms) {
+      const id = next++
+      pending.set(id, { callback, ms })
+      return id
+    },
+    clear(handle) {
+      pending.delete(handle)
+    },
+  }
+  const fired = []
+  const watchdog = new ConnectWatchdog((kind) => fired.push(kind), timers)
+  watchdog.armHandshake()
+  watchdog.noteWelcome()
+  assert.equal(pending.size, 0)
+  assert.deepEqual(fired, [])
 })
 
-test('the host reason replaces the guess', () => {
-  assert.equal(
-    watchdogMessage('first-frame', 'capture disabled by configuration'),
-    '已连上主机但 12 秒没有画面：capture disabled by configuration',
-  )
-  assert.equal(
-    watchdogMessage(
-      'first-frame',
-      '  screen recording permission is not granted (macos)  ',
-    ),
-    '已连上主机但 12 秒没有画面：screen recording permission is not granted (macos)',
-  )
-})
-
-test('the handshake deadline never takes a capture note', () => {
-  assert.equal(
-    watchdogMessage('handshake', 'capture disabled by configuration'),
-    kWatchdogMessages.handshake,
-  )
+test('the handshake message names the 12 s timeout', () => {
+  assert.equal(watchdogMessage('handshake'), kWatchdogMessages.handshake)
+  assert.match(kWatchdogMessages.handshake, /12 秒/)
+  assert.match(kWatchdogMessages.handshake, /端口|验证码/)
 })
