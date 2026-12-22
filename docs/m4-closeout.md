@@ -561,6 +561,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   本机合成源与真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）均
   `SESSION KICK PAGE PROBE: PASS`；`npm run build` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.42。
+- 0.13.43 在摘要卡会话行补上「暂无输入」占位：`HostStatsSummary` 在本查看端尚未发过
+  输入事件（`input_events` 为 0）时显示完整卡片同一句 `stats.noInput`（「暂无输入」），
+  带 `data-session-noinput` 供探针定位；一旦有事件到达就换成事件计数与距上次输入的年龄，
+  占位同时消失。`tools/session_kick_page_probe.py` 在发送输入前要求行上出现该占位且
+  文案逐字一致、发送后要求占位被替换（`--self-test` 181 → 184，新增缺占位、占位文案不符、
+  有事件后仍留占位三条）。本机合成源跑出
+  `ok: the session row shows '暂无输入' before the viewer sends input` 与
+  `ok: the session row counts the input this viewer sent (输入 1 次 · 2.0 s 前, /api/stats input_events 1) and replaces '暂无输入'`，
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）同样 `SESSION KICK PAGE PROBE: PASS`；
+  把占位改成不渲染的变异重编前端后探针报
+  `FAIL: session #1 does not show '暂无输入' before the viewer sends input`，还原后 PASS；
+  `npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.43。
 
 ## 4. Telegram 通知
 

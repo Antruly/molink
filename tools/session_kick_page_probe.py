@@ -29,7 +29,8 @@ connects a protocol viewer from the same host:
   * that row prints the viewer's reported round-trip time and the host's
     first-frame latency once each exists, matching `/api/stats`;
   * that row counts the input events this viewer sent and how long ago the
-    last one arrived, and stays silent before the first event;
+    last one arrived, showing the full card's `暂无输入` placeholder while no
+    event has arrived yet;
   * that row prints the transport's three pressure counts (dropped frames,
     queued video bytes, queued control bytes) when `/api/stats` reports any
     of them non-zero, and hides the line when all three are zero;
@@ -157,6 +158,7 @@ ROWS_JS = r"""(() => {
     const rtt = row.querySelector('[data-session-rtt]');
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
+    const noInput = row.querySelector('[data-session-noinput]');
     const pressure = row.querySelector('[data-session-pressure]');
     const dropTrend = row.querySelector('[data-session-drop-trend]');
     const stale = row.querySelector('[data-session-stale]');
@@ -192,6 +194,8 @@ ROWS_JS = r"""(() => {
         : '',
       input: input ? (input.getAttribute('data-session-input') || '') : null,
       inputText: input ? (input.textContent || '').trim() : '',
+      noInput: noInput !== null,
+      noInputText: noInput ? (noInput.textContent || '').trim() : '',
       pressure: pressure
         ? (pressure.getAttribute('data-session-pressure') || '')
         : null,
@@ -296,6 +300,7 @@ QUEUE_LABEL = "队列深度"
 MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
 UPTIME_LABEL = "运行时长"
+NO_INPUT_TEXT = "暂无输入"
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -394,6 +399,8 @@ def session_rows(raw) -> list[dict]:
                         else None
                     ),
                     "input_text": str(item.get("inputText") or ""),
+                    "no_input": bool(item.get("noInput")),
+                    "no_input_text": str(item.get("noInputText") or ""),
                     "pressure": triple(item.get("pressure")),
                     "pressure_text": str(item.get("pressureText") or ""),
                     "drop_trend": (
@@ -1331,8 +1338,9 @@ def first_frame_problem(row: dict, session: dict) -> str | None:
 
 def input_problem(row: dict, session: dict) -> str | None:
     """Why the row's input activity line disagrees with `/api/stats`, or None.
-    The line appears only after this viewer sent an input event; before that
-    the row must stay quiet rather than print a made-up zero."""
+    Before this viewer sends its first input event the row carries the full
+    card's `暂无输入` placeholder; once events arrive that placeholder gives
+    way to the count and the age since the last one."""
     want = int(session.get("input_events") or 0)
     value = row.get("input")
     if want <= 0:
@@ -1340,7 +1348,17 @@ def input_problem(row: dict, session: dict) -> str | None:
             return (
                 f"row prints {value} input event(s) before the viewer sent one"
             )
+        if not row.get("no_input"):
+            return "row hides the no-input placeholder on a quiet session"
+        text = row.get("no_input_text") or ""
+        if text != NO_INPUT_TEXT:
+            return (
+                f"row no-input placeholder text {text!r} is not "
+                f"{NO_INPUT_TEXT!r}"
+            )
         return None
+    if row.get("no_input"):
+        return "row still prints the no-input placeholder after events arrived"
     if value is None:
         return f"row shows no input activity although /api/stats counts {want}"
     if value <= 0 or value > want:
@@ -1603,11 +1621,13 @@ def self_test() -> int:
     framed_session = {"first_frame_ms": 185}
     unframed_session = {"first_frame_ms": 0}
     def irow(input_count: str | None = "1",
-             input_text: str = "输入 1 次 · 420 ms 前"):
+             input_text: str = "输入 1 次 · 420 ms 前",
+             no_input: bool = False, no_input_text: str = ""):
         return session_rows([{
             "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
             "kickId": "7", "input": input_count,
-            "inputText": input_text,
+            "inputText": input_text, "noInput": no_input,
+            "noInputText": no_input_text,
         }])[0]
     inputted_session = {"input_events": 1}
     quiet_session = {"input_events": 0}
@@ -1931,8 +1951,19 @@ def self_test() -> int:
         (input_problem(irow(), quiet_session) is not None,
          "a row printing input activity before any event is refused"),
         (input_problem(irow(input_count=None, input_text=""), quiet_session)
-         is None,
-         "a session with no input sent shows no input line and passes"),
+         is not None,
+         "a quiet row without the no-input placeholder is refused"),
+        (input_problem(irow(input_count=None, input_text="",
+                            no_input=True, no_input_text=NO_INPUT_TEXT),
+                       quiet_session) is None,
+         "a session with no input sent shows 暂无输入 and passes"),
+        (input_problem(irow(input_count=None, input_text="",
+                            no_input=True, no_input_text="无输入"),
+                       quiet_session) is not None,
+         "a no-input placeholder with another word than the full card is refused"),
+        (input_problem(irow(no_input=True, no_input_text=NO_INPUT_TEXT),
+                       inputted_session) is not None,
+         "a row keeping the no-input placeholder after events is refused"),
         (pressure_problem(prow(), pressured_session) is None,
          "a row carrying the three pressure counts passes"),
         (pressure_problem(prow(pressure=None, pressure_text=""),
@@ -2983,7 +3014,8 @@ async def run(args: argparse.Namespace) -> int:
                    f"{session['first_frame_ms']} ms)")
 
             # The row counts the input this viewer sent and how long ago the
-            # last event arrived; before any event it must stay silent.
+            # last event arrived; before any event it prints the full card's
+            # `暂无输入` placeholder instead of a made-up zero.
             rows = await page_rows()
             mine = [row for row in rows if row["id"] == session_id]
             if not mine or mine[0]["input"] is not None:
@@ -2991,8 +3023,15 @@ async def run(args: argparse.Namespace) -> int:
                     f"session #{session_id} shows input activity before the "
                     f"viewer sent any (row {mine[0] if mine else None!r})"
                 )
+            elif (not mine[0]["no_input"]
+                  or mine[0]["no_input_text"] != NO_INPUT_TEXT):
+                fail(
+                    f"session #{session_id} does not show '{NO_INPUT_TEXT}' "
+                    f"before the viewer sends input "
+                    f"(row {mine[0] if mine else None!r})"
+                )
             else:
-                ok("the session row shows no input activity before the "
+                ok(f"the session row shows '{NO_INPUT_TEXT}' before the "
                    "viewer sends input")
 
             await ws.send(json.dumps({
@@ -3029,9 +3068,15 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 session = authed[0]
                 row = [r for r in rows if r["id"] == session_id][0]
+                if row["no_input"]:
+                    fail(
+                        f"session #{session_id} keeps the '{NO_INPUT_TEXT}' "
+                        f"placeholder after input arrived (row {row!r})"
+                    )
                 ok(f"the session row counts the input this viewer sent "
                    f"({row['input_text']}, /api/stats "
-                   f"input_events {session.get('input_events')})")
+                   f"input_events {session.get('input_events')}) and replaces "
+                   f"'{NO_INPUT_TEXT}'")
 
             # The row also prints the transport's pressure counts only when
             # the host reports some; a quiet loopback session must not carry
