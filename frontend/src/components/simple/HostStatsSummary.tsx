@@ -738,6 +738,16 @@ export function HostStatsSummary() {
             )
           })}
         </div>
+      ) : stats ? (
+        // Same empty-state sentence as the full stats card: once a reading
+        // has landed and lists nobody, say so instead of leaving the block
+        // out, which looked like a failed poll.
+        <div
+          className="mt-2 border-t border-line-soft pt-2 text-[10px] text-muted/80"
+          data-session-empty=""
+        >
+          {t('stats.noSessions')}
+        </div>
       ) : null}
       <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-line-soft pt-2 text-[10px] text-muted">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />

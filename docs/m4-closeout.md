@@ -574,6 +574,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: session #1 does not show '暂无输入' before the viewer sends input`，还原后 PASS；
   `npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.43。
+- 0.13.44 在摘要卡补上空会话列表的占位：`HostStatsSummary` 在拿到 `/api/stats` 读数但
+  `sessions` 为空时显示完整卡片同一句 `stats.noSessions`（「当前没有连接。」），带
+  `data-session-empty` 供探针定位；有会话行时该行消失，尚未拿到读数时也不显示，避免
+  把「还没轮询到」误报成「没人连」。`tools/session_kick_page_probe.py` 在刚打开页面时
+  要求该占位存在且文案逐字一致、连接一个查看端后要求占位消失（`--self-test` 184 → 188，
+  新增缺占位、文案不符、有行仍留占位、空列表通过四条）。本机合成源跑出
+  `ok: a fresh host prints '当前没有连接。' in place of session rows` 与
+  `ok: the '当前没有连接。' line gives way once session #1 is listed`；真 X11 采集
+  （`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）同样 `SESSION KICK PAGE PROBE: PASS`；
+  把占位改成不渲染的变异重编前端后探针报
+  `FAIL: card hides the empty-session line on a host with no sessions`，还原后 PASS；
+  `npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.44。
 
 ## 4. Telegram 通知
 
