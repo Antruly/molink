@@ -694,7 +694,13 @@ export function HostStatsSummary() {
                         age: inputAgo(session.input_age_ms),
                       })}
                     </span>
-                  ) : null}
+                  ) : (
+                    // Same placeholder as the full stats card while this viewer
+                    // has not sent a single input event yet.
+                    <span className="shrink-0" data-session-noinput="">
+                      {t('stats.noInput')}
+                    </span>
+                  )}
                   {pressure ? (
                     <span
                       className="shrink-0 tabular-nums"
