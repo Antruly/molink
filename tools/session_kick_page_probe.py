@@ -12,7 +12,9 @@ probe could not tell.
 This probe starts a real host, opens the real web UI in headless Chrome, then
 connects a protocol viewer from the same host:
 
-  * a fresh host shows no session rows in the live status card;
+  * a fresh host shows no session rows in the live status card, printing the
+    full card's `当前没有连接。` line in their place, and drops that line once a
+    viewer connects;
   * the viewer shows up as one `[data-session-id]` row whose text names its
     intent and whose disconnect button is labelled `断开此会话`;
   * that row also carries the viewer's carrier label (`ws`, `quic`, …)
@@ -212,6 +214,15 @@ ROWS_JS = r"""(() => {
   });
 })()"""
 
+EMPTY_JS = r"""(() => {
+  const node = document.querySelector('[data-session-empty]');
+  return {
+    present: node !== null,
+    text: node ? (node.textContent || '').trim() : '',
+    rows: document.querySelectorAll('[data-session-id]').length,
+  };
+})()"""
+
 METRICS_JS = r"""(() => {
   const metrics = {};
   for (const node of document.querySelectorAll('[data-metric]')) {
@@ -301,6 +312,7 @@ MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
 UPTIME_LABEL = "运行时长"
 NO_INPUT_TEXT = "暂无输入"
+NO_SESSIONS_TEXT = "当前没有连接。"
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -1521,6 +1533,27 @@ def drop_trend_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def empty_problem(view: dict) -> str | None:
+    """Why the card's empty-session line disagrees with the rows it lists."""
+    present = bool(view.get("present"))
+    rows = int(view.get("rows") or 0)
+    text = str(view.get("text") or "")
+    if rows > 0:
+        if present:
+            return (
+                f"card keeps the empty-session line while listing {rows} "
+                "session(s)"
+            )
+        return None
+    if not present:
+        return "card hides the empty-session line on a host with no sessions"
+    if text != NO_SESSIONS_TEXT:
+        return (
+            f"empty-session line text {text!r} is not {NO_SESSIONS_TEXT!r}"
+        )
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -1964,6 +1997,18 @@ def self_test() -> int:
         (input_problem(irow(no_input=True, no_input_text=NO_INPUT_TEXT),
                        inputted_session) is not None,
          "a row keeping the no-input placeholder after events is refused"),
+        (empty_problem({"present": True, "text": NO_SESSIONS_TEXT,
+                        "rows": 0}) is None,
+         "an empty host prints 当前没有连接。 and passes"),
+        (empty_problem({"present": False, "text": "", "rows": 0})
+         is not None,
+         "an empty host without the empty-session line is refused"),
+        (empty_problem({"present": True, "text": "无会话", "rows": 0})
+         is not None,
+         "an empty-session line with another word than the full card is refused"),
+        (empty_problem({"present": True, "text": NO_SESSIONS_TEXT,
+                        "rows": 1}) is not None,
+         "an empty-session line kept beside a listed row is refused"),
         (pressure_problem(prow(), pressured_session) is None,
          "a row carrying the three pressure counts passes"),
         (pressure_problem(prow(pressure=None, pressure_text=""),
@@ -2545,6 +2590,20 @@ async def run(args: argparse.Namespace) -> int:
             fail(f"a fresh host already lists sessions: {initial}")
         else:
             ok("a fresh host shows no session row in the live status card")
+        async def empty_ready():
+            view = await cdp.eval(EMPTY_JS)
+            return view if view.get("present") else None
+
+        try:
+            empty = await wait_for(empty_ready, "the empty-session line")
+        except Exception:  # noqa: BLE001 - report what the page shows
+            empty = await cdp.eval(EMPTY_JS)
+        problem = empty_problem(empty)
+        if problem:
+            fail(problem)
+        else:
+            ok(f"a fresh host prints '{NO_SESSIONS_TEXT}' in place of session "
+               "rows")
 
         url = f"ws://127.0.0.1:{core.port}/ws/session?token={CODE}"
         ws = await websockets.connect(url, max_size=None, open_timeout=10)
@@ -2602,6 +2661,13 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 ok(f"the live status card lists session #{session_id} with a "
                    "disconnect button (断开此会话)")
+                gone = await cdp.eval(EMPTY_JS)
+                problem = empty_problem(gone)
+                if problem:
+                    fail(problem)
+                else:
+                    ok(f"the '{NO_SESSIONS_TEXT}' line gives way once session "
+                       f"#{session_id} is listed")
 
             # The row also names the carrier that moves this viewer's control
             # and file bytes, in the same words /api/stats reports, with the
