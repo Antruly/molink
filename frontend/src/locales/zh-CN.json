@@ -733,6 +733,8 @@
     "capturePathHintDxgi": "整帧拷贝 {{full}} 次；上一帧比较了 {{scan}}/{{total}} 个 tile。DXGI 给出变化的矩形，其余 tile 不再比较；只有指针移动的帧不拷贝。",
     "stopped": "未运行",
     "encodeP95": "编码耗时 P95",
+    "sendLatencyP95": "送出延迟 P95",
+    "sendLatencyHint": "从采集完成到画面被送出宿主所耗时间的 P95，含编码与排队。",
     "frameAge": "最后一帧",
     "frameAgeHint": "最近一次读屏在 {{read}} 前，窗口内跳过 {{skipped}} 个采样。静止画面时这一项会一直变大，只要读屏还在继续就正常；两项一起变大才说明采集停了。",
     "liveness": "采集状态",

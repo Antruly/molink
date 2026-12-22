@@ -642,6 +642,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   改成「查看端丢了 {{value}} 帧」后重编前端，探针报 `FAIL: row viewer drops text '查看端丢了 1 帧'
   is not '查看端丢弃 1 帧'`，还原后 PASS；`npm test` 619/619、`npm run build`、`npx tsc --noEmit`
   通过、`ctest` 146/146、`check-version-sources` 报 0.13.48。
+- 0.13.49 在两张状态卡的采集诊断区补上「送出延迟 P95」：`HostStatsSummary` 与
+  `HostStatsCard` 在 `pipeline.measured` 且 `pipeline.age_p95_us > 0` 时显示
+  「送出延迟 P95」，值为从采集完成到帧离开宿主（含编码与排队）的 P95，悬停说明写明口径；
+  窗口尚未送出任何帧时整行隐藏，不打印 0.0 ms。`tools/session_kick_page_probe.py` 新增
+  `send_latency_problem`，校验行是否存在、单位、数值与 `/api/stats.pipeline.age_p95_us`
+  一致（允许取上一轮采样值）以及悬停文案（`--self-test` 219 → 229，新增命中、数值不符、
+  测量窗口缺行、未测量带行、未测量隐藏、未送帧带行、未送帧隐藏、上一轮采样、悬停缺说明、
+  非毫秒读数十条）。本机合成源与真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）
+  均 `SESSION KICK PAGE PROBE: PASS`，实跑输出 `send latency P95 397.5 ms`（X11 采集
+  `420.1 ms`）；把摘要卡数值写死为 `9.9 ms` 后重编前端，探针报
+  `FAIL: send latency '9.9 ms' disagrees with /api/stats '399.3 ms'`，还原后构建哈希一致
+  并 PASS；`npm test` 619/619、`npm run build`、`npx tsc --noEmit` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.49。
 
 ## 4. Telegram 通知
 

@@ -467,6 +467,16 @@ export function HostStatsSummary() {
             value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
           />
         ) : null}
+        {pipeline?.measured && (pipeline.age_p95_us ?? 0) > 0 ? (
+          // How long a frame waited between finishing capture and leaving the
+          // host: encode and queue included. Hidden when the window sent
+          // nothing, because a zero here would read as an instant send.
+          <Metric
+            label={t('stats.sendLatencyP95')}
+            value={`${(pipeline.age_p95_us / 1000).toFixed(1)} ms`}
+            hint={t('stats.sendLatencyHint')}
+          />
+        ) : null}
         {pipeline?.measured && (pipeline.grabs ?? 0) > 0 ? (
           <Metric
             label={t('stats.grabP95')}
