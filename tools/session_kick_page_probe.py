@@ -33,6 +33,11 @@ connects a protocol viewer from the same host:
   * that row prints the transport's three pressure counts (dropped frames,
     queued video bytes, queued control bytes) when `/api/stats` reports any
     of them non-zero, and hides the line when all three are zero;
+  * that row also narrates the host's windowed drop rate next to those counts
+    (`N 帧/分` while frames are still being lost, `当前不再丢帧` once the
+    lifetime count is non-zero and the window reads zero) and marks the viewer
+    `数据过期` once its last health sample is older than six seconds, matching
+    `/api/stats.sessions[].viewer.age_ms`;
   * that row names the stream rung the host is encoding for this viewer and
     the bits per second it receives now, matching `/api/stats.stream_codec`
     and `stream_kbps`, and stays silent on tiles;
@@ -117,6 +122,9 @@ HELLO = {
     "capabilities": {"channels": ["video", "input", "files", "clipboard"]},
 }
 KICK_LABEL = "断开此会话"
+STALE_TEXT = "数据过期"
+DROP_SETTLED_TEXT = "当前不再丢帧"
+STALE_AGE_MS = 6000
 
 # The host channel vocabulary in protocol order and its zh-CN label in the
 # card, matching frontend/src/locales/zh-CN.json `stats.channels.*`.
@@ -150,6 +158,8 @@ ROWS_JS = r"""(() => {
     const firstFrame = row.querySelector('[data-session-firstframe]');
     const input = row.querySelector('[data-session-input]');
     const pressure = row.querySelector('[data-session-pressure]');
+    const dropTrend = row.querySelector('[data-session-drop-trend]');
+    const stale = row.querySelector('[data-session-stale]');
     const stream = row.querySelector('[data-session-stream]');
     return {
       id: row.getAttribute('data-session-id'),
@@ -186,6 +196,12 @@ ROWS_JS = r"""(() => {
         ? (pressure.getAttribute('data-session-pressure') || '')
         : null,
       pressureText: pressure ? (pressure.textContent || '').trim() : '',
+      dropTrend: dropTrend
+        ? (dropTrend.getAttribute('data-session-drop-trend') || '')
+        : null,
+      dropTrendText: dropTrend ? (dropTrend.textContent || '').trim() : '',
+      stale: stale !== null,
+      staleText: stale ? (stale.textContent || '').trim() : '',
       stream: stream ? (stream.getAttribute('data-session-stream') || '') : null,
       streamText: stream ? (stream.textContent || '').trim() : '',
     };
@@ -380,6 +396,14 @@ def session_rows(raw) -> list[dict]:
                     "input_text": str(item.get("inputText") or ""),
                     "pressure": triple(item.get("pressure")),
                     "pressure_text": str(item.get("pressureText") or ""),
+                    "drop_trend": (
+                        str(item["dropTrend"])
+                        if item.get("dropTrend") not in (None, "")
+                        else None
+                    ),
+                    "drop_trend_text": str(item.get("dropTrendText") or ""),
+                    "stale": bool(item.get("stale")),
+                    "stale_text": str(item.get("staleText") or ""),
                     "stream": rung(item.get("stream")),
                     "stream_text": str(item.get("streamText") or ""),
                 }
@@ -1416,6 +1440,69 @@ def live_pressure_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def stale_problem(row: dict, session: dict) -> str | None:
+    """Why the row's stale marker disagrees with `/api/stats`, or None.
+
+    A viewer reports health every second; once its last sample is older than
+    six seconds the numbers beside it describe a viewer that stopped
+    answering, so the row must say so in the same word as the full card and
+    drop the marker as soon as a sample arrives again.
+    """
+    age = int((session.get("viewer") or {}).get("age_ms") or 0)
+    want = age > STALE_AGE_MS
+    shown = bool(row.get("stale"))
+    if want and not shown:
+        return (
+            f"row does not mark the viewer stale although /api/stats viewer "
+            f"age_ms is {age}"
+        )
+    if not want and shown:
+        return (
+            f"row marks the viewer stale although /api/stats viewer age_ms "
+            f"is {age}"
+        )
+    if shown and row.get("stale_text") != STALE_TEXT:
+        return f"row stale text {row.get('stale_text')!r} is not {STALE_TEXT!r}"
+    return None
+
+
+def drop_trend_problem(row: dict, session: dict) -> str | None:
+    """Why the row's drop-rate line disagrees with `/api/stats`, or None.
+
+    The line only exists once the lifetime drop count is non-zero and the core
+    reports a windowed rate: a positive rate prints `N 帧/分`, a zero window
+    after earlier losses prints `当前不再丢帧`. A viewer that never lost a
+    frame carries no trend, and an older core without the rate carries none
+    either instead of inventing one.
+    """
+    drops = int(session.get("egress_drops") or 0)
+    rate = session.get("drop_rate_per_min")
+    if drops <= 0 or rate is None:
+        want = None
+    else:
+        if int(rate) <= 0:
+            want = ("settled", DROP_SETTLED_TEXT)
+        else:
+            want = (str(int(rate)), f"{int(rate)} 帧/分")
+    value = row.get("drop_trend")
+    text = row.get("drop_trend_text") or ""
+    if want is None:
+        if value is not None:
+            return (
+                f"row prints drop trend {value!r} although /api/stats reports "
+                f"egress_drops {drops} drop_rate_per_min {rate!r}"
+            )
+        return None
+    if value is None:
+        return (
+            "row shows no drop trend although /api/stats reports "
+            f"egress_drops {drops} drop_rate_per_min {rate!r}"
+        )
+    if value != want[0] or text != want[1]:
+        return f"row drop trend ({value!r}, {text!r}) is not {want!r}"
+    return None
+
+
 def kick_row_problem(rows: list[dict], session_id: int,
                      label: str = KICK_LABEL) -> str | None:
     """Why the page's row for @p session_id is not kickable, or None."""
@@ -1537,6 +1624,24 @@ def self_test() -> int:
     }
     calm_session = {
         "egress_drops": 0, "backlog_bytes": 0, "control_backlog_bytes": 0,
+    }
+    def trow(stale: bool = False, stale_text: str = "",
+             drop_trend: str | None = None, drop_trend_text: str = ""):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "stale": stale, "staleText": stale_text,
+            "dropTrend": drop_trend, "dropTrendText": drop_trend_text,
+        }])[0]
+    stale_session = {"viewer": {"age_ms": 7500}}
+    fresh_session = {"viewer": {"age_ms": 350}}
+    dropping_session = {
+        "egress_drops": 3, "drop_rate_per_min": 120,
+    }
+    settled_session = {
+        "egress_drops": 40, "drop_rate_per_min": 0,
+    }
+    rate_missing_session = {
+        "egress_drops": 3,
     }
     def srow(stream: str | None = "VP9,8200",
              stream_text: str = "VP9 · 8.2 Mbps"):
@@ -1861,6 +1966,41 @@ def self_test() -> int:
                                 "control_backlog_bytes": 0}) is not None,
          "a live row with no pressure line while the host holds a backlog "
          "is refused"),
+        (stale_problem(trow(), fresh_session) is None,
+         "a fresh viewer carries no stale marker and passes"),
+        (stale_problem(trow(stale=True, stale_text=STALE_TEXT),
+                       stale_session) is None,
+         "a viewer silent past six seconds is marked stale"),
+        (stale_problem(trow(), stale_session) is not None,
+         "a silent viewer with no stale marker is refused"),
+        (stale_problem(trow(stale=True, stale_text=STALE_TEXT),
+                       fresh_session) is not None,
+         "a fresh viewer marked stale is refused"),
+        (stale_problem(trow(stale=True, stale_text="过期"),
+                       stale_session) is not None,
+         "a stale marker with another word than the full card is refused"),
+        (drop_trend_problem(trow(), calm_session) is None,
+         "a viewer with no drops carries no drop trend and passes"),
+        (drop_trend_problem(trow(), rate_missing_session) is None,
+         "an older core without a windowed rate shows no drop trend"),
+        (drop_trend_problem(trow(drop_trend="120",
+                                 drop_trend_text="120 帧/分"),
+                            dropping_session) is None,
+         "a viewer still losing frames prints the host's per-minute rate"),
+        (drop_trend_problem(trow(drop_trend="settled",
+                                 drop_trend_text=DROP_SETTLED_TEXT),
+                            settled_session) is None,
+         "a viewer whose lifetime drops are settled says so"),
+        (drop_trend_problem(trow(), dropping_session) is not None,
+         "a dropping viewer with no rate line is refused"),
+        (drop_trend_problem(trow(drop_trend="settled",
+                                 drop_trend_text=DROP_SETTLED_TEXT),
+                            dropping_session) is not None,
+         "a dropping viewer shown as settled is refused"),
+        (drop_trend_problem(trow(drop_trend="0",
+                                 drop_trend_text="0 帧/分"),
+                            calm_session) is not None,
+         "a calm session printing a drop trend is refused"),
         (stream_problem(srow(), streamed_session) is None,
          "a row naming the stream codec and its current rate passes"),
         (stream_problem(srow(stream=None, stream_text=""), streamed_session)
@@ -2933,6 +3073,91 @@ async def run(args: argparse.Namespace) -> int:
                        f"drops {session.get('egress_drops')}, queue "
                        f"{session.get('backlog_bytes')} B, control "
                        f"{session.get('control_backlog_bytes')} B)")
+
+            # A quiet loopback viewer has lost nothing, so its row must not
+            # narrate a drop trend; an older core without the windowed rate
+            # must not either.
+            rows = await page_rows()
+            mine = [row for row in rows if row["id"] == session_id]
+            if not mine or drop_trend_problem(mine[0], authed[0]) is not None:
+                fail(
+                    (drop_trend_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no row for its drop trend "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the quiet session row carries no drop trend "
+                   "(egress_drops 0)")
+
+            # Stop reporting health for longer than six seconds: the row must
+            # mark the viewer stale in the same word as the full card, then
+            # drop the marker as soon as a sample arrives again.
+            await asyncio.sleep(7.0)
+
+            async def stale_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if stale_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    stale_ready, "the session stale marker", timeout=10,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (stale_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no stale marker "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                row = [r for r in rows if r["id"] == session_id][0]
+                ok(f"the session row marks the viewer stale after seven "
+                   f"silent seconds ({row['stale_text']!r}, /api/stats "
+                   f"viewer age_ms {authed[0]['viewer']['age_ms']})")
+
+            await ws.send(json.dumps({
+                "type": "viewer", "fps": 30, "dropped": 0, "rx": 13000,
+                "rtt": 44,
+            }))
+
+            async def fresh_ready():
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if stale_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                rows = await wait_for(
+                    fresh_ready, "the session stale marker to clear",
+                    timeout=10,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                host_sessions()
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (stale_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} kept its stale marker "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the session row clears the stale marker once the viewer "
+                   "reports health again")
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

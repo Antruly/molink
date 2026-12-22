@@ -6,7 +6,7 @@ import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audi
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { captureBackendView, capturePathView } from '../../lib/capture-stats'
 import { inputVerdict } from '../../lib/input-stats'
-import { sessionPressureCounts } from '../../lib/host-congestion'
+import { sessionDropTrend, sessionPressureCounts, sessionStale } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
@@ -576,6 +576,8 @@ export function HostStatsSummary() {
             // printing three zeros.
             const pressure = sessionPressureCounts(session)
             const pressureBacklog = Math.max(0, session.backlog_bytes ?? 0)
+            const stale = sessionStale(session.viewer.age_ms)
+            const dropTrend = sessionDropTrend(session)
             return (
               <div
                 key={session.id}
@@ -703,6 +705,26 @@ export function HostStatsSummary() {
                         queue: pressure.queueKiB,
                         control: pressure.control,
                       })}
+                    </span>
+                  ) : null}
+                  {dropTrend ? (
+                    <span
+                      className="shrink-0 tabular-nums"
+                      data-session-drop-trend={
+                        dropTrend === 'settled' ? 'settled' : String(dropTrend.rate)
+                      }
+                    >
+                      {dropTrend === 'settled'
+                        ? t('stats.dropSettled')
+                        : t('stats.dropRate', { value: dropTrend.rate })}
+                    </span>
+                  ) : null}
+                  {stale ? (
+                    <span
+                      className="shrink-0 text-warn"
+                      data-session-stale=""
+                    >
+                      {t('stats.stale')}
                     </span>
                   ) : null}
                 </div>

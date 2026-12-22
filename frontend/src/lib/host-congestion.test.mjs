@@ -6,8 +6,11 @@ import assert from 'node:assert/strict'
 
 import {
   BACKLOG_WARN_BYTES,
+  VIEWER_STALE_MS,
+  sessionDropTrend,
   sessionPressure,
   sessionPressureCounts,
+  sessionStale,
 } from './host-congestion.ts'
 
 test('an idle session has no pressure', () => {
@@ -113,4 +116,25 @@ test('pressure counts keep the three numbers apart and round queue KiB', () => {
     sessionPressureCounts({ control_backlog_bytes: 12 }),
     { drops: 0, queueKiB: 0, control: 12 },
   )
+})
+
+test('a viewer is stale only after its last health sample is older than six seconds', () => {
+  assert.equal(VIEWER_STALE_MS, 6000)
+  assert.equal(sessionStale(undefined), false)
+  assert.equal(sessionStale(0), false)
+  assert.equal(sessionStale(VIEWER_STALE_MS), false)
+  assert.equal(sessionStale(VIEWER_STALE_MS + 1), true)
+  assert.equal(sessionStale(Number.NaN), false)
+})
+
+test('the drop trend narrates the windowed rate only once frames were lost', () => {
+  assert.equal(sessionDropTrend({}), null)
+  assert.equal(sessionDropTrend({ egress_drops: 0, drop_rate_per_min: 120 }), null)
+  assert.equal(sessionDropTrend({ egress_drops: 3 }), null)
+  assert.equal(sessionDropTrend({ egress_drops: 3, drop_rate_per_min: Number.NaN }), null)
+  assert.deepEqual(
+    sessionDropTrend({ egress_drops: 3, drop_rate_per_min: 120 }),
+    { rate: 120 },
+  )
+  assert.equal(sessionDropTrend({ egress_drops: 40, drop_rate_per_min: 0 }), 'settled')
 })
