@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { captureBackendView, captureChipHint, capturePathView } from './capture-stats.ts'
+import {
+  captureBackendView,
+  captureChipHint,
+  captureKeyframesView,
+  capturePathView,
+} from './capture-stats.ts'
 
 test('the home screen chip names the backend the host reports', () => {
   assert.deepEqual(captureChipHint({ available: true, backend: ' x11-shm ' }), {
@@ -164,4 +169,26 @@ test('a core without a change source hides the capture path row', () => {
   assert.equal(capturePathView(null), null)
   assert.equal(capturePathView({}), null)
   assert.equal(capturePathView({ damage: 'unknown' }), null)
+})
+
+test('the keyframes row counts keyframes over the published frames', () => {
+  assert.deepEqual(captureKeyframesView({ frames: 58, keyframes: 3 }), {
+    keyframes: 3,
+    frames: 58,
+  })
+  // A host that published frames but never marked a keyframe still reports
+  // the honest pair instead of hiding behind a dash.
+  assert.deepEqual(captureKeyframesView({ frames: 12, keyframes: 0 }), {
+    keyframes: 0,
+    frames: 12,
+  })
+})
+
+test('a host without frame counters or frames hides the keyframes row', () => {
+  assert.equal(captureKeyframesView(undefined), null)
+  assert.equal(captureKeyframesView(null), null)
+  assert.equal(captureKeyframesView({}), null)
+  assert.equal(captureKeyframesView({ frames: 12 }), null)
+  assert.equal(captureKeyframesView({ frames: 0, keyframes: 0 }), null)
+  assert.equal(captureKeyframesView({ keyframes: 3 }), null)
 })

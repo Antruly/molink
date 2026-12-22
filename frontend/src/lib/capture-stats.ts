@@ -28,6 +28,14 @@ export interface HostCapturePathCounts extends HostCaptureCounts {
   damage_area?: number
 }
 
+/// Lifetime frame counters `/api/stats.capture` carries: how many frames the
+/// capture published since start and how many of them were keyframes. Absent
+/// on cores that do not report them.
+export interface HostCaptureFrameCounts {
+  frames?: number
+  keyframes?: number
+}
+
 /// One row's worth of the capture-path story: which label names the change
 /// source, which hint explains the counts, and the optional spread sentence
 /// when the last change arrived as several rectangles.
@@ -81,6 +89,18 @@ export function captureBackendView(
     stopped: capture?.running === false,
     hint: captureChipHint(capture),
   }
+}
+
+/// How often the capture has published a keyframe since start, as
+/// `keyframes/frames`. Null when the host published nothing yet or does not
+/// report the counters, so both cards hide the row instead of printing 0/0.
+export function captureKeyframesView(
+  capture: HostCaptureFrameCounts | null | undefined,
+): { keyframes: number; frames: number } | null {
+  const frames = capture?.frames ?? 0
+  const keyframes = capture?.keyframes
+  if (frames <= 0 || keyframes === undefined) return null
+  return { keyframes, frames }
 }
 
 /// How the host notices screen changes, in the same words the full stats card

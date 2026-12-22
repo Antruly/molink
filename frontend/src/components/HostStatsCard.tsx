@@ -12,7 +12,7 @@ import {
   audioVerdict,
   statsAudioQuality,
 } from '../lib/audio-stats'
-import { captureChipHint, capturePathView } from '../lib/capture-stats'
+import { captureChipHint, captureKeyframesView, capturePathView } from '../lib/capture-stats'
 import { clipboardVerdict } from '../lib/clipboard-stats'
 import { inputVerdict } from '../lib/input-stats'
 import {
@@ -169,6 +169,9 @@ export function HostStatsCard() {
           : ''
       }`
     : ''
+  // Lifetime keyframe count over the frames the capture published, the same
+  // pair /api/stats.capture reports; hidden on cores without the counters.
+  const captureKeyframes = captureKeyframesView(capture)
   return (
     <div className="rounded-xl border border-line bg-panel/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -460,6 +463,18 @@ export function HostStatsCard() {
               value: pipeline.grabs ?? 0,
               max: ((pipeline.grab_max_us ?? 0) / 1000).toFixed(1),
               skipped: pipeline.grab_skips ?? 0,
+            })}
+          />
+        ) : null}
+        {captureKeyframes ? (
+          // How often the capture rebuilt a keyframe since start: the same
+          // reading the summary card prints, from the same host counters.
+          <Metric
+            label={t('stats.keyframes')}
+            value={`${captureKeyframes.keyframes}/${captureKeyframes.frames}`}
+            hint={t('stats.keyframesHint', {
+              frames: captureKeyframes.frames,
+              keyframes: captureKeyframes.keyframes,
             })}
           />
         ) : null}
