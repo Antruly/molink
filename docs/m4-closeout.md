@@ -587,6 +587,19 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: card hides the empty-session line on a host with no sessions`，还原后 PASS；
   `npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.44。
+- 0.13.45 在摘要卡会话行补上「暂无客户端上报」占位：`HostStatsSummary` 在查看端
+  尚未上报任何健康样本（`viewer.age_ms` 为 0）时显示完整卡片同一句 `stats.noViewer`
+  （「暂无客户端上报」），带 `data-session-noviewer` 供探针定位；样本到达后占位被
+  「RTT N ms」替换，不再留空位。`tools/session_kick_page_probe.py` 把 `rtt_problem`
+  扩展为同时校验占位：未上报时必须存在且文案逐字一致、上报后必须消失
+  （`--self-test` 188 → 191，新增缺占位、文案不符、上报后仍留占位三条）。本机合成源
+  跑出 `ok: the session row shows '暂无客户端上报' before the viewer reports a sample` 与
+  `ok: the session row shows the viewer's reported RTT (RTT 42 ms, /api/stats 42.0 ms) and replaces '暂无客户端上报'`；
+  真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）同样 `SESSION KICK PAGE PROBE: PASS`；
+  把占位改成不渲染的变异重编前端后探针报
+  `FAIL: session #1 does not show '暂无客户端上报' before the viewer reports a sample`，
+  还原后 PASS；`npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
+  `check-version-sources` 报 0.13.45。
 
 ## 4. Telegram 通知
 
