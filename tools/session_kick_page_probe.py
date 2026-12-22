@@ -382,6 +382,8 @@ CAPTURE_PATH_SPREAD = (
     "读取只能覆盖它们的并集。"
 )
 ENCODE_P95_LABEL = "编码耗时 P95"
+SEND_LATENCY_LABEL = "送出延迟 P95"
+SEND_LATENCY_HINT = "从采集完成到画面被送出宿主所耗时间的 P95，含编码与排队。"
 GRAB_P95_LABEL = "抓屏耗时 P95"
 GRAB_HINT = (
     "窗口内抓屏 {value} 次，最慢 {max} ms；另有 {skipped} 个采样因服务器"
@@ -1162,6 +1164,46 @@ def encode_p95_problem(
     if got != want and (seen is None or got not in seen):
         return (
             f"encode P95 {got!r} disagrees with /api/stats {want!r}"
+        )
+    return None
+
+
+def send_latency_problem(
+    metrics: dict, pipeline: dict, seen: list[str] | None = None
+) -> str | None:
+    """Why the card's send-latency row disagrees with `/api/stats`, or None.
+
+    `age_p95_us` is the window's 95th percentile from capture complete to the
+    frame leaving the host. The row only exists when the window is measured
+    and actually sent a frame (age > 0); a host that sent nothing must hide
+    it instead of printing 0.0 ms. The hover text explains what the number
+    covers, so it is compared to the same sentence the summary card carries.
+    """
+    row = metrics.get(SEND_LATENCY_LABEL)
+    age_us = int(pipeline.get("age_p95_us") or 0)
+    if not pipeline.get("measured") or age_us <= 0:
+        if row is not None:
+            return (
+                f"page shows send latency {row.get('value')!r} on a host "
+                f"with age_p95_us={age_us} "
+                f"measured={bool(pipeline.get('measured'))}"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no send latency row although /api/stats reports "
+            f"age_p95_us={age_us}"
+        )
+    got = str(row.get("value") or "")
+    if not re.fullmatch(r"\d+\.\d ms", got):
+        return f"send latency {got!r} is not a millisecond reading"
+    want = p95_ms(age_us)
+    if got != want and (seen is None or got not in seen):
+        return f"send latency {got!r} disagrees with /api/stats {want!r}"
+    if str(row.get("title") or "") != SEND_LATENCY_HINT:
+        return (
+            f"send latency hover text {row.get('title')!r} is not "
+            f"{SEND_LATENCY_HINT!r}"
         )
     return None
 
@@ -2070,6 +2112,15 @@ def self_test() -> int:
     encode_pipeline = {
         "measured": True, "encode_p95_us": 1234, "grabs": 0,
     }
+    send_good = {
+        SEND_LATENCY_LABEL: {
+            "value": "3.4 ms",
+            "title": SEND_LATENCY_HINT,
+        }
+    }
+    send_pipeline = {
+        "measured": True, "age_p95_us": 3400, "encode_p95_us": 1234,
+    }
     grab_good = {
         GRAB_P95_LABEL: {
             "value": "2.5 ms",
@@ -2699,6 +2750,39 @@ def self_test() -> int:
         (encode_p95_problem(
             {ENCODE_P95_LABEL: {"value": "soon"}}, encode_pipeline) is not None,
          "an encode P95 that is not a millisecond reading is refused"),
+        (send_latency_problem(send_good, send_pipeline) is None,
+         "the send latency row matches the host's capture-to-send reading"),
+        (send_latency_problem(
+            {SEND_LATENCY_LABEL: {
+                "value": "9.9 ms", "title": SEND_LATENCY_HINT,
+            }}, send_pipeline) is not None,
+         "a send latency disagreeing with /api/stats is refused"),
+        (send_latency_problem({}, send_pipeline) is not None,
+         "a missing send latency row on a measured host is refused"),
+        (send_latency_problem(send_good, {**send_pipeline, "measured": False})
+         is not None,
+         "a send latency row before the first measured window is refused"),
+        (send_latency_problem({}, {**send_pipeline, "measured": False}) is None,
+         "a host without a measured window hides send latency and passes"),
+        (send_latency_problem(send_good, {**send_pipeline, "age_p95_us": 0})
+         is not None,
+         "a send latency row on a window that sent nothing is refused"),
+        (send_latency_problem({}, {**send_pipeline, "age_p95_us": 0}) is None,
+         "a window that sent nothing hides send latency and passes"),
+        (send_latency_problem(
+            {SEND_LATENCY_LABEL: {
+                "value": "3.0 ms", "title": SEND_LATENCY_HINT,
+            }}, send_pipeline, ["3.0 ms"]) is None,
+         "a send latency from one poll earlier passes when the host "
+         "reported it"),
+        (send_latency_problem(
+            {SEND_LATENCY_LABEL: {"value": "3.4 ms", "title": "3.4 ms"}},
+            send_pipeline) is not None,
+         "a send latency hover text missing the explanation is refused"),
+        (send_latency_problem(
+            {SEND_LATENCY_LABEL: {"value": "soon", "title": SEND_LATENCY_HINT}},
+            send_pipeline) is not None,
+         "a send latency that is not a millisecond reading is refused"),
         (grab_p95_problem(grab_good, grab_pipeline) is None,
          "the grab P95 row carries the read count, slowest read and skips"),
         (grab_p95_problem(
@@ -3314,6 +3398,7 @@ async def run(args: argparse.Namespace) -> int:
             seen_grab: list[str] = []
             seen_grab_titles: list[str] = []
             seen_queue: list[str] = []
+            seen_age: list[str] = []
 
             async def diagnostics_ready():
                 metrics = await cdp.eval(METRICS_JS)
@@ -3330,6 +3415,10 @@ async def run(args: argparse.Namespace) -> int:
                     seen_encode.append(p95_ms(pipeline.get("encode_p95_us")))
                     if len(seen_encode) > 40:
                         del seen_encode[0]
+                    if int(pipeline.get("age_p95_us") or 0) > 0:
+                        seen_age.append(p95_ms(pipeline.get("age_p95_us")))
+                        if len(seen_age) > 40:
+                            del seen_age[0]
                     if int(pipeline.get("grabs") or 0) > 0:
                         seen_grab.append(p95_ms(pipeline.get("grab_p95_us")))
                         seen_grab_titles.append(GRAB_HINT.format(
@@ -3345,6 +3434,7 @@ async def run(args: argparse.Namespace) -> int:
                     or input_backend_problem(metrics, input_stats)
                     or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
+                    or send_latency_problem(metrics, pipeline, seen_age)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
                     )
@@ -3372,6 +3462,7 @@ async def run(args: argparse.Namespace) -> int:
                     or input_backend_problem(metrics, input_stats)
                     or capture_path_problem(metrics, capture)
                     or encode_p95_problem(metrics, pipeline, seen_encode)
+                    or send_latency_problem(metrics, pipeline, seen_age)
                     or grab_p95_problem(
                         metrics, pipeline, seen_grab, seen_grab_titles
                     )
@@ -3382,6 +3473,7 @@ async def run(args: argparse.Namespace) -> int:
                 )
             else:
                 row = metrics.get(ENCODE_P95_LABEL) or {}
+                age_row = metrics.get(SEND_LATENCY_LABEL) or {}
                 backend_row = metrics.get(BACKEND_LABEL) or {}
                 input_row = metrics.get(INPUT_BACKEND_LABEL) or {}
                 path_row = metrics.get(CAPTURE_PATH_LABEL) or {}
@@ -3400,7 +3492,8 @@ async def run(args: argparse.Namespace) -> int:
                    f"{input_stats.get('backend')!r} available "
                    f"{input_stats.get('available')!r})")
                 ok(f"the live status card shows capture diagnostics "
-                   f"(encode P95 {row.get('value')}, damage "
+                   f"(encode P95 {row.get('value')}, send latency P95 "
+                   f"{age_row.get('value') or 'hidden'}, damage "
                    f"{capture.get('damage')!r} -> "
                    f"{path_row.get('value')!r}, grabs "
                    f"{pipeline.get('grabs')} -> {grab_row.get('value')!r})")

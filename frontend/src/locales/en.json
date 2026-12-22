@@ -733,6 +733,8 @@
     "capturePathHintDxgi": "{{full}} whole frames copied, last frame compared {{scan}}/{{total}} tiles. DXGI names the changed rectangle, so the diff skips the rest; pointer-only frames are not copied at all.",
     "stopped": "stopped",
     "encodeP95": "Encode P95",
+    "sendLatencyP95": "Send latency P95",
+    "sendLatencyHint": "P95 time from capture complete until the frame leaves the host, encode and queue included.",
     "frameAge": "Last frame",
     "frameAgeHint": "Last screen read {{read}} ago, {{skipped}} slots skipped in the window. On a still desktop this keeps growing while reads continue, which is normal; both growing together means capture stopped.",
     "liveness": "Capture state",

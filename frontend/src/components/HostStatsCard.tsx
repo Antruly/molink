@@ -413,6 +413,15 @@ export function HostStatsCard() {
             value={`${(pipeline.encode_p95_us / 1000).toFixed(1)} ms`}
           />
         ) : null}
+        {stats.pipeline.measured && (pipeline.age_p95_us ?? 0) > 0 ? (
+          // Capture-complete to send, the same reading the summary card
+          // shows; a window that sent nothing hides the row.
+          <Metric
+            label={t('stats.sendLatencyP95')}
+            value={`${(pipeline.age_p95_us / 1000).toFixed(1)} ms`}
+            hint={t('stats.sendLatencyHint')}
+          />
+        ) : null}
         {stats.pipeline.measured && (pipeline.grabs ?? 0) > 0 ? (
           <Metric
             label={t('stats.grabP95')}
