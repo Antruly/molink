@@ -612,6 +612,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: card header shows no live-state chip although /api/stats reports measured=True`，
   还原后 PASS；`npm test` 618/618、`npm run build` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.46。
+- 0.13.47 在摘要卡会话行补上完整卡片的单行压力结论：把四档措辞
+  （`每分钟丢 N 帧` / `已丢弃 N 帧` / `控制通道排队 N 字节` / `画面排队 N KiB`）和
+  优先级（丢帧 > 控制排队 > 画面排队 ≥ 512 KiB）收进
+  `frontend/src/lib/host-congestion.ts` 的 `sessionPressureNote`，完整卡片与摘要卡
+  共用同一实现，摘要卡带 `data-session-pressure-note` 供探针定位；健康会话不渲染。
+  `tools/session_kick_page_probe.py` 新增 `pressure_note_problem` 校验属性与文案
+  （`--self-test` 197 → 208，新增健康无结论、健康误报、实时丢帧速率、累计丢帧、控制排队、
+  画面排队、舍入不符、优先级不符、文案不符、有压力缺结论、窗口归零后仍报丢帧十一条）。
+  本机合成源与真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11 --capture`）均
+  `SESSION KICK PAGE PROBE: PASS`；探针在页面自己的 `/api/stats` 轮询里依次注入四组压力读数，
+  输出 `the session row prints the pressure note ('画面排队 600 KiB' / '控制通道排队 64 字节' /
+  '已丢弃 4 帧' / '每分钟丢 120 帧')` 并确认恢复真实读数后结论消失；把摘要卡渲染改成不显示后
+  重编前端，探针报 `FAIL: row shows no pressure note although /api/stats reports
+  drops=0 backlog=614400 control=0 drop_rate_per_min=0`，还原后 PASS；
+  `npm test` 619/619、`npm run build` 通过、`ctest` 146/146、`check-version-sources` 报 0.13.47。
 
 ## 4. Telegram 通知
 

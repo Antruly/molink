@@ -38,6 +38,9 @@ connects a protocol viewer from the same host:
   * that row prints the transport's three pressure counts (dropped frames,
     queued video bytes, queued control bytes) when `/api/stats` reports any
     of them non-zero, and hides the line when all three are zero;
+  * that row also prints the full card's one-line pressure verdict for the
+    highest-ranked problem (`每分钟丢 N 帧` / `已丢弃 N 帧`, `控制通道排队 N 字节`,
+    `画面排队 N KiB`) and prints none while the session is healthy;
   * that row also narrates the host's windowed drop rate next to those counts
     (`N 帧/分` while frames are still being lost, `当前不再丢帧` once the
     lifetime count is non-zero and the window reads zero) and marks the viewer
@@ -132,6 +135,15 @@ HELLO = {
 KICK_LABEL = "断开此会话"
 STALE_TEXT = "数据过期"
 DROP_SETTLED_TEXT = "当前不再丢帧"
+# The full card's one-line pressure verdict templates, matching
+# `stats.pressureDropRate` / `pressureDrops` / `pressureControl` /
+# `pressureQueue` in zh-CN.json, and the backlog threshold above which a
+# video queue counts as pressure (`BACKLOG_WARN_BYTES`).
+PRESSURE_DROP_RATE_TEXT = "每分钟丢 {value} 帧"
+PRESSURE_DROPS_TEXT = "已丢弃 {value} 帧"
+PRESSURE_CONTROL_TEXT = "控制通道排队 {value} 字节"
+PRESSURE_QUEUE_TEXT = "画面排队 {value} KiB"
+PRESSURE_BACKLOG_WARN_BYTES = 512 * 1024
 STALE_AGE_MS = 6000
 
 # The host channel vocabulary in protocol order and its zh-CN label in the
@@ -168,6 +180,7 @@ ROWS_JS = r"""(() => {
     const input = row.querySelector('[data-session-input]');
     const noInput = row.querySelector('[data-session-noinput]');
     const pressure = row.querySelector('[data-session-pressure]');
+    const pressureNote = row.querySelector('[data-session-pressure-note]');
     const dropTrend = row.querySelector('[data-session-drop-trend]');
     const stale = row.querySelector('[data-session-stale]');
     const stream = row.querySelector('[data-session-stream]');
@@ -210,6 +223,12 @@ ROWS_JS = r"""(() => {
         ? (pressure.getAttribute('data-session-pressure') || '')
         : null,
       pressureText: pressure ? (pressure.textContent || '').trim() : '',
+      pressureNote: pressureNote
+        ? (pressureNote.getAttribute('data-session-pressure-note') || '')
+        : null,
+      pressureNoteText: pressureNote
+        ? (pressureNote.textContent || '').trim()
+        : '',
       dropTrend: dropTrend
         ? (dropTrend.getAttribute('data-session-drop-trend') || '')
         : null,
@@ -251,6 +270,41 @@ LIVE_JS = r"""(() => {
     state: node ? (node.getAttribute('data-live-state') || '') : '',
     text: node ? (node.textContent || '').trim() : '',
   };
+})()"""
+
+# Rewrites the page's own `/api/stats` poll to inject one session's pressure
+# numbers, so the live page renders the positive path of the verdict line
+# (a quiet loopback viewer never loses frames). Fields set to null are removed
+# from the session object, so a core that does not report a windowed drop rate
+# can be modelled too. Cleared by setting `override = null`.
+PRESSURE_INJECT_JS = r"""(() => {
+  if (!window.__molinkProbeFetch) {
+    const real = window.fetch.bind(window);
+    window.__molinkProbeFetch = { real, override: null };
+    window.fetch = async (input, init) => {
+      const res = await real(input, init);
+      const spec = window.__molinkProbeFetch.override;
+      const url = typeof input === 'string' ? input : ((input && input.url) || '');
+      if (!spec || !url.endsWith('/api/stats')) return res;
+      const data = await res.json();
+      if (Array.isArray(data.sessions)) {
+        data.sessions = data.sessions.map((session) => {
+          if (String(session.id) !== String(spec.id)) return session;
+          const next = { ...session };
+          for (const [key, value] of Object.entries(spec.fields)) {
+            if (value === null) delete next[key];
+            else next[key] = value;
+          }
+          return next;
+        });
+      }
+      return new Response(JSON.stringify(data), {
+        status: res.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+  }
+  return true;
 })()"""
 
 # The zh-CN labels and hover text of the two capture liveness rows, matching
@@ -437,6 +491,12 @@ def session_rows(raw) -> list[dict]:
                     "no_input_text": str(item.get("noInputText") or ""),
                     "pressure": triple(item.get("pressure")),
                     "pressure_text": str(item.get("pressureText") or ""),
+                    "pressure_note": (
+                        str(item["pressureNote"])
+                        if item.get("pressureNote") not in (None, "")
+                        else None
+                    ),
+                    "pressure_note_text": str(item.get("pressureNoteText") or ""),
                     "drop_trend": (
                         str(item["dropTrend"])
                         if item.get("dropTrend") not in (None, "")
@@ -1537,6 +1597,69 @@ def live_pressure_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def pressure_note_problem(row: dict, session: dict) -> str | None:
+    """Why the row's one-line pressure verdict disagrees with `/api/stats`.
+
+    The full card ranks the three pressure numbers — lost frames outrank a
+    control backlog, which outranks a video backlog — and words the winner:
+    a live windowed rate (`每分钟丢 N 帧`), a lifetime drop count
+    (`已丢弃 N 帧`), a full reliable-channel window (`控制通道排队 N 字节`) or a
+    video backlog (`画面排队 N KiB`). A healthy session carries no verdict, so
+    a note on a quiet row is refused as firmly as a missing one.
+    """
+    drops = int(session.get("egress_drops") or 0)
+    backlog = int(session.get("backlog_bytes") or 0)
+    control = int(session.get("control_backlog_bytes") or 0)
+    raw_rate = session.get("drop_rate_per_min")
+    rate = None
+    if raw_rate is not None:
+        try:
+            candidate = float(raw_rate)
+        except (TypeError, ValueError):
+            candidate = float("nan")
+        if math.isfinite(candidate):
+            rate = candidate
+    dropping = rate > 0 if rate is not None else drops > 0
+    if dropping:
+        want_level = "drops"
+        if rate is not None and rate > 0:
+            value = int(rate) if rate.is_integer() else rate
+            want_text = PRESSURE_DROP_RATE_TEXT.format(value=value)
+        else:
+            want_text = PRESSURE_DROPS_TEXT.format(value=drops)
+    elif control > 0:
+        want_level = "control"
+        want_text = PRESSURE_CONTROL_TEXT.format(value=control)
+    elif backlog >= PRESSURE_BACKLOG_WARN_BYTES:
+        want_level = "queue"
+        want_text = PRESSURE_QUEUE_TEXT.format(value=(backlog + 512) // 1024)
+    else:
+        want_level = None
+        want_text = None
+    value = row.get("pressure_note")
+    text = row.get("pressure_note_text") or ""
+    if want_level is None:
+        if value is not None:
+            return (
+                f"row prints pressure note {value!r} ({text!r}) although "
+                f"/api/stats reports drops={drops} backlog={backlog} "
+                f"control={control} drop_rate_per_min={raw_rate!r}"
+            )
+        return None
+    if value is None:
+        return (
+            f"row shows no pressure note although /api/stats reports "
+            f"drops={drops} backlog={backlog} control={control} "
+            f"drop_rate_per_min={raw_rate!r}"
+        )
+    if value != want_level or text != want_text:
+        return (
+            f"row pressure note ({value!r}, {text!r}) is not "
+            f"({want_level!r}, {want_text!r})"
+        )
+    return None
+
+
 def stale_problem(row: dict, session: dict) -> str | None:
     """Why the row's stale marker disagrees with `/api/stats`, or None.
 
@@ -1734,11 +1857,15 @@ def self_test() -> int:
     inputted_session = {"input_events": 1}
     quiet_session = {"input_events": 0}
     def prow(pressure: str | None = "3,614400,64",
-             pressure_text: str = "累计丢帧 3 · 画面排队 600 KiB · 控制排队 64 B"):
+             pressure_text: str = "累计丢帧 3 · 画面排队 600 KiB · 控制排队 64 B",
+             pressure_note: str | None = None,
+             pressure_note_text: str = ""):
         return session_rows([{
             "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
             "kickId": "7", "pressure": pressure,
             "pressureText": pressure_text,
+            "pressureNote": pressure_note,
+            "pressureNoteText": pressure_note_text,
         }])[0]
     pressured_session = {
         "egress_drops": 3, "backlog_bytes": 614400,
@@ -2123,6 +2250,57 @@ def self_test() -> int:
                                 "control_backlog_bytes": 0}) is not None,
          "a live row with no pressure line while the host holds a backlog "
          "is refused"),
+        (pressure_note_problem(prow(pressure_note=None),
+                               calm_session) is None,
+         "a healthy session carries no pressure note"),
+        (pressure_note_problem(prow(pressure_note="drops",
+                                    pressure_note_text="已丢弃 3 帧"),
+                               calm_session) is not None,
+         "a pressure note on a healthy session is refused"),
+        (pressure_note_problem(prow(pressure_note="drops",
+                                    pressure_note_text="每分钟丢 120 帧"),
+                               {**calm_session, "egress_drops": 3,
+                                "drop_rate_per_min": 120}) is None,
+         "a live drop rate names the per-minute rate"),
+        (pressure_note_problem(prow(pressure_note="drops",
+                                    pressure_note_text="已丢弃 3 帧"),
+                               pressured_session) is None,
+         "a lifetime drop count with no windowed rate names the count"),
+        (pressure_note_problem(prow(pressure_note="control",
+                                    pressure_note_text="控制通道排队 64 字节"),
+                               {"egress_drops": 0, "backlog_bytes": 614400,
+                                "control_backlog_bytes": 64}) is None,
+         "a control backlog names the reliable-channel bytes"),
+        (pressure_note_problem(
+            prow(pressure_note="queue",
+                 pressure_note_text="画面排队 600 KiB"),
+            {"egress_drops": 0, "backlog_bytes": 600 * 1024,
+             "control_backlog_bytes": 0}) is None,
+         "a video backlog names the rounded queue KiB"),
+        (pressure_note_problem(
+            prow(pressure_note="queue",
+                 pressure_note_text="画面排队 999 KiB"),
+            {"backlog_bytes": 1024 * 1024 - 1}) is not None,
+         "a queue note that contradicts its own rounding is refused"),
+        (pressure_note_problem(
+            prow(pressure_note="queue",
+                 pressure_note_text="画面排队 3 KiB"),
+            pressured_session) is not None,
+         "a lower-ranked queue note where frames were dropped is refused"),
+        (pressure_note_problem(
+            prow(pressure_note="drops",
+                 pressure_note_text="累计丢帧 3"),
+            pressured_session) is not None,
+         "a pressure note in another wording than the full card is refused"),
+        (pressure_note_problem(prow(pressure_note=None),
+                               pressured_session) is not None,
+         "a pressured session without a note is refused"),
+        (pressure_note_problem(
+            prow(pressure_note="drops",
+                 pressure_note_text="已丢弃 40 帧"),
+            {"egress_drops": 40, "backlog_bytes": 1906,
+             "control_backlog_bytes": 0, "drop_rate_per_min": 0}) is not None,
+         "a drop verdict after the window settled is refused"),
         (stale_problem(trow(), fresh_session) is None,
          "a fresh viewer carries no stale marker and passes"),
         (stale_problem(trow(stale=True, stale_text=STALE_TEXT),
@@ -3335,6 +3513,22 @@ async def run(args: argparse.Namespace) -> int:
                        f"{session.get('backlog_bytes')} B, control "
                        f"{session.get('control_backlog_bytes')} B)")
 
+            # A quiet loopback viewer is under no pressure, so its row must
+            # carry no verdict line; the positive path is exercised below with
+            # injected readings on the page's own poll.
+            rows = await page_rows()
+            mine = [row for row in rows if row["id"] == session_id]
+            if not mine or pressure_note_problem(mine[0], authed[0]) is not None:
+                fail(
+                    (pressure_note_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} has no row for its pressure note "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the quiet session row carries no pressure note "
+                   "(no drops, no backlog)")
+
             # A quiet loopback viewer has lost nothing, so its row must not
             # narrate a drop trend; an older core without the windowed rate
             # must not either.
@@ -3419,6 +3613,109 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 ok("the session row clears the stale marker once the viewer "
                    "reports health again")
+
+            # Exercise the positive path of the verdict line: a quiet loopback
+            # viewer never loses frames, so rewrite the page's next /api/stats
+            # poll for this session with each pressure combination in turn and
+            # check the row renders the full card's words. Restore afterwards
+            # and wait until the row reflects the host's own reading again.
+            await cdp.eval(PRESSURE_INJECT_JS)
+            scenarios = [
+                ("queue",
+                 {"egress_drops": 0, "backlog_bytes": 600 * 1024,
+                  "control_backlog_bytes": 0, "drop_rate_per_min": 0},
+                 "画面排队 600 KiB"),
+                ("control",
+                 {"egress_drops": 0, "backlog_bytes": 0,
+                  "control_backlog_bytes": 64, "drop_rate_per_min": 0},
+                 "控制通道排队 64 字节"),
+                ("drops",
+                 {"egress_drops": 4, "backlog_bytes": 0,
+                  "control_backlog_bytes": 0, "drop_rate_per_min": None},
+                 "已丢弃 4 帧"),
+                ("drops",
+                 {"egress_drops": 3, "backlog_bytes": 614400,
+                  "control_backlog_bytes": 64, "drop_rate_per_min": 120},
+                 "每分钟丢 120 帧"),
+            ]
+            for level, fields, want_text in scenarios:
+                spec = {"id": session_id, "fields": fields}
+                await cdp.eval(
+                    "(() => { window.__molinkProbeFetch.override = "
+                    + json.dumps(spec) + "; return true })()"
+                )
+                fake = dict(authed[0])
+                for key, value in fields.items():
+                    if value is None:
+                        fake.pop(key, None)
+                    else:
+                        fake[key] = value
+
+                async def note_ready():
+                    rows = await page_rows()
+                    mine = [row for row in rows if row["id"] == session_id]
+                    if not mine:
+                        return None
+                    if pressure_note_problem(mine[0], fake) is not None:
+                        return None
+                    return mine
+
+                try:
+                    await wait_for(
+                        note_ready, f"the injected {level} pressure note",
+                        timeout=10,
+                    )
+                except Exception:  # noqa: BLE001 - report what the page shows
+                    rows = await page_rows()
+                    mine = [row for row in rows if row["id"] == session_id]
+                    fail(
+                        (pressure_note_problem(mine[0], fake)
+                         if mine else None)
+                        or f"session #{session_id} shows no {want_text!r} "
+                        f"pressure note for {fields} "
+                        f"(row {mine[0] if mine else None!r})"
+                    )
+                else:
+                    ok(f"the session row prints the pressure note "
+                       f"({want_text!r}, /api/stats {fields})")
+
+            await cdp.eval(
+                "(() => { window.__molinkProbeFetch.override = null; "
+                "return true })()"
+            )
+            host_sessions()
+
+            async def note_cleared():
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or not authed:
+                    return None
+                if pressure_note_problem(mine[0], authed[0]) is not None:
+                    return None
+                return mine
+
+            try:
+                await wait_for(
+                    note_cleared, "the injected pressure note to clear",
+                    timeout=10,
+                )
+            except Exception:  # noqa: BLE001 - report what the page shows
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                fail(
+                    (pressure_note_problem(mine[0], authed[0])
+                     if mine and authed else None)
+                    or f"session #{session_id} kept the injected pressure note "
+                    f"(row {mine[0] if mine else None!r})"
+                )
+            else:
+                ok("the session row drops the injected pressure note once the "
+                   "host's own reading returns")
+            await cdp.eval(
+                "(() => { if (window.__molinkProbeFetch) { "
+                "window.fetch = window.__molinkProbeFetch.real; "
+                "delete window.__molinkProbeFetch; } return true })()"
+            )
 
             clicked = await cdp.eval(KICK_JS % session_id)
             if clicked != "clicked":

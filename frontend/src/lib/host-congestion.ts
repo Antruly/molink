@@ -45,6 +45,54 @@ export function sessionPressure(pressure: SessionPressure): PressureLevel {
   return 'ok'
 }
 
+/// The one-line verdict beside a session's pressure counts, in the same
+/// words both stats cards use. Null when the session is not under pressure,
+/// so a healthy viewer prints no warning at all. Keeping the wording here
+/// means the full card and the summary card cannot drift apart.
+export interface PressureNote {
+  level: Exclude<PressureLevel, 'ok'>
+  key:
+    | 'stats.pressureDropRate'
+    | 'stats.pressureDrops'
+    | 'stats.pressureControl'
+    | 'stats.pressureQueue'
+  params: { value: number }
+}
+
+export function sessionPressureNote(
+  pressure: SessionPressure,
+): PressureNote | null {
+  const level = sessionPressure(pressure)
+  if (level === 'ok') return null
+  if (level === 'drops') {
+    const rate = pressure.drop_rate_per_min ?? 0
+    if (rate > 0) {
+      return {
+        level,
+        key: 'stats.pressureDropRate',
+        params: { value: rate },
+      }
+    }
+    return {
+      level,
+      key: 'stats.pressureDrops',
+      params: { value: pressure.egress_drops ?? 0 },
+    }
+  }
+  if (level === 'control') {
+    return {
+      level,
+      key: 'stats.pressureControl',
+      params: { value: pressure.control_backlog_bytes ?? 0 },
+    }
+  }
+  return {
+    level,
+    key: 'stats.pressureQueue',
+    params: { value: Math.round((pressure.backlog_bytes ?? 0) / 1024) },
+  }
+}
+
 /// The three pressure numbers as the session line prints them: frames
 /// sacrificed, video KiB waiting, control bytes waiting. Returns null when all
 /// three are zero, so a healthy viewer carries no pressure text at all rather

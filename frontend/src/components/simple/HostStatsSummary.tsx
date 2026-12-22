@@ -6,7 +6,7 @@ import { statsAudioQuality, audioFormatText, audioVerdict } from '../../lib/audi
 import { clipboardVerdict } from '../../lib/clipboard-stats'
 import { captureBackendView, capturePathView } from '../../lib/capture-stats'
 import { inputVerdict } from '../../lib/input-stats'
-import { sessionDropTrend, sessionPressureCounts, sessionStale } from '../../lib/host-congestion'
+import { sessionDropTrend, sessionPressureCounts, sessionPressureNote, sessionStale } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
 import {
@@ -591,6 +591,7 @@ export function HostStatsSummary() {
             // session with nothing waiting hides the whole line rather than
             // printing three zeros.
             const pressure = sessionPressureCounts(session)
+            const pressureNote = sessionPressureNote(session)
             const pressureBacklog = Math.max(0, session.backlog_bytes ?? 0)
             const stale = sessionStale(session.viewer.age_ms)
             const dropTrend = sessionDropTrend(session)
@@ -754,6 +755,14 @@ export function HostStatsSummary() {
                       data-session-stale=""
                     >
                       {t('stats.stale')}
+                    </span>
+                  ) : null}
+                  {pressureNote ? (
+                    <span
+                      className="shrink-0 text-warn"
+                      data-session-pressure-note={pressureNote.level}
+                    >
+                      {t(pressureNote.key, pressureNote.params)}
                     </span>
                   ) : null}
                 </div>
