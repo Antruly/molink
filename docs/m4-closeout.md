@@ -1,9 +1,9 @@
 # M4 收口记录
 
 > 结论：M4 的四块（音频通道、多显示器、统计面板、Telegram 通知）功能已在 main 落地，
-> 每块都有可重跑的门禁或探针。验收里的 24h 长稳已有一轮跑满且 `soak report: PASS`
-> （0.12.556，112250 周期 0 失败，见 §6）；覆盖 0.13.x 较新 main 的 0.13.3 轮仍在跑
-> （预计 2026-12-22 07:28 写出报告）。CI 矩阵只覆盖
+> 每块都有可重跑的门禁或探针。验收里的 24h 长稳已有两轮跑满且 `soak report: PASS`
+> （0.12.556，112250 周期 0 失败；覆盖 0.13.x 较新 main 的 0.13.3，116746 周期 0 失败，
+> 见 §6）。CI 矩阵只覆盖
 > Linux/Windows/Android 与 macOS 的编译面，真机项（音频实际出声、Mint 22、
 > Windows 7、macOS TCC 授权）仍需人工验收；Wayland 会话的本机实测见 §5。本文只记录「在哪实现、怎么验证、实测到什么」，
 > 数字取自主分支 0.12.390 与 PR #717 的实际运行结果。
@@ -607,15 +607,16 @@ RGB 均值 61.6/62.5/76.4、标准差 79.7/76.6/73.2），画面是当前 GNOME 
 光标模式，画面里没有宿主光标，与 `docs/wayland.md` 的降级说明一致；Wayland 输入注入与
 组合键不在本轮复测范围。
 
-## 6. 24h 长稳（0.12.556 轮 PASS）
+## 6. 24h 长稳（0.12.556 与 0.13.3 轮 PASS）
 
 `tools/soak_test.py` 与 `tools/soak_session.py` 已就绪（见 `docs/soak.md`）。2026-12-21 20:39
 `soak-2026-12-20c.log.report` 判 **PASS**（`cycles=112250 ok=112250 failed=0 elapsed=86400.6s`，
-峰值 47.6MB、斜率 -0.26MB/h，见本节末），M4 验收里的「24h soak 0 崩溃」一项由此满足。
-在该轮之前，三轮跑满 24h 的旧轮（0.12.445、0.12.464、0.12.486）各有 1 个探针读超时周期，
-按 `tools/soak_report.py` 的判定都是 FAIL，记录保留在下面。该 PASS 二进制早于 0.12.557–
-0.12.568 与 0.13.x 的 WS 直连通道分类等改动，覆盖较新 main 的 0.13.3 轮仍在跑
-（预计 2026-12-22 07:28 写出报告），以那轮 `.report` 作回归证据；`--duration 86400 --pid`
+峰值 47.6MB、斜率 -0.26MB/h，见本节末），M4 验收里的「24h soak 0 崩溃」一项由此满足；
+覆盖 0.12.557–0.12.568 与 0.13.x 的 WS 直连通道分类等改动的 0.13.3 轮在 2026-12-22 07:28
+也判 **PASS**（`cycles=116746 ok=116746 failed=0 elapsed=86400.7s`，峰值 88.8MB、
+斜率 -0.93MB/h，见本节末），作为较新 main 的 24h 回归证据。
+在该两轮之前，三轮跑满 24h 的旧轮（0.12.445、0.12.464、0.12.486）各有 1 个探针读超时周期，
+按 `tools/soak_report.py` 的判定都是 FAIL，记录保留在下面。`--duration 86400 --pid`
 可同时看崩溃与内存，30 分钟单会话版本 `tools/soak_session.py --minutes 30` 只是预检。
 宿主用 `tools/soak_launch.py` 起（独立配置目录与端口）：2026-12-16 那轮共用桌面配置目录
 与 28418 端口，跑满 6h52m 时随桌面壳重启一起消失（`FAIL: host pid ... disappeared`），
@@ -793,7 +794,7 @@ soak report: FAIL
 0 失败、RSS 起点 44.2MB / 当前 24.2MB / 峰值 47.6MB、欢迎延迟 p50 1ms p95 3ms
 （`soak_report.py --progress`）。
 
-### 0.13.3 并行重跑（2026-12-21 07:28 起，进行中）
+### 0.13.3 并行重跑（2026-12-21 07:28 起）
 
 0.12.556 那轮的二进制早于 0.12.557–0.12.568（WS 旧接口按 MOLK 包头分类通道、文件通道文本
 路由）与 0.13.1–0.13.3（端口转发文本同载体、流模式采集不回退平铺），其中 WS 直连的通道
@@ -887,6 +888,25 @@ log: /home/zwy/molink-soak/soak-2026-12-20c.log
 ±1.00MB/h 内，是 24h 长稳的第一轮合格结果，M4 的「24h soak 0 崩溃」由此满足。同一时刻
 0.13.3 轮（`soak-2026-12-21.log`）读数 13.2h / 63076 周期 0 失败、RSS 峰值 88.8MB、
 外推斜率 -0.49MB/h，仍在跑，预计 2026-12-22 07:28 写出报告。
+
+### 0.13.3 轮结束：PASS（2026-12-22 07:28）
+
+启动器在 07:28 写出 `soak-2026-12-21.log.report` 与同名 `.report.md`：
+
+```
+soak report: PASS
+log: /home/zwy/molink-soak/soak-2026-12-21.log
+  host: version=0.13.3 platform=linux core=/home/zwy/dev/molink-cc-window/backend/build/molink-core sha256=a9b87248f67e3566ebcc32dee5bb1817bc160f35a41fded20d0c435c76bccc35
+  binary: sha256=a9b87248f67e3566ebcc32dee5bb1817bc160f35a41fded20d0c435c76bccc35 size=11353760 (/home/zwy/molink-soak/molink-core-0.13.3-a9b87248)
+  cycles=116746 ok=116746 failed=0 elapsed=86400.7s
+  welcome latency p50=1ms p95=3ms
+  host rss start=82.7MB peak=88.8MB end=28.0MB growth=-54.7MB slope=-0.93MB/h samples=116746
+```
+
+116746 个周期全部成功、宿主没有消失，峰值 88.8MB（预算 600MB）、整窗斜率 -0.93MB/h 在
+±1.00MB/h 之内（起点 82.7MB、终点 28.0MB，内存单调回落）。这轮覆盖 0.12.557–0.12.568 与
+0.13.x 的 WS 直连通道分类等改动，作为较新 main 的 24h 回归证据，与 0.12.556 一起满足
+M4 的「24h soak 0 崩溃」。
 
 ## 7. 复核命令
 
