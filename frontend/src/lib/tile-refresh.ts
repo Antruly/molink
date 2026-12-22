@@ -14,11 +14,107 @@ export interface MergedCells {
   cells: number
 }
 
-interface Run {
-  c0: number
-  c1: number
-  r0: number
-  r1: number
+// Optimal merged rectangles: guillotine partition DP over all sub-rectangles.
+// Cost model: every blob pays a fixed pack overhead (blobCost), every covered
+// cell pays its pixels (cellCost) because a merged box also re-sends cells
+// inside the box that did not go stale. With the default 1:1 weights an
+// adjacent pair or a nearly full block merges, while a box that would drag
+// in extra cells only breaks even or loses and stays split.
+export function planTilePack(
+  cols: number,
+  rows: number,
+  isStale: (col: number, row: number) => boolean,
+  blobCost = 1,
+  cellCost = 1,
+): TileRect[] {
+  if (cols <= 0 || rows <= 0) return []
+  const dirty = new Uint8Array(cols * rows)
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      if (isStale(col, row)) dirty[row * cols + col] = 1
+    }
+  }
+  // 2-D prefix sums of stale cells.
+  const stride = cols + 1
+  const pref = new Int32Array((rows + 1) * stride)
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      pref[(row + 1) * stride + col + 1] =
+        dirty[row * cols + col] +
+        pref[row * stride + col + 1] +
+        pref[(row + 1) * stride + col] -
+        pref[row * stride + col]
+    }
+  }
+  const countIn = (r0: number, r1: number, c0: number, c1: number) =>
+    pref[(r1 + 1) * stride + c1 + 1] -
+    pref[r0 * stride + c1 + 1] -
+    pref[(r1 + 1) * stride + c0] +
+    pref[r0 * stride + c0]
+
+  const idx4 = (r0: number, r1: number, c0: number, c1: number) =>
+    ((r0 * rows + r1) * cols + c0) * cols + c1
+  const total = rows * rows * cols * cols
+  const dp = new Float64Array(total).fill(Infinity)
+  const split = new Int16Array(total)
+  for (let h = 1; h <= rows; h += 1) {
+    for (let w = 1; w <= cols; w += 1) {
+      for (let r0 = 0; r0 + h <= rows; r0 += 1) {
+        const r1 = r0 + h - 1
+        for (let c0 = 0; c0 + w <= cols; c0 += 1) {
+          const c1 = c0 + w - 1
+          const at = idx4(r0, r1, c0, c1)
+          if (countIn(r0, r1, c0, c1) === 0) {
+            dp[at] = 0
+            continue
+          }
+          let best = blobCost + cellCost * h * w
+          let choice = 0
+          for (let k = 1; k < h; k += 1) {
+            const cand =
+              dp[idx4(r0, r0 + k - 1, c0, c1)] + dp[idx4(r0 + k, r1, c0, c1)]
+            if (cand < best) {
+              best = cand
+              choice = k
+            }
+          }
+          for (let k = 1; k < w; k += 1) {
+            const cand =
+              dp[idx4(r0, r1, c0, c0 + k - 1)] + dp[idx4(r0, r1, c0 + k, c1)]
+            if (cand < best) {
+              best = cand
+              choice = -k
+            }
+          }
+          dp[at] = best
+          split[at] = choice
+        }
+      }
+    }
+  }
+  const rects: TileRect[] = []
+  const stack: Array<[number, number, number, number]> = [[0, rows - 1, 0, cols - 1]]
+  while (stack.length > 0) {
+    const [r0, r1, c0, c1] = stack.pop() as [number, number, number, number]
+    if (countIn(r0, r1, c0, c1) === 0) continue
+    const code = split[idx4(r0, r1, c0, c1)]
+    if (code === 0) {
+      rects.push({
+        x: c0 * 128,
+        y: r0 * 128,
+        w: (c1 - c0 + 1) * 128,
+        h: (r1 - r0 + 1) * 128,
+      })
+    } else if (code > 0) {
+      stack.push([r0 + code, r1, c0, c1])
+      stack.push([r0, r0 + code - 1, c0, c1])
+    } else {
+      const k = -code
+      stack.push([r0, r1, c0 + k, c1])
+      stack.push([r0, r1, c0, c0 + k - 1])
+    }
+  }
+  return rects
 }
 
 function mergeMask(
@@ -29,55 +125,21 @@ function mergeMask(
 ): MergedCells {
   if (cols <= 0 || rows <= 0 || cell <= 0) return { rects: [], cells: 0 }
   let cells = 0
-  const runs: Run[] = []
-  let active: Run[] = []
-  const emit = (run: Run) => {
-    runs.push(run)
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      if (stale(col, row)) cells += 1
+    }
   }
-  for (let row = 0; row <= rows; row += 1) {
-    const rowRuns: Array<[number, number]> = []
-    if (row < rows) {
-      for (let col = 0; col < cols; ) {
-        if (!stale(col, row)) {
-          col += 1
-          continue
-        }
-        const start = col
-        cells += 1
-        col += 1
-        while (col < cols && stale(col, row)) {
-          cells += 1
-          col += 1
-        }
-        rowRuns.push([start, col - 1])
-      }
-    }
-    const next: Run[] = []
-    for (const previous of active) {
-      const match = rowRuns.find(
-        ([c0, c1]) => c0 === previous.c0 && c1 === previous.c1,
-      )
-      if (match !== undefined) {
-        next.push({ ...previous, r1: row })
-      } else {
-        emit(previous)
-      }
-    }
-    for (const [c0, c1] of rowRuns) {
-      if (next.some((run) => run.c0 === c0 && run.c1 === c1)) continue
-      if (active.some((run) => run.c0 === c0 && run.c1 === c1)) continue
-      next.push({ c0, c1, r0: row, r1: row })
-    }
-    active = next
-  }
-  const rects = runs
-    .map((run) => ({
-      x: run.c0 * cell,
-      y: run.r0 * cell,
-      w: (run.c1 - run.c0 + 1) * cell,
-      h: (run.r1 - run.r0 + 1) * cell,
-    }))
-    .sort((left, right) => left.y - right.y || left.x - right.x)
+  if (cells === 0) return { rects: [], cells: 0 }
+  const grid = planTilePack(cols, rows, stale)
+  const rects = cell === 128
+    ? grid
+    : grid.map((rect) => ({
+        x: (rect.x / 128) * cell,
+        y: (rect.y / 128) * cell,
+        w: (rect.w / 128) * cell,
+        h: (rect.h / 128) * cell,
+      }))
   return { rects, cells }
 }
 
