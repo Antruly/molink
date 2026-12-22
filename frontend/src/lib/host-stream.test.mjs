@@ -11,6 +11,7 @@ import {
   streamCodecLabel,
   streamSummary,
   trafficSize,
+  uptimeSpan,
 } from './host-stream.ts'
 
 test('the host codec bytes map to the names people know', () => {
@@ -71,6 +72,19 @@ test('memory the platform could not report is a dash, not 0 MiB', () => {
   assert.equal(memorySize(0), '—')
   assert.equal(memorySize(-1), '—')
   assert.equal(memorySize(Number.NaN), '—')
+})
+
+test('host uptime drops the finer unit as the span grows', () => {
+  assert.equal(uptimeSpan(0), '0s')
+  assert.equal(uptimeSpan(45000), '45s')
+  assert.equal(uptimeSpan(61000), '1m 1s')
+  assert.equal(uptimeSpan(3661000), '1h 1m')
+  assert.equal(uptimeSpan(90061000), '1d 1h')
+})
+
+test('uptime the host could not report reads as zero, not negative', () => {
+  assert.equal(uptimeSpan(-5), '0s')
+  assert.equal(uptimeSpan(Number.NaN), '0s')
 })
 
 test('session traffic stays in KiB until a mebibyte, then reads in MiB', () => {

@@ -58,6 +58,9 @@ connects a protocol viewer from the same host:
     memory peak since start on hover, matching `/api/stats.pipeline.queue_depth`
     and `/api/stats.totals.rss_peak_bytes`, hiding the queue row on a core
     that does not report it;
+  * the card's uptime row prints how long the host process has been up in the
+    same words as the full stats card, matching `/api/stats.totals.uptime_ms`,
+    and disappears on a core that does not report it;
   * clicking that button kicks the viewer: its socket closes with policy
     1008 and reason `kicked by host`, the row disappears from the page and
     the session leaves `/api/stats`;
@@ -276,6 +279,7 @@ INPUT_UNAVAILABLE_SUFFIX = " (不可用)"
 QUEUE_LABEL = "队列深度"
 MEMORY_LABEL = "宿主内存"
 MEMORY_HINT_PREFIX = "启动以来峰值："
+UPTIME_LABEL = "运行时长"
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -1188,6 +1192,65 @@ def memory_peak_problem(metrics: dict, totals: dict | None) -> str | None:
     return None
 
 
+def parse_uptime(text: str) -> tuple[float, float] | None:
+    """Mirror of `uptimeSpan` in host-stream.ts: printed span in seconds and
+    the widest unit it dropped, so a truncated reading compares instead of
+    matching strings."""
+    text = text.strip()
+    match = re.fullmatch(r"(\d+)s", text)
+    if match:
+        return float(match.group(1)), 0.0
+    match = re.fullmatch(r"(\d+)m (\d+)s", text)
+    if match and int(match.group(2)) < 60:
+        return float(int(match.group(1)) * 60 + int(match.group(2))), 0.0
+    match = re.fullmatch(r"(\d+)h (\d+)m", text)
+    if match and int(match.group(2)) < 60:
+        return float(int(match.group(1)) * 3600 + int(match.group(2)) * 60), 60.0
+    match = re.fullmatch(r"(\d+)d (\d+)h", text)
+    if match and int(match.group(2)) < 24:
+        return float(int(match.group(1)) * 86400 + int(match.group(2)) * 3600), 3600.0
+    return None
+
+
+def uptime_problem(metrics: dict, totals: dict | None) -> str | None:
+    """Why the card's uptime row disagrees with `/api/stats`, or None.
+
+    The value is the host's own span, formatted by the shared helper. A core
+    that does not report `totals.uptime_ms` hides the row instead of printing
+    a made-up start time. The page polls every two seconds, so a reading may
+    lag the host; the printed span truncates to its largest two units.
+    """
+    row = metrics.get(UPTIME_LABEL)
+    uptime_ms = (totals or {}).get("uptime_ms")
+    if uptime_ms is None:
+        if row is not None:
+            return (
+                f"page shows uptime {row.get('value')!r} on a core that "
+                "does not report uptime_ms"
+            )
+        return None
+    if row is None:
+        return (
+            "page shows no uptime row although /api/stats reports "
+            f"uptime_ms {uptime_ms}"
+        )
+    value = str(row.get("value") or "").strip()
+    parsed = parse_uptime(value)
+    if parsed is None:
+        return f"uptime {value!r} is not an uptime span"
+    shown, tolerance = parsed
+    want = int(uptime_ms) / 1000.0
+    if shown - want > 2.0:
+        return (
+            f"uptime {value!r} is ahead of /api/stats uptime_ms {uptime_ms}"
+        )
+    if want - shown > tolerance + 3.0:
+        return (
+            f"uptime {value!r} disagrees with /api/stats uptime_ms {uptime_ms}"
+        )
+    return None
+
+
 def rtt_problem(row: dict, session: dict) -> str | None:
     """Why the row's viewer round-trip line disagrees with `/api/stats`, or
     None. The line appears only after the viewer sent a health sample; before
@@ -1567,6 +1630,8 @@ def self_test() -> int:
         "rss_bytes": 46 * 1024 * 1024,
         "rss_peak_bytes": 48 * 1024 * 1024,
     }
+    uptime_good = {UPTIME_LABEL: {"value": "3m 12s", "title": "3m 12s"}}
+    uptime_totals = {"uptime_ms": 192500}
     capture_backend_good = {
         BACKEND_LABEL: {
             "value": "x11-shm",
@@ -2088,6 +2153,30 @@ def self_test() -> int:
          "a memory peak without a unit is refused"),
         (memory_peak_problem({}, memory_totals) is not None,
          "a missing host memory row is refused"),
+        (uptime_problem(uptime_good, uptime_totals) is None,
+         "the uptime row prints the host's span in the shared words"),
+        (uptime_problem(
+            {UPTIME_LABEL: {"value": "9m 12s", "title": "9m 12s"}},
+            uptime_totals) is not None,
+         "an uptime ahead of /api/stats is refused"),
+        (uptime_problem(
+            {UPTIME_LABEL: {"value": "1m 2s", "title": "1m 2s"}},
+            uptime_totals) is not None,
+         "an uptime behind /api/stats is refused"),
+        (uptime_problem(
+            {UPTIME_LABEL: {"value": "soon", "title": "soon"}},
+            uptime_totals) is not None,
+         "an uptime that is not a span is refused"),
+        (uptime_problem({}, uptime_totals) is not None,
+         "a missing uptime row on a reporting host is refused"),
+        (uptime_problem({UPTIME_LABEL: {"value": "3m 12s"}}, {}) is not None,
+         "an uptime row on a core without uptime_ms is refused"),
+        (uptime_problem({}, {}) is None,
+         "a core without uptime_ms hides the row and passes"),
+        (uptime_problem(
+            {UPTIME_LABEL: {"value": "2h 1m"}},
+            {"uptime_ms": (2 * 3600 + 60 + 40) * 1000}) is None,
+         "an hour-wide reading truncated to minutes passes"),
         (capture_backend_problem(capture_backend_good, capture_backend_stats)
          is None,
          "the capture backend row names the grabber and its hover text"),
@@ -2561,6 +2650,7 @@ async def run(args: argparse.Namespace) -> int:
                     )
                     or queue_problem(metrics, pipeline, seen_queue)
                     or memory_peak_problem(metrics, totals)
+                    or uptime_problem(metrics, totals)
                 )
                 if problem is not None:
                     return None
@@ -2587,6 +2677,7 @@ async def run(args: argparse.Namespace) -> int:
                     )
                     or queue_problem(metrics, pipeline, seen_queue)
                     or memory_peak_problem(metrics, totals)
+                    or uptime_problem(metrics, totals)
                     or "the live status card has no capture diagnostic rows"
                 )
             else:
@@ -2597,6 +2688,7 @@ async def run(args: argparse.Namespace) -> int:
                 grab_row = metrics.get(GRAB_P95_LABEL) or {}
                 queue_row = metrics.get(QUEUE_LABEL) or {}
                 memory_row = metrics.get(MEMORY_LABEL) or {}
+                uptime_row = metrics.get(UPTIME_LABEL) or {}
                 ok(f"the live status card names the capture backend "
                    f"({backend_row.get('value')}, hover "
                    f"{backend_row.get('title')!r}, /api/stats backend "
@@ -2617,6 +2709,9 @@ async def run(args: argparse.Namespace) -> int:
                    f"{memory_row.get('value')} hover "
                    f"{memory_row.get('title')!r}, /api/stats peak "
                    f"{totals.get('rss_peak_bytes')})")
+                ok(f"the live status card shows the host uptime "
+                   f"({uptime_row.get('value')}, /api/stats uptime_ms "
+                   f"{totals.get('uptime_ms')})")
 
             # What the media channels put on the wire for this viewer: the
             # synthetic host sends real frames, so the video line must count
