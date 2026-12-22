@@ -1272,8 +1272,18 @@ bool send_frame_payload(const std::shared_ptr<session_info>& session,
   // The transport-facing half locks the session's weak reference and skips the
   // frame when it is gone. Nothing below may touch a connection before that
   // lock succeeded.
+  const auto send_start = std::chrono::steady_clock::now();
   const video_packet_result packet =
       send_frame_packet(session, flags, ts_us, *wire);
+  const uint64_t send_us = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - send_start)
+          .count());
+  if (packet.status == video_packet_status::sent && pixel_tiles && opt != nullptr &&
+      opt->capture != nullptr) {
+    opt->capture->note_tile_send(wire->size() + protocol::kPacketHeaderSize,
+                                 send_us);
+  }
   switch (packet.status) {
     case video_packet_status::sent: {
       if (session->tile_state) {
@@ -1609,6 +1619,108 @@ struct refresh_rect {
   int h = 0;
 };
 
+/// Merges request rectangles into maximal 128 px cell rectangles (row runs
+/// stacked vertically when their column span matches). A viewer already sends
+/// merged rects, so this is mainly a safety net for older clients and the
+/// missed-frame replay path: a whole-screen loss becomes one rectangle.
+std::vector<refresh_rect> merge_refresh_rects(
+    const std::vector<refresh_rect>& rects, int width, int height) {
+  if (rects.empty() || width <= 0 || height <= 0) return {};
+  const int cols = (width + 127) / 128;
+  const int rows = (height + 127) / 128;
+  std::vector<uint8_t> mask(static_cast<std::size_t>(cols) * rows, 0);
+  for (const refresh_rect& rect : rects) {
+    int x = (rect.x / 128) * 128;
+    int y = (rect.y / 128) * 128;
+    int w = rect.w;
+    int h = rect.h;
+    if (w <= 0 || h <= 0) continue;
+    const int c0 = std::clamp(x / 128, 0, cols - 1);
+    const int c1 =
+        std::clamp((x + w - 1) / 128, 0, cols - 1);
+    const int r0 = std::clamp(y / 128, 0, rows - 1);
+    const int r1 =
+        std::clamp((y + h - 1) / 128, 0, rows - 1);
+    for (int row = r0; row <= r1; ++row) {
+      for (int col = c0; col <= c1; ++col) {
+        mask[static_cast<std::size_t>(row) * cols + col] = 1;
+      }
+    }
+  }
+  struct run {
+    int c0 = 0;
+    int c1 = 0;
+    int r0 = 0;
+    int r1 = 0;
+  };
+  std::vector<run> active;
+  std::vector<refresh_rect> merged;
+  auto emit = [&](const run& item) {
+    const int x = item.c0 * 128;
+    const int y = item.r0 * 128;
+    const int w = std::min(width - x, (item.c1 - item.c0 + 1) * 128);
+    const int h = std::min(height - y, (item.r1 - item.r0 + 1) * 128);
+    if (w > 0 && h > 0) merged.push_back({x, y, w, h});
+  };
+  for (int row = 0; row <= rows; ++row) {
+    std::vector<std::pair<int, int>> row_runs;
+    if (row < rows) {
+      for (int col = 0; col < cols;) {
+        if (mask[static_cast<std::size_t>(row) * cols + col] == 0) {
+          ++col;
+          continue;
+        }
+        int end = col + 1;
+        while (end < cols &&
+               mask[static_cast<std::size_t>(row) * cols + end] != 0) {
+          ++end;
+        }
+        row_runs.emplace_back(col, end - 1);
+        col = end;
+      }
+    }
+    std::vector<run> next;
+    for (const run& previous : active) {
+      bool extended = false;
+      for (const auto& [c0, c1] : row_runs) {
+        if (c0 == previous.c0 && c1 == previous.c1) {
+          run grown = previous;
+          grown.r1 = row;
+          next.push_back(grown);
+          extended = true;
+          break;
+        }
+      }
+      if (!extended) emit(previous);
+    }
+    for (const auto& [c0, c1] : row_runs) {
+      bool carried = false;
+      for (const run& grown : next) {
+        if (grown.c0 == c0 && grown.c1 == c1) {
+          carried = true;
+          break;
+        }
+      }
+      if (carried) continue;
+      bool was_active = false;
+      for (const run& previous : active) {
+        if (previous.c0 == c0 && previous.c1 == c1) {
+          was_active = true;
+          break;
+        }
+      }
+      if (was_active) continue;
+      next.push_back({c0, c1, row, row});
+    }
+    active = std::move(next);
+  }
+  std::sort(merged.begin(), merged.end(),
+            [](const refresh_rect& left, const refresh_rect& right) {
+              return left.y != right.y ? left.y < right.y : left.x < right.x;
+            });
+  return merged;
+}
+
 /// Answer a tile-level refresh from the current pixels. This replaces the
 /// named rectangles without sending a full keyframe, which is what a bad link
 /// needs: it is the same size as the damaged area and does not reset the whole
@@ -1631,14 +1743,25 @@ bool send_tile_refresh(session_transport* transport,
     err = "no pixel snapshot";
     return false;
   }
+  const std::vector<refresh_rect> merged =
+      merge_refresh_rects(rects, width, height);
+  uint64_t covered = 0;
+  for (const refresh_rect& rect : merged) {
+    covered += static_cast<uint64_t>(rect.w) * rect.h;
+  }
+  const uint64_t screen =
+      static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+  // A request covering most of the screen is cheaper as one complete picture:
+  // build one full-screen blob and flag the frame as a keyframe instead of
+  // shipping many fragments.
+  const bool full_refresh = screen > 0 && covered * 100 >= screen * 65;
   std::vector<protocol::tile_blob> tiles;
-  for (const refresh_rect& rect : rects) {
-    if (tiles.size() >= 64) break;
-    const int x = std::clamp(rect.x, 0, width - 1);
-    const int y = std::clamp(rect.y, 0, height - 1);
-    const int w = std::min(rect.w, width - x);
-    const int h = std::min(rect.h, height - y);
-    if (w <= 0 || h <= 0) continue;
+  auto push_tile = [&](int rx, int ry, int rw, int rh) {
+    const int x = std::clamp(rx, 0, width - 1);
+    const int y = std::clamp(ry, 0, height - 1);
+    const int w = std::min(rw, width - x);
+    const int h = std::min(rh, height - y);
+    if (w <= 0 || h <= 0) return;
     protocol::tile_blob tile;
     tile.x = static_cast<uint16_t>(x);
     tile.y = static_cast<uint16_t>(y);
@@ -1652,6 +1775,13 @@ bool send_tile_refresh(session_transport* transport,
                   static_cast<std::size_t>(w) * 4);
     }
     tiles.push_back(std::move(tile));
+  };
+  if (full_refresh) {
+    push_tile(0, 0, width, height);
+  } else {
+    for (const refresh_rect& rect : merged) {
+      push_tile(rect.x, rect.y, rect.w, rect.h);
+    }
   }
   if (tiles.empty()) {
     err = "refresh rectangles were empty";
@@ -1662,13 +1792,6 @@ bool send_tile_refresh(session_transport* transport,
   // page refuses a tile refresh until it has an image, so without the flag the
   // bootstrap refresh was thrown away and the session stayed on "waiting for
   // the first frame" even though the host had just sent it the whole desktop.
-  uint64_t covered = 0;
-  for (const protocol::tile_blob& tile : tiles) {
-    covered += static_cast<uint64_t>(tile.w) * tile.h;
-  }
-  const uint64_t screen =
-      static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-  const bool full_refresh = screen > 0 && covered * 10 >= screen * 9;
   protocol::frame_header header;
   header.frame_seq = 0;
   header.codec = static_cast<uint8_t>(protocol::codec::bgra);
@@ -2153,7 +2276,7 @@ void send_capture_frame(session_transport* transport,
       if (session->has_image && !latest->av1_only) {
         std::vector<refresh_rect> rects;
         for (uint32_t s = static_cast<uint32_t>(last) + 1;
-             s <= latest->seq && rects.size() < 64; ++s) {
+             s <= latest->seq && rects.size() < 4096; ++s) {
           const auto missed = opt.capture->find(s);
           if (!missed) continue;
           // The base payload has the AV1 rectangles removed. Include the
@@ -2168,7 +2291,7 @@ void send_capture_frame(session_transport* transport,
               return;
             }
             for (const auto& tile : parsed.tiles) {
-              if (rects.size() >= 64) break;
+              if (rects.size() >= 4096) break;
               rects.push_back({tile.x, tile.y, tile.w, tile.h});
             }
           };
@@ -5753,11 +5876,16 @@ void session_controller::on_text(const std::string& text) {
   if (type == "request-tiles") {
     if (!require_cap(capability::screen)) return;
     if (!require_video_intent()) return;
-    std::vector<refresh_rect> rects;
+    std::vector<tile_rect> rects;
     const auto tiles = j.find("tiles");
     if (tiles != j.end() && tiles->is_array()) {
+      // The viewer merges adjacent stale cells into rectangles and sends all
+      // of them in one message. The old 64-rect cap silently dropped the rest
+      // on a 1080p grid (15x9 = 135 cells); keep only a generous protocol
+      // bound so a malformed client cannot allocate unboundedly.
+      constexpr std::size_t kMaxTileRequestRects = 4096;
       for (const auto& item : *tiles) {
-        if (rects.size() >= 64) break;
+        if (rects.size() >= kMaxTileRequestRects) break;
         double x = 0;
         double y = 0;
         double w = 0;
@@ -5773,11 +5901,13 @@ void session_controller::on_text(const std::string& text) {
     if (std::getenv("MOLINK_AV1_LOG") != nullptr) {
       std::fprintf(stderr, "host: request-tiles for %zu rect(s)\n", rects.size());
     }
-    std::string refresh_error;
-    if (!send_tile_refresh(transport.get(), session, options_, rects,
-                           refresh_error)) {
-      // The backend cannot hand out current pixels; fall back to a keyframe.
-      if (options_.capture) options_.capture->request_keyframe();
+    if (options_.capture && !rects.empty()) {
+      // Do not answer synchronously. Mark the cells as dirty blocks; the next
+      // normal frame (capture change or the one-second tile heartbeat) merges
+      // them with whatever changed and compresses one packet. A static screen
+      // wakes through request_tiles() so the repair still lands within 1 s.
+      options_.capture->set_active(true);
+      options_.capture->request_tiles(rects);
     }
     return;
   }

@@ -100,12 +100,27 @@ struct encode_options {
 /// delta compares against exactly what the client has seen. When
 /// @p force_opaque is set, the alpha byte of every emitted pixel is set to 255
 /// (macOS CoreGraphics leaves it undefined).
+/// How changed tiles are packed into wire blobs.
+/// - `cells`: one blob per changed cell (the adaptive fine strategy).
+/// - `rects`: horizontal runs merged vertically into maximal rectangles
+///   (the default; also what a tile refresh and a dirty-block resend use).
+enum class tile_pack_layout : uint8_t {
+  cells,
+  rects,
+};
+
 void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
                          uint16_t width, uint16_t height, uint16_t tile_size,
                          uint8_t* previous, bool keyframe,
                          const tile_dirty_rect* dirty, bool force_opaque,
                          int change_threshold,
-                         std::vector<protocol::tile_blob>& tiles);
+                         std::vector<protocol::tile_blob>& tiles,
+                         const std::vector<tile_dirty_rect>* forced = nullptr,
+                         tile_pack_layout pack_mode = tile_pack_layout::rects);
+
+/// Fraction (0..1) of the screen covered by @p tiles.
+double tiles_coverage(const std::vector<protocol::tile_blob>& tiles,
+                      uint16_t width, uint16_t height);
 
 /// Convert tiles to the requested wire format, compress them when worthwhile,
 /// and build the FRAME payload. `header.codec` is set to the codec that was

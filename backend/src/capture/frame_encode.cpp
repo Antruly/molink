@@ -13,6 +13,7 @@
 #include "capture/av1_encoder.h"
 #include "capture/av1_frame.h"
 #include "capture/dirty_rects.h"
+#include "capture/tile_pack_dp.h"
 #include "capture/tile_scale.h"
 #include "compression.h"
 
@@ -139,7 +140,9 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
                          uint8_t* previous, bool keyframe,
                          const tile_dirty_rect* dirty, bool force_opaque,
                          int change_threshold,
-                         std::vector<protocol::tile_blob>& tiles) {
+                         std::vector<protocol::tile_blob>& tiles,
+                         const std::vector<tile_dirty_rect>* forced,
+                         tile_pack_layout pack_mode) {
   tiles.clear();
   if (pixels == nullptr || width == 0 || height == 0) return;
   if (!keyframe && previous == nullptr) return;
@@ -148,19 +151,42 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
       64, tile_size == 0 ? 256 : tile_size);
   const uint32_t cols = (static_cast<uint32_t>(width) + tile - 1) / tile;
   const uint32_t rows = (static_cast<uint32_t>(height) + tile - 1) / tile;
-  std::vector<uint8_t> changed(cols, 0);
+  // A forced refresh asks for these cells from the newest pixels even when
+  // they happen to match the previous frame (a static desktop must still be
+  // repairable).
+  const auto forced_overlap = [forced](uint32_t x, uint32_t y, uint32_t w,
+                                       uint32_t h) {
+    if (forced == nullptr) return false;
+    for (const tile_dirty_rect& rect : *forced) {
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (static_cast<int>(x) < rect.x + rect.width &&
+          rect.x < static_cast<int>(x + w) &&
+          static_cast<int>(y) < rect.y + rect.height &&
+          rect.y < static_cast<int>(y + h)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
+  std::vector<uint8_t> changed(static_cast<std::size_t>(cols) * rows, 0);
   for (uint32_t ty = 0; ty < rows; ++ty) {
     const uint32_t y = ty * tile;
     const uint16_t th =
         static_cast<uint16_t>(std::min<uint32_t>(tile, height - y));
-    std::fill(changed.begin(), changed.end(), 0);
-
     for (uint32_t cx = 0; cx < cols; ++cx) {
       const uint32_t x = cx * tile;
       const uint16_t tw =
           static_cast<uint16_t>(std::min<uint32_t>(tile, width - x));
-      if (!keyframe && dirty != nullptr && dirty->valid) {
+      if (forced_overlap(x, y, tw, th)) {
+        changed[static_cast<std::size_t>(ty) * cols + cx] = 1;
+        continue;
+      }
+      if (keyframe) {
+        changed[static_cast<std::size_t>(ty) * cols + cx] = 1;
+        continue;
+      }
+      if (dirty != nullptr && dirty->valid) {
         const bool overlaps =
             static_cast<int>(x) < dirty->x + dirty->width &&
             dirty->x < static_cast<int>(x) + tw &&
@@ -168,56 +194,100 @@ void build_changed_tiles(const uint8_t* pixels, std::size_t stride,
             dirty->y < static_cast<int>(y) + th;
         if (!overlaps) continue;
       }
-      if (!keyframe) {
-        const std::size_t offset =
-            static_cast<std::size_t>(y) * stride + x * 4;
-        if (!tile_differs(pixels + offset, previous + offset, stride, tw, th,
-                          change_threshold)) {
-          continue;
-        }
-      }
-      changed[cx] = 1;
-    }
-
-    // Coalesce each run of changed tiles in this row into one strip.
-    for (uint32_t cx = 0; cx < cols;) {
-      if (changed[cx] == 0) {
-        ++cx;
+      const std::size_t offset =
+          static_cast<std::size_t>(y) * stride + x * 4;
+      if (!tile_differs(pixels + offset, previous + offset, stride, tw, th,
+                        change_threshold)) {
         continue;
       }
-      uint32_t end = cx + 1;
-      while (end < cols && changed[end] != 0) ++end;
-
-      const uint32_t x = cx * tile;
-      const uint16_t w = static_cast<uint16_t>(
-          std::min<uint32_t>(width - x, (end - cx) * tile));
-      protocol::tile_blob blob;
-      blob.x = static_cast<uint16_t>(x);
-      blob.y = static_cast<uint16_t>(y);
-      blob.w = w;
-      blob.h = th;
-      blob.flags = protocol::kTileFlagChanged |
-                   (keyframe ? protocol::kTileFlagKeyframe : 0);
-      blob.data.resize(static_cast<std::size_t>(w) * th * 4);
-      for (uint16_t row = 0; row < th; ++row) {
-        const std::size_t at =
-            static_cast<std::size_t>(y + row) * stride + x * 4;
-        std::memcpy(blob.data.data() + static_cast<std::size_t>(row) * w * 4,
-                    pixels + at, static_cast<std::size_t>(w) * 4);
-        if (previous != nullptr) {
-          std::memcpy(previous + at, pixels + at,
-                      static_cast<std::size_t>(w) * 4);
-        }
-      }
-      if (force_opaque) {
-        for (std::size_t i = 3; i < blob.data.size(); i += 4) {
-          blob.data[i] = 255;
-        }
-      }
-      tiles.push_back(std::move(blob));
-      cx = end;
+      changed[static_cast<std::size_t>(ty) * cols + cx] = 1;
     }
   }
+
+  const auto emit = [&](uint32_t cx0, uint32_t cy0, uint32_t cx1,
+                        uint32_t cy1) {
+    const uint32_t x = cx0 * tile;
+    const uint32_t y = cy0 * tile;
+    const uint16_t w = static_cast<uint16_t>(
+        std::min<uint32_t>(width - x, (cx1 - cx0 + 1) * tile));
+    const uint16_t h = static_cast<uint16_t>(
+        std::min<uint32_t>(height - y, (cy1 - cy0 + 1) * tile));
+    protocol::tile_blob blob;
+    blob.x = static_cast<uint16_t>(x);
+    blob.y = static_cast<uint16_t>(y);
+    blob.w = w;
+    blob.h = h;
+    blob.flags = protocol::kTileFlagChanged |
+                 (keyframe ? protocol::kTileFlagKeyframe : 0);
+    blob.data.resize(static_cast<std::size_t>(w) * h * 4);
+    for (uint16_t row = 0; row < h; ++row) {
+      const std::size_t at =
+          static_cast<std::size_t>(y + row) * stride + x * 4;
+      std::memcpy(blob.data.data() + static_cast<std::size_t>(row) * w * 4,
+                  pixels + at, static_cast<std::size_t>(w) * 4);
+      if (previous != nullptr) {
+        std::memcpy(previous + at, pixels + at,
+                    static_cast<std::size_t>(w) * 4);
+      }
+    }
+    if (force_opaque) {
+      for (std::size_t i = 3; i < blob.data.size(); i += 4) {
+        blob.data[i] = 255;
+      }
+    }
+    tiles.push_back(std::move(blob));
+  };
+
+  if (pack_mode == tile_pack_layout::cells) {
+    for (uint32_t ty = 0; ty < rows; ++ty) {
+      for (uint32_t cx = 0; cx < cols; ++cx) {
+        if (changed[static_cast<std::size_t>(ty) * cols + cx] != 0) {
+          emit(cx, ty, cx, ty);
+        }
+      }
+    }
+    return;
+  }
+
+  // Optimal merged rectangles: cells are merged only when it pays off.
+  // Measured cost model: every blob pays a fixed pack/send overhead, every
+  // covered cell pays for its pixels (merged boxes re-send interior cells).
+  // Below 10 changed cells merging is never worth the extra bandwidth, so
+  // the cells travel as they are (and keyframe escalation is left to the
+  // adaptive pack controller, never below 50 cells).
+  int changed_cells = 0;
+  for (uint8_t v : changed) changed_cells += v ? 1 : 0;
+  constexpr int kMergeMinCells = 10;
+  if (changed_cells < kMergeMinCells) {
+    for (uint32_t ty = 0; ty < rows; ++ty) {
+      for (uint32_t cx = 0; cx < cols; ++cx) {
+        if (changed[static_cast<std::size_t>(ty) * cols + cx] != 0) {
+          emit(cx, ty, cx, ty);
+        }
+      }
+    }
+    return;
+  }
+  const tile_pack_cost pack_cost{/*blob_cost=*/1.0, /*cell_cost=*/0.25};
+  const std::vector<tile_pack_rect> merged = plan_tile_pack(
+      static_cast<int>(rows), static_cast<int>(cols), changed, pack_cost);
+  for (const tile_pack_rect& rect : merged) {
+    emit(static_cast<uint32_t>(rect.col0), static_cast<uint32_t>(rect.row0),
+         static_cast<uint32_t>(rect.col1), static_cast<uint32_t>(rect.row1));
+  }
+
+}
+
+double tiles_coverage(const std::vector<protocol::tile_blob>& tiles,
+                      uint16_t width, uint16_t height) {
+  const double screen = static_cast<double>(width) * height;
+  if (screen <= 0.0) return 0.0;
+  uint64_t covered = 0;
+  for (const protocol::tile_blob& tile : tiles) {
+    covered += static_cast<uint64_t>(tile.w) * tile.h;
+  }
+  const double fraction = static_cast<double>(covered) / screen;
+  return fraction > 1.0 ? 1.0 : fraction;
 }
 
 namespace {

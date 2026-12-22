@@ -245,9 +245,14 @@ class gdi_capture final : public capture_base {
         periodic_keyframe_ms() > 0 ? periodic_keyframe_ms() : 120000;
     const bool refresh_due =
         now - last_full_ > std::chrono::milliseconds(interval_ms);
+    std::size_t served_cells = 0;
+    std::vector<tile_dirty_rect> forced = take_tile_refresh(&served_cells);
+    const bool had_refresh = !forced.empty();
+    const tile_pack_strategy pack_strategy = tile_pack_mode();
     bool keyframe = keyframe_requested_.exchange(false) ||
                           !have_previous_ ||
-                          previous_.size() != stride * height_ || refresh_due;
+                          previous_.size() != stride * height_ || refresh_due ||
+                          pack_strategy == tile_pack_strategy::full;
     if (keyframe) last_full_ = now;
     if (previous_.size() != stride * height_) {
       previous_.assign(stride * height_, 0);
@@ -282,7 +287,10 @@ class gdi_capture final : public capture_base {
                           previous_.data(), keyframe, nullptr,
                           /*force_opaque=*/true,
                           quality_change_threshold(options_.change_threshold),
-                          tiles);
+                          tiles, had_refresh ? &forced : nullptr,
+                          pack_strategy == tile_pack_strategy::cells
+                              ? tile_pack_layout::cells
+                              : tile_pack_layout::rects);
       int64_t changed = 0;
       for (const auto& tile_blob : tiles) {
         changed += static_cast<int64_t>(tile_blob.w) * tile_blob.h;
@@ -332,7 +340,8 @@ class gdi_capture final : public capture_base {
     // A keyframe/refresh reads the live pixels; a viewer that lost its base
     // asks for one. While the stream is on, the encoder must still see the
     // picture, so only skip the tile path.
-    if (tiles.empty() && !keyframe && encoding.av1_stream == nullptr) {
+    if (tiles.empty() && !keyframe && encoding.av1_stream == nullptr &&
+        !had_refresh) {
       return;
     }
     if (keyframe) {

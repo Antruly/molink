@@ -233,6 +233,14 @@ bool capture_switch::tile_seq(std::vector<uint8_t>& out) {
   return result;
 }
 
+void capture_switch::request_tiles(const std::vector<tile_rect>& rects) {
+  with([&rects](capture_source& s) { s.request_tiles(rects); });
+}
+
+void capture_switch::note_tile_send(uint64_t bytes, uint64_t send_us) {
+  with([bytes, send_us](capture_source& s) { s.note_tile_send(bytes, send_us); });
+}
+
 void capture_switch::set_viewer_pressure(bool pressure) {
   pressure_.store(pressure);
   with([pressure](capture_source& s) { s.set_viewer_pressure(pressure); });

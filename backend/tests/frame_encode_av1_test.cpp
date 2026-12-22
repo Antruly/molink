@@ -352,6 +352,59 @@ int main() {
            "full-frame keyframe covers the whole screen");
   }
 
+  // Tile-clock repair shape: adjacent changed cells stack into one rectangle
+  // even when they do not span a full row, and a forced dirty cell on an
+  // otherwise static screen is included from the current pixels.
+  {
+    constexpr uint16_t sw = 384;
+    constexpr uint16_t sh = 256;
+    constexpr std::size_t sstride = sw * 4;
+    std::vector<uint8_t> before(static_cast<std::size_t>(sw) * sh * 4, 10);
+    std::vector<uint8_t> current = before;
+    for (int row = 0; row < 2; ++row) {
+      for (int col = 0; col < 2; ++col) {
+        for (int y = row * 128; y < row * 128 + 128; ++y) {
+          for (int x = col * 128; x < col * 128 + 128; ++x) {
+            const std::size_t at =
+                static_cast<std::size_t>(y) * sstride + x * 4;
+            current[at] = 220;
+            current[at + 1] = 30;
+            current[at + 2] = 40;
+          }
+        }
+      }
+    }
+    molink::tile_dirty_rect forced;
+    forced.x = 256;
+    forced.y = 128;
+    forced.width = 128;
+    forced.height = 128;
+    forced.valid = true;
+    std::vector<molink::tile_dirty_rect> forced_rects{forced};
+    std::vector<molink::protocol::tile_blob> merged_tiles;
+    molink::build_changed_tiles(current.data(), sstride, sw, sh, 128,
+                                before.data(), /*keyframe=*/false, nullptr,
+                                /*force_opaque=*/false, 0, merged_tiles,
+                                &forced_rects);
+    expect(merged_tiles.size() == 2,
+           "adjacent rows merge and the forced cell joins its row run");
+    if (merged_tiles.size() == 2) {
+      expect(merged_tiles[0].x == 0 && merged_tiles[0].y == 0 &&
+                 merged_tiles[0].w == 256 && merged_tiles[0].h == 128,
+             "2x1 changed cells merge vertically into one rectangle");
+      expect(merged_tiles[1].x == 0 && merged_tiles[1].y == 128 &&
+                 merged_tiles[1].w == 384 && merged_tiles[1].h == 128,
+             "forced dirty cell extends its row run from the newest pixels");
+    }
+    std::vector<molink::protocol::tile_blob> cell_tiles;
+    molink::build_changed_tiles(current.data(), sstride, sw, sh, 128,
+                                before.data(), /*keyframe=*/false, nullptr,
+                                /*force_opaque=*/false, 0, cell_tiles,
+                                &forced_rects, molink::tile_pack_layout::cells);
+    expect(cell_tiles.size() == 5,
+           "the cells strategy emits one blob per changed/forced cell");
+  }
+
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

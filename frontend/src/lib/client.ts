@@ -42,6 +42,7 @@ import { isIcePathFailure } from './session-close'
 import { shouldForceMissingStreamRequest } from './stream-recovery'
 import { H264StreamDecoder, h264StreamSupported } from './h264-stream'
 import { inflateTile, tileDeflateCapable } from './tile-deflate'
+import { mergeRequestRects, mergeTileCells } from './tile-refresh'
 import {
   VpxStreamDecoder,
   kCodecProbeRetryDelayMs,
@@ -3489,7 +3490,11 @@ export class MolinkClient {
       // tile-clock repair would have recovered the picture. Drop the frame,
       // ask the host for a fresh keyframe, and keep the last picture.
       this.handlers.onFrameDropped?.()
-      this.requestKeyframeThrottled()
+      if (this.hasImage) {
+        this.queueTileRefresh(frame, tsUs)
+      } else {
+        this.requestKeyframeThrottled()
+      }
       const now = performance.now()
       if (now - this.lastTileInflateLog >= 1000) {
         this.lastTileInflateLog = now
@@ -3584,33 +3589,30 @@ export class MolinkClient {
     }
     const now = performance.now()
     if (now - this.lastClockRequest < 1000) return
-    const tiles: Array<{ x: number; y: number; w: number; h: number }> = []
-    for (let row = 0; row < rows; row += 1) {
-      let runStart = -1
-      for (let col = 0; col <= cols; col += 1) {
-        let staleCell = false
-        if (col < cols) {
-          const hostTs = Number(
-            view.getBigUint64(8 + (row * cols + col) * 8, true),
-          )
-          const applied = this.tileAppliedAt.get(`${col},${row}`) ?? 0
-          staleCell = hostTs > applied + 1_000_000
-        }
-        if (staleCell && runStart < 0) runStart = col
-        if (!staleCell && runStart >= 0) {
-          tiles.push({
-            x: runStart * cell,
-            y: row * cell,
-            w: (col - runStart) * cell,
-            h: cell,
-          })
-          runStart = -1
-        }
-      }
-    }
-    if (tiles.length === 0) return
+    // Merge stale cells into maximal rectangles. The entire stale set goes in
+    // one request: a 1080p grid is 15x9 = 135 cells, and the old `.slice(0,
+    // 64)` dropped the rest until the next clock tick. Adjacent cells collapse
+    // to a few big rectangles, so even a whole-screen loss is one rect.
+    const { rects, cells } = mergeTileCells(
+      cols,
+      rows,
+      cell,
+      (col, row) => {
+        const hostTs = Number(
+          view.getBigUint64(8 + (row * cols + col) * 8, true),
+        )
+        const applied = this.tileAppliedAt.get(`${col},${row}`) ?? 0
+        return hostTs > applied + 1_000_000
+      },
+    )
+    if (rects.length === 0) return
     this.lastClockRequest = now
-    this.sendJson({ type: 'request-tiles', tiles: tiles.slice(0, 64) })
+    logDiag('info', 'stream.tile-refresh', undefined, {
+      source: 'clock',
+      cells,
+      rects: rects.length,
+    })
+    this.sendJson({ type: 'request-tiles', tiles: rects })
   }
 
   /// Names the cells this client missed: the host reports the capture
@@ -3632,31 +3634,24 @@ export class MolinkClient {
     }
     const now = performance.now()
     if (now - this.lastSeqRequest < 100) return
-    const tiles: Array<{ x: number; y: number; w: number; h: number }> = []
-    for (let row = 0; row < rows; row += 1) {
-      let runStart = -1
-      for (let col = 0; col <= cols; col += 1) {
-        let behind = false
-        if (col < cols) {
-          const hostSeq = view.getUint32(8 + (row * cols + col) * 4, true)
-          const mine = this.cellReceivedSeq.get(`${col},${row}`)
-          behind = mine === undefined ? hostSeq > 0 : hostSeq > mine
-        }
-        if (behind && runStart < 0) runStart = col
-        if (!behind && runStart >= 0) {
-          tiles.push({
-            x: runStart * cell,
-            y: row * cell,
-            w: (col - runStart) * cell,
-            h: cell,
-          })
-          runStart = -1
-        }
-      }
-    }
-    if (tiles.length === 0) return
+    const { rects, cells } = mergeTileCells(
+      cols,
+      rows,
+      cell,
+      (col, row) => {
+        const hostSeq = view.getUint32(8 + (row * cols + col) * 4, true)
+        const mine = this.cellReceivedSeq.get(`${col},${row}`)
+        return mine === undefined ? hostSeq > 0 : hostSeq > mine
+      },
+    )
+    if (rects.length === 0) return
     this.lastSeqRequest = now
-    this.sendJson({ type: 'request-tiles', tiles: tiles.slice(0, 64) })
+    logDiag('info', 'stream.tile-refresh', undefined, {
+      source: 'seq',
+      cells,
+      rects: rects.length,
+    })
+    this.sendJson({ type: 'request-tiles', tiles: rects })
   }
 
   private tileCellKeys(x: number, y: number, w: number, h: number): string[] {
@@ -3738,13 +3733,17 @@ export class MolinkClient {
             return applied === undefined || applied < tile.ts
           }),
         )
-        .slice(0, 64)
       this.pendingTiles.clear()
       if (tiles.length === 0) return
-      this.sendJson({
-        type: 'request-tiles',
-        tiles: tiles.map(({ x, y, w, h }) => ({ x, y, w, h })),
+      const merged = mergeRequestRects(
+        tiles.map(({ x, y, w, h }) => ({ x, y, w, h })),
+      )
+      logDiag('info', 'stream.tile-refresh', undefined, {
+        source: 'drop',
+        cells: tiles.length,
+        rects: merged.length,
       })
+      this.sendJson({ type: 'request-tiles', tiles: merged })
     }, 200)
   }
 

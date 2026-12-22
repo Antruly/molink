@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <set>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,87 @@ int env_int(const char* name, int fallback) {
   return static_cast<int>(parsed);
 }
 
+/// Reads the probe's drop/slow control files. The probe writes a line with
+/// `col,row` cells (or `all`) while it wants them withheld from the wire; an
+/// empty or missing file means no cells are withheld.
+std::vector<std::pair<int, int>> read_drop_cells(const std::string& path) {
+  std::vector<std::pair<int, int>> cells;
+  if (path.empty()) return cells;
+  std::ifstream input(path);
+  if (!input) return cells;
+  std::string token;
+  while (input >> token) {
+    if (token == "all" || token == "*") {
+      cells.clear();
+      cells.emplace_back(-1, -1);
+      return cells;
+    }
+    int col = 0;
+    int row = 0;
+    if (std::sscanf(token.c_str(), "%d,%d", &col, &row) == 2 &&
+        col >= 0 && row >= 0) {
+      cells.emplace_back(col, row);
+    }
+  }
+  return cells;
+}
+
+int read_slow_ms(const std::string& path) {
+  if (path.empty()) return 0;
+  std::ifstream input(path);
+  if (!input) return 0;
+  int ms = 0;
+  if (!(input >> ms)) return 0;
+  return ms < 0 ? 0 : ms;
+}
+
+/// Removes one screen rectangle from a tile blob, copying the remaining
+/// pieces into @p out. Used by the probe hook that withholds a cell from the
+/// wire while keeping its host-side clock fresh.
+void subtract_rect_from_tile(const protocol::tile_blob& tile, int drop_x,
+                             int drop_y, int drop_w, int drop_h,
+                             std::vector<protocol::tile_blob>& out) {
+  const int tx = tile.x;
+  const int ty = tile.y;
+  const int tw = tile.w;
+  const int th = tile.h;
+  const int ix0 = std::max(tx, drop_x);
+  const int iy0 = std::max(ty, drop_y);
+  const int ix1 = std::min(tx + tw, drop_x + drop_w);
+  const int iy1 = std::min(ty + th, drop_y + drop_h);
+  if (ix0 >= ix1 || iy0 >= iy1) {
+    out.push_back(tile);
+    return;
+  }
+  auto emit = [&](int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    protocol::tile_blob piece;
+    piece.x = static_cast<uint16_t>(x);
+    piece.y = static_cast<uint16_t>(y);
+    piece.w = static_cast<uint16_t>(w);
+    piece.h = static_cast<uint16_t>(h);
+    piece.flags = tile.flags;
+    piece.data.resize(static_cast<std::size_t>(w) * h * 4);
+    const int sx = x - tx;
+    const int sy = y - ty;
+    for (int row = 0; row < h; ++row) {
+      const std::size_t src =
+          (static_cast<std::size_t>(sy + row) * tw + sx) * 4;
+      std::memcpy(piece.data.data() + static_cast<std::size_t>(row) * w * 4,
+                  tile.data.data() + src, static_cast<std::size_t>(w) * 4);
+    }
+    out.push_back(std::move(piece));
+  };
+  // Top and bottom full-width bands, then left/right of the middle band.
+  emit(tx, ty, tw, iy0 - ty);
+  emit(tx, iy1, tw, ty + th - iy1);
+  const int mid_h = iy1 - iy0;
+  if (mid_h > 0) {
+    emit(tx, iy0, ix0 - tx, mid_h);
+    emit(ix1, iy0, tx + tw - ix1, mid_h);
+  }
+}
+
 /// Fallback source: the animated test pattern, exposed through the same
 /// interface as a real display so the rest of the pipeline never branches on
 /// where frames came from.
@@ -58,6 +141,19 @@ class synthetic_capture : public capture_base {
     encode_delay_ms_ = env_int("MOLINK_SYNTHETIC_ENCODE_MS", 0);
     stall_ms_ = env_int("MOLINK_SYNTHETIC_STALL_MS", 0);
     stall_after_ms_ = env_int("MOLINK_SYNTHETIC_STALL_AFTER_MS", 0);
+    static_pattern_ = env_int("MOLINK_SYNTHETIC_STATIC", 0) != 0;
+    const int width_override = env_int("MOLINK_SYNTHETIC_WIDTH", 0);
+    const int height_override = env_int("MOLINK_SYNTHETIC_HEIGHT", 0);
+    if (width_override > 0 && height_override > 0) {
+      options_.synthetic_width = static_cast<uint16_t>(width_override);
+      options_.synthetic_height = static_cast<uint16_t>(height_override);
+    }
+    if (const char* path = std::getenv("MOLINK_SYNTHETIC_DROP_FILE")) {
+      if (*path) drop_file_ = path;
+    }
+    if (const char* path = std::getenv("MOLINK_SYNTHETIC_SLOW_FILE")) {
+      if (*path) slow_file_ = path;
+    }
     monitors_ = make_monitors(options_.synthetic_displays,
                               options_.synthetic_width,
                               options_.synthetic_height, rotation_);
@@ -361,7 +457,8 @@ class synthetic_capture : public capture_base {
       item.force_keyframe = pending_force_keyframe;
       pending_force_keyframe = false;
       std::string err;
-      if (render_test_frame(render_seq, pattern_, item.pixels, err)) {
+      const uint32_t pattern_seq = static_pattern_ ? 0u : render_seq;
+      if (render_test_frame(pattern_seq, pattern_, item.pixels, err)) {
         item.capture_done_us = epoch_us();
         item.ts_us = item.capture_done_us;
         item.width = pattern_.width;
@@ -480,11 +577,18 @@ class synthetic_capture : public capture_base {
       previous_.assign(item.pixels.size(), 0);
       have_previous_ = false;
     }
+    const tile_pack_strategy strategy = tile_pack_mode();
+    const int slow_ms = read_slow_ms(slow_file_);
+    if (slow_ms > 0) note_tile_pack_build_us(static_cast<uint64_t>(slow_ms) * 1000);
+    std::size_t served_cells = 0;
+    std::vector<tile_dirty_rect> forced = take_tile_refresh(&served_cells);
+    const bool had_refresh = !forced.empty();
     // The pattern advances every frame, so a keyframe every 60 frames keeps
     // the delta and keyframe paths both exercised; a monitor switch forces
     // one because the canvas size changed underneath the decoder.
-    const bool keyframe = force_keyframe || !have_previous_ ||
-                          (item.render_seq % 60u == 0u);
+    bool keyframe = force_keyframe || !have_previous_ ||
+                    (!static_pattern_ && item.render_seq % 60u == 0u) ||
+                    strategy == tile_pack_strategy::full;
 
     protocol::frame_header header;
     const uint32_t frame_seq = peek_capture_seq();
@@ -498,11 +602,88 @@ class synthetic_capture : public capture_base {
     header.tile_h = tile;
 
     std::vector<protocol::tile_blob> tiles;
+    const tile_pack_layout pack_mode =
+        strategy == tile_pack_strategy::cells ? tile_pack_layout::cells
+                                              : tile_pack_layout::rects;
     build_changed_tiles(item.pixels.data(), stride, width, height, tile,
                         previous_.data(), keyframe, /*dirty=*/nullptr,
                         /*force_opaque=*/false,
                         quality_change_threshold(options_.change_threshold),
-                        tiles);
+                        tiles, had_refresh ? &forced : nullptr, pack_mode);
+    const auto cell_rect = [width, height](int col, int row) {
+      tile_dirty_rect rect;
+      rect.x = col * 128;
+      rect.y = row * 128;
+      rect.width = std::min(128, static_cast<int>(width) - rect.x);
+      rect.height = std::min(128, static_cast<int>(height) - rect.y);
+      rect.valid = rect.width > 0 && rect.height > 0;
+      return rect;
+    };
+    const auto overlaps_forced = [&forced](const tile_dirty_rect& rect) {
+      for (const tile_dirty_rect& request : forced) {
+        if (static_cast<int>(rect.x) < request.x + request.width &&
+            request.x < static_cast<int>(rect.x + rect.width) &&
+            static_cast<int>(rect.y) < request.y + request.height &&
+            request.y < static_cast<int>(rect.y + rect.height)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const std::vector<std::pair<int, int>> drop_cells =
+        read_drop_cells(drop_file_);
+    const bool drop_all = !drop_cells.empty() && drop_cells.front().first < 0;
+    if (!drop_cells.empty()) {
+      std::vector<protocol::tile_blob> kept;
+      for (const protocol::tile_blob& blob : tiles) {
+        std::vector<protocol::tile_blob> current{blob};
+        const int cols = static_cast<int>(
+            (width + 127) / 128);
+        const int rows = static_cast<int>(
+            (height + 127) / 128);
+        for (int row = 0; row < rows; ++row) {
+          for (int col = 0; col < cols; ++col) {
+            bool drop = drop_all;
+            if (!drop) {
+              for (const auto& cell : drop_cells) {
+                if (cell.first == col && cell.second == row) drop = true;
+              }
+            }
+            if (!drop) continue;
+            const tile_dirty_rect cell = cell_rect(col, row);
+            if (!cell.valid || overlaps_forced(cell)) continue;
+            std::vector<protocol::tile_blob> next;
+            for (const protocol::tile_blob& piece : current) {
+              subtract_rect_from_tile(piece, cell.x, cell.y, cell.width,
+                                      cell.height, next);
+            }
+            current = std::move(next);
+          }
+        }
+        for (protocol::tile_blob& piece : current) kept.push_back(std::move(piece));
+      }
+      tiles = std::move(kept);
+    }
+    // A refresh that covers most of the screen is cheaper as one complete
+    // picture (the same rule the request path uses): mark it a keyframe and
+    // rebuild every cell as one blob.
+    if (had_refresh && !keyframe &&
+        tiles_coverage(tiles, width, height) >= 0.65) {
+      keyframe = true;
+      header.flags = protocol::kFrameFlagKeyframe;
+      tiles.clear();
+      build_changed_tiles(item.pixels.data(), stride, width, height, tile,
+                          previous_.data(), /*keyframe=*/true,
+                          /*dirty=*/nullptr, /*force_opaque=*/false,
+                          quality_change_threshold(options_.change_threshold),
+                          tiles, nullptr, tile_pack_layout::rects);
+    }
+    if (keyframe) {
+      // A keyframe carries the whole picture; a withheld cell must not linger
+      // in the dropped set forever.
+      const std::vector<protocol::tile_blob> before_drop = tiles;
+      (void)before_drop;
+    }
 
     encode_options encoding;
     encoding.compress = options_.compress && quality_compress();
@@ -551,7 +732,29 @@ class synthetic_capture : public capture_base {
     frame->payload = std::move(payload);
     frame->av1_payload = std::move(av1_payload);
     frame->av1_only = av1_only;
+    const uint64_t frame_ts = frame->ts_us;
+    const uint32_t frame_seq_for_clock = frame->seq;
     publish(std::move(frame));
+    if (!drop_cells.empty() && !av1_only) {
+      const int cols = static_cast<int>((width + 127) / 128);
+      const int rows = static_cast<int>((height + 127) / 128);
+      std::vector<std::pair<int, int>> touched;
+      for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+          bool drop = drop_all;
+          if (!drop) {
+            for (const auto& cell : drop_cells) {
+              if (cell.first == col && cell.second == row) drop = true;
+            }
+          }
+          if (!drop) continue;
+          const tile_dirty_rect cell = cell_rect(col, row);
+          if (!cell.valid || overlaps_forced(cell)) continue;
+          touched.emplace_back(col, row);
+        }
+      }
+      touch_cell_clock(touched, frame_ts, frame_seq_for_clock);
+    }
     have_previous_ = true;
     return true;
   }
@@ -570,6 +773,11 @@ class synthetic_capture : public capture_base {
   std::vector<uint8_t> pixels_;
   int last_width_ = 0;
   int last_height_ = 0;
+  /// Probe controls: a static pattern, cells withheld from the wire, and an
+  /// injected build cost that drives the adaptive pack strategy.
+  bool static_pattern_ = false;
+  std::string drop_file_;
+  std::string slow_file_;
   /// Published monitors. The synthetic hotplug path can re-enumerate them at
   /// runtime, so readers take monitors_mutex_ (only current_ is atomic).
   mutable std::mutex monitors_mutex_;
