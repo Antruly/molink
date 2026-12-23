@@ -688,8 +688,11 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `tools/session_kick_page_probe.py` 新增 `viewer_ack_problem` 校验数值、文案、悬停与 held
   标记（`--self-test` 240 → 253，新增 13 条），并把确认字段并入压力注入场景，避免给会话
   多等一轮轮询：本机合成源跑出 `未涂帧 2/3`（held=0）与 `未涂帧 3/3`（held=1），清除注入后
-  回到隐藏，`SESSION KICK PAGE PROBE: PASS`；`npm test` 638/638、`npm run build`、
-  `npx tsc --noEmit` 通过、`ctest` 148/148、`check-version-sources` 报 0.14.3。
+  回到隐藏，`SESSION KICK PAGE PROBE: PASS`；真 X11 采集（`DISPLAY=:0 XDG_SESSION_TYPE=x11
+  --capture`）同样 PASS；把摘要卡改成固定 `未涂帧 9/9` 后重编前端，探针报 `FAIL: row
+  unpainted frames '9/9' disagrees with /api/stats '2/3'`，还原后构建哈希一致
+  （`c64fb83b…`）；`npm test` 638/638、`npm run build`、`npx tsc --noEmit` 通过、`ctest`
+  148/148、`check-version-sources` 报 0.14.3。
 
 ## 4. Telegram 通知
 
