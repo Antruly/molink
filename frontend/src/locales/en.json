@@ -776,6 +776,8 @@
     "viewerRx": "received {{rate}}/s",
     "ackBacklog": "unpainted {{inflight}}/{{window}}",
     "ackBacklogHint": "The viewer acknowledges each painted frame: it has {{inflight}} picture(s) sent but not yet confirmed painted, against a window of {{window}}. When the unpainted count reaches the window the host holds the next picture back.",
+    "ackCadence": "ack every {{interval}} · last {{age}} ago",
+    "ackCadenceHint": "The viewer acknowledges each painted frame: the last few acks average {{interval}}, the newest {{age}} ago. That sets the unpainted window to {{window}} picture(s) (an interval of 800 ms or more narrows it to 1, 400 ms to 2, otherwise 3); once no ack has arrived for 3 s the host stops holding sends on it.",
     "stale": "stale",
     "pressureDrops": "{{value}} frames dropped",
     "pressureDropRate": "dropping {{value}} frames/min",
