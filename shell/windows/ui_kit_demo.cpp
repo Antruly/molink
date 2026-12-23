@@ -222,6 +222,11 @@ struct app_state {
   /// to drop Windows' auto-repeat and to send key-ups when the picture stops
   /// being the input target.
   molink::input::key_state pressed_keys;
+  /// D5: a shortcut with a Web `confirmKey` (Win+L) waits for confirmation.
+  /// The id names the shared KEY_COMBOS entry so the dialog uses its prompt.
+  bool combo_confirm = false;
+  std::string combo_confirm_id;
+  D2D1_RECT_F hit_combo_panel{}, hit_combo_send{}, hit_combo_cancel{};
   // The web defaults to control mode (its home mode switch starts on
   // `control` unless the user picked `view`); the toolbar button still turns
   // it off for a view-only session.
@@ -3710,7 +3715,15 @@ int menu_apply(int which, int index) {
   }
   if (which == 7) {
     if (index >= 0 && index < static_cast<int>(molink::input::combo_count())) {
-      send_key_combo(molink::input::combos()[index]);
+      const molink::input::key_combo& combo =
+          molink::input::combos()[index];
+      if (combo.confirm_key != nullptr) {
+        // Win+L locks the remote desktop immediately; the Web asks first.
+        g.combo_confirm = true;
+        g.combo_confirm_id = combo.id;
+      } else {
+        send_key_combo(combo);
+      }
     }
     return -1;
   }
@@ -5773,7 +5786,7 @@ void draw_toolbar(const D2D1_RECT_F& stage) {
 bool remote_input_active() {
   return g.control_on && g.session != nullptr && g.session->live() &&
          g.session->authenticated() && g.tab == 1 && !g.settings_open &&
-         !g.diag_open && g.focus_field == 0;
+         !g.diag_open && !g.combo_confirm && g.focus_field == 0;
 }
 
 void send_remote_move_norm(double nx, double ny) {
@@ -5890,6 +5903,8 @@ void close_session_tab() {
   g.tab = 0;
   g.session_open = false;
   g.immersive = false;
+  g.combo_confirm = false;
+  g.combo_confirm_id.clear();
   g.bar_dx = g.bar_dy = 0;
   clear_text_selection();
   release_remote_buttons();
@@ -6142,7 +6157,10 @@ bool session_click(float x, float y) {
   }
   if (inside(g.hit_control, x, y)) {
     g.control_on = !g.control_on;
-    if (!g.control_on) release_remote_buttons();
+    if (!g.control_on) {
+      release_remote_buttons();
+      release_remote_keys();
+    }
     return true;
   }
   if (inside(g.hit_tool_theme, x, y)) {
@@ -6300,6 +6318,7 @@ void draw_toast(const D2D1_SIZE_F& size) {
 
 void draw_overlays(float w, float h);
 void draw_close_prompt(float w, float h);
+void draw_combo_confirm(float w, float h);
 void draw_ctx_menu();
 void dashed_round(ID2D1RenderTarget* t, const D2D1_RECT_F& r, float radius,
                   const D2D1_COLOR_F& color, float width);
@@ -7552,6 +7571,7 @@ void paint(HWND window) {
     draw_overlays(w, h);
     draw_tooltip(size);
     draw_toast(size);
+    draw_combo_confirm(w, h);
     draw_close_prompt(w, h);
     draw_ctx_menu();
     g.target->EndDraw();
@@ -7759,6 +7779,7 @@ void paint(HWND window) {
   draw_overlays(w, h);
   draw_tooltip(size);
   draw_toast(size);
+  draw_combo_confirm(w, h);
   draw_close_prompt(w, h);
   draw_ctx_menu();
 
@@ -10807,6 +10828,74 @@ bool close_prompt_click(float x, float y) {
   return true;
 }
 
+/// D5 confirmation for a shortcut with a Web `confirmKey` (Win+L). The body
+/// is the same translated prompt the Web passes to `window.confirm`.
+void draw_combo_confirm(float w, float h) {
+  if (!g.combo_confirm) return;
+  const molink::input::key_combo* combo =
+      molink::input::find_combo(g.combo_confirm_id);
+  if (combo == nullptr) {
+    g.combo_confirm = false;
+    return;
+  }
+  fill_round(g.target, D2D1::RectF(0, 0, w, h), 0,
+             D2D1::ColorF(0, 0, 0, 0.40f));
+  const float pw = 360, ph = 168;
+  const D2D1_RECT_F panel =
+      D2D1::RectF((w - pw) / 2, (h - ph) / 2, (w + pw) / 2, (h + ph) / 2);
+  g.hit_combo_panel = panel;
+  shadow(g.target, *g.theme, panel, 12);
+  fill_round(g.target, panel, 12, g.theme->surface);
+  stroke_round(g.target, panel, 12, g.theme->line_soft);
+  text(g.target, g.body_medium, trc("session.comboLockTitle"),
+       D2D1::RectF(panel.left + 16, panel.top + 12, panel.right - 16,
+                   panel.top + 36),
+       g.theme->ink);
+  text(g.target, g.tiny_wrap, trc(combo->confirm_key),
+       D2D1::RectF(panel.left + 16, panel.top + 44, panel.right - 16,
+                   panel.top + 96),
+       g.theme->muted);
+  const float by = panel.bottom - 42;
+  const float bh = 28;
+  const float right = panel.right - 16;
+  g.hit_combo_send = D2D1::RectF(right - 76, by, right, by + bh);
+  g.hit_combo_cancel =
+      D2D1::RectF(right - 76 - 8 - 76, by, right - 76 - 8, by + bh);
+  const bool cancel_hover =
+      inside(g.hit_combo_cancel, g.hover_x, g.hover_y);
+  fill_round(g.target, g.hit_combo_send, 6, g.theme->accent_soft);
+  text(g.target, g.label12, trc("session.comboSend"), g.hit_combo_send,
+       g.theme->accent);
+  if (cancel_hover) fill_round(g.target, g.hit_combo_cancel, 6, g.theme->panel);
+  text(g.target, g.label12, trc("window.cancel"), g.hit_combo_cancel,
+       cancel_hover ? g.theme->ink : g.theme->muted);
+}
+
+bool combo_confirm_click(float x, float y) {
+  if (!g.combo_confirm) return false;
+  if (!inside(g.hit_combo_panel, x, y)) {
+    g.combo_confirm = false;
+    g.combo_confirm_id.clear();
+    return true;
+  }
+  if (inside(g.hit_combo_cancel, x, y)) {
+    g.combo_confirm = false;
+    g.combo_confirm_id.clear();
+    return true;
+  }
+  if (inside(g.hit_combo_send, x, y)) {
+    const std::string id = g.combo_confirm_id;
+    g.combo_confirm = false;
+    g.combo_confirm_id.clear();
+    if (const molink::input::key_combo* combo =
+            molink::input::find_combo(id)) {
+      send_key_combo(*combo);
+    }
+    return true;
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostics panel (E1-E3): local ring + host tail in one modal, with the
 // Web's "copy both sides" / export / clear / open-directory actions.
@@ -11592,6 +11681,10 @@ LPCWSTR cursor_at(float x, float y) {
     for (int i = 0; i < 4; ++i) {
       if (in(g.hit_ctx[i]) && enabled[i]) return IDC_HAND;
     }
+    return IDC_ARROW;
+  }
+  if (g.combo_confirm) {
+    if (in(g.hit_combo_send) || in(g.hit_combo_cancel)) return IDC_HAND;
     return IDC_ARROW;
   }
   if (g.close_prompt) {
@@ -12636,6 +12729,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       InvalidateRect(window, nullptr, FALSE);
       return 0;
     case WM_LBUTTONDBLCLK: {
+      if (g.combo_confirm) return 0;
       const float x = static_cast<float>(LOWORD(lparam)) * 96.0f / g_dpi;
       const float y = static_cast<float>(HIWORD(lparam)) * 96.0f / g_dpi;
       int field = 0;
@@ -12730,6 +12824,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
         close_ctx_menu();
         InvalidateRect(window, nullptr, FALSE);
         if (on_panel) return 0;
+      }
+      if (g.combo_confirm) {
+        combo_confirm_click(x, y);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
       }
       if (g.close_prompt) {
         close_prompt_click(x, y);
@@ -13080,6 +13179,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
           g.rename_caret = 0;
         } else if (wparam == VK_END) {
           g.rename_caret = g.rename_text.size();
+        }
+        return 0;
+      }
+      if (g.combo_confirm) {
+        if (wparam == VK_ESCAPE) {
+          g.combo_confirm = false;
+          g.combo_confirm_id.clear();
+          InvalidateRect(window, nullptr, FALSE);
         }
         return 0;
       }

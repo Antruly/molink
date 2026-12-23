@@ -223,12 +223,15 @@ struct key_event {
 std::string key_code(int scan, bool extended, bool numlock_on, int vk = 0);
 
 /// One toolbar shortcut, in the same order and with the same keys as the
-/// Web's `KEY_COMBOS` (`frontend/src/lib/key-combos.ts`).
+/// Web's `KEY_COMBOS` (`frontend/src/lib/key-combos.ts`). `confirm_key` is the
+/// Web's optional `confirmKey`: a non-null value means the UI must ask before
+/// sending (Win+L locks the remote desktop immediately).
 struct key_combo {
   const char* id;
   const char* display;
   const char* const* keys;
   std::size_t key_count;
+  const char* confirm_key;
 };
 
 const key_combo* combos();
