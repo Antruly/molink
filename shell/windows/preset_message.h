@@ -86,6 +86,39 @@ struct advanced_params {
 /// (`defaultAdvancedParams`).
 advanced_params default_advanced_params(preset_id id);
 
+/// Fills invalid or missing advanced values from `fallback`: numbers clamp to
+/// the Web's advanced bounds (`5..60`, `0..63`, `0..50000`) and enums fall
+/// back one field at a time. Mirrors `normalizeAdvancedParams()`.
+advanced_params normalize_advanced_params(const advanced_params& value,
+                                          const advanced_params& fallback);
+
+/// Stable JSON for the per-host advanced record
+/// (`molink.advanced.<host>:<port>` on the Web).
+std::string serialize_advanced_params(const advanced_params& value);
+
+/// Parses a stored advanced record. Missing or malformed individual fields
+/// keep the fallback; returns false only when the text is not a JSON object.
+bool parse_advanced_params(std::string_view json,
+                           const advanced_params& fallback,
+                           advanced_params* out);
+
+/// The per-host fixed-tier selection (`molink.preset.<host>:<port>` on the
+/// Web). `custom` records that the advanced panel's fields were active, so
+/// the native shell restores the same mode; older records omit it.
+struct stored_preset {
+  preset_id preset = preset_id::smooth;
+  bool has_fps = false;
+  int fps = 0;
+  bool custom = false;
+  int64_t updated_at = 0;
+};
+
+std::string serialize_stored_preset(const stored_preset& value);
+
+/// Parses a stored per-host preset. Unknown/missing preset ids fall back to
+/// the default like `parseStoredPreset()`; malformed JSON returns false.
+bool parse_stored_preset(std::string_view json, stored_preset* out);
+
 /// True for the four real stream encoders (auto/tiles are modes).
 bool is_explicit_stream_codec(std::string_view codec);
 

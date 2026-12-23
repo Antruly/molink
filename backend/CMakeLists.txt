@@ -2412,6 +2412,22 @@ set_target_properties(molink-core-preset-message-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME preset_message COMMAND molink-core-preset-message-test)
 
+# The native shell's preset debounce/de-dup, applied-receipt merge and
+# per-host storage rules are header-only so Linux exercises the same code.
+add_executable(molink-core-native-preset-state-test
+  tests/native_preset_state_test.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows/preset_message.cpp"
+)
+target_include_directories(molink-core-native-preset-state-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+if(MSVC)
+  target_compile_options(molink-core-native-preset-state-test PRIVATE /utf-8)
+endif()
+set_target_properties(molink-core-native-preset-state-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME native_preset_state
+  COMMAND molink-core-native-preset-state-test)
+
 # The native shell's string table: every key must carry both languages, and
 # the language preference document the shell reads at startup round-trips.
 # No Win32: the same source is compiled into the Windows client.

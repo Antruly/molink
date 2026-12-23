@@ -337,9 +337,7 @@ class session_client {
   /// The preset sent on `welcome`, before the first frame. The shell resolves
   /// the selected tier (or custom values) with `molink::preset` and installs
   /// it before connecting; the default is the Web's smooth tier.
-  void set_startup_preset(const std::string& json) {
-    startup_preset_json_ = json;
-  }
+  void set_startup_preset(const std::string& json);
   /// Last `session-preset` reply (or the retired `quality` acknowledgement
   /// as a fallback). `applied` stays false until the host confirms; the
   /// panel shows this without moving the user's selector.
@@ -706,6 +704,9 @@ class session_client {
   /// The viewer's selected picture preset, sent once on `welcome` (Web sends
   /// it before the first frame) and again on every change. Defaults to the
   /// Web's smooth tier; the shell installs the real selection before start().
+  /// Guarded because the UI thread may replace it while welcome arrives on
+  /// the reader thread.
+  mutable std::mutex preset_mutex_;
   std::string startup_preset_json_ =
       preset::preset_message_json(preset::default_preset(), 0);
   bool startup_preset_sent_ = false;

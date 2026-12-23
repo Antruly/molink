@@ -30,16 +30,16 @@
 
 | ID | 域 | 项目 | 状态 | 一句话差异 | 关键位置 |
 |---|---|---|---|---|---|
-| A1 | 会话与画质 | 六档预设 + auto | gap | 原生仍是 turbo/smooth/balanced/quality/ultra/lossless/auto 七档旧表 | `ui_kit_demo.cpp:465` |
-| A2 | 会话与画质 | `session-preset` 全字段消息 | gap | 原生发 `quality`，且没有 chroma/codec/preset 字段 | `session_client.cpp:1609` |
-| A3 | 会话与画质 | 高级自定义画质面板 | partial | 有 fps/QP/码率/速率/格式，无 chroma、codec、重置回预设 | `ui_kit_demo.cpp:3280` |
-| A4 | 会话与画质 | 宿主 `applied` 回执与 actual 行 | gap | 原生不解析 `session-preset` 回执 | `session_client.cpp:1301` |
-| A5 | 会话与画质 | 切档重建编码器/关键帧 | partial | 靠宿主旧 `quality` 路径顺带请求关键帧，原生不主动请求 | `session_client.cpp:1609` |
-| A6 | 会话与画质 | 首帧前应用预设 + 按 host 记忆 | gap | 原生 welcome 时不发预设，也不按 host:port 保存 | `session_client.cpp:1323` |
-| A7 | 会话与画质 | 变更防抖/去重 | partial | 滑块松手才发，但无 120/300 ms 合并、无 last-sent 去重 | `ui_kit_demo.cpp:3402` |
+| A1 | 会话与画质 | 六档预设 + auto | ok | 原生静态表、工具栏/设置面板均为六档 + auto；Linux 单测固定字段 | `shell/windows/preset_message.*`、`ui_kit_demo.cpp` |
+| A2 | 会话与画质 | `session-preset` 全字段消息 | ok | 原生发送带 preset/fps/quality/bitrate_kbps/rate_mode/format/chroma/codec 的完整消息 | `shell/windows/preset_message.cpp`、`session_client.cpp` |
+| A3 | 会话与画质 | 高级自定义画质面板 | partial | 有六档、fps/QP/码率/速率/格式（含 rgb24）/重置，无 chroma、codec 下拉与 420/tiles 提示 | `ui_kit_demo.cpp` |
+| A4 | 会话与画质 | 宿主 `applied` 回执与 actual 行 | ok | 解析 `session-preset`（及旧 `quality`）回执，面板显示实际 fps/codec/chroma | `session_client.cpp`、`ui_kit_demo.cpp` |
+| A5 | 会话与画质 | 切档重建编码器/关键帧 | partial | 切档后主动请求关键帧；仍未处理 `stream-epoch` | `session_client.cpp` |
+| A6 | 会话与画质 | 首帧前应用预设 + 按 host 记忆 | ok | welcome 首帧前发预设；按 host:port 记忆预设与高级参数（含默认档） | `session_client.cpp`、`ui_kit_demo.cpp`、`preset_state.h` |
+| A7 | 会话与画质 | 变更防抖/去重 | ok | 固定档 120 ms、高级 300 ms 合并；完整 JSON last-sent 去重，回到原值取消定时 | `preset_state.h`、`ui_kit_demo.cpp` |
 | A8 | 会话与画质 | auto 档位阶梯 + 帧率负载控制 | ok | 观看端阶梯/帧率控制器（`adaptive_quality.cpp`）：3 次降档、5 次升档，6 s/10 s dwell；帧率 2 次降、4 次升，1.5 s/3 s dwell；宿主 `capture-stats.build_ms` 封顶 | `shell/windows/adaptive_quality.*`、`ui_kit_demo.cpp` |
 | A9 | 会话与画质 | 多显示器选择 | ok | 解析 `welcome.displays`/`display_index`，工具栏选择器发 `{"type":"display","index":N}`，切换后清解码状态并请求关键帧 | `session_client.cpp`、`display_selector.cpp`、`ui_kit_demo.cpp` |
-| A10 | 会话与画质 | truecolor/4:4:4 的 BGRA 语义 | gap | 原生格式表有 BGRA，但无法请求 4:4:4/no_subsampling | `ui_kit_demo.cpp:479` |
+| A10 | 会话与画质 | truecolor/4:4:4 的 BGRA 语义 | ok | truecolor 档发送 lossless + bgra + chroma 444 + cq；显式编码器按 Web 规则降 420 | `preset_message.cpp`、`ui_kit_demo.cpp` |
 | B1 | 剪贴板 | 文本入站实时同步 | ok | 宿主推送文本时原生会写入本机剪贴板 | `session_client.cpp:1489` |
 | B2 | 剪贴板 | 文本出站实时同步 + 192 KiB | gap | 原生只有手动“发送到远端”，没有本地轮询 | `ui_kit_demo.cpp:2476` |
 | C1 | 剪贴板 | 主控→被控文件（虚拟流/延迟渲染） | partial | 已宣告并实现 `clipboard-offer`/`fetch` 延迟流；旧主机的 eager 回退未做 | `session_client.cpp` |
@@ -78,7 +78,7 @@
 | U6 | 界面 | 通知/toast 行为 | partial | 单条 2.5 s 纯文本；Web 6 s、分 info/warn/error | `ui_kit_demo.cpp:2487` |
 | U7 | 界面 | 托盘行为与语言/关闭行为 | partial | 托盘菜单写死中文；关闭默认询问而非隐藏 | `ui_kit_demo.cpp:3002` |
 
-统计：`items=47 gap=22 partial=18 ok=7`。
+统计：`items=47 gap=17 partial=17 ok=13`。
 
 > C1–C5 的状态已按“原生剪贴板文件”批次更新；各节正文仍保留审计时的现状描述。
 
@@ -98,34 +98,16 @@
 - 工具栏与设置面板都按这个顺序显示，`auto` 与其他五档分开：
   `frontend/src/components/QualityPanel.tsx:506-534`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 仍是七档旧表 `极速/流畅/平衡/清晰/超清/无损/自适应`：
-  `shell/windows/ui_kit_demo.cpp:465-466`。
-- 对应线上 mode 为 `turbo/smooth/balanced/quality/ultra/lossless/auto`：
-  `ui_kit_demo.cpp:468-469`。
-- 默认下标 `preset = 2`（平衡）：`ui_kit_demo.cpp:186`。
-- 画质浮层按 7 个格子绘制与点击：`ui_kit_demo.cpp:3306-3325`、`3426-3435`。
-- 设置里的“默认画质”是 8 张卡（含 auto/game），另有一套映射：
-  `ui_kit_demo.cpp:6740-6756`、`6946-6956`。
-
-**差异**
-
-- 档位语义不同：Web 的 `hd` 是 `quality` 档；原生叫“清晰”的 `quality` 与“超清”
-  `ultra`，并且没有 `hd` 这一档的 fps=45 计划。
-- Web 的 `truecolor` 是 `lossless + bgra + 444 + cq`；原生 `lossless` 只发
-  `mode=lossless, format=preset`，不会进入像素精确路径。
-- 设置卡片的 8 档与工具栏 7 档是两套索引，`preset_of[8]` 还要把 `ultra` 折回
-  `hq`/`balanced`（`ui_kit_demo.cpp:6954`），选择会互相污染。
-
-**实现建议**
-
-- 在 native 侧建立与 `session-presets.ts` 一一对应的静态表（id、mode、fps、QP、
-  bitrate、rate_mode、format、chroma），替换 `kPresets`/`kPresetModes`、
-  `kPresetModes` 的 `apply_settings_quality` 映射和所有按下标取值的代码
-  （`ui_kit_demo.cpp:465-480`、`2499-2584`、`3306-3335`、`6740-6756`）。
-- 这张表最好放进一个新的跨平台头文件（不依赖 `windows.h`），这样可以在 Linux 上单测
-  档位解析，Windows 只负责绘制。
+- 静态表在 `shell/windows/preset_message.*`：`turbo / smooth / balanced / hd /
+  truecolor / auto`，默认 `smooth`，字段（mode/fps/min/max/QP/码率/速率/format/
+  chroma）与 `session-presets.ts` 一致，由 `backend/tests/preset_message_test.cpp`
+  与 `native_preset_state_test.cpp` 在 Linux 上固定。
+- 工具栏画质浮层按 3×2 六档网格绘制，`auto` 单独一行；设置“默认画质”也是同样
+  六张卡，不再有 8 档旧表与两套索引。
+- 旧的 `quality/ultra/lossless/game` 存储值通过 `migrate_preset_id()` 迁移到
+  最接近的新档位。
 
 ---
 
@@ -149,39 +131,17 @@
   `backend/src/session_controller.cpp:2633-2670`；
   `backend/src/session_preset.cpp:20-36`、`93-172`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 唯一的画质发送函数是：
-
-  ```json
-  {"type":"quality","mode":"balanced","fps":30,"qp":0,
-   "bitrate_kbps":0,"rate_mode":"auto","format":"preset"}
-  ```
-
-  `shell/windows/session_client.cpp:1609-1621`，调用点
-  `ui_kit_demo.cpp:2492-2497`。
-- 没有 `preset` 名、没有 `chroma`、没有 `codec`；`format` 只有
-  preset/gray8/rgb565/bgra 四项（`ui_kit_demo.cpp:479-480`），没有 `rgb24`。
-
-**差异**
-
-- 消息类型不同：Web 是 viewer-owned 的 `session-preset`，原生是宿主全局遗留的
-  `quality`。宿主的 `quality` 分支仍然存在
-  （`backend/src/session_controller.cpp:2801-2930`），但它不表达 chroma/codec，也
-  不会返回 `applied/actual`。
-- 选择语义不同：`quality` 路径下 `qp=0` 表示“跟随档位”，但 `chroma` 完全缺失，
-  无法表达 Web 的 4:4:4/灰度/565。
-- `preset` 名缺失意味着宿主无法按档位补默认值，原生必须把所有值自己填满。
-
-**实现建议**
-
-- 在 `session_client` 增加 `send_session_preset(...)`，参数用与
-  `SessionPresetMessage` 相同的字段，直接构造 `type=session-preset`；保留
-  `send_quality` 只作为旧宿主兼容路径或删除。
-- `ui_kit_demo.cpp:2492` 的 `send_quality()` 改为生成完整 preset 消息；固定档用
-  A1 的静态表解析，`custom` 用面板状态。
-- `session_client::send_json` 已经能发任意消息（`session_client.cpp:1623-1625`），
-  不需要新开 socket 路径。
+- `molink::preset::preset_message_json()` / `advanced_preset_message_json()` 生成与
+  Web 同字段、同顺序的 `session-preset` 消息；固定档带完整 plan 字段，自定义档带
+  `preset:"custom"` 与显式值。
+- `session_client::send_session_preset()` 发送该 JSON，并在已鉴权时补发
+  `{"type":"request-keyframe"}`；旧的 `quality` 发送路径已移除。
+- 格式列表补齐 `preset / gray8 / rgb565 / rgb24 / bgra`；高级滑块范围对齐 Web
+  （fps 5..60、QP 0..63、码率 0..50000）。
+- 单元测试逐字节比对六档与 custom 消息：`backend/tests/preset_message_test.cpp`、
+  `backend/tests/native_preset_state_test.cpp`。
 
 ---
 
@@ -204,31 +164,13 @@
 
 **Native 现状**
 
-- 浮层已有：7 个预设格、速率模式、画质/码率/帧率三个滑块、图像格式下拉、重置：
-  `ui_kit_demo.cpp:3280-3399`；状态字段在 `ui_kit_demo.cpp:120-130`。
-- 滑块范围：QP 0..63、码率 0..20000、fps 1..60：
-  `ui_kit_demo.cpp:3354-3362`、`3452-3458`。
-- 格式只有 4 项：`ui_kit_demo.cpp:479-480`。
-- 没有 chroma 选择、没有 codec 选择、没有“回到预设”、没有 forced420/tiles 提示；
-  `quality_custom()` 仅由 qp/bitrate/rate_mode/format 决定
-  （`ui_kit_demo.cpp:853-856`），并且预设被选中时不会把“自定义”标记为活跃。
-
-**差异**
-
-- 参数缺口：chroma、codec、rgb24、bitrate 上限（Web 50000，原生 20000）、
-  数字输入（原生只有滑块）。
-- 反馈缺口：宿主实际应用值、444 被降为 420、tiles 提示、回到预设。
-- 线上语义缺口：即使原生把这些控件画出来，`send_quality` 也传不出去（见 A2）。
-
-**实现建议**
-
-- 在 `app_state` 增加 `chroma_index`、`codec_index`、`advanced_quality`（若要做
-  Web 的“高级模式”开关）。
-- 复用 `advancedPresetMessage()` 的规则：444 + 显式流编码器 → 420；444 的 format
-  强制 bgra/rgb24；`tiles` 保持 chroma。把它移植到跨平台头文件，Windows 只做 UI。
-- 面板增加两个下拉（chroma、codec）和一个“回到预设”按钮；码率改为可输入数字，
-  上限 50000；重置按钮保留。
-- 实际值一行放在面板底部（见 A4）。
+- 浮层已有：6 个预设格、速率模式、画质/码率/帧率三个滑块、图像格式下拉
+  （含 RGB24）、重置与实际值行；滑块范围已对齐 Web（QP 0..63、码率 0..50000、
+  fps 5..60）。高级参数/自定义规则来自 `preset_message.*`（含 444 + 显式流编码器
+  → 420）。
+- 仍缺：chroma 与 codec 两个独立下拉（当前 chroma 由格式推导、codec 固定保持
+  `auto`）、码率数字输入、forced420/tiles 提示文案。
+- 面板底部已显示宿主回执的实际 fps/codec/chroma（见 A4）。
 
 ---
 
@@ -253,37 +195,16 @@
   `QualityPanel.tsx:257-274`。
 - 回执只观察，不移动选择器：`session-presets.ts:599-613`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- `handle_text()` 的类型分支只有 cursor-position、ping、welcome、codec、transport、
-  access-requested、hello_required、error、pong、chat、clipboard、file、
-  stream-codec、video-mode、quality：
-  `shell/windows/session_client.cpp:1301-1518`。
-- `quality` 分支是空操作（`session_client.cpp:1512-1517`），`session-preset` 完全
-  没有分支。
-- UI 没有“实际值”行，水印显示的是配置档位（`ui_kit_demo.cpp:3596`、`3629`）。
-
-**差异**
-
-- 宿主即使支持 `session-preset`，原生也收不到/看不懂回执；用户无法知道宿主实际用了
-  什么 fps/编码器/chroma。
-- 旧 `quality` 回执（`backend/src/session_controller.cpp:2902-2928`）同样被空操作
-  吞掉。
-
-**实现建议**
-
-- 在 `session_client` 增加：
-
-  ```cpp
-  struct preset_applied { bool applied; std::wstring preset;
-                          int fps; std::wstring quality, format, chroma, codec; };
-  const preset_applied& applied_preset() const;
-  ```
-
-- `handle_text()` 增加 `session-preset` 分支，解析 `applied/preset/actual.*`；同时
-  解析旧 `quality` 回执作为降级。
-- `draw_quality_panel()` 底部加一行“实际: N fps · CODEC · 4:2:0”；
-  水印的编码 chip 用实际 codec（见 U2）。
+- `preset::parse_session_preset_reply()` 解析 `applied / preset / actual.*`，
+  `preset::parse_quality_reply()` 作为旧宿主降级；`merge_applied_reply()` 只在
+  `applied:true` 时合并，echo 或 `applied:false` 不会改动画质状态。
+- `session_client::handle_text()` 的 `session-preset` 与旧 `quality` 分支把回执
+  写入 `applied_preset()`；`draw_quality_panel()` 底部显示
+  “实际 N 帧 · CODEC · CHROMA”，未收到时显示“等待主机确认…”。
+- 宿主拒绝（如 `bad_preset`）走现有 feature error toast，不移动用户档位。
+- 回执解析与合并由 `backend/tests/native_preset_state_test.cpp` 覆盖。
 
 ---
 
@@ -300,24 +221,11 @@
 
 **Native 现状**
 
-- `send_quality()` 只发画质消息，不请求关键帧：`session_client.cpp:1609-1621`。
-- 旧 `quality` 宿主在 mode 变化或 knob 变化时自己 `request_keyframe()`
-  （`backend/src/session_controller.cpp:2825-2829`、`2896-2899`），所以多数切换
-  仍会刷新整屏。
-- 原生没有 `stream-epoch` 处理；本地 core 的 surface 由 core 负责重置。
-
-**差异**
-
-- 行为上大多数切换“碰巧”正确，但依赖宿主旧路径；一旦切到 `session-preset`，
-  原生不主动请求关键帧，编码器重建边界会更慢。
-- 原生不处理 `stream-epoch`，tile/stream 来回切时只能依赖 core/surface 重发布。
-
-**实现建议**
-
-- 预设发送成功后，如果 `authenticated() && live()`，补发
-  `{"type":"request-keyframe"}`（与 Web 的 `SessionView.tsx:1282` 一致）。
-- 在 `session_client::handle_text` 增加 `stream-epoch`：清空 `applied_cells_`、
-  丢弃旧帧序号，并置 `has_image_=false` 等待新关键帧；surface 模式只清 tile 状态。
+- 每次通过 `session_client::send_session_preset()` 发送预设/自定义消息后，若已
+  鉴权就补发 `{"type":"request-keyframe"}`；`welcome` 的首次预设由宿主首帧重建
+  保证完整画面。
+- 切档变化经 A7 的防抖/去重后发送，避免连续拖动重复重建编码器。
+- 原生仍未处理 `stream-epoch`；本地 core 的 surface 由 core 负责重置。
 
 ---
 
@@ -334,28 +242,18 @@
   `frontend/src/store/app.ts:1019-1027`、`1671-1675`。
 - 高级参数也按 host:port 保存：`session-presets.ts:315-359`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- welcome 分支只发首次画面请求；平铺模式发送的是写死的
-  `{"type":"quality","mode":"balanced","format":"bgra"}`：
-  `session_client.cpp:1354-1364`。
-- surface/stream 模式完全不发画质消息（`session_client.cpp:1348-1353`、
-  `1388-1394`）。
-- 画质状态只在 `app_state` 内存里（`ui_kit_demo.cpp:122-130`），没有按 host 保存；
-  注册表只保存主题、pin、关闭行为（`ui_kit_demo.cpp:2887-2941`）。
-
-**差异**
-
-- 宿主在连接开始时先用自己的默认档位编码，用户看到的第一帧可能与工具栏档位不一致。
-- 断开重连、切换设备或重启后，原生回到 `balanced`/`30fps`；Web 保持上次选择。
-
-**实现建议**
-
-- 把当前 preset/advanced 参数塞进 `session_endpoint` 或 `session_client`，在 `start()`
-  后、`welcome` 时立即发送（`session_client.cpp:1323` 分支）。
-- 按 `host:port` 保存到 `HKCU\Software\moLink\Quality`（或 core 的 `ui.json`），
-  键与 Web 的 `molink.preset.*`/`molink.advanced.*` 语义一致；`start_connect()` 时读取
-  并恢复 UI。
+- `start_connect()` 在创建工作线程前解析 host:port 并恢复上次设置，随后用
+  `current_preset_json()` 安装 `startup_preset`；`session_client` 在 `welcome`
+  分支把这个预设排在首帧请求之前发送。welcome 前的新改动也由
+  `send_session_preset()` 暂存为最新 startup 预设。
+- 按 host:port 保存到 `HKCU\Software\moLink\Quality`，值名与 Web 一致
+  （`molink.preset.<host>:<port>`、`molink.advanced.<host>:<port>`），另有全局
+  `molink.defaultPreset`；JSON 结构由 `preset_message.*` 解析/规范化。
+- 预设、fps、custom 模式与高级参数（fps/quality/bitrate/rate_mode/format/
+  chroma/codec）都会恢复；旧版存储值经 `migrate_preset_id()` 迁移。
+- 键名、恢复与规范化由 `backend/tests/native_preset_state_test.cpp` 覆盖。
 
 ---
 
@@ -370,25 +268,16 @@
 - `lastSentPreset` 用完整 JSON 去重，拖回原值会取消定时器：
   `SessionView.tsx:1235-1272`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 滑块拖动期间只改内存值；`WM_LBUTTONUP` 时统一 `send_quality()`
-  （`ui_kit_demo.cpp:9542-9548`），相当于“松手才发”。
-- 预设格、速率模式、格式下拉点击后立即发送：
-  `ui_kit_demo.cpp:3426-3443`、`3463-3467`。
-- 没有 `last-sent` 比较，同一档位重复点击会重复发；没有定时器合并。
-
-**差异**
-
-- 单次拖动行为可以接受；但连续快速切档会重建多次编码器，且重复发送相同值。
-- 高级参数在拖动中不发送，和 Web 的 300 ms 连续预览不同（体感更“卡顿”）。
-
-**实现建议**
-
-- 增加 `last_preset_json` 字符串；发送前比较，相同则跳过。
-- 用 `SetTimer` 做 120 ms（固定档）/300 ms（自定义）合并；`WM_LBUTTONUP` 只启动
-  定时器而不是直接发。
-- 定时器回调里发 `session-preset` 并请求关键帧（A5）。
+- `preset::change_pump`（`shell/windows/preset_state.h`）实现完整 JSON 的
+  last-sent 去重和单定时器合并：固定档 120 ms、高级面板 300 ms，只发最后一条；
+  拖回已发送值会取消待发定时器。
+- 预设格、速率模式、格式/滑块改动统一走 `send_quality()` 排程，`WM_TIMER` 中
+  `quality_pump_tick()` 发送并请求关键帧；滑块拖动只在 300 ms 静默后发一次，
+  松手时保存选择。发送失败会重新排队，welcome 前的改动由 session 暂存。
+- 防抖、去重与回到原值取消定时器由 `backend/tests/native_preset_state_test.cpp`
+  覆盖。
 
 ---
 
@@ -478,24 +367,12 @@
 - 显式流编码器会把 444 降为 420，并在面板说明：
   `session_preset.cpp:172-190`、`QualityPanel.tsx:535-546`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 格式下拉有“真彩 BGRA”（`ui_kit_demo.cpp:479-480`），但没有 chroma 字段，
-  也没有 truecolor 档位（见 A1）。
-- `send_quality` 只发 `format=bgra`（`session_client.cpp:1609-1621`），宿主旧路径会把
-  format 设为 bgra，但 chroma/`no_subsampling` 由档位和编码器决定
-  （`backend/src/session_controller.cpp:2874-2893`），原生无法显式要求 4:4:4。
-
-**差异**
-
-- 原生可以“选 BGRA”，但无法完整表达 Web 的 truecolor：没有 `chroma=444`、
-  没有 `preset=truecolor`、没有“显式编码器会降 420”的提示。
-
-**实现建议**
-
-- 包含在 A1/A2/A3 中：新增 truecolor 档位、chroma 控件和完整 preset 消息。
-- 原生解码路径已经支持 BGRA/RGB24/RGB565/Gray8（`session_client.cpp:233-315`），
-  不需要新解码器；只需把请求发对。
+- 六档表包含 `truecolor`（`lossless + 18fps + cq + bgra + chroma 444`），
+  `preset_message_json()` 发送完整字段；宿主据此走 `no_subsampling` 平铺路径。
+- 自定义面板格式表包含 RGB24/BGRA，并复用 Web 的规则：444 + 显式流编码器降为
+  420，`tiles` 保留 444；原生解码路径支持 BGRA/RGB24/RGB565/Gray8。
 
 ---
 
