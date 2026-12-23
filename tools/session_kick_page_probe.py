@@ -40,6 +40,10 @@ connects a protocol viewer from the same host:
     viewer's acknowledgement window (`未涂帧 N/M`) when the viewer
     acknowledges frames, marks it when the window is reached, and hides it for
     a viewer that sends no acknowledgements or has nothing unpainted;
+  * that row also names the measured acknowledgement cadence
+    (`确认间隔 130 ms · 上次确认 120 ms 前`), marks it lapsed once the newest
+    ack is older than the host's 3 s stale window, explains on hover how the
+    interval narrows the window, and hides it before two acknowledgements;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, showing the full card's `暂无输入` placeholder while no
     event has arrived yet;
@@ -198,6 +202,7 @@ ROWS_JS = r"""(() => {
     const dropTrend = row.querySelector('[data-session-drop-trend]');
     const stale = row.querySelector('[data-session-stale]');
     const ack = row.querySelector('[data-session-ack]');
+    const cadence = row.querySelector('[data-session-ack-cadence]');
     const stream = row.querySelector('[data-session-stream]');
     return {
       id: row.getAttribute('data-session-id'),
@@ -262,6 +267,14 @@ ROWS_JS = r"""(() => {
       ackText: ack ? (ack.textContent || '').trim() : '',
       ackTitle: ack ? (ack.getAttribute('title') || '') : '',
       ackHeld: ack ? ack.getAttribute('data-session-ack-held') : null,
+      cadence: cadence
+        ? (cadence.getAttribute('data-session-ack-cadence') || '')
+        : null,
+      cadenceText: cadence ? (cadence.textContent || '').trim() : '',
+      cadenceTitle: cadence ? (cadence.getAttribute('title') || '') : '',
+      cadenceLapsed: cadence
+        ? cadence.getAttribute('data-session-ack-lapsed')
+        : null,
       stream: stream ? (stream.getAttribute('data-session-stream') || '') : null,
       streamText: stream ? (stream.textContent || '').trim() : '',
     };
@@ -428,6 +441,28 @@ ACK_BACKLOG_HINT = (
     "观看端每涂完一帧会确认一次；当前有 {inflight} 张画面已送出但尚未确认涂完，"
     "宿主允许的未涂窗口为 {window} 张。未涂数达到窗口时宿主会暂缓送出下一帧。"
 )
+# The acknowledgement cadence reading and its hover text, matching
+# `stats.ackCadence` / `stats.ackCadenceHint` in zh-CN.json and
+# `kViewerAckStaleMs` on the host.
+ACK_CADENCE_TEXT = "确认间隔 {interval} · 上次确认 {age} 前"
+ACK_CADENCE_HINT = (
+    "观看端每涂完一帧确认一次：近几次确认的平均间隔为 {interval}，最近一次在 "
+    "{age} 前。宿主据此把允许的未涂窗口定为 {window} 张（间隔 ≥ 800 ms 收窄到 "
+    "1 张，≥ 400 ms 收窄到 2 张，否则 3 张）；超过 3 s 未有新确认时不再据此"
+    "暂缓发送。"
+)
+ACK_STALE_MS = 3000
+
+
+def format_span_ms(ms: int) -> str:
+    """Mirror of `inputAgo` in frontend/src/lib/host-stream.ts."""
+    if ms < 0:
+        return "0 ms"
+    if ms < 1000:
+        return f"{int(ms + 0.5)} ms"
+    if ms < 60000:
+        return f"{ms / 1000:.1f} s"
+    return f"{int(ms / 60000 + 0.5)} min"
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -570,6 +605,18 @@ def session_rows(raw) -> list[dict]:
                     "ack_held": (
                         str(item["ackHeld"])
                         if item.get("ackHeld") not in (None, "")
+                        else None
+                    ),
+                    "cadence": (
+                        str(item["cadence"])
+                        if item.get("cadence") not in (None, "")
+                        else None
+                    ),
+                    "cadence_text": str(item.get("cadenceText") or ""),
+                    "cadence_title": str(item.get("cadenceTitle") or ""),
+                    "cadence_lapsed": (
+                        str(item["cadenceLapsed"])
+                        if item.get("cadenceLapsed") not in (None, "")
                         else None
                     ),
                     "stream": rung(item.get("stream")),
@@ -1710,6 +1757,60 @@ def viewer_ack_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def viewer_ack_cadence_problem(row: dict, session: dict) -> str | None:
+    """Why the row's acknowledgement-cadence reading disagrees with
+    `/api/stats`, or None. The line appears once the host measured two
+    acknowledgements (`ack_interval_ms > 0`) and reports a window; it stays
+    hidden for legacy viewers, before that measurement and on cores without
+    the fields. It prints the averaged interval and how fresh the newest ack
+    is, and marks the reading lapsed once the ack is older than the host's
+    stale window (3 s)."""
+    viewer = session.get("viewer") or {}
+    frame_ack = viewer.get("frame_ack") is True
+    interval = int(viewer.get("ack_interval_ms") or 0)
+    window = int(viewer.get("ack_window") or 0)
+    age = max(0, int(viewer.get("ack_age_ms") or 0))
+    shown = row.get("cadence")
+    if not frame_ack or interval <= 0 or window < 1:
+        if shown is not None:
+            return (
+                f"row prints acknowledgement cadence {shown!r} on a viewer "
+                f"with frame_ack={frame_ack!r} interval={interval} "
+                f"window={window}"
+            )
+        return None
+    if shown is None:
+        return (
+            "row hides the acknowledgement cadence although /api/stats "
+            f"reports interval {interval} ms, age {age} ms, window {window}"
+        )
+    want = f"{interval},{age}"
+    if shown != want:
+        return (
+            f"row acknowledgement cadence {shown!r} disagrees with /api/stats "
+            f"{want!r}"
+        )
+    interval_text = format_span_ms(interval)
+    age_text = format_span_ms(age)
+    want_text = ACK_CADENCE_TEXT.format(interval=interval_text, age=age_text)
+    text = row.get("cadence_text") or ""
+    if text != want_text:
+        return f"row acknowledgement text {text!r} is not {want_text!r}"
+    want_title = ACK_CADENCE_HINT.format(
+        interval=interval_text, age=age_text, window=window
+    )
+    title = row.get("cadence_title") or ""
+    if title != want_title:
+        return f"row acknowledgement hover text {title!r} is not {want_title!r}"
+    want_lapsed = "1" if age > ACK_STALE_MS else "0"
+    if row.get("cadence_lapsed") != want_lapsed:
+        return (
+            f"row acknowledgement lapsed marker {row.get('cadence_lapsed')!r} "
+            f"is not {want_lapsed!r} for age {age} ms"
+        )
+    return None
+
+
 def first_frame_problem(row: dict, session: dict) -> str | None:
     """Why the row's first-frame line disagrees with `/api/stats`, or None.
     The line appears only after the host put the first frame on the wire for
@@ -2113,15 +2214,40 @@ def self_test() -> int:
         "viewer": {"age_ms": 350, "dropped": 1, "rx_rate": 48000},
     }
     def arow(ack: str | None = None, ack_text: str = "",
-             ack_title: str = "", ack_held: str | None = None):
+             ack_title: str = "", ack_held: str | None = None,
+             cadence: str | None = None, cadence_text: str = "",
+             cadence_title: str = "", cadence_lapsed: str | None = None):
         return session_rows([{
             "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
             "kickId": "7", "ack": ack, "ackText": ack_text,
             "ackTitle": ack_title, "ackHeld": ack_held,
+            "cadence": cadence, "cadenceText": cadence_text,
+            "cadenceTitle": cadence_title, "cadenceLapsed": cadence_lapsed,
         }])[0]
     ack_session = {
         "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 2,
-                   "ack_window": 3, "ack_interval_ms": 130},
+                   "ack_window": 3, "ack_interval_ms": 130,
+                   "ack_age_ms": 120},
+    }
+    cadence_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 2,
+                   "ack_window": 3, "ack_interval_ms": 130,
+                   "ack_age_ms": 120},
+    }
+    slow_cadence_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 0,
+                   "ack_window": 1, "ack_interval_ms": 1000,
+                   "ack_age_ms": 2200},
+    }
+    lapsed_cadence_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 0,
+                   "ack_window": 2, "ack_interval_ms": 400,
+                   "ack_age_ms": 3500},
+    }
+    unmeasured_cadence_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 1,
+                   "ack_window": 3, "ack_interval_ms": 0,
+                   "ack_age_ms": 120},
     }
     held_session = {
         "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 3,
@@ -2569,6 +2695,76 @@ def self_test() -> int:
          "a viewer with nothing unpainted hides the row and passes"),
         (viewer_ack_problem(arow(), {"viewer": {"age_ms": 350}}) is None,
          "a core without acknowledgement fields hides the row and passes"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="130,120",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="130 ms", age="120 ms"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="130 ms", age="120 ms", window=3),
+                 cadence_lapsed="0"),
+            cadence_session) is None,
+         "the row shows the acknowledgement interval and freshness"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="1000,2200",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="1.0 s", age="2.2 s"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="1.0 s", age="2.2 s", window=1),
+                 cadence_lapsed="0"),
+            slow_cadence_session) is None,
+         "a slow painter's narrowed window names the interval that narrowed it"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="400,3500",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="400 ms", age="3.5 s"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="400 ms", age="3.5 s", window=2),
+                 cadence_lapsed="1"),
+            lapsed_cadence_session) is None,
+         "an acknowledgement past the stale window is marked lapsed"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="130,120",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="130 ms", age="120 ms"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="130 ms", age="120 ms", window=3),
+                 cadence_lapsed="0"),
+            ack_session) is None,
+         "a session with unpainted pictures and cadence shows both"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="130,120",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="130 ms", age="120 ms"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="130 ms", age="120 ms", window=3),
+                 cadence_lapsed="0"),
+            {"viewer": {"age_ms": 350, "frame_ack": True}}) is not None,
+         "a cadence line without a measured interval is refused"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="130,120",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="130 ms", age="120 ms"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="130 ms", age="120 ms", window=3),
+                 cadence_lapsed="0"),
+            unmeasured_cadence_session) is not None,
+         "a cadence line before two acknowledgements is refused"),
+        (viewer_ack_cadence_problem(
+            arow(cadence="130,120",
+                 cadence_text=ACK_CADENCE_TEXT.format(
+                     interval="130 ms", age="120 ms"),
+                 cadence_title=ACK_CADENCE_HINT.format(
+                     interval="130 ms", age="120 ms", window=3),
+                 cadence_lapsed="0"),
+            no_ack_session) is not None,
+         "a cadence line on a viewer that sends no acks is refused"),
+        (viewer_ack_cadence_problem(arow(), no_ack_session) is None,
+         "a viewer that sends no acks hides the cadence and passes"),
+        (viewer_ack_cadence_problem(arow(), unmeasured_cadence_session) is None,
+         "a viewer with one acknowledgement hides the cadence and passes"),
+        (viewer_ack_cadence_problem(arow(), {"viewer": {"age_ms": 350}})
+         is None,
+         "a core without cadence fields hides the cadence and passes"),
         (first_frame_problem(frow(), framed_session) is None,
          "a row printing the host's first frame latency in ms passes"),
         (first_frame_problem(frow(first_frame=None, first_frame_text=""),
@@ -4228,25 +4424,28 @@ async def run(args: argparse.Namespace) -> int:
             mine = [row for row in rows if row["id"] == session_id]
             if not mine:
                 fail(f"session #{session_id} disappeared from the page")
-            elif viewer_ack_problem(mine[0], authed[0]) is not None:
+            elif viewer_ack_problem(mine[0], authed[0]) is not None or \
+                    viewer_ack_cadence_problem(mine[0], authed[0]) is not None:
                 fail(
                     viewer_ack_problem(mine[0], authed[0])
-                    or f"session #{session_id} shows an unpainted-frames row "
+                    or viewer_ack_cadence_problem(mine[0], authed[0])
+                    or f"session #{session_id} shows an ack reading "
                     f"on a viewer that sends no acknowledgements "
                     f"(row {mine[0]!r})"
                 )
             else:
-                ok("the session row hides unpainted frames on a viewer without "
-                   "frame acknowledgements")
+                ok("the session row hides unpainted frames and cadence on a "
+                   "viewer without frame acknowledgements")
 
             # Exercise the positive path of the verdict line: a quiet loopback
             # viewer never loses frames, so rewrite the page's next /api/stats
             # poll for this session with each pressure combination in turn and
-            # check the row renders the full card's words. The first two
-            # scenarios also inject painted-frame acknowledgement fields so
-            # the ack row is checked without an extra poll; the last two do
-            # not, so the row must hide it again. Restore afterwards and wait
-            # until the row reflects the host's own reading again.
+            # check the row renders the full card's words. The first three
+            # scenarios also inject painted-frame acknowledgement fields
+            # (the third a slow, lapsed cadence) so the ack and cadence rows
+            # are checked without an extra poll; the last two do not, so the
+            # rows must hide again. Restore afterwards and wait until the row
+            # reflects the host's own reading again.
             await cdp.eval(PRESSURE_INJECT_JS)
             base_viewer = dict((authed[0].get("viewer") or {}))
 
@@ -4255,6 +4454,18 @@ async def run(args: argparse.Namespace) -> int:
                 viewer.update({
                     "frame_ack": True, "inflight_frames": inflight,
                     "ack_window": window, "ack_interval_ms": 130,
+                    "ack_age_ms": 120,
+                })
+                return viewer
+
+            def slow_lapsed_viewer() -> dict:
+                # A once-a-second painter whose last ack is already past the
+                # host's 3 s stale window: window narrowed to one, ack lapsed.
+                viewer = dict(base_viewer)
+                viewer.update({
+                    "frame_ack": True, "inflight_frames": 0,
+                    "ack_window": 1, "ack_interval_ms": 1000,
+                    "ack_age_ms": 3500,
                 })
                 return viewer
 
@@ -4269,6 +4480,11 @@ async def run(args: argparse.Namespace) -> int:
                   "control_backlog_bytes": 64, "drop_rate_per_min": 0,
                   "viewer": ack_viewer(3, 3)},
                  "控制通道排队 64 字节", 3, 3),
+                ("cadence",
+                 {"egress_drops": 0, "backlog_bytes": 0,
+                  "control_backlog_bytes": 0, "drop_rate_per_min": 0,
+                  "viewer": slow_lapsed_viewer()},
+                 "确认间隔 1.0 s · 上次确认 3.5 s 前", 0, 1),
                 ("drops",
                  {"egress_drops": 4, "backlog_bytes": 0,
                   "control_backlog_bytes": 0, "drop_rate_per_min": None},
@@ -4301,10 +4517,12 @@ async def run(args: argparse.Namespace) -> int:
                     if (ack_inflight is not None
                             and viewer_ack_problem(mine[0], fake) is not None):
                         return None
+                    if viewer_ack_cadence_problem(mine[0], fake) is not None:
+                        return None
                     return mine
 
                 try:
-                    await wait_for(
+                    matched = await wait_for(
                         note_ready, f"the injected {level} pressure note",
                         timeout=10,
                     )
@@ -4316,19 +4534,28 @@ async def run(args: argparse.Namespace) -> int:
                          if mine else None)
                         or (viewer_ack_problem(mine[0], fake)
                             if mine and ack_inflight is not None else None)
+                        or (viewer_ack_cadence_problem(mine[0], fake)
+                            if mine else None)
                         or f"session #{session_id} shows no {want_text!r} "
-                        f"pressure note for {fields} "
+                        f"reading for {fields} "
                         f"(row {mine[0] if mine else None!r})"
                     )
                 else:
-                    ok(f"the session row prints the pressure note "
+                    ok(f"the session row shows the injected {level} reading "
                        f"({want_text!r}, /api/stats {fields})")
-                    if ack_inflight is not None and ack_window is not None:
+                    if ack_inflight and ack_window is not None:
                         ok(f"the session row shows the unpainted pictures "
                            f"('未涂帧 {ack_inflight}/{ack_window}', "
                            f"held={'1' if ack_inflight >= ack_window else '0'}"
                            f", /api/stats inflight_frames {ack_inflight} "
                            f"ack_window {ack_window})")
+                    row = matched[0]
+                    if row.get("cadence") is not None:
+                        ok(f"the session row shows the acknowledgement "
+                           f"cadence ({row.get('cadence_text')!r}, "
+                           f"interval/age {row['cadence']}, "
+                           f"lapsed={row.get('cadence_lapsed')}, "
+                           f"/api/stats viewer {fake.get('viewer')})")
 
             await cdp.eval(
                 "(() => { window.__molinkProbeFetch.override = null; "
