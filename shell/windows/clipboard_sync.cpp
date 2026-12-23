@@ -181,6 +181,24 @@ decision text_sync::on_local_text(std::u16string_view text,
   return result;
 }
 
+decision text_sync::on_manual_text(std::u16string_view text,
+                                   std::uint64_t now_ms) {
+  decision result;
+  if (text.empty()) {
+    result.reason = skip_reason::empty;
+    return result;
+  }
+  result.text = utf8_from_utf16(text);
+  result.bytes = result.text.size();
+  if (result.bytes > max_text_bytes) {
+    result.reason = skip_reason::too_large;
+    return result;
+  }
+  result.send = true;
+  on_remote_text(text, now_ms);
+  return result;
+}
+
 void text_sync::on_remote_text(std::u16string_view text,
                                std::uint64_t now_ms) {
   if (text.empty()) return;

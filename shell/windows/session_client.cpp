@@ -591,6 +591,14 @@ bool session_client::start(const std::string& core_host, int core_port,
   discard_clipboard_pull();
   clipboard_offered_.clear();
   clipboard_offer_key_.clear();
+  clipboard_offer_files_.clear();
+  clipboard_offer_omitted_ = 0;
+  clipboard_offer_nested_rdp_ = false;
+  clipboard_eager_pending_ = 0;
+  clipboard_eager_paths_.clear();
+  clipboard_eager_active_ = false;
+  clipboard_eager_sending_set_ = false;
+  clipboard_eager_set_at_ = 0;
   clipboard_echo_.clear();
   clipboard_session_ = "s" + std::to_string(GetCurrentProcessId()) + "-" +
                        std::to_string(GetTickCount64());
@@ -1313,6 +1321,7 @@ void session_client::file_cancel(uint32_t id) {
   }
   if (id == 0) {
     for (auto& [key, upload] : uploads_) {
+      if (upload.clipboard_eager) continue;
       if (upload.state == 0 || upload.state == 1) {
         if (upload.host_id != 0) {
           send_file_action("cancel", upload.host_id, "");
@@ -1543,10 +1552,63 @@ void session_client::pump_files() {
       handle_clipboard_fetch(event);
       continue;
     }
-    if (action == L"clipboard-offer" && (!event.ok || !event.stream)) {
-      // The host rejected the delayed offer (or would need the eager path).
-      // Forget the dedup key so copying the same files again retries.
-      clipboard_files_cleared();
+    if (action == L"clipboard-offer") {
+      // Current hosts accept the delayed offer and stream ranges (`stream`).
+      // A host that rejected it or only accepts eager uploads falls back to
+      // the Web's old-host path: upload each file and `clipboard-set` them.
+      if (!event.ok || !event.stream) {
+        bool eager = false;
+        if (!clipboard_offered_.empty() && !clipboard_eager_active_) {
+          std::vector<molink::clipboard_files::entry> entries;
+          entries.reserve(clipboard_offered_.size());
+          for (std::size_t i = 0; i < clipboard_offered_.size(); ++i) {
+            const clipboard_offered_file& offered = clipboard_offered_[i];
+            molink::clipboard_files::entry file;
+            file.id = static_cast<std::uint32_t>(i + 1);
+            file.name = offered.name;
+            file.path = utf8_of(offered.path);
+            file.size = offered.size;
+            entries.push_back(std::move(file));
+          }
+          const molink::clipboard_out::outbound_plan plan =
+              molink::clipboard_out::plan_outbound(false, entries);
+          if (plan.mode == molink::clipboard_out::outbound_mode::eager &&
+              start_clipboard_eager(plan.files, GetTickCount64())) {
+            eager = true;
+          }
+        }
+        if (!eager) {
+          // Forget the dedup key so copying the same files again retries.
+          clipboard_files_cleared();
+          queue_clipboard_toast(
+              L"clipboard-warn",
+              event.message.empty() ? L"远端不支持剪贴板文件，未发送"
+                                    : event.message);
+        }
+      }
+      continue;
+    }
+    if (action == L"clipboard") {
+      if (clipboard_eager_sending_set_) {
+        const bool ok = event.ok;
+        clipboard_eager_sending_set_ = false;
+        clipboard_eager_active_ = false;
+        clipboard_eager_set_at_ = 0;
+        const uint64_t now = GetTickCount64();
+        if (ok) {
+          for (const std::wstring& path : clipboard_eager_paths_) {
+            clipboard_echo_.remember_path(utf8_of(path), now);
+          }
+        }
+        const std::wstring message =
+            ok ? L"远端不支持延迟渲染，剪贴板文件已上传"
+               : (event.message.empty() ? L"剪贴板文件发送失败"
+                                        : event.message);
+        queue_clipboard_toast(ok ? L"clipboard-info" : L"clipboard-warn",
+                              message);
+        clipboard_eager_paths_.clear();
+      }
+      continue;
     }
     if (action == L"listing") {
       // `browse` answers arrive in request order, so the FIFO tells a
@@ -1641,6 +1703,14 @@ void session_client::pump_files() {
           upload.message = L"无法读取本地文件";
           event.task = upload.task;
           event.message = upload.message;
+          if (upload.clipboard_eager) {
+            if (clipboard_eager_pending_ > 0) --clipboard_eager_pending_;
+            active_offer_key_ = 0;
+            if (clipboard_eager_pending_ == 0) {
+              finish_clipboard_eager(!clipboard_eager_paths_.empty());
+            }
+            continue;
+          }
           shell_file_events_.push_back(event);
           continue;
         }
@@ -1651,10 +1721,12 @@ void session_client::pump_files() {
         action == L"cancelled" || action == L"error") {
       // Match by host id; `reject` may arrive before an id is assigned.
       upload_state* target = nullptr;
+      uint32_t target_key = 0;
       for (auto& [key, upload] : uploads_) {
         if (upload.host_id != 0 && upload.host_id == event.id &&
             upload.state != 2 && upload.state != 3) {
           target = &upload;
+          target_key = key;
           break;
         }
       }
@@ -1663,9 +1735,11 @@ void session_client::pump_files() {
         if (it != uploads_.end() && it->second.state != 2 &&
             it->second.state != 3) {
           target = &it->second;
+          target_key = it->first;
         }
       }
       if (target != nullptr) {
+        const bool eager = target->clipboard_eager;
         target->in.close();
         release_upload_slot(*target);
         if (event.name.empty()) event.name = target->name;
@@ -1684,8 +1758,22 @@ void session_client::pump_files() {
           }
           event.message = target->message;
         }
-        if (uploads_.find(active_offer_key_) != uploads_.end()) {
+        if (active_offer_key_ == target_key && eager) {
           active_offer_key_ = 0;
+        } else if (uploads_.find(active_offer_key_) != uploads_.end()) {
+          active_offer_key_ = 0;
+        }
+        if (eager) {
+          // Hidden clipboard upload: keep the saved path for the final
+          // `clipboard-set` instead of surfacing a drawer row.
+          if (target->state == 2 && !target->saved_path.empty()) {
+            clipboard_eager_paths_.push_back(target->saved_path);
+          }
+          if (clipboard_eager_pending_ > 0) --clipboard_eager_pending_;
+          if (clipboard_eager_pending_ == 0 && clipboard_eager_active_) {
+            finish_clipboard_eager(!clipboard_eager_paths_.empty());
+          }
+          continue;
         }
       }
       shell_file_events_.push_back(std::move(event));
@@ -1838,6 +1926,14 @@ void session_client::pump_files() {
 
   // A missing chunk or end marker must not leave the row spinning forever.
   const uint64_t now_ms = GetTickCount64();
+  if (clipboard_eager_sending_set_ &&
+      now_ms - clipboard_eager_set_at_ > 30000) {
+    clipboard_eager_sending_set_ = false;
+    clipboard_eager_active_ = false;
+    clipboard_eager_set_at_ = 0;
+    clipboard_eager_paths_.clear();
+    queue_clipboard_toast(L"clipboard-warn", L"剪贴板文件发送超时");
+  }
   for (auto& [download_id, download] : downloads_) {
     if (download.state != 1) continue;
     const bool timed_out = download.eof_seen
@@ -1934,6 +2030,9 @@ std::vector<file_event> session_client::take_file_events() {
 std::vector<file_transfer_state> session_client::file_transfers() {
   std::vector<file_transfer_state> out;
   for (const auto& [key, upload] : uploads_) {
+    // Eager clipboard uploads are hidden from the file drawer: the Web keeps
+    // them out of the panel and they are not user transfers.
+    if (upload.clipboard_eager) continue;
     file_transfer_state row;
     row.id = upload.host_id;
     row.task = upload.task;
@@ -2116,13 +2215,6 @@ void session_client::discard_clipboard_pull() {
 bool session_client::clipboard_files_changed(
     const std::vector<std::string>& paths) {
   if (!ws_.is_open() || !authenticated_ || paths.empty()) return false;
-  // The Web only uses delayed rendering when the host echoed the capability;
-  // an older host would need the eager upload path (not implemented here).
-  if (!host_clipboard_stream_) {
-    queue_clipboard_toast(L"clipboard-warn",
-                          L"远端不支持剪贴板文件，未发送");
-    return false;
-  }
 
   const uint64_t now = GetTickCount64();
   std::vector<molink::clipboard_files::entry> raw;
@@ -2159,16 +2251,20 @@ bool session_client::clipboard_files_changed(
                      static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime));
   }
 
-  const molink::clipboard_files::plan plan =
-      molink::clipboard_files::plan_offer_entries(raw);
+  // The Web picks delayed range offers only when the host confirmed
+  // `clipboard_stream`; an older host gets the eager upload + clipboard-set
+  // fallback (256 MiB/file and total).
+  const molink::clipboard_out::outbound_plan plan =
+      molink::clipboard_out::plan_outbound(host_clipboard_stream_, raw);
   const std::size_t omitted = plan.omitted + skipped;
-  if (plan.files.empty()) {
+  if (plan.mode == molink::clipboard_out::outbound_mode::none ||
+      plan.files.empty()) {
     if (raw.empty() && skipped > 0) {
       // Explorer can copy folders too; the host's lazy file list has no
       // directory entry the remote apps could paste.
       queue_clipboard_toast(L"clipboard-warn",
                             L"剪贴板中的文件夹暂不支持发送");
-    } else if (omitted > 0) {
+    } else if (omitted > 0 || !raw.empty()) {
       queue_clipboard_toast(
           L"clipboard-warn",
           L"剪贴板文件超出上限，未发送给远端");
@@ -2184,6 +2280,31 @@ bool session_client::clipboard_files_changed(
            std::to_string(i < stamps.size() ? stamps[i] : 0);
   }
   if (key == clipboard_offer_key_) return false;
+
+  if (plan.mode == molink::clipboard_out::outbound_mode::eager) {
+    if (!start_clipboard_eager(plan.files, now)) {
+      queue_clipboard_toast(L"clipboard-warn", L"剪贴板文件发送失败");
+      return false;
+    }
+    clipboard_offered_.clear();
+    for (const molink::clipboard_files::entry& file : plan.files) {
+      clipboard_echo_.remember_descriptor(file.name, file.size, now);
+    }
+    clipboard_offer_key_ = key;
+    if (omitted > 0) {
+      queue_clipboard_toast(
+          L"clipboard-warn",
+          L"剪贴板文件超出上限，只发送了 " +
+              std::to_wstring(plan.files.size()) + L" 个");
+    }
+    molink::native_diag::diag().log(
+        molink::native_diag::level::info,
+        molink::native_diag::component::clipboard, "offer", std::string(),
+        {{"files", std::to_string(plan.files.size())},
+         {"omitted", std::to_string(omitted)},
+         {"mode", "eager"}});
+    return true;
+  }
 
   std::string files_json;
   for (const molink::clipboard_files::entry& file : plan.files) {
@@ -2219,7 +2340,8 @@ bool session_client::clipboard_files_changed(
       molink::native_diag::level::info,
       molink::native_diag::component::clipboard, "offer", std::string(),
       {{"files", std::to_string(plan.files.size())},
-       {"omitted", std::to_string(omitted)}});
+       {"omitted", std::to_string(omitted)},
+       {"mode", "stream"}});
   return true;
 }
 
@@ -2236,6 +2358,9 @@ void session_client::start_clipboard_pull(const file_event& offer) {
     // The remote clipboard became text (or was cleared): the announced ids no
     // longer name anything, so abandon the batch and delete its partials.
     discard_clipboard_pull();
+    clipboard_offer_files_.clear();
+    clipboard_offer_omitted_ = 0;
+    clipboard_offer_nested_rdp_ = false;
     return;
   }
 
@@ -2247,11 +2372,24 @@ void session_client::start_clipboard_pull(const file_event& offer) {
     }
     raw.push_back(file);
   }
-  if (raw.empty()) return;  // our own offer came back
+  if (raw.empty()) {
+    // Our own offer came back: the remote clipboard holds our files, so the
+    // F10 card must not keep showing an older remote selection. Do not cancel
+    // an unrelated in-flight pull for an echo.
+    clipboard_offer_files_.clear();
+    clipboard_offer_omitted_ = 0;
+    clipboard_offer_nested_rdp_ = false;
+    return;
+  }
 
   const molink::clipboard_files::plan plan =
       molink::clipboard_files::plan_pull_entries(raw);
   const std::size_t omitted = plan.omitted + offer.clip_omitted;
+  // The F10 card always tracks the latest announced selection, even when it
+  // is over a limit and nothing is pulled automatically.
+  clipboard_offer_files_ = plan.files;
+  clipboard_offer_omitted_ = omitted;
+  clipboard_offer_nested_rdp_ = offer.clip_nested_rdp;
   if (plan.files.empty()) {
     // The whole new selection is over a limit (or malformed). It supersedes
     // whatever was in flight, exactly like a new valid selection does.
@@ -2264,7 +2402,13 @@ void session_client::start_clipboard_pull(const file_event& offer) {
     }
     return;
   }
+  begin_clipboard_pull(plan.files, omitted, offer.clip_nested_rdp, now);
+}
 
+void session_client::begin_clipboard_pull(
+    const std::vector<molink::clipboard_files::entry>& files,
+    std::size_t omitted, bool nested_rdp, uint64_t now_ms) {
+  if (files.empty()) return;
   // A new real selection supersedes the previous one. Do this only after the
   // echo filter, so a host echo of our own offer cannot cancel an unrelated
   // download that is already running.
@@ -2274,9 +2418,13 @@ void session_client::start_clipboard_pull(const file_event& offer) {
   std::wstring directory = clipboard_batch_directory(sequence);
   auto batch = std::make_unique<clipboard_pull_batch>();
   batch->sequence = sequence;
-  batch->total = plan.bytes;
+  uint64_t total_plan_bytes = 0;
+  for (const molink::clipboard_files::entry& file : files) {
+    total_plan_bytes += file.size;
+  }
+  batch->total = total_plan_bytes;
   batch->omitted = omitted;
-  batch->nested_rdp = offer.clip_nested_rdp;
+  batch->nested_rdp = nested_rdp;
 
   if (directory.empty()) {
     queue_clipboard_toast(L"clipboard-error",
@@ -2288,11 +2436,11 @@ void session_client::start_clipboard_pull(const file_event& offer) {
   molink::native_diag::diag().log(
       molink::native_diag::level::info,
       molink::native_diag::component::clipboard, "pull.start", std::string(),
-      {{"files", std::to_string(plan.files.size())},
-       {"bytes", std::to_string(plan.bytes)},
+      {{"files", std::to_string(files.size())},
+       {"bytes", std::to_string(total_plan_bytes)},
        {"omitted", std::to_string(omitted)}});
 
-  for (const molink::clipboard_files::entry& source : plan.files) {
+  for (const molink::clipboard_files::entry& source : files) {
     clipboard_pull_file file;
     file.id = source.id;
     file.task = kClipboardTaskFlag | (next_clipboard_task_++);
@@ -2313,7 +2461,7 @@ void session_client::start_clipboard_pull(const file_event& offer) {
     clipboard_pull_->files.push_back(std::move(file));
   }
 
-  if (offer.clip_nested_rdp) {
+  if (nested_rdp) {
     queue_clipboard_toast(L"clipboard-info",
                           L"远端剪贴板来自内层 RDP 会话");
   }
@@ -2323,7 +2471,141 @@ void session_client::start_clipboard_pull(const file_event& offer) {
         L"远端剪贴板另有 " + std::to_wstring(omitted) +
             L" 个文件超出上限，未接收");
   }
-  pump_clipboard_pull(now);
+  pump_clipboard_pull(now_ms);
+}
+
+molink::clipboard_out::offer_card session_client::clipboard_offer_card() const {
+  return molink::clipboard_out::build_offer_card(
+      clipboard_offer_files_, clipboard_offer_omitted_,
+      clipboard_offer_nested_rdp_);
+}
+
+bool session_client::clipboard_receive_all() {
+  if (!ws_.is_open() || !authenticated_ || clipboard_offer_files_.empty()) {
+    return false;
+  }
+  begin_clipboard_pull(clipboard_offer_files_, clipboard_offer_omitted_,
+                       clipboard_offer_nested_rdp_, GetTickCount64());
+  return true;
+}
+
+bool session_client::clipboard_receive_file(uint32_t id) {
+  if (!ws_.is_open() || !authenticated_) return false;
+  auto it = std::find_if(clipboard_offer_files_.begin(),
+                         clipboard_offer_files_.end(),
+                         [id](const molink::clipboard_files::entry& file) {
+                           return file.id == id;
+                         });
+  if (it == clipboard_offer_files_.end()) return false;
+  const std::vector<molink::clipboard_files::entry> one{*it};
+  begin_clipboard_pull(one, 0, clipboard_offer_nested_rdp_, GetTickCount64());
+  return true;
+}
+
+bool session_client::start_clipboard_eager(
+    const std::vector<molink::clipboard_files::entry>& files,
+    uint64_t now_ms) {
+  if (!ws_.is_open() || !authenticated_ || files.empty() ||
+      clipboard_eager_active_) {
+    return false;
+  }
+  struct staged_upload {
+    std::wstring path;
+    std::wstring name;
+    uint64_t size = 0;
+  };
+  std::vector<staged_upload> staged;
+  staged.reserve(files.size());
+  for (const molink::clipboard_files::entry& file : files) {
+    const std::wstring path = wide_of(file.path);
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (path.empty() ||
+        !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return false;
+    }
+    const uint64_t size =
+        (static_cast<uint64_t>(info.nFileSizeHigh) << 32) |
+        static_cast<uint64_t>(info.nFileSizeLow);
+    if (size > molink::clipboard_out::eager_max_file_bytes ||
+        size > molink::files::kMaxFileBytes) {
+      return false;
+    }
+    staged_upload upload;
+    upload.path = path;
+    upload.name = wide_of(file.name);
+    upload.size = size;
+    staged.push_back(std::move(upload));
+  }
+
+  std::vector<uint32_t> keys;
+  keys.reserve(staged.size());
+  for (const staged_upload& item : staged) {
+    // The host's ordinary upload offer has no destination override here, the
+    // same as the Web's direct clipboard upload.
+    const std::wstring slot_key = std::wstring(L"\x1f") + item.name;
+    if (!upload_slots_.insert(slot_key).second) {
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        const staged_upload& rolled = staged[i];
+        upload_slots_.erase(std::wstring(L"\x1f") + rolled.name);
+        uploads_.erase(keys[i]);
+      }
+      return false;
+    }
+    upload_state upload;
+    upload.key = next_upload_key_++;
+    upload.name = item.name;
+    upload.path = item.path;
+    upload.dest.clear();
+    upload.size = item.size;
+    upload.state = 0;
+    upload.clipboard_eager = true;
+    keys.push_back(upload.key);
+    uploads_.emplace(upload.key, std::move(upload));
+  }
+  clipboard_eager_pending_ = static_cast<uint32_t>(staged.size());
+  clipboard_eager_paths_.clear();
+  clipboard_eager_active_ = true;
+  clipboard_eager_sending_set_ = false;
+  clipboard_eager_set_at_ = 0;
+  molink::native_diag::diag().log(
+      molink::native_diag::level::info,
+      molink::native_diag::component::clipboard, "offer.eager", std::string(),
+      {{"files", std::to_string(staged.size())},
+       {"at", std::to_string(now_ms)}});
+  return true;
+}
+
+void session_client::finish_clipboard_eager(bool ok) {
+  if (!ok || clipboard_eager_paths_.empty()) {
+    clipboard_eager_pending_ = 0;
+    clipboard_eager_paths_.clear();
+    clipboard_eager_active_ = false;
+    clipboard_eager_sending_set_ = false;
+    clipboard_eager_set_at_ = 0;
+    queue_clipboard_toast(L"clipboard-warn", L"剪贴板文件发送失败");
+    return;
+  }
+  std::string paths_json;
+  for (const std::wstring& path : clipboard_eager_paths_) {
+    if (!paths_json.empty()) paths_json.push_back(',');
+    paths_json += "\"";
+    paths_json += json_escape(utf8_of(path));
+    paths_json += "\"";
+  }
+  const std::string extra = ",\"paths\":[" + paths_json + "]";
+  if (!send_file_action("clipboard-set", 0, extra)) {
+    clipboard_eager_pending_ = 0;
+    clipboard_eager_paths_.clear();
+    clipboard_eager_active_ = false;
+    clipboard_eager_sending_set_ = false;
+    clipboard_eager_set_at_ = 0;
+    queue_clipboard_toast(L"clipboard-warn", L"剪贴板文件发送失败");
+    return;
+  }
+  clipboard_eager_pending_ = 0;
+  clipboard_eager_sending_set_ = true;
+  clipboard_eager_set_at_ = GetTickCount64();
 }
 
 void session_client::request_clipboard_range(clipboard_pull_file& file,

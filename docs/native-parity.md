@@ -41,8 +41,8 @@
 | A9 | 会话与画质 | 多显示器选择 | ok | 解析 `welcome.displays`/`display_index`，工具栏选择器发 `{"type":"display","index":N}`，切换后清解码状态并请求关键帧 | `session_client.cpp`、`display_selector.cpp`、`ui_kit_demo.cpp` |
 | A10 | 会话与画质 | truecolor/4:4:4 的 BGRA 语义 | ok | truecolor 档发送 lossless + bgra + chroma 444 + cq；显式编码器按 Web 规则降 420 | `preset_message.cpp`、`ui_kit_demo.cpp` |
 | B1 | 剪贴板 | 文本入站实时同步 | ok | 宿主推送文本时原生会写入本机剪贴板 | `session_client.cpp:1489` |
-| B2 | 剪贴板 | 文本出站实时同步 + 192 KiB | gap | 原生只有手动“发送到远端”，没有本地轮询 | `ui_kit_demo.cpp:2476` |
-| C1 | 剪贴板 | 主控→被控文件（虚拟流/延迟渲染） | partial | 已宣告并实现 `clipboard-offer`/`fetch` 延迟流；旧主机的 eager 回退未做 | `session_client.cpp` |
+| B2 | 剪贴板 | 文本出站实时同步 + 192 KiB | ok | `WM_CLIPBOARDUPDATE` + 1 s 序列轮询发 `clipboard-sync`（FNV-1a hash/chain），192 KiB 上限与回显表同手动发送共用 | `shell/windows/clipboard_sync.*`、`clipboard_out.*`、`ui_kit_demo.cpp` |
+| C1 | 剪贴板 | 主控→被控文件（虚拟流/延迟渲染） | ok | 已宣告并实现 `clipboard-offer`/`fetch` 延迟流；无 `clipboard_stream` 或 offer 被拒时按 Web 走 eager 上传 + `clipboard-set` | `session_client.cpp`、`clipboard_out.*` |
 | C2 | 剪贴板 | 被控→主控文件（按需区间拉取） | ok | `clipboard-sync.files` + 256 KiB `clipboard-pull`/0x18，落盘后 CF_HDROP | `session_client.cpp` |
 | C3 | 剪贴板 | 文件上限、omitted、嵌套 RDP | ok | 8 / 1 TiB / 4 TiB 裁剪、omitted 提示、`nested_rdp` 标记 | `clipboard_files.cpp`、`session_client.cpp` |
 | C4 | 剪贴板 | 粘贴进度与失败提示 | partial | 每文件一行进度 + warn/error toast；没有独立 offer 横幅（上限内自动接收） | `session_client.cpp`、`ui_kit_demo.cpp` |
@@ -56,7 +56,7 @@
 | F7 | 文件面板 | 每任务进度/汇总/失败原因 | ok | 任务卡按批次聚合进度/字节/成功-失败-取消-跳过，失败可展开看原因 | `ui_kit_demo.cpp:8379` |
 | F8 | 文件面板 | 并发/大小上限/超时策略 | ok | 8 GiB 上传预检、宿主 8 槽 reject/超时都有中文原因；按钮按 busy/无选择/无目标禁用 | `session_client.cpp:1280` |
 | F9 | 文件面板 | 拖入/拖出 | partial | 拖入的文件与文件夹都走同一条递归计划，多条目共用一个任务；仍无拖出到系统（可先用“传回来”） | `shell/windows/ui_kit_demo.cpp` |
-| F10 | 文件面板 | 剪贴板文件卡片（接收全部） | gap | 原生没有剪贴板文件列表 | `ui_kit_demo.cpp:7341` |
+| F10 | 文件面板 | 剪贴板文件卡片（接收全部） | ok | 接收 tab 顶部渲染 `clipboard-sync.files` 卡片（文件名/大小/omitted/RDP 标记），支持全部接收与逐项 `clipboard-pull` | `ui_kit_demo.cpp`、`session_client.cpp`、`clipboard_out.*` |
 | D1 | 输入 | 完整键码映射 | ok | 扫描码物理位置映射 + 命名表，媒体/浏览器/IME/ContextMenu/NumpadEnter 齐全 | `shell/windows/input_state.*` |
 | D2 | 输入 | 小键盘与 NumLock 补偿 | ok | 扫描码/扩展位区分 Numpad 与导航区，输出与 NumLock 开关无关 | `shell/windows/input_state.cpp` |
 | D3 | 输入 | 重复键与 IME/组合输入 | partial | 自动重复与重复 key-down 已过滤，但 IME 组合/文本通道仍缺失 | `input_state.cpp`、`ui_kit_demo.cpp` |
@@ -78,7 +78,7 @@
 | U6 | 界面 | 通知/toast 行为 | partial | 单条 2.5 s 纯文本；Web 6 s、分 info/warn/error | `ui_kit_demo.cpp:2487` |
 | U7 | 界面 | 托盘行为与语言/关闭行为 | partial | 托盘菜单写死中文；关闭默认询问而非隐藏 | `ui_kit_demo.cpp:3002` |
 
-统计：`items=47 gap=17 partial=17 ok=13`。
+统计：`items=47 gap=15 partial=16 ok=16`。
 
 > C1–C5 的状态已按“原生剪贴板文件”批次更新；各节正文仍保留审计时的现状描述。
 
@@ -427,42 +427,29 @@
 - 超限错误 `clipboard_too_large` 归类为 warn toast：
   `frontend/src/lib/session-alerts.ts:47-53`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 只有手动菜单/按钮：
-
-  ```json
-  {"type":"clipboard","action":"set","text":"..."}
-  ```
-
-  `ui_kit_demo.cpp:2476-2485`，入口在 `ui_kit_demo.cpp:2541-2549`、
-  `4297-4304`。
-- 没有剪贴板变化监听，没有轮询，没有 `clipboard-sync` 出站。
-- 收到远端文本时会写本机剪贴板（B1），但不会把这次写入再同步出去。
+- `AddClipboardFormatListener` 随 `clipboard_on` 开关注册/移除，处理
+  `WM_CLIPBOARDUPDATE` 立即触发；同时每秒用 `GetClipboardSequenceNumber()`
+  轮询去重（`clipboard_out::poll_gate`），会话断开/未鉴权/开关关闭时停止。
+- 外部复制变化经 `text_sync::on_local_text` 决策：空文本跳过、UTF-8 超过 192 KiB
+  跳过并提示 `toast.clipboardTooLarge`（与宿主 `clipboard-sync` 丢弃上限一致），
+  发与 Web 同形的 `{"type":"clipboard-sync","text":...,"hash":<FNV-1a UTF-16>,"chain":""}`。
+- 本进程写入（远端文本/文件剪贴板、诊断复制）按 owner 识别为 self 不回环；
+  `on_remote_text` 维护 2 分钟/64 条文本回显表。
+- 手动“发送到远端”走 `text_sync::on_manual_text`：共用 192 KiB 上限与回显表
+  （显式发送不会被回显记录抑制），仍发 `{"type":"clipboard","action":"set","text":...}`。
 
 **差异**
 
-- 用户在本机 Ctrl+C 后，Web 会自动同步到远端；原生必须手动点“发送到远端”。
-- 原生没有 192 KiB 的本地提示；超限时宿主会截断或回错，原生只把它当普通 `error`
-  显示。
-- 没有 `hash/chain`，无法参与 Web 的回显抑制链。
+- 行为已对齐；Windows 监听器 + 1 s 序列轮询双保险，Web 端仅有轮询。
 
-**实现建议**
+**验证**
 
-- 在 `ui_kit_demo.cpp` 注册 `AddClipboardFormatListener(g.window)` 并处理
-  `WM_CLIPBOARDUPDATE`；用 `GetClipboardSequenceNumber()` 去重，读
-  `CF_UNICODETEXT`，与 `last_clipboard_text_` 比较后发送：
-
-  ```json
-  {"type":"clipboard-sync","text":"...","hash":"<fnv1a>","chain":""}
-  ```
-
-  注意：Windows 的 `AddClipboardFormatListener` 可用；若要保持 Win7 兼容，也可以
-  仿照宿主后端用 `GetClipboardSequenceNumber` 每秒轮询（
-  `backend/src/clipboard/windows_clipboard.cpp:1531-1556`）。
-- 在 `session_client` 增加 `send_clipboard_sync(text)`；`clipboard_on=false` 时停止
-  监听和发送。
-- 收到 `clipboard_too_large` 时用 warn 级 toast（见 E4）。
+- `backend/tests/clipboard_sync_test.cpp`（CMake `clipboard_sync`）覆盖 192 KiB
+  UTF-8 上限、UTF-8/JSON/FNV-1a 载荷、回显 TTL/上限与手动发送共用回显表；
+  `backend/tests/clipboard_out_test.cpp`（CMake `clipboard_out`）覆盖轮询间隔、
+  序列去重、断开停止与重连读取。
 
 ---
 
@@ -494,37 +481,28 @@
   （`backend/src/clipboard_lazy.h:33-34`）；普通剪贴板路径另有
   `kClipboardPathScanMax=64`（`backend/src/clipboard/clipboard_files.h:26-28`）。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- hello 只有：
-
-  ```json
-  {"type":"hello","client":"molink-native","token":"...","seq_clock":true,
-   "video_push":true,"h264_stream":false,"vp9_stream":...,"av1_native":...}
-  ```
-
-  `session_client.cpp:506-522`。没有 `clipboard_stream`、`clipboard_pull`、
-  `protocol`。
-- `request-access` 也没有这两个能力位：`session_client.cpp:495-497`。
-- 没有读取本机 CF_HDROP/文件剪贴板，没有 `clipboard-offer`/`clipboard-fetch`/
-  `clipboard-set`。
+- hello/request-access 宣告 `clipboard_stream:true`、`clipboard_pull:true` 与
+  `protocol:1`；welcome 解析 `clipboard_stream`/`clipboard_pull`/`clipboard_nested_rdp`。
+- 监听本机剪贴板变化并枚举 `CF_HDROP`（最多 64 项），经
+  `clipboard_out::plan_outbound` 选路：宿主确认 `clipboard_stream` 时按
+  8 文件/2 GiB 裁剪后只发 `clipboard-offer` 描述符，收到 `fetch` 以 `0x17`
+  回区段；旧主机（无 `clipboard_stream`）或 offer 被拒/要求 eager 时走 Web
+  的 eager 回退：逐个 `offer` + `0x12 file_data` + `complete`，全部完成后发
+  `{"type":"file","action":"clipboard-set","paths":[...]}`（256 MiB/文件、总量
+  256 MiB 上限，超限留在文件面板）。
+- 2 分钟/64 条 echo 表抑制描述符/路径回环；eager 上传行不出现在文件抽屉。
 
 **差异**
 
-- 原生完全无法把本机复制的文件粘贴到远端；宿主也不会把它当作可流式剪贴板客户端，
-  只会有文本路径。
-- 没有延迟渲染，也不会有虚拟挂载。
+- 延迟流与 eager 回退均已实现；`clipboard-out` 只实现了 stream 与 direct 两种
+  Web 模式（未在主机侧走 `clipboard-fetch` 的 lazy 非流分支，而是直接回退 eager）。
 
-**实现建议**
+**验证**
 
-- hello/request-access 增加 `clipboard_stream`、`clipboard_pull`（以及
-  `protocol:1`），与 Web 一致。
-- 在 native 侧枚举 `CF_HDROP`（`DragQueryFileW`），并监听剪贴板变化（B2 的监听器
-  可复用）；构造 `clipboard-offer`，接收 `clipboard-fetch` 时按索引发送
-  `file_data`，最后发 `clipboard-set`。
-- 如果不想在 native 里重复文件剪贴板逻辑，可以调用本地 core 的
-  `/api/clipboard/files` 与 `/api/clipboard`（Web 走的就是这条路），但 native 自己
-  就是本机进程，直接 Win32 更简单。
+- `backend/tests/clipboard_out_test.cpp`（CMake `clipboard_out`）覆盖 stream 8 文件
+  裁剪、eager 256 MiB/文件与总量上限、非法元数据整批拒绝。
 
 ---
 
@@ -989,18 +967,17 @@
 - 点击单项走 `startQuickDownload()`；全部接收走 `startClipboardDownloads()`。
 - 浏览器无法写系统剪贴板时提示改用文件面板（`4181-4188`）。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 没有该卡片；剪贴板文件支持本身缺失（C2/C3）。
+- 收到 `clipboard-sync.files` 后保存当前选择并自动按 8 / 1 TiB / 4 TiB 计划拉取；
+  文件抽屉接收 tab 顶部渲染剪贴板文件卡片（`clipboard_out::offer_card`）：列出
+  文件名/大小、omitted 数量与内层 RDP 标记。
+- 卡片提供“全部接收”与逐项“接收”，均经同一个 `clipboard-pull` / 0x18 拉取与
+  `.part` 落盘后写 CF_HDROP 的路径（取消/失败后可重试）。
 
 **差异**
 
-- 原生完全看不到远端剪贴板里的文件列表。
-
-**实现建议**
-
-- 在 C2 完成后，把 `clipboard_files` 直接渲染到文件抽屉接收 tab 顶部；按钮语义与
-  Web 一致：全部接收 / 单项 / 取消。
+- 行为已对齐；卡片行按名称排序（Web 保留主机公告顺序）。
 
 ---
 

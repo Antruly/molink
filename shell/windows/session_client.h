@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "clipboard_files.h"
+#include "clipboard_out.h"
 #include "display_selector.h"
 #include "preset_message.h"
 #include "ui_kit.h"
@@ -317,6 +318,17 @@ class session_client {
   /// replaced; the existing offer stays answerable until a new one replaces
   /// it.
   void clipboard_files_cleared();
+  /// The last host `clipboard-sync.files` selection as the file drawer's
+  /// clipboard-first card (F10): sorted valid rows, byte total, omitted count
+  /// and nested-RDP badge.
+  molink::clipboard_out::offer_card clipboard_offer_card() const;
+  /// Re-pulls the whole advertised selection through the `clipboard-pull` /
+  /// 0x18 path (the card's "receive all", also used to retry after cancel or
+  /// failure). False when there is nothing offered or the host lacks pull.
+  bool clipboard_receive_all();
+  /// Pulls one advertised file by its session-scoped id (the card's row
+  /// action). False when the id is not in the last selection.
+  bool clipboard_receive_file(uint32_t id);
   /// `welcome.clipboard_stream` / `clipboard_pull`: the host confirms it can
   /// render an offer lazily and serve an id-based pull. `nested_rdp` is a
   /// badge only and no longer disables either path.
@@ -377,6 +389,10 @@ class session_client {
     bool complete_sent = false;
     /// Empty-folder create: sent as `mkdir`, has no local input or bytes.
     bool mkdir = false;
+    /// A clipboard-file eager upload (old host without `clipboard_stream`):
+    /// uploaded as an ordinary file, dropped from the drawer rows, and all
+    /// saved paths are sent as one `clipboard-set` when complete.
+    bool clipboard_eager = false;
     /// When the offer/mkdir went out, so a lost answer cannot wedge the
     /// single active-upload slot forever.
     uint64_t sent_at = 0;
@@ -488,6 +504,18 @@ class session_client {
   /// staging folder and open the `.part` files. Called on the UI thread from
   /// `pump_files()`.
   void start_clipboard_pull(const file_event& offer);
+  /// Starts one pull batch from already planned entries (the automatic
+  /// announcement path and the card's receive-all/receive-one actions).
+  void begin_clipboard_pull(
+      const std::vector<molink::clipboard_files::entry>& files,
+      std::size_t omitted, bool nested_rdp, uint64_t now_ms);
+  /// Old-host eager fallback: upload each local clipboard file through the
+  /// ordinary file channel, then send one `clipboard-set` with the saved
+  /// host paths.
+  bool start_clipboard_eager(
+      const std::vector<molink::clipboard_files::entry>& files,
+      uint64_t now_ms);
+  void finish_clipboard_eager(bool ok);
   /// Sends the next `clipboard-pull` range, or the next queued file; also
   /// enforces the per-range timeout. Called from `pump_files()`.
   void pump_clipboard_pull(uint64_t now_ms);
@@ -600,6 +628,16 @@ class session_client {
   /// read from `path` only when the host sends `fetch`.
   std::vector<clipboard_offered_file> clipboard_offered_;
   std::string clipboard_offer_key_;
+  /// Last remote `clipboard-sync.files` selection for the F10 card.
+  std::vector<molink::clipboard_files::entry> clipboard_offer_files_;
+  std::size_t clipboard_offer_omitted_ = 0;
+  bool clipboard_offer_nested_rdp_ = false;
+  /// Outbound eager fallback state (old host without delayed range fetch).
+  uint32_t clipboard_eager_pending_ = 0;
+  std::vector<std::wstring> clipboard_eager_paths_;
+  bool clipboard_eager_active_ = false;
+  bool clipboard_eager_sending_set_ = false;
+  uint64_t clipboard_eager_set_at_ = 0;
   /// Two-minute suppression for paths/descriptors this machine just handled.
   molink::clipboard_files::file_echo clipboard_echo_;
   bool host_clipboard_stream_ = false;

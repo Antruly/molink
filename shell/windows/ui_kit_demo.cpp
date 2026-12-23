@@ -40,6 +40,7 @@
 
 #include "avatar_image.h"
 #include "adaptive_quality.h"
+#include "clipboard_out.h"
 #include "clipboard_sync.h"
 #include "display_selector.h"
 #include "error_policy.h"
@@ -218,6 +219,9 @@ struct app_state {
   /// Win32 listener/reads/writes stay in this file; the rules are shared with
   /// the Linux unit tests (clipboard_sync.cpp).
   molink::clipboard::text_sync clipboard_sync;
+  /// One-second sequence poll gate (clipboard_out.cpp): dedupes against the
+  /// WM_CLIPBOARDUPDATE event and stops while the session is disconnected.
+  molink::clipboard_out::poll_gate clipboard_poll;
   /// Codes the remote currently has held, shared with the Linux tests. Used
   /// to drop Windows' auto-repeat and to send key-ups when the picture stops
   /// being the input target.
@@ -702,6 +706,9 @@ struct app_state {
       hit_files_select_all{}, hit_files_action{}, hit_files_task_detail[4]{},
       hit_files_task_cancel[4]{}, hit_files_task_row[4]{},
       hit_files_task_area{}, hit_files_list_area{};
+  /// F10 clipboard-files card in the receive tab.
+  D2D1_RECT_F hit_clipboard_receive_all{}, hit_clipboard_item[8]{};
+  uint32_t clipboard_item_id[8]{};
   D2D1_RECT_F hit_local_roots{}, hit_local_roots_item[16]{},
       hit_local_input{}, hit_local_browse{}, hit_local_crumb[8]{},
       hit_local_select_all{}, hit_local_action{};
@@ -1970,7 +1977,7 @@ void native_log(const std::wstring& text) {
 
 /// Version of this native shell (shipped together with the core). Bump it in
 /// the same commit that tags a release.
-constexpr wchar_t kNativeVersion[] = L"0.14.5";
+constexpr wchar_t kNativeVersion[] = L"0.14.6";
 constexpr wchar_t kReleasesApi[] =
     L"https://api.github.com/repos/Antruly/molink/releases/latest";
 
@@ -3333,14 +3340,28 @@ void clipboard_get() {
 }
 
 void clipboard_set() {
-  const std::wstring text = local_clipboard_text();
-  if (text.empty()) {
-    show_toast(tr("toast.clipboardEmpty"));
+  const std::wstring wide = local_clipboard_text();
+  // Manual send shares the automatic path's 192 KiB cap and echo table (so
+  // the host's echo does not bounce back as an automatic copy), but is never
+  // itself suppressed by an existing echo record.
+  const molink::clipboard::decision result = g.clipboard_sync.on_manual_text(
+      u16_of(wide), GetTickCount64());
+  if (!result.send) {
+    if (result.reason == molink::clipboard::skip_reason::empty) {
+      show_toast(tr("toast.clipboardEmpty"));
+    } else if (result.reason == molink::clipboard::skip_reason::too_large) {
+      show_toast(tr("toast.clipboardTooLarge"));
+    }
     return;
   }
-  session_send("{\"type\":\"clipboard\",\"action\":\"set\",\"text\":\"" +
-               json_escape(text) + "\"}");
-  show_toast(tr("toast.clipboardSent"));
+  const std::string json =
+      "{\"type\":\"clipboard\",\"action\":\"set\",\"text\":\"" +
+      molink::clipboard::json_escape_utf8(result.text) + "\"}";
+  if (session_send(json)) {
+    show_toast(tr("toast.clipboardSent"));
+  } else {
+    show_toast(tr("toast.clipboardFailed"));
+  }
 }
 
 void show_toast(const std::wstring& text) {
@@ -3377,6 +3398,7 @@ int toast_level_of(molink::native::alerts::tone tone) {
 /// the automatic text sync, like the Web's clipboard toggle.
 void clipboard_apply_enabled() {
   g.clipboard_sync.set_enabled(g.clipboard_on);
+  g.clipboard_poll.reset();
   if (g.window == nullptr) return;
   if (g.clipboard_on) {
     AddClipboardFormatListener(g.window);
@@ -3430,8 +3452,9 @@ const wchar_t* clipboard_change_source() {
 }
 
 /// Read the new local clipboard and decide whether it goes to the host.
-/// Called from WM_CLIPBOARDUPDATE: the listener fires only when the content
-/// changes, so no polling is involved.
+/// Called immediately from WM_CLIPBOARDUPDATE and from the one-second
+/// sequence fallback poll; the poll gate marks the sequence so one change is
+/// never sent twice.
 void clipboard_local_changed() {
   if (!g.clipboard_on) return;
   // A write this process made (a host-pushed value, a received file list, or
@@ -8445,8 +8468,9 @@ void handle_file_events() {
       continue;
     }
     if (event.action == L"clipboard-offer") {
-      // Reply to our delayed offer. A current host sets `stream`; an older
-      // host would ask for an eager upload, which this shell does not do.
+      // Legacy fallback: session_client consumes delayed-offer replies itself
+      // and falls back to eager upload + `clipboard-set` when the host cannot
+      // stream. Only an unconsumed reply from an older session path lands here.
       if (!event.ok) {
         show_toast(event.message.empty()
                        ? L"远端不支持剪贴板文件，未发送"
@@ -9911,6 +9935,12 @@ void draw_files_drawer(float w, float h) {
                                   ? D2D1::ColorF(0xc0392b)
                                   : D2D1::ColorF(0xff8f87);
 
+  g.hit_clipboard_receive_all = D2D1::RectF(0, 0, 0, 0);
+  for (int i = 0; i < 8; ++i) {
+    g.hit_clipboard_item[i] = D2D1::RectF(0, 0, 0, 0);
+    g.clipboard_item_id[i] = 0;
+  }
+
   // ----------------------------------------------------------------- tasks
   std::vector<molink::net::file_transfer_state> transfers;
   if (g.session != nullptr) transfers = g.session->file_transfers();
@@ -9944,7 +9974,27 @@ void draw_files_drawer(float w, float h) {
   const float action_h = 32;
   const float action_top = bottom - action_h;
   const float reason_top = action_top - 18;
-  const float list_header_top = content_top + 98;
+
+  // F10 clipboard-files card in the receive tab: the host's
+  // `clipboard-sync.files` selection with one "receive all" and a per-row
+  // pull action, matching the Web FileTransferPanel card.
+  const bool remote = g.files_tab == 1;
+  molink::clipboard_out::offer_card clip_card;
+  if (remote && g.session != nullptr && g.session->authenticated()) {
+    clip_card = g.session->clipboard_offer_card();
+  }
+  const bool show_clip_card = remote && clip_card.can_receive_all();
+  const float clip_card_top = content_top + 78;
+  const float clip_row_h = 22;
+  float clip_card_h = 0;
+  if (show_clip_card) {
+    clip_card_h = 28.0f +
+                  static_cast<float>(clip_card.files.size()) * clip_row_h +
+                  (clip_card.omitted > 0 ? 16.0f : 0.0f) +
+                  (clip_card.nested_rdp ? 16.0f : 0.0f);
+  }
+  const float clip_shift = show_clip_card ? clip_card_h + 6.0f : 0.0f;
+  const float list_header_top = content_top + 98 + clip_shift;
   float task_h = 0;
   if (!tasks.empty()) {
     task_h = (std::min)(200.0f, 26.0f + tasks.size() * 54.0f);
@@ -9962,7 +10012,6 @@ void draw_files_drawer(float w, float h) {
     uint64_t size = 0;
     std::wstring path;  ///< roots view: the absolute path to open
   };
-  const bool remote = g.files_tab == 1;
   std::vector<row_view> rows;
   if (remote) {
     for (const molink::net::file_listing_entry& entry : g.files_entries) {
@@ -10131,10 +10180,87 @@ void draw_files_drawer(float w, float h) {
          g.theme->muted);
   }
 
+  // ------------------------------------------- clipboard-files card (F10)
+  if (show_clip_card) {
+    const D2D1_RECT_F card =
+        D2D1::RectF(panel.left + 16, clip_card_top, panel.right - 16,
+                    clip_card_top + clip_card_h);
+    fill_round(g.target, card, 8,
+               D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
+                            g.theme->accent.b, 0.07f));
+    stroke_round(g.target, card, 8,
+                 D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
+                              g.theme->accent.b, 0.38f),
+                 1.0f);
+    draw_icon(g.target, icon::clipboard, card.left + 14, card.top + 14,
+              g.theme->accent);
+    text(g.target, g.small_left, trc("files.clipboardTitle"),
+         D2D1::RectF(card.left + 26, card.top + 3, card.left + 190,
+                     card.top + 24),
+         g.theme->accent);
+    text(g.target, g.tiny, std::to_wstring(clip_card.files.size()),
+         D2D1::RectF(card.left + 150, card.top + 6, card.left + 180,
+                     card.top + 23),
+         g.theme->muted);
+    const D2D1_RECT_F receive_all =
+        D2D1::RectF(card.right - 76, card.top + 5, card.right - 8,
+                    card.top + 24);
+    const bool receive_hover =
+        inside(receive_all, g.hover_x, g.hover_y);
+    fill_round(g.target, receive_all, 6,
+               receive_hover ? g.theme->accent_soft : g.theme->panel);
+    stroke_round(g.target, receive_all, 6, g.theme->accent, 1.0f);
+    text(g.target, g.tiny, trc("files.receiveAll"), receive_all,
+         g.theme->accent);
+    note_tip(2000, trc("files.receiveAll"), receive_all, receive_hover);
+    g.hit_clipboard_receive_all = receive_all;
+
+    float cy = card.top + 27;
+    const std::size_t shown_rows =
+        (std::min)(clip_card.files.size(), static_cast<std::size_t>(8));
+    for (std::size_t i = 0; i < shown_rows; ++i) {
+      const molink::clipboard_out::offer_card_file& file =
+          clip_card.files[i];
+      const D2D1_RECT_F row =
+          D2D1::RectF(card.left + 6, cy, card.right - 6, cy + clip_row_h);
+      const bool hovered = inside(row, g.hover_x, g.hover_y);
+      if (hovered) fill_round(g.target, row, 5, g.theme->panel);
+      draw_icon(g.target, icon::clipboard, row.left + 11, cy + 11,
+                g.theme->muted);
+      text(g.target, g.tiny, wide_of(file.name),
+           D2D1::RectF(row.left + 24, cy, row.right - 112, cy + clip_row_h),
+           g.theme->ink);
+      text(g.target, g.small_right, format_bytes(file.size),
+           D2D1::RectF(row.right - 108, cy, row.right - 52, cy + clip_row_h),
+           g.theme->muted);
+      text(g.target, g.tiny, trc("files.clipboardRowReceive"),
+           D2D1::RectF(row.right - 48, cy, row.right - 6, cy + clip_row_h),
+           hovered ? g.theme->accent : g.theme->muted);
+      note_tip(2010 + static_cast<int>(i), trc("files.clipboardRowReceive"),
+               row, hovered);
+      g.hit_clipboard_item[i] = row;
+      g.clipboard_item_id[i] = file.id;
+      cy += clip_row_h;
+    }
+    if (clip_card.omitted > 0) {
+      text(g.target, g.tiny,
+           L"另有 " + std::to_wstring(clip_card.omitted) +
+               L" 个文件超出上限",
+           D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
+           danger);
+      cy += 16;
+    }
+    if (clip_card.nested_rdp) {
+      text(g.target, g.tiny, trc("files.clipboardNested"),
+           D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
+           g.theme->muted);
+    }
+  }
+
   // Select all + selected count + truncation note.
   const D2D1_RECT_F select_all =
-      D2D1::RectF(panel.left + 16, content_top + 78, panel.right - 16,
-                  content_top + 96);
+      D2D1::RectF(panel.left + 16, content_top + 78 + clip_shift,
+                  panel.right - 16, content_top + 96 + clip_shift);
   g.hit_files_select_all = select_all;
   const bool all_selected = selection.all_selected(rows.size());
   const D2D1_RECT_F select_box =
@@ -10163,7 +10289,7 @@ void draw_files_drawer(float w, float h) {
     g.hit_files_entry[i] = D2D1::RectF(0, 0, 0, 0);
     g.hit_files_entry_box[i] = false;
   }
-  float ry = content_top + 98;
+  float ry = content_top + 98 + clip_shift;
   if (!error.empty()) {
     text(g.target, g.small_left, error,
          D2D1::RectF(panel.left + 16, ry, panel.right - 16, ry + 20), danger);
@@ -10496,6 +10622,23 @@ void files_click(float x, float y, HWND window) {
       return;
     }
     roots_open = false;
+  }
+
+  // F10 clipboard-files card actions: receive all or one file through the
+  // same `clipboard-pull` / 0x18 path as the automatic selection pull.
+  if (g.files_tab == 1 && g.session != nullptr) {
+    if (inside(g.hit_clipboard_receive_all, x, y)) {
+      g.session->clipboard_receive_all();
+      return;
+    }
+    for (int i = 0; i < 8; ++i) {
+      if (g.clipboard_item_id[i] == 0 ||
+          !inside(g.hit_clipboard_item[i], x, y)) {
+        continue;
+      }
+      g.session->clipboard_receive_file(g.clipboard_item_id[i]);
+      return;
+    }
   }
 
   // Task row buttons: detail / cancel. The groups mirror the draw code.
@@ -11876,8 +12019,19 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       }
       load_saved_avatar();
       DragAcceptFiles(window, TRUE);
+      clipboard_apply_enabled();
       apply_rounded(window);
       SetTimer(window, 1, 16, nullptr);
+      return 0;
+    case WM_CLIPBOARDUPDATE:
+      // B2: an immediate local copy goes out as `clipboard-sync` (text) or
+      // `clipboard-offer` / eager files. Mark the sequence first so the
+      // one-second fallback poll does not send the same change twice.
+      if (g.window != nullptr && g.clipboard_on) {
+        const uint32_t sequence = GetClipboardSequenceNumber();
+        g.clipboard_poll.mark_read(sequence, GetTickCount64());
+        clipboard_local_changed();
+      }
       return 0;
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -12507,6 +12661,21 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
         InvalidateRect(window, nullptr, FALSE);
       }
       handle_file_events();
+      {
+        // B2 fallback poll: once a second compare GetClipboardSequenceNumber
+        // with the last handled value. It stops while the session is
+        // disconnected or the clipboard switch is off; the listener above
+        // still handles the common case immediately.
+        const bool clip_connected =
+            g.clipboard_on && g.session != nullptr && g.session->live() &&
+            g.session->authenticated();
+        const uint32_t clip_sequence =
+            clip_connected ? GetClipboardSequenceNumber() : 0;
+        if (g.clipboard_poll.due(now, g.clipboard_on, clip_connected,
+                                 clip_sequence)) {
+          clipboard_local_changed();
+        }
+      }
       if (now - g.caret_tick >= 500) {
         g.caret_tick = now;
         g.caret_on = !g.caret_on;
@@ -13649,6 +13818,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
     case WM_DESTROY:
       // Exit is the last chance to release held keys; the core socket may
       // still be open when the window is torn down.
+      RemoveClipboardFormatListener(window);
+      g.clipboard_poll.reset();
       release_remote_keys();
       remove_tray_icon();
       if (g.tray_icon != nullptr) {
