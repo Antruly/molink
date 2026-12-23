@@ -281,6 +281,12 @@ class MolinkConnection(
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
+    /// `elapsedRealtime()` of the last real picture frame (tile or stream),
+    /// 0 before the first picture or between sessions. The session page polls
+    /// this for its 5 s slow-sampling watermark; empty heartbeats never move
+    /// it.
+    fun lastPictureAt(): Long = lastPictureAtMs
+
     /// `elapsedRealtime()` when the current socket said `welcome`, null while
     /// there is no live session. The detail page shows the length of *this*
     /// connection; a reconnect starts a new one, so a dropped link is not
@@ -386,6 +392,24 @@ class MolinkConnection(
     /// a tile. A preset switch can move the viewer between the two routes.
     @Volatile
     private var streamPath = false
+    /// Per-cell capture stamp (epoch microseconds) of the newest pixels this
+    /// session painted for a 128 px screen cell; key = (row << 32) | col.
+    /// Written on the socket thread when a tile frame lands and read when the
+    /// host's `tile_clock` arrives, so the lock guards both directions.
+    private val tileAppliedLock = Any()
+    private val tileAppliedAt = HashMap<Long, Long>()
+    /// True once this socket's session painted a picture (tile or stream), so
+    /// a `tile_clock` before the first picture does not ask for tiles.
+    @Volatile
+    private var hasImage = false
+    /// When the last `request-tiles` went out from the tile clock. One per
+    /// second at most: the host sends one clock per second.
+    private var lastClockRequestMs = 0L
+    /// `elapsedRealtime()` of the last real picture frame (tile or stream).
+    /// Empty heartbeats do not advance it; the 5 s slow-sampling watermark
+    /// counts from here.
+    @Volatile
+    private var lastPictureAtMs = 0L
     private var lastKeyframeRequestMs = 0L
     /// The plan of the last `session-preset` this viewer sent, so its
     /// acknowledgement can be read against what was actually asked for (the
@@ -944,6 +968,12 @@ class MolinkConnection(
         socket = null
         ws?.cancel()
         pushMode = false
+        // A new socket starts a new session: the previous session's applied
+        // cell stamps mean nothing on it, and neither does its picture clock.
+        synchronized(tileAppliedLock) { tileAppliedAt.clear() }
+        hasImage = false
+        lastClockRequestMs = 0L
+        lastPictureAtMs = 0L
         // The next socket has its own path: a number measured on the old one
         // (another network, another host) must not sit in the toolbar.
         _latency.value = null
@@ -1457,6 +1487,14 @@ class MolinkConnection(
                         inputBlockedLogged = false
                         val session = parseWelcome(message, hostName)
                         pushMode = session.pushSupported
+                        // A welcome is a fresh session: no picture has been
+                        // applied on this socket yet. The watermark clock
+                        // starts now, so a host that never delivers a picture
+                        // still gets the slow-sampling hint after 5 s.
+                        hasImage = false
+                        lastClockRequestMs = 0L
+                        lastPictureAtMs = SystemClock.elapsedRealtime()
+                        synchronized(tileAppliedLock) { tileAppliedAt.clear() }
                         // A multi-monitor host names its screens in the
                         // welcome; one screen means no picker at all.
                         _displays.value = DisplayState().merge(
@@ -1625,6 +1663,7 @@ class MolinkConnection(
                 bytesSinceStats += data.size
                 when (packet.type) {
                     Molk.TYPE_FRAME -> handleFrame(packet)
+                    Molk.TYPE_TILE_CLOCK -> handleTileClock(packet)
                     Molk.TYPE_FILE_DATA -> handleFileData(packet)
                     Molk.TYPE_AUDIO -> handleAudio(packet)
                     Molk.TYPE_CLIPBOARD_FILE -> handleClipboardFile(packet)
@@ -1751,6 +1790,18 @@ class MolinkConnection(
         // A tile frame after a stream plan means the host stayed on the tile
         // path; the marker would otherwise blame a later stream frame.
         streamWaitSinceMs = 0L
+        if (applied) {
+            val now = SystemClock.elapsedRealtime()
+            hasImage = true
+            lastPictureAtMs = now
+            synchronized(tileAppliedLock) {
+                for (tile in frame.tiles) {
+                    TileClockRepair.noteApplied(
+                        tileAppliedAt, tile.x, tile.y, tile.w, tile.h, packet.tsUs,
+                    )
+                }
+            }
+        }
         if (!loggedFirstFrame && frame.tiles.isNotEmpty()) {
             loggedFirstFrame = true
             Log.i(
@@ -1761,6 +1812,40 @@ class MolinkConnection(
             )
         }
         frameSignal.trySend(Unit)
+    }
+
+    /// The host's per-cell freshness map (`tile_clock`, 0x15). Cells whose
+    /// newest pixels are more than a second newer than what this client
+    /// applied were missed on the wire: merge the stale cells into optimal
+    /// rectangles and ask for them by name with one `request-tiles` message.
+    /// The host answers with an ordinary tile refresh (a dirty-block patch),
+    /// never a keyframe, so a static screen with nothing stale sends nothing
+    /// and a lost refresh repairs itself on the next clock tick.
+    private fun handleTileClock(packet: MolkPacket) {
+        val clock = TileClockRepair.parse(packet.payload) ?: return
+        // Before the first picture the tile path has nothing to repair yet;
+        // the session's initial keyframe/frame request covers that.
+        if (!hasImage) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastClockRequestMs < TileClockRepair.CLOCK_REQUEST_GAP_MS) return
+        val rects = synchronized(tileAppliedLock) {
+            TileClockRepair.staleRects(clock, tileAppliedAt)
+        }
+        if (rects.isEmpty()) return
+        lastClockRequestMs = now
+        val tiles = JSONArray()
+        for (rect in rects) {
+            tiles.put(
+                JSONObject()
+                    .put("x", rect.x)
+                    .put("y", rect.y)
+                    .put("w", rect.w)
+                    .put("h", rect.h),
+            )
+        }
+        val message = JSONObject().put("type", "request-tiles").put("tiles", tiles)
+        val sent = socket?.send(message.toString()) == true
+        Log.i(TAG, "tile-clock -> request-tiles rects=${rects.size} sent=$sent")
     }
 
     /// `file_data`: u32 transfer id, u32 reserved, u64 offset, then bytes.
@@ -1827,6 +1912,10 @@ class MolinkConnection(
                 framesSinceStats = 0
                 val streamPainted = video.decodedFrames.get()
                 val streamFps = (streamPainted - lastStreamPainted).coerceAtLeast(0L).toInt()
+                if (streamPainted > lastStreamPainted) {
+                    hasImage = true
+                    lastPictureAtMs = android.os.SystemClock.elapsedRealtime()
+                }
                 lastStreamPainted = streamPainted
                 val painted = renderer.paintedFrames + streamPainted
                 // Time spent on the home page, in another app or behind the

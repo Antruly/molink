@@ -2718,6 +2718,14 @@ private const val DOUBLE_TAP_SLOP_DP = 32f
 private const val MAX_ZOOM = 6f
 private const val LONG_PRESS_MS = 520L
 private const val DOUBLE_TAP_MS = 300L
+/// How long the session may go without a new picture before the overlay says
+/// the host's sampling is too slow. Only a real picture frame resets it; empty
+/// "nothing new" heartbeats do not.
+private const val SLOW_FRAME_WATERMARK_MS = 5_000L
+private const val SLOW_FRAME_WATERMARK_TEXT = "对方采样性能过低，建议降低画质或帧率"
+/// The watermark polls the picture clock a few times per second so a new
+/// frame clears it immediately while only this small overlay recomposes.
+private const val WATERMARK_POLL_MS = 250L
 private const val INTENT_NONE = 0
 private const val INTENT_ZOOM = 1
 private const val INTENT_PAN = 2
@@ -2761,6 +2769,39 @@ private fun normalized(position: Offset, rect: RectF): Pair<Double, Double> {
     val nx = ((position.x - rect.left) / rect.width()).coerceIn(0f, 1f)
     val ny = ((position.y - rect.top) / rect.height()).coerceIn(0f, 1f)
     return nx.toDouble() to ny.toDouble()
+}
+
+@Composable
+private fun SlowFrameWatermark(
+    connection: MolinkConnection,
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            show = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val at = connection.lastPictureAt()
+            val slow = at > 0L &&
+                SystemClock.elapsedRealtime() - at >= SLOW_FRAME_WATERMARK_MS
+            if (show != slow) show = slow
+            delay(WATERMARK_POLL_MS)
+        }
+    }
+    if (!visible || !show) return
+    Text(
+        SLOW_FRAME_WATERMARK_TEXT,
+        color = Color(0xE6FFFFFF),
+        fontSize = 13.sp,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .padding(horizontal = 24.dp)
+            .background(Color(0x99000000), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 @Composable
@@ -3821,6 +3862,15 @@ private fun SessionScreen(
                     drawCircle(Color(0xFF052E28), 2.5.dp.toPx(), at)
                 }
             }
+            // No new picture for 5 s is a slow host, not a paused session:
+            // waiting stays connected and the last frame stays on screen. The
+            // watermark sits on the picture only while the host is connected
+            // and a picture exists; the next real frame clears it.
+            SlowFrameWatermark(
+                connection = connection,
+                visible = connectionState is ConnectionState.Connected && stats.hasPicture,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
         // Placeholder until the first frame paints: connection progress and
