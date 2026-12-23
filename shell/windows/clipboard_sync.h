@@ -18,9 +18,9 @@
 //     minutes syncs again.
 //
 // There is no "identical to the last value" rule: the caller runs this from
-// WM_CLIPBOARDUPDATE, which already proves a new copy happened. Copying the
-// same password twice must send it twice, not stay silent because the content
-// did not change.
+// WM_CLIPBOARDUPDATE (or the one-second sequence fallback poll), which already
+// proves a new copy happened. Copying the same password twice must send it
+// twice, not stay silent because the content did not change.
 //
 // The payload is byte-for-byte what `Client.sendClipboardSync` builds:
 // `{"type":"clipboard-sync","text":...,"hash":<fnv-1a>,"chain":""}` with the
@@ -86,6 +86,13 @@ class text_sync {
 
   /// A local clipboard update (the `WM_CLIPBOARDUPDATE` read).
   decision on_local_text(std::u16string_view text, std::uint64_t now_ms);
+
+  /// The user clicked "send clipboard to remote". Unlike the automatic sync,
+  /// an echo record never suppresses an explicit send, but the same 192 KiB
+  /// cap applies (the host rejects larger values with `clipboard_too_large`)
+  /// and the value is remembered in the same echo table so the resulting
+  /// clipboard update does not bounce back automatically.
+  decision on_manual_text(std::u16string_view text, std::uint64_t now_ms);
 
   /// The shell is about to write host-pushed text into the local clipboard.
   /// Call before writing so the update the write generates is recognised.

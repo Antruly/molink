@@ -2487,6 +2487,21 @@ set_target_properties(molink-core-clipboard-sync-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME clipboard_sync COMMAND molink-core-clipboard-sync-test)
 
+# Clipboard outbound rules without Win32: the poll gate (interval + sequence
+# dedupe, stop on disconnect), the eager fallback decision (256 MiB per-file
+# and total caps) and the clipboard-files card model are shared with the
+# native shell and tested here on Linux.
+add_executable(molink-core-clipboard-out-test
+  tests/clipboard_out_test.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows/clipboard_out.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows/clipboard_files.cpp"
+)
+target_include_directories(molink-core-clipboard-out-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+set_target_properties(molink-core-clipboard-out-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME clipboard_out COMMAND molink-core-clipboard-out-test)
+
 # Clipboard coexistence: who owns the clipboard, which viewer is active, and
 # the per-session echo table (so two connected viewers cannot suppress each
 # other's genuine copies). Pure data; the platform owner calls live in the

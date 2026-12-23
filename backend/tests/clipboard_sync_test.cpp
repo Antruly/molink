@@ -226,6 +226,41 @@ void test_clear_echo() {
          "a cleared echo no longer suppresses");
 }
 
+void test_manual_set_shares_cap_and_echo() {
+  text_sync sync;
+  const decision empty = sync.on_manual_text(u"", 1000);
+  expect(!empty.send && empty.reason == skip_reason::empty,
+         "manual send refuses an empty clipboard");
+
+  const std::u16string at_limit(max_text_bytes, u'a');
+  const decision allowed = sync.on_manual_text(at_limit, 2000);
+  expect(allowed.send && allowed.reason == skip_reason::none,
+         "manual send allows exactly 192 KiB");
+  expect(allowed.bytes == max_text_bytes, "manual send reports UTF-8 bytes");
+  // The explicit send records the text in the echo table, so the local copy
+  // update it causes is not synced automatically as a new copy.
+  const decision echoed = sync.on_local_text(at_limit, 2500);
+  expect(!echoed.send && echoed.reason == skip_reason::echo,
+         "manual send shares the automatic echo suppression");
+
+  const std::u16string over(max_text_bytes + 1, u'a');
+  const decision skipped = sync.on_manual_text(over, 3000);
+  expect(!skipped.send && skipped.reason == skip_reason::too_large,
+         "manual send refuses text over 192 KiB like the host");
+  expect(skipped.bytes == max_text_bytes + 1, "the skipped size is kept");
+
+  // An explicit send is never itself suppressed by an earlier echo record.
+  sync.on_remote_text(u"from host", 4000);
+  const decision manual = sync.on_manual_text(u"from host", 4500);
+  expect(manual.send, "manual send works even for a recent host value");
+
+  // The manual switch disables automatic sync only; an explicit click still
+  // sends, matching the Web's setClipboard path.
+  sync.set_enabled(false);
+  const decision manual_off = sync.on_manual_text(u"explicit", 5000);
+  expect(manual_off.send, "manual send ignores the automatic switch");
+}
+
 }  // namespace
 
 int main() {
@@ -244,6 +279,7 @@ int main() {
   test_payload_escapes_json();
   test_utf16_to_utf8();
   test_clear_echo();
+  test_manual_set_shares_cap_and_echo();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
