@@ -2561,6 +2561,20 @@ set_target_properties(molink-core-file-panel-logic-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME file_panel_logic COMMAND molink-core-file-panel-logic-test)
 
+# Dual-pane file panel rules: wide/stacked/collapsed layout, per-pane
+# path/selection independence, navigation history and upload/download gates.
+# Header-only and Win32-free, so the Windows shell and this test share it.
+add_executable(molink-core-native-file-panel-state-test
+  tests/native_file_panel_state_test.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows/file_panel_logic.cpp"
+)
+target_include_directories(molink-core-native-file-panel-state-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+set_target_properties(molink-core-native-file-panel-state-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME native_file_panel_state
+         COMMAND molink-core-native-file-panel-state-test)
+
 # Keyboard translation and the pressed-key state machine without Win32: the
 # keypad/NumLock mapping, duplicate key-down filtering, blur release and the
 # shortcut injection order are shared with the native shell and tested here.

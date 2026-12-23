@@ -528,6 +528,16 @@ void selection_model::select_all(std::size_t count) {
   has_anchor_ = count > 0;
 }
 
+void selection_model::invert(std::size_t count) {
+  std::unordered_set<std::size_t> flipped;
+  for (std::size_t i = 0; i < count; ++i) {
+    if (selected_.find(i) == selected_.end()) flipped.insert(i);
+  }
+  selected_.swap(flipped);
+  anchor_ = 0;
+  has_anchor_ = count > 0;
+}
+
 void selection_model::clear() {
   selected_.clear();
   anchor_ = 0;
