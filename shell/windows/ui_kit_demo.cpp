@@ -50,6 +50,7 @@
 #include "preset_message.h"
 #include "reconnect_policy.h"
 #include "session_client.h"
+#include "slow_frame_watch.h"
 #include "trackpad_mouse.h"
 #include "ui_kit.h"
 #include "ui_strings.h"
@@ -571,6 +572,11 @@ struct app_state {
   molink::ui::fade_target fade_badges, fade_stats;
   D2D1_RECT_F watermark_badges_rect{}, watermark_stats_rect{};
   ULONGLONG watermark_fade_at = 0;
+  /// Slow-frame watermark: "no new picture" is a waiting state, never an
+  /// error. The clock restarts only for a real picture frame, never for an
+  /// empty heartbeat frame.
+  molink::native::watch::slow_frame_watch slow_frame;
+  bool slow_watermark_shown = false;
   D2D1_RECT_F hit_recent_action[4][3]{};
   D2D1_RECT_F hit_recent_forget[4]{};
   D2D1_RECT_F hit_recent_star[4]{};
@@ -2483,6 +2489,8 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
   g.intent_applied = false;
   g.seen_error_seq = 0;
   g.seen_feature_error_seq = 0;
+  g.slow_frame.reset();
+  g.slow_watermark_shown = false;
   // A reconnect keeps the last decoded frame on screen (the web leaves the
   // final picture under its disconnected overlay); a fresh connect clears it.
   if (!g.reconnecting) {
@@ -3200,6 +3208,8 @@ void stop_reconnect() {
   g.reconnect_stopped = true;
   g.retry_at = 0;
   g.session_was_live = false;
+  g.slow_frame.reset();
+  g.slow_watermark_shown = false;
   // The centered overlay now owns the state; drop the duplicate banner.
   g.connect_error.clear();
   // A worker may be mid-connect: invalidate its result so it cannot reopen
@@ -3855,6 +3865,9 @@ void surface_poll() {
   // its proof that the session has a picture. Without this the session-client
   // bootstrap asks the host for one forever (it only tracks tile decodes).
   if (g.session != nullptr) g.session->note_surface_frame();
+  // A new real picture restarts the slow-frame watermark clock; empty
+  // heartbeat publishes do not reach here (sequence unchanged).
+  g.slow_frame.note_picture(now);
   // The watermark shows the delivered frame rate; surface frames count too.
   g.stats.note_frame(GetTickCount64());
   if (g.session != nullptr) g.session->note_displayed_frame();
@@ -5053,6 +5066,37 @@ void update_watermark_fade() {
   }
 }
 
+/// A live, accepted session (not connecting or reconnecting) is the only
+/// state in which the slow-frame watermark may appear.
+bool slow_frame_connected() {
+  return g.session != nullptr && g.session->live() &&
+         g.session->authenticated() && !g.reconnecting && !g.connecting;
+}
+
+bool slow_frame_watermark_active(uint64_t now_ms) {
+  return g.slow_frame.should_show(slow_frame_connected(), now_ms);
+}
+
+/// The Web's slow-sampling badge: translucent pill in the picture's lower-left
+/// corner. Purely informational; it never changes connection state or error
+/// banners and disappears on the next real picture frame.
+void draw_slow_frame_watermark(const D2D1_RECT_F& stage) {
+  const std::wstring label = molink::native::watch::kSlowFrameWatermarkText;
+  float width = measure_text(g.small_left, label);
+  if (width <= 0.0f) width = text_width(label, 11.0f);
+  const float badge_w = width + 22.0f;
+  const float badge_h = 26.0f;
+  const float left = stage.left + 12.0f;
+  const float bottom = stage.bottom - 12.0f;
+  const D2D1_RECT_F badge =
+      D2D1::RectF(left, bottom - badge_h, left + badge_w, bottom);
+  fill_round(g.target, badge, 6, D2D1::ColorF(0, 0, 0, 0.55f));
+  stroke_round(g.target, badge, 6, D2D1::ColorF(1, 1, 1, 0.16f));
+  text(g.target, g.small_left, label,
+       D2D1::RectF(badge.left + 10, badge.top, badge.right - 10, badge.bottom),
+       D2D1::ColorF(1, 1, 1, 0.85f));
+}
+
 void draw_watermark(const D2D1_RECT_F& stage) {
   if (!g.watermark) return;
   // The floating toolbar shares the picture's top edge; drop the chips below
@@ -5655,6 +5699,8 @@ void close_session_tab() {
   g.session_accepted = false;
   g.retry_attempt = 0;
   g.retry_at = 0;
+  g.slow_frame.reset();
+  g.slow_watermark_shown = false;
   g.tab = 0;
   g.session_open = false;
   g.immersive = false;
@@ -7343,6 +7389,9 @@ void paint(HWND window) {
              D2D1::ColorF(0x05070a));
   stroke_round(g.target, g.stage, g.immersive ? 0 : 12, g.theme->line);
   draw_picture(g.stage);
+  if (slow_frame_watermark_active(GetTickCount64())) {
+    draw_slow_frame_watermark(g.stage);
+  }
   draw_watermark(g.stage);
   // Remote pointer feedback: the web does not paint the host cursor by
   // default, and neither does this shell unless 设置 → 显示 asks for it.
@@ -11911,6 +11960,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
         }
         if (g.session->authenticated()) {
           g.session_accepted = true;
+          // The watermark clock starts at welcome when no picture exists yet
+          // (like the Web's ViewerStateTracker.connected); a real picture
+          // frame restarts it later.
+          g.slow_frame.note_connected(GetTickCount64());
           // Keep the host's reconnect credential with the target+code it was
           // issued for. The next start_connect() builds a new session object
           // and hands it only this token.
@@ -12068,6 +12121,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
             }
           }
           g.stream_at = GetTickCount64();
+          g.slow_frame.note_picture(g.stream_at);
           InvalidateRect(window, nullptr, FALSE);
         }
         if (g.session->live()) {
@@ -12174,6 +12228,13 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       }
       if (advance_hover()) InvalidateRect(window, nullptr, FALSE);
       update_watermark_fade();
+      {
+        const bool slow_watermark = slow_frame_watermark_active(now);
+        if (slow_watermark != g.slow_watermark_shown) {
+          g.slow_watermark_shown = slow_watermark;
+          InvalidateRect(window, nullptr, FALSE);
+        }
+      }
       if (g.tip_id >= 0 && !g.tip_shown && now - g.tip_since >= 600) {
         g.tip_shown = true;
         InvalidateRect(window, nullptr, FALSE);
