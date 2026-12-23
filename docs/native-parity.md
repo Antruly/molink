@@ -57,11 +57,11 @@
 | F8 | 文件面板 | 并发/大小上限/超时策略 | ok | 8 GiB 上传预检、宿主 8 槽 reject/超时都有中文原因；按钮按 busy/无选择/无目标禁用 | `session_client.cpp:1280` |
 | F9 | 文件面板 | 拖入/拖出 | partial | 拖入的文件与文件夹都走同一条递归计划，多条目共用一个任务；仍无拖出到系统（可先用“传回来”） | `shell/windows/ui_kit_demo.cpp` |
 | F10 | 文件面板 | 剪贴板文件卡片（接收全部） | gap | 原生没有剪贴板文件列表 | `ui_kit_demo.cpp:7341` |
-| D1 | 输入 | 完整键码映射 | partial | 缺媒体/浏览器/IME/ContextMenu/NumpadEnter 等 | `ui_kit_demo.cpp:4095` |
-| D2 | 输入 | 小键盘与 NumLock 补偿 | partial | NumLock 关时小键盘键被映射成 Delete/End 等 | `ui_kit_demo.cpp:4103` |
-| D3 | 输入 | 重复键与 IME/组合输入 | gap | 原生每个 WM_KEYDOWN 都转发，包括自动重复 | `ui_kit_demo.cpp:9297` |
-| D4 | 输入 | 失焦释放按键 | gap | 只释放鼠标按键，没有按键集合与焦点丢失处理 | `ui_kit_demo.cpp:4051` |
-| D5 | 输入 | 组合键转发菜单 | gap | 原生只有 Ctrl+Alt+Del，没有 Win+R/Alt+Tab 菜单 | `ui_kit_demo.cpp:2569` |
+| D1 | 输入 | 完整键码映射 | ok | 扫描码物理位置映射 + 命名表，媒体/浏览器/IME/ContextMenu/NumpadEnter 齐全 | `shell/windows/input_state.*` |
+| D2 | 输入 | 小键盘与 NumLock 补偿 | ok | 扫描码/扩展位区分 Numpad 与导航区，输出与 NumLock 开关无关 | `shell/windows/input_state.cpp` |
+| D3 | 输入 | 重复键与 IME/组合输入 | partial | 自动重复与重复 key-down 已过滤，但 IME 组合/文本通道仍缺失 | `input_state.cpp`、`ui_kit_demo.cpp` |
+| D4 | 输入 | 失焦释放按键 | ok | `key_state` 记录已按下键，失焦/断开/切本地面板逐个发 key-up | `shell/windows/input_state.*`、`ui_kit_demo.cpp` |
+| D5 | 输入 | 组合键转发菜单 | ok | Web 的 12 个组合键全部进菜单，Win+L 发送前确认 | `shell/windows/input_state.cpp`、`ui_kit_demo.cpp` |
 | D6 | 输入 | 绝对鼠标/滚轮/按键 | ok | 坐标归一化、1..3 键、滚轮均已实现 | `ui_kit_demo.cpp:4028` |
 | D7 | 输入 | 相对/触控板鼠标 | ok | 设置里可开相对鼠标与灵敏度；本地虚拟光标累计增量后仍发 Web 同款 `k=move` 归一化坐标，Ctrl+Alt+M 回到绝对 | `shell/windows/trackpad_mouse.*`、`ui_kit_demo.cpp` |
 | E1 | 诊断/错误 | 本地诊断环形缓冲、7 天、可关 | ok | `native_diag` 与核心同格式/保留/轮转/脱敏，设置页可关文件写入（ring 保留） | `shell/windows/native_diag.*` |
@@ -1019,33 +1019,34 @@
 - 转发前只取归一化后的 code，空串则丢弃：
   `SessionView.tsx:2137-2142`、`2157-2158`。
 
-**Native 现状**
+**Native 现状（已实现）**
 
-- `browser_key_code()` 覆盖：
-  - 字母/数字；
-  - Enter/Escape/Tab/Backspace/Delete/Insert/Space；
-  - 方向/Home/End/PageUp/PageDown；
-  - Shift/Ctrl/Alt/Win/Caps/Num/Scroll/Pause/PrintScreen；
-  - OEM 标点、F1..F24、Numpad0..9/Add/Subtract/Multiply/Divide/Decimal；
-  - `ui_kit_demo.cpp:4095-4159`。
-- 缺少：ContextMenu、Help、Select、Execute、Clear、Again、Undo、Cut、Copy、Paste、
-  Find、Cancel、Power/Sleep/WakeUp、音量/媒体/浏览器键、IME（Convert/Kana 等）、
-  AltGraph、NumpadEnter/NumpadComma/NumpadEqual/NumpadSeparator。
-- OEM 标点用 `VK_OEM_*` 映射到 US 布局的物理位置；非 US 布局或 `VK_OEM_102` 会
-  落到空串（`4150-4158`），而 Web 的 `event.code` 与布局无关。
+- 映射表已抽成不依赖 Win32 的纯逻辑 `shell/windows/input_state.h/.cpp`，Linux 单测与
+  Windows 原生壳编译同一份源码。
+- `key_code(scan, extended, numlock_on, vk)` 以 `lParam` bits 16-23 的扫描码（物理
+  位置）为准：字母/数字/标点/F1-F24/小键盘都用扫描码映射到 Web 的
+  `KeyA`/`Digit1`/`Minus`/`Slash`/`Numpad7` 等 code，与键盘布局无关；`VK_OEM_102`
+  映射 `IntlBackslash`，JIS 键映射 `IntlRo`/`IntlYen`。
+- 扩展位（bit 24）区分主键盘与扩展键：`NumpadEnter`、`NumpadDivide`、右
+  Ctrl/Alt、方向/编辑区、Win、ContextMenu、PrintScreen、音量/媒体/浏览器/唤醒/
+  电源键；`Pause` 与 `NumLock` 共享扫描码时由 VK 区分。
+- VK 回退表补齐 Web `NAMED` 表中有对应 Windows 键的项：Help/Select/Execute/
+  Clear/Cancel、IME（Convert/NonConvert/KanaMode/HanjaMode）、媒体、浏览器、
+  LaunchMail/LaunchApp1/LaunchApp2 等。
+- 未知键返回空串，调用方丢弃而不是发猜测值。
+- Windows 没有物理键对应的 Web 名称（Again/Undo/Cut/Copy/Paste/Find/Lang1/Lang2）
+  不会凭空生成；`VK_KANA`/`VK_HANJA` 同时代表 Hangul/Hanja 变体，按 Windows 能
+  区分的信息输出 `KanaMode`/`HanjaMode`。
 
 **差异**
 
-- 媒体/浏览器/IME 键在原生端直接丢失。
-- 非 US 键盘上，标点键可能发送错误的 code 或干脆不发。
-- 小键盘 Enter 被当成主键盘 Enter（`4103`），丢失 NumpadEnter。
+- 物理键映射、扩展键区分和未知键丢弃已与 Web 一致。
 
-**实现建议**
+**验证**
 
-- 用 `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX)` 得到扫描码，按扫描码生成
-  `KeyA/Digit1/...`，这样与键盘布局无关；对 OEM 键保留 `VK_OEM_*` 作为回退。
-- 扩展命名表，至少覆盖 `key-code.ts:56-123` 的全部项；未知键保留空串丢弃而非发错。
-- 小键盘用 `lParam` 的 extended 位与 `VK_NUMLOCK` 区分 NumpadEnter/Decimal（见 D2）。
+- `backend/tests/input_state_test.cpp`（CMake `input_state`）覆盖全部字母/数字/标点
+  扫描位、命名键、媒体/浏览器/IME 键、扩展导航区与未知键丢弃，并与
+  `frontend/src/lib/key-code.test.mjs` 的键位用例对齐。
 
 ---
 
@@ -1061,31 +1062,27 @@
 - 小键盘 Clear（NumLock 关）保持 `Clear`，不映射成 Numpad5：
   `key-code.ts:143-147`。
 
-**Native 现状**
+**Native 现状（已实现）**
 
-- `VK_NUMPAD0..9` 映射 Numpad0..9（`ui_kit_demo.cpp:4155-4157`），仅在 NumLock
-  开启时 Windows 才发这些 VK；NumLock 关闭时物理小键盘 7 发的是 `VK_HOME`
-  （`4108-4117`），原生会发 `Home`，宿主补偿逻辑收不到 `Numpad7`。
-- `VK_DECIMAL` 仅在 NumLock 开时出现；关闭时是 `VK_DELETE`（`4107`）。
-- `VK_RETURN` 永远映射 `Enter`（`4103`），无法区分 NumpadEnter。
-- 没有发送 `NumpadComma/NumpadEqual/NumpadSeparator`。
+- 物理路径按扫描码输出 `Numpad0..9/Decimal/Multiply/Add/Subtract/Divide/
+  NumpadEnter`，无论 NumLock 开或关：NumLock 关时 Windows 把物理小键盘报告成
+  Home/End/Delete 等，但扫描码仍是小键盘位置，且带非扩展位。
+- 无扫描码的 VK 回退同样按扩展位补偿：非扩展的 Home/End/方向/Delete/Insert/
+  Clear 回落到 `Numpad7`/`NumpadDecimal` 等，扩展位才输出真正的导航区 code；
+  `K_RETURN` 扩展为 `NumpadEnter`、非扩展为 `Enter`。
+- `NumpadComma`/`NumpadEqual` 由 `VK_SEPARATOR` 与 `VK_OEM_NEC_EQUAL` 区分。
+- `Clear` 仍保持 `Clear`，不会映射成 `Numpad5`，避免宿主 NumLock 补偿误打 “5”。
+- `numlock_on` 显式写入 `key_code` 签名，但只是契约参数：物理 code 不受它影响，
+  宿主现成的 NumLock 补偿逻辑因此能正常工作。
 
 **差异**
 
-- NumLock 关闭时，原生把数字键盘当方向/编辑键发；Web 仍发 Numpad 码，宿主补偿后
-  行为与本地一致。
-- 小键盘 Enter 在宿主看来是主 Enter，多数场景无感，但依赖 NumpadEnter 的应用会不同。
+- 已与 Web 一致；NumLock 开/关下同一物理键发送同一 Numpad code。
 
-**实现建议**
+**验证**
 
-- 在 `WM_KEYDOWN/WM_KEYUP` 里读取 `lParam` bit 24（extended）与
-  `GetKeyState(VK_NUMLOCK)`：
-  - `VK_RETURN + extended` → `NumpadEnter`；
-  - `VK_DELETE + !extended + NumLock off` → `NumpadDecimal`；
-  - `VK_HOME/END/LEFT/RIGHT/UP/DOWN/PRIOR/NEXT/CLEAR` 且 `!extended` →
-    对应 `Numpad7/1/4/6/8/2/9/3/5`；
-  - 保持 `NumLock` 键本身的映射。
-- 这样宿主现成的补偿逻辑（`windows_input.cpp:183-230`）就能工作。
+- `backend/tests/input_state_test.cpp` 断言 NumLock 开/关结果一致，覆盖
+  NumLock 关时的 VK 回退簇、小键盘 Enter/Decimal/Comma/Equal 与独立 Clear。
 
 ---
 
@@ -1098,24 +1095,23 @@
   `2177-2179`。
 - 输入法组合期间不把中间态发给远端。
 
-**Native 现状**
+**Native 现状（重复键部分已实现）**
 
-- `WM_KEYDOWN` 对 `remote_input_active()` 的每个消息都 `send_remote_key(wparam,
-  true)`：`ui_kit_demo.cpp:9297-9300`。
-- 没有检查 `lParam` 的重复位（bit 30），也没有 IME/组合状态判断。
-- `WM_CHAR` 在远端输入激活时直接返回 0（`9214-9215`），所以文本输入完全依赖
-  keydown 的 code；中文/日文输入法无法通过组合输入上屏。
+- `send_remote_key` 读取 `lParam` bit 30，把自动重复交给共享
+  `molink::input::key_state` 丢弃；同一 code 的重复非重复 key-down 也不会再发，
+  key-up 仍正常释放（`input_state.cpp`）。
+- 没有 IME/组合状态判断；`WM_CHAR` 在远端输入激活时直接返回 0，所以文本输入完全
+  依赖 keydown 的 code；中文/日文输入法无法通过组合输入上屏。
 
 **差异**
 
-- 按住一个键时，远端会收到一串重复 keydown；Web 只发一次。
-- 原生没有 IME 文本通道：用中文输入法在远端打字时，组合过程/候选词无法发送。
+- 自动重复已与 Web 一致（只发一次 keydown）。
+- 原生仍没有 IME 文本通道：用中文输入法在远端打字时，组合过程/候选词无法发送。
 - Web 也主要依赖物理键，但浏览器会先把 IME 组合处理掉；原生需要显式处理
   `WM_IME_*` 或至少提供 `input k=text` 通道。
 
 **实现建议**
 
-- `WM_KEYDOWN` 检查 `lParam & (1<<30)`，重复则丢弃（仍可转发 keyup）。
 - 增加 `WM_IME_STARTCOMPOSITION/COMPOSITION/ENDCOMPOSITION` 处理；组合结束时用
   `{"type":"input","k":"text","text":"..."}`（宿主已支持 `text`，
   见 `SessionView.tsx:1585-1587` 的日志特判与 `client.ts:1568-1595`）。
@@ -1132,24 +1128,26 @@
   `SessionView.tsx:2195-2235`。
 - 也暴露 `__molinkReleaseKeys` 给 shell 的抓取逻辑（`2205-2209`）。
 
-**Native 现状**
+**Native 现状（已实现）**
 
-- 只维护 `remote_buttons`，`release_remote_buttons()` 释放 1..3 键：
-  `ui_kit_demo.cpp:4051-4059`。
-- 关闭标签、关闭控制时会调用它（`4061-4075`、`4339-4342`）。
-- 没有按键集合；没有 `WM_KILLFOCUS`/`WM_ACTIVATE` 处理（代码中不存在）。
-- 切换窗口后，远端可能保持 Ctrl/Shift/Alt 按下，直到用户再按一次。
+- `molink::input::key_state`（`shell/windows/input_state.h/.cpp`）记录当前远端已按下的
+  code 集合；自动重复与非重复的重复 key-down 丢弃，key-up 总是释放并从集合移除。
+- 窗口失焦释放：`WM_KILLFOCUS` 与 `WM_ACTIVATE(WA_INACTIVE)` 调用
+  `release_remote_keys()`，逐个向上游发送 key-up（最新按下先释放），清空集合。
+- 会话断开/关闭：`close_session_tab()`、`WM_DESTROY`、关闭控制与 `hit_control`
+  都会释放；消息循环在画面不再是键输入目标（切到本地面板、设置、会话断开）时也
+  触发 `release_remote_keys()`。
+- 鼠标释放逻辑保持原样：`release_remote_buttons()` 释放 1..3 键，清空
+  `remote_buttons` 与 `remote_mouse_down`。
 
 **差异**
 
-- Web 切走窗口会释放所有键；原生不会，容易出现“远端 Ctrl 卡住”。
+- 已与 Web 一致；不会再出现切走窗口后远端修饰键卡住。
 
-**实现建议**
+**验证**
 
-- 增加 `std::set<std::string> pressed_codes_`，在 `send_remote_key` 成功时记录。
-- 处理 `WM_KILLFOCUS`、`WM_ACTIVATE(WA_INACTIVE)`、`WM_CLOSE`、控制关闭：对集合中
-  每个 code 发 keyup，然后清空。
-- 与 D3 的重复过滤共用同一套状态。
+- `backend/tests/input_state_test.cpp` 覆盖按下集合、重复过滤、失焦 `release_all`
+  的逐个 key-up 与清空、鼠标逻辑未改。
 
 ---
 
@@ -1167,26 +1165,26 @@
 - 首次使用会询问是否启用键盘抓取（Windows shell 目前没有抓取，仅影响提示）：
   `SessionView.tsx:2322-2354`、`3772-3820`。
 
-**Native 现状**
+**Native 现状（已实现）**
 
-- 工具菜单只有“聊天/文件/停止控制/Ctrl+Alt+Del”：
-  `ui_kit_demo.cpp:812-817`、`2551-2572`。
-- Ctrl+Alt+Del 发 `{"type":"input","k":"sas"}`：
-  `ui_kit_demo.cpp:2569`、`4305-4308`。
-- 没有 Win/Alt+Tab 等组合菜单。Windows 会在消息到达窗口前吞掉 Win 键和 Alt+Tab，
-  所以用户确实需要这个菜单。
+- 共享组合键表 `molink::input::combos()`（`shell/windows/input_state.cpp`）与 Web
+  `KEY_COMBOS` 的 12 项顺序、id、display、按键序列和 `confirmKey` 一一对应。
+- 工具菜单 → 组合键子菜单逐项显示并转发；发送按 Web `keySequence()`：修饰键按
+  声明顺序按下 → 主键按下/释放 → 修饰键反序释放，每个事件都经过同一按键状态机。
+- `Win+L` 与 Web 一样先弹确认（原生模态确认框，复用 `g.close_prompt` 的遮罩/面板
+  绘制风格），确认后才发送，取消/点遮罩/Esc 关闭。
+- Ctrl+Alt+Del 仍保留为独立 `sas` 消息；组合键菜单只在远端输入激活时可用。
 
 **差异**
 
-- 原生无法发送 Win+R、Win+E、Alt+Tab、Ctrl+Esc 等被系统抢占的组合。
-- 只有 SAS，没有 Win+L 这类需要确认的操作。
+- 已与 Web 一致；Web 的首次键盘抓取询问在原生不适用（原生无页面抓取概念）。
 
-**实现建议**
+**验证**
 
-- 增加“组合键”子菜单，条目与 `KEY_COMBOS` 一致；发送时按“修饰键按下 → 主键
-  按下/释放 → 修饰键反序释放”的顺序调用 `send_remote_key`。
-- Win+L/注销类操作加确认弹窗（可复用 `g.close_prompt` 的模态绘制）。
-- 不需要改协议，宿主已经接受普通 key 事件。
+- `backend/tests/input_state_test.cpp` 覆盖 12 项表顺序/显示名/按键序列/确认键、
+  查找与注入顺序（含 Win、Win+L、PrintScreen）。
+- 原生菜单与确认框绘制/Win32 消息处理属于 Windows-only GUI 代码，Linux 未编译
+  验证。
 
 ---
 

@@ -5,13 +5,16 @@
 namespace molink::input {
 namespace {
 
-// The shortcut menu: the Web's KEY_COMBOS minus the bare Win key and Win+L
-// (the native client has no lock confirmation dialog yet). Order and key
-// sequences are the Web's.
+// The shortcut menu: the Web's KEY_COMBOS in the same order, with the same
+// keys and the same optional confirmation (Win+L asks first because it locks
+// the remote desktop immediately). Sending each entry follows keySequence():
+// modifiers down in order, the main key down/up, modifiers up in reverse.
+const char* const kWin[] = {"MetaLeft"};
 const char* const kWinR[] = {"MetaLeft", "KeyR"};
 const char* const kWinE[] = {"MetaLeft", "KeyE"};
 const char* const kWinD[] = {"MetaLeft", "KeyD"};
 const char* const kWinTab[] = {"MetaLeft", "Tab"};
+const char* const kWinL[] = {"MetaLeft", "KeyL"};
 const char* const kAltTab[] = {"AltLeft", "Tab"};
 const char* const kAltF4[] = {"AltLeft", "F4"};
 const char* const kCtrlEsc[] = {"ControlLeft", "Escape"};
@@ -20,16 +23,18 @@ const char* const kWinShiftS[] = {"MetaLeft", "ShiftLeft", "KeyS"};
 const char* const kPrintScreen[] = {"PrintScreen"};
 
 const key_combo kCombos[] = {
-    {"win-r", "Win+R", kWinR, 2},
-    {"win-e", "Win+E", kWinE, 2},
-    {"win-d", "Win+D", kWinD, 2},
-    {"win-tab", "Win+Tab", kWinTab, 2},
-    {"alt-tab", "Alt+Tab", kAltTab, 2},
-    {"alt-f4", "Alt+F4", kAltF4, 2},
-    {"ctrl-esc", "Ctrl+Esc", kCtrlEsc, 2},
-    {"ctrl-shift-esc", "Ctrl+Shift+Esc", kCtrlShiftEsc, 3},
-    {"win-shift-s", "Win+Shift+S", kWinShiftS, 3},
-    {"print-screen", "PrintScreen", kPrintScreen, 1},
+    {"win", "Win", kWin, 1, nullptr},
+    {"win-r", "Win+R", kWinR, 2, nullptr},
+    {"win-e", "Win+E", kWinE, 2, nullptr},
+    {"win-d", "Win+D", kWinD, 2, nullptr},
+    {"win-tab", "Win+Tab", kWinTab, 2, nullptr},
+    {"win-l", "Win+L", kWinL, 2, "session.comboLockConfirm"},
+    {"alt-tab", "Alt+Tab", kAltTab, 2, nullptr},
+    {"alt-f4", "Alt+F4", kAltF4, 2, nullptr},
+    {"ctrl-esc", "Ctrl+Esc", kCtrlEsc, 2, nullptr},
+    {"ctrl-shift-esc", "Ctrl+Shift+Esc", kCtrlShiftEsc, 3, nullptr},
+    {"win-shift-s", "Win+Shift+S", kWinShiftS, 3, nullptr},
+    {"print-screen", "PrintScreen", kPrintScreen, 1, nullptr},
 };
 
 void add_pressed(std::vector<std::string>& pressed, const std::string& code) {
