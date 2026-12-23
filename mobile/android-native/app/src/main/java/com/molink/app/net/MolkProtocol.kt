@@ -21,6 +21,10 @@ object Molk {
     /// Interleaved 16-bit little-endian PCM, one packet per host chunk. The
     /// format comes from `welcome.audio_format` / the `audio started` reply.
     const val TYPE_AUDIO = 0x13
+    /// Per-cell freshness map: u16 cols, u16 rows, u16 cell (128), u16
+    /// reserved, then cols*rows little-endian u64 capture timestamps (epoch
+    /// microseconds). Used to repair tiles whose newer pixels never arrived.
+    const val TYPE_TILE_CLOCK = 0x15
     /// One `clipboard-pull` answer: u32 file id, u32 status, u64 offset, then
     /// the bytes of that range (host to client, protocol 4.9).
     const val TYPE_CLIPBOARD_FILE = 0x18

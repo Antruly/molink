@@ -29,6 +29,9 @@ native=$(sed -n 's/.*kNativeVersion\[\] = L"\(.*\)";/\1/p' shell/windows/ui_kit_
 mobile=$(sed -n 's/.*findProperty("molinkVersion") as String?) ?: "\([0-9][0-9.]*\)".*/\1/p' mobile/android/app/build.gradle.kts)
 [ "$mobile" = "$core" ] || fail "appVersionName fallback=$mobile, version.h=$core"
 
+android_native=$(sed -n 's/^[[:space:]]*versionName = "\([0-9][0-9.]*\)".*/\1/p' mobile/android-native/app/build.gradle.kts | head -1)
+[ "$android_native" = "$core" ] || fail "mobile/android-native versionName=$android_native, version.h=$core"
+
 for f in packaging/linux/build-deb.sh packaging/linux/build-rpm.sh \
          packaging/linux/build-appimage.sh packaging/macos/build-dmg.sh; do
   got=$(sed -n 's/.*VERSION:-\([0-9][0-9.]*\).*/\1/p' "$f" | head -1)

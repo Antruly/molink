@@ -18,8 +18,8 @@ android {
         targetSdk = 34
         // Every build gets a larger versionCode so an install-over succeeds
         // without uninstalling first (see versionCodeFile below).
-        versionCode = 12137
-        versionName = "0.12.137"
+        versionCode = 14001
+        versionName = "0.14.1"
     }
 
     signingConfigs {
