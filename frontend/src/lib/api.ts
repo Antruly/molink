@@ -931,6 +931,9 @@ export interface HostStatsViewer {
   /// Milliseconds between this viewer's acknowledgements, averaged by the
   /// host; 0 until two acks have arrived.
   ack_interval_ms?: number
+  /// Milliseconds since this viewer's newest acknowledgement; absent until
+  /// one arrives.
+  ack_age_ms?: number
 }
 
 /// Which carrier moves this session's control and file bytes, and why it is
