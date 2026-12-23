@@ -48,6 +48,7 @@
 #include "input_state.h"
 #include "native_diag.h"
 #include "preset_message.h"
+#include "preset_state.h"
 #include "reconnect_policy.h"
 #include "session_client.h"
 #include "slow_frame_watch.h"
@@ -245,12 +246,20 @@ struct app_state {
   int qp = 0;               // 0 = follow the preset
   int bitrate_kbps = 6000;  // smooth's plan value until a tier is chosen
   int fps_value = 24;       // smooth's plan rate (Web default tier)
-  int format_index = 0;     // preset / gray8 / rgb565 / bgra
+  int format_index = 0;     // preset / gray8 / rgb565 / rgb24 / bgra
   std::string chroma = "420";  // plan chroma; advanced fields derive from it
+  /// Advanced encoder picker; the native panel has no codec row yet, so a
+  /// stored value is preserved rather than silently rewritten to auto.
+  std::string custom_codec = "auto";
   /// True after the user moves a knob. Selecting a tier clears it, so the
   /// fixed plans are sent with their own fields rather than a custom mix.
   bool custom_active = false;
   int dragging_slider = -1; // 0 qp, 1 bitrate, 2 fps
+  /// A6/A7: per-host:port key of the current connection and the Web's
+  /// 120/300 ms coalescing + last-sent de-duplication.
+  std::string quality_host;
+  int quality_port = 0;
+  molink::preset::change_pump quality_pump;
   D2D1_RECT_F qp_panel{}, qp_close{}, qp_preset[6]{}, qp_rate[3]{},
       qp_slider[3]{}, qp_format{}, qp_reset{};
 
@@ -796,7 +805,7 @@ const wchar_t* kResolutionChoices[] = {L"1920x1080", L"1280x720",
                                        L"2560x1440", L"3840x2160"};
 const wchar_t* kDisplayModes[] = {L"适应", L"1:1", L"拉伸"};
 const wchar_t* kFormats[] = {L"跟随档位", L"黑白 8 位", L"16 位 RGB565",
-                             L"真彩 BGRA"};
+                             L"24 位 RGB", L"真彩 BGRA"};
 
 float g_dpi = 96.0f;
 float g_dpi_base = 96.0f;
@@ -1115,7 +1124,7 @@ int menu_count(int which) {
   if (which == 0) return 4;
   if (which == 1) return 6;
   if (which == 2) return 4;
-  if (which == 3) return 4;
+  if (which == 3) return 5;
   if (which == 4) return 3;
   if (which == 5) return 5;
   if (which == 6) return 2;
@@ -1251,17 +1260,21 @@ int rate_mode_index(const char* name) {
 }
 
 const char* format_name(int index) {
-  return index == 0 ? "preset"
-                    : (index == 1 ? "gray8" : (index == 2 ? "rgb565" : "bgra"));
+  switch (index) {
+    case 1: return "gray8";
+    case 2: return "rgb565";
+    case 3: return "rgb24";
+    case 4: return "bgra";
+    default: return "preset";
+  }
 }
 
 int format_index_of(const char* name) {
   if (name == nullptr) return 0;
   if (std::strcmp(name, "gray8") == 0) return 1;
   if (std::strcmp(name, "rgb565") == 0) return 2;
-  if (std::strcmp(name, "bgra") == 0 || std::strcmp(name, "rgb24") == 0) {
-    return 3;
-  }
+  if (std::strcmp(name, "rgb24") == 0) return 3;
+  if (std::strcmp(name, "bgra") == 0) return 4;
   return 0;
 }
 
@@ -1280,6 +1293,7 @@ const char* chroma_for_format(int format_index, int preset_index) {
     case 2:
       return "565";
     case 3:
+    case 4:
       return "444";
     default: {
       const int index =
@@ -1296,13 +1310,13 @@ void load_preset_plan(int index) {
   if (index < 0 || index >= kPresetCount) index = 1;
   const molink::preset::preset_plan& plan = molink::preset::plans()[index];
   g.preset = index;
-  g.settings_quality = index;
   g.custom_active = false;
   g.qp = plan.qp;
   g.bitrate_kbps = plan.bitrate_kbps;
   g.rate_mode = rate_mode_index(plan.rate_mode);
   g.format_index = format_index_of(plan.format);
   g.chroma = plan.chroma;
+  g.custom_codec = "auto";
   g.fps_value = plan.fps;
   g.fps_index = -1;
   if (plan.id == molink::preset::preset_id::auto_) {
@@ -1330,9 +1344,9 @@ molink::preset::advanced_params advanced_params_now() {
   params.rate_mode = rate_mode_name(g.rate_mode);
   params.format = format_name(g.format_index);
   params.chroma = g.chroma;
-  // The native panel has no advanced codec selector yet; keep the host's
-  // current encoder rather than pinning one from a slider change.
-  params.codec = "auto";
+  // Preserve the restored/pinned encoder; the native panel currently leaves
+  // it at auto, which lets the host keep its own choice.
+  params.codec = g.custom_codec;
   return params;
 }
 
@@ -1350,6 +1364,12 @@ std::string current_preset_json() {
   }
   return molink::preset::preset_message_json(selected, g.fps_value);
 }
+
+/// A6/A7 wiring: the per-host quality memory and the coalescing pump are
+/// implemented next to the Win32 preference store below, so the connection
+/// code (defined earlier) needs these declarations.
+void load_quality_for_host(const std::string& host, int port);
+void persist_host_quality();
 
 std::wstring wide_of(const std::string& text) {
   if (text.empty()) return std::wstring();
@@ -2542,6 +2562,10 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
       }
     }
   }
+  // Restore this host:port's remembered choice (or the global default) now,
+  // before the worker resolves current_preset_json(), so welcome sends it
+  // before the first frame.
+  load_quality_for_host(host, port);
   const std::string token = utf8_of(code);
   // Only hand the previous session's credential to this connection when it is
   // the same target and code. The credential itself is not a connection
@@ -2561,8 +2585,10 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
       !g.surface_path.empty() && std::getenv("MOLINK_CORE_TOKEN") != nullptr;
   // Resolve the viewer's current tier on the UI thread; the worker installs
   // it before connecting so `welcome` sends the Web's session-preset payload
-  // before the first frame.
+  // before the first frame. The startup payload is already "on the wire" for
+  // de-duplication purposes; a change during connect queues through the pump.
   const std::string startup_preset = current_preset_json();
+  g.quality_pump.reset_last_sent(startup_preset);
   std::thread([host, port, token, proxy, relay_only, target_is_id, target_utf8,
                generation, surface_mode, resume, startup_preset] {
     auto* client = new molink::net::session_client();
@@ -3468,12 +3494,35 @@ void clipboard_local_changed() {
   }
 }
 
+/// Queue the current selection through the Web's debounce/de-dup rules:
+/// fixed tiers coalesce for 120 ms, advanced knobs debounce for 300 ms, and a
+/// payload equal to the last one sent is dropped (returning to the previous
+/// value cancels a pending change). `quality_pump_tick` delivers it.
 void send_quality() {
+  const std::string json = current_preset_json();
+  const int delay = g.custom_active ? molink::preset::kAdvancedDebounceMs
+                                    : molink::preset::kFixedDebounceMs;
+  g.quality_pump.schedule(json, delay, GetTickCount64());
+  // Remember the user's choice immediately; slider drags wait for mouse-up
+  // (and the debounce flush) so a drag does not write the registry per pixel.
+  if ((g.session != nullptr || g.connecting) && g.dragging_slider < 0) {
+    persist_host_quality();
+  }
+}
+
+/// Deliver a due preset change. A failed send is re-queued for retry so a
+/// change made while the socket is still coming up is not lost.
+void quality_pump_tick() {
   if (g.session == nullptr) return;
-  // Fixed tiers are rebuilt from the plan on every send; custom values go
-  // through the advanced rules. Both are the Web's exact payloads. A selected
-  // 自动 tier is resolved by `current_preset_json()`.
-  g.session->send_session_preset(current_preset_json());
+  std::string json;
+  const uint64_t now = GetTickCount64();
+  if (!g.quality_pump.take_due(now, &json)) return;
+  if (g.session->send_session_preset(json)) {
+    g.quality_pump.mark_sent(json);
+    persist_host_quality();
+  } else {
+    g.quality_pump.retry(json, molink::preset::kFixedDebounceMs, now);
+  }
 }
 
 bool automatic_quality_selected() {
@@ -4097,6 +4146,143 @@ void write_ui_dword(const wchar_t* name, DWORD value) {
   RegSetValueExW(key, name, 0, REG_DWORD,
                  reinterpret_cast<const BYTE*>(&value), sizeof(value));
   RegCloseKey(key);
+}
+
+// ---------------------------------------------------------------------------
+// A6/A7 picture quality preferences. The Web keeps a per-host:port preset
+// (`molink.preset.<host>:<port>`) and advanced parameter block
+// (`molink.advanced.<host>:<port>`) in localStorage plus a global default
+// (`molink.defaultPreset`). The native shell mirrors those keys/JSON shapes
+// under its own HKCU store so both clients keep the same semantics without
+// clobbering the Web's ui.json.
+// ---------------------------------------------------------------------------
+
+constexpr wchar_t kQualityKey[] = L"Software\\moLink\\Quality";
+
+bool read_quality_value(const std::string& name, std::string* out) {
+  if (name.empty()) return false;
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kQualityKey, 0, KEY_QUERY_VALUE, &key) !=
+      ERROR_SUCCESS) {
+    return false;
+  }
+  const std::wstring wname = wide_of(name);
+  DWORD type = 0;
+  DWORD size = 0;
+  LSTATUS status =
+      RegQueryValueExW(key, wname.c_str(), nullptr, &type, nullptr, &size);
+  if (status != ERROR_SUCCESS || size == 0 ||
+      (type != REG_SZ && type != REG_EXPAND_SZ) ||
+      size % sizeof(wchar_t) != 0) {
+    RegCloseKey(key);
+    return false;
+  }
+  std::wstring value(size / sizeof(wchar_t), L'\0');
+  status = RegQueryValueExW(key, wname.c_str(), nullptr, &type,
+                            reinterpret_cast<BYTE*>(value.data()), &size);
+  RegCloseKey(key);
+  if (status != ERROR_SUCCESS) return false;
+  while (!value.empty() && value.back() == L'\0') value.pop_back();
+  if (out != nullptr) *out = utf8_of(value);
+  return true;
+}
+
+bool write_quality_value(const std::string& name, const std::string& value) {
+  if (name.empty()) return false;
+  HKEY key = nullptr;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, kQualityKey, 0, nullptr, 0,
+                      KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  const std::wstring wname = wide_of(name);
+  const std::wstring wvalue = wide_of(value);
+  const DWORD bytes =
+      static_cast<DWORD>((wvalue.size() + 1) * sizeof(wchar_t));
+  const LSTATUS status =
+      RegSetValueExW(key, wname.c_str(), 0, REG_SZ,
+                     reinterpret_cast<const BYTE*>(wvalue.c_str()), bytes);
+  RegCloseKey(key);
+  return status == ERROR_SUCCESS;
+}
+
+void apply_advanced_to_ui(const molink::preset::advanced_params& params) {
+  g.fps_value = params.fps;
+  g.fps_index = -1;
+  g.qp = params.quality;
+  g.bitrate_kbps = params.bitrate_kbps;
+  g.rate_mode = rate_mode_index(params.rate_mode.c_str());
+  g.format_index = format_index_of(params.format.c_str());
+  g.chroma = params.chroma;
+  g.custom_codec = params.codec;
+  g.custom_active = true;
+}
+
+void persist_host_quality() {
+  if (g.quality_host.empty()) return;
+  molink::preset::stored_preset stored;
+  stored.preset = preset_id_at(g.preset);
+  stored.has_fps = true;
+  stored.fps = std::max(1, std::min(60, g.fps_value));
+  stored.custom = g.custom_active;
+  stored.updated_at = static_cast<int64_t>(std::time(nullptr)) * 1000;
+  write_quality_value(
+      molink::preset::preset_storage_key(g.quality_host, g.quality_port),
+      molink::preset::serialize_stored_preset(stored));
+  if (g.custom_active) {
+    write_quality_value(
+        molink::preset::advanced_storage_key(g.quality_host, g.quality_port),
+        molink::preset::serialize_advanced_params(advanced_params_now()));
+  }
+}
+
+void load_quality_for_host(const std::string& host, int port) {
+  g.quality_host = host;
+  g.quality_port = port;
+  std::string raw;
+  molink::preset::stored_preset stored;
+  if (read_quality_value(
+          molink::preset::preset_storage_key(host, port), &raw) &&
+      molink::preset::parse_stored_preset(raw, &stored)) {
+    load_preset_plan(molink::preset::preset_index_of(stored.preset));
+    // Fixed tiers resolve their rate from the plan; only auto keeps the
+    // viewer's last adapted rate (Web parseStoredPreset comment).
+    if (stored.has_fps &&
+        stored.preset == molink::preset::preset_id::auto_) {
+      g.fps_value = std::max(1, std::min(60, stored.fps));
+    }
+    if (stored.custom) {
+      std::string advanced_raw;
+      molink::preset::advanced_params params;
+      if (read_quality_value(
+              molink::preset::advanced_storage_key(host, port),
+              &advanced_raw) &&
+          molink::preset::parse_advanced_params(
+              advanced_raw,
+              molink::preset::default_advanced_params(stored.preset),
+              &params)) {
+        apply_advanced_to_ui(params);
+      }
+    }
+    return;
+  }
+  // No remembered choice for this host yet: use the global default tier.
+  load_preset_plan(g.settings_quality);
+}
+
+void load_default_quality() {
+  std::string raw;
+  if (!read_quality_value(molink::preset::kDefaultPresetStorageKey, &raw)) {
+    return;
+  }
+  const molink::preset::preset_id id =
+      molink::preset::migrate_preset_id(molink::preset::trim_host(raw));
+  g.settings_quality = molink::preset::preset_index_of(id);
+  load_preset_plan(g.settings_quality);
+}
+
+void save_default_quality(molink::preset::preset_id id) {
+  write_quality_value(molink::preset::kDefaultPresetStorageKey,
+                      molink::preset::preset_name(id));
 }
 
 /// `close_to_tray` is an explicit user choice; before it is ever set the
@@ -4747,10 +4933,10 @@ void draw_quality_panel(float window_w, float window_h) {
   const slider_row rows[3] = {
       {L"画质", 1.0f - g.qp / 63.0f,
        g.qp == 0 ? L"跟随档位" : std::to_wstring(g.qp)},
-      {L"码率", g.bitrate_kbps / 20000.0f,
+      {L"码率", g.bitrate_kbps / 50000.0f,
        g.bitrate_kbps == 0 ? L"跟随档位"
                            : std::to_wstring(g.bitrate_kbps) + L" kbps"},
-      {L"帧率", (g.fps_value - 1) / 59.0f,
+      {L"帧率", (g.fps_value - 5) / 55.0f,
        std::to_wstring(g.fps_value) + L" fps"},
   };
   for (int i = 0; i < 3; ++i) {
@@ -4856,9 +5042,9 @@ bool quality_panel_click(float x, float y) {
       if (i == 0) {
         g.qp = static_cast<int>((1.0f - fraction) * 63.0f + 0.5f);
       } else if (i == 1) {
-        g.bitrate_kbps = static_cast<int>(fraction * 20000.0f + 0.5f);
+        g.bitrate_kbps = static_cast<int>(fraction * 50000.0f + 0.5f);
       } else {
-        g.fps_value = 1 + static_cast<int>(fraction * 59.0f + 0.5f);
+        g.fps_value = 5 + static_cast<int>(fraction * 55.0f + 0.5f);
         g.fps_index = -1;
       }
       return true;
@@ -9143,10 +9329,14 @@ void draw_settings_modal(float w, float h) {
 }
 
 void apply_settings_quality(int index) {
-  // The settings card selects the same six viewer-owned tiers as the panel;
-  // no legacy mode ids are sent any more.
+  // The settings card selects the global default (Web `defaultPreset`) and
+  // the same six viewer-owned tiers; a live session's per-host choice is
+  // still remembered separately.
+  if (index < 0 || index >= kPresetCount) index = 1;
+  g.settings_quality = index;
   load_preset_plan(index);
-  send_quality();
+  save_default_quality(preset_id_at(index));
+  if (g.session != nullptr || g.connecting) send_quality();
 }
 
 void settings_click(float x, float y) {
@@ -11841,6 +12031,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       }
       break;
     case WM_TIMER: {
+      // A7: deliver a debounced/de-duplicated session-preset change on the UI
+      // timer, whether or not the session pointer has been installed yet.
+      quality_pump_tick();
       // Registration happens a moment after the core binds, and the id can
       // change when the directory is unreachable, so poll the identity (not
       // just at startup). Two loopback GETs; a missing core refuses at once.
@@ -12379,9 +12572,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
         if (g.dragging_slider == 0) {
           g.qp = static_cast<int>((1.0f - fraction) * 63.0f + 0.5f);
         } else if (g.dragging_slider == 1) {
-          g.bitrate_kbps = static_cast<int>(fraction * 20000.0f + 0.5f);
+          g.bitrate_kbps = static_cast<int>(fraction * 50000.0f + 0.5f);
         } else {
-          g.fps_value = 1 + static_cast<int>(fraction * 59.0f + 0.5f);
+          g.fps_value = 5 + static_cast<int>(fraction * 55.0f + 0.5f);
           g.fps_index = -1;
         }
         send_quality();
@@ -13182,6 +13375,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
         g.dragging_slider = -1;
         ReleaseCapture();
         send_quality();
+        persist_host_quality();
         InvalidateRect(window, nullptr, FALSE);
       }
       if (g.connect_pressed) {
@@ -13560,6 +13754,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g.session_open = true;
   }
   load_recents();
+  load_default_quality();
   g.download_dir = g.cli_download_dir.empty() ? default_download_dir()
                                               : g.cli_download_dir;
   WNDCLASSEXW cls{};

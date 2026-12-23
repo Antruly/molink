@@ -1,9 +1,11 @@
 #include "preset_message.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <utility>
@@ -476,6 +478,143 @@ advanced_params default_advanced_params(preset_id id) {
 bool is_explicit_stream_codec(std::string_view codec) {
   return equals(codec, "av1") || equals(codec, "h264") ||
          equals(codec, "vp9") || equals(codec, "vp8");
+}
+
+namespace {
+
+bool one_of(std::string_view value,
+            std::initializer_list<std::string_view> allowed) {
+  for (const std::string_view item : allowed) {
+    if (value == item) return true;
+  }
+  return false;
+}
+
+std::string_view one_of_or(std::string_view value,
+                           std::initializer_list<std::string_view> allowed,
+                           std::string_view fallback) {
+  return one_of(value, allowed) ? value : fallback;
+}
+
+advanced_params default_advanced_fallback() {
+  return default_advanced_params(default_preset());
+}
+
+}  // namespace
+
+advanced_params normalize_advanced_params(const advanced_params& value,
+                                          const advanced_params& fallback) {
+  advanced_params out;
+  out.fps = clamp_int(value.fps, 5, 60);
+  out.quality = clamp_int(value.quality, 0, 63);
+  out.bitrate_kbps = clamp_int(value.bitrate_kbps, 0, 50000);
+  out.rate_mode =
+      std::string(one_of_or(value.rate_mode, {"auto", "cq", "cbr"},
+                            fallback.rate_mode));
+  out.format = std::string(one_of_or(
+      value.format, {"preset", "gray8", "rgb565", "rgb24", "bgra"},
+      fallback.format));
+  out.chroma = std::string(one_of_or(value.chroma, {"420", "444", "gray", "565"},
+                                     fallback.chroma));
+  out.codec = std::string(one_of_or(
+      value.codec, {"auto", "av1", "vp9", "vp8", "h264", "tiles"},
+      fallback.codec));
+  return out;
+}
+
+std::string serialize_advanced_params(const advanced_params& value) {
+  const advanced_params item =
+      normalize_advanced_params(value, default_advanced_fallback());
+  std::string out = "{";
+  append_field(out, "fps", item.fps, true);
+  append_field(out, "quality", item.quality, false);
+  append_field(out, "bitrate_kbps", item.bitrate_kbps, false);
+  append_field(out, "rate_mode", item.rate_mode, false);
+  append_field(out, "format", item.format, false);
+  append_field(out, "chroma", item.chroma, false);
+  append_field(out, "codec", item.codec, false);
+  out.push_back('}');
+  return out;
+}
+
+bool parse_advanced_params(std::string_view json,
+                           const advanced_params& fallback,
+                           advanced_params* out) {
+  if (out == nullptr) return false;
+  json_value root;
+  if (!parse_json(json, root)) return false;
+  if (root.type != json_value::kind::object) return false;
+
+  advanced_params raw = fallback;
+  const auto read_int = [&root](const char* name, int* target) {
+    const json_value* field = root.find(name);
+    if (field == nullptr || field->type != json_value::kind::number) return;
+    if (!std::isfinite(field->number)) return;
+    *target = static_cast<int>(std::lround(field->number));
+  };
+  const auto read_string = [&root](const char* name, std::string* target) {
+    const json_value* field = root.find(name);
+    if (field == nullptr || field->type != json_value::kind::string) return;
+    *target = field->string;
+  };
+  read_int("fps", &raw.fps);
+  read_int("quality", &raw.quality);
+  read_int("bitrate_kbps", &raw.bitrate_kbps);
+  read_string("rate_mode", &raw.rate_mode);
+  read_string("format", &raw.format);
+  read_string("chroma", &raw.chroma);
+  read_string("codec", &raw.codec);
+  *out = normalize_advanced_params(raw, fallback);
+  return true;
+}
+
+std::string serialize_stored_preset(const stored_preset& value) {
+  std::string out = "{";
+  bool first = true;
+  const auto separator = [&out, &first]() {
+    if (!first) out.push_back(',');
+    first = false;
+  };
+  separator();
+  append_field(out, "preset", preset_name(value.preset), true);
+  if (value.has_fps) {
+    separator();
+    append_field(out, "fps", clamp_int(value.fps, 1, 60), true);
+  }
+  separator();
+  append_json_string(out, "custom");
+  out.push_back(':');
+  out += value.custom ? "true" : "false";
+  separator();
+  append_json_string(out, "updatedAt");
+  out.push_back(':');
+  out += std::to_string(value.updated_at);
+  out.push_back('}');
+  return out;
+}
+
+bool parse_stored_preset(std::string_view json, stored_preset* out) {
+  if (out == nullptr) return false;
+  json_value root;
+  if (!parse_json(json, root)) return false;
+  if (root.type != json_value::kind::object) return false;
+
+  stored_preset item;
+  item.preset = migrate_preset_id(string_field(root, "preset"));
+  const json_value* fps = root.find("fps");
+  if (fps != nullptr && fps->type == json_value::kind::number &&
+      std::isfinite(fps->number)) {
+    item.has_fps = true;
+    item.fps = clamp_int(static_cast<int>(std::lround(fps->number)), 1, 60);
+  }
+  item.custom = bool_field(root, "custom");
+  const json_value* updated = root.find("updatedAt");
+  if (updated != nullptr && updated->type == json_value::kind::number &&
+      std::isfinite(updated->number)) {
+    item.updated_at = static_cast<int64_t>(updated->number);
+  }
+  *out = item;
+  return true;
 }
 
 const char* format_for_chroma(std::string_view chroma,

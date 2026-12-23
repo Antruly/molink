@@ -14,6 +14,7 @@
 #include "error_policy.h"
 #include "file_panel_logic.h"
 #include "native_diag.h"
+#include "preset_state.h"
 #include "puff.h"
 #include "session_path.h"
 #include "tile_repair.h"
@@ -2716,9 +2717,12 @@ void session_client::handle_text(const std::string& text) {
     // The viewer-owned preset goes out before the first frame, like the Web
     // (SessionView sends it as soon as the session is live). Sending it once
     // per connection also covers the reconnect credential path.
-    if (!startup_preset_sent_ && ws_.is_open()) {
-      startup_preset_sent_ = true;
-      ws_.send_text(startup_preset_json_);
+    {
+      std::lock_guard<std::mutex> lock(preset_mutex_);
+      if (!startup_preset_sent_ && ws_.is_open()) {
+        startup_preset_sent_ = true;
+        if (!startup_preset_json_.empty()) ws_.send_text(startup_preset_json_);
+      }
     }
     if (stream_decoding_ && !request_tiles_) {
       // Follow the host's global stream preference (VP9/AV1/tiles): the core
@@ -3080,9 +3084,9 @@ void session_client::handle_text(const std::string& text) {
     // actually applied and leave the viewer's selector alone (Web
     // `onSessionPresetApplied` does exactly this).
     preset::applied_reply reply;
-    if (preset::parse_session_preset_reply(text, &reply) && reply.applied) {
+    if (preset::parse_session_preset_reply(text, &reply)) {
       std::lock_guard<std::mutex> lock(applied_mutex_);
-      applied_ = std::move(reply);
+      preset::merge_applied_reply(&applied_, reply);
     }
   } else if (type == "quality") {
     // Retired host-global acknowledgement. Older cores still answer a
@@ -3091,7 +3095,7 @@ void session_client::handle_text(const std::string& text) {
     preset::applied_reply reply;
     if (preset::parse_quality_reply(text, &reply)) {
       std::lock_guard<std::mutex> lock(applied_mutex_);
-      applied_ = std::move(reply);
+      preset::merge_applied_reply(&applied_, reply);
     }
   }
 }
@@ -3189,13 +3193,30 @@ void session_client::tick(uint64_t now_ms) {
   }
 }
 
+void session_client::set_startup_preset(const std::string& json) {
+  std::lock_guard<std::mutex> lock(preset_mutex_);
+  startup_preset_json_ = json;
+  startup_preset_sent_ = false;
+}
+
 bool session_client::send_session_preset(const std::string& json) {
   if (!ws_.is_open()) return false;
+  std::lock_guard<std::mutex> lock(preset_mutex_);
+  if (!authenticated_ || !startup_preset_sent_) {
+    // Before welcome (or while welcome is still flushing it) the host has not
+    // authenticated this viewer yet; hold the latest request so `welcome`
+    // sends it before the first frame, like the Web's SessionConnection
+    // pendingPreset. Returning true keeps the shell's coalescing pump from
+    // retrying a change that is already queued.
+    startup_preset_json_ = json;
+    startup_preset_sent_ = false;
+    return true;
+  }
   if (!ws_.send_text(json)) return false;
   // The Web requests a keyframe after a tier change (SessionView's
   // requestKeyframe); the host also forces one when it rebuilds the encoder,
   // but an explicit request covers a pure fps/knob change and a lost reply.
-  if (authenticated_) ws_.send_text("{\"type\":\"request-keyframe\"}");
+  ws_.send_text("{\"type\":\"request-keyframe\"}");
   return true;
 }
 
