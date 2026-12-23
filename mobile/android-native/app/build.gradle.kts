@@ -19,7 +19,7 @@ android {
         // Every build gets a larger versionCode so an install-over succeeds
         // without uninstalling first (see versionCodeFile below).
         versionCode = 14003
-        versionName = "0.14.7"
+        versionName = "0.14.8"
     }
 
     signingConfigs {
