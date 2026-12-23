@@ -693,6 +693,21 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   unpainted frames '9/9' disagrees with /api/stats '2/3'`，还原后构建哈希一致
   （`c64fb83b…`）；`npm test` 638/638、`npm run build`、`npx tsc --noEmit` 通过、`ctest`
   148/148、`check-version-sources` 报 0.14.3。
+- 0.14.9 在两张状态卡的会话行补上查看端确认节拍：`HostStatsSummary` 与 `HostStatsCard`
+  按 `/api/stats.sessions[].viewer` 的 `ack_interval_ms`、`ack_age_ms`、`ack_window` 显示
+  「确认间隔 N ms · 上次确认 N 前」，悬停说明平均确认间隔如何把未涂窗口定为 1/2/3 张
+  （≥ 800 ms 收窄到 1、≥ 400 ms 收窄到 2、否则 3），并注明确认超过 3 s 未更新后宿主
+  不再据此暂缓发送；`ack_age_ms` 超过 3000 ms 时该读数转告警色。判定抽到
+  `frontend/src/lib/viewer-ack.ts` 的 `viewerAckCadence`，4 组单测进 `viewer-ack.test.mjs`
+  （`npm test` 638 → 642）。`tools/session_kick_page_probe.py` 新增
+  `viewer_ack_cadence_problem` 校验数值、文案、悬停与 lapsed 标记（`--self-test`
+  253 → 263，新增 10 条），并把慢速过期节拍并入压力注入场景：本机合成源与真 X11 采集
+  均跑出 `确认间隔 130 ms · 上次确认 120 ms 前`（lapsed=0）及
+  `确认间隔 1.0 s · 上次确认 3.5 s 前`（lapsed=1），`SESSION KICK PAGE PROBE: PASS`；
+  把节拍间隔写成固定 `999` 后重编前端，探针报
+  `FAIL: row acknowledgement cadence '999,120' disagrees with /api/stats '130,120'`，
+  还原后构建哈希一致（`5bfeced6…`）；`npm test` 642/642、`npm run build`、
+  `npx tsc --noEmit` 通过、`ctest` 148/148、`check-version-sources` 报 0.14.9。
 
 ## 4. Telegram 通知
 

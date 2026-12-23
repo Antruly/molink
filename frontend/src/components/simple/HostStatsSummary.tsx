@@ -13,7 +13,7 @@ import { inputVerdict } from '../../lib/input-stats'
 import { sessionDropTrend, sessionPressureCounts, sessionPressureNote, sessionStale } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
-import { viewerAckView } from '../../lib/viewer-ack'
+import { viewerAckCadence, viewerAckView } from '../../lib/viewer-ack'
 import {
   telegramApprovalCounts,
   telegramBindPhase,
@@ -660,6 +660,10 @@ export function HostStatsSummary() {
             // for viewers that do not send frame acknowledgements, before the
             // first ack and whenever nothing is unpainted.
             const ack = viewerAckView(session.viewer)
+            // The viewer's measured acknowledgement cadence and how fresh its
+            // newest ack is: the interval is what narrowed the window above,
+            // and an ack older than 3 s is no longer held against the viewer.
+            const cadence = viewerAckCadence(session.viewer)
             return (
               <div
                 key={session.id}
@@ -809,6 +813,29 @@ export function HostStatsSummary() {
                       {t('stats.ackBacklog', {
                         inflight: ack.inflight,
                         window: ack.window,
+                      })}
+                    </span>
+                  ) : null}
+                  {cadence ? (
+                    // Why the unpainted window is what it is: the averaged gap
+                    // between painted-frame acknowledgements, and how fresh
+                    // the newest one is. Warn once the ack is stale enough
+                    // that the host stops holding sends on it.
+                    <span
+                      className={`shrink-0 tabular-nums ${
+                        cadence.lapsed ? 'text-warn' : ''
+                      }`}
+                      title={t('stats.ackCadenceHint', {
+                        interval: inputAgo(cadence.intervalMs),
+                        age: inputAgo(cadence.ageMs),
+                        window: cadence.window,
+                      })}
+                      data-session-ack-cadence={`${cadence.intervalMs},${cadence.ageMs}`}
+                      data-session-ack-lapsed={cadence.lapsed ? '1' : '0'}
+                    >
+                      {t('stats.ackCadence', {
+                        interval: inputAgo(cadence.intervalMs),
+                        age: inputAgo(cadence.ageMs),
                       })}
                     </span>
                   ) : null}

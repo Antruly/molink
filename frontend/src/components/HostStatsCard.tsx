@@ -37,7 +37,7 @@ import {
   telegramEvents,
 } from '../lib/telegram-stats'
 import { sessionTransport } from '../lib/transport-stats'
-import { viewerAckView } from '../lib/viewer-ack'
+import { viewerAckCadence, viewerAckView } from '../lib/viewer-ack'
 import { useAppStore } from '../store/app'
 
 function percent(ratio: number): string {
@@ -515,6 +515,10 @@ export function HostStatsCard() {
             // Unpainted pictures against the window this viewer's paint
             // cadence allows; null when the viewer sends no acks or is caught up.
             const ack = viewerAckView(session.viewer)
+            // The averaged gap between this viewer's acknowledgements and how
+            // fresh the newest one is: what narrowed its window, and whether
+            // the ack is still young enough to hold sends back.
+            const cadence = viewerAckCadence(session.viewer)
             // Which rung the host is actually encoding for this viewer, and
             // what it is receiving now. Two viewers can sit on different
             // codecs, so this is per session.
@@ -597,6 +601,26 @@ export function HostStatsCard() {
                         window: ack.window,
                       })}`
                     : ''}
+                  {cadence ? (
+                    <>
+                      {' · '}
+                      <span
+                        className={cadence.lapsed ? 'text-warn' : ''}
+                        title={t('stats.ackCadenceHint', {
+                          interval: inputAgo(cadence.intervalMs),
+                          age: inputAgo(cadence.ageMs),
+                          window: cadence.window,
+                        })}
+                        data-session-ack-cadence={`${cadence.intervalMs},${cadence.ageMs}`}
+                        data-session-ack-lapsed={cadence.lapsed ? '1' : '0'}
+                      >
+                        {t('stats.ackCadence', {
+                          interval: inputAgo(cadence.intervalMs),
+                          age: inputAgo(cadence.ageMs),
+                        })}
+                      </span>
+                    </>
+                  ) : null}
                   {session.first_frame_ms > 0
                     ? ` · ${t('stats.firstFrame', { value: session.first_frame_ms })}`
                     : ''}
