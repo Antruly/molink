@@ -920,6 +920,17 @@ export interface HostStatsViewer {
   rtt_ms: number
   /// Milliseconds since the viewer last reported; 0 means no report yet.
   age_ms: number
+  /// True only for a viewer that advertises painted-frame acknowledgements;
+  /// the host then tracks pictures on the wire it has not seen painted.
+  frame_ack?: boolean
+  /// Pictures sent to this viewer and not yet acknowledged as painted.
+  inflight_frames?: number
+  /// How many pictures the host lets this viewer hold unpainted, derived
+  /// from its measured acknowledgement interval.
+  ack_window?: number
+  /// Milliseconds between this viewer's acknowledgements, averaged by the
+  /// host; 0 until two acks have arrived.
+  ack_interval_ms?: number
 }
 
 /// Which carrier moves this session's control and file bytes, and why it is

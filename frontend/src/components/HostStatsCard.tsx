@@ -37,6 +37,7 @@ import {
   telegramEvents,
 } from '../lib/telegram-stats'
 import { sessionTransport } from '../lib/transport-stats'
+import { viewerAckView } from '../lib/viewer-ack'
 import { useAppStore } from '../store/app'
 
 function percent(ratio: number): string {
@@ -511,6 +512,9 @@ export function HostStatsCard() {
             const pressure = sessionPressure(session)
             const pressureNote = sessionPressureNote(session)
             const trend = sessionDropTrend(session)
+            // Unpainted pictures against the window this viewer's paint
+            // cadence allows; null when the viewer sends no acks or is caught up.
+            const ack = viewerAckView(session.viewer)
             // Which rung the host is actually encoding for this viewer, and
             // what it is receiving now. Two viewers can sit on different
             // codecs, so this is per session.
@@ -585,6 +589,12 @@ export function HostStatsCard() {
                   {session.viewer.age_ms > 0 && session.viewer.rx_rate > 0
                     ? ` · ${t('stats.viewerRx', {
                         rate: trafficSize(session.viewer.rx_rate),
+                      })}`
+                    : ''}
+                  {ack
+                    ? ` · ${t('stats.ackBacklog', {
+                        inflight: ack.inflight,
+                        window: ack.window,
                       })}`
                     : ''}
                   {session.first_frame_ms > 0

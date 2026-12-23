@@ -679,6 +679,17 @@ skip 与上轮相同），`tools/display_probe.py` 原有用例通过。
   `FAIL: keyframes '9/264' disagrees with /api/stats '6/280'`，还原后构建哈希一致并 PASS；
   `npm test` 621/621、`npm run build`、`npx tsc --noEmit` 通过、`ctest` 146/146、
   `check-version-sources` 报 0.13.53。
+- 0.14.3 在两张状态卡的会话行补上查看端未涂画面：`HostStatsSummary` 与 `HostStatsCard`
+  按 `/api/stats.sessions[].viewer` 的 `frame_ack`、`inflight_frames`、`ack_window` 显示
+  「未涂帧 N/M」（达到窗口时以告警色标出，宿主正是此时暂缓送出下一帧），悬停说明涂帧确认
+  与窗口口径；只对声明 `frame_ack` 的观看端显示，未涂数为 0、尚未收到首次确认（没有
+  `ack_window`）或旧核不带这些字段时整行隐藏。判定抽到 `frontend/src/lib/viewer-ack.ts`
+  的 `viewerAckView`，5 组单测进 `viewer-ack.test.mjs`（`npm test` 633 → 638）。
+  `tools/session_kick_page_probe.py` 新增 `viewer_ack_problem` 校验数值、文案、悬停与 held
+  标记（`--self-test` 240 → 253，新增 13 条），并把确认字段并入压力注入场景，避免给会话
+  多等一轮轮询：本机合成源跑出 `未涂帧 2/3`（held=0）与 `未涂帧 3/3`（held=1），清除注入后
+  回到隐藏，`SESSION KICK PAGE PROBE: PASS`；`npm test` 638/638、`npm run build`、
+  `npx tsc --noEmit` 通过、`ctest` 148/148、`check-version-sources` 报 0.14.3。
 
 ## 4. Telegram 通知
 

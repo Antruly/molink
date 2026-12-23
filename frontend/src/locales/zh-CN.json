@@ -774,6 +774,8 @@
     "noViewer": "暂无客户端上报",
     "viewerDropped": "查看端丢弃 {{value}} 帧",
     "viewerRx": "接收 {{rate}}/s",
+    "ackBacklog": "未涂帧 {{inflight}}/{{window}}",
+    "ackBacklogHint": "观看端每涂完一帧会确认一次；当前有 {{inflight}} 张画面已送出但尚未确认涂完，宿主允许的未涂窗口为 {{window}} 张。未涂数达到窗口时宿主会暂缓送出下一帧。",
     "stale": "数据过期",
     "pressureDrops": "已丢弃 {{value}} 帧",
     "pressureDropRate": "每分钟丢 {{value}} 帧",
