@@ -17,6 +17,7 @@ with synthetic frames:
 Usage:
   python3 tools/video_ack_probe.py [--core backend/build/molink-core]
                                    [--capture-fps 24] [--seconds 4]
+  python3 tools/video_ack_probe.py --self-test
 
 Requires the `websockets` package. Exit code 0 means both viewers behaved.
 """
@@ -450,6 +451,28 @@ async def run(args: argparse.Namespace) -> int:
                 shutil.rmtree(running.workdir, ignore_errors=True)
 
 
+def self_test() -> int:
+    header = bytearray(PACKET_HEADER_BYTES + FRAME_HEADER_BYTES)
+    header[:4] = PACKET_MAGIC
+    header[5] = PACKET_TYPE_FRAME
+    struct.pack_into("<I", header, PACKET_HEADER_BYTES, 42)
+    packet = bytes(header)
+    checks = [
+        ("a frame packet is recognised", is_frame(packet)),
+        ("the frame sequence is read at the payload start", frame_seq(packet) == 42),
+        ("a short packet is not a frame", not is_frame(packet[: PACKET_HEADER_BYTES])),
+        ("another packet type is not a frame", not is_frame(packet[:5] + b"\x15" + packet[6:])),
+        ("a wrong magic is not a frame", not is_frame(b"XXXX" + packet[4:])),
+        ("hello asks for pushed frames and acknowledgements",
+         hello_fields()["frame_ack"] and hello_fields()["video_push"]),
+    ]
+    for name, ok in checks:
+        print(("  ok: " if ok else "  FAIL: ") + name)
+    failed = sum(1 for _, ok in checks if not ok)
+    print("video ack probe self-test: " + ("PASS" if failed == 0 else f"FAIL ({failed} failed)"))
+    return 0 if failed == 0 else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -458,7 +481,10 @@ def main() -> None:
     parser.add_argument("--capture-fps", type=int, default=24)
     parser.add_argument("--seconds", type=float, default=4.0)
     parser.add_argument("--keep", action="store_true", help="keep the work directory")
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    if args.self_test:
+        raise SystemExit(self_test())
     raise SystemExit(asyncio.run(run(args)))
 
 
