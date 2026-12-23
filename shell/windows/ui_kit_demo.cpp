@@ -45,6 +45,7 @@
 #include "display_selector.h"
 #include "error_policy.h"
 #include "file_panel_logic.h"
+#include "file_panel_state.h"
 #include "file_panel_strings.h"
 #include "input_state.h"
 #include "native_diag.h"
@@ -648,8 +649,12 @@ struct app_state {
   float chat_anim = 0.0f;
   int chat_unread = 0;
   float files_anim = 0.0f;
-  /// Web FileTransferPanel tabs: 0 send (local), 1 receive (host browser).
-  int files_tab = 0;
+  /// Active file-panel pane (0 local, 1 remote). Both panes are always
+  /// visible in the dual-pane drawer; this only drives focus styling and
+  /// input routing.
+  int files_active_pane = 0;
+  /// Whether the remote listing has been requested for the current session.
+  bool files_remote_requested = false;
   std::wstring files_path;   ///< host path being listed ("" = roots view)
   std::wstring files_root;   ///< host home root from the listing
   std::wstring files_parent; ///< listing.parent ("" at a volume/share root)
@@ -698,21 +703,20 @@ struct app_state {
   /// Test hook: `--download-dir <path>` overrides the receive directory.
   std::wstring cli_download_dir;
   D2D1_RECT_F hit_chat_panel{}, hit_chat_close{}, hit_chat_input{},
-      hit_chat_send{}, hit_files_panel{}, hit_files_close{}, hit_files_pick{},
-      hit_files_drop{}, hit_files_tab[2]{}, hit_files_up{}, hit_files_home{},
-      hit_files_refresh{}, hit_files_entry[12]{}, hit_files_cancel[6]{};
-  D2D1_RECT_F hit_files_roots{}, hit_files_roots_item[16]{},
-      hit_files_input{}, hit_files_browse{}, hit_files_crumb[8]{},
-      hit_files_select_all{}, hit_files_action{}, hit_files_task_detail[4]{},
-      hit_files_task_cancel[4]{}, hit_files_task_row[4]{},
-      hit_files_task_area{}, hit_files_list_area{};
-  /// F10 clipboard-files card in the receive tab.
+      hit_chat_send{}, hit_files_panel{}, hit_files_close{};
+  D2D1_RECT_F hit_files_action[2]{};
+  /// Per-pane hit rects: [0] local, [1] remote.
+  D2D1_RECT_F hit_files_pane[2]{}, hit_files_roots[2]{},
+      hit_files_roots_item[2][16]{}, hit_files_up[2]{}, hit_files_home[2]{},
+      hit_files_refresh[2]{}, hit_files_input[2]{}, hit_files_browse[2]{},
+      hit_files_crumb[2][8]{}, hit_files_select_all[2]{},
+      hit_files_entry[2][12]{};
+  bool hit_files_entry_box[2][12]{};  ///< row k drew the checkbox
+  D2D1_RECT_F hit_files_task_detail[4]{}, hit_files_task_cancel[4]{},
+      hit_files_task_row[4]{}, hit_files_task_area{}, hit_files_list_area{};
+  /// F10 clipboard-files card in the remote pane.
   D2D1_RECT_F hit_clipboard_receive_all{}, hit_clipboard_item[8]{};
   uint32_t clipboard_item_id[8]{};
-  D2D1_RECT_F hit_local_roots{}, hit_local_roots_item[16]{},
-      hit_local_input{}, hit_local_browse{}, hit_local_crumb[8]{},
-      hit_local_select_all{}, hit_local_action{};
-  bool hit_files_entry_box[12]{};  ///< row k drew the checkbox
   // Delayed tooltips, matching the web's `title` attributes.
   int tip_id = -1;
   int tip_candidate = -1;
@@ -1977,7 +1981,7 @@ void native_log(const std::wstring& text) {
 
 /// Version of this native shell (shipped together with the core). Bump it in
 /// the same commit that tags a release.
-constexpr wchar_t kNativeVersion[] = L"0.14.6";
+constexpr wchar_t kNativeVersion[] = L"0.14.7";
 constexpr wchar_t kReleasesApi[] =
     L"https://api.github.com/repos/Antruly/molink/releases/latest";
 
@@ -2523,6 +2527,7 @@ void start_connect(const std::wstring& target, const std::wstring& code) {
   g.seen_feature_error_seq = 0;
   g.slow_frame.reset();
   g.slow_watermark_shown = false;
+  g.files_remote_requested = false;
   // A reconnect keeps the last decoded frame on screen (the web leaves the
   // final picture under its disconnected overlay); a fresh connect clears it.
   if (!g.reconnecting) {
@@ -3248,6 +3253,7 @@ void stop_reconnect() {
   g.session_was_live = false;
   g.slow_frame.reset();
   g.slow_watermark_shown = false;
+  g.files_remote_requested = false;
   // The centered overlay now owns the state; drop the duplicate banner.
   g.connect_error.clear();
   // A worker may be mid-connect: invalidate its result so it cannot reopen
@@ -5923,6 +5929,7 @@ void close_session_tab() {
   g.retry_at = 0;
   g.slow_frame.reset();
   g.slow_watermark_shown = false;
+  g.files_remote_requested = false;
   g.tab = 0;
   g.session_open = false;
   g.immersive = false;
@@ -6174,7 +6181,10 @@ bool session_click(float x, float y) {
       if (g.local_path.empty() && g.local_entries.empty()) {
         local_browse(home_directory());
       }
-      if (g.files_tab == 1) request_files_browse();
+      if (g.session != nullptr && g.session->live() &&
+          !g.files_remote_requested) {
+        request_files_browse();
+      }
     }
     return true;
   }
@@ -7718,7 +7728,8 @@ void paint(HWND window) {
       drawer_w = (std::max)(drawer_w, 340.0f * g.chat_anim);
     }
     if (g.files_open && g.files_anim > 0.01f) {
-      drawer_w = (std::max)(drawer_w, 380.0f * g.files_anim);
+      drawer_w = (std::max)(
+          drawer_w, molink::files::files_drawer_width(w) * g.files_anim);
     }
     if (drawer_w > 0) {
       content_right = (std::min)(content_right, w - drawer_w - 16);
@@ -8184,6 +8195,7 @@ std::wstring transfer_error_text(const std::wstring& raw, bool download) {
 void request_files_browse_path(const std::wstring& path) {
   if (g.session == nullptr || !g.session->live()) return;
   g.files_loading = true;
+  g.files_remote_requested = true;
   g.files_error.clear();
   g.files_roots_open = false;
   g.files_input = path;
@@ -8308,7 +8320,7 @@ void send_upload_roots(const std::vector<molink::files::walk_root>& roots,
   if (sent + dirs > 0) {
     g.files_open = true;
     g.chat_open = false;
-    g.files_tab = 0;
+    g.files_active_pane = 0;
   }
   if (plan.truncated) {
     show_toast(kWalkTruncated);
@@ -8393,7 +8405,7 @@ void receive_remote_selection() {
   }
   g.files_open = true;
   g.chat_open = false;
-  g.files_tab = 1;
+  g.files_active_pane = 1;
 }
 
 /// One dropped/picked path (file or folder) goes through the same recursive
@@ -8433,6 +8445,12 @@ void add_transfer_batch(const std::vector<std::wstring>& paths) {
 void handle_file_events() {
   if (g.session == nullptr) return;
   g.session->pump_files();
+  // The dual-pane drawer always shows the remote pane; open it lazily once
+  // per session instead of waiting for the old “接收” tab click.
+  if (g.files_open && g.session->live() && !g.files_remote_requested &&
+      !g.files_loading) {
+    request_files_browse();
+  }
   // A clipboard pull advances one 256 KiB range per reply; repaint the
   // drawer's per-file rows while bytes are still moving.
   if (g.session->clipboard_pull_active()) {
@@ -8446,7 +8464,7 @@ void handle_file_events() {
                  0);
       g.files_open = true;
       g.chat_open = false;
-      g.files_tab = 1;
+      g.files_active_pane = 1;
       InvalidateRect(g.window, nullptr, FALSE);
       continue;
     }
@@ -8522,7 +8540,7 @@ void handle_file_events() {
       // The host started sending a file: show the receive tab like the web.
       g.files_open = true;
       g.chat_open = false;
-      g.files_tab = 1;
+      g.files_active_pane = 1;
       show_toast(tr("toast.receiving") + L" " + event.name);
       InvalidateRect(g.window, nullptr, FALSE);
     } else if (event.action == L"downloaded") {
@@ -9882,12 +9900,443 @@ const wchar_t* block_reason_text(molink::files::transfer_block reason,
   return upload ? files_text::kSendToHint : files_text::kReceiveFromHint;
 }
 
-/// File drawer, copied from the web's FileTransferPanel: 380 px, right edge,
-/// a local and a remote browser plus the aggregate task list.
+struct file_row_view {
+  std::wstring name;
+  bool dir = false;
+  uint64_t size = 0;
+  std::wstring path;  ///< roots view: absolute path to open
+};
+
+std::vector<file_row_view> collect_file_rows(int which) {
+  std::vector<file_row_view> rows;
+  if (which == 1) {
+    rows.reserve(g.files_entries.size());
+    for (const molink::net::file_listing_entry& entry : g.files_entries) {
+      rows.push_back({entry.name, entry.dir, entry.size, entry.path});
+    }
+  } else {
+    rows.reserve(g.local_entries.size());
+    for (const app_state::local_entry& entry : g.local_entries) {
+      rows.push_back({entry.name, entry.dir, entry.size, entry.path});
+    }
+  }
+  return rows;
+}
+
+molink::files::transfer_block upload_block_now() {
+  const bool has_source = !g.local_path.empty() || !g.local_entries.empty();
+  const bool has_target =
+      !g.files_path.empty() && g.files_error.empty() && can_send_files();
+  return molink::files::upload_block_reason(g.local_selection.size(),
+                                            has_source, has_target,
+                                            uploads_busy());
+}
+
+molink::files::transfer_block download_block_now() {
+  return molink::files::download_block_reason(g.files_selection.size(),
+                                               downloads_busy());
+}
+
+D2D1_COLOR_F danger_color() {
+  return g.theme == &kLight ? D2D1::ColorF(0xc0392b)
+                            : D2D1::ColorF(0xff8f87);
+}
+
+/// Draws one of the two panes: header (label, roots, up/home/refresh), path
+/// box, breadcrumbs, select-all, optional remote clipboard card and the row
+/// list. Local is pane 0, remote is pane 1.
+void draw_file_pane(int which, const molink::files::panel_rect& area) {
+  using namespace molink::files;
+  const bool remote = which == 1;
+  const bool active = g.files_active_pane == which;
+  const D2D1_COLOR_F danger = danger_color();
+
+  g.hit_files_roots[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_up[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_home[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_refresh[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_input[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_browse[which] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_select_all[which] = D2D1::RectF(0, 0, 0, 0);
+  for (int i = 0; i < 8; ++i) {
+    g.hit_files_crumb[which][i] = D2D1::RectF(0, 0, 0, 0);
+  }
+  for (int i = 0; i < 16; ++i) {
+    g.hit_files_roots_item[which][i] = D2D1::RectF(0, 0, 0, 0);
+  }
+  for (int i = 0; i < 12; ++i) {
+    g.hit_files_entry[which][i] = D2D1::RectF(0, 0, 0, 0);
+    g.hit_files_entry_box[which][i] = false;
+  }
+  if (area.empty()) {
+    g.hit_files_pane[which] = D2D1::RectF(0, 0, 0, 0);
+    return;
+  }
+
+  const D2D1_RECT_F pane =
+      D2D1::RectF(area.left, area.top, area.right, area.bottom);
+  g.hit_files_pane[which] = pane;
+  fill_round(g.target, pane, 10,
+             D2D1::ColorF(g.theme->panel.r, g.theme->panel.g,
+                          g.theme->panel.b, 0.35f));
+  stroke_round(g.target, pane, 10,
+               active ? g.theme->line : g.theme->line_soft, 1.0f);
+
+  const float x0 = pane.left + 8;
+  const float x1 = pane.right - 8;
+  float y = pane.top + 8;
+  if (x1 - x0 < 80 || pane.bottom - pane.top < 58) return;
+
+  std::vector<file_row_view> rows = collect_file_rows(which);
+  const std::wstring& path = remote ? g.files_path : g.local_path;
+  std::wstring& input = remote ? g.files_input : g.local_input;
+  size_t& caret = remote ? g.files_caret : g.local_caret;
+  const std::wstring& error = remote ? g.files_error : g.local_error;
+  const bool loading = remote && g.files_loading;
+  const bool truncated = remote && g.files_truncated;
+  const std::vector<molink::net::file_listing_root>& roots =
+      remote ? g.files_roots : g.local_roots;
+  int& scroll = remote ? g.files_scroll : g.local_scroll;
+  molink::files::selection_model& selection =
+      remote ? g.files_selection : g.local_selection;
+
+  // ---- header: label + roots + up/home/refresh ---------------------------
+  text(g.target, g.small_left,
+       remote ? files_text::kRemoteLabel : files_text::kLocalLabel,
+       D2D1::RectF(x0, y, x0 + 40, y + 24),
+       active ? g.theme->accent : g.theme->muted);
+
+  const D2D1_RECT_F refresh =
+      D2D1::RectF(x1 - 22, y + 1, x1, y + 23);
+  const D2D1_RECT_F home =
+      D2D1::RectF(refresh.left - 24, y + 1, refresh.left - 2, y + 23);
+  const D2D1_RECT_F up =
+      D2D1::RectF(home.left - 24, y + 1, home.left - 2, y + 23);
+  g.hit_files_up[which] = up;
+  g.hit_files_home[which] = home;
+  g.hit_files_refresh[which] = refresh;
+  for (const D2D1_RECT_F* button : {&up, &home, &refresh}) {
+    if (inside(*button, g.hover_x, g.hover_y)) {
+      fill_round(g.target, *button, 6, g.theme->panel);
+    }
+  }
+  const bool up_enabled = !path.empty() && !(remote && g.files_loading);
+  draw_icon(g.target, icon::arrow_up_right, up.left + 11, up.top + 11,
+            up_enabled ? g.theme->muted : g.theme->line);
+  draw_icon(g.target, icon::monitor, home.left + 11, home.top + 11,
+            g.theme->muted);
+  draw_icon(g.target, icon::rotate, refresh.left + 11, refresh.top + 11,
+            g.theme->muted);
+  note_tip(1900 + which * 10 + 0, files_text::kUp, up,
+           inside(up, g.hover_x, g.hover_y));
+  note_tip(1900 + which * 10 + 1,
+           remote ? files_text::kHomeRemote : files_text::kHomeLocal, home,
+           inside(home, g.hover_x, g.hover_y));
+  note_tip(1900 + which * 10 + 2, files_text::kRefresh, refresh,
+           inside(refresh, g.hover_x, g.hover_y));
+
+  const float roots_left = x0 + 44;
+  const float roots_right = up.left - 6;
+  if (roots_right - roots_left >= 44) {
+    const D2D1_RECT_F roots_button =
+        D2D1::RectF(roots_left, y, roots_right, y + 24);
+    g.hit_files_roots[which] = roots_button;
+    std::wstring root_name = files_text::kRoots;
+    if (!path.empty()) {
+      const std::wstring active_root = active_root_path(path, roots);
+      if (!active_root.empty()) {
+        for (const molink::net::file_listing_root& root : roots) {
+          if (root.path == active_root) {
+            root_name = root_label(root);
+            break;
+          }
+        }
+      }
+    }
+    const size_t max_chars = static_cast<size_t>(
+        (std::max)(4.0f, (roots_button.right - roots_button.left - 24) / 7.0f));
+    if (root_name.size() > max_chars) {
+      root_name = root_name.substr(0, max_chars - 1) + L"…";
+    }
+    fill_round(g.target, roots_button, 6, g.theme->panel);
+    stroke_round(g.target, roots_button, 6, g.theme->line_soft, 1.0f);
+    text(g.target, g.small_left, root_name,
+         D2D1::RectF(roots_button.left + 7, roots_button.top,
+                     roots_button.right - 16, roots_button.bottom),
+         g.theme->ink);
+    draw_icon(g.target, icon::chevron_down, roots_button.right - 10,
+              roots_button.top + 12, g.theme->muted);
+    note_tip(1910 + which, files_text::kRoots, roots_button,
+             inside(roots_button, g.hover_x, g.hover_y));
+  }
+
+  // ---- path box + browse ------------------------------------------------
+  y += 28;
+  const D2D1_RECT_F browse_rect =
+      D2D1::RectF(x1 - 46, y, x1, y + 24);
+  const D2D1_RECT_F input_rect =
+      D2D1::RectF(x0, y, browse_rect.left - 6, y + 24);
+  g.hit_files_input[which] = input_rect;
+  g.hit_files_browse[which] = browse_rect;
+  const int focus_field = remote ? 30 : 31;
+  const bool focused = g.focus_field == focus_field;
+  fill_round(g.target, input_rect, 6, g.theme->panel);
+  stroke_round(g.target, input_rect, 6,
+               focused ? g.theme->accent
+                       : (!error.empty() ? danger : g.theme->line_soft),
+               1.0f);
+  if (focused && g.sel_field == focus_field && g.sel_start < g.sel_end) {
+    const float tx0 = input_rect.left + 7;
+    const float xa =
+        tx0 + measure_text(g.mono_small, input.substr(0, g.sel_start));
+    const float xb =
+        tx0 + measure_text(g.mono_small, input.substr(0, g.sel_end));
+    fill_round(g.target,
+               D2D1::RectF(xa, input_rect.top + 4, xb, input_rect.bottom - 4),
+               2, D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
+                               g.theme->accent.b, 0.22f));
+  }
+  const std::wstring shown_input =
+      input.empty() && !focused
+          ? (remote ? files_text::kPathPlaceholderRemote
+                    : files_text::kPathPlaceholderLocal)
+          : input;
+  text(g.target, g.mono_small, shown_input,
+       D2D1::RectF(input_rect.left + 7, input_rect.top,
+                   input_rect.right - 6, input_rect.bottom),
+       input.empty() && !focused ? g.theme->muted : g.theme->ink);
+  if (focused && g.caret_on) {
+    const float caret_x =
+        input_rect.left + 7 + measure_text(g.mono_small, input.substr(0, caret));
+    line(g.target, caret_x, input_rect.top + 5, caret_x,
+         input_rect.bottom - 5, g.theme->accent, 1.0f);
+  }
+  fill_round(g.target, browse_rect, 6,
+             inside(browse_rect, g.hover_x, g.hover_y) ? g.theme->accent_soft
+                                                       : g.theme->panel);
+  text(g.target, g.small, files_text::kBrowse, browse_rect, g.theme->ink);
+
+  // ---- breadcrumbs ------------------------------------------------------
+  y += 28;
+  const float crumb_y = y;
+  float crumb_x = x0;
+  if (!path.empty()) {
+    const std::vector<molink::files::path_crumb> crumbs =
+        molink::files::path_crumbs(utf8_of(path));
+    int slot = 0;
+    for (size_t i = 0; i < crumbs.size() && slot < 8; ++i) {
+      const std::wstring name = wide_of(crumbs[i].name);
+      const float text_w = measure_text(g.tiny, name);
+      if (i > 0) {
+        text(g.target, g.tiny, L"›",
+             D2D1::RectF(crumb_x, crumb_y, crumb_x + 10, crumb_y + 16),
+             g.theme->line);
+        crumb_x += 10;
+      }
+      if (crumb_x + text_w + 6 > x1) break;
+      const D2D1_RECT_F crumb =
+          D2D1::RectF(crumb_x, crumb_y, crumb_x + text_w + 6,
+                      crumb_y + 16);
+      if (inside(crumb, g.hover_x, g.hover_y)) {
+        fill_round(g.target, crumb, 4, g.theme->panel);
+      }
+      text(g.target, g.tiny, name, crumb, g.theme->muted);
+      g.hit_files_crumb[which][slot++] = crumb;
+      crumb_x += text_w + 8;
+    }
+  } else {
+    text(g.target, g.tiny, files_text::kRootsShort,
+         D2D1::RectF(crumb_x, crumb_y, crumb_x + 24, crumb_y + 16),
+         g.theme->muted);
+  }
+  y += 20;
+
+  // ---- F10 clipboard-files card (remote pane) ---------------------------
+  if (remote && g.session != nullptr && g.session->authenticated()) {
+    const molink::clipboard_out::offer_card clip_card =
+        g.session->clipboard_offer_card();
+    if (clip_card.can_receive_all()) {
+      const int shown =
+          (std::min)(8, static_cast<int>(clip_card.files.size()));
+      const float clip_row_h = 22.0f;
+      const float card_h =
+          28.0f + shown * clip_row_h +
+          (clip_card.omitted > 0 ? 16.0f : 0.0f) +
+          (clip_card.nested_rdp ? 16.0f : 0.0f);
+      const D2D1_RECT_F card = D2D1::RectF(x0, y, x1, y + card_h);
+      fill_round(g.target, card, 8,
+                 D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
+                              g.theme->accent.b, 0.07f));
+      stroke_round(g.target, card, 8,
+                   D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
+                                g.theme->accent.b, 0.38f),
+                   1.0f);
+      draw_icon(g.target, icon::clipboard, card.left + 14, card.top + 14,
+                g.theme->accent);
+      text(g.target, g.small_left, trc("files.clipboardTitle"),
+           D2D1::RectF(card.left + 26, card.top + 3,
+                       (std::min)(card.left + 190.0f, card.right - 90),
+                       card.top + 24),
+           g.theme->accent);
+      text(g.target, g.tiny, std::to_wstring(clip_card.files.size()),
+           D2D1::RectF(card.right - 104, card.top + 6, card.right - 80,
+                       card.top + 23),
+           g.theme->muted);
+      const D2D1_RECT_F receive_all =
+          D2D1::RectF(card.right - 76, card.top + 5, card.right - 8,
+                      card.top + 24);
+      const bool receive_hover = inside(receive_all, g.hover_x, g.hover_y);
+      fill_round(g.target, receive_all, 6,
+                 receive_hover ? g.theme->accent_soft : g.theme->panel);
+      stroke_round(g.target, receive_all, 6, g.theme->accent, 1.0f);
+      text(g.target, g.tiny, trc("files.receiveAll"), receive_all,
+           g.theme->accent);
+      note_tip(2000, trc("files.receiveAll"), receive_all, receive_hover);
+      g.hit_clipboard_receive_all = receive_all;
+
+      float cy = card.top + 27;
+      for (int i = 0; i < shown; ++i) {
+        const molink::clipboard_out::offer_card_file& file =
+            clip_card.files[static_cast<size_t>(i)];
+        const D2D1_RECT_F row =
+            D2D1::RectF(card.left + 6, cy, card.right - 6, cy + clip_row_h);
+        const bool hovered = inside(row, g.hover_x, g.hover_y);
+        if (hovered) fill_round(g.target, row, 5, g.theme->panel);
+        draw_icon(g.target, icon::clipboard, row.left + 11, cy + 11,
+                  g.theme->muted);
+        text(g.target, g.tiny, wide_of(file.name),
+             D2D1::RectF(row.left + 24, cy, row.right - 108, cy + clip_row_h),
+             g.theme->ink);
+        text(g.target, g.small_right, format_bytes(file.size),
+             D2D1::RectF(row.right - 104, cy, row.right - 48, cy + clip_row_h),
+             g.theme->muted);
+        text(g.target, g.tiny, trc("files.clipboardRowReceive"),
+             D2D1::RectF(row.right - 44, cy, row.right - 6, cy + clip_row_h),
+             hovered ? g.theme->accent : g.theme->muted);
+        note_tip(2010 + i, trc("files.clipboardRowReceive"), row, hovered);
+        g.hit_clipboard_item[i] = row;
+        g.clipboard_item_id[i] = file.id;
+        cy += clip_row_h;
+      }
+      if (clip_card.omitted > 0) {
+        text(g.target, g.tiny,
+             L"另有 " + std::to_wstring(clip_card.omitted) +
+                 L" 个文件超出上限",
+             D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
+             danger);
+        cy += 16;
+      }
+      if (clip_card.nested_rdp) {
+        text(g.target, g.tiny, trc("files.clipboardNested"),
+             D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
+             g.theme->muted);
+      }
+      y += card_h + 4;
+    }
+  }
+
+  // ---- select all + count ----------------------------------------------
+  const D2D1_RECT_F select_all =
+      D2D1::RectF(x0, y, x1, y + 18);
+  g.hit_files_select_all[which] = select_all;
+  const bool all_selected = selection.all_selected(rows.size());
+  const D2D1_RECT_F select_box =
+      D2D1::RectF(select_all.left + 1, select_all.top + 2,
+                  select_all.left + 13, select_all.top + 14);
+  draw_checkbox(select_box, all_selected, !rows.empty());
+  text(g.target, g.small_left, files_text::kSelectAll,
+       D2D1::RectF(select_box.right + 6, select_all.top,
+                   select_all.left + 70, select_all.bottom),
+       g.theme->muted);
+  if (!selection.empty()) {
+    text(g.target, g.tiny, files_text::SelectedCount(selection.size()),
+         D2D1::RectF(select_all.left + 72, select_all.top,
+                     select_all.left + 170, select_all.bottom),
+         g.theme->accent);
+  }
+  if (truncated && x1 - x0 > 280) {
+    text(g.target, g.tiny, files_text::kTruncated,
+         D2D1::RectF(x1 - 142, select_all.top, x1, select_all.bottom),
+         danger);
+  }
+  y += 22;
+
+  // ---- list -------------------------------------------------------------
+  float ry = y;
+  if (!error.empty()) {
+    text(g.target, g.small_left, error,
+         D2D1::RectF(x0, ry, x1, ry + 20), danger);
+    ry += 20;
+  }
+  if (loading) {
+    text(g.target, g.small_left, files_text::kLoading,
+         D2D1::RectF(x0, ry, x1, ry + 18), g.theme->muted);
+    ry += 18;
+  }
+  const float footer_h = 18.0f;
+  const float list_bottom = pane.bottom - footer_h - 4;
+  const int total = static_cast<int>(rows.size());
+  const float list_room = list_bottom - ry;
+  const int capacity =
+      list_room < 20.0f
+          ? 0
+          : (std::max)(1, (std::min)(12, static_cast<int>(list_room / 26.0f)));
+  scroll = (std::max)(0, (std::min)(scroll, (std::max)(0, total - capacity)));
+  if (total == 0 && error.empty() && !loading) {
+    text(g.target, g.small, files_text::kEmptyFolder,
+         D2D1::RectF(x0, ry, x1, ry + 20), g.theme->muted);
+  } else {
+    for (int k = 0; k < capacity && scroll + k < total; ++k) {
+      const int index = scroll + k;
+      const file_row_view& row = rows[static_cast<size_t>(index)];
+      const D2D1_RECT_F row_rect =
+          D2D1::RectF(x0, ry, x1, ry + 24);
+      const bool hovered = inside(row_rect, g.hover_x, g.hover_y);
+      const bool selected = selection.contains(static_cast<size_t>(index));
+      if (selected) {
+        fill_round(g.target, row_rect, 6, g.theme->accent_soft);
+      } else if (hovered) {
+        fill_round(g.target, row_rect, 6, g.theme->panel);
+      }
+      const D2D1_RECT_F box =
+          D2D1::RectF(x0 + 8, ry + 6, x0 + 20, ry + 18);
+      draw_checkbox(box, selected, true);
+      draw_icon(g.target, row.dir ? icon::folder : icon::clipboard,
+                x0 + 32, ry + 12,
+                row.dir ? g.theme->accent : g.theme->muted);
+      text(g.target, g.small_left, row.name,
+           D2D1::RectF(x0 + 44, ry, x1 - 62, ry + 24), g.theme->ink);
+      if (!row.dir) {
+        text(g.target, g.small_right, format_bytes(row.size),
+             D2D1::RectF(x1 - 60, ry, x1 - 4, ry + 24), g.theme->muted);
+      }
+      g.hit_files_entry[which][k] = row_rect;
+      g.hit_files_entry_box[which][k] = true;
+      ry += 26;
+    }
+  }
+
+  // ---- per-pane action reason (keeps F8's explanation next to the side) --
+  const transfer_block block =
+      remote ? download_block_now() : upload_block_now();
+  const wchar_t* reason_text = block_reason_text(block, !remote);
+  const bool reason_danger =
+      block == transfer_block::busy || block == transfer_block::no_target ||
+      block == transfer_block::no_source;
+  text(g.target, g.tiny, reason_text,
+       D2D1::RectF(x0, pane.bottom - footer_h - 2, x1,
+                   pane.bottom - 3),
+       reason_danger ? danger : g.theme->muted);
+}
+
+/// File drawer, copied from the Web FileTransferPanel: right-edge overlay
+/// with local | actions | remote panes (stacked when narrow) plus the
+/// aggregate task list.
 void draw_files_drawer(float w, float h) {
   if (!g.files_open && g.files_anim <= 0.01f) return;
+  using namespace molink::files;
   const float e = clampf(g.files_anim, 0.0f, 1.0f);
-  const float width = 380;
+  const float width = files_drawer_width(w);
   const float top = g.immersive ? 0.0f : 79.0f;
   const float left = w - width * e;
   const D2D1_RECT_F panel = D2D1::RectF(left, top, left + width, h);
@@ -9913,28 +10362,10 @@ void draw_files_drawer(float w, float h) {
                     icon::close, false,
                     inside(g.hit_files_close, g.hover_x, g.hover_y));
 
-  // 发送 / 接收 tabs (the web's FileTransferPanel tabs).
-  const wchar_t* tab_labels[2] = {L"发送", L"接收"};
-  for (int i = 0; i < 2; ++i) {
-    const D2D1_RECT_F tab =
-        D2D1::RectF(panel.left + 16 + i * 82, panel.top + 50,
-                    panel.left + 16 + i * 82 + 76, panel.top + 76);
-    const bool active = g.files_tab == i;
-    const bool hovered = inside(tab, g.hover_x, g.hover_y);
-    fill_round(g.target, tab, 13,
-               active ? g.theme->accent_soft
-                      : D2D1::ColorF(g.theme->panel.r, g.theme->panel.g,
-                                     g.theme->panel.b, hovered ? 1.0f : 0.0f));
-    text(g.target, g.label12, tab_labels[i], tab,
-         active ? g.theme->accent
-                : (hovered ? g.theme->ink : g.theme->muted));
-    g.hit_files_tab[i] = tab;
-  }
+  const D2D1_COLOR_F danger = danger_color();
 
-  const D2D1_COLOR_F danger = g.theme == &kLight
-                                  ? D2D1::ColorF(0xc0392b)
-                                  : D2D1::ColorF(0xff8f87);
-
+  g.hit_files_action[0] = D2D1::RectF(0, 0, 0, 0);
+  g.hit_files_action[1] = D2D1::RectF(0, 0, 0, 0);
   g.hit_clipboard_receive_all = D2D1::RectF(0, 0, 0, 0);
   for (int i = 0; i < 8; ++i) {
     g.hit_clipboard_item[i] = D2D1::RectF(0, 0, 0, 0);
@@ -9969,376 +10400,87 @@ void draw_files_drawer(float w, float h) {
   }
 
   // ---------------------------------------------------------------- layout
-  const float content_top = panel.top + 88;
+  const float content_top = panel.top + 52;
   const float bottom = panel.bottom - 8;
-  const float action_h = 32;
-  const float action_top = bottom - action_h;
-  const float reason_top = action_top - 18;
-
-  // F10 clipboard-files card in the receive tab: the host's
-  // `clipboard-sync.files` selection with one "receive all" and a per-row
-  // pull action, matching the Web FileTransferPanel card.
-  const bool remote = g.files_tab == 1;
-  molink::clipboard_out::offer_card clip_card;
-  if (remote && g.session != nullptr && g.session->authenticated()) {
-    clip_card = g.session->clipboard_offer_card();
-  }
-  const bool show_clip_card = remote && clip_card.can_receive_all();
-  const float clip_card_top = content_top + 78;
-  const float clip_row_h = 22;
-  float clip_card_h = 0;
-  if (show_clip_card) {
-    clip_card_h = 28.0f +
-                  static_cast<float>(clip_card.files.size()) * clip_row_h +
-                  (clip_card.omitted > 0 ? 16.0f : 0.0f) +
-                  (clip_card.nested_rdp ? 16.0f : 0.0f);
-  }
-  const float clip_shift = show_clip_card ? clip_card_h + 6.0f : 0.0f;
-  const float list_header_top = content_top + 98 + clip_shift;
+  const bool stacked_window =
+      panel.right - panel.left < molink::files::kDualPaneMinWidth;
   float task_h = 0;
-  if (!tasks.empty()) {
-    task_h = (std::min)(200.0f, 26.0f + tasks.size() * 54.0f);
-    const float room = reason_top - 6 - list_header_top - 60;
-    if (room < task_h) task_h = (std::max)(0.0f, room);
-  }
-  const float task_top = reason_top - 6 - task_h;
-  const float list_bottom =
-      task_h > 0 ? task_top - 8 : reason_top - 6;
-
-  // The current tab's rows, normalised so both panes draw the same way.
-  struct row_view {
-    std::wstring name;
-    bool dir = false;
-    uint64_t size = 0;
-    std::wstring path;  ///< roots view: the absolute path to open
-  };
-  std::vector<row_view> rows;
-  if (remote) {
-    for (const molink::net::file_listing_entry& entry : g.files_entries) {
-      rows.push_back({entry.name, entry.dir, entry.size, entry.path});
+  {
+    // Keep both stacked panes tall enough for their header/path/select rows;
+    // the aggregate task strip only takes space that is genuinely spare.
+    float max_task_h = (bottom - content_top) * 0.40f;
+    if (stacked_window) {
+      const float spare =
+          (bottom - content_top) -
+          (2.0f * 152.0f + molink::files::kDualPaneActionHeight +
+           2.0f * molink::files::kDualPaneGap +
+           2.0f * molink::files::kDualPanePadding) -
+          8.0f;
+      max_task_h = (std::min)(max_task_h, spare);
     }
-  } else {
-    for (const app_state::local_entry& entry : g.local_entries) {
-      rows.push_back({entry.name, entry.dir, entry.size, entry.path});
+    if (!tasks.empty() && bottom - content_top > 140.0f &&
+        max_task_h >= 44.0f) {
+      task_h = (std::min)(180.0f, 26.0f + tasks.size() * 54.0f);
+      if (task_h > max_task_h) task_h = (std::max)(44.0f, max_task_h);
     }
   }
-  const std::wstring& path = remote ? g.files_path : g.local_path;
-  std::wstring& input = remote ? g.files_input : g.local_input;
-  size_t& caret = remote ? g.files_caret : g.local_caret;
-  const std::wstring& error = remote ? g.files_error : g.local_error;
-  const bool loading = remote && g.files_loading;
-  const bool truncated = remote && g.files_truncated;
-  const std::vector<molink::net::file_listing_root>& roots =
-      remote ? g.files_roots : g.local_roots;
-  bool& roots_open = remote ? g.files_roots_open : g.local_roots_open;
-  int& scroll = remote ? g.files_scroll : g.local_scroll;
-  molink::files::selection_model& selection =
-      remote ? g.files_selection : g.local_selection;
+  const float task_top = bottom - task_h;
+  const float panes_bottom = task_h > 0 ? task_top - 8 : bottom;
+  const dual_pane_layout layout =
+      layout_dual_pane(panel.left, content_top, panel.right, panes_bottom,
+                       collapsed_pane::none);
 
-  // ------------------------------------------------------------- toolbar
-  const D2D1_RECT_F roots_button =
-      D2D1::RectF(panel.left + 16, content_top, panel.left + 120,
-                  content_top + 24);
-  g.hit_files_roots = roots_button;
-  std::wstring root_name = files_text::kRoots;
-  if (!path.empty()) {
-    const std::wstring active = active_root_path(path, roots);
-    if (!active.empty()) {
-      for (const molink::net::file_listing_root& root : roots) {
-        if (root.path == active) {
-          root_name = root_label(root);
-          break;
-        }
+  // ----------------------------------------------------------------- panes
+  draw_file_pane(0, layout.local);
+  draw_file_pane(1, layout.remote);
+
+  // --------------------------------------------------------------- actions
+  const transfer_block upload_block = upload_block_now();
+  const transfer_block download_block = download_block_now();
+  if (!layout.actions.empty()) {
+    const D2D1_RECT_F act = D2D1::RectF(
+        layout.actions.left, layout.actions.top, layout.actions.right,
+        layout.actions.bottom);
+    const bool side = layout.mode == dual_layout_mode::side_by_side;
+    auto draw_action = [&](int index, const D2D1_RECT_F& r,
+                           const wchar_t* label, transfer_block block,
+                           bool upload) {
+      const bool enabled = block == transfer_block::none;
+      g.hit_files_action[index] = r;
+      fill_round(g.target, r, 8,
+                 enabled ? g.theme->accent_strong
+                         : D2D1::ColorF(g.theme->panel.r, g.theme->panel.g,
+                                        g.theme->panel.b, 0.85f));
+      if (enabled && inside(r, g.hover_x, g.hover_y)) {
+        stroke_round(g.target, r, 8, g.theme->accent, 1.0f);
       }
-    }
-  }
-  if (root_name.size() > 14) root_name = root_name.substr(0, 13) + L"…";
-  fill_round(g.target, roots_button, 6,
-             inside(roots_button, g.hover_x, g.hover_y) ? g.theme->panel
-                                                        : g.theme->panel);
-  stroke_round(g.target, roots_button, 6, g.theme->line_soft, 1.0f);
-  text(g.target, g.small_left, root_name,
-       D2D1::RectF(roots_button.left + 7, roots_button.top,
-                   roots_button.right - 18, roots_button.bottom),
-       g.theme->ink);
-  draw_icon(g.target, icon::chevron_down, roots_button.right - 10,
-            roots_button.top + 12, g.theme->muted);
-  note_tip(1900 + (remote ? 0 : 1), files_text::kRoots, roots_button,
-           inside(roots_button, g.hover_x, g.hover_y));
-
-  const D2D1_RECT_F up =
-      D2D1::RectF(panel.right - 90, content_top, panel.right - 66,
-                  content_top + 24);
-  const D2D1_RECT_F home =
-      D2D1::RectF(panel.right - 64, content_top, panel.right - 40,
-                  content_top + 24);
-  const D2D1_RECT_F refresh =
-      D2D1::RectF(panel.right - 38, content_top, panel.right - 14,
-                  content_top + 24);
-  g.hit_files_up = up;
-  g.hit_files_home = home;
-  g.hit_files_refresh = refresh;
-  for (const D2D1_RECT_F* button : {&up, &home, &refresh}) {
-    if (inside(*button, g.hover_x, g.hover_y)) {
-      fill_round(g.target, *button, 6, g.theme->panel);
-    }
-  }
-  const bool up_enabled = !path.empty() && !(remote && g.files_loading);
-  draw_icon(g.target, icon::arrow_up_right, up.left + 12, up.top + 12,
-            up_enabled ? g.theme->muted : g.theme->line);
-  draw_icon(g.target, icon::monitor, home.left + 12, home.top + 12,
-            g.theme->muted);
-  draw_icon(g.target, icon::rotate, refresh.left + 12, refresh.top + 12,
-            g.theme->muted);
-  note_tip(1910, files_text::kUp, up, inside(up, g.hover_x, g.hover_y));
-  note_tip(1911, remote ? files_text::kHomeRemote : files_text::kHomeLocal,
-           home, inside(home, g.hover_x, g.hover_y));
-  note_tip(1912, files_text::kRefresh, refresh,
-           inside(refresh, g.hover_x, g.hover_y));
-
-  // Path box + 浏览.
-  const D2D1_RECT_F input_rect =
-      D2D1::RectF(panel.left + 16, content_top + 30, panel.right - 66,
-                  content_top + 54);
-  const D2D1_RECT_F browse_rect =
-      D2D1::RectF(panel.right - 60, content_top + 30, panel.right - 16,
-                  content_top + 54);
-  // Both panes draw the same box; only the active tab's rect is hit-tested,
-  // but both are stored so caret placement and text selection work either way.
-  g.hit_files_input = input_rect;
-  g.hit_files_browse = browse_rect;
-  g.hit_local_input = input_rect;
-  g.hit_local_browse = browse_rect;
-  const int focus_field = remote ? 30 : 31;
-  const bool focused = g.focus_field == focus_field;
-  fill_round(g.target, input_rect, 6, g.theme->panel);
-  stroke_round(g.target, input_rect, 6,
-               focused ? g.theme->accent
-                       : (!error.empty() ? danger : g.theme->line_soft),
-               1.0f);
-  if (focused && g.sel_field == focus_field && g.sel_start < g.sel_end) {
-    const float x0 = input_rect.left + 7;
-    const float xa =
-        x0 + measure_text(g.mono_small, input.substr(0, g.sel_start));
-    const float xb =
-        x0 + measure_text(g.mono_small, input.substr(0, g.sel_end));
-    fill_round(g.target,
-               D2D1::RectF(xa, input_rect.top + 4, xb, input_rect.bottom - 4),
-               2, D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
-                               g.theme->accent.b, 0.22f));
-  }
-  const std::wstring shown_input =
-      input.empty() && !focused
-          ? (remote ? files_text::kPathPlaceholderRemote
-                    : files_text::kPathPlaceholderLocal)
-          : input;
-  text(g.target, g.mono_small, shown_input,
-       D2D1::RectF(input_rect.left + 7, input_rect.top,
-                   input_rect.right - 6, input_rect.bottom),
-       input.empty() && !focused ? g.theme->muted : g.theme->ink);
-  if (focused && g.caret_on) {
-    const float caret_x =
-        input_rect.left + 7 + measure_text(g.mono_small, input.substr(0, caret));
-    line(g.target, caret_x, input_rect.top + 5, caret_x, input_rect.bottom - 5,
-         g.theme->accent, 1.0f);
-  }
-  fill_round(g.target, browse_rect, 6,
-             inside(browse_rect, g.hover_x, g.hover_y) ? g.theme->accent_soft
-                                                       : g.theme->panel);
-  text(g.target, g.small, files_text::kBrowse, browse_rect, g.theme->ink);
-
-  // Breadcrumbs.
-  float crumb_x = panel.left + 16;
-  const float crumb_y = content_top + 60;
-  for (int i = 0; i < 8; ++i) g.hit_files_crumb[i] = D2D1::RectF(0, 0, 0, 0);
-  if (!path.empty()) {
-    const std::vector<molink::files::path_crumb> crumbs =
-        molink::files::path_crumbs(utf8_of(path));
-    int slot = 0;
-    for (size_t i = 0; i < crumbs.size() && slot < 8; ++i) {
-      const std::wstring name = wide_of(crumbs[i].name);
-      const float text_w = measure_text(g.tiny, name);
-      if (i > 0) {
-        text(g.target, g.tiny, L"›", D2D1::RectF(crumb_x, crumb_y,
-                                                crumb_x + 10, crumb_y + 16),
-             g.theme->line);
-        crumb_x += 10;
-      }
-      if (crumb_x + text_w + 6 > panel.right - 16) break;
-      const D2D1_RECT_F crumb =
-          D2D1::RectF(crumb_x, crumb_y, crumb_x + text_w + 6, crumb_y + 16);
-      if (inside(crumb, g.hover_x, g.hover_y)) {
-        fill_round(g.target, crumb, 4, g.theme->panel);
-      }
-      text(g.target, g.tiny, name, crumb, g.theme->muted);
-      g.hit_files_crumb[slot++] = crumb;
-      crumb_x += text_w + 8;
-    }
-  } else {
-    text(g.target, g.tiny, files_text::kRootsShort,
-         D2D1::RectF(crumb_x, crumb_y, crumb_x + 20, crumb_y + 16),
-         g.theme->muted);
-  }
-
-  // ------------------------------------------- clipboard-files card (F10)
-  if (show_clip_card) {
-    const D2D1_RECT_F card =
-        D2D1::RectF(panel.left + 16, clip_card_top, panel.right - 16,
-                    clip_card_top + clip_card_h);
-    fill_round(g.target, card, 8,
-               D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
-                            g.theme->accent.b, 0.07f));
-    stroke_round(g.target, card, 8,
-                 D2D1::ColorF(g.theme->accent.r, g.theme->accent.g,
-                              g.theme->accent.b, 0.38f),
-                 1.0f);
-    draw_icon(g.target, icon::clipboard, card.left + 14, card.top + 14,
-              g.theme->accent);
-    text(g.target, g.small_left, trc("files.clipboardTitle"),
-         D2D1::RectF(card.left + 26, card.top + 3, card.left + 190,
-                     card.top + 24),
-         g.theme->accent);
-    text(g.target, g.tiny, std::to_wstring(clip_card.files.size()),
-         D2D1::RectF(card.left + 150, card.top + 6, card.left + 180,
-                     card.top + 23),
-         g.theme->muted);
-    const D2D1_RECT_F receive_all =
-        D2D1::RectF(card.right - 76, card.top + 5, card.right - 8,
-                    card.top + 24);
-    const bool receive_hover =
-        inside(receive_all, g.hover_x, g.hover_y);
-    fill_round(g.target, receive_all, 6,
-               receive_hover ? g.theme->accent_soft : g.theme->panel);
-    stroke_round(g.target, receive_all, 6, g.theme->accent, 1.0f);
-    text(g.target, g.tiny, trc("files.receiveAll"), receive_all,
-         g.theme->accent);
-    note_tip(2000, trc("files.receiveAll"), receive_all, receive_hover);
-    g.hit_clipboard_receive_all = receive_all;
-
-    float cy = card.top + 27;
-    const std::size_t shown_rows =
-        (std::min)(clip_card.files.size(), static_cast<std::size_t>(8));
-    for (std::size_t i = 0; i < shown_rows; ++i) {
-      const molink::clipboard_out::offer_card_file& file =
-          clip_card.files[i];
-      const D2D1_RECT_F row =
-          D2D1::RectF(card.left + 6, cy, card.right - 6, cy + clip_row_h);
-      const bool hovered = inside(row, g.hover_x, g.hover_y);
-      if (hovered) fill_round(g.target, row, 5, g.theme->panel);
-      draw_icon(g.target, icon::clipboard, row.left + 11, cy + 11,
-                g.theme->muted);
-      text(g.target, g.tiny, wide_of(file.name),
-           D2D1::RectF(row.left + 24, cy, row.right - 112, cy + clip_row_h),
-           g.theme->ink);
-      text(g.target, g.small_right, format_bytes(file.size),
-           D2D1::RectF(row.right - 108, cy, row.right - 52, cy + clip_row_h),
-           g.theme->muted);
-      text(g.target, g.tiny, trc("files.clipboardRowReceive"),
-           D2D1::RectF(row.right - 48, cy, row.right - 6, cy + clip_row_h),
-           hovered ? g.theme->accent : g.theme->muted);
-      note_tip(2010 + static_cast<int>(i), trc("files.clipboardRowReceive"),
-               row, hovered);
-      g.hit_clipboard_item[i] = row;
-      g.clipboard_item_id[i] = file.id;
-      cy += clip_row_h;
-    }
-    if (clip_card.omitted > 0) {
-      text(g.target, g.tiny,
-           L"另有 " + std::to_wstring(clip_card.omitted) +
-               L" 个文件超出上限",
-           D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
-           danger);
-      cy += 16;
-    }
-    if (clip_card.nested_rdp) {
-      text(g.target, g.tiny, trc("files.clipboardNested"),
-           D2D1::RectF(card.left + 12, cy, card.right - 12, cy + 16),
-           g.theme->muted);
-    }
-  }
-
-  // Select all + selected count + truncation note.
-  const D2D1_RECT_F select_all =
-      D2D1::RectF(panel.left + 16, content_top + 78 + clip_shift,
-                  panel.right - 16, content_top + 96 + clip_shift);
-  g.hit_files_select_all = select_all;
-  const bool all_selected = selection.all_selected(rows.size());
-  const D2D1_RECT_F select_box =
-      D2D1::RectF(select_all.left + 1, select_all.top + 1,
-                  select_all.left + 13, select_all.top + 13);
-  draw_checkbox(select_box, all_selected, !rows.empty());
-  text(g.target, g.small_left, files_text::kSelectAll,
-       D2D1::RectF(select_box.right + 6, select_all.top,
-                   select_all.left + 70, select_all.bottom),
-       g.theme->muted);
-  if (!selection.empty()) {
-    text(g.target, g.tiny, files_text::SelectedCount(selection.size()),
-         D2D1::RectF(select_all.left + 72, select_all.top,
-                     select_all.left + 160, select_all.bottom),
-         g.theme->accent);
-  }
-  if (truncated) {
-    text(g.target, g.tiny, files_text::kTruncated,
-         D2D1::RectF(panel.right - 158, select_all.top, panel.right - 16,
-                     select_all.bottom),
-         danger);
-  }
-
-  // ------------------------------------------------------------------ list
-  for (int i = 0; i < 12; ++i) {
-    g.hit_files_entry[i] = D2D1::RectF(0, 0, 0, 0);
-    g.hit_files_entry_box[i] = false;
-  }
-  float ry = content_top + 98 + clip_shift;
-  if (!error.empty()) {
-    text(g.target, g.small_left, error,
-         D2D1::RectF(panel.left + 16, ry, panel.right - 16, ry + 20), danger);
-    ry += 20;
-  }
-  if (loading) {
-    text(g.target, g.small_left, files_text::kLoading,
-         D2D1::RectF(panel.left + 16, ry, panel.right - 16, ry + 18),
-         g.theme->muted);
-    ry += 18;
-  }
-  const int total = static_cast<int>(rows.size());
-  const int capacity = (std::max)(
-      1, (std::min)(12, static_cast<int>((list_bottom - ry) / 26)));
-  scroll = (std::max)(0, (std::min)(scroll, (std::max)(0, total - capacity)));
-  if (total == 0 && error.empty() && !loading) {
-    text(g.target, g.small, files_text::kEmptyFolder,
-         D2D1::RectF(panel.left + 16, ry, panel.right - 16, ry + 20),
-         g.theme->muted);
-  } else {
-    for (int k = 0; k < capacity && scroll + k < total; ++k) {
-      const int index = scroll + k;
-      const row_view& row = rows[index];
-      const D2D1_RECT_F row_rect =
-          D2D1::RectF(panel.left + 10, ry, panel.right - 10, ry + 24);
-      const bool hovered = inside(row_rect, g.hover_x, g.hover_y);
-      const bool selected = selection.contains(static_cast<size_t>(index));
-      if (selected) {
-        fill_round(g.target, row_rect, 6, g.theme->accent_soft);
-      } else if (hovered) {
-        fill_round(g.target, row_rect, 6, g.theme->panel);
-      }
-      const D2D1_RECT_F box =
-          D2D1::RectF(panel.left + 18, ry + 6, panel.left + 30, ry + 18);
-      draw_checkbox(box, selected, true);
-      draw_icon(g.target, row.dir ? icon::folder : icon::clipboard,
-                panel.left + 42, ry + 12,
-                row.dir ? g.theme->accent : g.theme->muted);
-      text(g.target, g.small_left, row.name,
-           D2D1::RectF(panel.left + 54, ry, panel.right - 78, ry + 24),
-           g.theme->ink);
-      if (!row.dir) {
-        text(g.target, g.small_right, format_bytes(row.size),
-             D2D1::RectF(panel.right - 74, ry, panel.right - 16, ry + 24),
-             g.theme->muted);
-      }
-      g.hit_files_entry[k] = row_rect;
-      g.hit_files_entry_box[k] = true;
-      ry += 26;
+      text(g.target, side ? g.tiny : g.small, label, r,
+           enabled ? D2D1::ColorF(0xffffff) : g.theme->muted);
+      note_tip(1920 + index, block_reason_text(block, upload), r,
+               inside(r, g.hover_x, g.hover_y));
+    };
+    if (side) {
+      const float bw = act.right - act.left;
+      const float bh = 54.0f;
+      const float total = bh * 2 + 8;
+      float by = (act.top + act.bottom - total) / 2.0f;
+      if (by < act.top) by = act.top;
+      draw_action(0, D2D1::RectF(act.left, by, act.left + bw, by + bh),
+                  files_text::kSendTo, upload_block, true);
+      draw_action(1,
+                  D2D1::RectF(act.left, by + bh + 8, act.left + bw,
+                              by + bh + 8 + bh),
+                  files_text::kReceiveFrom, download_block, false);
+    } else {
+      const float gap = 8.0f;
+      const float bh = 32.0f;
+      const float bw = (act.width() - gap) / 2.0f;
+      const float by = (act.top + act.bottom - bh) / 2.0f;
+      draw_action(0, D2D1::RectF(act.left, by, act.left + bw, by + bh),
+                  files_text::kSendTo, upload_block, true);
+      draw_action(1,
+                  D2D1::RectF(act.left + bw + gap, by, act.right, by + bh),
+                  files_text::kReceiveFrom, download_block, false);
     }
   }
 
@@ -10357,8 +10499,7 @@ void draw_files_drawer(float w, float h) {
          D2D1::RectF(panel.left + 16, task_top, panel.left + 90,
                      task_top + 18),
          g.theme->muted);
-    text(g.target, g.tiny,
-         files_text::TaskCount(tasks.size()),
+    text(g.target, g.tiny, files_text::TaskCount(tasks.size()),
          D2D1::RectF(panel.left + 76, task_top, panel.left + 140,
                      task_top + 18),
          g.theme->muted);
@@ -10396,8 +10537,7 @@ void draw_files_drawer(float w, float h) {
       const bool expanded = !failures.empty() && task_is_expanded(task.id);
       const float card_h =
           54.0f + (expanded ? (std::min)(3, static_cast<int>(failures.size())) *
-                                  17.0f +
-                                  4.0f
+                                  17.0f + 4.0f
                             : 0.0f);
       if (ty + card_h > task_top + task_h + 1) break;
       const D2D1_RECT_F card =
@@ -10420,9 +10560,9 @@ void draw_files_drawer(float w, float h) {
       text(g.target, g.small_left, task_name,
            D2D1::RectF(panel.left + 34, ty, panel.right - 86, ty + 20),
            g.theme->ink);
-      const bool active = summary.status ==
-                          molink::files::transfer_status::running;
-      if (active) {
+      const bool active_task = summary.status ==
+                               molink::files::transfer_status::running;
+      if (active_task) {
         const D2D1_RECT_F cancel =
             D2D1::RectF(panel.right - 28, ty + 5, panel.right - 12, ty + 21);
         if (inside(cancel, g.hover_x, g.hover_y)) {
@@ -10434,8 +10574,7 @@ void draw_files_drawer(float w, float h) {
                                                        : g.theme->muted);
         g.hit_files_task_cancel[slot] = cancel;
       }
-      text(g.target, g.tiny,
-           std::to_wstring(summary.percent) + L"%",
+      text(g.target, g.tiny, std::to_wstring(summary.percent) + L"%",
            D2D1::RectF(panel.right - 84, ty, panel.right - 32, ty + 18),
            g.theme->muted);
       const float bar_left = panel.left + 34;
@@ -10526,75 +10665,83 @@ void draw_files_drawer(float w, float h) {
     }
   }
 
-  // --------------------------------------------------------------- action
-  const size_t selected = selection.size();
-  const bool busy = remote ? downloads_busy() : uploads_busy();
-  const bool has_source = !g.local_path.empty() || !g.local_entries.empty();
-  const bool has_target =
-      !g.files_path.empty() && g.files_error.empty() && can_send_files();
-  const molink::files::transfer_block block =
-      remote ? molink::files::download_block_reason(selected, busy)
-             : molink::files::upload_block_reason(selected, has_source,
-                                                  has_target, busy);
-  const bool enabled = block == molink::files::transfer_block::none;
-  const D2D1_RECT_F action =
-      D2D1::RectF(panel.left + 16, action_top, panel.right - 16,
-                  action_top + action_h);
-  g.hit_files_action = action;
-  fill_round(g.target, action, 8,
-             enabled ? g.theme->accent_strong
-                     : D2D1::ColorF(g.theme->panel.r, g.theme->panel.g,
-                                    g.theme->panel.b, 0.85f));
-  if (enabled && inside(action, g.hover_x, g.hover_y)) {
-    stroke_round(g.target, action, 8, g.theme->accent, 1.0f);
-  }
-  text(g.target, g.label12,
-       remote ? files_text::kReceiveFrom : files_text::kSendTo, action,
-       enabled ? D2D1::ColorF(0xffffff) : g.theme->muted);
-  const wchar_t* reason_text = block_reason_text(block, !remote);
-  text(g.target, g.tiny, reason_text,
-       D2D1::RectF(panel.left + 16, reason_top, panel.right - 16,
-                   reason_top + 16),
-       block == molink::files::transfer_block::busy ||
-               block == molink::files::transfer_block::no_target ||
-               block == molink::files::transfer_block::no_source
-           ? danger
-           : g.theme->muted);
-  note_tip(1920 + (remote ? 0 : 1), reason_text, action,
-           inside(action, g.hover_x, g.hover_y));
-
-  // ------------------------------------------------------- roots dropdown
-  if (roots_open) {
+  // ------------------------------------------------------- roots dropdowns
+  for (int which = 0; which < 2; ++which) {
+    const bool open = which == 1 ? g.files_roots_open : g.local_roots_open;
+    if (!open) continue;
+    const std::vector<molink::net::file_listing_root>& roots =
+        which == 1 ? g.files_roots : g.local_roots;
+    const std::wstring& path = which == 1 ? g.files_path : g.local_path;
+    const D2D1_RECT_F anchor = g.hit_files_roots[which];
+    if (anchor.right - anchor.left <= 0) continue;
     const int count = 1 + static_cast<int>(roots.size());
+    const float menu_w = (std::min)(
+        220.0f, (std::max)(160.0f, panel.right - panel.left - 32));
     const float menu_h = count * 24.0f + 8.0f;
-    float menu_y = g.hit_files_roots.bottom + 4;
+    float menu_x = anchor.left;
+    if (menu_x + menu_w > panel.right - 8) menu_x = panel.right - 8 - menu_w;
+    if (menu_x < panel.left + 8) menu_x = panel.left + 8;
+    float menu_y = anchor.bottom + 4;
     if (menu_y + menu_h > panel.bottom - 8) {
-      menu_y = panel.bottom - 8 - menu_h;
+      menu_y = (std::max)(panel.top + 48, panel.bottom - 8 - menu_h);
     }
     const D2D1_RECT_F menu =
-        D2D1::RectF(g.hit_files_roots.left, menu_y,
-                    g.hit_files_roots.left + 220, menu_y + menu_h);
+        D2D1::RectF(menu_x, menu_y, menu_x + menu_w, menu_y + menu_h);
     shadow(g.target, *g.theme, menu, 10);
     fill_round(g.target, menu, 8, g.theme->surface);
     stroke_round(g.target, menu, 8, g.theme->line, 1.0f);
     for (int i = 0; i < count && i < 16; ++i) {
-      const D2D1_RECT_F item = D2D1::RectF(
-          menu.left + 4, menu.top + 4 + i * 24, menu.right - 4,
-          menu.top + 4 + (i + 1) * 24);
-      g.hit_files_roots_item[i] = item;
+      const D2D1_RECT_F item =
+          D2D1::RectF(menu.left + 4, menu.top + 4 + i * 24, menu.right - 4,
+                      menu.top + 4 + (i + 1) * 24);
+      g.hit_files_roots_item[which][i] = item;
       if (inside(item, g.hover_x, g.hover_y)) {
         fill_round(g.target, item, 5, g.theme->panel);
       }
-      const std::wstring label =
-          i == 0 ? files_text::kRoots : root_label(roots[i - 1]);
+      std::wstring label = i == 0 ? std::wstring(files_text::kRoots)
+                                  : root_label(roots[static_cast<size_t>(i - 1)]);
+      const size_t max_chars = static_cast<size_t>(
+          (std::max)(6.0f, (item.right - item.left - 12) / 7.0f));
+      if (label.size() > max_chars) {
+        label = label.substr(0, max_chars - 1) + L"…";
+      }
       text(g.target, g.small_left, label,
            D2D1::RectF(item.left + 6, item.top, item.right, item.bottom),
            i == 0 ? (path.empty() ? g.theme->accent : g.theme->ink)
                   : g.theme->ink);
     }
-  } else {
-    for (int i = 0; i < 16; ++i) {
-      g.hit_files_roots_item[i] = D2D1::RectF(0, 0, 0, 0);
+  }
+}
+
+void files_double_click(float x, float y) {
+  for (int which = 0; which < 2; ++which) {
+    if (!inside(g.hit_files_pane[which], x, y)) continue;
+    const bool remote = which == 1;
+    if (remote && (g.session == nullptr || !g.session->live())) return;
+    const size_t row_count =
+        remote ? g.files_entries.size() : g.local_entries.size();
+    for (int k = 0; k < 12; ++k) {
+      if (!inside(g.hit_files_entry[which][k], x, y)) continue;
+      const int index = (remote ? g.files_scroll : g.local_scroll) + k;
+      if (index < 0 || index >= static_cast<int>(row_count)) return;
+      const D2D1_RECT_F& row = g.hit_files_entry[which][k];
+      if (x >= row.left + 6 && x <= row.left + 22) return;
+      g.files_active_pane = which;
+      if (remote) {
+        const molink::net::file_listing_entry& entry =
+            g.files_entries[static_cast<size_t>(index)];
+        if (!entry.dir) return;
+        request_files_browse_path(
+            entry.path.empty() ? host_child_path(g.files_path, entry.name)
+                               : entry.path);
+      } else {
+        const app_state::local_entry& entry =
+            g.local_entries[static_cast<size_t>(index)];
+        if (!entry.dir) return;
+        local_browse(entry.path.empty() ? local_join(g.local_path, entry.name)
+                                        : entry.path);
+      }
+      return;
     }
   }
 }
@@ -10604,29 +10751,33 @@ void files_click(float x, float y, HWND window) {
     g.files_open = false;
     return;
   }
-  bool& roots_open = g.files_tab == 1 ? g.files_roots_open : g.local_roots_open;
-  if (roots_open) {
+
+  // Roots dropdown items (either pane).
+  for (int which = 0; which < 2; ++which) {
+    bool& open = which == 1 ? g.files_roots_open : g.local_roots_open;
+    if (!open) continue;
     for (int i = 0; i < 16; ++i) {
-      if (!inside(g.hit_files_roots_item[i], x, y)) continue;
-      roots_open = false;
+      if (!inside(g.hit_files_roots_item[which][i], x, y)) continue;
+      open = false;
       const std::vector<molink::net::file_listing_root>& roots =
-          g.files_tab == 1 ? g.files_roots : g.local_roots;
+          which == 1 ? g.files_roots : g.local_roots;
+      g.files_active_pane = which;
       if (i == 0) {
-        if (g.files_tab == 1) request_files_browse_path(std::wstring());
+        if (which == 1) request_files_browse_path(std::wstring());
         else local_browse(std::wstring());
       } else if (static_cast<size_t>(i - 1) < roots.size()) {
         const std::wstring target = roots[static_cast<size_t>(i - 1)].path;
-        if (g.files_tab == 1) request_files_browse_path(target);
+        if (which == 1) request_files_browse_path(target);
         else local_browse(target);
       }
       return;
     }
-    roots_open = false;
+    open = false;
   }
 
   // F10 clipboard-files card actions: receive all or one file through the
   // same `clipboard-pull` / 0x18 path as the automatic selection pull.
-  if (g.files_tab == 1 && g.session != nullptr) {
+  if (g.session != nullptr) {
     if (inside(g.hit_clipboard_receive_all, x, y)) {
       g.session->clipboard_receive_all();
       return;
@@ -10690,158 +10841,132 @@ void files_click(float x, float y, HWND window) {
     }
   }
 
-  for (int i = 0; i < 2; ++i) {
-    if (!inside(g.hit_files_tab[i], x, y)) continue;
-    g.files_tab = i;
-    g.files_roots_open = false;
-    g.local_roots_open = false;
-    g.focus_field = 0;
-    if (i == 1) {
-      if (g.session != nullptr && g.session->live()) request_files_browse();
-    } else if (g.local_path.empty() && g.local_entries.empty()) {
-      local_browse(home_directory());
-    }
+  // Upload / download actions in the middle column or stacked bar.
+  if (inside(g.hit_files_action[0], x, y)) {
+    if (upload_block_now() != molink::files::transfer_block::none) return;
+    send_local_selection();
+    return;
+  }
+  if (inside(g.hit_files_action[1], x, y)) {
+    if (download_block_now() != molink::files::transfer_block::none) return;
+    receive_remote_selection();
     return;
   }
 
-  const bool remote = g.files_tab == 1;
-  const size_t row_count =
-      remote ? g.files_entries.size() : g.local_entries.size();
-  molink::files::selection_model& selection =
-      remote ? g.files_selection : g.local_selection;
-  const bool busy = remote ? downloads_busy() : uploads_busy();
-  const bool has_source = !g.local_path.empty() || !g.local_entries.empty();
-  const bool has_target =
-      !g.files_path.empty() && g.files_error.empty() && can_send_files();
-  const molink::files::transfer_block block =
-      remote ? molink::files::download_block_reason(selection.size(), busy)
-             : molink::files::upload_block_reason(selection.size(), has_source,
-                                                  has_target, busy);
+  for (int which = 0; which < 2; ++which) {
+    if (inside(g.hit_files_pane[which], x, y)) g.files_active_pane = which;
+  }
 
-  if (inside(g.hit_files_action, x, y)) {
-    if (block != molink::files::transfer_block::none) return;
-    if (remote) {
-      receive_remote_selection();
-    } else {
-      send_local_selection();
-    }
-    return;
-  }
-  if (inside(g.hit_files_roots, x, y)) {
-    roots_open = !roots_open;
-    return;
-  }
-  if (inside(g.hit_files_up, x, y)) {
-    if (remote) {
-      if (g.files_path.empty()) return;
-      // parent == "" is the volume list, not the host home (Web remoteUp).
-      request_files_browse_path(g.files_parent);
-    } else {
-      if (g.local_path.empty()) return;
-      const std::string parent =
-          molink::files::parent_path(utf8_of(g.local_path));
-      local_browse(local_native_path(parent));
-    }
-    return;
-  }
-  if (inside(g.hit_files_home, x, y)) {
-    if (remote) {
-      request_files_browse_path(g.files_root);
-    } else {
-      local_browse(home_directory());
-    }
-    return;
-  }
-  if (inside(g.hit_files_refresh, x, y)) {
-    if (remote) {
-      request_files_browse();
-    } else {
-      local_browse(g.local_path);
-    }
-    return;
-  }
-  const D2D1_RECT_F& input_hit =
-      remote ? g.hit_files_input : g.hit_local_input;
-  const D2D1_RECT_F& browse_hit =
-      remote ? g.hit_files_browse : g.hit_local_browse;
-  if (inside(input_hit, x, y)) {
-    g.focus_field = remote ? 30 : 31;
-    size_t* caret = focus_caret(g.focus_field);
-    if (caret != nullptr) *caret = caret_for_field(g.focus_field, x);
-    g.sel_anchor = caret != nullptr ? *caret : 0;
-    clear_text_selection();
-    g.text_selecting = true;
-    if (g.window != nullptr) SetCapture(g.window);
-    return;
-  }
-  if (inside(browse_hit, x, y)) {
-    if (remote) {
-      remote_open_input();
-    } else {
-      local_open_input();
-    }
-    return;
-  }
-  for (int i = 0; i < 8; ++i) {
-    if (!inside(g.hit_files_crumb[i], x, y)) continue;
-    const std::wstring& base = remote ? g.files_path : g.local_path;
-    const std::vector<molink::files::path_crumb> crumbs =
-        molink::files::path_crumbs(utf8_of(base));
-    // The hit slots are filled in order, so slot i is crumb i.
-    if (static_cast<size_t>(i) >= crumbs.size()) return;
-    const std::wstring target = wide_of(crumbs[static_cast<size_t>(i)].path);
-    if (remote) {
-      request_files_browse_path(target);
-    } else {
-      local_browse(local_native_path(utf8_of(target)));
-    }
-    return;
-  }
-  if (inside(g.hit_files_select_all, x, y)) {
-    if (row_count == 0) return;
-    if (selection.all_selected(row_count)) {
-      selection.clear();
-    } else {
-      selection.select_all(row_count);
-    }
-    return;
-  }
-  if (remote && (g.session == nullptr || !g.session->live())) return;
-  const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-  const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-  for (int k = 0; k < 12; ++k) {
-    if (!inside(g.hit_files_entry[k], x, y)) continue;
-    const int index = (remote ? g.files_scroll : g.local_scroll) + k;
-    if (index < 0 || index >= static_cast<int>(row_count)) return;
-    // The checkbox occupies the left 32 px of the row (draw: +18..+30 of a
-    // row starting at +10). A click there toggles independently of Ctrl/Shift.
-    const D2D1_RECT_F& row = g.hit_files_entry[k];
-    const bool on_box =
-        x >= row.left + 6 && x <= row.left + 22;
-    const bool is_dir = remote
-                            ? g.files_entries[static_cast<size_t>(index)].dir
-                            : g.local_entries[static_cast<size_t>(index)].dir;
-    if (on_box) {
-      selection.toggle(static_cast<size_t>(index));
+  for (int which = 0; which < 2; ++which) {
+    const bool remote = which == 1;
+    const size_t row_count =
+        remote ? g.files_entries.size() : g.local_entries.size();
+    molink::files::selection_model& selection =
+        remote ? g.files_selection : g.local_selection;
+
+    if (inside(g.hit_files_roots[which], x, y)) {
+      bool& roots_open =
+          remote ? g.files_roots_open : g.local_roots_open;
+      bool& other_open =
+          remote ? g.local_roots_open : g.files_roots_open;
+      roots_open = !roots_open;
+      other_open = false;
+      g.files_active_pane = which;
       return;
     }
-    if (is_dir) {
+    if (inside(g.hit_files_up[which], x, y)) {
+      g.files_active_pane = which;
       if (remote) {
-        const molink::net::file_listing_entry& entry =
-            g.files_entries[static_cast<size_t>(index)];
-        request_files_browse_path(entry.path.empty()
-                                      ? host_child_path(g.files_path, entry.name)
-                                      : entry.path);
+        if (g.files_path.empty()) return;
+        // parent == "" is the volume list, not the host home (Web remoteUp).
+        request_files_browse_path(g.files_parent);
       } else {
-        const app_state::local_entry& entry =
-            g.local_entries[static_cast<size_t>(index)];
-        local_browse(entry.path.empty() ? local_join(g.local_path, entry.name)
-                                        : entry.path);
+        if (g.local_path.empty()) return;
+        const std::string parent =
+            molink::files::parent_path(utf8_of(g.local_path));
+        local_browse(local_native_path(parent));
       }
       return;
     }
-    selection.click(static_cast<size_t>(index), ctrl, shift, row_count);
-    return;
+    if (inside(g.hit_files_home[which], x, y)) {
+      g.files_active_pane = which;
+      if (remote) {
+        request_files_browse_path(g.files_root);
+      } else {
+        local_browse(home_directory());
+      }
+      return;
+    }
+    if (inside(g.hit_files_refresh[which], x, y)) {
+      g.files_active_pane = which;
+      if (remote) {
+        request_files_browse();
+      } else {
+        local_browse(g.local_path);
+      }
+      return;
+    }
+    if (inside(g.hit_files_input[which], x, y)) {
+      g.files_active_pane = which;
+      g.focus_field = remote ? 30 : 31;
+      size_t* caret = focus_caret(g.focus_field);
+      if (caret != nullptr) *caret = caret_for_field(g.focus_field, x);
+      g.sel_anchor = caret != nullptr ? *caret : 0;
+      clear_text_selection();
+      g.text_selecting = true;
+      if (g.window != nullptr) SetCapture(g.window);
+      return;
+    }
+    if (inside(g.hit_files_browse[which], x, y)) {
+      g.files_active_pane = which;
+      if (remote) {
+        remote_open_input();
+      } else {
+        local_open_input();
+      }
+      return;
+    }
+    for (int i = 0; i < 8; ++i) {
+      if (!inside(g.hit_files_crumb[which][i], x, y)) continue;
+      const std::wstring& base = remote ? g.files_path : g.local_path;
+      const std::vector<molink::files::path_crumb> crumbs =
+          molink::files::path_crumbs(utf8_of(base));
+      if (static_cast<size_t>(i) >= crumbs.size()) return;
+      const std::wstring target = wide_of(crumbs[static_cast<size_t>(i)].path);
+      g.files_active_pane = which;
+      if (remote) {
+        request_files_browse_path(target);
+      } else {
+        local_browse(local_native_path(utf8_of(target)));
+      }
+      return;
+    }
+    if (inside(g.hit_files_select_all[which], x, y)) {
+      if (row_count == 0) return;
+      if (selection.all_selected(row_count)) {
+        selection.clear();
+      } else {
+        selection.select_all(row_count);
+      }
+      g.files_active_pane = which;
+      return;
+    }
+    if (remote && (g.session == nullptr || !g.session->live())) continue;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    for (int k = 0; k < 12; ++k) {
+      if (!inside(g.hit_files_entry[which][k], x, y)) continue;
+      const int index = (remote ? g.files_scroll : g.local_scroll) + k;
+      if (index < 0 || index >= static_cast<int>(row_count)) return;
+      const D2D1_RECT_F& row = g.hit_files_entry[which][k];
+      const bool on_box = x >= row.left + 6 && x <= row.left + 22;
+      if (on_box) {
+        selection.toggle(static_cast<size_t>(index));
+        return;
+      }
+      selection.click(static_cast<size_t>(index), ctrl, shift, row_count);
+      return;
+    }
   }
 }
 
@@ -11638,11 +11763,11 @@ size_t caret_for_field(int field, float x) {
   } else if (field == 30) {
     text = g.files_input;
     format = g.mono_small;
-    x0 = g.hit_files_input.left + 7;
+    x0 = g.hit_files_input[1].left + 7;
   } else if (field == 31) {
     text = g.local_input;
     format = g.mono_small;
-    x0 = g.hit_local_input.left + 7;
+    x0 = g.hit_files_input[0].left + 7;
   } else {
     return 0;
   }
@@ -11714,11 +11839,11 @@ bool selection_contains_point(int field, float x) {
   } else if (field == 30) {
     shown = g.files_input;
     format = g.mono_small;
-    x0 = g.hit_files_input.left + 7;
+    x0 = g.hit_files_input[1].left + 7;
   } else if (field == 31) {
     shown = g.local_input;
     format = g.mono_small;
-    x0 = g.hit_local_input.left + 7;
+    x0 = g.hit_files_input[0].left + 7;
   } else {
     return false;
   }
@@ -11954,9 +12079,38 @@ LPCWSTR cursor_at(float x, float y) {
       return IDC_ARROW;
     }
     if (g.files_open && in(g.hit_files_panel)) {
-      if (in(g.hit_files_close) || in(g.hit_files_pick) ||
-          in(g.hit_files_drop)) {
+      for (int which = 0; which < 2; ++which) {
+        if (in(g.hit_files_input[which])) return IDC_IBEAM;
+      }
+      if (in(g.hit_files_close) || in(g.hit_files_action[0]) ||
+          in(g.hit_files_action[1]) || in(g.hit_clipboard_receive_all)) {
         return IDC_HAND;
+      }
+      for (int which = 0; which < 2; ++which) {
+        if (in(g.hit_files_browse[which]) || in(g.hit_files_roots[which]) ||
+            in(g.hit_files_up[which]) || in(g.hit_files_home[which]) ||
+            in(g.hit_files_refresh[which]) ||
+            in(g.hit_files_select_all[which])) {
+          return IDC_HAND;
+        }
+        for (int i = 0; i < 8; ++i) {
+          if (in(g.hit_files_crumb[which][i])) return IDC_HAND;
+        }
+        for (int i = 0; i < 16; ++i) {
+          if (in(g.hit_files_roots_item[which][i])) return IDC_HAND;
+        }
+        for (int i = 0; i < 12; ++i) {
+          if (in(g.hit_files_entry[which][i])) return IDC_HAND;
+        }
+      }
+      for (int i = 0; i < 8; ++i) {
+        if (in(g.hit_clipboard_item[i])) return IDC_HAND;
+      }
+      for (int i = 0; i < 4; ++i) {
+        if (in(g.hit_files_task_detail[i]) ||
+            in(g.hit_files_task_cancel[i])) {
+          return IDC_HAND;
+        }
       }
       return IDC_ARROW;
     }
@@ -12157,11 +12311,13 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
             field = 3;
           } else if (inside(g.hit_retry_input, x, y)) {
             field = 11;
-          } else if (g.files_open &&
-                     inside(g.files_tab == 1 ? g.hit_files_input
-                                             : g.hit_local_input,
-                            x, y)) {
-            field = g.files_tab == 1 ? 30 : 31;
+          } else if (g.files_open) {
+            for (int which = 0; which < 2; ++which) {
+              if (!inside(g.hit_files_input[which], x, y)) continue;
+              g.files_active_pane = which;
+              field = which == 1 ? 30 : 31;
+              break;
+            }
           }
         }
         if (field != 0) {
@@ -12232,7 +12388,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
           if (inside(g.hit_files_task_area, x, y)) {
             g.files_task_scroll =
                 (std::max)(0, g.files_task_scroll - delta);
-          } else if (g.files_tab == 1) {
+          } else if (inside(g.hit_files_pane[1], x, y) ||
+                     (!inside(g.hit_files_pane[0], x, y) &&
+                      g.files_active_pane == 1)) {
             g.files_scroll = (std::max)(0, g.files_scroll - delta * 3);
           } else {
             g.local_scroll = (std::max)(0, g.local_scroll - delta * 3);
@@ -12470,6 +12628,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
             if (g.intent == 1) {
               g.files_open = true;
               g.chat_open = false;
+              if (g.local_path.empty() && g.local_entries.empty()) {
+                local_browse(home_directory());
+              }
             } else if (g.intent == 2) {
               g.chat_open = true;
               g.files_open = false;
@@ -12914,6 +13075,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
           field = 3;
         } else if (inside(g.hit_retry_input, x, y)) {
           field = 11;
+        } else if (g.files_open && inside(g.hit_files_panel, x, y)) {
+          // Double-clicking a folder row enters it (both panes).
+          files_double_click(x, y);
+          InvalidateRect(window, nullptr, FALSE);
+          return 0;
         }
       }
       if (field != 0) {
@@ -13706,6 +13872,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       if (wparam != 0 && result->client != nullptr) {
         const bool was_reconnecting = g.reconnecting;
         g.session.reset(result->client);
+        g.files_remote_requested = false;
+        g.files_loading = false;
         configure_session(g.session.get());
         // A reconnect attempt that dies before `welcome` must still schedule
         // another one; marking it as a live session makes the close path run.
@@ -13756,7 +13924,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam,
       DragFinish(drop);
       add_transfer_batch(paths);
       g.files_open = true;
-      g.files_tab = 0;
+      g.files_active_pane = 0;
       g.chat_open = false;
       g.focus_field = 0;
       g.open_menu = -1;

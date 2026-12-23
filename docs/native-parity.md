@@ -47,7 +47,7 @@
 | C3 | 剪贴板 | 文件上限、omitted、嵌套 RDP | ok | 8 / 1 TiB / 4 TiB 裁剪、omitted 提示、`nested_rdp` 标记 | `clipboard_files.cpp`、`session_client.cpp` |
 | C4 | 剪贴板 | 粘贴进度与失败提示 | partial | 每文件一行进度 + warn/error toast；没有独立 offer 横幅（上限内自动接收） | `session_client.cpp`、`ui_kit_demo.cpp` |
 | C5 | 剪贴板 | 回显抑制（hash/chain、2 分钟表） | ok | 文件路径/name+size 的 2 分钟、64 条 echo 表 | `clipboard_files.cpp` |
-| F1 | 文件面板 | 本地 \| 远程双栏 | gap | 仍是“发送/接收”两个互斥 tab（各有本地/远程浏览器），不能同屏双栏 | `ui_kit_demo.cpp:8390` |
+| F1 | 文件面板 | 本地 \| 远程双栏 | ok | 同屏双栏（宽屏 本地\|操作\|远程，窄屏上下堆叠），每栏独立路径/选择与动作按钮；纯逻辑与单测覆盖布局/选择/动作门控 | `shell/windows/file_panel_state.h`、`ui_kit_demo.cpp` |
 | F2 | 文件面板 | 本地绝对路径/盘符/根目录 | ok | 本地栏有路径框、盘符/主目录下拉、面包屑与 `FindFirstFileW` 列表 | `ui_kit_demo.cpp:6793` |
 | F3 | 文件面板 | 远程绝对路径/盘符枚举/面包屑 | ok | 解析 `parent/roots/truncated`，路径框、roots 下拉、可点面包屑、非法路径内联报错 | `session_client.cpp:790` |
 | F4 | 文件面板 | 多选与全选 | ok | 本地/远程列表都有勾选、Ctrl/Shift 多选与全选，动作按钮由选择集合驱动 | `ui_kit_demo.cpp:8972` |
@@ -56,7 +56,7 @@
 | F7 | 文件面板 | 每任务进度/汇总/失败原因 | ok | 任务卡按批次聚合进度/字节/成功-失败-取消-跳过，失败可展开看原因 | `ui_kit_demo.cpp:8379` |
 | F8 | 文件面板 | 并发/大小上限/超时策略 | ok | 8 GiB 上传预检、宿主 8 槽 reject/超时都有中文原因；按钮按 busy/无选择/无目标禁用 | `session_client.cpp:1280` |
 | F9 | 文件面板 | 拖入/拖出 | partial | 拖入的文件与文件夹都走同一条递归计划，多条目共用一个任务；仍无拖出到系统（可先用“传回来”） | `shell/windows/ui_kit_demo.cpp` |
-| F10 | 文件面板 | 剪贴板文件卡片（接收全部） | ok | 接收 tab 顶部渲染 `clipboard-sync.files` 卡片（文件名/大小/omitted/RDP 标记），支持全部接收与逐项 `clipboard-pull` | `ui_kit_demo.cpp`、`session_client.cpp`、`clipboard_out.*` |
+| F10 | 文件面板 | 剪贴板文件卡片（接收全部） | ok | 远程栏顶部渲染 `clipboard-sync.files` 卡片（文件名/大小/omitted/RDP 标记），支持全部接收与逐项 `clipboard-pull` | `ui_kit_demo.cpp`、`session_client.cpp`、`clipboard_out.*` |
 | D1 | 输入 | 完整键码映射 | ok | 扫描码物理位置映射 + 命名表，媒体/浏览器/IME/ContextMenu/NumpadEnter 齐全 | `shell/windows/input_state.*` |
 | D2 | 输入 | 小键盘与 NumLock 补偿 | ok | 扫描码/扩展位区分 Numpad 与导航区，输出与 NumLock 开关无关 | `shell/windows/input_state.cpp` |
 | D3 | 输入 | 重复键与 IME/组合输入 | partial | 自动重复与重复 key-down 已过滤，但 IME 组合/文本通道仍缺失 | `input_state.cpp`、`ui_kit_demo.cpp` |
@@ -78,7 +78,7 @@
 | U6 | 界面 | 通知/toast 行为 | partial | 单条 2.5 s 纯文本；Web 6 s、分 info/warn/error | `ui_kit_demo.cpp:2487` |
 | U7 | 界面 | 托盘行为与语言/关闭行为 | partial | 托盘菜单写死中文；关闭默认询问而非隐藏 | `ui_kit_demo.cpp:3002` |
 
-统计：`items=47 gap=15 partial=16 ok=16`。
+统计：`items=47 gap=14 partial=16 ok=17`。
 
 > C1–C5 的状态已按“原生剪贴板文件”批次更新；各节正文仍保留审计时的现状描述。
 
@@ -659,28 +659,26 @@
 - 两个 pane 都有标题、根目录选择、上/主页/刷新、路径输入、全选、列表：
   本地 `3728-3984`，远程 `4021-4313`。
 
-**Native 现状**
+**Native 现状（已对齐）**
 
-- 抽屉只有“发送 / 接收”两个 tab：`ui_kit_demo.cpp:7370-7386`。
-- 发送 tab 是拖放区/文件选择器（`7397-7418`），接收 tab 是远端目录浏览器
-  （`7419-7488`）；两者互斥，没有本地文件列表。
-
-**差异**
-
-- 原生无法同时看到本地和远端目录，也无法在本地目录里挑多个文件/文件夹。
-- 用户的“找文件 → 传到对面目录”动线比 Web 长。
-
-**实现建议**
-
-- 把 `draw_files_drawer()` 改成双栏布局：左栏本地、右栏远程、中间两个动作按钮。
-- 左栏数据来源二选一：
-  1. 直接 Win32 `FindFirstFileW`/`GetLogicalDrives`；
-  2. 复用本地 core 的 `/api/fs/list`（Web 的做法，
-     `frontend/src/lib/api.ts:957-981`），native 已有 `local_api_token`
-     （`ui_kit_demo.cpp:303-304`）。
-- 保留现有接收 tab 的目录浏览逻辑作为右栏。
-
----
+- 文件抽屉不再是“发送/接收”互斥 tab：`draw_files_drawer()` 用纯函数
+  `layout_dual_pane()` 把正文分成 本地 | 上传/下载动作列 | 远程 三栏；抽屉宽度
+  `min(96vw, 980px)`，与 Web 的 `w-[min(96vw,980px)]` 一致。宽度低于 760 px 时
+  自动改为本地在上、动作横条居中、远程在下的堆叠布局，并相应限制底部任务条高度，
+  避免最小窗口把两栏挤爆。
+- 两栏各自拥有标题、盘符/根目录下拉、上/主页/刷新、绝对路径输入与面包屑、全选、
+  行勾选与 Ctrl/Shift 多选、滚动位置和错误提示；左右路径与选择互不影响。
+- 本地栏走 `FindFirstFileW`/`GetLogicalDrives`（F2），远程栏保留 `file_browse`
+  listings 与 roots/parent（F3）；双击目录行进入目录（勾选框仍独立切换选择），
+  动作按钮位于中间列（堆叠时为横向动作条），旁注显示 F8 的禁用原因。
+- 上传按钮只按本地选中项启用、下载按钮只按远程选中项启用；上传递归/空目录
+  `mkdir`/dest、下载递归落盘、任务汇总与失败原因（F5–F7），以及剪贴板文件卡片
+  （F10，现位于远程栏列表上方）的行为未变。
+- 布局、双栏独立状态、焦点切换、全选/反选、路径导航栈和动作门控抽到无 Win32 的
+  `shell/windows/file_panel_state.h`，由 `backend/tests/native_file_panel_state_test.cpp`
+  （CMake `native_file_panel_state`）在 Linux 上固定。
+- 未新增“删除/新建目录”面板按钮：宿主文件协议没有删除动作，Web 的新建目录是外层
+  工具栏动作而非本项双栏面板内容；原有 `mkdir` 仍只用于上传空目录计划。
 
 ### F2 本地绝对路径/盘符/根目录
 
@@ -970,7 +968,7 @@
 **Native 现状（已对齐）**
 
 - 收到 `clipboard-sync.files` 后保存当前选择并自动按 8 / 1 TiB / 4 TiB 计划拉取；
-  文件抽屉接收 tab 顶部渲染剪贴板文件卡片（`clipboard_out::offer_card`）：列出
+  文件抽屉远程栏顶部渲染剪贴板文件卡片（`clipboard_out::offer_card`）：列出
   文件名/大小、omitted 数量与内层 RDP 标记。
 - 卡片提供“全部接收”与逐项“接收”，均经同一个 `clipboard-pull` / 0x18 拉取与
   `.part` 落盘后写 CF_HDROP 的路径（取消/失败后可重试）。

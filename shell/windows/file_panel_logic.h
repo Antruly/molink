@@ -154,6 +154,7 @@ class selection_model {
   void set(std::size_t index, bool selected);
   bool contains(std::size_t index) const;
   void select_all(std::size_t count);
+  void invert(std::size_t count);
   void clear();
   std::size_t size() const { return selected_.size(); }
   bool empty() const { return selected_.empty(); }
