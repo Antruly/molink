@@ -1542,6 +1542,27 @@ set_target_properties(molink-core-reconnect-policy-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_test(NAME reconnect_policy COMMAND molink-core-reconnect-policy-test)
 
+# The native viewer's tile-repair planner and slow-frame watermark rules are
+# pure headers so the Linux tests and the Windows shell run the same logic.
+add_executable(molink-core-native-tile-repair-test
+  tests/native_tile_repair_test.cpp
+)
+target_include_directories(molink-core-native-tile-repair-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+set_target_properties(molink-core-native-tile-repair-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME native_tile_repair COMMAND molink-core-native-tile-repair-test)
+
+add_executable(molink-core-native-slow-frame-watch-test
+  tests/native_slow_frame_watch_test.cpp
+)
+target_include_directories(molink-core-native-slow-frame-watch-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../shell/windows")
+set_target_properties(molink-core-native-slow-frame-watch-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME native_slow_frame_watch
+  COMMAND molink-core-native-slow-frame-watch-test)
+
 # Rectangle merging is pure computation: no libuvcpp and no AV1 SDK needed.
 add_executable(molink-core-dirty-rects-test
   tests/dirty_rects_test.cpp

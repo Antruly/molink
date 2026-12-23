@@ -16,6 +16,7 @@
 #include "native_diag.h"
 #include "puff.h"
 #include "session_path.h"
+#include "tile_repair.h"
 
 namespace molink::net {
 namespace {
@@ -544,7 +545,10 @@ bool session_client::start(const std::string& core_host, int core_port,
   cursor_visible_.store(false);
   cursor_x_.store(0);
   cursor_y_.store(0);
-  applied_cells_.clear();
+  {
+    std::lock_guard<std::mutex> cells_lock(cells_mutex_);
+    applied_cells_.clear();
+  }
   last_clock_request_ = 0;
   last_clock_seen_.store(0);
   last_refresh_at_ = 0;
@@ -808,8 +812,14 @@ void session_client::handle_binary(const uint8_t* data, size_t size) {
     frame_width_ = screen_w;
     frame_height_ = screen_h;
     // Cell keys are screen-relative: a resolution change invalidates them.
-    applied_cells_.clear();
-  } else if ((frame_flags & 0x01) != 0) {
+    {
+      std::lock_guard<std::mutex> cells_lock(cells_mutex_);
+      applied_cells_.clear();
+    }
+  } else if ((frame_flags & 0x01) != 0 && tile_count > 0) {
+    // Only a real keyframe picture replaces the whole surface. An empty
+    // keyframe is the host's "nothing changed" heartbeat; clearing here would
+    // wipe the last picture the viewer is told to keep waiting with.
     std::fill(frame_pixels_.begin(), frame_pixels_.end(), 0);
   }
 
@@ -862,6 +872,7 @@ void session_client::note_applied_cells(int x, int y, int w, int h,
   const int row0 = y / kTileClockCell;
   const int col1 = (x + w - 1) / kTileClockCell;
   const int row1 = (y + h - 1) / kTileClockCell;
+  std::lock_guard<std::mutex> lock(cells_mutex_);
   for (int row = row0; row <= row1; ++row) {
     for (int col = col0; col <= col1; ++col) {
       uint64_t& slot = applied_cells_[(static_cast<uint64_t>(row) << 32) |
@@ -900,53 +911,55 @@ void session_client::handle_tile_clock(const uint8_t* payload, uint32_t len) {
   }
   if (now - last_clock_request_ < 1000) return;
 
-  std::string tiles;
-  size_t count = 0;
-  size_t stale_cells = 0;
-  for (int row = 0; row < rows && count < 64; ++row) {
-    // One rectangle per horizontal run of stale cells, like the page: a
-    // full-width row costs one rect instead of sixteen.
-    int run_start = -1;
-    for (int col = 0; col <= cols && count < 64; ++col) {
-      bool stale = false;
-      if (col < cols) {
-        const uint64_t host_ts = read_u64(
-            payload + 8 +
-            (static_cast<size_t>(row) * cols + static_cast<size_t>(col)) * 8);
+  // Snapshot the stale bitmap against the applied cell timestamps, then plan
+  // the optimal merged rectangles outside the lock. Every stale cell goes in
+  // one request: there is no rectangle-count cap, and the Web uses the exact
+  // same guillotine DP (blob cost 1, cell cost 1).
+  std::vector<uint8_t> stale(
+      static_cast<size_t>(cols) * static_cast<size_t>(rows), 0);
+  uint64_t host0 = 0;
+  uint64_t applied0 = 0;
+  {
+    std::lock_guard<std::mutex> cells_lock(cells_mutex_);
+    const auto it0 = applied_cells_.find(0);
+    applied0 = it0 == applied_cells_.end() ? 0 : it0->second;
+    host0 = read_u64(payload + 8);
+    for (int row = 0; row < rows; ++row) {
+      for (int col = 0; col < cols; ++col) {
+        const size_t index =
+            static_cast<size_t>(row) * cols + static_cast<size_t>(col);
+        const uint64_t host_ts = read_u64(payload + 8 + index * 8);
         const uint64_t key = (static_cast<uint64_t>(row) << 32) |
                              static_cast<uint32_t>(col);
         const auto it = applied_cells_.find(key);
         const uint64_t applied = it == applied_cells_.end() ? 0 : it->second;
-        // The clock and the frame stamps share the capture clock; one second
-        // of slack covers a frame that is still in flight.
-        stale = host_ts > applied + 1000000ULL;
-        if (stale) ++stale_cells;
-      }
-      if (stale && run_start < 0) run_start = col;
-      if (!stale && run_start >= 0) {
-        if (!tiles.empty()) tiles += ',';
-        tiles += "{\"x\":" + std::to_string(run_start * cell) +
-                 ",\"y\":" + std::to_string(row * cell) +
-                 ",\"w\":" + std::to_string((col - run_start) * cell) +
-                 ",\"h\":" + std::to_string(cell) + "}";
-        ++count;
-        run_start = -1;
+        if (molink::native::tile_repair::cell_is_stale(host_ts, applied)) {
+          stale[index] = 1;
+        }
       }
     }
   }
+  const molink::native::tile_repair::pack_plan plan =
+      molink::native::tile_repair::plan_stale_cells(cols, rows, stale, cell);
   // A static desktop has no stale cell: send nothing at all. This is what
   // makes the idle watermark drop to RustDesk levels.
-  if (tiles.empty()) return;
+  if (plan.rects.empty()) return;
+
+  std::string tiles;
+  for (const auto& rect : plan.rects) {
+    if (!tiles.empty()) tiles += ',';
+    tiles += "{\"x\":" + std::to_string(rect.x) +
+             ",\"y\":" + std::to_string(rect.y) +
+             ",\"w\":" + std::to_string(rect.w) +
+             ",\"h\":" + std::to_string(rect.h) + "}";
+  }
   if (std::getenv("MOLINK_WS_LOG") != nullptr) {
-    const uint64_t host0 = read_u64(payload + 8);
-    const auto it0 = applied_cells_.find(0);
-    const uint64_t applied0 = it0 == applied_cells_.end() ? 0 : it0->second;
     std::fprintf(stderr,
-                 "clock: cell0 host=%llu applied=%llu stale_cells=%zu/%u "
+                 "clock: cell0 host=%llu applied=%llu stale_cells=%d/%u "
                  "rects=%zu\n",
                  static_cast<unsigned long long>(host0),
-                 static_cast<unsigned long long>(applied0), stale_cells,
-                 static_cast<unsigned>(cols) * rows, count);
+                 static_cast<unsigned long long>(applied0), plan.cells,
+                 static_cast<unsigned>(cols) * rows, plan.rects.size());
   }
   last_clock_request_ = now;
   ws_.send_text("{\"type\":\"request-tiles\",\"tiles\":[" + tiles + "]}");
@@ -3289,7 +3302,10 @@ void session_client::reset_picture_state() {
     frame_height_ = 0;
     frame_sequence_ = 0;
   }
-  applied_cells_.clear();
+  {
+    std::lock_guard<std::mutex> cells_lock(cells_mutex_);
+    applied_cells_.clear();
+  }
   has_image_.store(false);
   bootstrap_requests_ = 0;
   last_bootstrap_at_ = 0;
