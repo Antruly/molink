@@ -774,6 +774,8 @@
     "noViewer": "no viewer report",
     "viewerDropped": "viewer dropped {{value}} frames",
     "viewerRx": "received {{rate}}/s",
+    "ackBacklog": "unpainted {{inflight}}/{{window}}",
+    "ackBacklogHint": "The viewer acknowledges each painted frame: it has {{inflight}} picture(s) sent but not yet confirmed painted, against a window of {{window}}. When the unpainted count reaches the window the host holds the next picture back.",
     "stale": "stale",
     "pressureDrops": "{{value}} frames dropped",
     "pressureDropRate": "dropping {{value}} frames/min",

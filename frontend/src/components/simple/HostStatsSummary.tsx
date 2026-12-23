@@ -13,6 +13,7 @@ import { inputVerdict } from '../../lib/input-stats'
 import { sessionDropTrend, sessionPressureCounts, sessionPressureNote, sessionStale } from '../../lib/host-congestion'
 import { formatKbps, inputAgo, memorySize, streamCodecLabel, streamSummary, trafficSize, uptimeSpan } from '../../lib/host-stream'
 import { sessionTransport } from '../../lib/transport-stats'
+import { viewerAckView } from '../../lib/viewer-ack'
 import {
   telegramApprovalCounts,
   telegramBindPhase,
@@ -654,6 +655,11 @@ export function HostStatsSummary() {
             const pressureBacklog = Math.max(0, session.backlog_bytes ?? 0)
             const stale = sessionStale(session.viewer.age_ms)
             const dropTrend = sessionDropTrend(session)
+            // Pictures the host sent that this viewer has not acknowledged
+            // painting, against the window its paint cadence allows. Hidden
+            // for viewers that do not send frame acknowledgements, before the
+            // first ack and whenever nothing is unpainted.
+            const ack = viewerAckView(session.viewer)
             return (
               <div
                 key={session.id}
@@ -782,6 +788,27 @@ export function HostStatsSummary() {
                     >
                       {t('stats.viewerRx', {
                         rate: trafficSize(session.viewer.rx_rate),
+                      })}
+                    </span>
+                  ) : null}
+                  {ack ? (
+                    // Unpainted pictures against the acknowledgement window:
+                    // reaching the window is when the host holds the next
+                    // picture back, so that state is called out in warn.
+                    <span
+                      className={`shrink-0 tabular-nums ${
+                        ack.held ? 'text-warn' : ''
+                      }`}
+                      title={t('stats.ackBacklogHint', {
+                        inflight: ack.inflight,
+                        window: ack.window,
+                      })}
+                      data-session-ack={`${ack.inflight}/${ack.window}`}
+                      data-session-ack-held={ack.held ? '1' : '0'}
+                    >
+                      {t('stats.ackBacklog', {
+                        inflight: ack.inflight,
+                        window: ack.window,
                       })}
                     </span>
                   ) : null}

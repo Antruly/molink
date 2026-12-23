@@ -24,6 +24,7 @@ CASES = [
     ("frontend/package.json", "frontend/package.json"),
     ("shell/windows/ui_kit_demo.cpp", "kNativeVersion"),
     ("mobile/android/app/build.gradle.kts", "appVersionName"),
+    ("mobile/android-native/app/build.gradle.kts", "mobile/android-native"),
     ("packaging/linux/build-deb.sh", "build-deb.sh"),
     ("packaging/linux/build-rpm.sh", "build-rpm.sh"),
     ("packaging/linux/build-appimage.sh", "build-appimage.sh"),

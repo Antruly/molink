@@ -36,6 +36,10 @@ connects a protocol viewer from the same host:
     hides a zero drop count, then names the frames the viewer dropped
     (`查看端丢弃 N 帧`) and follows the new rate once a sample reports them,
     matching `/api/stats.sessions[].viewer.rx_rate` and `.dropped`;
+  * that row prints the pictures sent but not yet painted against the
+    viewer's acknowledgement window (`未涂帧 N/M`) when the viewer
+    acknowledges frames, marks it when the window is reached, and hides it for
+    a viewer that sends no acknowledgements or has nothing unpainted;
   * that row counts the input events this viewer sent and how long ago the
     last one arrived, showing the full card's `暂无输入` placeholder while no
     event has arrived yet;
@@ -193,6 +197,7 @@ ROWS_JS = r"""(() => {
     const pressureNote = row.querySelector('[data-session-pressure-note]');
     const dropTrend = row.querySelector('[data-session-drop-trend]');
     const stale = row.querySelector('[data-session-stale]');
+    const ack = row.querySelector('[data-session-ack]');
     const stream = row.querySelector('[data-session-stream]');
     return {
       id: row.getAttribute('data-session-id'),
@@ -253,6 +258,10 @@ ROWS_JS = r"""(() => {
       dropTrendText: dropTrend ? (dropTrend.textContent || '').trim() : '',
       stale: stale !== null,
       staleText: stale ? (stale.textContent || '').trim() : '',
+      ack: ack ? (ack.getAttribute('data-session-ack') || '') : null,
+      ackText: ack ? (ack.textContent || '').trim() : '',
+      ackTitle: ack ? (ack.getAttribute('title') || '') : '',
+      ackHeld: ack ? ack.getAttribute('data-session-ack-held') : null,
       stream: stream ? (stream.getAttribute('data-session-stream') || '') : null,
       streamText: stream ? (stream.textContent || '').trim() : '',
     };
@@ -412,6 +421,13 @@ LIVE_STATE_LABELS = {"live": "采集中", "idle": "空闲"}
 NO_INPUT_TEXT = "暂无输入"
 NO_VIEWER_TEXT = "暂无客户端上报"
 NO_SESSIONS_TEXT = "当前没有连接。"
+# The unpainted-frames reading and its hover text, matching `stats.ackBacklog`
+# and `stats.ackBacklogHint` in zh-CN.json.
+ACK_BACKLOG_TEXT = "未涂帧 {inflight}/{window}"
+ACK_BACKLOG_HINT = (
+    "观看端每涂完一帧会确认一次；当前有 {inflight} 张画面已送出但尚未确认涂完，"
+    "宿主允许的未涂窗口为 {window} 张。未涂数达到窗口时宿主会暂缓送出下一帧。"
+)
 
 # The zh-CN hover strings the card prints for a carrier that is not QUIC,
 # keyed by the reason code `/api/stats` reports. The probe reloads the page
@@ -544,6 +560,18 @@ def session_rows(raw) -> list[dict]:
                     "drop_trend_text": str(item.get("dropTrendText") or ""),
                     "stale": bool(item.get("stale")),
                     "stale_text": str(item.get("staleText") or ""),
+                    "ack": (
+                        str(item["ack"])
+                        if item.get("ack") not in (None, "")
+                        else None
+                    ),
+                    "ack_text": str(item.get("ackText") or ""),
+                    "ack_title": str(item.get("ackTitle") or ""),
+                    "ack_held": (
+                        str(item["ackHeld"])
+                        if item.get("ackHeld") not in (None, "")
+                        else None
+                    ),
                     "stream": rung(item.get("stream")),
                     "stream_text": str(item.get("streamText") or ""),
                 }
@@ -1636,6 +1664,52 @@ def viewer_health_problem(row: dict, session: dict) -> str | None:
     return None
 
 
+def viewer_ack_problem(row: dict, session: dict) -> str | None:
+    """Why the row's unpainted-frames line disagrees with `/api/stats`, or
+    None. Only a viewer that acknowledges painted frames reports
+    `inflight_frames`/`ack_window`; the line stays hidden for every other
+    viewer, before the first acknowledgement and whenever nothing is
+    unpainted. Reaching the window is marked as held."""
+    viewer = session.get("viewer") or {}
+    frame_ack = viewer.get("frame_ack") is True
+    inflight = int(viewer.get("inflight_frames") or 0)
+    window = int(viewer.get("ack_window") or 0)
+    shown = row.get("ack")
+    if not frame_ack or inflight <= 0 or window < 1:
+        if shown is not None:
+            return (
+                f"row prints unpainted frames {shown!r} on a viewer with "
+                f"frame_ack={frame_ack!r} inflight={inflight} window={window}"
+            )
+        return None
+    if shown is None:
+        return (
+            "row hides the unpainted-frames line although /api/stats "
+            f"reports {inflight}/{window}"
+        )
+    want = f"{inflight}/{window}"
+    if shown != want:
+        return (
+            f"row unpainted frames {shown!r} disagrees with /api/stats "
+            f"{want!r}"
+        )
+    want_text = ACK_BACKLOG_TEXT.format(inflight=inflight, window=window)
+    text = row.get("ack_text") or ""
+    if text != want_text:
+        return f"row unpainted-frames text {text!r} is not {want_text!r}"
+    want_title = ACK_BACKLOG_HINT.format(inflight=inflight, window=window)
+    title = row.get("ack_title") or ""
+    if title != want_title:
+        return f"row unpainted-frames hover text {title!r} is not {want_title!r}"
+    want_held = "1" if inflight >= window else "0"
+    if row.get("ack_held") != want_held:
+        return (
+            f"row unpainted-frames held marker {row.get('ack_held')!r} is not "
+            f"{want_held!r} for {inflight}/{window}"
+        )
+    return None
+
+
 def first_frame_problem(row: dict, session: dict) -> str | None:
     """Why the row's first-frame line disagrees with `/api/stats`, or None.
     The line appears only after the host put the first frame on the wire for
@@ -2038,6 +2112,29 @@ def self_test() -> int:
     lagging_session = {
         "viewer": {"age_ms": 350, "dropped": 1, "rx_rate": 48000},
     }
+    def arow(ack: str | None = None, ack_text: str = "",
+             ack_title: str = "", ack_held: str | None = None):
+        return session_rows([{
+            "id": "7", "text": "#7 desktop", "kickLabel": KICK_LABEL,
+            "kickId": "7", "ack": ack, "ackText": ack_text,
+            "ackTitle": ack_title, "ackHeld": ack_held,
+        }])[0]
+    ack_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 2,
+                   "ack_window": 3, "ack_interval_ms": 130},
+    }
+    held_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 3,
+                   "ack_window": 3, "ack_interval_ms": 130},
+    }
+    no_ack_session = {
+        "viewer": {"age_ms": 350, "frame_ack": False, "dropped": 0,
+                   "rx_rate": 12000},
+    }
+    caught_up_session = {
+        "viewer": {"age_ms": 350, "frame_ack": True, "inflight_frames": 0,
+                   "ack_window": 3, "ack_interval_ms": 130},
+    }
     def frow(first_frame: str | None = "185",
              first_frame_text: str = "首帧 185 ms"):
         return session_rows([{
@@ -2419,6 +2516,59 @@ def self_test() -> int:
          "a row printing viewer drops before the viewer reported is refused"),
         (viewer_health_problem(hrow(), unreported_session) is None,
          "a session with no viewer report names no drops or receive rate"),
+        (viewer_ack_problem(
+            arow("2/3", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=2, window=3), "0"),
+            ack_session) is None,
+         "the row shows unpainted frames against the acknowledgement window"),
+        (viewer_ack_problem(
+            arow("3/3", ACK_BACKLOG_TEXT.format(inflight=3, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=3, window=3), "1"),
+            held_session) is None,
+         "reaching the window is marked as held"),
+        (viewer_ack_problem(
+            arow("1/3", ACK_BACKLOG_TEXT.format(inflight=1, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=1, window=3), "0"),
+            ack_session) is not None,
+         "an unpainted count disagreeing with /api/stats is refused"),
+        (viewer_ack_problem(
+            arow("2/3", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=2, window=9), "0"),
+            ack_session) is not None,
+         "an unpainted hover stating another window is refused"),
+        (viewer_ack_problem(
+            arow("2/3", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 "2/3", "0"),
+            ack_session) is not None,
+         "an unpainted hover missing the explanation is refused"),
+        (viewer_ack_problem(
+            arow("2/3", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=2, window=3), "1"),
+            ack_session) is not None,
+         "an unpainted row marked held below its window is refused"),
+        (viewer_ack_problem(
+            arow("2", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=2, window=3), "0"),
+            ack_session) is not None,
+         "an unpainted value that is not an inflight/window pair is refused"),
+        (viewer_ack_problem(arow(), ack_session) is not None,
+         "a missing unpainted row on a reporting viewer is refused"),
+        (viewer_ack_problem(
+            arow("2/3", ACK_BACKLOG_TEXT.format(inflight=2, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=2, window=3), "0"),
+            no_ack_session) is not None,
+         "an unpainted row on a viewer that sends no acks is refused"),
+        (viewer_ack_problem(arow(), no_ack_session) is None,
+         "a viewer that sends no acks hides the row and passes"),
+        (viewer_ack_problem(
+            arow("1/3", ACK_BACKLOG_TEXT.format(inflight=1, window=3),
+                 ACK_BACKLOG_HINT.format(inflight=1, window=3), "0"),
+            caught_up_session) is not None,
+         "an unpainted row on a viewer that painted everything is refused"),
+        (viewer_ack_problem(arow(), caught_up_session) is None,
+         "a viewer with nothing unpainted hides the row and passes"),
+        (viewer_ack_problem(arow(), {"viewer": {"age_ms": 350}}) is None,
+         "a core without acknowledgement fields hides the row and passes"),
         (first_frame_problem(frow(), framed_session) is None,
          "a row printing the host's first frame latency in ms passes"),
         (first_frame_problem(frow(first_frame=None, first_frame_text=""),
@@ -4070,31 +4220,65 @@ async def run(args: argparse.Namespace) -> int:
                 ok("the session row clears the stale marker once the viewer "
                    "reports health again")
 
+            # Frame acknowledgements: the protocol viewer above never claimed
+            # `frame_ack`, so the row stays silent on the host's own reading.
+            # The pressure scenarios below also inject the ack fields, so this
+            # checks the hidden case before any override is in place.
+            rows = await page_rows()
+            mine = [row for row in rows if row["id"] == session_id]
+            if not mine:
+                fail(f"session #{session_id} disappeared from the page")
+            elif viewer_ack_problem(mine[0], authed[0]) is not None:
+                fail(
+                    viewer_ack_problem(mine[0], authed[0])
+                    or f"session #{session_id} shows an unpainted-frames row "
+                    f"on a viewer that sends no acknowledgements "
+                    f"(row {mine[0]!r})"
+                )
+            else:
+                ok("the session row hides unpainted frames on a viewer without "
+                   "frame acknowledgements")
+
             # Exercise the positive path of the verdict line: a quiet loopback
             # viewer never loses frames, so rewrite the page's next /api/stats
             # poll for this session with each pressure combination in turn and
-            # check the row renders the full card's words. Restore afterwards
-            # and wait until the row reflects the host's own reading again.
+            # check the row renders the full card's words. The first two
+            # scenarios also inject painted-frame acknowledgement fields so
+            # the ack row is checked without an extra poll; the last two do
+            # not, so the row must hide it again. Restore afterwards and wait
+            # until the row reflects the host's own reading again.
             await cdp.eval(PRESSURE_INJECT_JS)
+            base_viewer = dict((authed[0].get("viewer") or {}))
+
+            def ack_viewer(inflight: int, window: int) -> dict:
+                viewer = dict(base_viewer)
+                viewer.update({
+                    "frame_ack": True, "inflight_frames": inflight,
+                    "ack_window": window, "ack_interval_ms": 130,
+                })
+                return viewer
+
             scenarios = [
                 ("queue",
                  {"egress_drops": 0, "backlog_bytes": 600 * 1024,
-                  "control_backlog_bytes": 0, "drop_rate_per_min": 0},
-                 "画面排队 600 KiB"),
+                  "control_backlog_bytes": 0, "drop_rate_per_min": 0,
+                  "viewer": ack_viewer(2, 3)},
+                 "画面排队 600 KiB", 2, 3),
                 ("control",
                  {"egress_drops": 0, "backlog_bytes": 0,
-                  "control_backlog_bytes": 64, "drop_rate_per_min": 0},
-                 "控制通道排队 64 字节"),
+                  "control_backlog_bytes": 64, "drop_rate_per_min": 0,
+                  "viewer": ack_viewer(3, 3)},
+                 "控制通道排队 64 字节", 3, 3),
                 ("drops",
                  {"egress_drops": 4, "backlog_bytes": 0,
                   "control_backlog_bytes": 0, "drop_rate_per_min": None},
-                 "已丢弃 4 帧"),
+                 "已丢弃 4 帧", None, None),
                 ("drops",
                  {"egress_drops": 3, "backlog_bytes": 614400,
                   "control_backlog_bytes": 64, "drop_rate_per_min": 120},
-                 "每分钟丢 120 帧"),
+                 "每分钟丢 120 帧", None, None),
             ]
-            for level, fields, want_text in scenarios:
+            for level, fields, want_text, ack_inflight, ack_window in scenarios:
                 spec = {"id": session_id, "fields": fields}
                 await cdp.eval(
                     "(() => { window.__molinkProbeFetch.override = "
@@ -4114,6 +4298,9 @@ async def run(args: argparse.Namespace) -> int:
                         return None
                     if pressure_note_problem(mine[0], fake) is not None:
                         return None
+                    if (ack_inflight is not None
+                            and viewer_ack_problem(mine[0], fake) is not None):
+                        return None
                     return mine
 
                 try:
@@ -4127,6 +4314,8 @@ async def run(args: argparse.Namespace) -> int:
                     fail(
                         (pressure_note_problem(mine[0], fake)
                          if mine else None)
+                        or (viewer_ack_problem(mine[0], fake)
+                            if mine and ack_inflight is not None else None)
                         or f"session #{session_id} shows no {want_text!r} "
                         f"pressure note for {fields} "
                         f"(row {mine[0] if mine else None!r})"
@@ -4134,6 +4323,12 @@ async def run(args: argparse.Namespace) -> int:
                 else:
                     ok(f"the session row prints the pressure note "
                        f"({want_text!r}, /api/stats {fields})")
+                    if ack_inflight is not None and ack_window is not None:
+                        ok(f"the session row shows the unpainted pictures "
+                           f"('未涂帧 {ack_inflight}/{ack_window}', "
+                           f"held={'1' if ack_inflight >= ack_window else '0'}"
+                           f", /api/stats inflight_frames {ack_inflight} "
+                           f"ack_window {ack_window})")
 
             await cdp.eval(
                 "(() => { window.__molinkProbeFetch.override = null; "
@@ -4167,6 +4362,19 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 ok("the session row drops the injected pressure note once the "
                    "host's own reading returns")
+                rows = await page_rows()
+                mine = [row for row in rows if row["id"] == session_id]
+                if not mine or viewer_ack_problem(mine[0], authed[0]) is not None:
+                    fail(
+                        (viewer_ack_problem(mine[0], authed[0])
+                         if mine and authed else None)
+                        or f"session #{session_id} kept an unpainted-frames "
+                        f"row on a viewer that sends no acknowledgements "
+                        f"(row {mine[0] if mine else None!r})"
+                    )
+                else:
+                    ok("the session row hides unpainted frames again on a "
+                       "viewer without frame acknowledgements")
             await cdp.eval(
                 "(() => { if (window.__molinkProbeFetch) { "
                 "window.fetch = window.__molinkProbeFetch.real; "
